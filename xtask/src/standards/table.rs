@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use stofn::proc::Command;
 
 use serde::Deserialize;
 
@@ -84,11 +84,11 @@ impl Standard {
 }
 
 impl Table {
-    pub fn load(root: &Path) -> Result<Table, String> {
+    pub fn load(root: &Path) -> villa::Result<Table> {
         let path = root.join("standards.toml");
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        toml::from_str(&text).map_err(|e| format!("standards.toml: {e}"))
+        let text = stofn::fsio::read_to_string(&path)
+            .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))?;
+        toml::from_str(&text).map_err(|e| villa::Error::invalid(format!("standards.toml: {e}")))
     }
 
     pub fn is_clean(&self, krate: &str) -> bool {
@@ -159,7 +159,7 @@ struct Dep {
 }
 
 /// The workspace's members (`cargo metadata --no-deps`: no resolution, no network, no lock written).
-pub fn members(root: &Path) -> Result<Vec<Member>, String> {
+pub fn members(root: &Path) -> villa::Result<Vec<Member>> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
         .args([
@@ -172,15 +172,15 @@ pub fn members(root: &Path) -> Result<Vec<Member>, String> {
         ])
         .arg(root.join("Cargo.toml"))
         .output()
-        .map_err(|e| format!("cargo metadata: {e}"))?;
+        .map_err(|e| villa::Error::io(format!("cargo metadata: {e}")))?;
     if !out.status.success() {
-        return Err(format!(
+        return Err(villa::Error::internal(format!(
             "cargo metadata failed: {}",
             String::from_utf8_lossy(&out.stderr)
-        ));
+        )));
     }
-    let meta: Metadata =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata: {e}"))?;
+    let meta: Metadata = serde_json::from_slice(&out.stdout)
+        .map_err(|e| villa::Error::invalid(format!("cargo metadata: {e}")))?;
     Ok(meta
         .packages
         .into_iter()
@@ -404,7 +404,7 @@ pub fn check_separate(root: &Path, table: &Table, separate: &[Member]) -> Vec<Fi
 }
 
 fn read_toml(path: &Path) -> Option<toml::Table> {
-    std::fs::read_to_string(path).ok()?.parse().ok()
+    stofn::fsio::read_to_string(path).ok()?.parse().ok()
 }
 
 /// [workspace.lints.clippy] of the root Cargo.toml, as lint → level.

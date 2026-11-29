@@ -9,6 +9,11 @@ publish = false
 
 [dependencies]
 vag = { path = "../crates/std/vag", version = "0.1.0" }
+# errors, the file and process shims, the clock and the profile's home variable
+villa.workspace = true
+stofn = { path = "../crates/hub/stofn", version = "0.1.0" }
+stund.workspace = true
+stig.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 syn.workspace = true

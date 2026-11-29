@@ -1030,7 +1030,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 ),
             );
         }
-        if (v == "HOME" || v.starts_with("XDG_"))
+        // the names stig owns: `HOME`, and the `XDG_` family (the prefix of any of its variables)
+        let xdg_prefix = stig::Xdg::Data.var().get(..4).unwrap_or_default();
+        if (v == stig::HOME_VAR || v.starts_with(xdg_prefix))
             && let Some(id) = self.rule("no-env-home")
         {
             self.hit(
