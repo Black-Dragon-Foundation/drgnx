@@ -48,6 +48,52 @@ fn open_creates_the_current_schema() {
 }
 
 #[test]
+fn each_record_is_one_version_and_a_duplicate_command_returns_the_first_outcome() {
+    use verdandi::Cmd;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = History::open(d.path()).unwrap();
+    let user = h.peer(&serde_json::json!({"user": "s"}), None).unwrap();
+    assert_eq!(h.version().unwrap(), 0);
+    let instance = h.instance_id().unwrap();
+    assert!(!instance.is_empty());
+
+    let cmd = Cmd {
+        actor: "agent:1",
+        req: "r1",
+    };
+    let r = record(Kind::Edits, user, vec![], vec![]);
+    let first = h.put_op_as(&cmd, &r, &[], &[]).unwrap();
+    assert_eq!(first.version, 1);
+    // a replayed request: the first outcome, no second record, no version
+    let again = h.put_op_as(&cmd, &r, &[], &[]).unwrap();
+    assert_eq!(again, first);
+    assert_eq!(h.count("op").unwrap(), 1);
+    assert_eq!(h.version().unwrap(), 1);
+    // another request is another record and the next version
+    let other = Cmd {
+        actor: "agent:1",
+        req: "r2",
+    };
+    assert_eq!(h.put_op_as(&other, &r, &[], &[]).unwrap().version, 2);
+    // a refused record leaves no version and no kept outcome: the same request may be sent again
+    let bad = Cmd {
+        actor: "agent:1",
+        req: "r3",
+    };
+    let refused = record(Kind::Revert, user, vec![], vec![]);
+    assert!(h.put_op_as(&bad, &refused, &[], &[]).is_err());
+    assert_eq!(h.version().unwrap(), 2);
+    assert!(h.put_op_as(&bad, &r, &[], &[]).is_ok());
+    // the version and the instance survive a reopen, and so do the kept outcomes
+    drop(h);
+    let mut h = History::open(d.path()).unwrap();
+    assert_eq!(h.version().unwrap(), 3);
+    assert_eq!(h.instance_id().unwrap(), instance);
+    assert_eq!(h.put_op_as(&cmd, &r, &[], &[]).unwrap(), first);
+    assert_eq!(h.count("op").unwrap(), 3);
+}
+
+#[test]
 fn reopen_is_idempotent() {
     let d = tempfile::tempdir().unwrap();
     let mut h = History::open(d.path()).unwrap();
