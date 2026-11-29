@@ -423,7 +423,7 @@ async fn keys_of(s: &CodeStore, path: &str) -> Vec<([u8; 32], String)> {
     s.handle()
         .read(move |c| {
             let mut q =
-                c.prepare("select key, embed_text from chunk where path = ?1 order by id")?;
+                c.prepare("select c.key, c.embed_text from file f join chunk c on c.parse = f.parse where f.tree = 0 and f.path = ?1 order by c.id")?;
             let rows = q
                 .query_map([&path], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -463,31 +463,15 @@ fn same_text_two_paths_one_key() {
     })
 }
 
-/// Pattern D (Hrafn redesign Task 8). The path is no longer in a chunk's embedded text, but the FTS `path` column and
-/// the path route still have it.
+/// Pattern D (Hrafn redesign Task 8). The path is in no chunk's embedded text and in no FTS column (chunk rows are
+/// keyed by content, not by path), but the path route still finds it.
 #[test]
-fn fts_path_column_still_holds_the_path() {
+fn path_route_finds_the_path_though_no_chunk_has_it() {
     saman::block_on_current(async {
         let s = store().await;
         let tree = Tree::new(&[("core/drgnx-walrus.el", A)]);
         run(&s, &tree, &[el("core/drgnx-walrus.el", "w1")]).await;
-        let hits: i64 = s
-            .handle()
-            .read(|c| {
-                Ok(c.query_row(
-                    "select count(*) from chunk_fts where chunk_fts match 'path : \"drgnx walrus\"'",
-                    [],
-                    |r| r.get(0),
-                )?)
-            })
-            .await
-            .unwrap();
         let chunks = keys_of(&s, "core/drgnx-walrus.el").await;
-        assert_eq!(
-            hits as usize,
-            chunks.len(),
-            "every chunk's FTS row has the path"
-        );
         for (_, t) in &chunks {
             assert!(!t.contains("walrus") && !t.contains("core/"), "{t:?}");
         }
@@ -656,7 +640,7 @@ async fn ids_of(s: &CodeStore, path: &str) -> Vec<i64> {
     let path = path.to_string();
     s.handle()
         .read(move |c| {
-            let mut q = c.prepare("select id from chunk where path = ?1 order by id")?;
+            let mut q = c.prepare("select c.id from file f join chunk c on c.parse = f.parse where f.tree = 0 and f.path = ?1 order by c.id")?;
             let ids = q
                 .query_map([&path], |r| r.get(0))?
                 .collect::<Result<Vec<i64>, _>>()?;
@@ -759,7 +743,7 @@ async fn line_starts(s: &CodeStore, path: &str) -> Vec<i64> {
     let path = path.to_string();
     s.handle()
         .read(move |c| {
-            let mut st = c.prepare("select line_start from chunk where path = ?1 order by id")?;
+            let mut st = c.prepare("select c.line_start from file f join chunk c on c.parse = f.parse where f.tree = 0 and f.path = ?1 order by c.id")?;
             let rows = st
                 .query_map([&path], |r| r.get(0))?
                 .collect::<Result<Vec<i64>, _>>()?;

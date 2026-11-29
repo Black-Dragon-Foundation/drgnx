@@ -277,7 +277,8 @@ async fn chunk_counts(s: &CodeStore, path: &str) -> (i64, i64) {
     s.handle()
         .read(move |c| {
             Ok(c.query_row(
-                "select count(*), coalesce(sum(embed), 0) from chunk where path = ?1",
+                "select count(*), coalesce(sum(c.embed), 0) from file f join chunk c on c.parse = f.parse
+                  where f.tree = 0 and f.path = ?1",
                 [&path],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?)

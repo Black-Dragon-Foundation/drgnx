@@ -357,6 +357,9 @@ impl CodeStore {
         self.attached.clone()
     }
 
+    /// Stub: the tokenizer chunks are fitted to (not used yet).
+    pub fn set_token_count(&self, _tokens: Option<Arc<dyn crate::tokens::TokenCount>>) {}
+
     /// The store's reads (closures on the store thread, read-only).
     pub fn handle(&self) -> &Reader {
         &self.reader

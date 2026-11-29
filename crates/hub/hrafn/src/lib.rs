@@ -34,6 +34,7 @@ pub mod state;
 pub mod store;
 pub mod structural;
 pub mod symbols;
+pub mod tokens;
 pub mod tree;
 pub mod vector_pack;
 pub mod watch;
@@ -63,6 +64,7 @@ pub use store::{
     ChunkIn, CodeStore, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError, SymbolIn,
     chunk_key, path_key, path_text,
 };
+pub use tokens::TokenCount;
 pub use tree::{SeedWhy, StaleWhy, TreeId, TreeRow, TreeState, UnwatchedWhy, View};
 pub use vector_pack::{
     ExportScope, PACK_FORMAT, PackHeader, PackReader, export_keys, read_pack, write_pack,

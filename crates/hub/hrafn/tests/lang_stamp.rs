@@ -68,7 +68,7 @@ async fn hits(s: &CodeStore) -> usize {
 async fn keys(s: &CodeStore) -> Vec<Vec<u8>> {
     s.handle()
         .read(|c| {
-            let mut q = c.prepare("select key from chunk order by path, start")?;
+            let mut q = c.prepare("select key from chunk order by parse, start")?;
             Ok(q.query_map([], |r| r.get::<_, Vec<u8>>(0))?
                 .collect::<Result<Vec<_>, _>>()?)
         })
