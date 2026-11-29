@@ -1554,7 +1554,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/artifacts` | user, agent | `{kind?: string}` | `{artifacts?: [ArtifactLine]}` | no |
 | `jobs/check` | user, agent | `{fresh?: boolean, image?: string, role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
 | `jobs/check-state` | user, agent | `{check: string}` | `{check: string, done: boolean, ended?: CheckEnded, stages?: [StageState]}` | no |
-| `jobs/green` | user, agent | `{commit?: string, run?: boolean, tag?: string, worktree?: AbsPath}` | `{missing?: [GreenMissing], ran?: [string]}` | no |
+| `jobs/green` | user, agent | `{commit?: string, role?: "author" \| "gate", run?: boolean, tag?: string, worktree?: AbsPath}` | `{missing?: [GreenMissing], ran?: [string]}` | no |
 | `jobs/history` | user, agent | `{job: string}` | `{lines?: [HistoryLine]}` | no |
 | `jobs/peaks` | user, agent | `{job?: string, over_mib?: natnum, top?: natnum}` | `{lines?: [PeakLine]}` | no |
 | `jobs/pin` | user, agent | `{id?: string, on?: boolean}` | `{pins?: [string]}` | no |
@@ -1569,7 +1569,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `lanes/list` | user | `{plan?: string}` | `{lanes?: [LaneRow]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
 | `machines/move` | user | `{machine: string, target: string}` | `{card?: string, moved: boolean, said: string}` | yes |
-| `machines/report` | user | `{machine: string, slots?: [{holder?: string, id: string, kind: string}], ttl: number}` | `{local: boolean, machine: string, slots?: [Slot]}` | no |
+| `machines/report` | user | `{machine: string, slots?: [{holder?: string, id: string, kind: string}], ttl: number}` | `{lease_until?: number, local: boolean, machine: string, slots?: [Slot]}` | no |
 | `matrix/check` | user | `{action: "agents.start" \| "agents.model" \| "agents.control" \| "graph.change" \| "task.done" \| "spend" \| "spend.over" \| "code.read" \| "code.edit" \| "commit" \| "merge.integration" \| "push.ci" \| "push.main" \| "code.ci-config" \| "machines" \| "job.container" \| "job.keys" \| "network" \| "browser" \| "browser.web" \| "browser.private" \| "unsandboxed" \| "settings.change" \| "user.private" \| "chat.project-read" \| "plugin.abilities" \| "chat.project-edit" \| "huddles" \| "debug.read" \| "debug.probe" \| "debug.fork" \| "debug.live-eval" \| "debug.drive" \| "stream.accept" \| "accept-level.change", amount?: number, plan?: string, project?: string, who: {agent?: string, provider?: string, role?: "manager" \| "worker" \| "chat"}}` | `{verdict: "allow" \| "ask" \| "never", why?: string}` | no |
 | `matrix/get` | user | `{plan?: string, project?: string, who?: {agent?: string, provider?: string, role?: "manager" \| "worker" \| "chat"}}` | `MatrixView` | no |
 | `mcp/attach` | service | `{kind: AgentKind}` | `{identity: string}` | no |
