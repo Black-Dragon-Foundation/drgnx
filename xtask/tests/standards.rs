@@ -710,10 +710,11 @@ fn global_state_fails_but_atomics_and_a_value_set_once_pass() {
     let ws = fixture();
     let (code, out) = run(ws.path(), &[]);
     assert_eq!(code, 1, "{out}");
-    // LOCKED, SHARED, the thread_local! with a RefCell, Box::leak; not COUNT (an atomic) nor ONCE (a OnceLock<String>)
+    // LOCKED, SHARED, the thread_local! with a RefCell, Box::leak, `.leak()`; not COUNT (an atomic) nor ONCE (a OnceLock<String>),
+    // nor FENCE (a lock around `()`), nor a `#[cfg(test)]` static
     assert_eq!(
         state_lines(&out, "globals.rs", "no-global-state"),
-        ["6", "7", "10", "15"],
+        ["6", "7", "10", "15", "19"],
         "{out}"
     );
 }
@@ -745,6 +746,16 @@ fn an_instant_in_a_map_is_a_ttl_cache() {
     let ws = fixture();
     let (_, out) = run(ws.path(), &[]);
     assert_eq!(state_lines(&out, "ttl.rs", "no-ttl"), ["5"], "{out}");
+}
+
+#[test]
+fn a_module_under_cfg_all_test_is_test_code() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "cfg_all_test.rs", "no-poll").is_empty(),
+        "{out}"
+    );
 }
 
 #[test]

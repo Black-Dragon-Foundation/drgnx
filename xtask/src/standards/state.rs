@@ -410,8 +410,37 @@ fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("test")
             || (a.path().is_ident("cfg")
-                && matches!(&a.meta, syn::Meta::List(l) if l.tokens.to_string() == "test"))
+                && matches!(&a.meta, syn::Meta::List(l)
+                    if l.parse_args::<syn::Meta>().is_ok_and(|m| cfg_is_test(&m))))
     })
+}
+
+/// Whether TY is a lock around `()`: a fence that orders threads (a fork against an open descriptor) and holds no data,
+/// so there is no state in it to own.
+fn is_fence(ty: &syn::Type) -> bool {
+    let syn::Type::Path(p) = ty else {
+        return false;
+    };
+    let Some(last) = p.path.segments.last() else {
+        return false;
+    };
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return false;
+    };
+    matches!(args.args.first(), Some(syn::GenericArgument::Type(syn::Type::Tuple(t))) if t.elems.is_empty())
+}
+
+/// Whether a `cfg` predicate holds only in a test build: `test`, or `all(…)` with `test` among its terms.
+fn cfg_is_test(m: &syn::Meta) -> bool {
+    match m {
+        syn::Meta::Path(p) => p.is_ident("test"),
+        syn::Meta::List(l) if l.path.is_ident("all") => l
+            .parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            .is_ok_and(|terms| terms.iter().any(cfg_is_test)),
+        _ => false,
+    }
 }
 
 /// A statement that is fixed text: a literal, a `concat!`, or a constant (an upper-case name).
@@ -544,10 +573,14 @@ impl<'ast> Visit<'ast> for State<'_> {
     }
 
     fn visit_item_static(&mut self, s: &'ast syn::ItemStatic) {
+        if is_test(&s.attrs) {
+            return;
+        }
         let held = type_idents(&s.ty);
         if held
             .iter()
             .any(|n| matches!(n.as_str(), "Mutex" | "RwLock" | "RefCell"))
+            && !is_fence(&s.ty)
             && let Some(id) = self.rule("no-global-state")
         {
             self.hit(
@@ -792,6 +825,17 @@ impl<'ast> Visit<'ast> for State<'_> {
                     format!("`.{name}()` inside a `transition`: no blocking send, receive or wait; no owner-to-owner call"),
                 );
             }
+        }
+        if name == "leak"
+            && m.args.is_empty()
+            && let Some(id) = self.rule("no-global-state")
+        {
+            self.hit(
+                m.method.span(),
+                &id,
+                "no-global-state",
+                "`.leak()` makes process-wide state: keep it in the owner's state".into(),
+            );
         }
         self.check_dynamic_sql(m);
         visit::visit_expr_method_call(self, m);
