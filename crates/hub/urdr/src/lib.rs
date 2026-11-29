@@ -18,7 +18,8 @@ pub mod wait;
 
 use std::fmt;
 
-pub use open::{Mode, StoreSpec, open_readonly, open_store};
+pub use migrate::new_instance;
+pub use open::{Mode, StoreSpec, open_readonly, open_store, reset_unless_schema};
 pub use rusqlite::{Connection, Transaction};
 pub use thread::{Handle, Store};
 

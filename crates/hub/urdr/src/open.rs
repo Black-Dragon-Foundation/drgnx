@@ -92,13 +92,30 @@ pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
     Ok(conn)
 }
 
-/// The file at PATH of a schema other than KNOWN, older or newer, is deleted with its `-wal` and `-shm` (never opened for
-/// writing, never kept aside); the schema it had is returned. A missing file, an empty one and one of KNOWN are left.
 fn reset_on_mismatch(path: &Path, known: u32) -> Result<Option<u32>> {
+    reset_unless_schema(path, known, "meta")
+}
+
+/// The file at PATH of a schema other than KNOWN, older or newer, is deleted with its `-wal` and `-shm` (never opened for
+/// writing, never kept aside); the schema it had is returned. The schema is the `schema` row of the key-value table
+/// VERSIONS (`meta`; `work.db` keeps it in `kv`). A missing file, an empty one and one of KNOWN are left. The one place
+/// that decides a reset, for `open_store` and for the graph writer's file (`norn::schema::open_rule`).
+pub fn reset_unless_schema(path: &Path, known: u32, versions: &str) -> Result<Option<u32>> {
     if !path.exists() {
         return Ok(None);
     }
-    let found = migrate::schema(&open_readonly(path)?)?;
+    let conn = open_readonly(path)?;
+    let found = match conn.query_row(
+        &format!("select value from {versions} where key = 'schema'"),
+        [],
+        |r| r.get::<_, String>(0),
+    ) {
+        Ok(v) => v.trim().parse().unwrap_or(0),
+        Err(rusqlite::Error::QueryReturnedNoRows) => 0,
+        Err(rusqlite::Error::SqliteFailure(_, Some(m))) if m.starts_with("no such table") => 0,
+        Err(e) => return Err(e.into()),
+    };
+    drop(conn);
     if found == 0 || found == known {
         return Ok(None);
     }

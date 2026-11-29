@@ -12,7 +12,7 @@ pub(crate) fn schema(conn: &Connection) -> Result<u32> {
 
 /// A name for this incarnation of the file, made with it: a store made again after a reset is told from the one it
 /// replaced, so a subscriber resyncs (data-flow design §8.5, `Resync{instance_changed}`).
-fn new_instance() -> String {
+pub fn new_instance() -> String {
     let nanos = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
