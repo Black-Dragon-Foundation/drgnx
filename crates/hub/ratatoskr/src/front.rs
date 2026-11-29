@@ -1122,6 +1122,7 @@ impl Front {
             | Params::SearchStop(_)
             | Params::SearchDelete(_)
             | Params::SearchForgetPin(_)
+            | Params::SearchPacksReload(_)
             | Params::EmbedServeStart(_)
             | Params::EmbedServeStop(_)
             | Params::EmbedServeToken(_)

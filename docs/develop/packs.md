@@ -252,7 +252,9 @@ start.
 c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp), or of the packs named, with the pack job (git,
 the network and a C compiler), puts the libraries in `<data>/grammars/NAME/COMMIT/` and writes the lock
 `<config>/drgnx.lock.eld`. The lock's other grammars stay; a lock that holds anything but `:version`, `:packages nil`,
-`:grammars` and `:removed-packs` is refused and left as it is. Until it has run, code files read as text. A pack in the
+`:grammars` and `:removed-packs` is refused and left as it is. When it ends it calls `search/packs-reload` on a running
+hub, which reads the lock, `active.eld` and the libraries again and takes the new parser set (nothing watches them; the
+reload is explicit). Until it has run, code files read as text. A pack in the
 lock's `:removed-packs` is skipped by a plain `install`, and `ratatoskr doctor` says `pack X removed by you; ratatoskr
 packs install X to get it back`; installing it by name forgets the record.
 

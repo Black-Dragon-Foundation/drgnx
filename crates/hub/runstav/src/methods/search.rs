@@ -2159,6 +2159,11 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "delete a root's index (confirm must be true): its store, its packs and the vectors no other root holds; recorded with its reason; the user's, never an MCP tool's",
         ),
         method!(
+            "search/packs-reload", SearchPacksReload(Empty) -> bool,
+            classes: [User], writes: true,
+            doc: "read the installed grammars and fetched packs again and parse with them from now on; true when the parser set changed (the code indexes parse their files again); the user's, never an MCP tool's",
+        ),
+        method!(
             "search/forget-pin", SearchForgetPin(ForgetPinParams) -> bool,
             classes: [User], writes: true,
             doc: "forget a vectors provider's pinned certificate: the next answer pins the one it shows",

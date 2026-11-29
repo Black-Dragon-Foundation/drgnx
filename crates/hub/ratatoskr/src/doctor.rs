@@ -909,7 +909,7 @@ fn pack_lines(packs: &Value) -> String {
     }
     if unbuilt {
         out.push_str(
-            "\n`ratatoskr packs install` builds the hub's grammars (it needs git, the network and a C compiler); the hub parses with them from its next start",
+            "\n`ratatoskr packs install` builds the hub's grammars (it needs git, the network and a C compiler); a running hub is told to read them (`search/packs-reload`) and parses with them at once",
         );
     }
     out

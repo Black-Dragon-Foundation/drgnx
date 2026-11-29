@@ -44348,6 +44348,25 @@
       "classes": [
         "user"
       ],
+      "doc": "read the installed grammars and fetched packs again and parse with them from now on; true when the parser set changed (the code indexes parse their files again); the user's, never an MCP tool's",
+      "name": "search/packs-reload",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Params of a method that takes none: any keys are dropped (and listed in `ignored`).",
+        "title": "Empty",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "boolean",
+        "type": "boolean"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "pause a root's index (or every root's with all): the batch in flight finishes, then tier 2 holds until resume; kept across restarts and changes; the user's, never an MCP tool's",
       "name": "search/pause",
       "params": {

@@ -127,6 +127,33 @@ fn a_store_parsed_without_a_grammar_is_stale_once_the_grammar_is_built() {
     })
 }
 
+/// Two holders in one process parse differently (no process-wide set), a replaced set is the one every later pass reads,
+/// and a holder built again from the same files has the same set (a restart is the same answer): `Replaced` says whether
+/// the set moved, and a set a pass took before the replace keeps its own answer.
+#[test]
+fn two_parser_sets_answer_differently_in_one_process() {
+    let (a, b) = (Parsers::new(built()), Parsers::text_only());
+    assert_ne!(a.current().stamp(), b.current().stamp());
+    let held = a.current();
+    let before = held.stamp().to_owned();
+    let same = a.replace(built());
+    assert!(!same.moved(), "the same files are the same set");
+    let moved = a.replace(ParserSet::text_only());
+    assert!(moved.moved());
+    assert_eq!(
+        held.stamp(),
+        before,
+        "a pass in flight keeps the set it took"
+    );
+    assert_eq!(a.current().stamp(), b.current().stamp());
+    let again = Parsers::new(built());
+    assert_eq!(
+        again.current().stamp(),
+        built().stamp(),
+        "a restart reads the same set"
+    );
+}
+
 /// The stamp is a hash of the packs, the grammars' availability and the version of the language rules
 /// ([`hrafn::files::LANG_RULES`]): the same for the same files, in two sets, and a hash of 64 hex digits.
 #[test]

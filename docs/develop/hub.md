@@ -1629,6 +1629,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/export` | user | `{all_trees?: boolean, branch?: string, history?: boolean, out?: AbsPath, root: AbsPath}` | `{keys: natnum, path: AbsPath, sha256: string, warning: string}` | yes |
 | `search/extra-gpus` | user | `{answer: "use" \| "dismiss"}` | `{changed: boolean, gpus: [string]}` | yes |
 | `search/forget-pin` | user | `{provider: string}` | `boolean` | yes |
+| `search/packs-reload` | user | `{}` | `boolean` | yes |
 | `search/import` | user | `{file: AbsPath, keep_all?: boolean, root?: AbsPath}` | `ImportAnswer` | yes |
 | `search/index` | user | `{now?: boolean, rebuild?: boolean, root: AbsPath}` | `{started: boolean}` | yes |
 | `search/list` | user | `{}` | `{roots: [RootInfo]}` | no |
@@ -3238,6 +3239,10 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
   next request.
 - `search/forget-pin {provider}` → whether a pin was kept: the `vectors` provider's pinned certificate is forgotten
   (its `kv` row deleted: `gateway::kv_del`).
+- `search/packs-reload {}` → whether the parser set changed: the lock, `active.eld` and the grammar libraries are read
+  again and the hub's `Parsers` holder takes the new set (each store reads it at its next pass, and its language stamp
+  makes that pass parse again). Nothing watches the packs: `ratatoskr packs install` calls this itself, and a hub not
+  running reads them at start.
 - **Spend.** Embeds are spend and lookups are free (MP-9): each `/v1/embed` this hub serves is a `spend` row with
   provider and agent `embed-serve`, and each request of texts to a trusted remote one under the remote's provider id
   (agent `hrafn`). Both through the gateway's ledger (`Gate::ledger`, `WorkLedger`), with the model's id; the protocol

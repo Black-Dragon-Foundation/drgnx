@@ -2258,6 +2258,24 @@ impl Hub {
         })
     }
 
+    /// `search/packs-reload`: the lock, `active.eld` and the grammar libraries read again, and the hub's parser set
+    /// replaced by what they name now (the only way a running hub takes new packs: nothing watches them). Whether the
+    /// set parses differently: each store's language stamp then differs, so its next pass parses its files again.
+    async fn packs_reload(&self) -> Result<bool, Error> {
+        let dirs = self.dirs()?;
+        let env = dirs.env.clone();
+        let next = crate::clock::blocking(move || crate::parse_worker::load(&env))
+            .await
+            .map_err(internal)?;
+        let replaced = dirs.parsers.replace(next);
+        tracing::info!(
+            before = %replaced.before,
+            after = %replaced.after,
+            "search: the parser set was reloaded"
+        );
+        Ok(replaced.moved())
+    }
+
     /// `search/forget-pin`: the provider's pinned certificate forgotten (the next answer pins anew).
     async fn forget_pin(&self, front: &Front, p: w::ForgetPinParams) -> Result<bool, Error> {
         let db = front
@@ -2468,6 +2486,7 @@ pub async fn serve(
         Params::SearchStop(p) => hub.manage(front, "stop", p).await.map(|a| json!(a)),
         Params::SearchDelete(p) => hub.delete(front, p).await.map(|a| json!(a)),
         Params::SearchForgetPin(p) => hub.forget_pin(front, p).await.map(|a| json!(a)),
+        Params::SearchPacksReload(_) => hub.packs_reload().await.map(|a| json!(a)),
         Params::EmbedServeStart(p) => hub.serve_start(front, p).await.map(|a| json!(a)),
         Params::EmbedServeStop(_) => Ok(json!(hub.serve_stop().await)),
         Params::EmbedServeToken(_) => hub.serve_token().await.map(|a| json!(a)),

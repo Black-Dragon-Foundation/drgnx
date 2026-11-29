@@ -423,6 +423,7 @@ params! {
     SearchStop(search::ManageParams),
     SearchDelete(search::DeleteParams),
     SearchForgetPin(search::ForgetPinParams),
+    SearchPacksReload(Empty),
     EmbedServeStart(search::ServeStartParams),
     EmbedServeStop(Empty),
     EmbedServeToken(Empty),
