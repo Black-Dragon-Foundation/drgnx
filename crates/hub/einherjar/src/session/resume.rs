@@ -533,6 +533,15 @@ impl SessionCell {
             }
             None => None,
         };
+        // `RATATOSKR_TEST_RESTORE_DELAY_MS` (test-hooks): the restore comes that late, as on a loaded machine, while the
+        // session's socket already serves
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) = std::env::var("RATATOSKR_TEST_RESTORE_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         // the ask it goes on under: its last user message (a worker has none: it takes the ask that dispatched it),
         // told before the session can write (its first prompt, and what its jobs wake it with, come after this)
         s.asks.restoring(&sid);

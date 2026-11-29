@@ -343,6 +343,39 @@ fn a_task_still_running_after_the_settle_is_named_busy() {
     });
 }
 
+/// A worker held by a blocking call never parks, and the worker that runs the settle parks between its looks, which
+/// wakes the settle each time: the limit still ends it, and the workers that never parked are named.
+#[test]
+fn a_settle_ends_at_its_limit_while_a_worker_never_parks() {
+    on_virtual(async {
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let _blocker = spawn_untracked("test:blocker", async move {
+            annall::done(held.recv(), "recv");
+        });
+        let settle = spawn_untracked("test:settle", settle_real(ms(100), &[]));
+        let out = real_timeout(Duration::from_secs(2), settle).await;
+        hold.send(()).unwrap();
+        let settled = out.expect("the settle ends at its limit").unwrap();
+        assert_eq!(settled.busy, [WORKERS_BUSY]);
+    });
+}
+
+/// The same for an advance: it ends after [`BUSY_AFTER`], and names the workers that never parked.
+#[test]
+fn an_advance_ends_at_its_limit_while_a_worker_never_parks() {
+    on_virtual(async {
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let _blocker = spawn_untracked("test:blocker", async move {
+            annall::done(held.recv(), "recv");
+        });
+        let moved = spawn_untracked("test:advance", advance(Duration::ZERO));
+        let out = real_timeout(BUSY_AFTER * 2, moved).await;
+        hold.send(()).unwrap();
+        let advanced = out.expect("the advance ends at its limit").unwrap();
+        assert_eq!(advanced.busy, [WORKERS_BUSY]);
+    });
+}
+
 #[test]
 fn a_task_woken_by_another_tasks_real_wait_is_waited_for() {
     // Pattern B: a job's watcher leaves its real wait and tells a subscriber over a channel (a job's end waking its

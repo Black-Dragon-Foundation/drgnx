@@ -295,6 +295,11 @@ pub struct Advanced {
 #[cfg(feature = "test-hooks")]
 pub const BUSY_AFTER: Duration = Duration::from_secs(5);
 
+/// The name a settle or an advance gives in `busy` when its limit passed while a runtime worker never parked (a
+/// blocking call on a worker, a task outside the clock that keeps one running): no task of the clock is the cause.
+#[cfg(feature = "test-hooks")]
+pub const WORKERS_BUSY: &str = "runtime workers that do not park";
+
 /// The virtual clock, from now on, for the whole process (`serve --test-clock`, before any task starts).  Once.
 #[cfg(feature = "test-hooks")]
 pub fn install_virtual() {
