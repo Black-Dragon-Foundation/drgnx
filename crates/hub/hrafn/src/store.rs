@@ -239,6 +239,9 @@ impl Reader {
 pub struct CodeStore {
     store: Option<Store>,
     reader: Reader,
+    /// The store thread's one writer: only `snapshot.rs` and its children can call it (the type's methods are private
+    /// there), so no other module writes a row.
+    pub(crate) writer: crate::snapshot::Writer,
     memo: crate::memo::Shared,
     /// The published snapshot, the read pool and the settings of the reads (`reads.rs`).
     shared: Arc<crate::reads::Shared>,
@@ -339,6 +342,7 @@ impl CodeStore {
         let shared = Arc::new(crate::reads::Shared::open(path)?);
         Ok(CodeStore {
             store: Some(store),
+            writer: crate::snapshot::Writer::new(handle.clone()),
             reader: Reader(handle),
             memo: Default::default(),
             shared,
@@ -430,12 +434,6 @@ impl CodeStore {
     /// The store's reads (closures on the store thread, read-only).
     pub fn handle(&self) -> &Reader {
         &self.reader
-    }
-
-    /// The store thread's writes: the one writer's (`snapshot.rs`, the corpus) and tier 1's own rows (`state.rs`:
-    /// `dirty`, `key_state`, the pass's state). Nothing else writes.
-    pub(crate) fn writer(&self) -> &Handle {
-        &self.reader.0
     }
 
     /// The published snapshot and the read pool (`reads.rs`).

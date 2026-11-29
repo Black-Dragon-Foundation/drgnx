@@ -304,23 +304,9 @@ pub(crate) async fn pass(
     caches: &[&VectorCache],
     pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
-    let before: i64 = store
-        .handle()
-        .read(|c| {
-            let v = c.query_row("pragma cache_size", [], |r| r.get(0))?;
-            c.pragma_update(None, "cache_size", -i64::from(TIER1_CACHE_KIB))?;
-            Ok(v)
-        })
-        .await?;
+    let before = store.pass_cache(TIER1_CACHE_KIB).await?;
     let out = refresh_files(store, listed, read, caches, pass).await;
-    store
-        .handle()
-        .read(move |c| {
-            c.pragma_update(None, "cache_size", before)?;
-            c.execute_batch("pragma shrink_memory")?;
-            Ok(())
-        })
-        .await?;
+    store.pass_cache_end(before).await?;
     out
 }
 
