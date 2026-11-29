@@ -431,7 +431,7 @@ fn run(git: &Git, args: &[&str]) -> villa::Result<(bool, String, String)> {
     Ok((
         o.status.success(),
         String::from_utf8_lossy(&o.stdout).trim_end().to_string(),
-        o.stderr.trim_end().to_string(),
+        o.stderr_text().trim_end().to_string(),
     ))
 }
 

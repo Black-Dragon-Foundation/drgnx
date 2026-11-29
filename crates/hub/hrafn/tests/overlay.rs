@@ -15,7 +15,11 @@ use std::path::{Path, PathBuf};
 
 fn git_out(dir: &Path, args: &[&str]) -> String {
     let o = crate::gitfx::out(dir, args);
-    assert!(o.status.success(), "git {args:?}: {}", o.stderr.trim());
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        o.stderr_text().trim()
+    );
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 

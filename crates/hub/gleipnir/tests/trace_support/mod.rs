@@ -456,7 +456,7 @@ pub fn run(child: Spawned) -> draugr::Output {
         draugr::Output {
             status,
             stdout,
-            stderr: child.stderr_tail(),
+            stderr: child.stderr_tail().into_bytes(),
         }
     })
 }

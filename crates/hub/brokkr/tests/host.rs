@@ -827,7 +827,7 @@ fn a_fault_outside_wasm_still_reaches_the_hubs_handler() {
         Some(42),
         "{:?}\n{}",
         out.status,
-        out.stderr
+        out.stderr_text()
     );
 }
 
@@ -916,7 +916,7 @@ fn a_handled_signal_on_any_thread_leaves_the_host_running() {
         Some(42),
         "{:?}\n{}",
         out.status,
-        out.stderr
+        out.stderr_text()
     );
 }
 

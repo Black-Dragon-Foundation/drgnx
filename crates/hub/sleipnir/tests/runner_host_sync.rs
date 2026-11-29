@@ -53,7 +53,7 @@ fn user_git(dir: &Path, args: &[&str]) -> String {
     spec.args.extend(args.iter().map(std::ffi::OsString::from));
     spec.cwd = Some(dir.to_path_buf());
     let out = draugr::run(spec, TOOL_LIMIT).unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", out.stderr);
+    assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 

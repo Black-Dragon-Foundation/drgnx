@@ -182,7 +182,10 @@ fn run(spec: draugr::Spec, what: &str) -> villa::Result<()> {
     if out.status.success() {
         return Ok(());
     }
-    Err(villa::Error::internal(format!("{what} failed ({})", out.status)).with_detail(out.stderr))
+    Err(
+        villa::Error::internal(format!("{what} failed ({})", out.status))
+            .with_detail(out.stderr_text()),
+    )
 }
 
 /// DIR and everything in it removed; a folder that is not there is already clear.

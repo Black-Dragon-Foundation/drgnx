@@ -274,7 +274,7 @@ fn git_names(root: &Path) -> io::Result<Vec<String>> {
     if !out.status.success() {
         return Err(io::Error::other(format!(
             "git ls-files: {}",
-            out.stderr.trim()
+            out.stderr_text().trim()
         )));
     }
     Ok(out

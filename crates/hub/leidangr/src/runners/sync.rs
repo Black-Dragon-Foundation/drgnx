@@ -38,7 +38,7 @@ fn git_out<S: AsRef<OsStr>>(git: &Git, what: &str, args: &[S]) -> villa::Result<
         Err(villa::Error::invalid(format!(
             "git ({what}) exited {}: {}",
             out.status.code().unwrap_or(-1),
-            out.stderr.trim_end()
+            out.stderr_text().trim_end()
         )))
     }
 }

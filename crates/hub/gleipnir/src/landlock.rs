@@ -1475,7 +1475,7 @@ mod tests {
         )
         .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = &out.stderr;
+        let stderr = &out.stderr_text();
         assert!(
             out.status.success() && stdout.contains("test result: ok. 1 passed"),
             "child {name}: {:?}\n{stdout}\n{stderr}",

@@ -3,16 +3,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
-use std::process::ExitStatus;
 use std::time::Duration;
 
-/// What a tool printed and how it ended: its stdout, and the tail of its stderr.
-#[derive(Debug)]
-pub struct Output {
-    pub status: ExitStatus,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-}
+/// What a tool printed and how it ended: draugr's, the one `Output`.
+pub use draugr::Output;
 
 /// The variables a tool is given from the runner's own environment: where to find programs and the user's session
 /// bus and runtime folder (`systemctl --user`, rootless podman), and the locale.
@@ -80,11 +74,7 @@ pub fn limited<S: AsRef<OsStr>>(
         ));
     }
     match draugr::run(spec(program, args, env), limit) {
-        Ok(o) => Ok(Output {
-            status: o.status,
-            stdout: o.stdout,
-            stderr: o.stderr.into_bytes(),
-        }),
+        Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
             "{name} took longer than {}s",
             limit.as_secs()

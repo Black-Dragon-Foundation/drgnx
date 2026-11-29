@@ -29,7 +29,7 @@ fn at_pin(repo: &Path, path: &str) -> String {
     assert!(
         o.status.success(),
         "{path} at {USAGES_PIN}: {} (the pin must be in this checkout's history)",
-        o.stderr.trim()
+        o.stderr_text().trim()
     );
     String::from_utf8(o.stdout).unwrap()
 }

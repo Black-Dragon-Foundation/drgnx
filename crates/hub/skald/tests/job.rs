@@ -55,7 +55,7 @@ fn run_git(dir: &Path, args: &[&str]) -> draugr::Output {
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = run_git(dir, args);
-    assert!(out.status.success(), "git {args:?}: {}", out.stderr);
+    assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
