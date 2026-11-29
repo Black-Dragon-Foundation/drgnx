@@ -301,7 +301,7 @@ Every timer of the hub and every reading of its time go through `ratatoskr/src/c
 moves the next ones), and `spawn(origin, future)`, which names a task (`"module:what"`). In a release build each is
 tokio's or std's, inlined. `real_now()` is real time on every clock, for a blocking thread's limit on something outside
 the hub (a podman pull); `real_interval(period)` ticks on real time on every clock, for watching something outside
-the hub (the `--parent-pid` process). The session's update throttle (`EMIT_EVERY`, 50 ms), its Stop timers (`STOP_ANSWER`, the
+the hub (the `--parent-pid` process). The session's Stop timers (`STOP_ANSWER`, the
 close when idle), a move's wait, a connection's `STUCK_AFTER` and flush, and a job's time box and stop all read it,
 and so does every other timer: the hub's tick loops (sessions, delivery, schema, runner, supervisor, manager, idle),
 the debounces, the paced reads, the accept back-off, the sandbox probe's limits and the stored timestamps. A `Delay`
@@ -484,10 +484,10 @@ Snapshots and transcript entries travel as **JSON objects** ("Records 2" below).
 (agent, from, to, why), `budget` (job, spent, budget); from jobs `card` (id, job, task, kind, title), `job` (id: its status, tasks or open cards changed) and `fallback` (job, task,
 agent, from, to, why); from sessions `agent` (id, seq, session — the snapshot) and
 `agent-entries` (id, seq, entries: [[index, Entry]…], the entries new or changed since the last time — entries change
-in place: chunks appended, tool calls updated), at most one of each per session per 50 ms; `events` (below).
+in place: chunks appended, tool calls updated), changes that come while one is sent make one more, not one each; `events` (below).
 
 **Who gets what.** `agent` goes to every subscribed connection, and carries no tool call's `rawInput` (a permission
-request's tool call included). A connection gets a session's snapshots at once (at most one per 50 ms) only while it
+request's tool call included). A connection gets a session's snapshots at once only while it
 shows the session (it subscribed to its entries); for every other session it gets at most 30 snapshots a second on the
 hub's clock, and when that is reached only the latest state of each session waits for the next second. The snapshot's
 `turns` counts the turns the hub process started for the session, so an editor that saw it rise with no `busy` in
@@ -912,9 +912,12 @@ job still runs. A session waiting on a job is not free for a delivery.
 cell's all come from `life::waiting_on` and `life::status_of` over the row, the core and the running jobs. A hold only a
 job's result lifts (the hub's own Stop of a turn that waited on it, `Hold::lifted_by_wake`) waits on the job while one
 runs; any other hold is the user's. What editors are told is the cell's job, not a transition: the cell's publisher looks
-again at every change of the session's life or of what its snapshot shows, sends the pair at most once per 50 ms, never
-moves the row's version, and works with a process (`Session::emit`) or without one (the cell's snapshot), so a close, an
-exit or a job's end is told too. A first start that fails releases the session's MCP socket (`open_with`'s error path).
+again at every change of the session's life or of what its snapshot shows, sends the pair (what changes while one is sent makes one
+more, not one each), never moves the row's version, and works with a process (`Session::emit`) or without one (the cell's snapshot), so a close, an
+exit or a job's end is told too. A first start that fails releases the session's MCP socket (`open_with`'s error path). A job's start or end reaches the
+cell from the job store's publish point: every commit sends the store's version (`Store::publish_to`, `Live::changes`), and
+`wake::watch` tells the cells of the sessions whose running jobs it moved (the change bus replaces this one door); the
+session keeps no job-wait state of its own.
 
 **One turn core per session, across launches** (the cell owns it, `SessionCell::core`; each process's `State` shares
 it). The queue, the holds and the turn live there and only there. With no process (closed, exited, detached, a launch

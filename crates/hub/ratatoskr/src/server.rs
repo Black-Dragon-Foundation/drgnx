@@ -273,6 +273,11 @@ pub async fn run(args: ServeArgs) -> Exit {
         "wake:run",
         crate::agents::wake::run(front.clone(), front.core.exec.subscribe()),
     );
+    // the job store's commits tell the cells of the sessions whose jobs they moved
+    crate::clock::spawn(
+        "wake:watch",
+        crate::agents::wake::watch(front.clone(), front.core.exec.live().changes()),
+    );
     // a task's session's job is that task's evidence once it ends; until the watcher has taken an end, the job is
     // still busy in its tree for the gates (exec's `settling`)
     front.core.exec.settling();

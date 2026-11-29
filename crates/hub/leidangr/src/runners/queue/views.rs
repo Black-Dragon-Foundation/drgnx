@@ -10,6 +10,11 @@ impl Queue {
         saman::lock(&self.check_cb).push(cb);
     }
 
+    /// Every commit to the job store sends the store's version on TX ([`jb::Store::publish_to`]).
+    pub fn on_job_change(&self, tx: tokio::sync::watch::Sender<u64>) {
+        self.lock().store.publish_to(tx);
+    }
+
     /// The checks that ended and were not told yet (the store's outbox), told to their callbacks and returned, then
     /// acknowledged: one that dies between is told again at the next start. A stage's log is the job's own.
     pub fn take_check_ends(&self) -> Vec<runstav::methods::runners::CheckEnded> {

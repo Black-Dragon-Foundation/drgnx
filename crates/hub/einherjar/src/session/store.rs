@@ -139,6 +139,69 @@ pub async fn write(
     .await
 }
 
+/// What a start records of a session ([`record`]).
+pub struct Record {
+    pub sid: String,
+    pub name: String,
+    pub profile: String,
+    pub role: String,
+    pub cwd: String,
+    pub task: Option<String>,
+    pub job: Option<String>,
+    pub acp: String,
+    pub enforced: bool,
+    pub parent: Option<String>,
+    pub at: f64,
+}
+
+/// REC kept as its session's row: an upsert, not a replace (the row keeps what others set on it, such as the machine the
+/// user moved it to, and its life).
+pub async fn record(db: &urdr::Handle, rec: Record) -> Result<(), urdr::Error> {
+    db.write(move |c| {
+        c.execute(
+            "insert into asession(sid, name, profile, role, cwd, task, job, acp, enforced, parent, at) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) on conflict(sid) do update set \
+             name = excluded.name, profile = excluded.profile, role = excluded.role, cwd = excluded.cwd, \
+             task = excluded.task, job = excluded.job, acp = excluded.acp, enforced = excluded.enforced, \
+             parent = excluded.parent, at = excluded.at",
+            (
+                rec.sid,
+                rec.name,
+                rec.profile,
+                rec.role,
+                rec.cwd,
+                rec.task,
+                rec.job,
+                rec.acp,
+                i64::from(rec.enforced),
+                rec.parent,
+                rec.at,
+            ),
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// SID's recorded role is ROLE (the user made it a manager).
+pub async fn set_role(db: &urdr::Handle, sid: &str, role: &str) -> Result<(), urdr::Error> {
+    let (s, r) = (sid.to_owned(), role.to_owned());
+    db.write(move |c| Ok(c.execute("update asession set role = ?2 where sid = ?1", (s, r))?))
+        .await?;
+    Ok(())
+}
+
+/// The rows of a session that never started, gone: its row and its delegation.
+pub async fn delete_session(db: &urdr::Handle, sid: &str) -> Result<(), urdr::Error> {
+    let s = sid.to_owned();
+    db.write(move |c| {
+        c.execute("delete from delegation where sid = ?1", [&s])?;
+        c.execute("delete from asession where sid = ?1", [&s])?;
+        Ok(())
+    })
+    .await
+}
+
 /// What SID's end leaves behind in `runtime.db`, gone in one transaction: its delegation and the wakes of its jobs (its
 /// row stays, the tombstone).
 pub async fn end_rows(db: &urdr::Handle, sid: &str) -> Result<(), urdr::Error> {

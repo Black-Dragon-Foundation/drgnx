@@ -50,6 +50,24 @@ pub struct Change {
     pub entities: Vec<String>,
 }
 
+/// The commits not yet taken ([`Store::take_changes`]), and the one door a subscriber hears them by: the store's version
+/// after each commit, sent once the commit is made ([`Store::subscribe`]). A watch, so a subscriber that is slow reads the
+/// latest version and a commit never waits for it; it reads the store for what changed.
+#[derive(Default)]
+pub struct Changes {
+    list: Vec<Change>,
+    tx: Option<tokio::sync::watch::Sender<u64>>,
+}
+
+impl Changes {
+    fn push(&mut self, c: Change) {
+        if let Some(tx) = &self.tx {
+            tx.send_replace(c.version);
+        }
+        self.list.push(c);
+    }
+}
+
 /// The store's version after one more commit (in the commit's own transaction TX).
 fn bump(tx: &urdr::Connection) -> villa::Result<u64> {
     tx.execute(
@@ -67,7 +85,7 @@ fn bump(tx: &urdr::Connection) -> villa::Result<u64> {
 /// a command's kept outcome) is run with it, in the same transaction. With none, nothing is bumped or published and
 /// INSIDE sees the current version. Returns the version.
 pub(super) fn commit(
-    changes: &mut Vec<Change>,
+    changes: &mut Changes,
     tx: urdr::Transaction<'_>,
     ids: &[String],
     inside: impl FnOnce(&urdr::Connection, u64) -> villa::Result<()>,
@@ -208,7 +226,13 @@ impl Store {
 
     /// The changes committed since the last call, in order; each is published once, after its commit.
     pub fn take_changes(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.changes)
+        std::mem::take(&mut self.changes.list)
+    }
+
+    /// Every commit from now on sends the store's version on TX, once it is made: the publish point's one subscriber door
+    /// (data-flow design §8.5; the change bus takes this place when it lands).
+    pub fn publish_to(&mut self, tx: tokio::sync::watch::Sender<u64>) {
+        self.changes.tx = Some(tx);
     }
 
     /// EV happens to job ID, as the command CMD. A duplicate of `(actor, req)` returns the first outcome. With EXPECT (the
