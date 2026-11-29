@@ -581,19 +581,8 @@ fn expires_at(text: &str, now: f64) -> villa::Result<f64> {
     if let Ok(secs) = text.parse::<f64>() {
         return Ok(secs);
     }
-    let (n, unit) = text.split_at(text.len().saturating_sub(1));
-    let n: f64 = n
-        .parse()
-        .map_err(|_| bad())
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let unit = match unit {
-        "s" => 1.0,
-        "m" => 60.0,
-        "h" => 3600.0,
-        "d" => 86400.0,
-        _ => return Err(bad()),
-    };
-    Ok(now + n * unit)
+    let span = stund::parse_duration(text).ok_or_else(bad)?;
+    Ok(now + span.as_secs_f64())
 }
 
 fn absolute(p: &Path, cwd: &Path) -> String {
