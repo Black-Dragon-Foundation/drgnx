@@ -6838,11 +6838,11 @@ dependencies = [
 name = "saman"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "stund",
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-subscriber",
  "villa",
 ]
 
