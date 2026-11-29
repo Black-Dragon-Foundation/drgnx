@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -333,6 +333,7 @@ async fn download(
             .join(version)
             .join(platform)
             .join(url.rsplit('/').next().unwrap_or(url));
+        use std::io::Read;
         let mut src = File::open(&path).map_err(|e| io_err(&path, e))?;
         let mut buf = vec![0u8; 64 * 1024];
         loop {
