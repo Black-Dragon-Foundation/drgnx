@@ -2353,12 +2353,14 @@ impl Inner {
     async fn until_missing(self: &Arc<Self>, due: Option<Duration>) {
         let end = due.map(|d| clock::now() + d);
         loop {
-            let watched = saman::lock(&self.events).is_some();
+            // read twice: here only to choose how long to wait, after the wait for whether to take events (a watcher
+            // set while this waited has events a wake's round must take)
+            let watching = saman::lock(&self.events).is_some();
             let left = end.map(|e| e.saturating_duration_since(clock::now()));
             if left.is_some_and(|l| l.is_zero()) {
                 return;
             }
-            let poll = match (watched, left) {
+            let poll = match (watching, left) {
                 (true, Some(l)) => Some(l.min(SAVE_DEBOUNCE)),
                 (true, None) => Some(SAVE_DEBOUNCE),
                 (false, l) => l,
@@ -2375,6 +2377,7 @@ impl Inner {
                     true
                 }
             };
+            let watched = saman::lock(&self.events).is_some();
             if watched {
                 match self.take_events().await {
                     Ok(Some(due)) => match self.refresh_locked(Some(due_cause(&due)), None).await {
