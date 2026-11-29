@@ -2242,7 +2242,24 @@ fn a_sessions_machine_comes_back_after_a_restart() {
         .unwrap();
         let (q, _rx) = test_queue(dir.path(), Some(db.clone()), true);
         two_runners(&q, 100);
+        // the hub keeps the word with the session's row (the sessions' store); the test is that store here
+        let told: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let sink = told.clone();
+        q.keep_machines_with(Arc::new(move |sid, machine| {
+            saman::lock(&sink).push((sid.to_owned(), machine.to_owned()));
+        }));
         q.prefer("s1", Machine::Runner("r2".into())).unwrap();
+        let kept = saman::lock(&told).clone();
+        for (sid, machine) in kept {
+            db.write(move |c| {
+                Ok(c.execute(
+                    "update asession set machine = ?2 where sid = ?1",
+                    (sid, machine),
+                )?)
+            })
+            .await
+            .unwrap();
+        }
         q.flush().await;
         let (again, _rx2) = test_queue(dir.path(), None, true);
         again.restore_kept(kept(&db).await);

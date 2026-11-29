@@ -945,8 +945,7 @@ impl Runner {
                 exec_root: root.clone(),
                 local: LocalRunner::new(hooks.admission, &root),
                 db: hooks.runtime.clone(),
-                // `<state>/hub/runtime.db`, beside `exec`: the hub migrated it before the runner opens
-                store: root.with_file_name("runtime.db"),
+                store: crate::runners::job::store::file_beside(&root),
             });
             queue.on_job_change(self.live.changes.clone());
             // jobs in slices (systemd) count what their slices use; admitting by count reads nothing

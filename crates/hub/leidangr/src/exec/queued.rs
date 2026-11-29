@@ -227,7 +227,9 @@ impl Inner {
         let spec = Self::confine(spec)?;
         let id = self.new_id();
         let dir = self.dir(&id);
-        std::fs::create_dir_all(&dir).map_err(|e| setup(format!("{}: {e}", dir.display())))?;
+        crate::disk::make_dirs(&dir)
+            .await
+            .map_err(|e| setup(format!("{}: {e}", dir.display())))?;
         if let Some((f, snap)) = &facts {
             annall::done(
                 eitri::fs::write(dir.join(FACTS), serde_json::to_vec(f).unwrap_or_default()),
@@ -263,7 +265,7 @@ impl Inner {
             }
             if r.is_err() {
                 self.queue.release(&id);
-                annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
             }
             return r.map(|()| id);
         }
@@ -273,7 +275,7 @@ impl Inner {
         let who = self.who(&spec).await;
         if let Err(e) = self.enqueue(&id, &spec, &who) {
             saman::lock(&self.admit).owned.remove(&id);
-            annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+            annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
             return Err(e);
         }
         gap(&self);
@@ -308,7 +310,7 @@ impl Inner {
             return Ok(id);
         }
         if r.is_err() {
-            annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+            annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
             self.pump();
         }
         r.map(|()| id)

@@ -1279,9 +1279,14 @@ pub struct Queue {
     /// What each job here uses (MiB), read at each tick ([`Queue::read_local_use`]); none: the jobs here count as
     /// using nothing beyond their reservations.
     local_use: Mutex<Option<LocalUse>>,
+    /// Told of the machine a session was moved to, to keep it with the session's row ([`Queue::keep_machines_with`]).
+    keep_machine: Mutex<Option<MachineSink>>,
     /// Told of every check that ends ([`Queue::on_check_ended`]).
     check_cb: Mutex<Vec<CheckEndedCb>>,
 }
+
+/// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
+pub type MachineSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// A listener of finished checks.
 type CheckEndedCb = Box<dyn Fn(&runstav::methods::runners::CheckEnded) + Send + Sync>;
@@ -1575,6 +1580,7 @@ impl Queue {
             keys: Arc::default(),
             redact: Mutex::default(),
             local_use: Mutex::default(),
+            keep_machine: Mutex::default(),
             check_cb: Mutex::default(),
         };
         (Arc::new(q), rx)
@@ -2370,6 +2376,12 @@ impl Queue {
     /// Count what each job here uses from now on, as READ says (design §0.3 R2, C1): the hub gives its jobs' slices.
     pub fn read_local_use(&self, read: LocalUse) {
         *saman::lock(&self.local_use) = Some(read);
+    }
+
+    /// The machine a session is moved to is kept with the session's row by KEEP (the sessions' store is not the
+    /// queue's: the hub gives the writer of it).
+    pub fn keep_machines_with(&self, keep: MachineSink) {
+        *saman::lock(&self.keep_machine) = Some(keep);
     }
 
     /// `jobs.wait-limit` from now on, as READ says at each transition (never kept: a change applies at once).

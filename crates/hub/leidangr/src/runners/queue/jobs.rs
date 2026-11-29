@@ -560,14 +560,9 @@ impl Queue {
         drop(st);
         // kept with the session's recorded row, so a hub restart brings it back (`kept`); a session with no row is
         // not restored after a restart, and neither is its preference
-        let sid = session.to_owned();
-        self.persist(Box::new(move |c| {
-            c.execute(
-                "update asession set machine = ?2 where sid = ?1",
-                (sid, word),
-            )?;
-            Ok(())
-        }));
+        if let Some(keep) = saman::lock(&self.keep_machine).clone() {
+            keep(session, &word);
+        }
         Ok(())
     }
 

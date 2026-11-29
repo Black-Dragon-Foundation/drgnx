@@ -41,3 +41,50 @@ mod idle {
 
 pub mod exec;
 pub mod runners;
+
+/// What an async caller asks of the disk: each runs on the blocking pool, never on an async worker.
+pub(crate) mod disk {
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    async fn on_pool<T: Send + 'static>(
+        f: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        crate::clock::blocking(f).await.map_err(io::Error::other)?
+    }
+
+    /// DIR and its parents made.
+    pub(crate) async fn make_dirs(dir: &Path) -> io::Result<()> {
+        let dir = dir.to_path_buf();
+        on_pool(move || std::fs::create_dir_all(dir)).await
+    }
+
+    /// DIR and everything under it removed.
+    pub(crate) async fn remove_tree(dir: &Path) -> io::Result<()> {
+        let dir = dir.to_path_buf();
+        on_pool(move || std::fs::remove_dir_all(dir)).await
+    }
+
+    /// The bytes of the file PATH.
+    pub(crate) async fn read(path: PathBuf) -> io::Result<Vec<u8>> {
+        on_pool(move || std::fs::read(path)).await
+    }
+
+    /// The entries of the folder DIR, as their paths and whether each is a folder.
+    pub(crate) async fn folders(dir: &Path) -> io::Result<Vec<(PathBuf, String, bool)>> {
+        let dir = dir.to_path_buf();
+        on_pool(move || {
+            Ok(std::fs::read_dir(dir)?
+                .flatten()
+                .map(|e| {
+                    (
+                        e.path(),
+                        e.file_name().to_string_lossy().into_owned(),
+                        e.file_type().is_ok_and(|t| t.is_dir()),
+                    )
+                })
+                .collect())
+        })
+        .await
+    }
+}
