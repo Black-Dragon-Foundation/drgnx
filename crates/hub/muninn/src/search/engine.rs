@@ -436,7 +436,7 @@ fn port_in(log: &str) -> Option<u16> {
 }
 
 /// One HTTP/1.1 request to the engine on PORT: its status and body; an error when the connection broke.
-async fn http(
+pub(super) async fn http(
     port: u16,
     method: &str,
     path: &str,

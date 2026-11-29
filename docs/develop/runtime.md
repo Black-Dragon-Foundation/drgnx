@@ -1291,6 +1291,7 @@ so one vector serves every repo, clone, branch and worktree that has the text.
 | Table | Holds |
 |---|---|
 | `chunk_vec`, `path_vec` | one quantized vector per key (`key, bits, vec, scale, last_used`): the sign bits, then the int8 values, and their scale (`urdr::graph::search::vec::quantize`) |
+| `meta` `centre` | the mean of the first 256 chunk vectors written (`cache::CENTRE_SAMPLE`), made once per fingerprint: every sign bit, stored or queried, is taken around it (`cache::quantize_around`), and a row that arrives in another source's stored form has its bits taken again from its int8 values. `query::nearest` reads it with the signs and reads the signs again when it changes |
 | `holder` | the repo stores that hold keys: `id` (the store file's stem), the checkout `root`, `live`, `last_refresh` (ms) |
 | `held` | `(holder, kind, key)`: which holder holds which key |
 | `meta` | `urdr`'s table, with `fingerprint` (all 64 hex characters) and its `record` |
@@ -2078,6 +2079,21 @@ hub's clock) without one, and started again, once, when it dies inside a request
   checkout's git, indexes them and asks `find_usages` (a text: the search); every listed definition and site must be
   found, and a miss prints per kind with every answer. A pattern the reference queries miss fails this row rather than
   an agent's search; a new pattern gets a case here. Move the pin only by rewriting the cases' lines and sites at it.
+- **The hand-written set (`hrafn::eval::hand`, `eval/drgnx/hand.jsonl`).** Fifty questions about drgnx's own code, written
+  by hand (none names its file or a path), one stratum `hand`, the history sets' row format: `eval run --set hand` runs
+  it with the same runner, and `eval compare` gates a change on it beside the history questions (it keeps a change from
+  being tuned to how commits are worded). Its rows are frozen: a question whose file moved is replaced by a new id.
+  The test `hand_set` holds the shape (50 rows, every answer a file of the tree, no question names its answer) and
+  scores it on fixture answers; the run that uses the model and the GPU is the user's to start.
+- **The reranker (`hrafn::rerank`, `muninn::search::rerank`).** A cross-encoder over the first 30 hits of the fused
+  list (`rerank::apply` puts them in its order, marks them with the route `rerank`, and leaves the answer alone when it
+  fails). The engine is the embedder's own process kind: `LlamaRerank` posts `llama-server --reranking --pooling rank`'s
+  `/v1/rerank` and reads each document's `relevance_score` by `index`. The install's proof (`rerank::check_installable`)
+  asks a known set of three documents and refuses a model whose scores are all alike (a GGUF without its
+  `tokenizer.chat_template.rerank` scores every pair near zero) or whose first-ranked is not the answering one. The
+  reranker is built and tested on stand-ins, and is **not enabled**: its model's pin and the engine's start need a
+  download, and it becomes a default only if the eval (`hand` and the history sets) shows a significant MRR@10 gain for
+  at most 40 ms.
 - **The eval (`hrafn::eval`, `ratatoskr search eval`).** `eval gen ROOT` makes questions from the project's own history
   (commit subjects without ticket ids, dropping those that name an identifier; the answer is the top-level forms the
   commit changed, found again at HEAD by name) into `crates/hub/hrafn/eval/<project>/{dev,test}.jsonl`, which are

@@ -26,6 +26,7 @@ mod proc;
 pub mod query;
 pub mod rank;
 pub mod refs;
+pub mod rerank;
 pub mod rules;
 pub mod schema;
 pub mod snapshot;

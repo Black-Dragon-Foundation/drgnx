@@ -25,6 +25,7 @@ pub mod packs;
 pub mod power;
 pub mod project;
 pub mod remote;
+pub mod rerank;
 pub mod saved;
 pub mod scope;
 pub mod sources;

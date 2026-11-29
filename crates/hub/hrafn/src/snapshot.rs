@@ -237,6 +237,19 @@ impl CodeStore {
             .await?)
     }
 
+    /// The index's bytes: the postings and the blob rows (the speed gate's "index size ≤ 1.5× the source").
+    pub async fn ngram_bytes(&self) -> Result<u64, StoreError> {
+        Ok(self
+            .handle()
+            .read(|c| {
+                let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
+                let post = n("select coalesce(sum(length(ids) + 8), 0) from ngram_post")?;
+                let blobs = n("select coalesce(sum(length(blob) + 16), 0) from ngram_blob")?;
+                Ok((post + blobs).max(0) as u64)
+            })
+            .await?)
+    }
+
     /// The epoch now.
     pub async fn epoch(&self) -> Result<u64, StoreError> {
         Ok(self.handle().read(read_epoch).await?)

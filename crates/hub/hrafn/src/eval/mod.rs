@@ -9,6 +9,7 @@
 //!   answers; this crate has no model.
 
 mod r#gen;
+pub mod hand;
 pub mod history;
 mod metrics;
 pub mod usages;
