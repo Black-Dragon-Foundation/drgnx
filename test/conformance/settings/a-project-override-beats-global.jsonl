@@ -1,6 +1,6 @@
 {"scenario": "settings/a-project-override-beats-global", "requires": ["v1"], "doc": "A project's set is its own: it is kept without touching the global table the gateway serves (precedence project over global over file over default is held by the unit tests), it holds only :scope project settings (a global one, such as the providers, is refused at its name), a bad value is refused with its path, an unknown name is refused, and nothing of a refused set is kept."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"project": "alpha", "overrides": [{"name": "ai.roles", "source": "workspace", "value": [{"role": "chat", "chain": [{"provider": "openrouter", "model": null}]}]}]}}}

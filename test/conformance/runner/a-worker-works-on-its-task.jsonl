@@ -1,6 +1,6 @@
 {"scenario": "runner/a-worker-works-on-its-task", "requires": ["v1", "test-hooks"], "doc": "A plan run's worker is started with its task as the runner names it (JOB#N, no task: prefix); its session entity still gets the works_on link to the task's entity task:JOB#N. Once the worker's first turn is booked (budget/get on the run), the link is in the graph."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--script\", \"$ROOT/w.txt\", \"--log\", \"$ROOT/w.log\"], provider = \"claude\" } }\nagents.routes = { implement = \"mock-claude\" }\n"}
 {"do": "write_file", "path": "$ROOT/w.txt", "text": "say working\n"}

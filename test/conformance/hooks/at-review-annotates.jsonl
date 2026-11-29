@@ -1,6 +1,6 @@
 {"scenario": "hooks/at-review-annotates", "requires": ["v1", "test-hooks"], "doc": "[C] An at-review rule that annotates puts its note into the reviewer's brief: the reviewer's first prompt lists \"Notes from the project's review hooks\" and the note; the review goes on and the task merges."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--script\", \"$ROOT/w.txt\", \"--log\", \"$ROOT/w.log\"], provider = \"claude\" }, mock-gemini = { command = [\"$MOCK\", \"acp\", \"--as\", \"gemini\", \"--script\", \"$ROOT/r.txt\", \"--log\", \"$ROOT/r.log\"], provider = \"gemini\" } }\nagents.routes = { implement = \"mock-claude\", review = \"mock-gemini\" }\n"}
 {"do": "write_file", "path": "$ROOT/plan.md", "text": "# Plan\n\n**Repo:** $ROOT/repo\n\n### Task 1: Add the note\n\n**Role:** implement\n**Red:** none (a note file, no code to test)\n\nAdd note.txt.\n"}

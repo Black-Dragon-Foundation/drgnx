@@ -1,6 +1,6 @@
 {"scenario": "work/an-overlap-shows-on-both-sides-within-1s", "requires": ["v1", "test-hooks"], "doc": "The exit row: two agents on two branches of one repository (the main tree and a git worktree of it) write the same file; within 1 s of hub time one view-model names the overlap edge, each branch's node naming the other in its `overlaps`, an agent's node (its warn flag changed) and the shared file's node. Pattern B on the hub's virtual clock: each turn's last step is the gate for its write, one __test_advance of 250 ms for the delta."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/src && cd $ROOT/work && git init -q -b main && echo one > src/a.rs && git add src/a.rs && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b $ROOT/wt-b"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}

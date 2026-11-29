@@ -1,6 +1,6 @@
 {"scenario": "budget/tree", "requires": ["v1", "test-hooks"], "doc": "A plan limited to 5 usd-est has one approved run (a second is only proposed: a run joins the tree at approval); the run spends 0.01 (the mock's report). budget/tree rooted at the plan lists the plan (state ok) and the run, labelled run 1, whose share of the plan is a number (all of its spend: 1); depth 0 lists the plan alone. Before there was no way to list the scopes, so a budget page could not be drawn."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--script\", \"$ROOT/w.txt\", \"--log\", \"$ROOT/w.log\"], provider = \"claude\" } }\nagents.routes = { implement = \"mock-claude\" }\n"}
 {"do": "write_file", "path": "$ROOT/p.md", "text": "# Plan\n\n**Repo:** $ROOT/repo\n\n### Task 1: Add the note\n\n**Role:** implement\n\nAdd note.txt.\n"}

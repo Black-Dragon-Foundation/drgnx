@@ -71,7 +71,7 @@ fn exists(root: &Path, prefix: &str) -> bool {
 }
 
 /// Whether REL is the file or folder PREFIX, or inside it. A prefix ending in `*` names every path that starts with
-/// the text before it (the schema files `migrate7.rs`, `migrate8.rs`, … as `…/migrate*`).
+/// the text before it (a store's schema files `schema_a.rs`, `schema_b.rs`, … as `…/schema*`).
 pub fn under(rel: &str, prefix: &str) -> bool {
     if let Some(start) = prefix.strip_suffix('*') {
         return rel.starts_with(start);

@@ -1,6 +1,6 @@
 {"scenario": "budget/raise-a-direct-session", "requires": ["v1", "test-hooks"], "doc": "Spec G5: a session of no job reaches its own usd-est limit (0.005; the mock reports 0.01 after its first turn) and is paused with a budget card of no job. budget/raise on that card with a higher limit and resume sets the worker's limit, settles the card as a raise and sends the session the continue: its next prompt is \"Continue.\" (resumed by you), and its turn's spend lands under the new limit."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/w.log\"] } }\n"}
 {"do": "start", "hub": "h"}

@@ -1,6 +1,6 @@
 {"scenario": "editor/frame-names-the-history-version", "requires": ["v1", "test-hooks"], "doc": "A frame of a buffer the edit history tracks names the history document's version (doc_version), not the count the editor's watch sent: 0 at the register, then the version the editor's last batch carried (its drain counter), so the editor can drop a frame made before its last change. Pattern B on the hub's virtual clock: the flush by __test_advance."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q -b main && printf 'l1\\nl2\\nl3\\n' > a.txt && git add a.txt && git -c user.email=t@example.invalid -c user.name=t commit -qm base"], "expect_code": 0}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}
 {"do": "connect", "conn": "c", "hub": "h"}

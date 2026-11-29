@@ -1,6 +1,6 @@
 {"scenario": "hooks/a-managers-hook-card-can-be-answered", "requires": ["v1", "test-hooks"], "doc": "[C] The hook card of a manager's refused merge can be answered: stop withdraws it, and dismiss (the user only) lets that merge through once when the manager merges again."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

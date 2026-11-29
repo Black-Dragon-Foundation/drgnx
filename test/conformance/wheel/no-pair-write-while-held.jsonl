@@ -1,6 +1,6 @@
 {"scenario": "wheel/no-pair-write-while-held", "requires": ["v1", "test-hooks"], "doc": "Gated (B). A paired chat's edit_file waits in the editor's queue when the user takes the wheel: the editor is told to drop that session's queued writes (pair-drop), the door refuses the session from then on (the user holds the wheel), and nothing of the agent's lands after held. Needs the wheel's protocol (agents/wheel/take)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && echo readme > $ROOT/project/README"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

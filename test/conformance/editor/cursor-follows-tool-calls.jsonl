@@ -1,6 +1,6 @@
 {"scenario": "editor/cursor-follows-tool-calls", "requires": ["v1", "test-hooks"], "doc": "An agent's presence follows its tool calls line by line: a running read's line moves with each update (the mock's moves word: one line a second), and the Edit after it, once its step closes, sits on the lines its diff changed with the column after its last inserted character, found in the file's text (rawInput is never read). Pattern B: agents/presence/get is polled for each line; the edit's agent-step is the gate for its entry."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$ROOT/work/mock-moves.txt", "text": "1\n2\n3\n4\n5\n6\n"}
 {"do": "write_file", "path": "$ROOT/work/a.txt", "text": "fn a() {\n    old();\n}\n"}

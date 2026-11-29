@@ -1,6 +1,6 @@
 {"scenario": "search/handoff-done", "requires": ["v1", "test-hooks"], "doc": "Ask an Agent closes the loop: a search's matches handed to a new pair (a mock agent in the checkout, Autonomous) are held in Edit Results while it works; it edits them (read_file, write_file to disk), and search-handoff-state reaches done with every match done and none left; then the file holds the agent's text, and search/edit-doc offers no line of it (it changed on disk since the search) and holds none."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/proj && cd $ROOT/proj && printf 'one needle\\nctx\\ntwo needle\\n' > a.txt && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

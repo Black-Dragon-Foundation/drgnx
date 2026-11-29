@@ -1,6 +1,6 @@
 {"scenario": "editor/unwatched-files-cost-nothing", "requires": ["v1", "test-hooks"], "doc": "Nothing is built for a file no view shows: an agent moving in an unwatched file, and in one whose view was unwatched, makes no agent-buffer frame and builds no frame body (the hub's count, __test_buffer_views, stays at the watch's own). Pattern B on the hub's virtual clock: the moves are gated by agents/presence/get, each flush by __test_advance; with the clock held no flush runs between two advances, so the counts are read right after one."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$ROOT/work/mock-moves.txt", "text": "1\n2\n3\n4\n5\n6\n7\n8\n"}
 {"do": "write_file", "path": "$ROOT/work/other.txt", "text": "x\n"}

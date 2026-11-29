@@ -281,7 +281,7 @@ class = "source"
 db = "work.db"
 tables = ["entity", "entity_hist", "entity_fts", "entity_vec", "entity_vec_skip", "link", "link_stat", "tx", "excise_log", "project_alias", "meta"]
 writers = ["crates/hub/urdr/src/graph/", "crates/hub/urdr/src/open.rs", "crates/hub/urdr/src/migrate.rs"]
-migrations = ["crates/hub/urdr/src/graph/schema.rs", "crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/urdr/src/graph/schema.rs", "crates/hub/norn/src/schema.rs"]
 version = "tx.id, one per committed write transaction"
 restart = "read from the file; the writer thread starts empty"
 
@@ -303,7 +303,7 @@ class = "source"
 db = "work.db"
 tables = ["card"]
 writers = ["crates/hub/norn/src/lifecycle/card.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "tx.id of the graph write that made the card"
 restart = "read from the file"
 
@@ -314,7 +314,7 @@ class = "source"
 db = "work.db"
 tables = ["message"]
 writers = ["crates/hub/norn/src/write/messages.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the row id"
 restart = "read from the file"
 
@@ -325,7 +325,7 @@ class = "source"
 db = "work.db"
 tables = ["event"]
 writers = ["crates/hub/norn/src/write/event.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the row id (the events feed's cursor)"
 restart = "read from the file; a feed resumes from its cursor"
 
@@ -336,7 +336,7 @@ class = "derived"
 db = "work.db"
 tables = ["parsed_file"]
 writers = ["crates/hub/norn/src/parsed.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the file's content hash"
 restart = "rebuilt from the files when the hash differs"
 
@@ -347,7 +347,7 @@ class = "source"
 db = "work.db"
 tables = ["held_copy"]
 writers = ["crates/hub/norn/src/privacy.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the row id"
 restart = "read from the file"
 
@@ -358,7 +358,7 @@ class = "source"
 db = "work.db"
 tables = ["step", "step_detail", "worktree_base"]
 writers = ["crates/hub/norn/src/write/steps.rs", "crates/hub/norn/src/write/work.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the step's key"
 restart = "read from the file; an open step of a lost session is closed"
 
@@ -369,7 +369,7 @@ class = "source"
 db = "work.db"
 tables = ["job"]
 writers = ["crates/hub/norn/src/write/jobs.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the row id"
 restart = "read from the file"
 
@@ -380,7 +380,7 @@ class = "source"
 db = "work.db"
 tables = ["agent"]
 writers = ["crates/hub/norn/src/write/agents.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the row id"
 restart = "read from the file"
 
@@ -391,7 +391,7 @@ class = "source"
 db = "work.db"
 tables = ["spend"]
 writers = ["crates/hub/norn/src/write/spend.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the row id"
 restart = "read from the file"
 
@@ -402,7 +402,7 @@ class = "source"
 db = "work.db"
 tables = ["review_mark"]
 writers = ["crates/hub/norn/src/write/review.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the row id"
 restart = "read from the file"
 
@@ -413,7 +413,7 @@ class = "derived"
 db = "work.db"
 tables = ["forecast_made", "forecast_sample"]
 writers = ["crates/hub/norn/src/forecast/sample.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the runs' version (the last spend row)"
 restart = "rebuilt from the runs and the spend"
 
@@ -424,7 +424,7 @@ class = "source"
 db = "work.db"
 tables = ["kv"]
 writers = ["crates/hub/norn/src/write/meta.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the row's own stamp"
 restart = "read from the file (each key family is to become its owner's table)"
 
@@ -435,7 +435,7 @@ class = "derived"
 db = "work.db"
 tables = ["mirror", "mirror_claim", "mirror_edit"]
 writers = ["crates/hub/stjorn/src/records/mirror.rs"]
-migrations = ["crates/hub/norn/src/migrate*"]
+migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the record's version"
 restart = "rebuilt from the records; a hand edit comes back as a command"
 

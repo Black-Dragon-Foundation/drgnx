@@ -1,6 +1,6 @@
 {"scenario": "rewind/codex-mid-turn-rounds-down", "requires": ["v1", "test-hooks"], "doc": "A Codex turn made two tool calls. A revert to the first of them, once the turn has ended, cannot cut the conversation inside that turn: the conversation is forked at the end of the turn before (the mock's fork keeps one turn), the card says the level is a turn and that the user's message is needed, since the steps of the later turn up to the target go in as a summary with it."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-codex = { command = [\"$MOCK\", \"acp\", \"--as\", \"codex\", \"--state\", \"$ROOT/state\", \"--log\", \"$ROOT/m.log\"], provider = \"codex\" } }\n"}
 {"do": "start", "hub": "h"}

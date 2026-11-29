@@ -1,6 +1,6 @@
 {"scenario": "budget/a-spec-limit-pauses-every-plan", "requires": ["v1", "test-hooks"], "doc": "Spec G1, Q5: a spec's limit pauses every plan under it. Two plan files name one spec (`**Spec:** `path``), and `records import` makes their heads and each plan's `derives` link to the spec's head; one job of each, proposed by the plan's path (the budget chain finds the plan's head by its file, `norn::plan::by_file`); the spec's usd-est limit is 0.015. The first job's mock reports 0.01, under the limit; the second job's 0.01 reaches the spec's limit through run, plan and spec, and both jobs pause, one budget card each. Each worker's second turn is silent past the test, so no run spends more than its first turn."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--script\", \"$ROOT/w.txt\", \"--log\", \"$ROOT/w.log\"], provider = \"claude\" } }\nagents.routes = { implement = \"mock-claude\" }\n"}
 {"do": "write_file", "path": "$ROOT/org/docs/specs/s.md", "text": "# S\n\nThe spec.\n"}

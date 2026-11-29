@@ -1,6 +1,6 @@
 {"scenario": "wheel/an-untracked-file-falls-back-to-the-snapshot", "requires": ["v1", "test-hooks"], "doc": "Gated (B). In a worker's worktree the editor tracks a.txt but not b.txt. While the user holds the wheel they type a line in a.txt (unsaved) and change b.txt on disk outside the editor. The give's message has both: a.txt's line from the edit history since the boundary, and b.txt's change from the step snapshot taken at held (the history does not track it)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && git init -q -b main && echo one > a.txt && echo x > b.txt && git add a.txt b.txt && git -c user.email=t@example.invalid -c user.name=t commit -qm base"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

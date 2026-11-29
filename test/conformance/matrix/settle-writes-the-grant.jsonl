@@ -1,6 +1,6 @@
 {"scenario": "matrix/settle-writes-the-grant", "requires": ["v1", "test-hooks"], "doc": "Settling a browser.web card with session writes, in the user's settle, a matrix grant of the session with the card's number, and the same question asked again is allowed with no second card; the session hears the yes. A browser.private card for a LAN literal settled with session/cidr stores the target's /24 on its port in the grant-target wire form the web proxy reads. What makes it fail: a yes that writes no grant (a retry makes a new card), or a width stored in another shape."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "__test_matrix_ask", "params": {"action": "browser.web", "who": {"role": "worker"}, "session": "s1", "facts": {"host": "example.com:443"}}}}

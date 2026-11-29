@@ -1,6 +1,6 @@
 {"scenario": "hooks/annotate-shows-under-the-step", "requires": ["v1", "test-hooks"], "doc": "[C] A rule that annotates `make` adds a `note` entry under the step in the session's transcript (the rule's text, its source), the step goes on (allowed), and the hook row keeps the annotation."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"allow\" }] }\n"}
 {"do": "start", "hub": "h"}

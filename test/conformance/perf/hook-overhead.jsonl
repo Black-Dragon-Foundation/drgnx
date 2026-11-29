@@ -1,6 +1,6 @@
 {"scenario": "perf/hook-overhead", "requires": ["v1", "test-hooks", "perf"], "doc": "What one trivial before-tool hook adds to a permission: 100 turns of one permission request each (an edit the matrix allows), first with no rule subscribed (`permission-bare`), then with one annotating rule on edits (`permission-hooked`). The added cost is the difference of the two p95s; the budget is 5 ms (--perf records every sample, no budget in the row: the gate judges it, pinned with DRGNX_PERF_CPUS=4)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"chat\" }, verdict = \"allow\" }] }\n"}
 {"do": "start", "hub": "h"}

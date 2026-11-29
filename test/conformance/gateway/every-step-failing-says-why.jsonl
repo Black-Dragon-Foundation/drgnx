@@ -1,6 +1,6 @@
 {"scenario": "gateway/every-step-failing-says-why", "requires": ["v1"], "doc": "Task 24: no step of the chain can answer (the first provider's port refuses the connection, the second is not configured): the agent gets 502 api_error whose message names each provider and why (`no provider answered: dead: no answer (…); ghost: not configured`), and no spend row is written for a request nothing answered."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do":"send", "confirm": true,"conn":"c","json":{"id":1,"method":"config/settings","params":{"overrides":[{"name":"ai.providers","source":"row","value":{"dead":{"kind":"anthropic","url":"http://127.0.0.1:1","caps":["chat"],"messages":true}}}]}}}

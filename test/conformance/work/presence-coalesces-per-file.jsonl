@@ -1,6 +1,6 @@
 {"scenario": "work/presence-coalesces-per-file", "requires": ["v1", "test-hooks"], "doc": "The presence model, on the hub's virtual clock: 20 reads of one file inside 100 ms of hub time make one agent-presence event for it, with the latest read's line, and nothing before the 100 ms or after. Pattern B: the turn's last step is the gate for the reads, __test_advance for the event."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}

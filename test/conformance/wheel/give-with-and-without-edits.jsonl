@@ -1,6 +1,6 @@
 {"scenario": "wheel/give-with-and-without-edits", "requires": ["v1", "test-hooks"], "doc": "Gated (B). The user takes an idle worker's wheel (held at once), edits a file and gives it back: the editor is asked to save (wheel-save); a buffer it leaves unsaved refuses the give and the wheel stays held; once nothing is unsaved the user's diff since the held snapshot is the agent's next prompt (labelled wheel:edits), the message queued while held after it. Taken again with nothing changed, the give sends Continue. (wheel:resumed)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && echo one > $ROOT/work/a.txt"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

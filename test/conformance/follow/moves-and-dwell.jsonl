@@ -1,6 +1,6 @@
 {"scenario": "follow/moves-and-dwell", "requires": ["v1", "test-hooks"], "doc": "The follow feed, on the hub's virtual clock: a view follows a session that reads a.txt, greps and reads b.txt at once. a.txt goes at once; the grep's query then goes in the line on a.txt only when the 200 ms throttle ends (a search never switches); b.txt is shown only after the 500 ms dwell, at its line, and nothing goes between. Pattern B: the turn's end is the gate for the moves, __test_advance for the events."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && echo a > $ROOT/work/a.txt && echo b > $ROOT/work/b.txt"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}

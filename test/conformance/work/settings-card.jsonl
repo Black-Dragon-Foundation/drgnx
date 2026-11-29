@@ -1,6 +1,6 @@
 {"scenario": "work/settings-card", "requires": ["v1"], "doc": "Work tracking §5.11: an outside agent's settings_change is a card the user settles, never a refusal and never a write. The card names the agent (class ext), the setting, its old and new value and the reason; nothing is written until the user answers. The user's once proposes the change as the outside agent's own tx (proposed, class ext) and tells the agent; a security setting is refused with no card."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}

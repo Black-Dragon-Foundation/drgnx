@@ -1,6 +1,6 @@
 {"scenario": "clash/sessions-outside-a-run-get-clashes", "requires": ["v1", "test-hooks"], "doc": "Gated (B). Two plain sessions (no plan run) in two worktrees of one repository: B's tree has an uncommitted line at the end of src/a.rs, A's edit appends one there. The clash rules run over a small run state of the two: a clash card with no job, rule conflict, its sides the two sessions, its file src/a.rs, announced as a card event. Pattern B: work/files naming src/a.rs gates A's edit, __test_barrier settles the prediction job."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/src && cd $ROOT/work && git init -q -b main && echo one > src/a.rs && git add src && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b $ROOT/wt-b && echo from-b >> $ROOT/wt-b/src/a.rs"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-sequencer"]}

@@ -1,6 +1,6 @@
 {"scenario": "real-start/local-network-access-smoke", "requires": ["v1", "linux", "real-sandbox", "chromium", "playwright-mcp", "internet"], "doc": "Once, at the gate, with DRGNX_TEST_INTERNET=1: under Autonomous (browser.web allowed) the agent's Playwright MCP opens http://example.com/ through the session's web proxy. It records whether Chromium's Local Network Access blocked the proxied fetch (review B12): drive.out holds TITLE and the page's title, or ERROR and Chromium's reason. A block is a DEFERRED row, not a red: the row only needs cdp-drive to have answered."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "set -e; mkdir -p $ROOT/project $HOME/.local/bin $HOME/.local/share/claude/versions/9.9.9; cp $MOCK $HOME/.local/share/claude/versions/9.9.9/ratatoskr-mock; ln -s $HOME/.local/share/claude/versions/9.9.9/ratatoskr-mock $HOME/.local/bin/ratatoskr-mock"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"ratatoskr-mock\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "env": {"PATH": "$HOME/.local/bin:/usr/bin:/bin"}}

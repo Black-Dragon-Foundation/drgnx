@@ -1,6 +1,6 @@
 {"scenario": "mcp/a-session-without-tracker-tools-lists-16", "requires": ["v1"], "doc": "A profile that turns the tracker tools off (mcp/session tools {tracker: false}) gets the 16 tools of before and the two settings tools every agent has: tools/list has 31 (the four job tools, the report, plan, records, extension, huddle, comment and procedure tools included), and tools/call task_read is the JSON-RPC error -32602 Unknown tool; msession keeps the setting."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "mcp/session", "params": {"agent": "t1", "cwd": "$HOME", "owner": "$HARNESS_PID", "tools": {"tracker": false}}}}

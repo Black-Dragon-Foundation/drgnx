@@ -1,6 +1,6 @@
 {"scenario": "plugins/a-changed-wasm-is-disabled-until-approved", "requires": ["v1"], "doc": "[B] A plugin swapped on disk after the user approved it is `changed` at the next look, a card asks again, and approving the new hash turns it on again. (Nothing is offered to an agent from a changed plugin: Plugins::enabled_for is held by the unit tests.)"}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "write_file", "path": "$ROOT/src/plugin.json", "json": {"name": "alpha", "version": "1.0.0"}}
 {"do": "write_file", "path": "$ROOT/src/plugin.wasm", "text": "wasm-one"}
 {"do": "start", "hub": "h"}

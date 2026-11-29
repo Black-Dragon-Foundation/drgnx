@@ -1,6 +1,6 @@
 {"scenario": "restart/a-killed-hub-brings-a-closed-waiting-session-back-once", "requires": ["v1", "test-hooks"], "doc": "Sessions batch 1, the real-path row: a session that started two jobs is closed idle (agents.close-idle-after, 5 s); the hub is SIGKILLed while it waits and started again on the same root. The session's cell comes back from its row without a launch; both jobs' ends wake it with one relaunch (one session/resume, no new session); a stop then ends it (its last snapshot says user-stop) and agents/list no longer lists it."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && mkfifo $ROOT/gate-a $ROOT/gate-b"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/mock-state\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\nagents.close-idle-after = 5\n"}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_PLAIN_JOBS": "1"}}

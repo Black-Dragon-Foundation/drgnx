@@ -1,6 +1,6 @@
 {"scenario": "budget/raise-resumes-the-scope-that-hit", "requires": ["v1", "test-hooks"], "doc": "Spec G5, Review Focus 2: a worker inside a job reaches its own limit. The plan's usd-est limit is 0.1; the worker's first turn reports 0.01, then its own limit is set to 0.005, so it is reached at once: its job is bound to the worker's scope, so the job pauses with one card on the job about the worker's scope. budget/raise with resume sets the worker's limit, not the run's or the plan's; the job runs again and the worker's next step opens (its next prompt is \"Continue.\")."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--script\", \"$ROOT/w.txt\", \"--log\", \"$ROOT/w.log\"], provider = \"claude\" } }\nagents.routes = { implement = \"mock-claude\" }\n"}
 {"do": "write_file", "path": "$ROOT/p.md", "text": "# Plan\n\n**Repo:** $ROOT/repo\n\n### Task 1: Add the note\n\n**Role:** implement\n\nAdd note.txt.\n"}

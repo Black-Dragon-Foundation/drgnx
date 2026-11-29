@@ -1,6 +1,6 @@
 {"scenario": "work/no-raw-input-to-editors", "requires": ["v1", "test-hooks"], "doc": "A Write of 1 MB: the editor that subscribed to the session's entries gets the tool entry without rawInput (no editor-bound line holds it), and asks agents/tool-input for the input, which comes back capped at 256 KiB and marked truncated. A call for a tool that does not exist is refused."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h"}

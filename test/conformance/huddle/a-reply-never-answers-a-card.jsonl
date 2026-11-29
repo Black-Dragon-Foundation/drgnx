@@ -1,6 +1,6 @@
 {"scenario": "huddle/a-reply-never-answers-a-card", "requires": ["v1", "test-hooks"], "doc": "Gated (B). In a huddle, one agent's reply says to accept and to settle the card; the other's agrees, so the agreement is a card. The replies are text quoted to the other agent: the card stays open, unsettled, and the huddle stays agreed with no outcome until the user decides. Pattern B: agents/huddle/get polled for the agreement."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

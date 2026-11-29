@@ -96,12 +96,11 @@ pub fn card(conn: &Tx, id: i64) -> Result<Option<Card>, CoordError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::DDL;
+    use crate::store::tests::legacy_db;
 
     #[test]
     fn cards_come_newest_first_filtered_by_state_with_their_data() {
-        let c = urdr::Connection::open_in_memory().unwrap();
-        c.execute_batch(DDL).unwrap();
+        let c = legacy_db();
         c.execute_batch(
             "insert into card (id, job, kind, title, data, state, at) values
                (1, 'j', 'ask', 'a', '{\"gate\":true}', 'open', 1), (2, 'j', 'rate', 'b', null, 'settled', 2),

@@ -1,6 +1,6 @@
 {"scenario": "view-model/order-model-before-rows", "requires": ["v1", "test-hooks"], "doc": "A rows map view's model goes before the rows built from it: the subscribe sends view-model (the model an object, a reset: base 0) and the very next line is its view-patch naming that model version; a session that arrives sends the next model and rows that name it (a view-glyphs ask for the session's new characters may come between them, so that order is the unit test model_goes_before_its_rows's). Pattern B on the hub's virtual clock: each event is the gate."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && git init -q -b main && echo one > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}

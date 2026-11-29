@@ -1,7 +1,7 @@
 {"scenario": "settings/a-file-edit-applies-without-a-restart", "requires": ["v1"], "doc": "The hub applies an edit of <config>/settings.toml while it runs, with no restart, no session start and no config/changed: the user's profile joins the built-in ones, a second profile written to the file joins them within seconds, and a file that no longer parses keeps what it last held (both profiles) and tells the problem as a notice."}
 {"do": "root"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { review = { command = [\"claude-agent-acp\"] } }\nai.providers = { work = { kind = \"openai\", url = \"https://llm.example/v1\" } }\n"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}

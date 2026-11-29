@@ -1,6 +1,6 @@
 {"scenario": "agents/v2-initialize-error-falls-back-to-v1", "requires": ["v1", "test-hooks"], "doc": "A profile that asks for ACP v2 whose agent answers the v2 initialize with an error is asked again as v1 on the same connection: the session starts, speaks v1, and says why."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--v2-init-error\"] } }\n"}
 {"do": "start", "hub": "h"}

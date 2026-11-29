@@ -1,6 +1,6 @@
 {"scenario": "panel/drop-forwards", "requires": ["v1", "test-hooks"], "doc": "[C] The user's agents/context-drop, agents/context-pin and agents/compact-preview reach the agent as _drgnx/context/drop, _drgnx/context/pin and _drgnx/compact/preview with its session id; the preview comes back checked against its schema, and an answer with a field of the agent's own is an error, not a result."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-panel = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--panel\", \"context,drop,pin,compact-preview\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

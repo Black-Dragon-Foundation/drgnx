@@ -1,6 +1,6 @@
 {"scenario": "edit-history/consumer-hunks-for-a-branch", "requires": ["v1", "test-hooks"], "doc": "The frozen shape of history/hunks as the Work space and the runners read it: for a worktree's branch, since a record, the files that changed in path order, each with hunks that carry git's four numbers (the @@ line of git diff --unified=0). The second write adds a line after the first, so the hunk after record 1 is one new line at line 2."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

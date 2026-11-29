@@ -1,6 +1,6 @@
 {"scenario": "hooks/before-tool-deny-rm-refuses-and-tells-the-agent", "requires": ["v1", "test-hooks"], "doc": "[C] The deny-rm-hook fixture (a real WASM plugin, installed and approved) refuses the agent's `rm -rf x` at the permission seam: the request is answered with its reject option and no card is made, the refusal is steered into the turn in the hub's words with the hook's quoted, and one hook row of the hub's own records it. The fixtures are built by brokkr's tests (target/plugin-fixtures)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"allow\" }] }\n"}
 {"do": "start", "hub": "h"}
