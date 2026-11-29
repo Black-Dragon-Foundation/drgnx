@@ -410,7 +410,8 @@ it was recorded in, and computes the steps it rests on. `work/conclusions {sessi
 
 ### Machines
 
-`work::machines` keeps the list `machines/list` and the event `machines-changed` carry (types in
+`work::machines` keeps the list `machines/list` answers, and is the owner of the store `machines` on the change bus
+(docs/develop/bus.md): a change of the list is a `bus/change` naming the machines (types in
 `runstav/src/methods/work.rs`).
 
 - `Registry` is pure: `report(r, now)`, `expire(now) -> names`, `set_local(slots)`, `list()`; `local` is always first
@@ -437,7 +438,7 @@ it was recorded in, and computes the steps it rests on. `work/conclusions {sessi
   the usable CPUs less the user's four; never fewer than the queue's jobs running here), the busy ones held by `job`
   (the pool does not say which job). The hub refreshes it, and drops expired reports, on every
   `machines/report` and `machines/list`, and every 2 s (`work::machines::run`, which waits on the clock only, a task named
-  `machines:run` on the hub's clock, so `__test_advance` moves it). `machines-changed` carries the whole list, and only
+  `machines:run` on the hub's clock, so `__test_advance` moves it). A change of the list is one `bus/change` of `machines`, and only
   when it changed. The start seeds the local slots (`work::machines::seed`, once the job runner is open and before
   anything is served), so the slots a hub starts with are its first list, not a change: a quiet hub sends none.
 - The CLI is `ratatoskr machines report --machine M --ttl S [--json FILE|-]` (`machines_cli`): exit 0, 1 on a hub

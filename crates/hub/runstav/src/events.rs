@@ -240,16 +240,6 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "a session's step opened or closed, with its class, stamps and anchors (to subscribers that asked)"
         ),
         event!(
-            "machines-changed",
-            crate::methods::work::MachinesList,
-            "the machines the hub lists changed (a report, an expiry, a local slot): the whole list"
-        ),
-        event!(
-            "runners-changed",
-            crate::methods::runners::Runners,
-            "the runners changed (one added, removed, benched or back in rotation, its trust or state, its load): the whole list"
-        ),
-        event!(
             "runners-telemetry",
             crate::methods::runners::TelemetryBatch,
             "a runner's resource samples and markers for a stream the connection subscribed to (runners/telemetry/subscribe), batched per 16 ms of the runner's clock"
@@ -543,8 +533,6 @@ mod tests {
                     "mirror-state",
                     "records-notice",
                     // agent system part 2
-                    "machines-changed",
-                    "runners-changed",
                     "runners-telemetry",
                     "plugin",
                     "runners/need-keys",

@@ -2,7 +2,7 @@
 //! and the job keys' handover and audit (`runners/keys`, `runners/keys-held`, `runners/audit`; "Runners: keys").
 //! All are the user's alone (the method registry's classes) but `runners/disk`, which an agent may read; the disk's
 //! (`runners/disk`, `runners/reclaim`, `runners/pin`) go to the queue's disk register ("Runners: the disk"). A change
-//! sends `runners-changed` with the whole list and tells the machine registry which runners there are.
+//! publishes one change of `runners` on the bus (naming the runners) and tells the machine registry which runners there are.
 
 use crate::dispatch::Caller;
 use crate::front::Front;
@@ -18,8 +18,6 @@ use runstav::methods::runners::{
 };
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
-use serde_json::json;
-
 fn error(code: ErrorCode, message: impl ToString) -> Error {
     Error {
         code,
@@ -356,7 +354,7 @@ fn map_fact(r: &runstav::methods::runners::Runner) -> vegvisir::RunnerFact {
     }
 }
 
-/// The runners now, sent as `runners-changed` and given to the machine registry.
+/// The runners now, published as one change of `runners` on the bus and given to the machine registry.
 #[cfg(all(unix, not(target_os = "android")))]
 async fn changed(f: &Front) {
     if let Ok(reg) = f.core.runners.get(f)
@@ -368,7 +366,9 @@ async fn changed(f: &Front) {
                 .map(|r| (r.name.clone(), map_fact(r), r.cores))
                 .collect(),
         );
-        f.broadcast("runners-changed", json!(Runners { runners: list }));
+        f.bus.runners.transition(straumr::Delta::Runners {
+            names: list.iter().map(|r| r.name.clone()).collect(),
+        });
     }
 }
 

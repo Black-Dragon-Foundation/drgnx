@@ -1,7 +1,7 @@
 //! The Work space's methods (agent system part 2; `docs/develop/work-space.md`, `docs/guide/work-space.md`).
 //!
 //! Machines: `machines/report` (a user connection tells the hub which slots a machine has and who holds them, for a
-//! time) and `machines/list`; the event `machines-changed` carries the list again when it changed.
+//! time) and `machines/list`; a change of the list is a `bus/change` of the store `machines` (docs/develop/bus.md).
 //!
 //! Conclusions: `work/conclusions` (a session's decisions and findings, with their steps and links).
 //!
@@ -66,7 +66,7 @@ pub struct Machine {
     pub lease_until: Option<f64>,
 }
 
-/// `machines/list`'s answer, and the data of `machines-changed`.
+/// `machines/list`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MachinesList {

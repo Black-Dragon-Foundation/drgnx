@@ -7714,6 +7714,7 @@ dependencies = [
  "stig",
  "stjorn",
  "stofn",
+ "straumr",
  "stund",
  "tempfile",
  "tokio",

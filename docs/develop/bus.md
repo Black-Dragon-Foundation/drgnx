@@ -28,6 +28,12 @@ The graph writer reads what a write changed from SQLite's update hook on its own
 hand: entities by id, every other row as `row:<table>:<rowid>`. A write that touched over 2,000 rows names none; the
 store is registered at the new version and every subscriber resyncs once.
 
+The stores whose truth is the hub's memory (`machines`, `runners`) are `straumr::Volatile` owners: the instance is made when the
+hub starts, so a subscriber of an earlier hub gets one resync, and the version counts changes since. `machines/list` and
+`runners/list` are the reads; the events `machines-changed` and `runners-changed` are gone. Also on the bus:
+`history/<project>` (verdandi: the documents a record wrote), `hrafn/<project>` (the code index's published snapshots) and
+`settings` (what is in effect moved).
+
 An owner registers its store when its file is open (`Bus::register(store, instance, version)`), so a restarted hub serves
 a cursor of the same file again, and a cursor of another file gets one resync. The rings are memory; a restart empties
 them, which a subscriber sees as `bus/resync` with `behind` when the store moved while it was away.
