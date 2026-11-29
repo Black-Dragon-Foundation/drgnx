@@ -230,7 +230,8 @@ impl Default for IndexCap {
 fn index_text(lines: &[&IndexLine], left_out: usize) -> String {
     let mut out = String::from("# Memory index\n");
     let entry = |l: &IndexLine| format!("- [{n}]({n}.md) — {d}\n", n = l.name, d = l.description);
-    let rules: Vec<&&IndexLine> = lines.iter().filter(|l| l.rank == Rank::Rule).collect();
+    let mut rules: Vec<&&IndexLine> = lines.iter().filter(|l| l.rank == Rank::Rule).collect();
+    rules.sort_by(|a, b| b.at.total_cmp(&a.at).then(a.name.cmp(&b.name)));
     if !rules.is_empty() {
         out.push_str("\n## Rules\n");
         for l in rules {

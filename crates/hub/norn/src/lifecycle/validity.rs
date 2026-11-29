@@ -374,6 +374,12 @@ pub fn transition(
             event: event.word(),
         });
     }
+    // a candidate waits for the user: an agent does not confirm what it proposed
+    if matches!((&from, &event), (State::Candidate { .. }, Event::Confirm))
+        && !super::user_or_hub(caller)
+    {
+        return Err(Refused::UserOnly { event: "confirm" });
+    }
     super::exit(EXITS, kind_of(&e)?, from.word(), event.word())?;
     let to = match (&from, event) {
         (State::Candidate { proposed_by, .. }, Event::Propose(why)) => State::Candidate {

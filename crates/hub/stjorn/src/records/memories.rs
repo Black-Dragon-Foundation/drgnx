@@ -462,8 +462,11 @@ pub async fn render_all(lane: &MirrorLane, db: &CoordDb) -> villa::Result<usize>
         }
     }
     let index = root.join("kb/memory/MEMORY.md");
-    let one = mirror_one(lane, db, &live, &root, index, INDEX_HEAD, MEMORY_INDEX).await?;
-    attached += usize::from(one);
+    // with no active memory there is nothing to index: no file is made (one already made stays rendered)
+    if live.contains(&index) || memories.iter().any(|m| m.state.is_active()) {
+        let one = mirror_one(lane, db, &live, &root, index, INDEX_HEAD, MEMORY_INDEX).await?;
+        attached += usize::from(one);
+    }
     for r in &researches {
         let path = research_path(&root, r);
         let one = mirror_one(lane, db, &live, &root, path, &r.id, RESEARCH).await?;

@@ -31,7 +31,7 @@ use crate::records::adopt::AdoptReport;
 async fn count(f: &Fix, kind: &str) -> String {
     one(
         f,
-        "select count(*) from entity where kind = ?1 and retired_tx is null",
+        "select cast(count(*) as text) from entity where kind = ?1 and retired_tx is null",
         vec![kind.to_owned()],
     )
     .await
@@ -128,7 +128,7 @@ fn two_research_records_citing_one_url_share_one_source() {
         );
         let n = one(
             &f,
-            "select count(*) from link l join entity d on d.n = l.dst where l.kind = 'cites' \
+            "select cast(count(*) as text) from link l join entity d on d.n = l.dst where l.kind = 'cites' \
              and d.id = ?1 and l.tx_to = ?2",
             vec![
                 norn::write::research::source_id("https://example.org/shared-paper"),
