@@ -33,7 +33,7 @@ use crate::store::{ChunkIn, CodeStore, FileRow, RefIn, StoreError, SymbolIn, pat
 use crate::tree::{StaleWhy, TreeId, TreeState, View};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub use crate::published::{Entry, Fold, Snapshot, Stat};
 pub(crate) use ngram::{drop_building, tier};
@@ -222,19 +222,44 @@ async fn blocking<R: Send + 'static>(
     }
 }
 
+/// The change of the snapshot just published: the epoch it is at, under INSTANCE. After the commit, never waiting for a
+/// subscriber; a reader reads the snapshot at that epoch or later.
+impl CodeStore {
+    fn transition(bus: &straumr::Bus, store: &straumr::StoreId, instance: &str, epoch: u64) {
+        bus.publish(straumr::Change::new(
+            store.clone(),
+            instance.to_string(),
+            epoch,
+            None,
+            straumr::Delta::Snapshot,
+        ));
+    }
+}
+
 impl CodeStore {
     /// The one writer: CHANGES made in one transaction, all or none (see the module doc). The base view's next snapshot is
     /// published in the same store-thread job, after the commit.
     pub async fn apply(&self, changes: Vec<Change>) -> Result<Applied, StoreError> {
         let shared = self.shared();
         let _writing = Writing::begin(&shared);
+        let bus = self.bus.get().cloned();
+        // the instance the batch committed under (a reset makes a new one), read in its own transaction
+        let instance = Arc::new(Mutex::new(String::new()));
+        let seen = Arc::clone(&instance);
         let (applied, _) = self
             .writer()
             .write_then(
-                move |c| apply_in(c, &changes),
+                move |c| {
+                    let done = apply_in(c, &changes)?;
+                    *saman::lock(&seen) = urdr::meta(c, META_INSTANCE)?.unwrap_or_default();
+                    Ok(done)
+                },
                 move |done| {
                     if let Some((Applied::Published { epoch, .. }, fx)) = done {
                         shared.published.publish(*epoch, fx);
+                        if let Some((bus, store)) = &bus {
+                            CodeStore::transition(bus, store, &saman::lock(&instance), *epoch);
+                        }
                     }
                 },
             )

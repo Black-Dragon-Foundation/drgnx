@@ -247,6 +247,9 @@ pub struct CodeStore {
     /// The embedding model's tokenizer, when the hub has set one (`tokens.rs`): what tier 1 and the overlay fit their
     /// chunks to.
     tokens: Mutex<Option<Arc<dyn crate::tokens::TokenCount>>>,
+    /// The hub's change bus and this store's name on it, once the hub made the store its owner
+    /// ([`CodeStore::publish_to`]): each published snapshot is one change.
+    pub(crate) bus: std::sync::OnceLock<(straumr::Bus, straumr::StoreId)>,
 }
 
 /// `file:PATH?mode=ro`, with what a SQLite URI treats specially percent-encoded.
@@ -331,7 +334,24 @@ impl CodeStore {
             path: path.to_path_buf(),
             attached: Default::default(),
             tokens: Mutex::new(None),
+            bus: std::sync::OnceLock::new(),
         })
+    }
+
+    /// This store is the owner of NAME on BUS: registered at the instance and epoch its file holds (a subscriber of the
+    /// same instance at that epoch resumes, any other resyncs once), and every snapshot published from now on is one
+    /// change there, once it is made (data-flow design §3).
+    pub async fn publish_to(&self, bus: straumr::Bus, name: &str) -> Result<(), StoreError> {
+        let store = straumr::StoreId::from(name);
+        bus.register(
+            store.clone(),
+            &self.instance_id().await?,
+            self.epoch().await?,
+        );
+        if self.bus.set((bus, store)).is_err() {
+            tracing::warn!("{name}: the store publishes on a bus already");
+        }
+        Ok(())
     }
 
     /// The tokenizer the chunks are fitted to from now on (none: the byte bound alone; `tokens.rs`). Files already

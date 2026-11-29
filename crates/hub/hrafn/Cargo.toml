@@ -17,6 +17,7 @@ host = ["dep:notify", "dep:gix", "dep:inotify", "dep:libc"]
 eitri = { path = "../eitri", version = "0.1.0" }
 gix = { workspace = true, optional = true }
 urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }   # each published snapshot is one change on the bus (`CodeStore::publish_to`)
 draugr.workspace = true  # git and the grep fallbacks run through it
 saman.workspace = true  # the chunk workers' threads, the stderr reader
 stund.workspace = true  # clocks
