@@ -1763,12 +1763,25 @@ async fn settle(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<(
 /// The hub's start: every open claim ended, every mirror brought on from its row.
 pub async fn restart(lane: &MirrorLane, db: &CoordDb) -> villa::Result<Vec<(PathBuf, State)>> {
     let _queue = lane.queue.lock().await;
-    db.write(hub_meta(), |tx| {
-        tx.sql().execute("delete from mirror_claim", [])?;
-        Ok(())
-    })
-    .await
-    .map_err(coord)?;
+    // a start with no claim left writes nothing: an idle store's version does not move because a hub started
+    let open: bool = db
+        .read(|c| {
+            Ok(
+                c.query_row("select exists(select 1 from mirror_claim)", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .await
+        .map_err(coord)?;
+    if open {
+        db.write(hub_meta(), |tx| {
+            tx.sql().execute("delete from mirror_claim", [])?;
+            Ok(())
+        })
+        .await
+        .map_err(coord)?;
+    }
     for (p, _) in all(db).await? {
         settle(lane, db, &p).await?;
     }
