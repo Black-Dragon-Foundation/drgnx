@@ -6,6 +6,7 @@
 //! time, budgets and the supervisor ([`timeline`]); the Extensions view's catalog ([`extensions`]).  [`crate::registry`] puts them in one sorted table.
 
 pub mod agents;
+pub mod bus;
 pub mod comments;
 pub mod config;
 pub mod coord;
@@ -502,6 +503,10 @@ params! {
     RunnersWhy(runners::RunnerWhyParams),
     RunnersUses(runners::RunnerUsesParams),
     RunnersSwitch(runners::SwitchParams),
+    // the change bus (data-flow design §3)
+    BusSubscribe(bus::SubscribeParams),
+    BusUnsubscribe(Empty),
+    BusHeads(Empty),
 }
 
 /// Every method, in no order.
@@ -549,6 +554,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(debug_heap::methods());
     v.extend(notebook::methods());
     v.extend(outside::methods());
+    v.extend(bus::methods());
     v
 }
 

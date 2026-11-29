@@ -41,40 +41,26 @@ pub struct Replay {
     pub lost: Vec<(String, u32, String)>,
 }
 
-/// The one door a subscriber hears the store's commits by ([`Store::publish_to`]): the store's version after each commit,
-/// sent once the commit is made. A watch, so a subscriber that is slow reads the latest version and a commit never waits
-/// for it; it reads the store for what changed. Nothing is kept here: no list of commits grows.
+/// The door the store's commits are heard by: the hub's change bus, once the store is connected to it
+/// ([`Store::publish_to`]). A commit publishes to it and never waits for a subscriber, which reads the bus from its cursor
+/// (or, after a resync, the store). Nothing is kept here: no list of commits grows.
 #[derive(Default)]
 pub struct Changes {
-    tx: Option<tokio::sync::watch::Sender<u64>>,
+    bus: Option<straumr::Bus>,
 }
 
-impl Changes {
-    fn publish(&mut self, version: u64) {
-        if let Some(tx) = &self.tx {
-            tx.send_replace(version);
-        }
-    }
+/// The store's version as C sees it.
+pub(super) fn version_of(c: &urdr::Connection) -> u64 {
+    urdr::version::current(c, STORE).unwrap_or(0)
 }
 
-/// The store's version after one more commit (in the commit's own transaction TX).
-fn bump(tx: &urdr::Connection) -> villa::Result<u64> {
-    tx.execute(
-        "insert into job_meta(key, value) values ('version', '1') \
-         on conflict(key) do update set value = cast(value as integer) + 1",
-        [],
-    )
-    .map_err(db)?;
-    Ok(version_of(tx))
-}
-
-/// The one publish point: commits TX, which wrote the jobs IDS, and sends the new version on CHANGES (the store's own
-/// door, [`Store::publish_to`]; a field, so the transaction that borrows the connection can be passed with it).
-/// With IDS, the store's version goes up by one first and INSIDE (the commit's own rows that carry the version, such as
-/// a command's kept outcome) is run with it, in the same transaction. With none, nothing is bumped or published and
-/// INSIDE sees the current version. Returns the version.
-pub(super) fn commit(
-    changes: &mut Changes,
+/// The one publish point, the store's `transition` of its commit: commits TX, which wrote the jobs IDS, and publishes
+/// the one [`straumr::Change`] after the commit on the bus CHANGES holds (a parameter, so the transaction that borrows
+/// the connection can be passed with it). With IDS, the store's version (`urdr::version`) goes up by one first and INSIDE
+/// (the commit's own rows that carry the version, such as a command's kept outcome) is run with it, in the same
+/// transaction. With none, nothing is bumped or published and INSIDE sees the current version. Returns the version.
+pub(super) fn transition(
+    changes: &Changes,
     tx: urdr::Transaction<'_>,
     ids: &[String],
     inside: impl FnOnce(&urdr::Connection, u64) -> villa::Result<()>,
@@ -82,34 +68,25 @@ pub(super) fn commit(
     let version = if ids.is_empty() {
         version_of(&tx)
     } else {
-        bump(&tx)?
+        urdr::version::bump(&tx, STORE).map_err(db)?
     };
     inside(&tx, version)?;
+    let instance = urdr::version::instance(&tx).map_err(db)?;
     tx.commit().map_err(db)?;
-    if !ids.is_empty() {
-        changes.publish(version);
+    if !ids.is_empty()
+        && let Some(bus) = &changes.bus
+    {
+        bus.publish(straumr::Change::new(
+            straumr::StoreId::from(STORE),
+            instance,
+            version,
+            None,
+            straumr::Delta::Jobs {
+                ids: ids.iter().cloned().collect(),
+            },
+        ));
     }
     Ok(version)
-}
-
-/// The store's instance as C sees it.
-fn instance_of(c: &urdr::Connection) -> String {
-    c.query_row(
-        "select value from job_meta where key = 'instance'",
-        [],
-        |r| r.get(0),
-    )
-    .unwrap_or_default()
-}
-
-/// The store's version as TX sees it.
-pub(super) fn version_of(tx: &urdr::Connection) -> u64 {
-    tx.query_row(
-        "select cast(value as integer) from job_meta where key = 'version'",
-        [],
-        |r| r.get::<_, i64>(0),
-    )
-    .map_or(0, |v| v.max(0) as u64)
 }
 
 /// What an effect is called in the outbox.
@@ -163,33 +140,26 @@ pub(super) fn start_row(
     Ok(())
 }
 
-/// Keeps the outcome OUT of command CMD, for a duplicate.
-pub(super) fn keep_outcome(tx: &urdr::Connection, cmd: &Cmd, out: &Outcome) -> villa::Result<()> {
-    tx.execute(
-        "insert or ignore into job_cmd(actor, req, body) values (?1, ?2, ?3)",
-        (cmd.actor, cmd.req, encode(out)?),
-    )
-    .map_err(db)?;
-    Ok(())
+/// Keeps the outcome OUT of command CMD at AT, for a duplicate (`urdr::req`).
+pub(super) fn keep_outcome(
+    tx: &urdr::Connection,
+    cmd: &Cmd,
+    out: &Outcome,
+    at: u64,
+) -> villa::Result<()> {
+    urdr::req::keep(tx, STORE, cmd.actor, cmd.req, &encode(out)?, at).map_err(db)
 }
 
 impl Store {
     /// The first outcome of command CMD, when it was made before.
     pub(super) fn outcome_of(&self, cmd: &Cmd) -> Option<Outcome> {
-        let body: String = self
-            .c
-            .query_row(
-                "select body from job_cmd where actor = ?1 and req = ?2",
-                [cmd.actor, cmd.req],
-                |r| r.get(0),
-            )
-            .ok()?;
+        let body = urdr::req::seen(&self.c, STORE, cmd.actor, cmd.req).ok()??;
         decode(&body).ok()
     }
 
-    /// This store's instance: made with the file, never changes.
+    /// This store's instance: made with the file, new when the file is made again.
     pub fn instance_id(&self) -> String {
-        instance_of(&self.c)
+        urdr::version::instance(&self.c).unwrap_or_default()
     }
 
     /// The store's version: one more for every commit, durable.
@@ -207,10 +177,16 @@ impl Store {
             .map(|v| v.max(0) as u64)
     }
 
-    /// Every commit from now on sends the store's version on TX, once it is made: the publish point's one subscriber door
-    /// (data-flow design §8.5; the change bus takes this place when it lands).
-    pub fn publish_to(&mut self, tx: tokio::sync::watch::Sender<u64>) {
-        self.changes.tx = Some(tx);
+    /// The store is the owner of `jobs` on BUS: registered at the instance and version its file holds (a subscriber of
+    /// the same place resumes, any other resyncs once), and every commit from now on publishes its change there, once it
+    /// is made (data-flow design §3, §8.5).
+    pub fn publish_to(&mut self, bus: straumr::Bus) {
+        bus.register(
+            straumr::StoreId::from(STORE),
+            &self.instance_id(),
+            self.version(),
+        );
+        self.changes.bus = Some(bus);
     }
 
     /// EV happens to job ID, as the command CMD. A duplicate of `(actor, req)` returns the first outcome. With EXPECT (the
@@ -420,27 +396,83 @@ mod tests {
         assert_eq!(reload(one.path()).instance_id(), id, "kept in the database");
     }
 
-    // [D] pure (a file): every commit sends the store's new version on the door, once it is made, and a refusal sends
-    // none; the end of xj0 wakes xj1 in the same commit, so it is one version
+    /// The jobs' changes a subscription following from `start` has now: (version, job ids).
+    fn heard(sub: &mut straumr::Subscription) -> Vec<(u64, Vec<String>)> {
+        std::iter::from_fn(|| sub.try_next())
+            .filter_map(|d| match d {
+                straumr::Delivery::Change(c) => {
+                    Some((c.version, c.delta.entities().map(str::to_string).collect()))
+                }
+                straumr::Delivery::Resync(_) => None,
+            })
+            .collect()
+    }
+
+    // [D] pure (a file): every commit publishes its change on the bus once it is made, naming the jobs it wrote and the
+    // store's own version, and a refusal publishes none; the end of xj0 wakes xj1 in the same commit, so it is one version
     #[test]
-    fn each_commit_publishes_its_version_and_a_refusal_publishes_none() {
+    fn each_commit_publishes_its_change_and_a_refusal_publishes_none() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());
-        let (tx, mut rx) = tokio::sync::watch::channel(0);
-        s.publish_to(tx);
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        s.publish_to(bus.clone());
+        let mut sub = bus.subscribe([straumr::Cursor {
+            store: straumr::StoreId::from(STORE),
+            instance_id: s.instance_id(),
+            version: 0,
+        }]);
         s.submit(job("xj0", &[]), &ctx(100)).unwrap();
-        assert_eq!(*rx.borrow_and_update(), 1);
+        assert_eq!(heard(&mut sub), vec![(1, vec!["xj0".to_string()])]);
         s.submit(job("xj1", &["xj0"]), &ctx(100)).unwrap();
-        assert_eq!(*rx.borrow_and_update(), 2);
+        assert_eq!(heard(&mut sub), vec![(2, vec!["xj1".to_string()])]);
         assert!(s.apply("nope", Event::Accepted, &ctx(105)).is_err());
-        assert!(!rx.has_changed().unwrap(), "a refusal publishes nothing");
+        assert!(heard(&mut sub).is_empty(), "a refusal publishes nothing");
         s.apply("xj0", placed(Site::Local, 1, 110), &ctx(110))
             .unwrap();
-        assert_eq!(*rx.borrow_and_update(), 3);
+        assert_eq!(heard(&mut sub), vec![(3, vec!["xj0".to_string()])]);
         s.apply("xj0", Event::Verdict(forseti::Verdict::Pass), &ctx(120))
             .unwrap();
-        assert_eq!(*rx.borrow_and_update(), 4);
-        assert_eq!(s.version(), 4, "the door carries the store's own version");
+        assert_eq!(s.version(), 4, "the bus carries the store's own version");
+        let got = heard(&mut sub);
+        assert_eq!(
+            got.len(),
+            1,
+            "the end and the wake it causes are one change"
+        );
+        assert_eq!(got[0].0, 4);
+        assert!(got[0].1.contains(&"xj0".to_string()));
+    }
+
+    // [D] pure (a file): a store connected to a bus after a restart is registered at its own version: a cursor at that
+    // version resumes, one behind it resyncs once
+    #[test]
+    fn a_store_connected_after_a_restart_registers_at_its_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+        s.submit(job("xj1", &[]), &ctx(100)).unwrap();
+        let (instance, v) = (s.instance_id(), s.version());
+        drop(s);
+        let mut s = reload(dir.path());
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        s.publish_to(bus.clone());
+        let at = |version| straumr::Cursor {
+            store: straumr::StoreId::from(STORE),
+            instance_id: instance.clone(),
+            version,
+        };
+        let (mut caught_up, mut behind) = (bus.subscribe([at(v)]), bus.subscribe([at(v - 1)]));
+        assert!(caught_up.try_next().is_none(), "it resumes");
+        assert!(matches!(
+            behind.try_next(),
+            Some(straumr::Delivery::Resync(r)) if r.reason == straumr::Reason::Behind && r.head.version == v
+        ));
+        s.apply("xj0", placed(Site::Local, 1, 110), &ctx(110))
+            .unwrap();
+        assert_eq!(
+            heard(&mut caught_up),
+            vec![(v + 1, vec!["xj0".to_string()])]
+        );
     }
 
     // [D] pure (a file): the effects are rows written with the change, acknowledged after they are carried out

@@ -21,16 +21,16 @@
 //! - the job store (`leidangr::runners::job`): `job` (one row per job: its phase's word, when it ended, and the whole job as
 //!   JSON: its only truth), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_artifact` (one row
 //!   per key and role), `job_unit_pass` and `job_listing` (views written in the transaction that ends a job),
-//!   `job_presence`, `job_tests`, `job_meta` (the instance and the version), `job_cmd` (the outcome of each `(actor,
-//!   req)`), `job_check`, `runner_health`, `runner_allow`, `local_feature`; `graph_event` (the resource graph's edges,
+//!   `job_presence`, `job_tests`, `job_check`, `runner_health`, `runner_allow`, `local_feature`; `graph_event` (the resource graph's edges,
 //!   pruned at 14 days) and the general outbox (data-flow design §8.1), the `version` counters (one row per store of the
 //!   file, §8.5) and `req`, the kept outcomes of `(actor, req)` commands for the stores that have no table of their own
 //!   (§8.2).
 
 use std::path::Path;
 
-/// The schema's number: one, until the first release (a file of another number is deleted).
-pub const SCHEMA_VERSION: u32 = 1;
+/// The number of the step that makes the tables below. The general tables (outbox, version, req) are the three steps
+/// after it, so a file is of this schema at `SCHEMA_VERSION + 3`; a file of another number is deleted.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// The schema, as data: the whole of runtime.db.
 pub const SCHEMA: &str = "\
@@ -98,9 +98,6 @@ create table job_units(job text primary key, body text not null); \
 create table job_presence(machine text not null, key text not null, role text not null, \
  primary key (machine, key, role)); \
 create table job_tests(job text primary key, ran integer not null, failed integer not null); \
-create table job_meta(key text primary key, value text not null); \
-create table job_cmd(actor text not null, req text not null, body text not null, \
- primary key (actor, req)); \
 create table job_check(id text primary key, seq integer not null, rec text not null, \
  ended text); \
 create table runner_health(name text primary key, body text not null); \

@@ -207,7 +207,9 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     // the graph writer: work.db made at schema 7, or a schema-6 file migrated, before anything is served
-    let (graph_writer, graph, coord_db, home) = match open_store(&env).await {
+    // the hub's one change bus: work.db's writer publishes on it from its first commit, the front serves it
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    let (graph_writer, graph, coord_db, home) = match open_store(&env, bus.clone()).await {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: no work.db writer: {e}");
@@ -228,6 +230,7 @@ pub async fn run(args: ServeArgs) -> Exit {
         work_db,
         coord_db,
         Some(graph),
+        bus,
     ));
     front.tool_hub.bind(&front);
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
@@ -276,7 +279,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the job store's commits tell the cells of the sessions whose jobs they moved
     crate::clock::spawn(
         "wake:watch",
-        crate::agents::wake::watch(front.clone(), front.core.exec.live().changes()),
+        crate::agents::wake::watch(front.clone(), front.core.exec.live().follow()),
     );
     // a task's session's job is that task's evidence once it ends; until the watcher has taken an end, the job is
     // still busy in its tree for the gates (exec's `settling`)
@@ -905,6 +908,7 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
 /// could not be made is no reason not to start: writes answer its text, `status.store` and the doctor say why.
 async fn open_store(
     env: &Env,
+    bus: straumr::Bus,
 ) -> Result<
     (
         urdr::graph::Writer,
@@ -936,6 +940,7 @@ async fn open_store(
         &path,
         urdr::graph::WriterOpts {
             guard: Arc::new(guard),
+            bus: Some(bus),
             ..urdr::graph::WriterOpts::default()
         },
         norn::schema::open_rule(&path),

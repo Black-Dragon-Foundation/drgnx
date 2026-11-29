@@ -71,6 +71,7 @@ bok = { path = "../bok", version = "0.1.0" }  # the Jupyter notebooks (notebook 
 draugr = { path = "../draugr", version = "0.1.0" }
 vor = { path = "../vor", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }   # the change bus the hub owns (`bus`)
 saga = { path = "../saga", version = "0.1.0" }
 minni = { path = "../minni", version = "0.1.0" }  # other CLIs' session files, read for the past sessions
 rusqlite.workspace = true  # the past sessions' index (history.db)

@@ -223,11 +223,6 @@ impl Store {
             migrations: vitni::runtime_db::MIGRATIONS,
         })
         .map_err(db)?;
-        c.execute(
-            "insert or ignore into job_meta(key, value) values ('instance', lower(hex(randomblob(16))))",
-            [],
-        )
-        .map_err(db)?;
         let found = urdr::outbox::on_start(&c, super::publish::STORE).map_err(db)?;
         Ok(Store {
             c,
@@ -437,12 +432,9 @@ impl Store {
         let due = due_of(&job.phase, ctx.stop_wait_s);
         put(&tx, &job, None, ctx.now, Due::Set(due))?;
         effect_rows(&tx, &fx, ctx.now)?;
-        super::publish::commit(
-            &mut self.changes,
-            tx,
-            std::slice::from_ref(&job.id),
-            |_, _| Ok(()),
-        )?;
+        super::publish::transition(&self.changes, tx, std::slice::from_ref(&job.id), |_, _| {
+            Ok(())
+        })?;
         let sync = sync_of(&self.c);
         self.wrote(Write {
             put: vec![job],
@@ -516,12 +508,9 @@ impl Store {
             .map_err(db)?;
         put(&tx, &job, None, at, Due::Set(None))?;
         effect_rows(&tx, &fx, at)?;
-        super::publish::commit(
-            &mut self.changes,
-            tx,
-            std::slice::from_ref(&job.id),
-            |_, _| Ok(()),
-        )?;
+        super::publish::transition(&self.changes, tx, std::slice::from_ref(&job.id), |_, _| {
+            Ok(())
+        })?;
         let sync = sync_of(&self.c);
         self.wrote(Write {
             put: vec![job],
@@ -568,8 +557,8 @@ impl Store {
         }
         let tx = self.c.unchecked_transaction().map_err(db)?;
         put(&tx, &j, Some(&was_phase), 0, Due::Keep)?;
-        super::publish::commit(
-            &mut self.changes,
+        super::publish::transition(
+            &self.changes,
             tx,
             std::slice::from_ref(&j.id),
             |_, _| Ok(()),
@@ -762,10 +751,10 @@ impl Store {
             effects: out,
             version: 0,
         };
-        super::publish::commit(&mut self.changes, tx, &ids, |tx, version| {
+        super::publish::transition(&self.changes, tx, &ids, |tx, version| {
             outcome.version = version;
             match cmd {
-                Some(c) => super::publish::keep_outcome(tx, c, &outcome),
+                Some(c) => super::publish::keep_outcome(tx, c, &outcome, ctx.now),
                 None => Ok(()),
             }
         })?;
