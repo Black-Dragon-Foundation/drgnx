@@ -181,8 +181,10 @@ pub enum JobEvent {
 
 /// The jobs running now, by the session that started each (a session waits for its own): a view of the jobs' rows
 /// ([`Runner::list`]: queued or running until the job layer recorded the end), kept nowhere of its own.
-#[derive(Default)]
 pub struct Live {
+    /// The job store's version after each commit, sent from its publish point once the runner is open
+    /// ([`Live::changes`]).
+    changes: tokio::sync::watch::Sender<u64>,
     /// The open runner, once [`Runner::open`] ran (none before: nothing runs).
     jobs: OnceLock<std::sync::Weak<Inner>>,
     /// Jobs a test says run, by session (for the tests of the modules that read the running jobs).
@@ -190,7 +192,24 @@ pub struct Live {
     started: Mutex<Vec<(String, String)>>,
 }
 
+impl Default for Live {
+    fn default() -> Live {
+        Live {
+            changes: tokio::sync::watch::channel(0).0,
+            jobs: OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            started: Mutex::default(),
+        }
+    }
+}
+
 impl Live {
+    /// Told after every commit to the job store (a job placed, started, ended): the store's version. Read the jobs for
+    /// what changed ([`Live::ids`]); the receiver is good from before the runner opens.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
     /// The running jobs SESSION started, as (id, name, start time in seconds), by id: the name is the job's given
     /// one, else its argv.
     pub fn jobs(&self, session: &str) -> Vec<(String, String, f64)> {
@@ -929,6 +948,7 @@ impl Runner {
                 // `<state>/hub/runtime.db`, beside `exec`: the hub migrated it before the runner opens
                 store: root.with_file_name("runtime.db"),
             });
+            queue.on_job_change(self.live.changes.clone());
             // jobs in slices (systemd) count what their slices use; admitting by count reads nothing
             #[cfg(target_os = "linux")]
             if hooks.systemd && hooks.admission == crate::runners::local::Admission::Live {

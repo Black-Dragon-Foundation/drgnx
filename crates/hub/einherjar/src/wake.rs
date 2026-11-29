@@ -150,25 +150,39 @@ async fn transcript_holds(front: &dyn Host, sid: &str, job: &str) -> bool {
     })
 }
 
-/// Until the hub ends: queue waits are steps, a job's end is a prompt to its starter.  EVENTS was subscribed before
+/// Until the hub ends: every commit to the job store (CHANGES, its publish point's door) looks at which sessions' running
+/// jobs it moved and tells those cells, so a session waiting on a job (or no longer) shows it from the store's change,
+/// not from a turn's end.  A session's jobs are read from the store (`Live`); what this keeps between two changes is
+/// only what it last told, to tell a cell once.
+pub async fn watch(front: Arc<dyn Host>, mut changes: tokio::sync::watch::Receiver<u64>) {
+    let mut told: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    while changes.changed().await.is_ok() {
+        changes.borrow_and_update();
+        let mut now: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for r in front.exec().list(None, true) {
+            if let Some(sid) = r.session {
+                now.entry(sid).or_default().push(r.id);
+            }
+        }
+        for v in now.values_mut() {
+            v.sort();
+        }
+        for sid in now.keys().chain(told.keys()) {
+            if now.get(sid) != told.get(sid)
+                && let Ok(cell) = front.agent_hub().find_cell(sid)
+            {
+                cell.changed();
+            }
+        }
+        told = now;
+    }
+}
+
+/// Until the hub ends: a job's end is a prompt to its starter.  EVENTS was subscribed before
 /// the jobs of a hub before this one were watched again, so none of their ends is missed.
 pub async fn run(front: Arc<dyn Host>, mut events: tokio::sync::broadcast::Receiver<JobEvent>) {
     loop {
         match events.recv().await {
-            Ok(JobEvent::Queued {
-                session: Some(sid), ..
-            }) => {
-                if let Ok(s) = front.agent_hub().find_process(&sid) {
-                    s.queue_wait(true);
-                }
-            }
-            Ok(JobEvent::Admitted {
-                session: Some(sid), ..
-            }) => {
-                if let Ok(s) = front.agent_hub().find_process(&sid) {
-                    s.queue_wait(false);
-                }
-            }
             Ok(JobEvent::Done(done)) => {
                 front.manager().job_ended(&done);
                 if done.session.is_some() {

@@ -103,7 +103,7 @@ pub struct JobEvent {
 pub struct Store {
     pub(super) c: urdr::Connection,
     /// The commits not yet published ([`Store::take_changes`]).
-    pub(super) changes: Vec<super::publish::Change>,
+    pub(super) changes: super::publish::Changes,
     /// What the open found in the outbox, until [`Store::started`] takes it.
     pub(super) found: Option<urdr::outbox::Start>,
     /// The transactions since the last [`Store::take_writes`] (the tests read what one transaction held).
@@ -231,7 +231,7 @@ impl Store {
         let found = urdr::outbox::on_start(&c, super::publish::STORE).map_err(db)?;
         Ok(Store {
             c,
-            changes: vec![],
+            changes: Default::default(),
             found: Some(found),
             #[cfg(test)]
             writes: vec![],
