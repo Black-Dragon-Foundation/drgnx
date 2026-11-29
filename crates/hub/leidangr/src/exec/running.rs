@@ -247,8 +247,30 @@ impl Inner {
         self: Arc<Self>,
         id: &str,
         dir: &Path,
-        mut spec: ExecSpec,
+        spec: ExecSpec,
         permit: Option<queue::Slot>,
+    ) -> Result<(), Refusal> {
+        let mut permit = permit;
+        let launched = self.clone().launch_with(id, dir, spec, &mut permit).await;
+        // a launch that failed while it still held its slot ends the job infra, naming why (the slot's drop would end
+        // it cancelled, with no cause)
+        if let (Err(e), Some(_)) = (&launched, &permit) {
+            let why = format!("could not start: {}", e.message);
+            self.queue.ended(
+                id,
+                queue::Exited::new(forseti::Verdict::Infra(why), 0.0),
+                now() as u64,
+            );
+        }
+        launched
+    }
+
+    async fn launch_with(
+        self: Arc<Self>,
+        id: &str,
+        dir: &Path,
+        mut spec: ExecSpec,
+        permit: &mut Option<queue::Slot>,
     ) -> Result<(), Refusal> {
         // a suite whose rows a runner may split runs here whole
         spec.argv = local_argv(&spec.argv, spec.place.suite.as_ref());
@@ -502,7 +524,7 @@ impl Inner {
         let guard = guard_of(&spec);
         // the room is the process's now: released at its exit, never by a hub that stops while it runs (the next
         // hub's restart adopts it, or ends it when it is gone)
-        let held = match permit {
+        let held = match permit.take() {
             Some(slot) => {
                 slot.to_process();
                 true
