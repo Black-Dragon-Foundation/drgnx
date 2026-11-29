@@ -3,7 +3,6 @@
 
 use super::{Hub, error, internal};
 use crate::front::Front;
-use crate::search as s;
 use crate::search::DocEmbedder;
 use runstav::methods::search as w;
 use runstav::paths;

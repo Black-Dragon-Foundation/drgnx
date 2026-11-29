@@ -8,7 +8,6 @@ use crate::search as s;
 use crate::search::project::Project;
 use hrafn_embed::fingerprint::Fingerprint;
 use runstav::methods::search as w;
-use runstav::paths;
 use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

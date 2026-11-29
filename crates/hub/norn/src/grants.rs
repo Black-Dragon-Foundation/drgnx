@@ -1354,7 +1354,7 @@ mod tests {
         );
         let other = project(&mut conn, "other");
         let me = agent(None, "s1", None);
-        let s = scope::for_caller(&conn, &me, NOW).unwrap();
+        let s = crate::scope::for_caller(&conn, &me, NOW).unwrap();
         assert_eq!(s.allows(Some(other)), Seen::Hidden);
         // malformed ones are refused: another row, a host on browser, a private grant without its target, a plan
         // that is not one, a plan for another access, a project for a matrix grant, a bad host

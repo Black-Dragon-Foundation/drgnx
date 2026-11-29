@@ -205,7 +205,7 @@ async fn session(
     let pinned = pins(&front.settings.current().loaded.values);
     let mut net = SessionNet::start(dir, sid, Vec::new(), pinned, None)
         .map_err(|e| format!("the check's network: {e}"))?;
-    let launched = launch::spawn_plain(env, &plan, sid, Some(shape))
+    let launched = launch::spawn_plain(env, &plan, sid, Some(shape), None)
         .await
         .map_err(|r| format!("the sandbox refused the launch: {}", r.message))?;
     let hub = launched

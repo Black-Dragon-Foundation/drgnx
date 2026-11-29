@@ -13,8 +13,25 @@
 use hrafn::{KeyKind, QuantRow};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::search::caches::Caches;
-#[path = "support/shared_caches.rs"]
-mod shared_caches;
+/// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
+/// any test holds it (the hub holds its own, [`Caches::new`]).
+mod shared_caches {
+    use ratatoskr::search::caches::{CacheSet, Caches};
+    use std::path::Path;
+    use std::sync::{Arc, LazyLock};
+
+    static SET: LazyLock<CacheSet> = LazyLock::new(CacheSet::default);
+
+    pub trait Shared {
+        fn shared(state: &Path) -> Arc<Caches>;
+    }
+
+    impl Shared for Caches {
+        fn shared(state: &Path) -> Arc<Caches> {
+            SET.of(state)
+        }
+    }
+}
 use ratatoskr::search::history::{
     CommitsQuery, Filter, GRACE_SECS, History, Target, Treat, WIDE_KEEP,
 };

@@ -2249,8 +2249,8 @@ fn a_sessions_machine_comes_back_after_a_restart() {
             saman::lock(&sink).push((sid.to_owned(), machine.to_owned()));
         }));
         q.prefer("s1", Machine::Runner("r2".into())).unwrap();
-        let kept = saman::lock(&told).clone();
-        for (sid, machine) in kept {
+        let word = saman::lock(&told).clone();
+        for (sid, machine) in word {
             db.write(move |c| {
                 Ok(c.execute(
                     "update asession set machine = ?2 where sid = ?1",

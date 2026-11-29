@@ -54,6 +54,7 @@ pub async fn spawn(
     plan: &LaunchPlan,
     req: &SandboxReq,
     browser: Option<sandbox::BrowserShape>,
+    resume: Option<crate::Grant>,
 ) -> Result<Launch, Refusal> {
     if req.role == Role::Chat {
         return Err(refusal(
@@ -62,6 +63,7 @@ pub async fn spawn(
     }
     let (plan, mut shape) = worktree_launch(plan, req);
     shape.browser = browser;
+    shape.resume = resume;
     launch(env, &plan, &shape).await.map(with_stdin)
 }
 
@@ -87,6 +89,7 @@ pub fn worktree_launch(plan: &LaunchPlan, req: &SandboxReq) -> (LaunchPlan, Sess
         net: req.net,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     (plan, shape)
 }
@@ -98,6 +101,7 @@ pub async fn spawn_plain(
     plan: &LaunchPlan,
     sid: &str,
     browser: Option<sandbox::BrowserShape>,
+    resume: Option<crate::Grant>,
 ) -> Result<Launch, Refusal> {
     let scratch = scratch_dir(env, sid)?;
     let shape = SessionShape {
@@ -108,6 +112,7 @@ pub async fn spawn_plain(
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser,
+        resume,
     };
     launch(env, plan, &shape).await.map(with_stdin)
 }
@@ -119,9 +124,11 @@ pub async fn spawn_chat(
     sid: &str,
     project: &Path,
     browser: Option<sandbox::BrowserShape>,
+    resume: Option<crate::Grant>,
 ) -> Result<Launch, Refusal> {
     let (plan, mut shape) = chat_launch(env, plan, sid, project)?;
     shape.browser = browser;
+    shape.resume = resume;
     launch(env, &plan, &shape).await.map(with_stdin)
 }
 
@@ -154,6 +161,7 @@ pub fn chat_launch(
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     Ok((plan, shape))
 }

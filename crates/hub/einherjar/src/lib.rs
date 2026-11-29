@@ -23,7 +23,7 @@
 use dromi as sandbox;
 use dromi::launch;
 use eykt::{clock, disk, stages, stall};
-use fylgja::{config, explain, grants, identity, queue, transcript, trust};
+use fylgja::{config, explain, grants, identity, queue, transcript};
 use las as lock;
 use leidangr::exec;
 use spegill as recording;
@@ -107,6 +107,9 @@ pub struct Hub {
     pub identities: Arc<identity::Pool>,
     /// The reasons a notice was raised for in this hub run: one notice per reason ([`net::no_browser_notice`]).
     noticed: Mutex<Vec<&'static str>>,
+    /// What the jail of each session that resumes a past session gets of its CLI's file, by sid: written by the
+    /// resume (`put_grant`, before the launch; `drop_grant` when it did not start), read by the launch.
+    grants: Mutex<HashMap<String, dromi::Grant>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -114,6 +117,21 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Hub {
+    /// Session SID resumes a past session with G (its launch reads it).
+    pub fn put_grant(&self, sid: &str, g: dromi::Grant) {
+        lock(&self.grants).insert(sid.to_owned(), g);
+    }
+
+    /// Session SID's grant is no more (its resume did not start).
+    pub fn drop_grant(&self, sid: &str) {
+        lock(&self.grants).remove(sid);
+    }
+
+    /// The grant of session SID, when it resumes a past session.
+    pub fn grant(&self, sid: &str) -> Option<dromi::Grant> {
+        lock(&self.grants).get(sid).cloned()
+    }
+
     /// Whether KIND is raised for the first time in this hub run (and from now on it is not).
     pub fn first_notice(&self, kind: &'static str) -> bool {
         let mut seen = lock(&self.noticed);

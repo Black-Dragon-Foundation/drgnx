@@ -229,9 +229,10 @@ pub(super) async fn spawn_spec(
     let env = front.shell_env().paths_env();
     let (shape, why) = browser_shape(front, cell).await;
     let secret = shape.as_ref().map(|s| s.secret.clone());
+    let resume = front.agent_hub().grant(sid);
     let launched = match launch::kind(role, cwd, scratch) {
-        launch::Kind::Plain => launch::spawn_plain(&env, plan, sid, shape).await,
-        launch::Kind::Chat => launch::spawn_chat(&env, plan, sid, cwd, shape).await,
+        launch::Kind::Plain => launch::spawn_plain(&env, plan, sid, shape, resume).await,
+        launch::Kind::Chat => launch::spawn_chat(&env, plan, sid, cwd, shape, resume).await,
         launch::Kind::Worktree => {
             launch::spawn(
                 &env,
@@ -244,6 +245,7 @@ pub(super) async fn spawn_spec(
                     role,
                 },
                 shape,
+                resume,
             )
             .await
         }

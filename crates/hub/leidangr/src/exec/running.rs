@@ -351,6 +351,7 @@ impl Inner {
                         .map(|s| s.path().to_path_buf())
                         .collect(),
                     browser: None,
+                    resume: None,
                 };
                 let l = launch::launch(&self.hooks.shell_env.paths_env(), &plan, &shape).await?;
                 (l.spec, l.status)

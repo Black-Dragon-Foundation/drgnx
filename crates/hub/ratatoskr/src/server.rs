@@ -1259,8 +1259,6 @@ fn bind(socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", socket.display())))?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", socket.display())))?;
-    // close-on-exec, and never a child's (call 14)
-    draugr::spawn::never_pass(&listener);
     Ok((listener, cap))
 }
 

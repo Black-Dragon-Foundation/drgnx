@@ -93,18 +93,22 @@ impl<H: Host + ?Sized> Host for Arc<H> {
 
 /// The hub once it is in its `Arc`, held weakly: set once when the hub starts serving (`coord::ToolHub::bind`).
 #[derive(Default)]
-pub struct HubCell(OnceLock<Weak<dyn Host>>);
+pub struct HubCell {
+    hub: OnceLock<Weak<dyn Host>>,
+    /// The trusted-folder files this hub has read (one per hub, shared by its sessions).
+    pub trust: fylgja::trust::Trust,
+}
 
 impl HubCell {
     /// The hub is HUB from now on (a second bind is ignored).
     pub fn bind(&self, hub: Weak<dyn Host>) {
         // the first bind holds: the hub is in one Arc for its life
-        drop(self.0.set(hub));
+        drop(self.hub.set(hub));
     }
 
     /// The hub, while it lives.
     pub fn get(&self) -> Option<Arc<dyn Host>> {
-        self.0.get().and_then(Weak::upgrade)
+        self.hub.get().and_then(Weak::upgrade)
     }
 }
 
