@@ -3,8 +3,8 @@
 //! after its process's).  The transition says which is due; nothing else frees what they free.
 //!
 //! - Its process's: the turn cancelled and the group ended (as it goes, [`Going`]), the worktree's stubs, the provider
-//!   proxy, the gateway registration and its jobs' booking, the MCP session, the current ask, presence and traces.
-//! - Its own: the identity, what a manager delegated to it (in memory and in `runtime.db`), its budget scope, the pair
+//!   proxy, the gateway registration and its jobs' booking, the current ask, presence and traces.
+//! - Its own: the MCP session (its socket opens with the first launch and closes only here), the identity, what a manager delegated to it (in memory and in `runtime.db`), its budget scope, the pair
 //!   door's hold, the wakes of its jobs, a planning session's planning, and its place in the hub's table.  Its row
 //!   stays, the tombstone.
 
@@ -53,6 +53,10 @@ impl Session {
         self.process_gone(Going::Killed).await;
         self.identities.free(&self.id);
         self.budgets.unenroll(&self.scope());
+        // the launch opened the session's socket again after the session's end had closed it
+        if let Some(front) = self.front() {
+            crate::soft::done(front.mcp().close(&self.id).await, "session");
+        }
     }
 
     /// What is bound to its process, gone.
@@ -83,7 +87,6 @@ impl Session {
         if let Some(t) = self.take_gateway() {
             crate::soft::done(front.unregister_gateway(&t).await, "session");
         }
-        crate::soft::done(front.mcp().close(&self.id).await, "session");
         asks_gone(&*front, &self.id);
     }
 
@@ -103,6 +106,8 @@ impl Session {
         self.emit();
         let Some(front) = self.front() else { return };
         front.say().stopped(&self.id);
+        // the session's socket closes here and nowhere else
+        crate::soft::done(front.mcp().close(&self.id).await, "session");
         front.agent_hub().remove(self);
     }
 }

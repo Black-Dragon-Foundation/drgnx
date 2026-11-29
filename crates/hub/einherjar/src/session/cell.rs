@@ -456,6 +456,7 @@ impl SessionCell {
                 .broadcast_agent(&self.id, json!({"id": self.id, "seq": 0, "session": snap}));
         }
         front.say().stopped(&self.id);
+        crate::soft::done(front.mcp().close(&self.id).await, "session");
         hub.drop_cell(self);
     }
 

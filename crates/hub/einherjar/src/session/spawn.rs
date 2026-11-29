@@ -817,8 +817,8 @@ pub async fn launch(
     attach: &Attach,
     plan: (Option<&str>, Option<&str>, &[(String, String)]),
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
-    // the session's MCP session is opened first (below); a launch that fails after that, at any step, closes the one
-    // it opened: its socket and dir go with it, not only when `prepare` fails
+    // the session's MCP session is opened first (below) and is the session's, not the attempt's: it stays through a
+    // failed attempt and the Resume-to-New fallback, and closes at the session's end
     let ask = profile.acp_v2() == crate::settings::profiles::AcpV2::Auto;
     let first = launch_once(front, profile, role, sid, cwd, attach, plan, ask, None).await;
     match first {
@@ -862,15 +862,12 @@ pub(super) async fn launch_once(
     v2: bool,
     fallback: Option<String>,
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
+    // the socket is the session's: a failed attempt leaves it open for the next one, and only the session's end closes it
     let opened = front.mcp().socket_of(sid).is_none();
-    let out = launch_steps(
+    launch_steps(
         front, profile, role, sid, cwd, attach, plan, opened, v2, fallback,
     )
-    .await;
-    if out.is_err() && opened {
-        crate::soft::done(front.mcp().close(sid).await, "session");
-    }
-    out
+    .await
 }
 
 /// [`launch`]'s steps; OPENED: this launch opens the session's MCP session.

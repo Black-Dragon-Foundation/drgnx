@@ -170,8 +170,7 @@ pub(super) async fn restart_manager_from_graph(
 ) {
     front.mcp().mark_manager(&row.0);
     let first = crate::manager::restart_prompt(front, &row.0).await;
-    // an open socket from before has the plain tool list
-    crate::soft::done(front.mcp().close(&row.0).await, "session");
+    // the hub just started: no socket is open yet, so the manager mark is read when the launch opens it
     if let Err(e) = relaunch(hub, front, row.clone(), Again::Fresh(first), cell).await {
         tracing::warn!(sid = row.0, "manager not restarted: {}", e.message);
     }

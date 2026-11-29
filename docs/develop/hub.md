@@ -3982,8 +3982,9 @@ and served until the session closes) instead, for an agent in a sandbox without 
 
 A session `agents/start` makes on a gateway profile is registered by the hub itself (`Gate::register_session`). Its
 launch is sandboxed, so the token is registered with the session's `sid`, on its `gateway.sock`: the hub opens the
-session's MCP session (which `gateway.sock` needs) before it prepares the launch, and closes it again when the launch
-is refused before the spawn. The spec relays a second port, 3129 on the full tier (`sandbox::GATEWAY_PORT`; any free
+session's MCP session (which `gateway.sock` needs) before it prepares the launch. The socket is the session's, not the
+launch attempt's: a refused or failed attempt, the Resume-to-New fallback, an idle close and a restart leave it open (a
+client's call in flight is not lost), and only the session's end (`SessionEnd`) closes it. The spec relays a second port, 3129 on the full tier (`sandbox::GATEWAY_PORT`; any free
 one on the reduced tier), to that socket and sets `ANTHROPIC_BASE_URL=http://127.0.0.1:PORT` and
 `NO_PROXY=127.0.0.1,localhost` (and `no_proxy`), so the agent's requests go to the gateway straight, never through
 its provider proxy; the Claude options carry no base URL, so the process's is the one Claude uses. A session on any
