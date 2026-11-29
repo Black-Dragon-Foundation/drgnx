@@ -53,7 +53,7 @@ fn make(dir: &Path) -> World {
     });
     // the caller's folder is a project of its own (a made-up root commit, no git needed)
     let sha = format!("{:040x}", 0xd06f00d_u128);
-    coord.projects().lock().unwrap().insert(
+    saman::lock(coord.projects()).insert(
         home.clone(),
         Some(ProjectRef {
             id: format!("project:{}", &sha[28..]),

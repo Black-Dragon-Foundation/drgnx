@@ -10,7 +10,9 @@ fuzz_target!(|data: &[u8]| {
     let Some(raw) = fuzz_connect_head(data) else {
         return;
     };
-    if let Ok(text) = std::str::from_utf8(raw) {
-        std::hint::black_box(parse_target(text));
+    if let Ok(text) = std::str::from_utf8(raw)
+        && let Err(refusal) = std::hint::black_box(parse_target(text))
+    {
+        std::hint::black_box(refusal);
     }
 });

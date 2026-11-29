@@ -9,7 +9,9 @@ fuzz_target!(|line: &str| {
     for class in [Class::User, Class::Agent, Class::Service] {
         for (proto, read_only) in [(0, None), (1, None), (1, Some(9)), (u32::MAX, None)] {
             // a refusal is an answer: only a panic is a failure
-            std::hint::black_box(prelude(class, proto, read_only, line));
+            if let Err(refusal) = std::hint::black_box(prelude(class, proto, read_only, line)) {
+                std::hint::black_box(refusal);
+            }
         }
     }
 });

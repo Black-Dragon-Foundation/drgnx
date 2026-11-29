@@ -67,7 +67,11 @@ fuzz_target!(|data: &[u8]| {
         let w = w.borrow();
         let start = Instant::now();
         // a refusal is an answer: only a panic, a stall or a changed file is a failure
-        black_box(w.rt.block_on(sqlro::run(&w.pool, sql.to_owned(), vec![], DEADLINE, 100)));
+        let answer =
+            w.rt.block_on(sqlro::run(&w.pool, sql.to_owned(), vec![], DEADLINE, 100));
+        if let Err(refusal) = black_box(answer) {
+            black_box(refusal);
+        }
         let took = start.elapsed();
         assert!(took <= DEADLINE + SLACK, "{took:?} for {sql:?}");
         assert!(

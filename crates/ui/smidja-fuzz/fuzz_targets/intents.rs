@@ -173,7 +173,7 @@ fn main() {
             }
         }
         steps += 400;
-        if seed % 500 == 0 {
+        if seed.is_multiple_of(500) {
             out_line(&format!(
                 "smidja-fuzz: {seed} seeds, {:.0} s",
                 t0.elapsed().as_secs_f64()

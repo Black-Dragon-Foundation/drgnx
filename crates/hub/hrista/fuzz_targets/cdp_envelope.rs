@@ -46,7 +46,9 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut nul = Nul::new(max);
     for msg in nul.push(rest).into_iter().flatten() {
-        std::hint::black_box(parse(&msg, max));
+        if let Err(refusal) = std::hint::black_box(parse(&msg, max)) {
+            std::hint::black_box(refusal);
+        }
         let Some((&who, body)) = msg.split_first() else {
             continue;
         };

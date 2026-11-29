@@ -45,14 +45,20 @@ fuzz_target!(|data: &[u8]| {
     };
     for socket in [Socket::Main, agent()] {
         // a refusal is an answer: only a panic is a failure
-        black_box(hello(&mut session(socket), cap(), &p, 0));
+        if let Err(refusal) = black_box(hello(&mut session(socket), cap(), &p, 0)) {
+            black_box(refusal);
+        }
     }
     let right = proof::client_proof(cap(), HUB_NONCE, p.nonce.as_str());
     p.proof = Hex64::new(right).ok();
     for socket in [Socket::Main, agent()] {
         let mut s = session(socket);
-        black_box(hello(&mut s, cap(), &p, 7));
+        if let Err(refusal) = black_box(hello(&mut s, cap(), &p, 7)) {
+            black_box(refusal);
+        }
         // a second hello on the same connection is refused, whatever it holds
-        black_box(hello(&mut s, cap(), &p, 7));
+        if let Err(refusal) = black_box(hello(&mut s, cap(), &p, 7)) {
+            black_box(refusal);
+        }
     }
 });
