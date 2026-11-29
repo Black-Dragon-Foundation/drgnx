@@ -88,8 +88,21 @@ pub async fn search_reranked(
     now: &(dyn Fn(&str) -> Option<String> + Sync),
     rr: Option<&dyn Reranker>,
 ) -> Result<Answer, crate::StoreError> {
-    drop(rr);
-    crate::query::search(store, q, view, qvec, now).await
+    let Some(rr) = rr else {
+        return crate::query::search(store, q, view, qvec, now).await;
+    };
+    let k = q.k.max(1) as usize;
+    let mut wide = q.clone();
+    wide.k = q.k.max(TOP as u32);
+    let mut a = crate::query::search(store, &wide, view, qvec, now).await?;
+    if let Err(e) = apply(&mut a, &q.text, rr, TOP).await {
+        a.notice = Some(match a.notice.take() {
+            Some(n) => format!("{n}; {e}"),
+            None => e.to_string(),
+        });
+    }
+    a.hits.truncate(k);
+    Ok(a)
 }
 
 /// The question the install asks.

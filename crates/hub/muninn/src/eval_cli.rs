@@ -241,8 +241,8 @@ pub fn parse(args: Vec<OsString>) -> villa::Result<EvalCommand> {
                     }
                 }
             }
-            Long("no-centre") if name == "stub" => no_centre = true,
-            Long("rerank-port") if name == "stub" => {
+            Long("no-centre") if name == "run" => no_centre = true,
+            Long("rerank-port") if name == "run" => {
                 let v = p.value().map_err(e)?.string().map_err(e)?;
                 match v.parse::<u16>() {
                     Ok(n) if n > 0 => rerank_port = Some(n),

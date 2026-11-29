@@ -1636,8 +1636,12 @@ One engine for every mode, over one snapshot:
   the exact search against the design's budgets on a synthetic tree of 4,000 and of 400,000 files. They are benchmarks,
   not rows of the timing lane: `#[ignore = "timing: …"]`, absent from `test/timing-rust.txt`, run only on request, alone
   on the pinned island of the desktop (they read real time, so the user says when):
-  `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p hrafn --test speed -- --ignored --nocapture --test-threads 1`
-  (or one row by its name).
+  `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p hrafn --test it -- --ignored --nocapture --test-threads 1 speed::`
+  (or one row by its name). A row takes every figure, prints each (a missed budget as a `MISSED:` line) and asserts
+  once at its end, so one run reads them all. The first hit's time is also taken apart: the snapshot taken, the
+  candidate lookup (the segments, each gram's postings with its rows, bytes and ids in the order read, the
+  intersections, the `count(*)`, the names), and the scan (the walk of the snapshot's files, the candidate files' reads,
+  the whole `scan_with`).
 - **The planner** (`search/query`'s `mode`): `text`, `regex` and `pattern` (with `lang`) answer the exact group alone;
   `auto` and `name` (the text as a whole word) put it before the ranked hits; `meaning` is the ranked hits alone. Every
   answer has `epoch` and `complete` (never while a worktree seeds: the base answered), `exact` and `moved`.
@@ -2105,10 +2109,24 @@ hub's clock) without one, and started again, once, when it dies inside a request
   fails). The engine is the embedder's own process kind: `LlamaRerank` posts `llama-server --reranking --pooling rank`'s
   `/v1/rerank` and reads each document's `relevance_score` by `index`. The install's proof (`rerank::check_installable`)
   asks a known set of three documents and refuses a model whose scores are all alike (a GGUF without its
-  `tokenizer.chat_template.rerank` scores every pair near zero) or whose first-ranked is not the answering one. The
-  reranker is built and tested on stand-ins, and is **not enabled**: its model's pin and the engine's start need a
-  download, and it becomes a default only if the eval (`hand` and the history sets) shows a significant MRR@10 gain for
-  at most 40 ms.
+  `tokenizer.chat_template.rerank` scores every pair near zero) or whose first-ranked is not the answering one.
+  - **The model** is `hrafn_embed::RERANK_MODEL` (Qwen3-Reranker-0.6B Q8_0 from `ggml-org`, pinned by commit, sha256
+    and size; Apache-2.0). `search/model-download` takes the list `hrafn_embed::engine_pins()` (the embedder's GGUF,
+    then the reranker's), so the consent names both and its total is their sum with the engine asset; both land in the
+    model store as `<models>/<id>/<file>`. The embedder's install row alone says the engine is installed: the reranker
+    is used when its file is there at its size.
+  - **The lane** (`muninn::search::engine::RerankEngine`) is `llama-server --reranking --pooling rank -c 8192 -np 1` on
+    the first member's engine build and GPU (`--device D --split-mode none -ngl 999`), under the hub's limits. A lane
+    with no GPU device is refused with the reason: there is no CPU fallback. It starts at the first request, is proved
+    by `check_installable` at each start (a file that fails is refused until the hub restarts), and its process group is
+    killed when it is dropped or dies and starts again. The pool hands it out (`EnginePool::reranker`).
+  - **The switch** is `search.rerank` (default off, machine setting). On, `search/query` calls
+    `rerank::search_reranked`: the search asks for at least 30 hits, the first 30 are reordered, the answer is cut to
+    `k`, and a failing or absent reranker leaves the fused answer with a notice. Its default is the eval's to set: a
+    significant MRR@10 gain for at most 40 ms added.
+  - **The eval switches** `eval run … --no-centre` (sign bits around zero: `VectorCache::set_centring(false)`) and
+    `--rerank-port N` (a running reranking server, proved first) measure the two policies, so each default is set by a
+    number; the run's text names the policy it was taken with.
 - **The eval (`hrafn::eval`, `ratatoskr search eval`).** `eval gen ROOT` makes questions from the project's own history
   (commit subjects without ticket ids, dropping those that name an identifier; the answer is the top-level forms the
   commit changed, found again at HEAD by name) into `crates/hub/hrafn/eval/<project>/{dev,test}.jsonl`, which are

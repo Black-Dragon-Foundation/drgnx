@@ -48,9 +48,6 @@ impl RerankEngine {
 
     /// The port of the running server, started (and proved) when it is not running.
     async fn port(&self) -> Result<u16, RerankError> {
-        if self.spec.exe.as_os_str().len() > 0 {
-            return Err(RerankError("stub: the lane does not start yet".into()));
-        }
         if let Some(why) = saman::lock(&self.refused).clone() {
             return Err(RerankError(why));
         }

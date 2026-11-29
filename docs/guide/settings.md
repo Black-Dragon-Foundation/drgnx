@@ -98,7 +98,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `search.off` | yes | search off for the project |
 | `search.base` | inside the project | the checkout the search base is built from: a path inside the project only |
 | `search.cache-cap` | no | a resource limit of the machine |
-| `search.battery-engine`, `search.gpus`, `search.battery-gpu`, `search.no-gpu` | no | a machine's power or GPU choice |
+| `search.battery-engine`, `search.gpus`, `search.battery-gpu`, `search.no-gpu`, `search.rerank` | no | a machine's power or GPU choice (`search.rerank`: whether the local reranker, on the GPU, reorders the top 30 of a search; off until the eval says it earns its place) |
 | `search.gpus-noticed` | no | what you answered |
 | `search.cpu-limit`, `search.memory-limit`, `search.vram-limit`, `search.gpu-busy`, `search.engine.keep-warm`, `search.fresh-ms` | no | a resource limit of the machine |
 | `search.ignore-rules` | no | whether dot paths and secret-looking names are left out of the index |

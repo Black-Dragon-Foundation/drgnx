@@ -114,17 +114,19 @@ import, rows of commits your clone does not have are dropped with their vectors.
 and the exact command to run. Run that command (`--consent-bytes N`) to consent and start the download. A wrong number
 is refused with the right command.
 
-The model is 639,150,592 bytes. The engine is the build for your GPU, and the total is the sum:
+The download holds two models, both Apache-2.0 and pinned by their sha256: the embedding model (639,150,592 bytes) and
+the reranker, Qwen3-Reranker-0.6B (639,153,184 bytes; used only when `search.rerank` is on). The engine is the build
+for your GPU, and the total is the sum:
 
 | Your GPU | Engine build | Total download (bytes) |
 |---|---|---|
-| NVIDIA, Linux x64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 1,252,982,236 |
-| NVIDIA, Linux x64, driver 570 to 579 | CUDA 12.8 (plus its runtime libraries) | 1,421,666,499 |
-| NVIDIA, Linux arm64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 1,363,796,812 |
-| AMD, Linux x64, with ROCm 7.x installed | ROCm | 894,679,652 |
-| Apple silicon | Metal | 655,859,017 |
-| Intel, and any GPU the vendor build cannot drive, Linux x64 | Vulkan | 675,033,530 |
-| The same, Linux arm64 | Vulkan | 668,343,524 |
+| NVIDIA, Linux x64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 1,892,135,420 |
+| NVIDIA, Linux x64, driver 570 to 579 | CUDA 12.8 (plus its runtime libraries) | 2,060,819,683 |
+| NVIDIA, Linux arm64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 2,002,949,996 |
+| AMD, Linux x64, with ROCm 7.x installed | ROCm | 1,533,832,836 |
+| Apple silicon | Metal | 1,295,012,201 |
+| Intel, and any GPU the vendor build cannot drive, Linux x64 | Vulkan | 1,314,186,714 |
+| The same, Linux arm64 | Vulkan | 1,307,496,708 |
 
 `ratatoskr doctor` names the build chosen for your machine and why a vendor build was not used (an old driver, no
 `/dev/kfd`, an AMD card outside ROCm's list).

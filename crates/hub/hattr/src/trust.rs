@@ -240,6 +240,7 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
     ),
     ("search.cache-cap", D, "a resource limit of the machine"),
     ("search.battery-engine", D, "a machine's power choice"),
+    ("search.rerank", D, "a machine's search choice (its GPU)"),
     ("search.gpus", D, "a machine's GPU choice"),
     ("search.battery-gpu", D, "a machine's GPU choice"),
     ("search.no-gpu", D, "a machine's GPU choice"),

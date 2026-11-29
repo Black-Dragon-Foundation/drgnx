@@ -105,6 +105,8 @@ pub struct EnginePool {
     members: Vec<Arc<Member>>,
     identity: Identity,
     on_rate: Option<OnRate>,
+    /// The reranking lane on the first member's GPU, when the reranker's GGUF is installed (one-engine design §3 L3.4).
+    reranker: Option<Arc<super::engine::RerankEngine>>,
 }
 
 /// N texts split over WEIGHTS: each gets its share, the rounding going to the largest remainders; the shares sum to N.
@@ -161,7 +163,22 @@ impl EnginePool {
                 .collect(),
             identity,
             on_rate,
+            reranker: None,
         }
+    }
+
+    /// The pool with its reranking lane.
+    pub fn with_reranker(
+        mut self,
+        reranker: Option<Arc<super::engine::RerankEngine>>,
+    ) -> EnginePool {
+        self.reranker = reranker;
+        self
+    }
+
+    /// The reranking lane, when the reranker is installed.
+    pub fn reranker(&self) -> Option<Arc<super::engine::RerankEngine>> {
+        self.reranker.clone()
     }
 
     pub fn identity(&self) -> Identity {

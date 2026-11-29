@@ -1223,16 +1223,46 @@ impl Hub {
                     .left;
             }
         }
+        // `search.rerank`: the local reranker (the engine's GPU lane) reorders the top 30; without it installed or its
+        // GPU the answer is the fused one, with a notice
+        let mut rerank_notice = None;
+        let reranker = if front.settings.current().loaded.values.search_rerank {
+            match self
+                .engine(front)
+                .await
+                .and_then(|(_, pool)| pool.reranker())
+            {
+                Some(r) => Some(r),
+                None => {
+                    rerank_notice = Some(
+                        "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)"
+                            .to_string(),
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let (pr, at) = (p.clone(), of.root.clone());
-        let mut a = hrafn::search(
+        let mut a = hrafn::rerank::search_reranked(
             p.store(),
             &q,
             of.view,
             qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())),
             &move |rel: &str| pr.read_now_in(&at, rel),
+            reranker
+                .as_deref()
+                .map(|r| r as &dyn hrafn::rerank::Reranker),
         )
         .await
         .map_err(internal)?;
+        if let Some(n) = rerank_notice {
+            a.notice = Some(match a.notice.take() {
+                Some(old) => format!("{old}; {n}"),
+                None => n,
+            });
+        }
         if a.model.is_none() {
             a.notice = notice.or(a.notice);
         }
@@ -2175,7 +2205,10 @@ impl Hub {
                 Some("model"),
             ));
         }
-        let mut items: Vec<(String, u64)> = vec![(gguf.id.to_string(), gguf.bytes)];
+        // the pinned models first (the embedder's GGUF, the reranker's), then this machine's engine assets
+        let pins = hrafn_embed::engine_pins();
+        let mut items: Vec<(String, u64)> =
+            pins.iter().map(|p| (p.id.to_string(), p.bytes)).collect();
         for a in &assets {
             items.push((a.id(), a.bytes));
             if let Some(rt) = a.runtime {
@@ -2222,8 +2255,16 @@ impl Hub {
             let held = |have: u64| {
                 saman::lock(&state).insert(gguf.id.to_owned(), Progress { have, total });
             };
-            let mut result = super::download_gguf(gguf, &models, &base, &held).await;
-            let mut before = gguf.bytes;
+            let mut result: Result<(), super::DownloadError> = Ok(());
+            let mut before: u64 = 0;
+            for pin in &pins {
+                if result.is_err() {
+                    break;
+                }
+                let at = before;
+                result = super::download_pin(pin, &models, &base, &|have| held(at + have)).await;
+                before += pin.bytes;
+            }
             for (asset, dir) in assets.iter().zip(&engine_dirs) {
                 if result.is_err() {
                     break;

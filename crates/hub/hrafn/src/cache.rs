@@ -376,8 +376,20 @@ impl VectorCache {
     /// Whether this cache takes its sign bits around a centre (the default) or around zero (the eval's `--no-centre`:
     /// the policy measured both ways). Set before the first vector is written; a centre already made stays.
     pub async fn set_centring(&self, on: bool) -> Result<(), StoreError> {
-        drop(on);
-        Ok(())
+        Ok(self
+            .handle
+            .write(move |c| {
+                if on {
+                    c.execute("delete from meta where key = 'centring'", [])?;
+                } else {
+                    c.execute(
+                        "insert or replace into meta(key, value) values ('centring', 'off')",
+                        [],
+                    )?;
+                }
+                Ok(())
+            })
+            .await?)
     }
 
     /// The point the sign bits are taken around: the mean of the first [`CENTRE_SAMPLE`] chunk vectors written, made

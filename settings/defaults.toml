@@ -349,4 +349,5 @@ builtin = true
 rules = {}
 off = false
 battery-engine = false
+rerank = false
 ignore-rules = "index"

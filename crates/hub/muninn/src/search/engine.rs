@@ -1705,6 +1705,9 @@ impl Embedder for LocalEngine {
     }
 }
 
+mod reranker;
+pub use reranker::{RerankEngine, RerankSpec};
+
 #[cfg(test)]
 mod tests {
     use super::*;

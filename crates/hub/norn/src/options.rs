@@ -261,6 +261,7 @@ pub mod deny {
         "search.memory-limit",
         "search.model-mirror",
         "search.no-gpu",
+        "search.rerank",
         "search.vram-limit",
         "work.only-user-closes",
     ];
