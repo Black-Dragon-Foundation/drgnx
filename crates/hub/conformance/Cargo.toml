@@ -28,3 +28,6 @@ rustls.workspace = true      # ratatoskr-mock llm --tls (already in the lock fil
 # ratatoskr-mock llm --tls: the CA and the leaf are made at start (no key file is ever committed or written). Already
 # in the lock file as bifrost's dev-dependency, ring only (no aws-lc).
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+
+[lints]
+workspace = true

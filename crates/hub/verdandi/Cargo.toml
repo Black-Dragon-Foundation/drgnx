@@ -27,3 +27,6 @@ path = "tests/main.rs"
 # timing rows measure latency: no other test's load beside them
 [[test]]
 name = "timing"
+
+[lints]
+workspace = true

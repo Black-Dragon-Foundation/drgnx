@@ -33,6 +33,19 @@ tokio = { version = "1.54", features = ["rt", "io-util", "time", "sync"] }
 
 [workspace]
 
+# the product workspace's lints do not reach a workspace of its own: the same ones (standards.toml, "lints")
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
+let_underscore_must_use = "deny"
+unused_result_ok = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+
+[lints]
+workspace = true
+
 [[bin]]
 name = "line_codec"
 path = "fuzz_targets/line_codec.rs"

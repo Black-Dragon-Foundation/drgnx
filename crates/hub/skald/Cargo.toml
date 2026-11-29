@@ -40,3 +40,6 @@ path = "tests/main.rs"
 # the pack registry is process-wide (one test installs entries)
 [[test]]
 name = "registry"
+
+[lints]
+workspace = true

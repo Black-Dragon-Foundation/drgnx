@@ -46,16 +46,5 @@ images = ["dep:png", "dep:gif", "dep:image-webp"]
 sja-test-hooks = ["sja/test-hooks"]
 pixman-oracle = []
 
-# The shadow tests convolve their reference images with an exact Gaussian (~10⁹ multiply-adds): optimised, they
-# take a second; overflow checks stay on.
-[profile.test]
-opt-level = 2
-
-[profile.release]
-panic = "unwind"
-lto = true
-codegen-units = 1
-debug = 1
-
 [lints]
 workspace = true

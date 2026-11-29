@@ -10,3 +10,6 @@ publish = false
 [[bin]]
 name = "drgnx"
 path = "src/main.rs"
+
+[lints]
+workspace = true

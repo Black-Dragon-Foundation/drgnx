@@ -26,3 +26,6 @@ schema = ["dep:schemars"]
 [[test]]
 name = "it"
 path = "tests/main.rs"
+
+[lints]
+workspace = true
