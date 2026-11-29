@@ -2318,13 +2318,16 @@ impl Queue {
     /// identity (its role): a gate's stage is answered by a gate's passes and an author's by an author's.
     pub fn reusable(
         &self,
-        _id: &forseti::stage::StageId,
-        _tree_key: &str,
-        _files: &[(String, String)],
-        _fresh: bool,
-        _timing: bool,
+        id: &forseti::stage::StageId,
+        tree_key: &str,
+        files: &[(String, String)],
+        fresh: bool,
+        timing: bool,
     ) -> Option<(String, u64)> {
-        None
+        if fresh || timing {
+            return None;
+        }
+        self.reuse(id, tree_key, files)
     }
 
     /// The architecture a stage is planned for: what its entry names (`arch = "…"`), else the one placement would take:

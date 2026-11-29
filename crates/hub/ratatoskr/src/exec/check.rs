@@ -485,10 +485,15 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     for pl in &planned {
         artifacts.extend(pl.job.artifacts.iter().map(|a| a.key.0.clone()));
         let ident = &pl.job.identity;
-        // the job store's passes answer an author's job (every unit of it passed at its key); a job in flight is joined
-        let hit = (role == forseti::Role::Author && !p.fresh && !pl.job.timing)
-            .then(|| q.reuse(&pl.job.stage_id, &pl.job.tree_key, files.listing()))
-            .flatten();
+        // the job store's passes answer a job (every unit of it passed at its key; the stage's identity holds the role,
+        // so a gate's passes answer a gate's check only); a job in flight is joined
+        let hit = q.reusable(
+            &pl.job.stage_id,
+            &pl.job.tree_key,
+            files.listing(),
+            p.fresh,
+            pl.job.timing,
+        );
         if let Some((from, at)) = hit {
             let id = from.clone();
             ends.insert(
