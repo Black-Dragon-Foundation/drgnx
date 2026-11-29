@@ -271,7 +271,7 @@ impl TurnCore {
                 // job's result lifts the hub's own (the cancel of a turn that waited on it)
                 let users = item.origin == Origin::User;
                 if item.key.as_deref().is_some_and(|k| k.starts_with("wake:")) {
-                    self.holds.retain(|h| !h.lifted_by_wake());
+                    self.lift_for_wake();
                 }
                 self.queue
                     .push_keyed(item.text, item.origin, !idle && steer_mode, item.key);
@@ -582,6 +582,12 @@ impl TurnCore {
             status: SessionStatus::Idle,
             ..TurnCore::default()
         };
+    }
+
+    /// A job's result arrived: the holds only it lifts (the hub's own Stop of a turn that waited on the job) are gone, in
+    /// whatever life the session is.
+    pub fn lift_for_wake(&mut self) {
+        self.holds.retain(|h| !h.lifted_by_wake());
     }
 
     /// ITEM waits in the queue (a prompt for a session whose process is gone or not yet there): the core takes nothing
