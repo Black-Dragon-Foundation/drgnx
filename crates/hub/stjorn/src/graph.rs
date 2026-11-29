@@ -741,8 +741,6 @@ async fn revert(w: &Writer, caller: &Caller, p: api::RevertParams) -> Result<Val
             write_or_undo(w, caller, "graph/revert", move |tx| {
                 let out = hist::revert(tx, t)?;
                 let done = matches!(out, hist::Revert::Done { .. });
-                // a reverted grant changes scopes at once
-                scope::grants_changed(tx.sql());
                 Ok((revert_answer(out, cascade), done && !cascade))
             })
             .await?
@@ -753,7 +751,6 @@ async fn revert(w: &Writer, caller: &Caller, p: api::RevertParams) -> Result<Val
                 let e = entity::by_id(tx.sql(), &id)?
                     .ok_or_else(|| refused(format!("no entity {id}")))?;
                 hist::restore(tx, e.n, ver)?;
-                scope::grants_changed(tx.sql());
                 let a = api::RevertAnswer {
                     reverted: Some(api::Reverted {
                         entities: vec![e.n],
@@ -2373,7 +2370,14 @@ async fn tasks_write(
                 (None, Some(p)) => Some(project::register(tx, p)?),
                 (None, None) => None,
             };
-            Ok(tracker::op_or_roll_back(tx, &who, op, &k2)?)
+            // the user closes a task by their own right: no close rule applies
+            Ok(tracker::op_or_roll_back(
+                tx,
+                &who,
+                &tracker::CloseRule::default(),
+                op,
+                &k2,
+            )?)
         })
         .await;
     let answer = match written {

@@ -640,18 +640,10 @@ fn cells_from(text: &str) -> Option<Delegation> {
 
 /// Keep what a manager delegated to worker SID (runtime.db `delegation`).
 async fn save_delegation(f: &dyn Host, sid: &str) {
-    let (Some(db), Some(e)) = (f.agents().db(), f.matrix().delegated_to(sid)) else {
+    let Some(e) = f.matrix().delegated_to(sid) else {
         return;
     };
-    let (s, cells, at) = (sid.to_owned(), cells_json(&e), now());
-    let r = db
-        .write(move |c| {
-            Ok(c.execute(
-                "insert or replace into delegation(sid, cells, at) values (?1, ?2, ?3)",
-                (s, cells, at),
-            )?)
-        })
-        .await;
+    let r = f.agents().keep_delegation(sid, cells_json(&e), now()).await;
     if let Err(e) = r {
         tracing::warn!(sid, "delegation not kept: {e}");
     }
@@ -1253,7 +1245,7 @@ async fn merge(
     let git = f.runs().git();
     // the integration branch has a tree of its own next to the workers'
     let job_tree: PathBuf = tree.path.with_file_name("_job");
-    runner::review::branch_tree(&repo, &target, &job_tree)
+    git.branch_tree(&repo, &target, &job_tree)
         .await
         .map_err(|e| e.stderr)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -1266,7 +1258,7 @@ async fn merge(
     {
         return Ok(json!({"merged": true, "into": target, "note": "already in"}).to_string());
     }
-    git.prepare(&tree)
+    git.ready_tree(&tree)
         .await
         .map_err(|e| e.stderr)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
