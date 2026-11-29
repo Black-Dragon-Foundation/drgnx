@@ -5851,6 +5851,7 @@ dependencies = [
  "sha2 0.11.1",
  "stig",
  "subtle",
+ "tidindi",
  "tokio-util",
  "villa",
  "zeroize",
@@ -7074,6 +7075,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidindi"
+version = "0.1.0"
+dependencies = [
+ "rodd",
+ "saman",
+ "schemars 1.2.3",
+ "serde",
+ "villa",
+]
+
+[[package]]
 name = "time"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7592,7 +7604,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "stofn",
  "stund",
  "tempfile",
  "urdr",

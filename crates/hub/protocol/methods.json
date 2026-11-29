@@ -3156,19 +3156,70 @@
     },
     {
       "data": {
+        "$defs": {
+          "Action": {
+            "additionalProperties": false,
+            "description": "Something the user can do about a notice: a command (`id`), with a label where the editor shows a button.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "DedupTag": {
+            "description": "What makes two postings one notice.",
+            "type": "string"
+          },
+          "Level": {
+            "enum": [
+              "info",
+              "warning",
+              "error"
+            ],
+            "type": "string"
+          },
+          "Life": {
+            "description": "How long a notice lasts (what the hub's emitters say): until it is read, while a condition holds, or for the session.",
+            "oneOf": [
+              {
+                "const": "event",
+                "description": "Said once.",
+                "type": "string"
+              },
+              {
+                "const": "condition",
+                "description": "Kept while its condition holds; a notice with `clear` takes it away.",
+                "type": "string"
+              },
+              {
+                "const": "session",
+                "description": "Kept to the end of the session it is about.",
+                "type": "string"
+              }
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
-        "description": "A message for the user from the hub itself (the notices' shape).",
+        "description": "A message for the user: the one model, in the editor's list and on the wire (the hub's `notice` event).",
         "properties": {
           "actions": {
             "description": "More commands that act on it, each a button after the command's.",
             "items": {
-              "type": "string"
+              "$ref": "#/$defs/Action"
             },
             "type": "array"
           },
           "clear": {
-            "description": "The notice ID is over: the editor takes it away (the other fields are not shown).",
+            "description": "The notice `key` is over: the editor takes it away (the other fields are not shown).",
             "type": "boolean"
           },
           "command": {
@@ -3178,27 +3229,38 @@
               "null"
             ]
           },
-          "id": {
-            "type": "string"
+          "key": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DedupTag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What makes it the same notice again: posting one with this key updates the one on the list in place."
+          },
+          "level": {
+            "$ref": "#/$defs/Level"
           },
           "life": {
-            "type": "string"
-          },
-          "severity": {
-            "type": "string"
+            "$ref": "#/$defs/Life",
+            "default": "event"
           },
           "source": {
+            "default": "",
+            "description": "Who says it (`hub`, `agents`, an extension's name).",
             "type": "string"
           },
           "text": {
             "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "required": [
-          "source",
-          "severity",
-          "id",
-          "life",
+          "level",
           "text"
         ],
         "title": "Notice",
