@@ -18,7 +18,7 @@ use runstav::methods::exec::{
 };
 use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Open the runner on first use, from the front's folders, store and subscribers.
@@ -38,7 +38,7 @@ pub fn queue(f: &Front) -> Result<Arc<Queue>, Error> {
 }
 
 /// The project registry, opening the runner first when it is not open yet.
-pub async fn projects(f: &Front) -> Result<&Mutex<Projects>, Error> {
+pub async fn projects(f: &Front) -> Result<&Projects, Error> {
     runner(f)?
         .projects()
         .await
@@ -195,11 +195,10 @@ async fn placement(
     // the project's own value (the set the editor sent for it, under its id or slug), else the global one
     let projects = match p.cwd.clone() {
         // a git that cannot answer refuses the start: the global settings are never used in its project's place
-        Some(at) => eykt::project::project_of(&at)
+        Some(at) => f
+            .project_names(&at)
             .await
-            .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
-            .map(|r| vec![r.id, r.slug])
-            .unwrap_or_default(),
+            .map_err(|e| error(ErrorCode::Internal, e.to_string()))?,
         None => vec![],
     };
     let setting = |name: &str| {

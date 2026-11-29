@@ -725,7 +725,7 @@ pub async fn budget_chain(
 /// the project read from the job's repository.
 pub async fn link_run(front: &dyn Host, job: &Job) {
     let project = match job.repo.as_deref() {
-        Some(r) => match crate::graph::project_of(Path::new(r)).await {
+        Some(r) => match crate::graph::project_of(&front.writer().db, Path::new(r)).await {
             Ok(p) => p.map(|p| p.id),
             Err(e) => {
                 tracing::warn!(job = job.id, "the run's budget scope: {e}");
@@ -1550,7 +1550,7 @@ async fn propose_job(
     }
     // the forecast: from the history of similar tasks, before the write; a forecast that fails never blocks a
     // proposal (the estimate then has the prior's tokens and no range)
-    let project = crate::graph::project_of(Path::new(&repo))
+    let project = crate::graph::project_of(&front.writer().db, Path::new(&repo))
         .await
         .map_err(internal)?
         .map(|p| p.id);

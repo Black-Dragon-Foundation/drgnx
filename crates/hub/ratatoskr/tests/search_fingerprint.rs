@@ -150,6 +150,7 @@ async fn project(embedders: Vec<Arc<dyn DocEmbedder>>) -> Fixture {
     repo(&root);
     let project = Arc::new(
         Project::open(ProjectSpec {
+            door: norn::project::Door::in_dir(state.path()),
             root: root.clone(),
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),

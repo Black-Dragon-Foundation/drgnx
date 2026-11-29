@@ -32,7 +32,7 @@ use norn::deny::{DenyList, may_export, may_import};
 use norn::grants::{self, Access, What, Who};
 use norn::lifecycle::card::FollowUpResult;
 use norn::parsed;
-use norn::project::{self, ProjectCache};
+use norn::project::ProjectCache;
 use norn::scope::{self, Caller as StoreCaller};
 use norn::store::{CoordError, WTx};
 use norn::tools::{Coord, GraphStore, ToolSets};
@@ -171,9 +171,12 @@ async fn resolve(dirs: Vec<PathBuf>) -> Result<ProjectCache, Error> {
     .map_err(internal)
 }
 
-/// The project of DIR, its error as the sentence the callers carry (`eykt::project::project_of`).
-pub(crate) async fn project_of(dir: &Path) -> Result<Option<project::ProjectRef>, String> {
-    eykt::project::project_of(dir)
+/// The project of DIR through norn's door (`eykt::project::project_of`), its error as the sentence the callers carry.
+pub(crate) async fn project_of(
+    db: &norn::store::CoordDb,
+    dir: &Path,
+) -> Result<Option<eykt::project::Found>, String> {
+    eykt::project::project_of(db, dir)
         .await
         .map_err(|e| e.to_string())
 }
@@ -2352,7 +2355,7 @@ async fn tasks_write(
     p: tasks_api::WriteParams,
 ) -> Result<Value, Error> {
     let found = match (&p.project, &p.cwd) {
-        (None, Some(cwd)) => project_of(Path::new(cwd.as_str()))
+        (None, Some(cwd)) => project_of(&w.db, Path::new(cwd.as_str()))
             .await
             .map_err(internal)?,
         _ => None,
@@ -2367,7 +2370,7 @@ async fn tasks_write(
             let mut who = StoreCaller::user();
             who.project = match (&name, &found) {
                 (Some(name), _) => Some(named_project(tx.sql(), name)?),
-                (None, Some(p)) => Some(project::register(tx, p)?),
+                (None, Some(p)) => Some(p.n),
                 (None, None) => None,
             };
             // the user closes a task by their own right: no close rule applies

@@ -22,7 +22,6 @@ pub mod load;
 pub mod matrix;
 pub mod overrides;
 pub mod profiles;
-pub mod project;
 pub mod providers;
 mod store;
 pub mod trust;

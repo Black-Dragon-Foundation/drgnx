@@ -874,6 +874,7 @@ async fn project(
         git_plain(&root, &["commit", "-q", "-m", &format!("add {word}")]);
     }
     let p = Project::open(ProjectSpec {
+        door: norn::project::Door::in_dir(state),
         root,
         caches: Caches::shared(state),
         state: state.to_path_buf(),

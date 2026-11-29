@@ -4678,13 +4678,13 @@ job layer (`exec/`) records a job's folder and meta as before, then `Queue::subm
 `Placement {machine (auto | local | runner), heavy, keys, local_only, background, writes, priority, send, machines_cell,
 image, weight, visibility, shared_overlay, origin_key, suite, net_hosts, os, features, unregistered}`, its frozen inputs (below)
 and what to start it from (`Pending`). Before that, the job's tree is resolved in the project registry
-(`runners/projects.rs`, `runtime.db` tables `projects` and `project_clones`, migration 13): its clone's git common dir
-maps to a project id, re-checked by one `git cat-file -e` of the root commit recorded with the mapping; a clone not
-seen yet (or whose re-check failed) walks to its roots once (`git rev-list --max-parents=0 --all`) and maps when its
-origin equals a project's and a root is shared; no match, two, or a shallow clone leave `JobSpec.project` empty and
-`unregistered` holding why. Such a job is no runner's candidate and, while it waits, its row shows that text
-(`WaitReason::NotRegistered`). The registry is loaded from `runtime.db` at its first use, and written in order by a
-task of its own; `jobs/project-add`, `jobs/project-list` and `jobs/project-remove` are the user's. `os` is the start's `os` (`macos`: a Mac runner's host job, counted heavy, refused for a container
+(`runners/projects.rs`, a thin adapter over norn's project table, see "One project identity" below): its tree maps to
+the project id norn minted for its history (the root commits over the heads, remotes and tags, read without replace
+objects, and the origin: a fork with another origin is another project); the project is registered when it has a
+name; no match, two, or a shallow clone leave `JobSpec.project` empty and `unregistered` holding why. Such a job is no
+runner's candidate and, while it waits, its row shows that text (`WaitReason::NotRegistered`). `runtime.db` holds no
+project table; `jobs/project-add` names a project, `jobs/project-remove` takes the name off (the id, the settings
+and the index stay), and `jobs/project-list` lists the named ones; all three are the user's. `os` is the start's `os` (`macos`: a Mac runner's host job, counted heavy, refused for a container
 or `local_only` job); a Mac job's `features` are `xcode-clt` and a `brew:NAME` for each of the project's
 `drgnx-runners-mac-tools`, which the Mac's probe offers by name and at major.minor (`brew:cmake`, `brew:cmake@3.31`),
 and a `tool:PIN` for each of its `drgnx-runners-mac-toolchains` (`tool:rust@1.95`). The registry installs every

@@ -83,7 +83,7 @@ fn world() -> World {
     f.settings.open(config, runtime);
     let root = repo(dir.path(), "org");
     let other = repo(dir.path(), "other");
-    let mine = norn::project::resolve(&root).unwrap().unwrap().id;
+    let mine = format!("project:{}", f.door().identify_blocking(&root).unwrap().id);
     World {
         _runtime: store,
         dir,
@@ -163,16 +163,8 @@ impl World {
 
     /// The project of ROOT, registered as the hub does: its id.
     async fn project(&self, root: &Path) -> String {
-        let p = eykt::project::project_of(root).await.unwrap().unwrap();
-        let id = p.id.clone();
-        self.f
-            .writer
-            .write(&user(), "graph/record", move |tx| {
-                Ok(norn::project::register(tx, &p)?)
-            })
-            .await
-            .unwrap();
-        id
+        let who = self.f.door().identify(root).await.unwrap();
+        format!("project:{}", who.id)
     }
 
     /// A plan of the user's in PROJECT at REL (under that project's root): its id.

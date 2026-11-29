@@ -795,7 +795,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// Pattern D. A file in an agent's linked worktree is named on the user's tree: its path relative to the worktree's
-/// top, and the project id of the main checkout (the code index's), the same as the user's own copy of the file.
+/// top, and the repository key of the main checkout, the same as the user's own copy of the file.
 #[test]
 fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
     let dir = tempfile::tempdir().unwrap();
@@ -827,8 +827,6 @@ fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
         .unwrap();
     assert_eq!(users.0, "src/a.rs");
     assert_eq!(agents, users, "the worktree's file is the user's file");
-    let (_, id) = muninn::search::project::project_id(&wt).unwrap();
-    assert_eq!(agents.1, id, "the code index's project id");
     assert!(
         live.rel_and_repo(&root.join("loose.txt").to_string_lossy())
             .is_none()

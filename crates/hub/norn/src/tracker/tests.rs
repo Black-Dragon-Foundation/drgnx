@@ -708,13 +708,11 @@ fn concurrent_label_adds_lose_none() {
         use crate::store::{CoordDb, CoordError};
         let dir = tempfile::tempdir().unwrap();
         let db = CoordDb::spawn(dir.path().join("work.db"));
-        let root = ProjectRef {
-            id: "project:0123456789ab".into(),
-            root: dir.path().join("alpha"),
-            slug: "alpha".into(),
-            root_commit: Some("0123456789ab0123456789ab0123456789ab0123".into()),
-            roots: vec!["0123456789ab0123456789ab0123456789ab0123".into()],
-        };
+        let root = ProjectRef::fixture(
+            dir.path().join("alpha").to_str().unwrap(),
+            "alpha",
+            &["0123456789ab0123456789ab0123456789ab0123"],
+        );
         let p = db
             .write(TxMeta::new("hub", Class::System, "test"), move |tx| {
                 Ok(project::register(tx, &root)?)

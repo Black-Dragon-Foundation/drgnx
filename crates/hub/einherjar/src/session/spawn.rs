@@ -532,7 +532,7 @@ pub(super) async fn session_project(
         return Ok(Some(p));
     }
     // a git that cannot answer refuses the launch: its project's hooks are never left out unseen
-    eykt::project::project_of(cwd)
+    eykt::project::project_of(front.tools().db(), cwd)
         .await
         .map(|p| p.map(|r| r.id))
         .map_err(|e| internal(e.to_string()))

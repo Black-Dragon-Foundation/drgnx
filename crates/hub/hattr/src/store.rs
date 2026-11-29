@@ -191,6 +191,10 @@ pub struct Settings {
     reading: tokio::sync::Mutex<()>,
     /// The config folder and `runtime.db`, once the server opened it.
     store: OnceLock<(PathBuf, urdr::Handle)>,
+    /// Norn's door to the project table: the one definition of which project a folder is in
+    /// ([`Settings::bind_projects`]). The levels are keyed by the id it mints; these settings keep no definition of their
+    /// own.
+    door: OnceLock<norn::project::Door>,
     /// The hub's change bus, once the hub made these settings the owner of `settings` on it
     /// ([`Settings::publish_to`]): the instance (made with the owner: the values are read from the files again at each
     /// start, so a restart is a new instance and every subscriber reads them again) and the version after each change.
@@ -235,9 +239,27 @@ impl Settings {
             read_once: AtomicBool::new(false),
             reading: tokio::sync::Mutex::new(()),
             store: OnceLock::new(),
+            door: OnceLock::new(),
             bus: OnceLock::new(),
             version: AtomicU64::new(0),
         }
+    }
+
+    /// DOOR is where the project of a folder is asked from (the hub binds it once, as it opens the store).
+    pub fn bind_projects(&self, door: norn::project::Door) {
+        if self.door.set(door).is_err() {
+            tracing::warn!("the settings are bound to a project door already");
+        }
+    }
+
+    /// The project of FOLDER by the door: its minted id and its main checkout. Blocking: runs git, and reads or writes
+    /// the project table.
+    fn identify(&self, folder: &Path) -> std::io::Result<norn::project::Identity> {
+        let door = self.door.get().ok_or_else(|| {
+            std::io::Error::other("the settings have no project door: the hub binds one at start")
+        })?;
+        door.identify_blocking(folder)
+            .map_err(|e| std::io::Error::other(e.to_string()))
     }
 
     /// These settings are the owner of `settings` on BUS: every change of what is in effect from now on is one change
@@ -329,7 +351,8 @@ impl Settings {
     /// project-local file; the `project` level follows the worktree served last.  Blocking: runs git and reads the
     /// files.
     pub fn serve(&self, root: &Path) -> std::io::Result<(String, Vec<Value>)> {
-        let (main, id) = crate::project::project_id(root)?;
+        let who = self.identify(root)?;
+        let (main, id) = (who.root, who.id);
         let served = Served {
             worktree: std::fs::canonicalize(root)?,
             local: self
@@ -442,7 +465,7 @@ impl Settings {
     /// KEY in the project-local file of the project of ROOT (a folder that is gone is its own project), read from the
     /// file itself. Blocking: runs git.
     pub fn project_local_value(&self, root: &Path, key: &str) -> Option<Value> {
-        self.local_value_of(&crate::project::project_id_or_path(root).1, key)
+        self.local_value_of(&self.identify(root).ok()?.id, key)
     }
 
     /// Set KEY at the `project-local` level of the project of ROOT, serving that level first when no worktree of the
@@ -453,7 +476,10 @@ impl Settings {
         key: &str,
         value: Value,
     ) -> villa::Result<()> {
-        let (main, id) = crate::project::project_id_or_path(root);
+        let who = self
+            .identify(root)
+            .map_err(|e| villa::Error::refused(format!("{}: {e}", root.display())))?;
+        let (main, id) = (who.root, who.id);
         if !saman::lock(&self.served).contains_key(&id) {
             let local = self.local_file(&id).ok_or_else(|| {
                 villa::Error::refused("The hub has no config folder, so no project-local file.")
@@ -506,11 +532,15 @@ impl Settings {
     /// Whether ROOT is not for adoption: `records.adopt` is off for its project (any level, when the project is served)
     /// or for a folder above it (the project-local files' `# root` lines). Blocking: runs git and reads the files.
     pub fn adopt_off(&self, root: &Path) -> bool {
-        let (main, id) = crate::project::project_id_or_path(root);
-        if saman::lock(&self.served).contains_key(&id) && !self.values_for(Some(&id)).records_adopt
+        // a project the door cannot name has no served levels: only the folders above it count
+        let who = self.identify(root).ok();
+        if let Some(who) = &who
+            && saman::lock(&self.served).contains_key(&who.id)
+            && !self.values_for(Some(&who.id)).records_adopt
         {
             return true;
         }
+        let main = who.map_or_else(|| root.to_path_buf(), |w| w.root);
         self.forgotten_roots()
             .iter()
             .any(|f| root.starts_with(f) || main.starts_with(f))
@@ -519,8 +549,10 @@ impl Settings {
     /// What is in effect now for no project: read again from the stack.
     /// The id of FOLDER's project, served when it was not (so its project files count). Blocking: runs git.
     fn serve_folder(&self, folder: &Path) -> villa::Result<String> {
-        let (_, id) = crate::project::project_id(folder)
-            .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?;
+        let id = self
+            .identify(folder)
+            .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?
+            .id;
         if !saman::lock(&self.served).contains_key(&id) {
             self.serve(folder)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?;
@@ -644,7 +676,10 @@ impl Settings {
             "project-local" => {
                 let folder = need_folder()?;
                 self.set_project_local_for_root(folder, key, value)?;
-                let (_, id) = crate::project::project_id_or_path(folder);
+                let id = self
+                    .identify(folder)
+                    .map_err(|e| villa::Error::refused(format!("{}: {e}", folder.display())))?
+                    .id;
                 self.local_file(&id)
                     .ok_or_else(|| villa::Error::refused("The hub has no config folder."))
             }
@@ -678,13 +713,18 @@ impl Settings {
     }
 
     /// Whether only the user closes the tasks of FOLDER's project (none: the user's own value): the project-local
-    /// file's value when it has one, else the user's. Reads the file itself, so the project need not be served and
-    /// no git runs (the project's id is that of the folder's real path).
+    /// file's value when it has one, else the user's. Reads the file itself, so the project need not be served, and
+    /// the project is the one the table already holds for the folder ([`norn::project::Door::holding_blocking`]: a read,
+    /// no git, never a write: this runs inside the tracker's own transaction).
     pub fn only_user_closes_for(&self, folder: Option<&Path>) -> bool {
         const KEY: &str = "work.only-user-closes";
-        if let Some(f) = folder {
+        if let Some(f) = folder
+            && let Some(door) = self.door.get()
+        {
             let real = f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
-            if let Some(Value::Bool(on)) = self.local_value_of(&crate::project::id_of(&real), KEY) {
+            if let Ok(Some(id)) = door.holding_blocking(&real)
+                && let Some(Value::Bool(on)) = self.local_value_of(&id, KEY)
+            {
                 return on;
             }
         }

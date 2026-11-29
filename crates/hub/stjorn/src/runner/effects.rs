@@ -144,7 +144,9 @@ pub async fn scope_of_session(f: &dyn Host, sid: &str) -> Result<Scope, Error> {
             jobs.extend(s.job_id().map(str::to_owned));
         }
     }
-    let found = crate::graph::project_of(&cwd).await.map_err(internal)?;
+    let found = crate::graph::project_of(&f.writer().db, &cwd)
+        .await
+        .map_err(internal)?;
     let from_run = f.runs().scope_of(sid).and_then(|(_, project)| project);
     Ok(Scope::Project {
         id: from_run.or_else(|| found.as_ref().map(|p| p.id.clone())),

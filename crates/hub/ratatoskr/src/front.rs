@@ -165,6 +165,8 @@ impl Front {
     ) -> Front {
         let signals = Arc::new(Signals::default());
         let settings = Arc::new(crate::settings::Settings::new());
+        // the levels are keyed by the id norn's table mints: the settings ask its door which project a folder is in
+        settings.bind_projects(norn::project::Door::new(coord_db.clone()));
         let editors = Arc::new(crate::settings::agents::Editors::default());
         let hub = Arc::new(ToolHub {
             signals: signals.clone(),
@@ -276,6 +278,23 @@ impl Front {
 
     pub fn next_conn(&self) -> u64 {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The door to the project table (norn's): which project a folder is in. Everything that keys by project asks here.
+    pub fn door(&self) -> norn::project::Door {
+        norn::project::Door::new(self.writer.db.clone())
+    }
+
+    /// The names a project's settings are under for the folder AT: its minted id and its folder's name. A git that
+    /// cannot answer, or a folder that matches two projects, is an error: the global settings are never used in the
+    /// project's place.
+    pub async fn project_names(&self, at: &std::path::Path) -> villa::Result<Vec<String>> {
+        let who = self.door().identify(at).await?;
+        let slug = who
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        Ok(std::iter::once(who.id).chain(slug).collect())
     }
 
     /// Connection CONN is served, its lines going out through OUT (until [`Front::gone`]).

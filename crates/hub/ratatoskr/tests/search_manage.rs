@@ -185,6 +185,7 @@ async fn open(
     permits: &Arc<Semaphore>,
 ) -> Project {
     let p = Project::open(ProjectSpec {
+        door: norn::project::Door::in_dir(state),
         root: root.to_path_buf(),
         caches: Caches::shared(state),
         state: state.to_path_buf(),

@@ -439,7 +439,7 @@ pub async fn task_scope(front: &dyn Host, task: &str) -> Option<(String, Option<
     let plan = plan.map_or_else(|| format!("plan:{job}"), |p| format!("plan:{p}"));
     // the project is found by git, off the db's thread
     let project = match repo {
-        Some(r) => match crate::graph::project_of(Path::new(&r)).await {
+        Some(r) => match crate::graph::project_of(&front.writer().db, Path::new(&r)).await {
             Ok(p) => p.map(|p| p.id),
             // the scope is said without its project, and the log says why
             Err(e) => {

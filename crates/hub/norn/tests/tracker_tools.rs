@@ -85,13 +85,7 @@ mod tools {
             );
             saman::lock(self.coord.projects()).insert(
                 root.clone(),
-                Some(ProjectRef {
-                    id: format!("project:{}", &sha[28..]),
-                    root: root.clone(),
-                    slug: slug.into(),
-                    root_commit: Some(sha.clone()),
-                    roots: vec![sha],
-                }),
+                Some(ProjectRef::fixture(root.to_str().unwrap(), slug, &[&sha])),
             );
             root
         }

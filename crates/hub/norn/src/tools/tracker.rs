@@ -290,20 +290,17 @@ pub(super) async fn caller_of(
                         .await
                         .ok()
                 } else {
-                    let id = p.id.clone();
+                    // read only: the project the store already has for this repository (by its history, never made)
+                    let p2 = p.clone();
                     coord
                         .db()
-                        .read(move |c| {
-                            Ok(entity::by_id(c, &id)?
-                                .filter(|e| e.retired_tx.is_none())
-                                .map(|e| e.n))
-                        })
+                        .read(move |c| Ok(project::lookup(c, &p2)?))
                         .await
                         .ok()
                         .flatten()
                 };
                 if let Some(n) = n {
-                    saman::lock(coord.projects()).set_registered(&p.id, n);
+                    saman::lock(coord.projects()).set_registered(&p.look.key, n);
                 }
             }
         }

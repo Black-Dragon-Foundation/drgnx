@@ -586,6 +586,7 @@ async fn project(n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-q", "-m", "one"]);
     let p = Project::open(ProjectSpec {
+        door: norn::project::Door::in_dir(state.path()),
         root,
         caches: Caches::shared(state.path()),
         state: state.path().to_path_buf(),

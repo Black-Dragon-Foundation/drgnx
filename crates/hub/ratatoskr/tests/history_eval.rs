@@ -72,6 +72,7 @@ fn history_questions_recall_at_5() {
         let state = path_var("DRGNX_TEST_HISTORY_STATE", scratch.path().to_path_buf());
         let e = engine();
         let p = Project::open(ProjectSpec {
+            door: norn::project::Door::in_dir(&state),
             root: repo.canonicalize().unwrap(),
             caches: ratatoskr::search::caches::Caches::new(&state),
             state,

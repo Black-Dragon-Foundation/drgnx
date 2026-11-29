@@ -804,13 +804,7 @@ fn projects_for(dir: &Path) -> ProjectCache {
     let mut cache = ProjectCache::default();
     cache.insert(
         dir.to_path_buf(),
-        Some(ProjectRef {
-            id: format!("project:{}", &sha[28..]),
-            root: dir.to_path_buf(),
-            slug: "plans".into(),
-            root_commit: Some(sha.clone()),
-            roots: vec![sha],
-        }),
+        Some(ProjectRef::fixture(dir.to_str().unwrap(), "plans", &[&sha])),
     );
     cache
 }

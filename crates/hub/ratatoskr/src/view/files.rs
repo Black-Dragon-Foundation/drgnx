@@ -282,7 +282,8 @@ fn excludes(f: &Front, root: &std::path::Path) -> Vec<String> {
 
 /// The watcher of ROOT's Hrafn project, when the hub has it open.
 fn tap_of(f: &Front, root: &std::path::Path) -> Option<Receiver<WatchEvent>> {
-    let (_, id) = crate::search::project::project_id(root).ok()?;
+    // on the list's own thread (not a runtime worker): the door's blocking form
+    let id = f.door().identify_blocking(root).ok()?.id;
     Some(f.search.opened(&id)?.tap())
 }
 

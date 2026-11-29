@@ -25,6 +25,9 @@ pub const COMPAT_READ: u32 = 6;
 /// `step_detail.origin`: how the hub learned what a step read, searched or fetched.
 pub const ORIGINS: [&str; 5] = ["acp", "acp-title", "browser", "command", "opened"];
 
+/// The store's file name, in the hub's data directory.
+pub const FILE: &str = "work.db";
+
 const BUSY_TEXT: &str =
     "work.db is busy (another process writes it); it is opened again at the next tick";
 const CHANGED_TEXT: &str = "work.db changed while it was made; it is read again at the next tick";

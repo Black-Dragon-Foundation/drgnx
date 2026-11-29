@@ -1,4 +1,5 @@
 use super::*;
+use norn::project;
 use norn::store::CoordDb;
 use norn::write::cards::NewCard;
 use runstav::registry::Class;
@@ -29,16 +30,13 @@ async fn fixture() -> (tempfile::TempDir, Writer, i64, i64) {
     };
     let (a, b) =
         w.db.write(system(), |tx| {
-            let p = |id: &str, root: &str, c: &str| project::ProjectRef {
-                id: id.into(),
-                root: PathBuf::from(root),
-                slug: root.trim_start_matches('/').into(),
-                root_commit: Some(c.into()),
-                roots: vec![c.into()],
+            let p = |root: &str, c: &str| {
+                project::ProjectRef::fixture(root, root.trim_start_matches('/'), &[c])
             };
+            let bare = |id: &str| id.trim_start_matches("project:").to_owned();
             Ok((
-                project::register(tx, &p(MINE, "/r1", "c1"))?,
-                project::register(tx, &p(THEIRS, "/r2", "c2"))?,
+                project::register_as(tx, &p("/r1", "c1"), &bare(MINE))?,
+                project::register_as(tx, &p("/r2", "c2"), &bare(THEIRS))?,
             ))
         })
         .await

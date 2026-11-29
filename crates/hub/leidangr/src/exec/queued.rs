@@ -171,20 +171,31 @@ impl Inner {
         Ok(spec)
     }
 
-    /// The project registry, read from `runtime.db` the first time it is asked for.
-    pub(super) async fn projects(&self) -> &Mutex<Projects> {
+    /// The project registry: norn's project table (the hub's work.db), asked through its door; none without a store.
+    pub(super) async fn projects(&self) -> &Projects {
         self.projects
-            .get_or_init(|| async { Mutex::new(Projects::open(self.hooks.runtime.clone()).await) })
+            .get_or_init(|| async {
+                Projects::new(
+                    self.hooks
+                        .writer
+                        .as_ref()
+                        .map(|w| norn::project::Door::new(w.db.clone())),
+                )
+            })
             .await
     }
 
     /// SPEC's project, by the clone its tree is in: the registry's id, or none and why.
     pub async fn who(&self, spec: &ExecSpec) -> Who {
         let tree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
-        let mut p = saman::lock(self.projects().await);
-        let r = p.resolve(&tree);
+        let p = self.projects().await;
+        let r = p.resolve(&tree).await;
+        let known = p.list().await;
         r.for_job(&tree, &|i| {
-            p.get(i).map_or_else(|| i.0.clone(), |x| x.name.clone())
+            known
+                .iter()
+                .find(|x| x.id == *i)
+                .map_or_else(|| i.0.clone(), |x| x.name.clone())
         })
     }
 

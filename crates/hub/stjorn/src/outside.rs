@@ -202,7 +202,7 @@ pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
             false
         }
     };
-    let found = match crate::graph::project_of(home).await {
+    let found = match crate::graph::project_of(&f.writer().db, home).await {
         Ok(Some(p)) => p,
         Ok(None) => return Attached { who, guard: None },
         Err(e) => {
@@ -380,7 +380,7 @@ pub async fn bind_in(
         .map_err(internal)?
         .map_err(|e| invalid(format!("{}: {e}", given.display())))?;
     not_home(&at)?;
-    let found = crate::graph::project_of(&at)
+    let found = crate::graph::project_of(&f.writer().db, &at)
         .await
         .map_err(internal)?
         .ok_or_else(|| {
