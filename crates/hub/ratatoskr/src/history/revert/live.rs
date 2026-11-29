@@ -217,8 +217,8 @@ impl Live {
         let f = Front::new(
             runstav::proof::Cap::generate().unwrap(),
             p("hub-y.sock"),
-            crate::store::WorkDb::spawn(p("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(p("work.db")),
+            crate::store::WorkDb::spawn(p(urdr::graph::WORK_DB)).unwrap(),
+            norn::store::CoordDb::spawn(p(urdr::graph::WORK_DB)),
         );
         f.settings.open(p("config"), self.fx.runtime.clone());
         annall::done(

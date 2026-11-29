@@ -153,7 +153,7 @@ fn peak_rss_kib() -> f64 {
 /// One rep on a fresh store under STATE: the four timings, ms.
 async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let fail = |e: runstav::wire::Error| villa::Error::internal(e.message);
-    let db = CoordDb::spawn(state.join("work.db"));
+    let db = CoordDb::spawn(state.join(urdr::graph::WORK_DB));
     let mirrors = Mirrors::default();
     let deny = DenyList::load(&state.join("home"), &state.join("config"));
     let hub = state.join("hub");

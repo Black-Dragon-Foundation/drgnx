@@ -442,7 +442,7 @@ use stund::parse_rfc3339;
 /// opened here (one writer, and `integrity-check` is a write).
 fn store_files(env: &Env, v: &mut Value, now: u64) {
     let data = paths::data_dir(env);
-    let work = data.join("work.db");
+    let work = data.join(urdr::graph::WORK_DB);
     if v.get("store").is_none() && !work.exists() {
         return;
     }
