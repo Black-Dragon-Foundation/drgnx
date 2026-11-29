@@ -4,7 +4,7 @@
 //! [`rewind_conversation`] and [`fork_conversation`] are the conversation half of a revert and a fork
 //! (`history::revert`, `history::branches`).
 
-use super::session::{self, Again, Attach};
+use super::session::{self, Attach};
 use super::{Hub, Origin, handoff};
 use crate::dispatch::Caller;
 use crate::host::Host;
@@ -316,7 +316,7 @@ pub async fn rewind_conversation(
         ));
     };
     let (cwd, task) = (PathBuf::from(&row.4), row.5.clone());
-    let live = hub.find(&t.sid).ok();
+    let live = hub.find_process(&t.sid).ok();
     let provider = session::find_profile(front, &row.2).and_then(|p| p.provider());
     let level = planned_level(provider, live.as_ref().and_then(|s| s.capabilities()));
     let steps = steps_of(front, &t.sid).await?;
@@ -339,27 +339,44 @@ pub async fn rewind_conversation(
         steps.first().map_or(1, |(s, _)| s.seq),
     )
     .await;
+    // the swap's launch goes on from the session's own row (`Detached`, then `Resuming`); one with no process running
+    // is resumed for it on its cell
+    let cell = hub.cell(front, &t.sid).await?;
+    let mut launching = None;
     if let Some(s) = live {
         s.detach();
-        session::close_for_swap(front, &s).await;
+        session::close_for_swap(&s, session::life::SwapKind::Rewind).await;
+        launching = s.reattach_row().await;
+    }
+    if launching.is_none() {
+        let fx = cell.apply(session::life::Event::Resume);
+        cell.commit(None).await;
+        // a launch under way already is not launched twice
+        launching = session::life::launch_epoch(&fx);
+        if launching.is_none() {
+            return Err(session::invalid(
+                "sid",
+                format!("session {} is launching; rewind it once it runs", t.sid),
+            ));
+        }
     }
     let attach = Attach::Fork {
         source,
         at: point.at.clone(),
         level: point.level,
     };
-    let landed = session::relaunch(
-        hub,
-        front,
-        row,
-        Again::Fork {
+    cell.apply(session::life::Event::Launching {
+        how: session::life::How::Fork(Box::new(session::life::ForkHow {
             attach,
             told,
             summary,
             message: first,
-        },
-    )
-    .await?;
+        })),
+    });
+    let landed = match launching {
+        Some(epoch) => cell.run_launch(front, epoch).await?,
+        None => None,
+    };
     Ok(landed.unwrap_or(RestoreLevel::Summary))
 }
 
@@ -416,7 +433,7 @@ pub async fn fork_conversation(
     let same = provider(&name).is_some() && provider(&name) == provider(&src_profile);
     let steps = steps_of(front, &t.sid).await?;
     let (point, attach) = if same {
-        let live = hub.find(&t.sid).ok();
+        let live = hub.find_process(&t.sid).ok();
         let level = planned_level(
             provider(&name),
             live.as_ref().and_then(|s| s.capabilities()),

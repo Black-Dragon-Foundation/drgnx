@@ -730,7 +730,7 @@ pub fn follow(f: &Front, c: &Caller, p: FollowParams) -> Result<bool, Error> {
             "only the user follows an agent",
         ));
     }
-    f.core.agents.find(p.session.as_str())?;
+    f.core.agents.find_process(p.session.as_str())?;
     f.follows
         .follow(c.conn_id, p.view.0, p.session.as_str().to_string());
     Ok(true)

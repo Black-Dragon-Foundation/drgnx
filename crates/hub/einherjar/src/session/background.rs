@@ -153,8 +153,9 @@ pub struct Known {
 #[derive(Default, Clone)]
 pub struct Tool {
     pub title: String,
-    /// The v2 status as the agent sent it (`pending`, `in_progress`, `paused`, `completed`, `failed`, `cancelled`).
-    pub status: Option<String>,
+    /// The v2 status as the agent sent it (`pending`, `in_progress`, `paused`, `completed`, `failed`, `cancelled`);
+    /// none: it sent none.
+    pub status: Option<super::tool::ToolState>,
     pub can_cancel: bool,
     pub progress: Option<String>,
     pub started_ms: u64,
@@ -184,14 +185,13 @@ impl Known {
         if let Some(s) = u.get("title").and_then(Value::as_str) {
             t.title = s.to_string();
         }
-        if let Some(s) = u
+        let word = u
             .get("_meta")
             .and_then(|m| m.get("_hermod/status"))
             .and_then(Value::as_str)
-        {
-            t.status = Some(s.to_string());
-        } else if let Some(s) = u.get("status").and_then(Value::as_str) {
-            t.status = Some(s.to_string());
+            .or_else(|| u.get("status").and_then(Value::as_str));
+        if let Some(s) = super::tool::ToolState::parse(word) {
+            t.status = Some(s);
         }
         if let Some(c) = u
             .get("_meta")
@@ -287,15 +287,16 @@ impl Known {
             BackgroundRef::ToolCall(id) => {
                 let known = self.tools.contains_key(id);
                 let t = self.tools.get(id).cloned().unwrap_or_default();
-                let (status, end) = match t.status.as_deref() {
-                    Some("in_progress") => (ItemStatus::Running, None),
-                    Some("paused") => (ItemStatus::Paused, None),
-                    Some("pending") => (ItemStatus::Pending, None),
-                    Some("completed") => (ItemStatus::Running, Some(EndStatus::Completed)),
-                    Some("failed") => (ItemStatus::Running, Some(EndStatus::Failed)),
-                    Some("cancelled") => (ItemStatus::Running, Some(EndStatus::Stopped)),
-                    // a status this code does not know: still in progress, as the protocol says
-                    Some(_) => (ItemStatus::Running, None),
+                use super::tool::ToolState;
+                let (status, end) = match t.status {
+                    Some(ToolState::Running) => (ItemStatus::Running, None),
+                    Some(ToolState::Paused) => (ItemStatus::Paused, None),
+                    Some(ToolState::Pending) => (ItemStatus::Pending, None),
+                    Some(ToolState::Completed) => (ItemStatus::Running, Some(EndStatus::Completed)),
+                    Some(ToolState::Failed | ToolState::Orphaned) => {
+                        (ItemStatus::Running, Some(EndStatus::Failed))
+                    }
+                    Some(ToolState::Cancelled) => (ItemStatus::Running, Some(EndStatus::Stopped)),
                     None => (ItemStatus::Unknown, None),
                 };
                 Item {

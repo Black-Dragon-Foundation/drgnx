@@ -31,6 +31,7 @@
 //! | `commit MSG` | `git add -A && git commit -m MSG` in the cwd |
 //! | `sleep-loop` | asks permission (execute) to run `sleep 30; pgrep -f ratatoskr-mock-sleep-loop`, runs it when allowed |
 //! | `silent N` | N seconds with no output (a `session/cancel` ends the turn, `cancelled`) |
+//! | `linger FILE` | like `hold`, but a `session/cancel` is answered (`cancelled`) only once FILE exists: a late answer placed by the scenario |
 //! | `hold FILE` | no output until FILE exists (the scenario's handshake: it writes the file when it has seen what it waits for; a `session/cancel` ends the turn, `cancelled`) |
 //! | `crash [TEXT]` | exits 3, "mock crashed[: TEXT]" on stderr (a provider at its limit: `crash 429 rate limit`) |
 //! | `say TEXT` | says TEXT and a line break (a reviewer's `VERDICT: pass` is its last line) |
@@ -1288,6 +1289,15 @@ impl Agent {
                         return true;
                     }
                 }
+            }
+            // like `hold`, but a `session/cancel` does not end it: the turn ends `cancelled` only once the file is
+            // there, so the scenario places the late answer after what it does meanwhile
+            "linger" => {
+                let mut cancelled = false;
+                while !std::path::Path::new(rest).exists() {
+                    cancelled |= self.sleep(sid, Duration::from_millis(50));
+                }
+                return cancelled;
             }
             "say" => self.say(sid, turn, &format!("{rest}\n")),
             "error" => {

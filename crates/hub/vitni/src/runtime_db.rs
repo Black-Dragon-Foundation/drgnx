@@ -15,9 +15,8 @@
 //! - `op` (6): the touched-folder ledger (`kind = 'touched'`): the run folders a sandboxed agent worked in, so plain
 //!   git never runs there, across restarts ([`crate::runner::git`]).
 //!
-//! - `wake` (7): a job's end that has to reach the session that started it, `pending` until the hub prompts it,
-//!   `sending` while it does, `done` once the session has the prompt (the mark that tells a restart it was woken; pruned
-//!   with the job), so a restart wakes once ([`crate::agents::wake`]).
+//! - `wake` (7): a job's end that has to reach the session that started it, on file until the session's row holds its
+//!   prompt (deleted in the transaction that writes that row), so a restart wakes once ([`crate::agents::wake`]).
 //!
 //! - `delegation` (8): the cells a manager handed a worker (`sid` → JSON), so a restarted worker never runs wider than
 //!   its manager delegated ([`crate::manager`]); a worker whose row is missing gets nothing and a card.
@@ -64,6 +63,10 @@
 //!   role (project, kind, use, size, its builder, where it was evicted, pins and last use in its body: where it is comes
 //!   from its builder's phase); `artifacts` and `rq_wait` are dropped (the artifacts known at the switch are built
 //!   again).
+//! - a session's life (in `asession`, 5): `life`, `since`, `turn`, `holds`, `queue`, `relaunches`, `rev` and
+//!   `ended_at`, the one store of an agent session's state (`einherjar::session::store`; a write lands only over an
+//!   older `rev`), and `meta`, its notes (topic note, design document, module env). An ended session's row is its
+//!   tombstone, pruned after `agents.ended-days` (the index on `ended_at`, in 5).
 //!
 //! No migrations before launch (the user, 2026-11-29): the schema changes in place, and a file of any other schema,
 //! older or newer (left by a newer binary before an `update --back`), is deleted with its `-wal` and `-shm` and a new
@@ -99,7 +102,9 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
         5,
         "create table asession(sid text primary key, name text not null, profile text not null, role text, \
          cwd text, task text, job text, acp text, enforced integer not null default 0, parent text, \
-         at real not null);",
+         at real not null, life text, since integer, turn text, holds text, queue text, meta text, \
+         relaunches text, rev integer, ended_at integer); \
+         create index asession_ended on asession(ended_at);",
     ),
     (
         6,
@@ -108,7 +113,7 @@ pub const MIGRATIONS: &[(u32, &str)] = &[
     ),
     (
         7,
-        "create table wake(job text primary key, session text not null, state text not null, at real not null);",
+        "create table wake(job text primary key, session text not null, at real not null);",
     ),
     (
         8,
@@ -299,7 +304,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     /// [D] pure (a file): no migrations before launch: a file of another schema, older or newer, is deleted (no copy kept)
-    /// and a new one made at the newest.
+    /// and a new one made at the newest, with the session row's columns.
     #[test]
     fn a_file_of_another_schema_is_deleted_and_a_new_one_made() {
         for found in ["19", "99"] {
@@ -315,6 +320,7 @@ mod tests {
             c.execute_batch(&format!(
                 "create table meta(key text primary key, value text not null);
                  insert into meta values ('schema', '{found}');
+                 create table asession(sid text primary key);
                  create table gone(x);"
             ))
             .unwrap();
@@ -335,6 +341,14 @@ mod tests {
         assert!(
             fresh.prepare("select x from gone").is_err(),
             "schema {found}: the old file is gone"
+        );
+        fresh
+            .prepare("select life, since, turn, holds, queue, meta, relaunches, rev, ended_at from asession")
+            .unwrap();
+        fresh.prepare("select job, session, at from wake").unwrap();
+        assert!(
+            fresh.prepare("select state from wake").is_err(),
+            "a wake row has no state"
         );
         let newest = MIGRATIONS.last().expect("a migration").0.to_string();
         assert_eq!(

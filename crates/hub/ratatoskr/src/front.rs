@@ -1084,7 +1084,8 @@ impl Front {
             | Params::WorkTargetSet(_)
             | Params::WorkFiles(_)
             | Params::WorkHunks(_)
-            | Params::WorkFileAt(_)) => arm!(
+            | Params::WorkFileAt(_)
+            | Params::AgentsResume(_)) => arm!(
                 crate::agent_core::serve(self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))

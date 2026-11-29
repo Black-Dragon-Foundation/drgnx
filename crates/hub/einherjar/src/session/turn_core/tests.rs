@@ -87,10 +87,6 @@ struct Shell {
     /// The prompts that reached the agent, and those sent to a process the hub's end was ending.
     reached: Vec<String>,
     lost: Vec<String>,
-    /// The event pair's timer runs (the shell's `schedule` started it), and the pairs sent: the status the snapshot
-    /// had when it was sent, and whether the hub was ending then.
-    emit_timer: bool,
-    pairs: Vec<(SessionStatus, bool)>,
     /// The first broken invariant.
     broken: Option<String>,
 }
@@ -98,7 +94,7 @@ struct Shell {
 impl Shell {
     fn new() -> Shell {
         let mut core = TurnCore::new();
-        core.ready(false);
+        core.ready();
         Shell {
             core,
             running: None,
@@ -129,8 +125,6 @@ impl Shell {
             unwritten: None,
             reached: Vec::new(),
             lost: Vec::new(),
-            emit_timer: false,
-            pairs: Vec::new(),
             broken: None,
         }
     }
@@ -268,7 +262,6 @@ impl Shell {
                     }
                     self.withdrawn.push(*card);
                 }
-                TurnEffect::Announce => self.changed(),
                 _ => {}
             }
         }
@@ -356,8 +349,8 @@ impl Shell {
         key: Option<&str>,
     ) -> bool {
         self.sent.push(text.into());
-        // a prompt sent while no turn runs releases what a Stop or a pause held
-        if self.running.is_none() && self.unsent.is_none() {
+        // the user's prompt sent while no turn runs releases what a Stop or a pause held (a peer's queues behind it)
+        if self.running.is_none() && self.unsent.is_none() && origin == Origin::User {
             self.held = false;
         }
         let fx = self.feed(TurnEvent::Send {
@@ -480,34 +473,6 @@ impl Shell {
         self.doomed = true;
         self.dying = false;
         self.feed(TurnEvent::Exited);
-        // the reader's exit schedules an event pair (`Session::schedule`)
-        self.changed();
-    }
-
-    /// The shell's `changed` / `schedule`: the event pair's timer starts when the core says so.
-    fn changed(&mut self) {
-        if self
-            .core
-            .step(TurnEvent::Changed)
-            .contains(&TurnEffect::ArmEmit)
-        {
-            self.emit_timer = true;
-        }
-    }
-
-    /// The event pair's timer fires, if it runs: the pair goes out when the core says so, with the snapshot as it is
-    /// at the send (`Session::emit` reads it then).
-    fn tick(&mut self) {
-        if !std::mem::take(&mut self.emit_timer) {
-            return;
-        }
-        if self
-            .core
-            .step(TurnEvent::EmitTick)
-            .contains(&TurnEffect::Emit)
-        {
-            self.pairs.push((self.core.status(), self.core.ending()));
-        }
     }
 
     /// The I-th stop's deadline fires, if that many were armed.
@@ -866,81 +831,6 @@ fn every_order_a_send_while_the_hub_ends_is_kept() {
     kill_orders(KillWhy::HubEnding);
 }
 
-// ---- no event pair goes out while the hub ends ----
-
-/// The user sends; the agent answers; the event pair's timer fires twice; the hub ends (its process group goes), then
-/// the process exits.  The shell reads the snapshot when it sends a pair, so a pair sent during the hub's end can show
-/// the session's own exit, and an editor that reads it before the hub's end of file keeps that reason instead of the
-/// hub's.
-#[derive(Clone, Debug)]
-enum PairEv {
-    Send(&'static str),
-    Done,
-    Tick,
-    HubEnds,
-    Exit,
-}
-skuld::events!(PairEv {
-    Send,
-    Done,
-    Tick,
-    HubEnds,
-    Exit
-});
-
-struct PairShell(Shell);
-
-impl Core for PairShell {
-    type Event = PairEv;
-
-    fn step(&mut self, ev: PairEv) -> Vec<PairEv> {
-        let s = &mut self.0;
-        match ev {
-            PairEv::Send(t) => s.send(t),
-            PairEv::Done => s.done(),
-            PairEv::Tick => s.tick(),
-            PairEv::HubEnds => {
-                s.kill(KillWhy::HubEnding);
-            }
-            PairEv::Exit => {
-                s.close();
-                s.exit();
-            }
-        }
-        Vec::new()
-    }
-}
-
-fn check_pairs(e: &PairShell, _: &[PairEv]) -> Result<(), String> {
-    let s = &e.0;
-    s.settled()?;
-    if let Some((status, _)) = s.pairs.iter().find(|(_, ending)| *ending) {
-        return Err(format!(
-            "an event pair (status {status:?}) went out while the hub ends: {:?}",
-            s.pairs
-        ));
-    }
-    Ok(())
-}
-
-#[test]
-fn every_order_no_event_pair_goes_out_while_the_hub_ends() {
-    let mut p = Partial::new();
-    let user = p.source("user", vec![PairEv::Send("u1")]);
-    let agent = p.source("agent", vec![PairEv::Done]);
-    p.source("timer", vec![PairEv::Tick, PairEv::Tick]);
-    p.source("hub", vec![PairEv::HubEnds, PairEv::Exit]);
-    p.before((user, 0), (agent, 0));
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || PairShell(Shell::new()),
-        check_pairs,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert_eq!(r.orders, 90);
-}
-
 // ---- the hub's end keeps a prompt that has not reached the agent ----
 
 /// The user sends two prompts; the shell sends each turn's prompt in a step of its own (the turn's task); the agent
@@ -1167,7 +1057,7 @@ impl Core for ExitShell {
                 }
                 let mut c = TurnCore::new();
                 c.resume(q, s.disk.1, None);
-                c.ready(false);
+                c.ready();
                 // each turn's end starts the next
                 let mut fx = c.start_next();
                 while let Some(TurnEffect::StartTurn { turn, item }) = fx
@@ -1888,7 +1778,7 @@ fn every_order_an_exit_cancels_what_is_held() {
 #[test]
 fn only_an_idle_unheld_session_with_nothing_queued_is_free() {
     let mut c = TurnCore::new();
-    c.ready(false);
+    c.ready();
     assert!(c.is_free());
     c.step(send("a"));
     assert!(!c.is_free(), "a turn runs");
@@ -1897,8 +1787,10 @@ fn only_an_idle_unheld_session_with_nothing_queued_is_free() {
         cancelled: false,
         jobs: true,
     });
-    assert!(!c.is_free(), "a job's result is awaited");
-    c.ready(false);
+    assert!(
+        c.is_free(),
+        "whether a job's result is awaited is not the core's to know (read from the running jobs)"
+    );
     c.step(TurnEvent::PauseAfterTool {
         source: HoldSource::User,
     });
@@ -1913,13 +1805,13 @@ fn only_an_idle_unheld_session_with_nothing_queued_is_free() {
 /// ends the turn and holds the queue.
 fn a_tool_call_ends_the_turn(sources: &[HoldSource], cleared: &[HoldSource]) -> bool {
     let mut c = TurnCore::new();
-    c.ready(false);
+    c.ready();
     c.step(send("a"));
     for source in sources {
         c.step(TurnEvent::PauseAfterTool { source: *source });
     }
     for source in cleared {
-        c.step(TurnEvent::ClearHold { source: *source });
+        c.step(TurnEvent::DropPending { source: *source });
     }
     c.step(TurnEvent::ToolCompleted);
     c.paused()
@@ -1961,7 +1853,7 @@ fn a_budget_raise_leaves_every_other_sources_hold() {
 #[test]
 fn a_send_during_the_users_kill_is_refused_and_the_session_is_not_free() {
     let mut c = TurnCore::new();
-    c.ready(false);
+    c.ready();
     c.step(TurnEvent::Kill { why: KillWhy::User });
     assert!(!c.is_free());
     assert_eq!(c.step(send("a")), [TurnEffect::Exited]);
@@ -1971,7 +1863,7 @@ fn a_send_during_the_users_kill_is_refused_and_the_session_is_not_free() {
 #[test]
 fn a_send_when_not_free_is_nothing() {
     let mut c = TurnCore::new();
-    c.ready(false);
+    c.ready();
     c.step(send("a"));
     let fx = c.step(TurnEvent::Send {
         item: item("b", Origin::User),
@@ -1980,15 +1872,6 @@ fn a_send_when_not_free_is_nothing() {
     });
     assert_eq!(fx, [TurnEffect::NotFree]);
     assert!(c.queue().is_empty());
-}
-
-#[test]
-fn the_event_pair_waits_for_its_timer() {
-    let mut c = TurnCore::new();
-    assert_eq!(c.step(TurnEvent::Changed), [TurnEffect::ArmEmit]);
-    assert!(c.step(TurnEvent::Changed).is_empty());
-    assert_eq!(c.step(TurnEvent::EmitTick), [TurnEffect::Emit]);
-    assert_eq!(c.step(TurnEvent::Changed), [TurnEffect::ArmEmit]);
 }
 
 /// Pure (D): a session started afresh after a restart (or a manager's rotation) keeps the prompts its queue on disk
@@ -2000,7 +1883,7 @@ fn a_fresh_start_is_told_first_and_keeps_its_queue() {
     disk.push("p1".into(), Origin::Peer("w".into()), false);
     let mut c = TurnCore::new();
     c.resume(disk.clone(), false, Some("told".into()));
-    c.ready(false);
+    c.ready();
     assert_eq!(c.queue().texts(), ["told", "u1", "p1"]);
     let fx = c.start_next();
     assert!(
@@ -2010,7 +1893,7 @@ fn a_fresh_start_is_told_first_and_keeps_its_queue() {
     // a session that resumed its conversation is told nothing, and a held queue stays held
     let mut c = TurnCore::new();
     c.resume(disk, true, None);
-    c.ready(false);
+    c.ready();
     assert_eq!(c.queue().texts(), ["u1", "p1"]);
     assert!(c.start_next().is_empty() && c.paused());
 }
@@ -2040,6 +1923,8 @@ struct SwapShell {
     /// The conversation turns go to now: 0 the old one, 1 the new one.
     conv: u32,
     detached: bool,
+    /// The swap began: the old process's events are no longer the session's.
+    cut: bool,
     /// A turn started whose prompt the shell has not sent yet.
     unsent: Option<(u64, String)>,
     /// The turns each conversation works on, with their text.
@@ -2059,12 +1944,13 @@ struct SwapShell {
 impl SwapShell {
     fn new(gap: bool) -> SwapShell {
         let mut core = TurnCore::new();
-        core.ready(false);
+        core.ready();
         SwapShell {
             core,
             gap,
             conv: 0,
             detached: false,
+            cut: false,
             unsent: None,
             running: BTreeMap::new(),
             reached: Vec::new(),
@@ -2144,6 +2030,11 @@ impl SwapShell {
             return;
         };
         self.running.remove(&t);
+        // the old process's epoch no longer runs once the swap began: the row drops its answer before the core
+        // (`life::Event::Proc`)
+        if conv == 0 && self.cut {
+            return;
+        }
         self.answering = Some(t);
         self.feed(TurnEvent::PromptDone {
             turn: t,
@@ -2194,6 +2085,7 @@ impl SwapShell {
             }
             SwapEv::Detach => {
                 self.detached = true;
+                self.cut = true;
                 self.feed(TurnEvent::Detach);
             }
             SwapEv::Reattach(told) => {
@@ -2473,7 +2365,7 @@ fn every_order_a_stale_prompt_done_changes_nothing() {
 #[test]
 fn a_send_while_the_hub_ends_waits_in_the_queue() {
     let mut c = TurnCore::new();
-    c.ready(false);
+    c.ready();
     c.step(TurnEvent::Kill {
         why: KillWhy::HubEnding,
     });

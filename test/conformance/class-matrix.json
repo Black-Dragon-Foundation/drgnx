@@ -31,6 +31,7 @@
   "agents/presence/get": ["user"],
   "agents/presence/subscribe": ["user"],
   "agents/probe": ["user"],
+  "agents/resume": ["user"],
   "agents/role": ["user"],
   "agents/send": ["user"],
   "agents/slice": ["user"],

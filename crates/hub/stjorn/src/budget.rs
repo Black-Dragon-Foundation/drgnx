@@ -685,6 +685,24 @@ impl Budgets {
         self.st().scopes.insert(key(scope), scope.clone());
     }
 
+    /// SCOPE is gone (its session ended): no longer a member, its readings and last hour forgotten; what it spent
+    /// still counts toward the scopes above it.
+    pub fn unenroll(&self, scope: &BudgetScope) {
+        let k = key(scope);
+        let mut st = self.st();
+        // an ancestor's spend was booked when it was spent: it stays
+        st.scopes.remove(&k);
+        st.parent.remove(&k);
+        st.limits.remove(&k);
+        st.spent.remove(&k);
+        st.joint.remove(&k);
+        st.ring.remove(&k);
+        st.changed.remove(&k);
+        st.hit.retain(|(hk, _)| *hk != k);
+        st.seen.retain(|(sk, _), _| *sk != k);
+        st.jobs.retain(|_, jk| *jk != k);
+    }
+
     /// SCOPE's own limits.
     pub fn limits(&self, scope: &BudgetScope) -> Vec<Limit> {
         self.st()
@@ -1377,13 +1395,15 @@ pub async fn raise(f: &dyn Host, c: &Caller, p: BudgetRaiseParams) -> Result<Bud
         .map(str::to_owned)
         .collect();
     let (mut resumed, mut held) = (Vec::new(), Vec::new());
-    // each session the card paused: still held, or (with resume) sent the continue
-    let mut go_on = |sid: String, resume: bool| match b.holder_of_session(&sid) {
+    // each session the card paused: still held, or its hold lifted when LIFT (nothing above holds it) and (with
+    // RESUME) sent the continue
+    let mut go_on = |sid: String, lift: bool, resume: bool| match b.holder_of_session(&sid) {
         Some(by) => held.push(BudgetHeld { id: sid, by }),
         None => {
-            // the raise lifts the budget's own hold on a turn running (not the supervisor's, a manager's, ...)
-            annall::done(f.agents().clear_hold(&sid, HoldSource::Budget), "budget");
-            if resume && f.agents().resume_paused(&sid).unwrap_or(false) {
+            // the raise drops the budget's own pause of a turn running (not the supervisor's, a manager's, ...), and
+            // lifts the budget's own hold on the queue (its owner's lift), with resume the continue first
+            annall::done(f.agents().drop_pending(&sid, HoldSource::Budget), "budget");
+            if lift && f.agents().lift_budget(&sid, resume).unwrap_or(false) && resume {
                 resumed.push(sid);
             }
         }
@@ -1396,7 +1416,7 @@ pub async fn raise(f: &dyn Host, c: &Caller, p: BudgetRaiseParams) -> Result<Bud
             // the job goes on only when nothing above its run holds it; its paused sessions get the continue first
             // (a pause cancels a turn: queued nothing, the session would wait idle)
             for sid in paused {
-                go_on(sid, p.resume && holder.is_none());
+                go_on(sid, holder.is_none(), p.resume && holder.is_none());
             }
             match holder {
                 Some(by) => held.insert(0, BudgetHeld { id: job, by }),
@@ -1413,7 +1433,7 @@ pub async fn raise(f: &dyn Host, c: &Caller, p: BudgetRaiseParams) -> Result<Bud
         }
         None => {
             for sid in paused {
-                go_on(sid, p.resume);
+                go_on(sid, true, p.resume);
             }
         }
     }

@@ -1,0 +1,669 @@
+//! The session's files: the fence (`fs/read_text_file`, `fs/write_text_file` inside its directory only), pair
+//! mode's reads and writes, and the hooks on its own edits.
+
+use super::*;
+
+/// Where a path may be read or written: inside the session's directory; a brainstorm writes its document only, and a
+/// chat in a project writes nothing (the hub serves `fs/write_text_file` outside the sandbox, which binds the project
+/// read-only).  While the user holds the session's wheel it writes nothing at all.
+pub struct Fence {
+    pub cwd: PathBuf,
+    pub document: Option<PathBuf>,
+    pub read_only: bool,
+    /// The user holds the wheel ([`Fence::held`]).
+    pub held: bool,
+}
+
+pub(super) fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// P with its longest existing part resolved (symlinks included), the rest as written.
+pub(super) fn resolve(p: &Path) -> PathBuf {
+    let mut cur = normalize(p);
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(mut c) = cur.canonicalize() {
+            for r in rest.iter().rev() {
+                c.push(r);
+            }
+            return c;
+        }
+        match cur.file_name().map(std::ffi::OsStr::to_owned) {
+            Some(n) => {
+                rest.push(n);
+                cur.pop();
+            }
+            None => return normalize(p),
+        }
+    }
+}
+
+impl Fence {
+    /// Whether the user holds SESSION's wheel (the turn the take stopped has ended): every write of it is refused,
+    /// by this fence and by the pair door alike.
+    pub fn held(session: &Session) -> bool {
+        matches!(
+            lock(&session.state).core().wheel(),
+            Some(WheelHold::Held { .. })
+        )
+    }
+
+    pub(super) fn check(&self, path: &str, write: bool) -> Result<PathBuf, String> {
+        let p = Path::new(path);
+        if !p.is_absolute() {
+            return Err(format!("{path}: not an absolute path"));
+        }
+        if write && self.held {
+            return Err(format!("{path}: {}", wheel::HELD));
+        }
+        let real = resolve(p);
+        if write && let Some(doc) = &self.document {
+            return if real == resolve(doc) {
+                Ok(real)
+            } else {
+                Err(format!(
+                    "{path}: a brainstorm writes only its design document"
+                ))
+            };
+        }
+        if write && self.read_only {
+            return Err(format!(
+                "{path}: a chat reads its project and writes nothing in it"
+            ));
+        }
+        if real.starts_with(resolve(&self.cwd))
+            || (!write && self.document.as_ref().is_some_and(|d| real == resolve(d)))
+        {
+            Ok(real)
+        } else {
+            Err(format!("{path}: outside the session's directory"))
+        }
+    }
+}
+
+/// Whether a session in ROLE (a BRAINSTORM, working in its SCRATCH folder) is a chat in a project, whose `fs/*` calls
+/// in the project go to the pair door: every other session keeps the fence and the inline write.
+pub(super) fn is_project_chat(role: Role, brainstorm: bool, scratch: bool) -> bool {
+    role == Role::Chat && !brainstorm && !scratch
+}
+
+/// An ACP `fs/*` request's `path`.
+pub(super) fn path_of(req: &Value) -> String {
+    req.get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// TEXT from the request's `line` (1-based), at most `limit` lines.
+pub(super) fn slice_lines(text: String, req: &Value) -> String {
+    let line = req.get("line").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+    let limit = req.get("limit").and_then(Value::as_u64);
+    if line == 1 && limit.is_none() {
+        return text;
+    }
+    let it = text.split_inclusive('\n').skip(line - 1);
+    match limit {
+        Some(n) => it.take(n as usize).collect(),
+        None => it.collect(),
+    }
+}
+
+/// The answer to an `fs/read_text_file`: GOT's text, or its error.
+pub(super) fn answer_read(
+    resp: hermod::Responder<ReadTextFileResponse>,
+    got: Result<String, String>,
+) {
+    match got {
+        Ok(content) => {
+            if let Ok(r) =
+                serde_json::from_value::<ReadTextFileResponse>(json!({"content": content}))
+            {
+                annall::done(resp.respond(r), "session");
+            }
+        }
+        Err(m) => {
+            annall::done(resp.fail(-32602, &m), "session");
+        }
+    }
+}
+
+impl Session {
+    pub(super) async fn read_file(&self, req: &Value) -> Result<String, String> {
+        let path = req.get("path").and_then(Value::as_str).unwrap_or("");
+        let real = self.fence().check(path, false)?;
+        let text = tokio::fs::read_to_string(&real)
+            .await
+            .map_err(|e| format!("{path}: {e}"))?;
+        Ok(slice_lines(text, req))
+    }
+
+    /// A chat in a project (not its scratch folder, not a brainstorm): its edits of the checkout go through the pair
+    /// door, its own tools see the checkout read-only.
+    pub fn project_chat(&self) -> bool {
+        is_project_chat(
+            self.role,
+            self.document.is_some(),
+            self.cwd == launch::scratch_path(&runstav::paths::Env::process(), &self.id),
+        )
+    }
+
+    /// Whether PATH (absolute) is inside the session's project: a chat's `fs/*` call there goes to the pair door.
+    pub(super) fn in_project(&self, path: &str) -> bool {
+        let p = Path::new(path);
+        p.is_absolute() && resolve(p).starts_with(resolve(&self.cwd))
+    }
+
+    /// The session's matrix cells now.
+    pub(super) async fn cells_now(&self) -> Result<norn::matrix::Effective, String> {
+        let who = Who {
+            role: Some(self.role),
+            agent: Some(self.profile.clone()),
+            provider: self.provider.clone(),
+        };
+        self.gate
+            .effective_now(
+                &self.settings,
+                &self.writer,
+                who,
+                ActionCtx::of_session(&self.scopes, &self.id),
+            )
+            .await
+            .map_err(|e| format!("the matrix: {e:?}"))
+    }
+
+    /// The chat's read of PATH through the pair door (`read_file`, `fs/read_text_file` in the project).
+    pub(crate) async fn pair_read(&self, path: String) -> Result<String, String> {
+        if !self.project_chat() {
+            return Err(
+                "read_file is a chat's in a project; read the file with your own tools".into(),
+            );
+        }
+        let eff = self.cells_now().await?;
+        self.pair
+            .read(&self.id, &self.cwd, &eff, &path)
+            .await
+            .map(|s| s.text)
+            .map_err(|r| r.0)
+    }
+
+    /// The chat's write W through the pair door (`edit_file`, `write_file`, `fs/write_text_file` in the project).
+    pub(crate) async fn pair_write(
+        self: &Arc<Self>,
+        w: norn::tools::pair::PairWrite,
+    ) -> Result<String, String> {
+        use crate::pair::door::WriteKind;
+        use norn::tools::pair::PairWrite;
+        if !self.project_chat() {
+            return Err("only a chat in your project edits your checkout through drgnx".into());
+        }
+        let eff = self.cells_now().await?;
+        // the step the write is made in: the editor's change, and the disk's record, carry it into the history
+        let step = self.current_step().unwrap_or(0);
+        // an open buffer's editor applies the write and names only this session and step: the history keeps the
+        // rest of the cause (the task, this turn's conclusion) for its batch
+        if let Some(hubs) = &self.history
+            && let Some(hub) = hubs.of_tree(&self.cwd)
+        {
+            hub.note_cause(self.write_cause(Some(step)));
+        }
+        let (path, mut kind) = match w {
+            PairWrite::Edit { path, old, new } => (path, WriteKind::Edit { old, new }),
+            PairWrite::Whole { path, content } => (path, WriteKind::Whole { content }),
+        };
+        // a mirror is written from its records only (work tracking §5.0)
+        if let Some(front) = self.front() {
+            let full = resolve(&self.cwd).join(&path);
+            if let Ok(Some(why)) =
+                stjorn::records::adopt::mirror_refusal(front.tools().db(), &full).await
+            {
+                return Err(why);
+            }
+        }
+        self.pair_after_edit(&path, &mut kind).await?;
+        self.pair
+            .write_with(
+                &self.id,
+                step,
+                &self.cwd,
+                &eff,
+                &path,
+                kind,
+                self.disk_record(step),
+            )
+            .await
+            .map_err(|r| r.0)
+    }
+
+    /// The after-edit point on a pair write of KIND to PATH, before the door: as for `fs/write_text_file`
+    /// ([`Self::write_file`]), a deny refuses the write, a note goes under the step, and a whole write's content may be
+    /// changed (the agent is told). An edit's hunk is shown as its diff; its result is the editor's text, so a change
+    /// there is a failure of that hook. A path the session may not read is left to the door's own refusal.
+    pub(super) async fn pair_after_edit(
+        self: &Arc<Self>,
+        path: &str,
+        kind: &mut crate::pair::door::WriteKind,
+    ) -> Result<(), String> {
+        use crate::pair::door::WriteKind;
+        // the read gate (a chat's fence is read-only, and the door decides the write itself), on the path as the door
+        // reads it: relative to the checkout
+        let abs = self.cwd.join(path);
+        let (Some(front), Some(Ok(real))) = (
+            self.front(),
+            abs.to_str().map(|a| self.fence().check(a, false)),
+        ) else {
+            return Ok(());
+        };
+        let (diff, content) = match &*kind {
+            WriteKind::Edit { old, new } => (
+                similar::TextDiff::from_lines(old.as_str(), new.as_str())
+                    .unified_diff()
+                    .to_string(),
+                None,
+            ),
+            WriteKind::Whole { content } => {
+                let old = tokio::fs::read_to_string(&real).await.unwrap_or_default();
+                let diff = similar::TextDiff::from_lines(old.as_str(), content.as_str())
+                    .unified_diff()
+                    .to_string();
+                (diff, Some(content.clone()))
+            }
+        };
+        let edit = crate::hook_points::EditInfo {
+            path: real,
+            diff: Some(diff),
+            content,
+            step: self.current_step(),
+        };
+        let out = crate::hook_points::after_edit(&front, &*self.port(), &edit).await;
+        self.note_all(&out.annotations);
+        if let Some((_, reason)) = crate::hook_points::refusal_of(&out) {
+            return Err(crate::hook_points::refusal_message(&reason));
+        }
+        if let (WriteKind::Whole { content }, Some((new, hook))) =
+            (kind, crate::hook_points::changed_content(&out))
+        {
+            *content = new;
+            self.steer_in(crate::hook_points::change_notice(&hook, path));
+        }
+        Ok(())
+    }
+
+    /// The record of a pair write to a file open nowhere, before it lands on disk: the agent's operations in its
+    /// project's history, as [`Self::record_write`] makes them, caused by STEP (best effort: no history, no record).
+    pub(super) fn disk_record(&self, step: i64) -> Option<crate::pair::disk::Record> {
+        let hubs = self.history.clone()?;
+        let (cwd, sid) = (self.cwd.clone(), self.id.clone());
+        // the cause as it stands at the write's step: a conclusion recorded after it is not its reason
+        let cause = self.write_cause(Some(step));
+        Some(Box::new(move |real: &Path, bytes: &[u8]| {
+            let Some(rel) = real
+                .strip_prefix(resolve(&cwd))
+                .ok()
+                .and_then(|r| r.to_str())
+                .filter(|r| !r.is_empty())
+            else {
+                return;
+            };
+            let Some(hub) = hubs.of_tree(&cwd) else {
+                return;
+            };
+            if let Err(e) = hub.on_agent_write(rel, bytes, &sid, cause, crate::clock::wall_secs()) {
+                tracing::info!(sid, "the agent's write is not in the history: {e}");
+            }
+        }))
+    }
+
+    /// The user's pair toggle ON for this chat: on needs `chat.project-edit` not never; off closes the door at once
+    /// and queues a note to the agent, cancelling nothing.
+    /// Whether a request for TOOL, which the matrix never allows as ACTION, gets a pairing card instead of a refusal:
+    /// a file change (an edit, delete or move; not a shell command, which the pair door cannot make) by a chat in a
+    /// project that is not paired yet and whose `chat.project-edit` lets the user pair it.
+    pub(super) async fn pair_offered(&self, tool: Option<&Value>, action: Action) -> bool {
+        let kind = tool.and_then(|t| t.get("kind")).and_then(Value::as_str);
+        if !self.project_chat()
+            || action != Action::CodeEdit
+            || !matches!(kind, Some("edit" | "delete" | "move"))
+        {
+            return false;
+        }
+        let Ok(eff) = self.cells_now().await else {
+            return false;
+        };
+        !self.pair.paired(&self.id, &eff)
+            && norn::matrix::decide(&eff, Action::ChatProjectEdit, None)
+                != norn::matrix::Verdict::Never
+    }
+
+    /// A request for TOOL was refused for WHY with no card: the chat says so, so nothing is refused unseen.  A paired
+    /// chat is reminded of the pair door's tools.
+    pub(super) fn refused(self: &Arc<Self>, tool: Option<&Value>, why: &str) {
+        let what = tool
+            .and_then(|t| t.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or("a tool call");
+        let mut text = format!("refused: {what} ({why})");
+        if self.project_chat() && self.pair.paired_now(&self.id) == Some(true) {
+            text.push_str("; ");
+            text.push_str(plock::PAIR_NATIVE_EDIT_HINT);
+        }
+        {
+            let mut st = lock(&self.state);
+            let mut rest = Map::new();
+            rest.insert("text".into(), json!(text));
+            st.push(EntryType::Error, rest);
+        }
+        self.changed();
+    }
+
+    /// The user said yes on a pairing card: pair mode goes on and the agent is told to make its change again through
+    /// the pair door; a pairing the matrix no longer allows is refused where the user sees it.
+    pub(super) async fn pair_from_card(self: &Arc<Self>) {
+        match self.pair_toggle(true).await {
+            Ok(()) => {
+                if let Err(e) = self.prompt(crate::pair::door::ON_NOTE.to_string(), Origin::Hub) {
+                    tracing::warn!(session = %self.id, "pair note not queued: {e:?}");
+                }
+            }
+            Err(e) => self.refused(None, &e.message),
+        }
+    }
+
+    pub async fn pair_toggle(self: &Arc<Self>, on: bool) -> Result<(), Error> {
+        if !self.project_chat() {
+            return Err(refuse("pair mode is a chat's in a project"));
+        }
+        let eff = self.cells_now().await.map_err(|e| refuse(&e))?;
+        self.pair
+            .toggle(&self.id, on, &eff)
+            .map_err(|r| refuse(&r.0))?;
+        if !on {
+            self.prompt(crate::pair::door::OFF_NOTE.to_string(), Origin::Hub)?;
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// The matrix may have changed: this chat's `chat.project-edit` decided again; one that became never closes its
+    /// pair door now ([`crate::pair::door::Door::recheck`]), cancelling nothing.
+    pub async fn pair_recheck(self: &Arc<Self>) {
+        if !self.project_chat() {
+            return;
+        }
+        let Ok(eff) = self.cells_now().await else {
+            return;
+        };
+        if self.pair.recheck(&self.id, &eff) {
+            self.changed();
+        }
+    }
+
+    /// The agent's `fs/write_text_file`: the after-edit hooks see the content first. A deny refuses the write (-32000),
+    /// a change is what gets written (and the agent is told), a note goes under the step. What is written goes to the
+    /// project's edit history first ([`Self::record_write`]).
+    pub(super) async fn write_file(self: &Arc<Self>, req: &Value) -> Result<(), (i64, String)> {
+        let path = req.get("path").and_then(Value::as_str).unwrap_or("");
+        let mut content = req
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let real = self.fence().check(path, true).map_err(|m| (-32602, m))?;
+        if let Some(front) = self.front() {
+            // a mirror is written from its records only (work tracking §5.0)
+            match stjorn::records::adopt::mirror_refusal(front.tools().db(), &real).await {
+                Ok(Some(why)) => return Err((-32000, why)),
+                Ok(None) => {}
+                Err(e) => tracing::info!(sid = self.id, "the mirror check failed: {e}"),
+            }
+            let old = tokio::fs::read_to_string(&real).await.unwrap_or_default();
+            let diff = similar::TextDiff::from_lines(old.as_str(), content.as_str())
+                .unified_diff()
+                .to_string();
+            let edit = crate::hook_points::EditInfo {
+                path: real.clone(),
+                diff: Some(diff),
+                content: Some(content.clone()),
+                step: None,
+            };
+            let out = crate::hook_points::after_edit(&front, &*self.port(), &edit).await;
+            self.note_all(&out.annotations);
+            if let Some((_, reason)) = crate::hook_points::refusal_of(&out) {
+                return Err((-32000, crate::hook_points::refusal_message(&reason)));
+            }
+            if let Some((new, hook)) = crate::hook_points::changed_content(&out) {
+                content = new;
+                self.steer_in(crate::hook_points::change_notice(&hook, path));
+            }
+        }
+        // the edit steps closed since the last write hold the tree as it is now, before this one (after the hooks:
+        // a refused write leaves them for the next)
+        let cells = std::mem::take(&mut lock(&self.state).edits);
+        if let Some(s) = &self.snap
+            && !cells.is_empty()
+        {
+            s.before_write(&self.id, &self.cwd, cells).await;
+        }
+        // the edit history records what is written: the content after the hooks' change, never a refused write
+        self.record_write(&real, &content).await;
+        write_whole(real, content)
+            .await
+            .map_err(|e| (-32602, format!("{path}: {e}")))
+    }
+
+    /// Notes from the hooks, shown in the transcript under the step.
+    pub(super) fn note_all(self: &Arc<Self>, notes: &[String]) {
+        if notes.is_empty() {
+            return;
+        }
+        {
+            let mut st = lock(&self.state);
+            for n in notes {
+                let mut rest = Map::new();
+                rest.insert("text".into(), json!(n));
+                st.push(EntryType::Notice, rest);
+            }
+        }
+        self.changed();
+    }
+
+    /// An edit the agent made itself just completed: the hooks may only note or deny it. Off the turn, in a task of
+    /// its own. A deny is steered to the agent and marks the step refused; the file stays.
+    pub(super) fn hook_own_edits(self: &Arc<Self>, update: &Value) {
+        if update.get("sessionUpdate") != Some(&json!("tool_call_update"))
+            || update.get("status") != Some(&json!("completed"))
+            || self.front().is_none()
+        {
+            return;
+        }
+        let id = update
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let edits: Vec<(PathBuf, String)> = update
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.get("type") == Some(&json!("diff")))
+            .filter_map(|c| {
+                let path = c.get("path")?.as_str()?;
+                let new = c.get("newText").and_then(Value::as_str).unwrap_or("");
+                let old = c.get("oldText").and_then(Value::as_str).unwrap_or("");
+                let diff = similar::TextDiff::from_lines(old, new)
+                    .unified_diff()
+                    .to_string();
+                Some((PathBuf::from(path), diff))
+            })
+            .collect();
+        if edits.is_empty() {
+            return;
+        }
+        let me = self.clone();
+        crate::clock::spawn("session:after-edit", async move {
+            let Some(front) = me.front() else {
+                return;
+            };
+            for (path, diff) in edits {
+                let shown = path.display().to_string();
+                let edit = crate::hook_points::EditInfo {
+                    path,
+                    diff: Some(diff),
+                    content: None,
+                    step: None,
+                };
+                let out = crate::hook_points::after_edit(&front, &*me.port(), &edit).await;
+                me.note_all(&out.annotations);
+                if let Some((hook, reason)) = crate::hook_points::refusal_of(&out) {
+                    me.mark_refused(&id, &hook, &reason);
+                    me.steer_in(format!(
+                        "drgnx refused your edit of {shown}; the hook {hook} said: «{reason}»"
+                    ));
+                }
+            }
+        });
+    }
+
+    /// The step of TOOL_ID is marked refused by hook HOOK (the timeline and the edits ledger read it).
+    pub(super) fn mark_refused(self: &Arc<Self>, tool_id: &str, hook: &str, reason: &str) {
+        {
+            let mut st = lock(&self.state);
+            if let Some(i) = st.tools.get(tool_id).copied() {
+                st.entries[i].rest.insert(
+                    "refused_by_hook".into(),
+                    json!({"hook": hook, "reason": reason}),
+                );
+                st.touch(i);
+            }
+        }
+        self.changed();
+    }
+
+    /// The agent's write of CONTENT to REAL (a path the fence allowed), recorded in its project's history before the
+    /// file is written, so the watcher's event about it finds the version known: operations by the agent's peer on its
+    /// worktree's branch, one `agent_step` record caused by this session.  A folder that is no git worktree, a path
+    /// outside it (a brainstorm's document) or a history that fails leave the write as it is: best effort.
+    pub(super) async fn record_write(&self, real: &Path, content: &str) {
+        let Some(hubs) = &self.history else {
+            return;
+        };
+        let Some(rel) = real
+            .strip_prefix(resolve(&self.cwd))
+            .ok()
+            .and_then(|r| r.to_str())
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(hub) = hubs.of_tree(&self.cwd) else {
+            return;
+        };
+        let cause = self.write_cause(self.current_step());
+        let (sid, bytes, now) = (
+            self.id.clone(),
+            content.as_bytes().to_vec(),
+            crate::clock::wall_secs(),
+        );
+        let r = crate::clock::blocking(move || hub.on_agent_write(&rel, &bytes, &sid, cause, now))
+            .await;
+        if let Ok(Err(e)) = r {
+            tracing::info!(
+                sid = self.id,
+                "the agent's write is not in the history: {e}"
+            );
+        }
+    }
+}
+
+/// CONTENT as the whole of the file REAL: written to a temporary file in its folder and renamed over it (its mode
+/// kept, 0o644 for a new file), so the file is never seen empty or half written.  A step's claim, the watcher and a
+/// rescan read the file while the write is under way (the history recorded it first); an in-place truncating write
+/// let one read it empty, which the history recorded as an outside change that emptied the file, and the version that
+/// refilled it then took the lines from the agent's write and the reason that went with them.
+pub(super) async fn write_whole(real: PathBuf, content: String) -> std::io::Result<()> {
+    let joined = crate::clock::blocking(move || {
+        let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
+            return Err(std::io::Error::other("the path names no file"));
+        };
+        let dir = std::fs::File::open(parent)?;
+        let name = Path::new(name);
+        let mode = eitri::open_beneath(std::os::fd::AsFd::as_fd(&dir), name, eitri::Kind::File)
+            .ok()
+            .and_then(|o| rustix::fs::fstat(&o.fd).ok())
+            .map_or(0o644, |st| {
+                #[allow(clippy::useless_conversion, reason = "st_mode is u16 on macOS")]
+                let mode = u32::from(st.st_mode);
+                mode & 0o777
+            });
+        eitri::write_regular(
+            std::os::fd::AsFd::as_fd(&dir),
+            name,
+            content.as_bytes(),
+            mode,
+        )
+        .map_err(|e| std::io::Error::other(e.to_string()))
+    })
+    .await;
+    joined.unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A reader that has the file open while the agent's write lands sees the whole old file, never a truncated or
+    /// half-written one, and the name holds the whole new one; the mode stays and no temporary file is left.
+    // test-pattern: D
+    #[test]
+    fn a_write_replaces_the_file_whole_and_never_truncates_it_in_place() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join("b.txt");
+            crate::fsio::write(&f, "one\n").unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+            let mut reader = std::fs::File::open(&f).unwrap();
+            write_whole(f.clone(), "one\ntwo\n".to_owned())
+                .await
+                .unwrap();
+            let mut old = String::new();
+            reader.read_to_string(&mut old).unwrap();
+            assert_eq!(
+                old, "one\n",
+                "the open reader still sees the whole old file"
+            );
+            assert_eq!(crate::fsio::read_to_string(&f).unwrap(), "one\ntwo\n");
+            assert_eq!(
+                std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        })
+    }
+
+    /// A file that is not there yet is made, readable by its folder's users as a new file is.
+    // test-pattern: D
+    #[test]
+    fn a_write_makes_a_new_file() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join("new.txt");
+            write_whole(f.clone(), "x\n".to_owned()).await.unwrap();
+            assert_eq!(crate::fsio::read_to_string(&f).unwrap(), "x\n");
+        })
+    }
+}

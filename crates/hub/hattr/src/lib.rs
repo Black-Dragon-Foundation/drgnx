@@ -160,6 +160,21 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "Seconds after which an idle session closes.",
     ),
     setting(
+        "agents.after-exit",
+        S,
+        "What a session does when its agent exits on its own: wait, end or relaunch.",
+    ),
+    setting(
+        "agents.relaunch-limit",
+        S,
+        "How many relaunches after-exit relaunch makes in ten minutes.",
+    ),
+    setting(
+        "agents.ended-days",
+        S,
+        "Days an ended session's row is kept.",
+    ),
+    setting(
         "agents.checkpoint-cap",
         S,
         "The bytes of checkpoints a session keeps.",
@@ -519,6 +534,10 @@ pub struct RuntimeValues {
     pub agents_away_after: u64,
     pub agents_wait_refusals: u32,
     pub agents_close_idle_after: u64,
+    /// `wait`, `end` or `relaunch`.
+    pub agents_after_exit: String,
+    pub agents_relaunch_limit: u32,
+    pub agents_ended_days: u32,
     pub agents_checkpoint_cap: u64,
     pub agents_job_memory: String,
     pub agents_job_cpus: u32,

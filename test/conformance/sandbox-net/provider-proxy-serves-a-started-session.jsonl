@@ -18,5 +18,5 @@
 {"do": "file", "path": "$ROOT/llm.log", "contains": "\"request\"", "count": 1, "at_most": 1}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/kill", "params": {"id": "$agent"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": "$any"}, "within_ms": 10000}
-{"do": "poll", "conn": "c", "json": {"id": 4, "method": "agents/list"}, "expect": {"id": 4, "result": {"sessions": {"$contains": [{"id": "$agent", "status": "exited"}]}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "agents/list"}, "expect": {"id": 4, "result": {"sessions": []}}, "within_ms": 10000}
 {"do": "file", "path": "$SOCKET_DIR/s/$agent/proxy.sock", "exists": false}

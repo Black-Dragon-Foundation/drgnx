@@ -920,10 +920,11 @@ in the same transaction as the change they record:
   settles the card with choice `raise` and `data.raised` in one write (a second raise is refused), then
   `Budgets::raise` merges the new limits over the scope's other units and keeps a joint scope joint. What still holds
   a session is `Budgets::holder_of_session`: the nearest scope on its chain whose own limit its spend has reached. A
-  free session of the card is sent the wheel's no-change give ("Continue.", key `wheel:resumed`) through
-  `Agents::resume_paused`, which does nothing to a session the user's wheel holds (a pause cancels the turn, so a
-  queue delivery alone would leave it idle); a job's card then resumes the job through `fallback::resume`, unless a
-  scope above its run still holds it. `fallback::resume` skips every session a holder still holds.
+  free session of the card has the budget's pause of its running turn dropped (`Agents::drop_pending`) and the
+  budget's hold on its queue lifted by its owner (`Agents::lift_budget`); with `resume` the wheel's no-change give
+  ("Continue.", key `wheel:resumed`) goes first (a pause cancels the turn, so a lift alone would leave it idle), and
+  another source's hold (the user's wheel, a Stop) still holds it; a job's card then resumes the job through
+  `fallback::resume`, unless a scope above its run still holds it. `fallback::resume` skips every session a holder still holds.
 - **Retention:** the hub's housekeeping runs the daily prune (`norn::write::prune`): by age once a
   day, and on every call the row cap.
 
@@ -985,14 +986,82 @@ fails the hook open on a timeout, so the snapshot lists those kinds under `hooke
 ## Sessions across a restart
 
 The hub keeps each live session as a row of `runtime.db`'s `asession` table ([Sessions](#sessions)). A hub that
-starts, once it serves, resumes each (`Hub::resume_all`: ACP `session/resume`, else `session/load`) under its own id
-and name (messages and spend follow them): the agent replays the history into the transcript and the session is idle;
-an editor that reconnects fetches it again (`agents/get`). The hub serves while they come back, one after the other: a
-client that lists at once sees the ones that are back so far, and each other one follows as an `agent` event (a
-test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` puts each back in the table N ms after its agent
-resumed or loaded it). A session whose agent cannot resume or load it is restarted as described below, or ends and
-says why. What was in flight is gone: a turn that was running, a pending permission or
-edit.
+starts, once it serves, makes each row that has not ended a cell again (`Hub::resume_all`, `session::SessionCell`): the
+row through the restart rules (`life::restart`) and written, the cell in the hub's table. A session whose process ran
+(starting, live, waiting on a job, resuming) is launched again (ACP `session/resume`, else `session/load`) under its
+own id and name (messages and spend follow them): the agent replays the history into the transcript and the session
+is idle; an editor that reconnects fetches it again (`agents/get`). A closed or exited one stays down: its cell has no
+process, `agents/list` shows it from its record and row, and a door brings it back (a send, a wake of a closed one,
+`agents/resume`: one launch, however many ask at once; a stop or kill ends it). The hub serves while they come back,
+one after the other: a client that lists at once sees each as its row says, and each launch that lands follows as an
+`agent` event (a test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` installs each process N ms
+after its agent resumed or loaded it). A launch that fails is retried on its cell at its backoff (1 s, 4 s, 16 s); after
+the last try, or at once when its profile is gone, the session is `LaunchFailed`: its cell stays, its snapshot is
+`exited` with the reason in `stderr`, and the user's send or `agents/resume` launches it again (a stop ends it). What
+was in flight is gone: a turn that was running, a pending permission or edit.
+
+A session's live state has one owner, its row in `asession`; the cell in the hub's table is made from it by one
+function (`session::load_cell`), at the start and whenever a door finds no cell for a session whose row has not ended
+(`Hub::cell`), and the process serving it is the cell's field. Every prompt, from every caller (`agents/send`,
+`Hub::send` and `Hub::prompt`, a peer's, a manager's, the hub's own), goes through the cell's one door
+(`SessionCell::prompt`, as `life::Event::Prompt`): a process that runs takes it; with none, the row keeps it and the
+session is resumed for it (the user's prompt from closed, exited or `LaunchFailed`; any other only from closed, and to
+an exited session it is refused).
+
+**A process's events carry its epoch** (`life::Event::Proc {epoch, ev}`: its answer to a prompt, a tool call's end, its
+prompt on its way; its exit is checked the same way). The row takes one only while it runs that epoch (`Live`); any other is dropped before it changes the row or its version. So the cut-off turn's late `cancelled` answer
+after a rewind, which arrives with the row `Detached` (it keeps the old epoch), changes nothing and holds no queue, and
+the core keeps no list of abandoned turns.
+
+**What a session waits on is derived, never stored** (`life::waiting_on`; there is no `Waiting` state in the row and no
+`Waiting` status in the core). In this order: a hold on the queue is the user's (`Held`); else a job the session
+started that runs now (read from the exec registry, `Session::has_jobs`) is waited on (`Job`: the snapshot's status
+`waiting`, with the job ids in `waiting_on`); else the next message. A turn that ends with a job running arms the close
+(`Timer::CloseIdle {turn}`, `agents.close-idle-after`); when it is due the process closes if no turn has run since and a
+job still runs. A session waiting on a job is not free for a delivery.
+
+**One derivation, one publisher.** The snapshot's status, its `waiting_on`, the process's `status` and the processless
+cell's all come from `life::waiting_on` and `life::status_of` over the row, the core and the running jobs. A hold only a
+job's result lifts (the hub's own Stop of a turn that waited on it, `Hold::lifted_by_wake`) waits on the job while one
+runs; any other hold is the user's. What editors are told is the cell's job, not a transition: the cell's publisher looks
+again at every change of the session's life or of what its snapshot shows, sends the pair at most once per 50 ms, never
+moves the row's version, and works with a process (`Session::emit`) or without one (the cell's snapshot), so a close, an
+exit or a job's end is told too. A first start that fails releases the session's MCP socket (`open_with`'s error path).
+
+**One turn core per session, across launches** (the cell owns it, `SessionCell::core`; each process's `State` shares
+it). The queue, the holds and the turn live there and only there. With no process (closed, exited, detached, a launch
+under way) the same core takes what reaches it and starts nothing (`TurnCore::no_process`); a launch resets only its
+per-process fields (`TurnCore::launched`). The stored row's `turn`, `holds` and `queue` are a write-through copy:
+`life::transition` ends with `Row::keep(core)`, and the commit seals the row from the core the same way
+(`SessionCell::sealed`). So there is no core made from the row at a launch, no parked core, and no step that asks to
+copy the core into the row (the old `Persist` event is gone). Lock order: the hub's table, the cell's row, the
+process slot, the process's `State`, the core.
+
+**The process slot follows the transition.** `Install {epoch}` puts the launched process in the cell's slot and
+`ProcessGone` takes it out (`Session::clean_up`; a newer process in the slot stays), so a session that is closed,
+exited or detached has no process to find: a door acts on the cell's row and core, and `agents/*` answers from the row.
+
+**One end path.** A session ends through the cell: `SessionCell::end_by` applies the Stop, Kill or lock-broken event
+(through the process when one serves it), writes the row, and `SessionEnd` runs one list (`SessionCell::end_bound`:
+identity, delegation, budget scope, pair hold, the session's rows, the MCP socket, the cell leaving the table). A
+process's own list (`ProcessGone`) runs before it when there is one; there is no second copy of the end list on the
+process.
+
+**One launch path.** Every `life::Effect::Launch` (a door's, a restart's, a retry's, an exit's relaunch, a swap's) is run
+by `SessionCell::run_launch(epoch)`; its callers only apply an event. How the launch gets its conversation, `life::How`
+(`Resume` the recorded one, `Fresh(first)` a new one told `first`, `Fork` a rewind's), is kept in `Life::Resuming`, so a
+retry keeps it (a restart resumes the recorded conversation: it is not stored). A resume whose conversation cannot be
+restored is not a second launch inside the first: the attempt fails with `LaunchFail::Unrestorable`, a `LaunchFailed`
+step turns the row's `how` into `Fresh(notice)` under a new epoch, and the next attempt launches at once. An attempt
+touches only what it made; the MCP socket is the session's. The user sees the same: a failed resume keeps the socket and
+the queued messages, and starts a new conversation told what happened.
+
+**The core changes only through the step.** A process reads the core (`State::core()` has no write access) and changes
+it only by an event through `life::transition`: its own doings stamped with its epoch (`Event::Proc`: answers, tool
+calls, permission requests, the emit timer, a Stop's deadline), the user's by `Event::Turn` and `Event::Wheel` (take,
+give, the held wheel's base). So a late answer of an old process, a stale Stop deadline or a stale permission request
+changes nothing, and a hold set by the user stays across a rewind while a revert's or a move's goes with the
+conversation it was about (`Reattach`).
 
 **Everything kept across a restart (Task 24).** The hub starts in this order: the jobs a hub before this one left running
 are watched again (`exec::ensure_open`; a session's wake would otherwise wait for its first `exec/*` call), the plan
@@ -1009,19 +1078,21 @@ resume, the tick goes on from the store with the same workers, and the wakes sti
   session told its digest and open decisions, its conversation not restored. What it is told goes at the front of the
   queue kept on disk (`TurnCore::resume`), which stays as it was, so the agent reads it first and then the prompts
   that waited (a rotated manager's brief included). Its cost, `usd-est`, counts from zero in the new conversation.
-- **A job's end wakes once.** `runtime.db` table `wake` (migration 7): a row `pending` when the end is announced,
-  `sending` while it is delivered, `done` once the session has the prompt (the mark; pruned with the job). After the
-  sessions are back (`agents::wake::recover`) a `pending` row is delivered, a `sending` one only when the session's
-  queue and transcript do not hold the `[job ID finished` prompt, one of a job that is gone is dropped, and a finished
-  job of a live session with no row and no such prompt (the hub died between its result and the row) is woken.
+- **A job's end wakes once.** `runtime.db` table `wake` (migration 7; its `state` column gone at 21): a row when the
+  end is announced, delivered to the session's cell (`Hub::wake`: the `Wake` event, keyed `wake:JOB`), and deleted in
+  the transaction that writes the session's row holding the prompt (`session::store::write`). A session that holds
+  the key already (its row's queue, its process's queue or transcript) does not take it twice. After the sessions'
+  cells are back (`agents::wake::recover`) every row still on file is delivered, one of a job that is gone is dropped,
+  and a finished job of a session with no row and no such prompt (the hub died between its result and the row; a
+  session with no process is looked up in its transcript on disk) is woken.
 - **A message is `sending` before its prompt is queued**; at the next start (`deliver::recover`) a `sending` one whose
   prompt the session holds is marked `read`, else it is `queued` again: delivered once across a crash. The delivery
   marks it `delivered` and `read` only while it is still `sending`; a message whose prompt was queued behind a turn
   and discarded by the user's kill (`agents/kill`, or `agents/stop` with no turn running) goes back to `queued`
   (`deliver::put_back`), so its recipient's next session gets it.
 - **A queued message stays in the store** and is delivered after the sessions are back
-  ([coordination.md](coordination.md#delivery-the-hub)); a prompt queued in a session is read back from its
-  `<sid>.queue.json`.
+  ([coordination.md](coordination.md#delivery-the-hub)); a prompt queued in a session is read back from its row
+  (`asession` in runtime.db, "Sessions across a restart").
 
 ## Rewind and fork
 
@@ -1053,7 +1124,7 @@ else (Gemini, an agent without the capability) `summary`.
   runs at start-up too; a session with no row (a finished one) is `session-gone`. It forks the conversation the
   step ran in (`step.acp`), so a second rewind to a point before the first forks the older conversation. A live
   session gets the turn core's `Detach` (below), then is closed as a rotation closes it (`close_for_swap`: transcript
-  and queue kept on disk); `relaunch` launches it again with `Attach::Fork` and writes the row's `acp` only once that
+  and queue kept on disk); the row's `how` is a fork (`life::Event::Launching`) and `SessionCell::run_launch` launches it with `Attach::Fork` and writes the row's `acp` only once that
   launch has landed, so a failed launch leaves the row resumable. The new conversation then gets `Reattach` with what
   it is told first. Steps go on with the session's `seq` and name their conversation; the budget counts the new
   conversation's spend from its first reading (`spend_total_in` names `self.acp`).
@@ -1070,8 +1141,8 @@ else (Gemini, an agent without the capability) `summary`.
   conversation told the labelled summary. A finished source is read from its `session:<sid>` entity (profile, cwd).
   The new session is linked `forked_from` its source with `{seq, level}`, and the user's message is its first prompt.
 - **The turn core across the swap** (`TurnEvent::Detach`, `TurnEvent::Reattach { told }`): `Detach` cancels a
-  running turn (`CancelTurn`) and cuts it off, so its later `PromptDone`/`PromptFailed` (which name their turn)
-  changes nothing; a prompt whose `Sending` had not answered `Prompt` goes back to the queue's front; no turn starts
+  running turn (`CancelTurn`) and cuts it off, so its later `PromptDone`/`PromptFailed` change nothing (they are the
+  old process's events: the row is `Detached` and drops them, see "A process's events carry its epoch"); a prompt whose `Sending` had not answered `Prompt` goes back to the queue's front; no turn starts
   while detached, a `Send` queues and a Stop holds the queue. `Reattach` puts `told` ahead of the queue, as
   `TurnCore::resume` does, then starts the next prompt unless the queue is held. The core decides; the rewind only
   sends the two events.
@@ -1328,7 +1399,8 @@ What crosses the socket is JSON shaped by the record schemas of `core/drgnx-reco
 - A `Snapshot` is `drgnx-records-session` (`status`, `via`, `mode` are strings of closed lists), an `Entry` is
   `drgnx-records-entry` (its `text` joined by the hub, `drgnx-agents-join-text`).
 - `agents/list` answers `{sessions: [Snapshot]}`, `agents/get` `{session, entries, seq}`; the events `agent`
-  `{id, seq, session}` and `agent-entries` `{id, seq, entries: [[index, Entry]]}`.
+  `{id, seq, session}` (a session's last one carries `ended: {reason, why?}`: `user-stop`, `user-kill`, `lock-broken`,
+  `agent-exit`, `resume-failed`, `profile-gone` or `unreadable`) and `agent-entries` `{id, seq, entries: [[index, Entry]]}`.
 - `events` and `events/since` rows carry `data` as an object (the store's column, parsed), or no `data`.
 - The editor's mirror (`drgnx-agents-mirror`) decodes with `drgnx-records-from-json`: status and entry types become
   symbols, and a record that does not decode (an unknown type, a wrong shape) is skipped with one message.
@@ -1392,6 +1464,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `agents/presence/get` | user | `{file: string}` | `{entries?: [PresenceEntry], file: string, rel?: string, repo?: string}` | no |
 | `agents/presence/subscribe` | user | `{file?: string, view?: string, workspace?: {id: string, roots?: [string]}}` | `{files?: [FilePresence]}` | no |
 | `agents/probe` | user | `{profile: string, wait_s?: natnum}` | `{agent?: AgentInfo, ok: boolean, stderr_tail?: string, why?: string}` | no |
+| `agents/resume` | user | `{id: Id}` | `boolean` | yes |
 | `agents/role` | user | `{id: Id, role: "manager" \| "worker" \| "chat"}` | `boolean` | yes |
 | `agents/send` | user | `{id: Id, if_free?: boolean, intent?: "steer" \| "ask", text: Prompt}` | `boolean` | yes |
 | `agents/slice` | user | `{from_step: natnum, id: Id, n?: natnum}` | `{entries?: [[natnum, Entry]], id: string, next?: natnum, steps?: [Step]}` | no |
@@ -1948,7 +2021,7 @@ and name. The session is recorded in `runtime.db` (`asession`, migration 5) and 
   setting `drgnx-agents-start-env-names` and must not be `refused_env_name` (a name with KEY, TOKEN, SECRET, PASSWORD,
   PASSPHRASE or CREDENTIAL in it) nor a provider's `key_env` (as `env/set`), else `invalid-params` at `env[i].name`; the values are added to the launch plan's
   environment last, so they win over the profile's and the lock's. The hub keeps them in the session's notes
-  (`meta.json`, 0600 in its own folder): a session it restarts or resumes gets them again, checked against the settings
+  (the `meta` column of its `asession` row in runtime.db, 0600): a session it restarts or resumes gets them again, checked against the settings
   as they are then (a name taken off the list since, or now a provider's `key_env`, is left out and logged). The mirror (`drgnx-agents-mirror-start`) fills `env` from the hook and
   drops, with one notice, the names the hub would refuse. The mirror also runs `drgnx-agents-task-functions` for hub
   sessions that have a task: `start` when a session is first seen, `turn-start` when a turn begins and `turn-end` when
@@ -1985,7 +2058,8 @@ and name. The session is recorded in `runtime.db` (`asession`, migration 5) and 
 ### Prompts, queue and steer (Task 8b)
 
 `Hub::prompt(sid, text, Origin::{User, Peer(name), Hub})` (`Hub::send` is the user's). Idle, the prompt goes behind
-whatever a Stop held back and the queue is delivered; during a turn it is queued, and nothing but Stop cancels:
+whatever a Stop held back; the user's own prompt then delivers the queue, a peer's or the hub's waits behind the hold
+([A session's turn](#a-sessions-turn)); during a turn it is queued, and nothing but Stop cancels:
 `:mode interrupt` is `queue`, and `:mode steer` puts the prompt ahead of the ordinary queued ones (a steer into the
 running turn needs an adapter request `hermod` does not send yet). A peer's prompt is quoted under a header naming the
 peer; its entry carries `origin: "peer:NAME"`. `agents/do`: `deliver-queue` releases the hold and sends the next
@@ -2049,6 +2123,22 @@ What the core keeps:
 
 - A turn starts only when none runs, with the queue's next prompt, and only when the queue is not held, no kill is
   under way and the hub is not ending.
+- The holds are one set, each a source's: a source that stops the turn running (a Stop at once, a pause after the
+  tool call, a wheel being taken) is `Pausing` until that turn ends, however it ends (an answer, a cancel, a swap, an
+  exit, a restart), and then `Held`; one that asks with no turn running is `Held` at once. `DropPending` (the budget's
+  raise) drops a source's `Pausing` only: the turn runs on past its tool call. A `Held` is lifted by its owner only
+  (`Lift`, refused to anyone else): the budget's by its raise (`budget/raise`), the wheel's by the give, the hub's own
+  Stop (`Pausing{hub}`, the cancel of a turn that waited on its running job past `agents.wait-refusals`) by a job's
+  result (its wake), every other (a Stop, an error, `agents/pause`, the supervisor's, a manager's, a revert's, a
+  move's) by the user's delivery or own new prompt. A user's hold is lifted only by the user. A peer's prompt and a
+  job's result lift no user's hold: they queue behind it. A raise without
+  resume lifts the budget's hold with no "Continue." (a turn starts only for what is queued). A delivery between a
+  Stop and its turn's end lifts nothing: the
+  end holds the queue, and the delivery's prompt waits behind it. **Holds across a swap** (a rewind, a rotation, a
+  move): the holds bound to the old conversation, a revert's and a move's (`Pausing` or `Held`), are lifted by the
+  swap's `Reattach`, because that conversation is gone; a hold the user set (a Stop, `agents/pause`, an error) stays
+  until they lift it. `paused()` is any `Held`, or a `Pausing` whose
+  cancel is under way.
 - A prompt sent while the process is being ended for good (`agents/kill`, `agents/stop` with no turn running, a
   Stop's deadline) is refused as exited, and the session is not free then: the sender keeps it (a peer's message goes
   back to `queued`, a wake stays pending). A prompt sent while the hub ends waits on disk for the next start.
@@ -2122,11 +2212,16 @@ exists for. The edges those orders take as given are the shell's:
 ### Transcripts
 
 `<state>/hub/transcripts/<sid>.jsonl` (0600; the folder 0700): one line `{"n": INDEX, "entry": ENTRY}` per entry,
-written when a turn starts and ends and when the agent exits; a later line for an index replaces the earlier one.
+written when a turn starts and ends and when the agent exits; a later line for an index replaces the earlier one. An
+entry that changes after it was written (a tool call that ends later, a refusal by a hook, a replaced message) is
+appended again as its revision at the next write (`State::touch`, `take_flush`). A tool call's state is typed
+(`session::tool::ToolState`: pending, in progress, paused, completed, failed, cancelled, orphaned); one still pending or
+running when its process is gone is `orphaned`, with `orphaned: agent-exited` at the agent's exit or
+`hub-restarted` when a restart reads the transcript back, so it never reads as running forever. Each batch after
+the first starts on a line of its own, so a line a hub left torn when it died is skipped and never swallows the next.
 Every string goes through `runstav::secrets::looks_like_secret` first: a private key replaces the whole text, any
-other hit the word (or the line) with `[redacted: KIND]`. Beside it: `<sid>.queue.json` (the held queue and the
-pause, unredacted because the prompts are still to be sent; removed when empty) and `<sid>.meta.json` (a brainstorm's
-topic note and design document, so that a resumed brainstorm keeps its write fence).
+other hit the word (or the line) with `[redacted: KIND]`. The queue, holds and notes are the session's `asession`
+row's (the old `<sid>.queue.json`, `.wheel.json` and `.meta.json` are removed at the start).
 
 ### Past sessions (`history.db`)
 
@@ -2578,10 +2673,14 @@ view's connection only.
 ### After a restart
 
 `Hub::shutdown` (server end) ends every session's process group and leaves the rows, transcripts and queues.
-`Hub::resume_all` (a background task after the settings are read) reads `asession`, starts each profile's agent and
-brings the session back: `session/resume` when the agent advertises it, else `session/load` (the agent replays its
-history, and the transcript is not used), else the row stays for the next start. The transcript and the queue are
-read back, and the first queued prompt is delivered. `restart-when-idle` counts the hub's busy sessions: a running
+`Hub::resume_all` (a background task after the settings are read) reads `asession`, makes each session's cell from
+its row (`life::restart`: a live or waiting session resumes, a closed or exited one stays down until a door calls)
+and launches the ones that resume: `session/resume` when the agent advertises it, else `session/load` (the agent
+replays its history, and the transcript is not used). A launch that fails is retried at its backoff and, after its
+tries or at once when its profile is gone, leaves the session `LaunchFailed` (its cell kept, a send or `agents/resume`
+launches it again); a first start that fails ends it (`ended: {reason: resume-failed}`, or `profile-gone`). The
+transcript (its running tool calls marked `orphaned: hub-restarted`), the queue and the Always
+grants (from their `always:<sid>:*` records, revoked ones too) are read back, and the first queued prompt is delivered. `restart-when-idle` counts the hub's busy sessions: a running
 turn delays the restart, an idle session does not.
 
 ## Rows
@@ -3950,8 +4049,9 @@ and served until the session closes) instead, for an agent in a sandbox without 
 
 A session `agents/start` makes on a gateway profile is registered by the hub itself (`Gate::register_session`). Its
 launch is sandboxed, so the token is registered with the session's `sid`, on its `gateway.sock`: the hub opens the
-session's MCP session (which `gateway.sock` needs) before it prepares the launch, and closes it again when the launch
-is refused before the spawn. The spec relays a second port, 3129 on the full tier (`sandbox::GATEWAY_PORT`; any free
+session's MCP session (which `gateway.sock` needs) before it prepares the launch. The socket is the session's, not the
+launch attempt's: a refused or failed attempt, the Resume-to-New fallback, an idle close and a restart leave it open (a
+client's call in flight is not lost), and only the session's end (`SessionEnd`) closes it. The spec relays a second port, 3129 on the full tier (`sandbox::GATEWAY_PORT`; any free
 one on the reduced tier), to that socket and sets `ANTHROPIC_BASE_URL=http://127.0.0.1:PORT` and
 `NO_PROXY=127.0.0.1,localhost` (and `no_proxy`), so the agent's requests go to the gateway straight, never through
 its provider proxy; the Claude options carry no base URL, so the process's is the one Claude uses. A session on any

@@ -30,6 +30,7 @@ mod search_state;
 mod search_tei_support;
 mod search_tools;
 mod server;
+mod session_life;
 mod support;
 mod wheel;
 

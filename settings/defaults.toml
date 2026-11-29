@@ -252,6 +252,9 @@ matrix = { preset = "balanced" }
 away-after = 600
 wait-refusals = 3
 close-idle-after = 1800
+after-exit = "wait"
+relaunch-limit = 3
+ended-days = 7
 checkpoint-cap = 2147483648
 job-memory = "4G"
 job-cpus = 2

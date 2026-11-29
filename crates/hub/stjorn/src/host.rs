@@ -200,10 +200,12 @@ pub trait Agents: Send + Sync {
     fn live_sessions(&self) -> Vec<Arc<dyn AgentSession>>;
     fn prompt(&self, id: &str, text: String, origin: Origin) -> Result<(), Error>;
     fn kill<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<bool, Error>>;
-    fn resume_paused(&self, id: &str) -> Result<bool, Error>;
+    /// The budget's raise lifts its hold on session ID's queue (with RESUME the continue first): whether it held it.
+    fn lift_budget(&self, id: &str, resume: bool) -> Result<bool, Error>;
     fn observations(&self) -> Vec<crate::supervisor::Obs>;
     fn mark_stalled(&self, id: &str);
-    fn clear_hold(&self, id: &str, source: HoldSource) -> Result<(), Error>;
+    /// SOURCE no longer pauses session ID's turn running (its hold on the queue stays).
+    fn drop_pending(&self, id: &str, source: HoldSource) -> Result<(), Error>;
     fn cancel_after_tool(&self, id: &str, source: HoldSource) -> Result<(), Error>;
     /// A session started as CALLER (`agents/start`).
     fn start<'a>(
@@ -258,9 +260,9 @@ pub trait AgentSession: Send + Sync {
     fn steer_in(&self, text: String);
     fn do_op(&self, p: DoParams) -> Result<bool, Error>;
     fn refuse_wait(&self) -> u32;
-    fn resume_paused(&self) -> bool;
+    fn lift_budget(&self, resume: bool) -> bool;
     fn mark_stalled(&self);
-    fn clear_hold(&self, source: HoldSource);
+    fn drop_pending(&self, source: HoldSource);
     fn hooks_unread(&self, step: &str, why: &str) -> String;
     fn hook_note(&self, step: Option<i64>, source: Option<String>, text: String);
     fn hook_site(

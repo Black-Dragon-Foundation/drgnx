@@ -129,7 +129,7 @@ fn keeps_the_sid_budget_task_and_queue() {
         assert_eq!(level, RestoreLevel::Message);
         let after = row_acp(&fx, &sid).await.expect("the row stays");
         assert_ne!(after, before, "a new conversation under the same session");
-        assert!(hub(&fx).find(&sid).is_ok());
+        assert!(hub(&fx).find_process(&sid).is_ok());
         let prompts = prompted(&fx, "a.log", "later").await;
         assert_eq!(
             of(&prompts, &after),
@@ -137,6 +137,34 @@ fn keeps_the_sid_budget_task_and_queue() {
             "the queued message, once, in the new conversation"
         );
         assert!(!of(&prompts, &before).contains(&"later".to_string()));
+    })
+}
+
+/// The cut turn's answer to the cancel (`cancelled`) comes while the rewind swaps the conversation (the mock's `linger`
+/// holds it until the file is there).  It belongs to the old process: it must neither hold the queue nor stop the new
+/// conversation from starting it (a row's `Error` hold would).
+#[test]
+fn rewind_after_agent_cancelled_answer_keeps_no_hold() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let sid = start(&fx, "mock-claude").await;
+        let seq = turn(&fx, &sid, "one").await;
+        let gate = fx.dir.path().join("late-answer");
+        hub(&fx)
+            .send(&sid, format!("linger {}", gate.display()))
+            .unwrap();
+        prompted(&fx, "a.log", "linger").await;
+        hub(&fx).send(&sid, "later".into()).unwrap();
+        crate::fsio::write(&gate, "go").unwrap();
+        rewind_conversation(hub(&fx), &fx.front, &target(&sid, seq), None)
+            .await
+            .expect("the rewind");
+        let after = row_acp(&fx, &sid).await.unwrap();
+        let prompts = prompted(&fx, "a.log", "later").await;
+        assert_eq!(of(&prompts, &after), ["later"], "the queue started, once");
+        let snap = hub(&fx).find_process(&sid).unwrap().snapshot();
+        assert!(snap.queue.is_empty(), "{:?}", snap.queue);
+        assert_ne!(snap.paused, Some(true), "no hold is left on the session");
     })
 }
 
@@ -250,7 +278,7 @@ fn summary_without_a_message_is_refused() {
         };
         assert!(e.message.contains("needs-message"), "{}", e.message);
         // refused before anything changed
-        let s = hub(&fx).find(&sid).unwrap();
+        let s = hub(&fx).find_process(&sid).unwrap();
         assert!(!s.is_closed() && s.status() != SessionStatus::Exited);
         assert_eq!(row_acp(&fx, &sid).await, a);
     })
@@ -263,7 +291,7 @@ fn runs_with_no_live_session() {
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await.unwrap();
-        hub(&fx).find(&sid).unwrap().close_now().await;
+        hub(&fx).find_process(&sid).unwrap().close_now().await;
         // as at start-up: a hub that holds no session yet, on the same runtime.db
         let fresh = Hub::default();
         fresh.open_store(fx.runtime.clone());
@@ -271,7 +299,7 @@ fn runs_with_no_live_session() {
             .await
             .expect("a rewind from the row alone");
         assert_eq!(level, RestoreLevel::Message);
-        assert!(fresh.find(&sid).is_ok());
+        assert!(fresh.find_process(&sid).is_ok());
         assert_ne!(row_acp(&fx, &sid).await.unwrap(), a);
     })
 }
@@ -394,7 +422,7 @@ fn fork_keeps_the_source_running() {
         .expect("a fork");
         assert_eq!(level, RestoreLevel::Message);
         assert_ne!(started.id, sid);
-        let s = hub(&fx).find(&sid).unwrap();
+        let s = hub(&fx).find_process(&sid).unwrap();
         assert!(!s.is_closed() && s.status() != SessionStatus::Exited);
         assert_eq!(row_acp(&fx, &sid).await.as_deref(), Some(a.as_str()));
         let b = row_acp(&fx, &started.id).await.unwrap();
@@ -464,10 +492,13 @@ fn fork_of_a_finished_session_reads_its_entity() {
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await.unwrap();
         hub(&fx).kill(&sid).await.unwrap();
-        assert_eq!(
-            row_acp(&fx, &sid).await,
-            None,
-            "a finished session has no row"
+        let life = crate::agents::session::store::read(&fx.runtime, &sid)
+            .await
+            .unwrap()
+            .map(|r| r.life);
+        assert!(
+            matches!(life, Some(crate::agents::session::life::Life::Ended { .. })),
+            "a finished session's row is its tombstone: {life:?}"
         );
         let (started, level) = fork_conversation(
             hub(&fx),

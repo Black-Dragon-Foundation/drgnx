@@ -1,10 +1,9 @@
 //! Session transcripts on disk (agent system part 1, Task 8b): `<state>/hub/transcripts/<sid>.jsonl`, mode 0600, one
-//! line `{"n": INDEX, "entry": ENTRY}` per entry, and the held queue in `<sid>.queue.json`.  Every string of an entry
-//! goes through `runstav::secrets::looks_like_secret` before it is written: a hit is replaced by `[redacted: KIND]`,
-//! so a key the agent saw or the user pasted never rests in a file.  A restarted hub reads the transcript back, so
-//! nothing the session said is lost.
+//! line `{"n": INDEX, "entry": ENTRY}` per entry (the session's queue, holds and notes are its `asession` row's).
+//! Every string of an entry goes through `runstav::secrets::looks_like_secret` before it is written: a hit is
+//! replaced by `[redacted: KIND]`, so a key the agent saw or the user pasted never rests in a file.  A restarted hub
+//! reads the transcript back, so nothing the session said is lost.
 
-use super::queue::Queue;
 use runstav::methods::agents::Entry;
 use runstav::secrets::looks_like_secret;
 use serde_json::Value;
@@ -92,7 +91,8 @@ impl Store {
             .create(&self.dir)
     }
 
-    /// Append ENTRIES (index, entry), redacted.
+    /// Append ENTRIES (index, entry), redacted.  A batch after the first starts on a line of its own (a blank line
+    /// between batches, which [`Store::load`] skips), so a line a hub left torn when it died never swallows the next.
     pub fn append(&self, sid: &str, entries: &[(u64, Entry)]) -> std::io::Result<()> {
         if entries.is_empty() {
             return Ok(());
@@ -101,6 +101,9 @@ impl Store {
         let mut f = eitri::open_append(&self.file(sid, "jsonl"), Some(0o600))
             .map_err(std::io::Error::from)?;
         let mut buf = String::new();
+        if f.metadata()?.len() > 0 {
+            buf.push('\n');
+        }
         for (n, e) in entries {
             let mut v = serde_json::json!({"n": n, "entry": e});
             redact_value(&mut v);
@@ -110,8 +113,9 @@ impl Store {
         f.write_all(buf.as_bytes())
     }
 
-    /// The entries written so far, in index order (a later line for an index replaces the earlier one; a line that
-    /// does not parse is skipped).
+    /// The entries written so far, in index order (a later line for an index replaces the earlier one: an entry that
+    /// changed after it was written is appended again as its revision; a line that does not parse, a torn one or a
+    /// blank one, is skipped).
     pub fn load(&self, sid: &str) -> Vec<Entry> {
         let Ok(text) = crate::fsio::read_to_string(self.file(sid, "jsonl")) else {
             return Vec::new();
@@ -133,94 +137,16 @@ impl Store {
         by.into_values().collect()
     }
 
-    /// What a restart needs of a session that is not in `asession` (a brainstorm's topic note and design document:
-    /// without them it would resume without its write fence).  Best effort.
-    pub fn save_meta(&self, sid: &str, meta: &Value) {
-        let write = || -> std::io::Result<()> {
-            self.ensure()?;
-            eitri::replace_file_mode(
-                &self.file(sid, "meta.json"),
-                meta.to_string().as_bytes(),
-                0o600,
-            )
-            .map_err(std::io::Error::from)
-        };
-        if let Err(e) = write() {
-            tracing::warn!(sid, "cannot keep the session's notes: {e}");
+    /// The files the session state kept before it moved into `asession` (`<sid>.queue.json`, `.wheel.json`,
+    /// `.meta.json`), gone: they are never read.
+    pub fn remove_old_files(&self, sid: &str) -> std::io::Result<()> {
+        for ext in ["queue.json", "wheel.json", "meta.json"] {
+            match std::fs::remove_file(self.file(sid, ext)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
-    }
-
-    pub fn load_meta(&self, sid: &str) -> Value {
-        crate::fsio::read_to_string(self.file(sid, "meta.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or(Value::Null)
-    }
-
-    /// Keep the held queue (an empty one removes the file).  Unredacted: the prompts are still to be sent, and the
-    /// file is 0600 in the hub's private folder.
-    pub fn save_queue(&self, sid: &str, q: &Queue, paused: bool) -> std::io::Result<()> {
-        let path = self.file(sid, "queue.json");
-        if q.is_empty() && !paused {
-            return match std::fs::remove_file(path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            };
-        }
-        self.ensure()?;
-        // through `fsio`, so a test can hold this write on the disk
-        crate::fsio::write_mode(
-            &path,
-            serde_json::json!({"queue": q, "paused": paused})
-                .to_string()
-                .as_bytes(),
-            0o600,
-        )
-    }
-
-    pub fn load_queue(&self, sid: &str) -> (Queue, bool) {
-        let Ok(text) = crate::fsio::read_to_string(self.file(sid, "queue.json")) else {
-            return (Queue::default(), false);
-        };
-        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        let q = v
-            .get("queue")
-            .and_then(|q| serde_json::from_value(q.clone()).ok())
-            .unwrap_or_default();
-        (q, v.get("paused").and_then(Value::as_bool).unwrap_or(false))
-    }
-
-    /// The user holds SID's wheel (HELD), from the snapshot tree BASE when it is known: kept in `<sid>.wheel.json`
-    /// for a restart; not held removes it.
-    pub fn save_wheel(&self, sid: &str, held: bool, base: Option<&str>) -> std::io::Result<()> {
-        let path = self.file(sid, "wheel.json");
-        if !held {
-            return match std::fs::remove_file(path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            };
-        }
-        self.ensure()?;
-        eitri::replace_file_mode(
-            &path,
-            serde_json::json!({"held_by": "user", "base": base})
-                .to_string()
-                .as_bytes(),
-            0o600,
-        )
-        .map_err(std::io::Error::from)
-    }
-
-    /// Whether the user held SID's wheel when the hub ended, and the snapshot tree it is measured from.
-    pub fn load_wheel(&self, sid: &str) -> (bool, Option<String>) {
-        let Ok(text) = crate::fsio::read_to_string(self.file(sid, "wheel.json")) else {
-            return (false, None);
-        };
-        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        (
-            v.get("held_by").and_then(Value::as_str) == Some("user"),
-            v.get("base").and_then(Value::as_str).map(str::to_string),
-        )
+        Ok(())
     }
 }
 
@@ -294,18 +220,42 @@ mod tests {
         assert!(s.load("nobody").is_empty());
     }
 
+    /// A hub that died mid-line left a torn last line: the next append starts on a line of its own, so its entry reads
+    /// back (it was merged into the torn line and lost).
     #[test]
-    fn the_queue_file_comes_and_goes() {
+    fn an_append_after_a_torn_tail_starts_on_its_own_line() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::new(dir.path());
-        let mut q = Queue::default();
-        q.push("later".into(), super::super::queue::Origin::User, false);
-        s.save_queue("a1", &q, true).unwrap();
-        let (back, paused) = s.load_queue("a1");
-        assert_eq!(back.texts(), ["later"]);
-        assert!(paused);
-        s.save_queue("a1", &Queue::default(), false).unwrap();
-        assert!(s.load_queue("a1").0.is_empty());
-        assert!(!dir.path().join("transcripts/a1.queue.json").exists());
+        s.append("a1", &[(0, entry(EntryType::User, "first"))])
+            .unwrap();
+        let path = dir.path().join("transcripts/a1.jsonl");
+        let mut f = eitri::open_append(&path, Some(0o600)).unwrap();
+        f.write_all(b"{\"n\": 1, \"entry\": {\"ty").unwrap();
+        drop(f);
+        s.append("a1", &[(1, entry(EntryType::Agent, "second"))])
+            .unwrap();
+        let back = s.load("a1");
+        assert_eq!(
+            back.iter()
+                .map(|e| e.rest["text"].clone())
+                .collect::<Vec<_>>(),
+            [json!("first"), json!("second")]
+        );
+    }
+
+    #[test]
+    fn the_old_state_files_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::new(dir.path());
+        s.append("a1", &[(0, entry(EntryType::User, "first"))])
+            .unwrap();
+        for ext in ["queue.json", "wheel.json"] {
+            crate::fsio::write(dir.path().join(format!("transcripts/a1.{ext}")), b"{}").unwrap();
+        }
+        s.remove_old_files("a1").unwrap();
+        for ext in ["queue.json", "wheel.json", "meta.json"] {
+            assert!(!dir.path().join(format!("transcripts/a1.{ext}")).exists());
+        }
+        assert_eq!(s.load("a1").len(), 1, "the transcript stays");
     }
 }

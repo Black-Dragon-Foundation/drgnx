@@ -98,7 +98,9 @@ impl Default for StepBus {
 /// The sessions the hub holds (Tasks 8a, 8b fill it).
 #[derive(Default)]
 pub struct Hub {
-    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    /// The sessions the hub holds, each one's cell: its row, its watch and the process serving it
+    /// ([`session::SessionCell`]).  Lock order: this table, then a cell, then a process.
+    cells: Mutex<HashMap<String, Arc<session::SessionCell>>>,
     db: OnceLock<urdr::Handle>,
     steps: StepBus,
     /// Each live session's ordinal, handle and monogram ([`identity`]).
@@ -119,37 +121,99 @@ impl Hub {
         self.db.get()
     }
 
+    /// S serves its sid from now on, its cell in the table, unless the cell has a newer launch of it (a launch of an
+    /// older epoch that lands late is not the session's).  Whoever waits on the cell looks again.
     pub fn insert(&self, s: Arc<Session>) {
-        lock(&self.sessions).insert(s.id.clone(), s);
+        let cell = s.cell().clone();
+        self.insert_cell(cell.clone());
+        cell.install(s);
     }
 
-    pub fn find(&self, id: &str) -> Result<Arc<Session>, Error> {
-        lock(&self.sessions)
+    /// CELL is its session's in the table from now on (a new session's, with or without a process).
+    pub fn insert_cell(&self, cell: Arc<session::SessionCell>) {
+        lock(&self.cells).insert(cell.id.clone(), cell);
+    }
+
+    /// CELL in the table unless its session has one there already: the cell the table holds after (a cell made from
+    /// the row by two doors at once is one).
+    pub fn insert_cell_first(&self, cell: Arc<session::SessionCell>) -> Arc<session::SessionCell> {
+        lock(&self.cells)
+            .entry(cell.id.clone())
+            .or_insert(cell)
+            .clone()
+    }
+
+    /// Session ID's cell: the table's, else made from its row in `asession` ([`session::load_cell`], the one place a
+    /// cell is made from a row).  A session with no row that has not ended is no session.
+    pub async fn cell(
+        &self,
+        front: &dyn Host,
+        id: &str,
+    ) -> Result<Arc<session::SessionCell>, Error> {
+        if let Ok(cell) = self.find_cell(id) {
+            return Ok(cell);
+        }
+        let rec = session::read_rows(self, Some(id)).await.into_iter().next();
+        match rec {
+            Some(rec) => session::load_cell(self, front, rec)
+                .await
+                .ok_or_else(|| session::no_session(id)),
+            None => Err(session::no_session(id)),
+        }
+    }
+
+    /// CELL's session ended: its cell leaves the table (a newer cell of the sid stays).
+    pub fn drop_cell(&self, cell: &Arc<session::SessionCell>) {
+        let mut all = lock(&self.cells);
+        if all.get(&cell.id).is_some_and(|c| Arc::ptr_eq(c, cell)) {
+            all.remove(&cell.id);
+        }
+    }
+
+    /// Every cell in the table.
+    fn cells(&self) -> Vec<Arc<session::SessionCell>> {
+        lock(&self.cells).values().cloned().collect()
+    }
+
+    /// Session ID's cell: its row, its watch, the process serving it.
+    pub fn find_cell(&self, id: &str) -> Result<Arc<session::SessionCell>, Error> {
+        lock(&self.cells)
             .get(id)
             .cloned()
             .ok_or_else(|| session::no_session(id))
     }
 
+    /// The process serving session ID now.
+    pub fn find_process(&self, id: &str) -> Result<Arc<Session>, Error> {
+        self.find_cell(id)?
+            .process()
+            .ok_or_else(|| session::no_session(id))
+    }
+
+    /// The processes serving the sessions the hub holds.
+    fn processes(&self) -> Vec<Arc<Session>> {
+        self.cells().iter().filter_map(|c| c.process()).collect()
+    }
+
     /// Session ID's gateway registration token, taken (so it is unregistered once).
     pub fn take_gateway(&self, id: &str) -> Option<String> {
-        self.find(id).ok()?.take_gateway()
+        self.find_process(id).ok()?.take_gateway()
     }
 
     /// Who the session SID is, for the matrix's columns (none for a session the hub does not hold).
     pub fn who(&self, sid: &str) -> Option<norn::matrix::Who> {
-        lock(&self.sessions).get(sid).map(|s| s.who())
+        self.find_process(sid).ok().map(|s| s.who())
     }
 
     /// The worktree session SID works in (none for a session the hub does not hold).
     pub fn worktree(&self, sid: &str) -> Option<PathBuf> {
-        lock(&self.sessions).get(sid).map(|s| s.worktree())
+        self.find_process(sid).ok().map(|s| s.worktree())
     }
 
     /// What session SID is doing now: its running step's title, the agent's own words (none: between steps, or a
     /// session the hub does not hold).
     pub fn doing(&self, sid: &str) -> Option<String> {
-        let s = lock(&self.sessions).get(sid).cloned()?;
-        s.doing()
+        self.find_process(sid).ok()?.doing()
     }
 
     /// A session on PROFILE, started by CALLER (the user's connection), in the directory and role of P.
@@ -178,14 +242,15 @@ impl Hub {
     }
 
     /// Stop: cancel the running turn (the queue waits until the user delivers it or sends something).  A session
-    /// with no turn running is ended instead: its process (SIGTERM, then SIGKILL after a grace period).
+    /// with no turn running is ended instead (a tombstone row): its process (SIGTERM, then SIGKILL after a grace
+    /// period) and what is bound to it go.
     pub async fn stop(&self, id: &str) -> Result<bool, Error> {
-        let s = self.find(id)?;
-        if s.stop_turn() {
+        let cell = self.find_cell(id)?;
+        if cell.process().is_some_and(|s| s.stop_turn()) {
             return Ok(true);
         }
-        s.end(false).await;
-        self.forget(id).await;
+        cell.end_by(session::life::Event::Stop, session::Going::Stopped)
+            .await;
         Ok(true)
     }
 
@@ -194,23 +259,30 @@ impl Hub {
         self.prompt(id, text, Origin::User)
     }
 
-    /// TEXT from ORIGIN to session ID: a turn when it is idle, else queued (or steered, where the profile's mode
-    /// says).  It never cancels a turn.
+    /// TEXT from ORIGIN to session ID, through its cell's one door ([`session::SessionCell::prompt`]): a turn when it
+    /// is idle, else queued (or steered, where the profile's mode says); a session with no process is resumed for it.
+    /// It never cancels a turn.
     pub fn prompt(&self, id: &str, text: String, origin: Origin) -> Result<(), Error> {
-        self.find(id)?.prompt(text, origin)
+        let item = queue::Queued {
+            text,
+            origin,
+            steer: false,
+            key: None,
+        };
+        self.find_cell(id)?.prompt(item, false).map(drop)
     }
 
     /// Every session the hub holds that has not exited.
     pub fn live_sessions(&self) -> Vec<Arc<Session>> {
-        lock(&self.sessions)
-            .values()
+        self.processes()
+            .into_iter()
             .filter(|s| s.status() != SessionStatus::Exited)
-            .cloned()
             .collect()
     }
 
-    /// A job's result for session ID: resumes the session first when it was closed while it waited, then prompts it
-    /// (a plain `session/prompt` from the hub; a turn when it waits or idles, else queued).
+    /// A job's result for session ID, keyed KEY (`wake:JOB`), to its cell: a turn when it waits or idles, else queued;
+    /// a session closed while it waited is resumed by it, an exited one keeps it queued for the user's resume.  The
+    /// job's `wake` row goes with the row write that holds the prompt; one the session holds already is not taken.
     pub async fn wake(
         &self,
         front: &dyn Host,
@@ -218,38 +290,48 @@ impl Hub {
         text: String,
         key: String,
     ) -> Result<(), Error> {
-        session::resume_closed(self, front, id)
-            .await?
-            .prompt_keyed(text, Origin::Hub, Some(key))
+        let cell = self.cell(front, id).await?;
+        let job = key.strip_prefix("wake:").unwrap_or(&key).to_owned();
+        let item = queue::Queued {
+            text,
+            origin: Origin::Hub,
+            steer: false,
+            key: Some(key),
+        };
+        let ev = session::life::Event::Wake {
+            job: job.clone(),
+            item,
+        };
+        cell.door(front, ev, Some(&job)).await.map(drop)
     }
 
     /// Pause: cancel the turn once the tool call running now completes, and hold the queue.
     pub fn cancel_after_tool(&self, id: &str, source: HoldSource) -> Result<(), Error> {
-        self.find(id)?.pause_after_tool(source)
+        self.find_process(id)?.pause_after_tool(source)
     }
 
-    /// SOURCE's hold on a turn running lifts, and no other source's: a budget raise lets a turn the budget paused go on
-    /// past its next tool call, while a supervisor's pause on it still stops it there.
-    pub fn clear_hold(&self, id: &str, source: HoldSource) -> Result<(), Error> {
-        self.find(id)?.clear_hold(source);
+    /// SOURCE no longer pauses a turn running, and no other source's pause goes: a budget raise lets a turn the budget
+    /// paused go on past its next tool call, while a supervisor's pause on it still stops it there.  A hold on the
+    /// queue stays (its owner lifts it: [`Hub::lift_budget`]).
+    pub fn drop_pending(&self, id: &str, source: HoldSource) -> Result<(), Error> {
+        self.find_process(id)?.drop_pending(source);
         Ok(())
     }
 
-    /// Session ID, paused by a reached budget, goes on with the continue ("resumed by you"): false when it is not
-    /// paused, the user holds its wheel, or it has exited.
-    pub fn resume_paused(&self, id: &str) -> Result<bool, Error> {
-        Ok(self.find(id)?.resume_paused())
+    /// The budget's raise lifts its hold on session ID's queue, with RESUME the continue first ("resumed by you"):
+    /// false when the budget did not hold it, or it has exited.
+    pub fn lift_budget(&self, id: &str, resume: bool) -> Result<bool, Error> {
+        Ok(self.find_process(id)?.lift_budget(resume))
     }
 
     /// What the supervisor reads of every session the hub holds.
     pub fn observations(&self) -> Vec<crate::supervisor::Obs> {
-        let all: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
-        all.iter().map(|s| s.observe()).collect()
+        self.processes().iter().map(|s| s.observe()).collect()
     }
 
     /// The supervisor found the session silent: its wait is a `stalled` step.
     pub fn mark_stalled(&self, id: &str) {
-        if let Ok(s) = self.find(id) {
+        if let Ok(s) = self.find_process(id) {
             s.mark_stalled();
         }
     }
@@ -266,8 +348,8 @@ impl Hub {
     /// The turns running now, and the sessions whose last step is not written yet (restart-when-idle waits for these
     /// only; an idle chat does not hold an update).
     pub fn busy_count(&self) -> u64 {
-        lock(&self.sessions)
-            .values()
+        self.processes()
+            .iter()
             .filter(|s| {
                 matches!(s.status(), SessionStatus::Busy | SessionStatus::Starting)
                     || s.steps_pending()
@@ -277,8 +359,8 @@ impl Hub {
 
     /// The hub ends: every session's process group goes, its rows, transcript and queue stay for the next start.
     pub async fn shutdown(&self) {
-        let all: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
-        let ends: Vec<_> = all
+        let ends: Vec<_> = self
+            .processes()
             .into_iter()
             .map(|s| {
                 crate::clock::spawn_untracked(module_path!(), async move { s.shutdown().await })
@@ -296,18 +378,12 @@ impl Hub {
         session::resume_all(self, front).await;
     }
 
-    /// The same, at once (SIGKILL).
+    /// The session ended at once (SIGKILL), whatever runs.
     pub async fn kill(&self, id: &str) -> Result<bool, Error> {
-        self.find(id)?.end(true).await;
-        self.forget(id).await;
+        self.find_cell(id)?
+            .end_by(session::life::Event::Kill, session::Going::Killed)
+            .await;
         Ok(true)
-    }
-
-    async fn forget(&self, id: &str) {
-        self.identities.free(id);
-        if let Some(db) = self.db() {
-            session::delete_row(db, id).await;
-        }
     }
 
     /// The user's answer to a permission request (`option` none rejects).
@@ -323,7 +399,9 @@ impl Hub {
                 "only the user answers a permission request",
             ));
         }
-        self.find(id)?.answer_permission(request, option).await
+        self.find_process(id)?
+            .answer_permission(request, option)
+            .await
     }
 
     /// The Always grants of session ID (`agents/grants`).
@@ -336,7 +414,7 @@ impl Hub {
             return Err(session::refuse("only the user reads the grants"));
         }
         Ok(runstav::methods::agents::Grants {
-            grants: self.find(id)?.grants(),
+            grants: self.find_process(id)?.grants(),
         })
     }
 
@@ -350,7 +428,7 @@ impl Hub {
         if caller.class != Class::User {
             return Err(session::refuse("only the user takes a grant back"));
         }
-        self.find(id)?.revoke_grant(grant).await
+        self.find_process(id)?.revoke_grant(grant).await
     }
 
     /// Matrix card CARD was settled (in the cockpit, or by an answer here): the requests waiting on it go on.
@@ -364,27 +442,33 @@ impl Hub {
         if caller.class != Class::User {
             return Err(session::refuse("only the user does this"));
         }
-        self.find(p.id.as_str())?.do_op(p)
+        self.find_process(p.id.as_str())?.do_op(p)
     }
 
     pub fn get(&self, id: &str) -> Result<Transcript, Error> {
-        Ok(self.find(id)?.transcript())
+        Ok(self.find_process(id)?.transcript())
     }
 
     /// Every session the hub holds, as snapshots, oldest first (the plan runner's view: no shaping, no copy of the
     /// entries).
     pub fn snapshots(&self) -> Vec<runstav::methods::agents::Snapshot> {
-        let mut all: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
-        all.sort_by(|a, b| a.started.total_cmp(&b.started).then(a.id.cmp(&b.id)));
-        all.iter().map(|s| s.snapshot()).collect()
+        let mut all: Vec<(f64, runstav::methods::agents::Snapshot)> = self
+            .cells()
+            .iter()
+            .filter_map(|c| match c.process() {
+                Some(s) => Some((s.started, s.snapshot())),
+                // a session with no process since the hub started: what its record and row say
+                None => c.snapshot().map(|v| (c.started(), v)),
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+        all.into_iter().map(|(_, v)| v).collect()
     }
 
     /// The sessions as CALLER may see them ([`stofn::shape::result`]): the shaped JSON itself, since a summary read
     /// back into a `Snapshot` would gain its empty lists again.
     pub fn list(&self, caller: &Caller) -> serde_json::Value {
-        let mut all: Vec<Arc<Session>> = lock(&self.sessions).values().cloned().collect();
-        all.sort_by(|a, b| a.started.total_cmp(&b.started).then(a.id.cmp(&b.id)));
-        let sessions = all.iter().map(|s| s.snapshot()).collect();
+        let sessions = self.snapshots();
         stofn::shape::result(
             caller,
             "agents/list",

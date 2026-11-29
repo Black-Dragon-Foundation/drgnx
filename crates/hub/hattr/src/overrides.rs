@@ -146,6 +146,15 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "agents.away-after" => values.agents_away_after = de(v)?,
         "agents.wait-refusals" => values.agents_wait_refusals = de(v)?,
         "agents.close-idle-after" => values.agents_close_idle_after = de(v)?,
+        "agents.after-exit" => {
+            let s: String = de(v)?;
+            if !["wait", "end", "relaunch"].contains(&s.as_str()) {
+                return Err(refused("", "\"wait\", \"end\" or \"relaunch\""));
+            }
+            values.agents_after_exit = s;
+        }
+        "agents.relaunch-limit" => values.agents_relaunch_limit = de(v)?,
+        "agents.ended-days" => values.agents_ended_days = de(v)?,
         "agents.checkpoint-cap" => values.agents_checkpoint_cap = de(v)?,
         "agents.job-memory" => values.agents_job_memory = de(v)?,
         "agents.job-cpus" => values.agents_job_cpus = de(v)?,
@@ -355,6 +364,9 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "agents.away-after" => json!(values.agents_away_after),
         "agents.wait-refusals" => json!(values.agents_wait_refusals),
         "agents.close-idle-after" => json!(values.agents_close_idle_after),
+        "agents.after-exit" => json!(values.agents_after_exit),
+        "agents.relaunch-limit" => json!(values.agents_relaunch_limit),
+        "agents.ended-days" => json!(values.agents_ended_days),
         "agents.checkpoint-cap" => json!(values.agents_checkpoint_cap),
         "agents.job-memory" => json!(values.agents_job_memory),
         "agents.job-cpus" => json!(values.agents_job_cpus),

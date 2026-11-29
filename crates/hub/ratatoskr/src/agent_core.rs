@@ -133,6 +133,7 @@ pub async fn serve(
         Params::AgentsSend(p) => arm!(answer(agents::session::send(f, c, p).await)),
         Params::AgentsStop(p) => arm!(answer(agents::session::stop(f, c, p).await)),
         Params::AgentsKill(p) => arm!(answer(agents::session::kill(f, c, p).await)),
+        Params::AgentsResume(p) => arm!(answer(agents::session::resume(f, c, p).await)),
         Params::AgentsPermission(p) => arm!(answer(agents::session::permission(f, c, p).await)),
         Params::AgentsDo(p) => arm!(answer(agents::session::do_op(f, c, p).await)),
         Params::AgentsMove(p) => arm!(answer(agents::session::move_to(f, c, p).await)),
@@ -176,7 +177,7 @@ pub async fn serve(
                 f.core.agents.revoke_grant(c, p.id.as_str(), &p.grant).await
             ))
         }
-        Params::AgentsWheelTake(p) => answer(agents::session::wheel_take(f, c, p)),
+        Params::AgentsWheelTake(p) => arm!(answer(agents::session::wheel_take(f, c, p).await)),
         Params::AgentsWheelGive(p) => arm!(answer(agents::session::wheel_give(f, c, p).await)),
         Params::AgentsWheelSaved(p) => answer(agents::session::wheel_saved(f, c, p)),
         Params::AgentsPair(p) => arm!(answer(agents::session::pair(f, c, p).await)),

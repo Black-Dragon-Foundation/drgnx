@@ -55,6 +55,9 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `ai.roles` | no | which provider answers a role |
 | `agents.matrix` | no | the grants matrix: what an agent may do unasked |
 | `agents.away-after`, `agents.wait-refusals`, `agents.close-idle-after`, `agents.checkpoint-cap`, `agents.silent-after` | yes | pacing of the project's own agents |
+| `agents.after-exit` | no | a spend guard: relaunch starts agents unasked |
+| `agents.relaunch-limit` | no | a spend guard: a repository may not raise it |
+| `agents.ended-days` | yes | how long ended sessions are kept |
 | `agents.net-hosts` | no | the hosts a granted network reaches |
 | `agents.container-images` | no | the images a job runs in |
 | `agents.repeat-limit`, `agents.no-progress-tokens` | no | a spend guard: a repository may not raise it |
@@ -157,6 +160,12 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 - **`records.adopt`** (default `true`): whether a folder's record files (plans, specs, notes) are adopted. It is turned
   off for a folder by `records/forget-root`, which writes it to that folder's project-local file; it comes back on with
   `adopt: true` on the next import. A team may also set it in the repository.
+
+- **`agents.after-exit`** (default `"wait"`): what a session does when its agent's process exits on its own (not
+  closed, stopped or killed by the hub). `wait` keeps it as `exited`: your next message, or `agents/resume`, starts the
+  agent again on the same session, and stop or kill ends it. `end` ends it. `relaunch` starts the agent again at once,
+  at most **`agents.relaunch-limit`** (default `3`) times in ten minutes; past that it waits as `wait` does.
+  **`agents.ended-days`** (default `7`) is how long an ended session's row is kept; older ones go at the hub's start.
 
 ## Moving from `settings.el`
 

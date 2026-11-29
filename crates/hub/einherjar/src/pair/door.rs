@@ -965,7 +965,7 @@ pub async fn follow_matrix(front: Arc<dyn Host>) {
     let mut answers = front.writer().signals.answers.subscribe();
     while answers.changed().await.is_ok() {
         for sid in front.pair().paired_sessions() {
-            if let Ok(s) = front.agent_hub().find(&sid) {
+            if let Ok(s) = front.agent_hub().find_process(&sid) {
                 s.pair_recheck().await;
             }
         }

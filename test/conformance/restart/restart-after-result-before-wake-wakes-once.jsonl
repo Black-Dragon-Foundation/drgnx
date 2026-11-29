@@ -14,4 +14,4 @@
 {"do": "connect", "conn": "q", "hub": "h2"}
 {"do": "expect_silent", "conn": "q", "for_ms": 5000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "[job", "count": 1, "at_most": 1}
-{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select state from wake", "rows": [["done"]]}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from wake", "rows": [[0]]}
