@@ -130,6 +130,7 @@ pub use annall::daily as log;
 pub mod machines_cli;
 pub use stjorn::manager;
 pub mod matrix_gate;
+pub mod memory;
 pub mod notebook;
 pub use stjorn::orch;
 pub mod outside;

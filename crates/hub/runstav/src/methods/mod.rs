@@ -30,6 +30,7 @@ pub mod jobs_q;
 pub mod lanes;
 pub mod matrix;
 pub mod mcp;
+pub mod memory;
 pub mod notebook;
 pub mod orch;
 pub mod outside;
@@ -290,6 +291,9 @@ params! {
     LanesBrief(lanes::LaneId),
     FlakesList(Empty),
     FlakesWrite(lanes::FlakeWrite),
+    RecordsMirrorKind(memory::MirrorKindParams),
+    MemoryWriteOp(memory::MemoryWrite),
+    MemoryReadOp(memory::MemoryRead),
     OutsideBind(outside::BindParams),
     OutsideUnbind(outside::UnbindParams),
     OutsideBindings(Empty),
@@ -532,6 +536,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(records::methods());
     v.extend(queue::methods());
     v.extend(lanes::methods());
+    v.extend(memory::methods());
     v.extend(comments::methods());
     v.extend(past::methods());
     v.extend(work::methods());

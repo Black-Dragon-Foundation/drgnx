@@ -11,6 +11,8 @@ mod gated;
 mod gated_exit;
 mod hrafn_parse;
 mod hub_reads_its_clock;
+mod memory_cli;
+mod memory_hook;
 mod packs_sync;
 mod runners_orders;
 mod sandbox_check;

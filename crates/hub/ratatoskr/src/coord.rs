@@ -418,6 +418,22 @@ impl Hub for ToolHub {
         })
     }
 
+    /// The memory layer's reads that need Hrafn (`crate::memory`).
+    fn memory_op(
+        &self,
+        op: &str,
+        args: Value,
+        home: Option<std::path::PathBuf>,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        let op = op.to_owned();
+        Box::pin(async move {
+            let front = self.front().ok_or("the hub is starting")?;
+            crate::memory::op(&front, &op, args, home)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
     /// The matrix for a bound outside agent (`crate::outside::who_for`: its binding read now, its caps applied).
     fn gate(
         &self,

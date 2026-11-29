@@ -35,7 +35,7 @@ fn co(r: Refused) -> CoordError {
 
 /// The row kind of the memory or research file at PATH under ROOT (`kb/memory/<name>.md` but `MEMORY.md`;
 /// `docs/research/<repo>/<file>.md`); none for any other file.
-pub(super) fn mirror_kind_of(root: &Path, path: &Path) -> Option<&'static str> {
+pub fn mirror_kind_of(root: &Path, path: &Path) -> Option<&'static str> {
     let rel = path.strip_prefix(root).ok()?;
     let parts: Vec<&str> = rel
         .components()
@@ -153,7 +153,7 @@ fn modified_in(front: &[Front]) -> Option<f64> {
 
 /// A parsed memory file as the writer's fields: a feedback memory is a rule (the file's description is the words that
 /// make it one), any other a fact.
-fn memory_fields(f: &saga::memory::MemoryFields) -> Result<MemoryFields, String> {
+pub(crate) fn memory_fields(f: &saga::memory::MemoryFields) -> Result<MemoryFields, String> {
     let mem_type =
         MemType::parse(&f.mem_type).ok_or_else(|| format!("{:?} is no type", f.mem_type))?;
     let rule = mem_type == MemType::Feedback;
@@ -321,7 +321,27 @@ pub(super) async fn adopt_file(
     let parsed = saga::research::parse_research(text, &shown).map_err(|p| {
         villa::Error::invalid(p.first().map(ToString::to_string).unwrap_or_default())
     })?;
-    let claims = parsed.claims.clone();
+    let (_, (id, findings)) =
+        super::mirror::create(lane, db, path, kind, Some(root), meta, move |tx| {
+            let caller = norn::lifecycle::caller_of(tx);
+            let (id, findings) = research_records(tx, &parsed, rel, &caller)?;
+            Ok((id.clone(), (id, findings)))
+        })
+        .await?;
+    Ok(Made {
+        entity: id,
+        pieces: 1 + findings,
+    })
+}
+
+/// The research PARSED (a file at REL under the org folder) written as records by CALLER: the research, its sources and
+/// a finding for each of its claims that cites a source. The research's id and how many findings.
+pub(crate) fn research_records(
+    tx: &mut urdr::graph::Tx<'_>,
+    parsed: &saga::research::ResearchFields,
+    rel: String,
+    caller: &norn::scope::Caller,
+) -> Result<(String, u64), CoordError> {
     let fields = ResearchFields {
         title: parsed.title.clone(),
         question: None,
@@ -344,64 +364,56 @@ pub(super) async fn adopt_file(
         asked_words: None,
         read_how: ReadHow::Extracted,
     };
-    let (_, (id, findings)) =
-        super::mirror::create(lane, db, path, kind, Some(root), meta, move |tx| {
-            let caller = norn::lifecycle::caller_of(tx);
-            let (id, _) = res::research_write(tx, fields, &caller).map_err(co)?;
-            let made = res::research_read(tx.sql(), &id)
-                .map_err(co)?
-                .ok_or_else(|| CoordError::Refused(format!("no research {id}")))?;
-            let mut findings = 0_u64;
-            for c in &claims {
-                let mut evidence = Vec::new();
-                let mut snippet = false;
-                for n in &c.cites {
-                    let at = made.fields.sources.iter().position(|s| s.n == *n);
-                    if let Some(i) = at {
-                        snippet |= made.fields.sources[i].rest.contains("snippet");
-                        evidence.push(Evidence {
-                            source: made.source_ids[i].clone(),
-                            at: None,
-                            quote: None,
-                        });
-                    }
-                }
-                if evidence.is_empty() {
-                    continue;
-                }
-                res::finding_add(
-                    tx,
-                    FindingFields {
-                        claim: c.text.clone(),
-                        grade: if snippet {
-                            Grade::Secondhand
-                        } else {
-                            Grade::FirstHand
-                        },
-                        evidence,
-                        research: Some(id.clone()),
-                        number: Some(c.number),
-                        supports: Vec::new(),
-                        contradicts: Vec::new(),
-                        read_how: ReadHow::Extracted,
-                    },
-                    &caller,
-                    false,
-                )
-                .map_err(co)?;
-                findings += 1;
+    let (id, _) = res::research_write(tx, fields, caller).map_err(co)?;
+    let made = res::research_read(tx.sql(), &id)
+        .map_err(co)?
+        .ok_or_else(|| CoordError::Refused(format!("no research {id}")))?;
+    let mut findings = 0_u64;
+    for c in &parsed.claims {
+        let mut evidence = Vec::new();
+        let mut snippet = false;
+        for n in &c.cites {
+            let at = made.fields.sources.iter().position(|s| s.n == *n);
+            if let Some(i) = at {
+                snippet |= made.fields.sources[i].rest.contains("snippet");
+                evidence.push(Evidence {
+                    source: made.source_ids[i].clone(),
+                    at: None,
+                    quote: None,
+                });
             }
-            Ok((id.clone(), (id, findings)))
-        })
-        .await?;
-    Ok(Made {
-        entity: id,
-        pieces: 1 + findings,
-    })
+        }
+        if evidence.is_empty() {
+            continue;
+        }
+        res::finding_add(
+            tx,
+            FindingFields {
+                claim: c.text.clone(),
+                grade: if snippet {
+                    Grade::Secondhand
+                } else {
+                    Grade::FirstHand
+                },
+                evidence,
+                research: Some(id.clone()),
+                number: Some(c.number),
+                supports: Vec::new(),
+                contradicts: Vec::new(),
+                for_records: Vec::new(),
+                read_how: ReadHow::Extracted,
+            },
+            caller,
+            false,
+        )
+        .map_err(co)?;
+        findings += 1;
+    }
+    Ok((id, findings))
 }
 
 /// The org folder the memory and research mirrors are in (the folder above their `kb/` or `docs/`), if any.
-fn root_of_mirrors(live: &[PathBuf]) -> Option<PathBuf> {
+pub fn root_of_mirrors(live: &[PathBuf]) -> Option<PathBuf> {
     live.iter().find_map(|p| {
         p.ancestors()
             .find(|a| a.file_name().is_some_and(|n| n == "kb" || n == "docs"))
