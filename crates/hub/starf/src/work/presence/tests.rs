@@ -819,7 +819,7 @@ fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
         ],
     );
     let live = Live::default();
-    live.bind_projects(norn::project::Door::in_dir(&root.join("table")));
+    live.bind_projects(norn::project::Door::in_dir(&root));
     let users = live
         .rel_and_repo(&main.join("src/a.rs").to_string_lossy())
         .unwrap();
@@ -847,7 +847,7 @@ fn a_moved_checkout_keeps_its_presence_and_file_keys() {
     git(&main, &["add", "-A"]);
     git(&main, &["commit", "-q", "-m", "one"]);
     let live = Live::default();
-    live.bind_projects(norn::project::Door::in_dir(&root.join("table")));
+    live.bind_projects(norn::project::Door::in_dir(&root));
     let before = live
         .rel_and_repo(&main.join("src/a.rs").to_string_lossy())
         .unwrap();
