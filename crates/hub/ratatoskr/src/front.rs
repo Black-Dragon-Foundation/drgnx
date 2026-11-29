@@ -195,6 +195,7 @@ impl Front {
         outside.extend(norn::tools::records::outside_tools());
         let outside_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> = outside.into();
         // the one change bus: the store owners publish on it, the connections subscribe to it
+        settings.publish_to(bus.clone());
         let bus = crate::bus::Hub::over(bus);
         let matrix = crate::matrix_gate::MatrixGate::default();
         matrix.announce_to(editors.clone());
@@ -239,6 +240,12 @@ impl Front {
                 records,
                 // the job store publishes on the hub's bus
                 exec: crate::exec::Runner::with_bus(bus.bus().clone()),
+                machines: {
+                    let machines = crate::work::machines::Machines::default();
+                    machines.publish_to(bus.bus(), urdr::new_instance());
+                    machines
+                },
+                history: Arc::new(crate::history::wire::Hubs::with_bus(bus.bus().clone())),
                 ..Default::default()
             },
             bus,

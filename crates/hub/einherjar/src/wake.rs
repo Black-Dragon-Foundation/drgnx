@@ -196,8 +196,11 @@ pub async fn run(front: Arc<dyn Host>, mut events: tokio::sync::broadcast::Recei
                 }
             }
             Ok(_) => {}
+            // the receiver fell behind: the job store is the truth, and the owner catches up from it (data-flow design
+            // §8.7): every job end with no wake row is filed and delivered, as after a restart
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                tracing::warn!("{n} job events missed");
+                tracing::warn!("{n} job events missed: catching up from the job store");
+                recover(front.as_ref()).await;
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         }

@@ -898,6 +898,14 @@ impl Project {
         self.inner.wake.notify_one();
     }
 
+    /// The project's index is the owner of `hrafn/<project id>` on BUS: each snapshot it publishes from now on is one
+    /// change there (data-flow design §3).
+    pub async fn publish_to(&self, bus: straumr::Bus) -> Result<(), ProjectError> {
+        let name = format!("hrafn/{}", self.inner.id);
+        self.inner.store.publish_to(bus, &name).await?;
+        Ok(())
+    }
+
     /// The tokenizer the chunks are fitted to (the local engine's, when it is this project's source; none: the byte
     /// bound alone). Applies to the files chunked from now on.
     pub fn set_token_count(&self, tokens: Option<Arc<dyn hrafn::TokenCount>>) {

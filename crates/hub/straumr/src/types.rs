@@ -48,6 +48,8 @@ pub enum Delta {
     Plugins { names: BTreeSet<String> },
     /// The runners' registry: runners added, removed or changed.
     Runners { names: BTreeSet<String> },
+    /// The machines the Work space lists (reports, expiries, the local slots): machines added, removed or changed.
+    Machines { names: BTreeSet<String> },
     /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
     Snapshot,
 }
@@ -61,7 +63,9 @@ impl Delta {
             Delta::History { docs } => Some(docs),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
-            Delta::Plugins { names } | Delta::Runners { names } => Some(names),
+            Delta::Plugins { names } | Delta::Runners { names } | Delta::Machines { names } => {
+                Some(names)
+            }
             Delta::Snapshot => None,
         };
         set.into_iter().flatten().map(String::as_str)
@@ -84,7 +88,8 @@ impl Delta {
             | (Delta::Coord { rows: a }, Delta::Coord { rows: b })
             | (Delta::Privacy { projects: a }, Delta::Privacy { projects: b })
             | (Delta::Plugins { names: a }, Delta::Plugins { names: b })
-            | (Delta::Runners { names: a }, Delta::Runners { names: b }) => {
+            | (Delta::Runners { names: a }, Delta::Runners { names: b })
+            | (Delta::Machines { names: a }, Delta::Machines { names: b }) => {
                 a.extend(b.iter().cloned());
                 true
             }

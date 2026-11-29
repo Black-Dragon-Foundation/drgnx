@@ -20,6 +20,8 @@ use straumr::{Bus, Cursor, Delivery, Limits, Subscription};
 /// The hub's bus and the connections' subscriptions to it.
 pub struct Hub {
     bus: Bus,
+    /// The runners' registry on the bus: its truth is the hub's memory, so it is a `Volatile` made for this run.
+    pub runners: straumr::Volatile,
     /// Each subscribed connection's pump; dropping a task ends it.
     pumps: Mutex<HashMap<u64, saman::Task<()>>>,
 }
@@ -35,6 +37,7 @@ impl Hub {
     /// first).
     pub fn over(bus: Bus) -> Hub {
         Hub {
+            runners: straumr::Volatile::new(&bus, "runners", urdr::new_instance()),
             bus,
             pumps: Mutex::new(HashMap::new()),
         }

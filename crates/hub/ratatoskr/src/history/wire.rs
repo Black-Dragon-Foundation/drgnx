@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 /// The open projects' histories, and which hub each tracked buffer belongs to.
 #[derive(Default)]
 pub struct Hubs {
+    /// The hub's change bus: each project's history is the owner of `history/<project>` on it.
+    bus: Option<straumr::Bus>,
     open: Mutex<HashMap<String, Arc<Hub>>>,
     buffers: Mutex<HashMap<String, Arc<Hub>>>,
     /// The trees whose watcher events reach their hub (once per tree), by tree id.
@@ -107,12 +109,24 @@ fn key_of(common: &Path) -> String {
 }
 
 impl Hubs {
+    /// Histories whose records are published on BUS.
+    pub fn with_bus(bus: straumr::Bus) -> Hubs {
+        Hubs {
+            bus: Some(bus),
+            ..Hubs::default()
+        }
+    }
+
     fn hub_for(&self, dir: &Path, key: &str) -> Result<Arc<Hub>, Error> {
         let mut open = lock(&self.open);
         if let Some(h) = open.get(key) {
             return Ok(h.clone());
         }
         let hub = Arc::new(Hub::open(&dir.join(key)).map_err(|e| internal(e.to_string()))?);
+        if let Some(bus) = &self.bus {
+            hub.with(|h| h.publish_to(bus.clone(), &format!("history/{key}")))
+                .map_err(|e| internal(e.to_string()))?;
+        }
         hub.start_timers();
         open.insert(key.to_owned(), hub.clone());
         Ok(hub)

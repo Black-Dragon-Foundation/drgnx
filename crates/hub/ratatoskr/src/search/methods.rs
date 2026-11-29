@@ -853,6 +853,13 @@ impl Hub {
             .await
             .map_err(project_error)?,
         );
+        // the index's snapshots are changes on the hub's bus from now on
+        if let Err(e) = project.publish_to(front.bus.bus().clone()).await {
+            tracing::warn!(
+                "search: {} is not published on the bus: {e}",
+                real.display()
+            );
+        }
         project.set_token_count(tokens);
         project.set_sources(self.sources_of(front, embedders, remotes), wait);
         let common = real.join(".git");

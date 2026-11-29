@@ -1,0 +1,6 @@
+{"scenario": "bus/heads-name-every-store-with-instance-and-version", "requires": ["v1"], "doc": "bus/heads answers every store the hub's owners registered, each with its instance and newest version: the snapshot handle a subscriber that starts from nothing reads from. work.db's records are there from the first open."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "bus/heads"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"heads": {"$contains": [{"store": "records", "instance_id": "$string", "version": "$number"}]}}}}

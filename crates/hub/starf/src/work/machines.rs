@@ -2,7 +2,7 @@
 //! connection reported (`machines/report`, from jobq) that have not yet expired.
 //!
 //! [`Registry`] is pure: it takes the time as an argument. [`Machines`] holds one behind the hub's lock, and the
-//! handlers and [`run`] keep it current and send `machines-changed` when the list changed.
+//! handlers and [`run`] keep it current and publish one change of `machines` on the bus when the list changed.
 //!
 //! Also `machines/move` ([`move_to`]): the user moves a job, or a session's next jobs, to another machine; a job that
 //! runs is never stopped here, a card asks first and only its Restart moves it ([`card_settled`]).
@@ -136,11 +136,34 @@ impl Registry {
 #[derive(Default)]
 pub struct Machines {
     reg: Mutex<Registry>,
+    /// The bus this registry is the owner of `machines` on, once the hub made it so ([`Machines::publish_to`]).
+    bus: std::sync::OnceLock<straumr::Volatile>,
 }
 
 impl Machines {
     fn lock(&self) -> std::sync::MutexGuard<'_, Registry> {
         saman::lock(&self.reg)
+    }
+
+    /// This registry is the owner of `machines` on BUS from now on: its truth is memory, so the instance is made for this
+    /// run of the hub, and each change of the list is one change there.
+    pub fn publish_to(&self, bus: &straumr::Bus, instance: String) {
+        if self
+            .bus
+            .set(straumr::Volatile::new(bus, "machines", instance))
+            .is_err()
+        {
+            tracing::warn!("the machines publish on a bus already");
+        }
+    }
+
+    /// The list changed to LIST (the registry's lock is released): one change on the bus naming every machine in it.
+    fn transition(&self, list: &[Machine]) {
+        if let Some(owner) = self.bus.get() {
+            owner.transition(straumr::Delta::Machines {
+                names: list.iter().map(|m| m.machine.clone()).collect(),
+            });
+        }
     }
 }
 
@@ -171,18 +194,13 @@ fn refresh(f: &dyn Host) -> Vec<Machine> {
         (after, changed)
     };
     if changed {
-        f.broadcast(
-            "machines-changed",
-            json!(MachinesList {
-                machines: list.clone()
-            }),
-        );
+        f.machines().transition(&list);
     }
     list
 }
 
 /// The local slots the hub starts with, read once the job pool is open and before anything is served: they are the
-/// list's first state, not a change, so the first sweep sends no `machines-changed`.
+/// list's first state, not a change, so the first sweep publishes no change.
 pub fn seed(f: &dyn Host) {
     f.machines().lock().set_local(local_slots(f));
 }
@@ -199,7 +217,7 @@ pub fn set_runners(f: &dyn Host, runners: Vec<(String, RunnerFact, u32)>) {
         (after, changed)
     };
     if changed {
-        f.broadcast("machines-changed", json!(MachinesList { machines: list }));
+        f.machines().transition(&list);
     }
 }
 
@@ -216,12 +234,7 @@ pub async fn report(f: &dyn Host, _: &Caller, p: MachineReport) -> Result<Machin
         (after, changed)
     };
     if changed {
-        f.broadcast(
-            "machines-changed",
-            json!(MachinesList {
-                machines: list.clone()
-            }),
-        );
+        f.machines().transition(&list);
     }
     Ok(list
         .into_iter()
