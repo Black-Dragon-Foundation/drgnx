@@ -1607,6 +1607,21 @@ One engine for every mode, over one snapshot:
   are asked for; a binary file is skipped and said. The answer is `complete` only when every visible file was searched
   to its end and no limit (10 000) cut it. `edit_set` turns an answer into `(path, blob, range, captures, new_text)`
   (`$1`, `${name}`, `$$` expanded), and `check` names the files a newer snapshot holds at another blob, or not at all.
+- **The n-gram index** (`hrafn::ngram`; one-engine design §3 Layer 1, §3a.4, §3a.9). It only narrows which files the scan
+  reads: `exact::scan_with` takes the candidates of `CodeStore::snapshot_narrowed(view, need)` (the snapshot and the
+  candidates in one read of the store), and the answer is the one `scan` gives. A *gram* is a substring of 3 to 10
+  bytes whose two edge byte pairs both weigh more than every pair inside (`pair_weight`, table version
+  `WEIGHTS_VERSION`; the test looks at the gram alone, so a gram selected in a literal is selected in every text that
+  holds it); texts are indexed by all their grams (`build_all`), a literal is covered by the fewest (`covering`).
+  Grams are over ASCII-folded UTF-8, keyed by a 32-bit FNV-1a hash, so one index serves both cases; a blob holding the
+  Kelvin sign or the long s is `wild` and a candidate of every `Need::Folded` (a case-insensitive reading, or a
+  case-insensitive group of a regex). `need_of_text` takes the literal runs a regex's every match holds (alternations
+  are `Or`, `x*` and classes are nothing); `need_of_pattern` takes a structural pattern's `Pattern::literals()`. Storage
+  is `ngram_seg`, `ngram_blob`, `ngram_post` (schema 11): a segment per batch of whole files, written by the one
+  writer in that batch's transaction (`Content.grams`), merged by level (`Change::MergeNgrams`, fan-out 8, blobs no
+  row names dropped). A blob with no grams (`Entry.indexed` false: written by a path that gives none, or not parsed)
+  is always read; more than 30 % of the indexed blobs qualifying returns no candidates, and the scan reads every file.
+  A new weight table moves the schema version, and the store is rebuilt.
 - **The planner** (`search/query`'s `mode`): `text`, `regex` and `pattern` (with `lang`) answer the exact group alone;
   `auto` and `name` (the text as a whole word) put it before the ranked hits; `meaning` is the ranked hits alone. Every
   answer has `epoch` and `complete` (never while a worktree seeds: the base answered), `exact` and `moved`.

@@ -19,6 +19,7 @@ pub mod index;
 pub mod inline_scan;
 pub mod map;
 mod memo;
+pub mod ngram;
 pub mod notebook;
 pub mod overlay;
 mod proc;

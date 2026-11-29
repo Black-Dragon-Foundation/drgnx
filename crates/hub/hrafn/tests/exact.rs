@@ -24,14 +24,14 @@ fn write(root: &Path, rel: &str, bytes: &[u8]) {
 const ALLOW_ALL: fn(&str) -> bool = |_| true;
 
 /// A repository with FILES committed, indexed by tier 1 as the hub indexes it.
-struct Repo {
+pub(crate) struct Repo {
     _dir: tempfile::TempDir,
-    root: PathBuf,
-    store: CodeStore,
+    pub(crate) root: PathBuf,
+    pub(crate) store: CodeStore,
 }
 
 impl Repo {
-    async fn new(files: &[(&str, &[u8])]) -> Repo {
+    pub(crate) async fn new(files: &[(&str, &[u8])]) -> Repo {
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let root = dir.path().join("r");
         std::fs::create_dir(&root).unwrap();
@@ -55,7 +55,7 @@ impl Repo {
         list(&self.root, &GitCli, &Config::default(), &ALLOW_ALL).unwrap()
     }
 
-    async fn index(&self) {
+    pub(crate) async fn index(&self) {
         let root = self.root.clone();
         refresh(
             &self.store,
@@ -67,11 +67,11 @@ impl Repo {
         .unwrap();
     }
 
-    async fn snap(&self) -> Arc<Snapshot> {
+    pub(crate) async fn snap(&self) -> Arc<Snapshot> {
         self.store.snapshot(View::Base).await.unwrap()
     }
 
-    async fn scan(&self, q: &ExactQuery) -> ExactAnswer {
+    pub(crate) async fn scan(&self, q: &ExactQuery) -> ExactAnswer {
         scan(&*self.snap().await, &self.root, &GitCli, &ALLOW_ALL, q).unwrap()
     }
 }

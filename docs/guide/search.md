@@ -63,6 +63,10 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 a file whose name looks like a key or a secret (`*.pem`, `.env`, `id_rsa`) is never in an agent's answer, and a file
 on your deny-list (`personal-notes-deny.json`) is never in any answer.
 
+The text and regex modes read only the files that can hold a match: an index of short byte sequences (sparse n-grams)
+names them, and a file the index does not hold yet (one you just saved) is always read. The index only narrows, so the
+answer is the one a search of every file gives; it is built with the rest of the index and rebuilt with it.
+
 `find_usages` pages: `k` is the page size, and an answer with more says `next`, a cursor for the next page. A cursor
 is of the index as it was; once a file changed, it is refused, and the first page is asked again.
 

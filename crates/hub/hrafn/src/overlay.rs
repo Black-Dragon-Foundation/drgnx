@@ -382,6 +382,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
                         chunks: b.chunks.clone(),
                         symbols: b.symbols.clone(),
                         refs: b.refs.clone(),
+                        grams: b.grams.clone(),
                     }),
                     force: false,
                     edit_at: None,

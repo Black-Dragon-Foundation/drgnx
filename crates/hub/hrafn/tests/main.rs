@@ -18,6 +18,7 @@ mod graph;
 mod history_set;
 mod index;
 mod map;
+mod ngram;
 mod notebook;
 mod overlay;
 mod query;

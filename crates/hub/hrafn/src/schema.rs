@@ -9,7 +9,9 @@
 
 /// The schema's version. Bump it with every change to [`SCHEMA`]: a store of another version is rebuilt.
 /// 10: Hrafn h6 (the snapshot owner and the one admission): `file.parsed`, `tree.why`, the `instance` meta row.
-pub const SCHEMA_VERSION: u32 = 10;
+/// 11: Hrafn h7 (the sparse n-gram index): `ngram_seg`, `ngram_blob`, `ngram_post`; its weight table is
+/// [`crate::ngram::WEIGHTS_VERSION`], so a new table moves this version too.
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// SQL for a new random (version 4) UUID, lower-case hex in its 8-4-4-4-12 groups.
 macro_rules! new_instance {
@@ -35,6 +37,8 @@ pub(crate) use new_instance;
 /// - `chunk_embed` serves the lag's counts on the index alone; `symbol_name_nc` the symbol-name prefix, which `like`
 ///   matches without regard to case; `ref_name` carries the count, so a name's usages rank on the index alone.
 /// - `path_key` names each base path's key (a directory's ends in `/`), which tier 1 keeps with the file rows.
+/// - `ngram_seg`, `ngram_blob` and `ngram_post` are the sparse n-gram index (`ngram`): immutable segments of
+///   delta-encoded blob ids per gram, written by the one writer in the transaction that writes the files' rows.
 /// - `dirty` and `key_state` are tier 1's (`state.rs`): the paths changed on disk and not yet written, and the keys a
 ///   source refused alone, per fingerprint.
 /// - `meta` `instance`: a UUID made with the store and again when it is rebuilt (`Change::Reset`), so a reader's
@@ -144,6 +148,26 @@ create table path_key(
   key blob not null
 ) without rowid;
 create index path_key_key on path_key(key);
+
+create table ngram_seg(
+  id integer primary key,
+  level integer not null
+);
+
+create table ngram_blob(
+  id integer primary key,
+  blob text not null unique,
+  seg integer not null,
+  wild integer not null default 0
+);
+create index ngram_blob_seg on ngram_blob(seg);
+
+create table ngram_post(
+  seg integer not null,
+  gram integer not null,
+  ids blob not null,
+  primary key(seg, gram)
+) without rowid;
 
 create table dirty(
   path text primary key,

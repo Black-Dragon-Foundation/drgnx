@@ -441,7 +441,7 @@ impl CodeStore {
                 content: Some(Content {
                     chunks,
                     symbols,
-                    refs: Vec::new(),
+                    ..Content::default()
                 }),
                 force: true,
                 edit_at: None,

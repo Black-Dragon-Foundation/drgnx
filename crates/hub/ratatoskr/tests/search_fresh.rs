@@ -412,7 +412,7 @@ fn a_dirty_set_over_the_limit_answers_in_time_and_names_the_rest() {
         // the clock moves 25 ms at a time while the step runs: each call's 50 ms and the limit pass on it
         let mut done = None;
         for _ in 0..40 {
-            if let Some(d) = real_bound(Duration::from_millis(50), step.as_mut()).await {
+            if let Some(d) = real_bound(Duration::ZERO, step.as_mut()).await {
                 done = Some(d);
                 break;
             }
@@ -534,6 +534,34 @@ fn a_watcher_set_while_tier2_waits_still_embeds_the_save() {
         })
         .await;
         assert!(filled.is_some(), "the save was embedded: {:?}", m.texts());
+    })
+}
+
+/// Task 35 (h7). The same order, read after the wait: the wake that brings the watcher ends tier 2's wait, and that
+/// round, not the next one, takes the watcher's events. With no tick of the clock the save is already the dirty set
+/// (the round had read "unwatched" before its wait and skipped the events until its next timer).
+#[test]
+fn a_watcher_set_while_tier2_waits_takes_the_save_in_that_round() {
+    on_hub_runtime(async {
+        let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+        let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+        fx.p.start_tier2();
+        status_until(&fx.p, "idle after the first fill", |s| {
+            s.tier2 == Tier2::Idle
+        })
+        .await;
+        let left = clock::barrier().await;
+        assert!(left.is_empty(), "every task parked: {left:?}");
+        let tx = watched(&fx.p);
+        append(&fx.root, "core/alpha.el", SUITCASE);
+        tx.send(saved("core/alpha.el")).unwrap();
+        let left = clock::barrier().await;
+        assert!(left.is_empty(), "every task parked: {left:?}");
+        assert_eq!(
+            dirty(&fx.p).await,
+            ["core/alpha.el"],
+            "the wake's round took the save"
+        );
     })
 }
 

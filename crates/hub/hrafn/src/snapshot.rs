@@ -38,6 +38,9 @@ pub struct Content {
     pub chunks: Vec<ChunkIn>,
     pub symbols: Vec<SymbolIn>,
     pub refs: Vec<RefIn>,
+    /// What the n-gram index keeps of the file's bytes ([`crate::ngram::build_all`]); none: the blob is not indexed, and
+    /// the exact scan reads it whatever it asks.
+    pub grams: Option<crate::ngram::Grams>,
 }
 
 /// One write to the corpus. The writer applies a batch's changes in order, in one transaction.
@@ -98,6 +101,9 @@ pub enum Change {
         paths: Vec<String>,
         at: i64,
     },
+    /// The index's segments of one level merged while a level holds enough of them (the blobs no row names any more
+    /// dropped); the index never changes what a scan answers, so no epoch moves.
+    MergeNgrams,
 }
 
 /// What one change gave.
@@ -143,6 +149,8 @@ pub struct Entry {
     /// one `.gitattributes` marks generated or vendored, which only the exact modes read.
     pub parsed: bool,
     pub size: u64,
+    /// The n-gram index holds its blob: a query it narrows may skip the file. An unindexed file is always read.
+    pub indexed: bool,
 }
 
 /// A view's files at one epoch: an immutable value, read in one read of the store.
@@ -194,6 +202,41 @@ impl CodeStore {
             .await?)
     }
 
+    /// VIEW's snapshot ([`CodeStore::snapshot`]) and, in the same read of the store, the indexed blobs that can hold a
+    /// match of NEED, for [`crate::exact::scan_with`]. One read, so every file the
+    /// snapshot calls indexed is in the index the candidates come from. No candidates: the index does not narrow this
+    /// query (NEED asks for nothing the grams can say, or too many blobs qualify), and the scan reads every file.
+    pub async fn snapshot_narrowed(
+        &self,
+        view: View,
+        need: crate::ngram::Need,
+    ) -> Result<(Arc<Snapshot>, Option<crate::ngram::Candidates>), StoreError> {
+        let kept = self.kept().clone();
+        Ok(self
+            .handle()
+            .read(move |c| {
+                let snap = snapshot_in(c, &kept, view)?;
+                let narrow =
+                    crate::ngram::seg::candidates(c, &need)?.map(crate::ngram::Candidates::new);
+                Ok((snap, narrow))
+            })
+            .await?)
+    }
+
+    /// The index's size: its segments and the blobs they hold (what `doctor` shows, and the merge rows read).
+    pub async fn ngram_stats(&self) -> Result<(u32, u32), StoreError> {
+        Ok(self
+            .handle()
+            .read(|c| {
+                let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, u32>(0));
+                Ok((
+                    n("select count(*) from ngram_seg")?,
+                    n("select count(*) from ngram_blob")?,
+                ))
+            })
+            .await?)
+    }
+
     /// The epoch now.
     pub async fn epoch(&self) -> Result<u64, StoreError> {
         Ok(self.handle().read(read_epoch).await?)
@@ -215,23 +258,26 @@ impl CodeStore {
         let kept = self.kept().clone();
         Ok(self
             .handle()
-            .read(move |c| {
-                let epoch = read_epoch(c)?;
-                if let Some(s) = saman::lock(&kept).get(&view)
-                    && s.epoch == epoch
-                {
-                    return Ok(Arc::clone(s));
-                }
-                let s = Arc::new(Snapshot {
-                    epoch,
-                    view,
-                    files: read_files(c, view)?,
-                });
-                saman::lock(&kept).insert(view, Arc::clone(&s));
-                Ok(s)
-            })
+            .read(move |c| snapshot_in(c, &kept, view))
             .await?)
     }
+}
+
+/// VIEW's snapshot at the epoch C holds: the kept one, else read and kept.
+fn snapshot_in(c: &Connection, kept: &Kept, view: View) -> urdr::Result<Arc<Snapshot>> {
+    let epoch = read_epoch(c)?;
+    if let Some(s) = saman::lock(kept).get(&view)
+        && s.epoch == epoch
+    {
+        return Ok(Arc::clone(s));
+    }
+    let s = Arc::new(Snapshot {
+        epoch,
+        view,
+        files: read_files(c, view)?,
+    });
+    saman::lock(kept).insert(view, Arc::clone(&s));
+    Ok(s)
 }
 
 /// Whether a change can move what some view holds (and so the epoch).
@@ -251,6 +297,19 @@ fn apply_in(c: &Connection, changes: &[Change]) -> urdr::Result<Applied> {
     c.execute_batch("savepoint batch")?;
     let mut outcomes = Vec::with_capacity(changes.len());
     let mut missed = Vec::new();
+    // the batch's parsed blobs are one segment of the index, in this transaction (all or none, as their rows)
+    let grams: Vec<(&str, &crate::ngram::Grams)> = changes
+        .iter()
+        .filter_map(|ch| match ch {
+            Change::Put {
+                row,
+                content: Some(Content { grams: Some(g), .. }),
+                ..
+            } if row.parsed => row.blob.as_deref().map(|b| (b, g)),
+            _ => None,
+        })
+        .collect();
+    crate::ngram::seg::write_segment(c, &grams)?;
     for ch in changes {
         outcomes.push(change(c, ch, &mut missed)?);
     }
@@ -274,7 +333,8 @@ fn apply_in(c: &Connection, changes: &[Change]) -> urdr::Result<Applied> {
 /// VIEW's files: the base's rows, under a worktree's own (its tombstones hide the base's).
 fn read_files(c: &Connection, view: View) -> urdr::Result<BTreeMap<String, Entry>> {
     let mut st = c.prepare(
-        "select f.path, f.blob, f.class, f.lang, f.generated, f.parsed, f.size from file f
+        "select f.path, f.blob, f.class, f.lang, f.generated, f.parsed, f.size,
+                exists(select 1 from ngram_blob n where n.blob = f.blob) from file f
          where f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)
            and f.blob is not null",
     )?;
@@ -288,6 +348,7 @@ fn read_files(c: &Connection, view: View) -> urdr::Result<BTreeMap<String, Entry
                 generated: r.get(4)?,
                 parsed: r.get(5)?,
                 size: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
+                indexed: r.get(7)?,
             },
         ))
     })?;
@@ -407,6 +468,7 @@ fn change(c: &Connection, ch: &Change, missed: &mut Vec<String>) -> urdr::Result
             c.execute("delete from ref", [])?;
             c.execute("delete from file", [])?;
             c.execute("delete from path_key", [])?;
+            crate::ngram::seg::clear(c)?;
             stale_all(c, StaleWhy::Reset)?;
             c.execute(
                 "delete from meta where key in (?1, ?2, ?3, ?4)",
@@ -455,6 +517,10 @@ fn change(c: &Connection, ch: &Change, missed: &mut Vec<String>) -> urdr::Result
             for p in paths {
                 st.execute(params![tree.0, p, at])?;
             }
+            Ok(Outcome::Done)
+        }
+        Change::MergeNgrams => {
+            while crate::ngram::seg::merge(c)? {}
             Ok(Outcome::Done)
         }
     }

@@ -111,6 +111,8 @@ pub(crate) struct Built {
     pub(crate) chunks: Vec<ChunkIn>,
     pub(crate) symbols: Vec<SymbolIn>,
     pub(crate) refs: Vec<RefIn>,
+    /// The n-gram index's grams of the bytes (a file listed unparsed is not indexed: its bytes are not read).
+    pub(crate) grams: Option<crate::ngram::Grams>,
 }
 
 /// A listed file's `file` row.
@@ -145,6 +147,7 @@ pub(crate) fn build(l: &Listed, bytes: &[u8]) -> Built {
     };
     Built {
         force: false,
+        grams: l.parsed.then(|| crate::ngram::build_all(bytes)),
         row: row_of(l),
         refs: refs
             .into_iter()
@@ -473,6 +476,7 @@ async fn refresh_files(
             value: h,
         });
     }
+    last.push(Change::MergeNgrams);
     last.push(Change::EndPass { served, pass: p });
     store.apply(last).await?.outcomes()?;
     for cache in caches {
@@ -799,6 +803,7 @@ fn base_changes(
                     chunks: b.chunks.clone(),
                     symbols: b.symbols.clone(),
                     refs: b.refs.clone(),
+                    grams: b.grams.clone(),
                 }),
                 rebuild || b.force,
             ),

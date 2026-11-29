@@ -1014,7 +1014,16 @@ impl Hub {
                 .is_touched(Path::new(q.root.as_str()))
                 .await
                 .unwrap_or(true);
-        let snap = p.store().snapshot(of.view).await.map_err(internal)?;
+        // the index narrows which files are read, never what they answer (a file it does not hold is read anyway)
+        let need = match &pattern {
+            Some(pat) => hrafn::ngram::need_of_pattern(pat.literals()),
+            None => hrafn::exact::need(&eq),
+        };
+        let (snap, narrow) = p
+            .store()
+            .snapshot_narrowed(of.view, need)
+            .await
+            .map_err(internal)?;
         let root = of.root.clone();
         let project = Arc::clone(p);
         let found = crate::clock::blocking(move || {
@@ -1022,10 +1031,23 @@ impl Hub {
             // the deny-list holds for the ignored files too (one-engine design §3a rule 2)
             let allow = |rel: &str| project.allowed_under(&root, rel);
             match &pattern {
-                Some(pat) => {
-                    hrafn::exact::scan_pattern(&snap, &root, door.as_ref(), &allow, pat, &eq)
-                }
-                None => hrafn::exact::scan(&snap, &root, door.as_ref(), &allow, &eq),
+                Some(pat) => hrafn::exact::scan_pattern(
+                    &snap,
+                    &root,
+                    door.as_ref(),
+                    &allow,
+                    pat,
+                    &eq,
+                    narrow.as_ref(),
+                ),
+                None => hrafn::exact::scan_with(
+                    &snap,
+                    &root,
+                    door.as_ref(),
+                    &allow,
+                    &eq,
+                    narrow.as_ref(),
+                ),
             }
         })
         .await

@@ -18,6 +18,7 @@
 
 use crate::door::TreeGit;
 use crate::files::{BINARY_PROBE, Caller, visible_name};
+use crate::ngram::Candidates;
 use crate::snapshot::Snapshot;
 use grep_matcher::{Captures, Matcher};
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
@@ -178,6 +179,26 @@ pub fn scan(
     allow: &dyn Fn(&str) -> bool,
     q: &ExactQuery,
 ) -> Result<ExactAnswer, ExactError> {
+    scan_with(snap, root, door, allow, q, None)
+}
+
+/// What a file must hold to be a match of Q: the input of [`crate::CodeStore::snapshot_narrowed`]. Smart case reads as
+/// case-insensitive (the narrower reading would have to look at the pattern's letters, and the wider one only reads a
+/// few more files).
+pub fn need(q: &ExactQuery) -> crate::ngram::Need {
+    crate::ngram::need_of_text(&q.pattern, q.regex, q.case != Case::Sensitive)
+}
+
+/// [`scan`] reading only the files NARROW admits (the index's candidates for [`need`]`(q)`; none: every file). The
+/// answer is the one a scan of every file gives: the index only decides which files are not worth reading.
+pub fn scan_with(
+    snap: &Snapshot,
+    root: &Path,
+    door: &dyn TreeGit,
+    allow: &dyn Fn(&str) -> bool,
+    q: &ExactQuery,
+    narrow: Option<&Candidates>,
+) -> Result<ExactAnswer, ExactError> {
     let m = matcher(q)?;
     let mut searcher = SearcherBuilder::new()
         .line_number(true)
@@ -187,10 +208,13 @@ pub fn scan(
         .encoding(None)
         .build();
     over(
-        snap,
-        root,
-        door,
-        allow,
+        &Reads {
+            snap,
+            root,
+            door,
+            allow,
+            narrow,
+        },
         q,
         &|_, _| true,
         &mut |path, blob, bytes, room| {
@@ -219,6 +243,7 @@ pub fn scan_pattern(
     allow: &dyn Fn(&str) -> bool,
     pattern: &crate::structural::Pattern,
     q: &ExactQuery,
+    narrow: Option<&Candidates>,
 ) -> Result<ExactAnswer, ExactError> {
     let lang = pattern.lang();
     let of_lang = |path: &str, e: Option<&crate::snapshot::Entry>| match e {
@@ -226,10 +251,13 @@ pub fn scan_pattern(
         None => crate::files::classify(path, b"").0 == lang,
     };
     over(
-        snap,
-        root,
-        door,
-        allow,
+        &Reads {
+            snap,
+            root,
+            door,
+            allow,
+            narrow,
+        },
         q,
         &of_lang,
         &mut |path, blob, bytes, room| {
@@ -275,6 +303,17 @@ type FileHits = Result<Result<Vec<ExactHit>, Skip>, ExactError>;
 /// The search of one file: its path, its blob, its bytes and how many hits it may still add.
 type SearchFile<'a> = dyn FnMut(&str, &str, &[u8], usize) -> FileHits + 'a;
 
+/// What a scan reads: the snapshot, the checkout its files are read under, the door for the blobs of files that differ,
+/// the hub's deny-list and the index's candidates (none: every file).
+#[derive(Clone, Copy)]
+struct Reads<'a> {
+    snap: &'a Snapshot,
+    root: &'a Path,
+    door: &'a dyn TreeGit,
+    allow: &'a dyn Fn(&str) -> bool,
+    narrow: Option<&'a Candidates>,
+}
+
 /// The scan's core: the files of SNAP that Q lets its caller see and WANT keeps (by path, and the snapshot's entry;
 /// none for an ignored file), and with `include_ignored` the files git ignores that the one admission lets in (ALLOW,
 /// the deny-list: [`crate::files::ignored_admitted`]), each read once under ROOT and handed
@@ -282,20 +321,24 @@ type SearchFile<'a> = dyn FnMut(&str, &str, &[u8], usize) -> FileHits + 'a;
 /// bytes differ waits, holding its bytes, for one question to DOOR at the end; the others are not held. The scan stops
 /// once more than Q's limit is found, and the answer is the first `limit` hits in path order.
 fn over(
-    snap: &Snapshot,
-    root: &Path,
-    door: &dyn TreeGit,
-    allow: &dyn Fn(&str) -> bool,
+    reads: &Reads<'_>,
     q: &ExactQuery,
     want: &dyn Fn(&str, Option<&crate::snapshot::Entry>) -> bool,
     search: &mut SearchFile<'_>,
 ) -> Result<ExactAnswer, ExactError> {
+    let Reads {
+        snap,
+        root,
+        door,
+        allow,
+        narrow,
+    } = *reads;
     let root_fd = eitri::open_path(root, eitri::Kind::Dir)
         .map_err(|e| ExactError::Io(std::io::Error::other(format!("search root: {e}"))))?;
     let visible = |p: &str| visible_name(p, q.include_ignored, q.caller);
     let mut targets: Vec<Target> = snap
         .files()
-        .filter(|(p, e)| visible(p) && want(p, Some(e)))
+        .filter(|(p, e)| visible(p) && want(p, Some(e)) && narrow.is_none_or(|n| n.admits(e)))
         .map(|(p, e)| Target {
             path: p.to_string(),
             blob: Some(e.blob.clone()),
