@@ -15,6 +15,10 @@ annall::raw_out().write_all(&frame)?;                      // a command's output
 annall::raw_err().write_all(b"Proceed? [y/N] ")?;          // a diagnostic that is not a line (a prompt), or a log sink's writer
 ```
 
+- A line with nobody to tell when it cannot be written (the pipe is closed) is `annall::err_line(line)` or
+  `annall::out_line(line)`; `annall::eline!("…{x}")` and `annall::oline!` format first, and `annall::out_text(text)` is
+  stdout as it is, flushed. A failed write is logged at debug and the caller goes on. `annall::done(result, what)` is the
+  same for any result the caller means to go on past: it says whether it succeeded and logs the failure at debug.
 - The log is `<stig::state()>/log/drgnx.log`, one JSON object per line. Dropping the guard flushes it.
 - A child whose stderr the hub keeps in a log of its own (the terminal worker) logs with `LogConfig { sink: Sink::Stderr, .. }`:
   the same JSON lines, on stderr instead of the state log.
