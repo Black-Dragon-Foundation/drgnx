@@ -156,6 +156,8 @@ fn the_covering_of_a_literal_is_few_grams() {
 fn a_regex_gives_the_literals_every_match_holds() {
     let foo = Need::literal(b"foo", false);
     let bar = Need::literal(b"bar", false);
+    assert!(matches!(&foo, Need::All(g) if !g.is_empty()), "{foo:?}");
+    assert_ne!(foo, bar);
     assert_eq!(
         need_of_text("foo|bar", true, false),
         Need::or(vec![foo.clone(), bar.clone()])
@@ -204,6 +206,7 @@ fn a_pattern_narrows_by_its_literals() {
     let lang = hrafn::Lang::parse("rust");
     let p =
         hrafn::structural::Pattern::new(lang, "fn $NAME($$$ARGS) { foo_bar($A) }", None).unwrap();
+    assert!(matches!(need_of_pattern(p.literals()), Need::All(g) if !g.is_empty()));
     assert_eq!(
         need_of_pattern(p.literals()),
         Need::literal(b"foo_bar", true)
@@ -378,12 +381,16 @@ fn a_rare_literal_has_one_candidate() {
 fn a_common_literal_scans_instead() {
     saman::block_on_current(async {
         let r = repo().await;
-        let (_, narrow) = r
+        let (snap, narrow) = r
             .store
             .snapshot_narrowed(View::Base, need(&q("common")))
             .await
             .unwrap();
         assert!(narrow.is_none(), "{:?}", narrow.map(|n| n.len()));
+        // the need itself does narrow: a blob of the d/ files holds it, the others do not
+        let n = need(&q("common"));
+        assert!(matches!(n, Need::All(_)), "{n:?}");
+        assert!(snap.len() > 10);
     });
 }
 
@@ -419,6 +426,10 @@ fn a_blob_the_index_does_not_hold_is_always_read() {
             .snapshot_narrowed(View::Base, need(&query))
             .await
             .unwrap();
+        assert!(
+            narrow.is_some(),
+            "the rare word narrows, so the unindexed blob is what keeps the file"
+        );
         assert!(!snap.get("new.txt").unwrap().indexed);
         let with = scan_with(
             &snap,
@@ -468,6 +479,11 @@ fn segments_merge_and_the_answers_stay() {
                 narrow.as_ref(),
             )
             .unwrap();
+            assert_eq!(
+                narrow.as_ref().map(hrafn::ngram::Candidates::len),
+                Some(1),
+                "unique{i} is one blob, through the merged segments"
+            );
             assert_eq!(with.hits.len(), 1, "unique{i}: {with:?}");
         }
     });
@@ -479,9 +495,18 @@ fn a_reset_clears_the_index_and_the_next_pass_builds_it() {
     saman::block_on_current(async {
         let r = repo().await;
         assert!(r.store.ngram_stats().await.unwrap().1 > 0);
+        let rare = need(&q("search.install"));
+        let (_, before) = r
+            .store
+            .snapshot_narrowed(View::Base, rare.clone())
+            .await
+            .unwrap();
+        assert!(before.is_some(), "the index narrows before the reset");
         hrafn::reset(&r.store).await.unwrap();
         assert_eq!(r.store.ngram_stats().await.unwrap(), (0, 0));
         r.index().await;
         assert!(r.store.ngram_stats().await.unwrap().1 > 0);
+        let (_, after) = r.store.snapshot_narrowed(View::Base, rare).await.unwrap();
+        assert!(after.is_some(), "the rebuilt index narrows again");
     });
 }
