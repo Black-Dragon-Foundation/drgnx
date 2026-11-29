@@ -177,6 +177,24 @@ fn delivery_op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// What the wake rule is about: turns that end on a job and are stopped by the hub, the jobs' results, restarts and the
+/// publisher (no user holds, no exits).
+fn wake_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => Just(Op::Send),
+        3 => Just(Op::Sending),
+        2 => Just(Op::Written),
+        3 => Just(Op::LaunchOk),
+        3 => Just(Op::JobStart),
+        3 => Just(Op::HubStop),
+        2 => Just(Op::Answer { cancelled: false, jobs: true }),
+        2 => Just(Op::Answer { cancelled: true, jobs: false }),
+        4 => Just(Op::Wake),
+        1 => Just(Op::Restart),
+        2 => Just(Op::Publish),
+    ]
+}
+
 /// `agents.after-exit` that keeps the session (an ended one takes no more sends).
 fn keeping_policy() -> impl Strategy<Value = Policy> {
     policy().prop_filter("a policy that keeps the session", |p| {
@@ -489,7 +507,23 @@ impl Model {
                 self.apply(Event::Wake {
                     item: item("[job done]", Origin::Hub, Some(format!("wake:{job}"))),
                     job,
-                })
+                })?;
+                // a job's result is the wake the hub's own stop waited for: its hold is lifted, whoever else holds on
+                if !self.ended()
+                    && self.row.holds.iter().any(|h| {
+                        matches!(
+                            h,
+                            Hold::Pausing {
+                                source: Source::Hub
+                            } | Hold::Held {
+                                source: Source::Hub
+                            }
+                        )
+                    })
+                {
+                    return Err(format!("a wake left the hub's hold: {:?}", self.row.holds));
+                }
+                Ok(())
             }
             Op::Resume => self.apply(Event::Resume),
             Op::LaunchOk => match self.launching.take() {
@@ -998,6 +1032,11 @@ proptest! {
 
     #[test]
     fn a_sessions_life_keeps_its_invariants(policy in policy(), ops in proptest::collection::vec(op(), 0..48)) {
+        run(policy, &ops).map_err(TestCaseError::fail)?;
+    }
+
+    #[test]
+    fn a_jobs_result_lifts_the_hubs_hold(policy in keeping_policy(), ops in proptest::collection::vec(wake_op(), 0..48)) {
         run(policy, &ops).map_err(TestCaseError::fail)?;
     }
 
