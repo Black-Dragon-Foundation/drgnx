@@ -469,9 +469,42 @@ pub fn default_gguf() -> &'static GgufSpec {
     &GGUF_MODELS[0]
 }
 
+/// The reranker's GGUF, pinned by sha256 (`hrafn::rerank`; served by the same engine with `--reranking --pooling
+/// rank`). Qwen3-Reranker-0.6B in Q8_0, Apache-2.0; the file carries its `tokenizer.chat_template.rerank` key (checked
+/// at the pin: without it every score is near zero, which `hrafn::rerank::check_installable` refuses at install).
+#[derive(Debug, Clone, Copy)]
+pub struct RerankSpec {
+    pub id: &'static str,
+    pub repo: &'static str,
+    pub revision: &'static str,
+    pub file: &'static str,
+    pub sha256: &'static str,
+    pub bytes: u64,
+}
+
+/// The reranker the eval measures and the hub may serve.
+pub const RERANK_MODEL: RerankSpec = RerankSpec {
+    id: "qwen3-reranker-0.6b-q8_0",
+    repo: "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+    revision: "a02f48bb4f057028298c21fa033da2b30d7742d5",
+    file: "qwen3-reranker-0.6b-q8_0.gguf",
+    sha256: "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48",
+    bytes: 639_153_184,
+};
+
 #[cfg(test)]
 mod gguf_tests {
     use super::*;
+
+    #[test]
+    fn the_rerank_pin_is_a_full_revision_and_sum() {
+        let r = RERANK_MODEL;
+        assert_eq!(r.revision.len(), 40, "a commit, not a branch");
+        assert_eq!(r.sha256.len(), 64);
+        assert!(r.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(r.file.ends_with(".gguf") && r.bytes > 0);
+        assert_ne!(r.sha256, default_gguf().sha256);
+    }
 
     #[test]
     fn every_gguf_has_a_unit_selfcheck_of_its_dims() {
