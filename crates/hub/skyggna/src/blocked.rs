@@ -462,7 +462,12 @@ fn local(port: u16) -> SocketAddr {
 /// the hub connects to it, or starts a program that will, only then. A stranger's listener (the probe and the bind
 /// are apart) is an error at once, never connected to.
 pub(super) async fn wait_owned(port: u16, group: i32, within: Duration) -> villa::Result<()> {
-    let deadline = crate::clock::now() + within;
+    // a port's listener announces nothing: a lease on it, ending in a typed refusal
+    let mut lease = stund::Lease::new(
+        "an adapter's port to listen",
+        Duration::from_millis(50),
+        within,
+    );
     loop {
         let owned = crate::clock::blocking(move || super::ports::owned(port, &[group]))
             .await
@@ -470,13 +475,12 @@ pub(super) async fn wait_owned(port: u16, group: i32, within: Duration) -> villa
         if owned {
             return Ok(());
         }
-        if crate::clock::now() >= deadline {
+        if lease.tick().await.is_err() {
             return Err(villa::Error::invalid(format!(
                 "nothing listened on port {port} within {} s",
                 within.as_secs()
             )));
         }
-        crate::clock::sleep(Duration::from_millis(50)).await;
     }
 }
 

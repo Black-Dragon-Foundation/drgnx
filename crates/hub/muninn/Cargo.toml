@@ -22,6 +22,7 @@ runstav = { path = "../runstav", version = "0.1.0" }
 hrafn = { path = "../hrafn", version = "0.1.0" }  # each project's code store, tier 1 and the store side of tier 2
 hrafn-embed = { path = "../hrafn-embed", version = "0.1.0" }  # the model table, the cache's checks, the embed worker's engine
 urdr = { path = "../urdr", version = "0.1.0" }
+stund = { path = "../stund", version = "0.1.0" }  # a schedule or a lease where a wait is not an event's
 norn = { path = "../norn", version = "0.1.0" }  # work.db's store and the personal-notes deny list
 gleipnir = { path = "../gleipnir", version = "0.1.0" }
 bifrost = { path = "../bifrost", version = "0.1.0" }

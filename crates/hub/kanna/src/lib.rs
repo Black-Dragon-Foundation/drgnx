@@ -122,8 +122,10 @@ pub async fn watch_memory_file(
     stop: impl Fn() -> bool,
 ) {
     let mut above = false;
+    // `memory.current` is a counter no event announces a change of
+    let mut due = stund::Schedule::every("a cgroup's memory.current has no change event", every);
     loop {
-        crate::clock::sleep(every).await;
+        due.next().await;
         let Some(current) = tokio::fs::read_to_string(file)
             .await
             .ok()

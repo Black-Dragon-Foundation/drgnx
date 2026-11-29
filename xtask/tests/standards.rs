@@ -726,6 +726,16 @@ fn a_sleep_in_a_loop_is_a_poll_but_a_closure_in_it_is_not() {
 }
 
 #[test]
+fn a_tests_prefixed_file_is_test_code_and_its_sleep_in_a_loop_is_not_a_poll() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "tests_polls.rs", "no-poll").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
 fn an_instant_in_a_map_is_a_ttl_cache() {
     let ws = fixture();
     let (_, out) = run(ws.path(), &[]);

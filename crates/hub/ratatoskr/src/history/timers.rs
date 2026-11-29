@@ -98,8 +98,10 @@ impl Hub {
         crate::clock::spawn("history:settle", {
             let weak = weak.clone();
             async move {
+                let mut due =
+                    stund::Schedule::every("typing that has been quiet is settled", SETTLE_EVERY);
                 loop {
-                    crate::clock::sleep(SETTLE_EVERY).await;
+                    due.next().await;
                     let Some(hub) = weak.upgrade() else { return };
                     // read here: a blocking thread does not carry the virtual clock
                     let now = crate::clock::wall_secs();
@@ -113,8 +115,10 @@ impl Hub {
         crate::clock::spawn("history:park", {
             let weak = weak.clone();
             async move {
+                let mut due =
+                    stund::Schedule::every("documents unused for a while are parked", PARK_EVERY);
                 loop {
-                    crate::clock::sleep(PARK_EVERY).await;
+                    due.next().await;
                     let Some(hub) = weak.upgrade() else { return };
                     let now = crate::clock::wall_secs();
                     annall::done(
@@ -127,7 +131,9 @@ impl Hub {
         crate::clock::spawn("history:sweep", async move {
             let mut wait = SWEEP_FIRST;
             loop {
-                crate::clock::sleep(wait).await;
+                stund::Schedule::every("the history's expiry and compaction sweep", wait)
+                    .next()
+                    .await;
                 wait = SWEEP_EVERY;
                 let Some(hub) = weak.upgrade() else { return };
                 let now = crate::clock::wall_secs();

@@ -23,6 +23,11 @@ mod runtime;
 #[cfg(feature = "runtime")]
 pub use runtime::*;
 
+#[cfg(feature = "runtime")]
+mod lease;
+#[cfg(feature = "runtime")]
+pub use lease::{Expired, Lease, Schedule};
+
 #[cfg(feature = "test-hooks")]
 mod manual;
 #[cfg(feature = "test-hooks")]

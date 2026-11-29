@@ -375,9 +375,13 @@ pub async fn run(args: ServeArgs) -> Exit {
     {
         let weak = Arc::downgrade(&front);
         crate::clock::spawn("lifecycle:bounds", async move {
+            // a lease or a wait that ends by time raises no event: the bounds are a schedule by their nature
+            let mut due = stund::Schedule::every(
+                "the lifecycles' time bounds (task leases and waits, grants)",
+                std::time::Duration::from_secs(norn::lifecycle::TICK_SECS),
+            );
             loop {
-                crate::clock::sleep(std::time::Duration::from_secs(norn::lifecycle::TICK_SECS))
-                    .await;
+                due.next().await;
                 let Some(front) = weak.upgrade() else { return };
                 lifecycle_bounds(&front).await;
             }
@@ -895,7 +899,13 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
             }
             Err(e) => {
                 tracing::warn!("accept failed: {e}");
-                crate::clock::sleep(Duration::from_millis(50)).await;
+                // nothing announces that descriptors are free again: a stated schedule, not an event wait
+                stund::Schedule::every(
+                    "an accept failed: descriptors may be exhausted",
+                    Duration::from_millis(50),
+                )
+                .next()
+                .await;
             }
         }
     }

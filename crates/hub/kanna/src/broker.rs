@@ -688,7 +688,13 @@ async fn accept(listener: UnixListener, sh: Arc<Shared>) {
             Ok((s, _)) => s,
             Err(e) => {
                 tracing::warn!("cdp://{}: accept: {e}", sh.sid);
-                clock::sleep(Duration::from_millis(100)).await;
+                // nothing announces that descriptors are free again: a stated schedule, not an event wait
+                stund::Schedule::every(
+                    "an accept failed: descriptors may be exhausted",
+                    Duration::from_millis(100),
+                )
+                .next()
+                .await;
                 continue;
             }
         };
@@ -814,6 +820,7 @@ async fn agent_conn(sh: Arc<Shared>, conn: u64, fut: fastwebsockets::upgrade::Up
     let done = Arc::new(Notify::new());
     let finished = done.clone();
     clock::spawn("browser:agent-writer", async move {
+        let mut closed = false;
         while let Some(m) = rx.recv().await {
             let r = match m {
                 ToAgent::Text(b) => wr.write_frame(Frame::text(Payload::Owned(b))).await,
@@ -823,13 +830,17 @@ async fn agent_conn(sh: Arc<Shared>, conn: u64, fut: fastwebsockets::upgrade::Up
                         wr.write_frame(Frame::close(code, why.as_bytes())).await,
                         "broker",
                     );
-                    clock::sleep(CLOSE_WAIT).await;
+                    closed = true;
                     break;
                 }
             };
             if r.is_err() {
                 break;
             }
+        }
+        // the close frame is out: the peer is given its time to answer it before the socket goes
+        if closed {
+            clock::sleep(CLOSE_WAIT).await;
         }
         finished.notify_one();
     });

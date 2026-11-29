@@ -592,7 +592,13 @@ async fn accept_loop(
             Ok(x) => x,
             Err(e) => {
                 tracing::warn!("embed serve: accept: {e}");
-                crate::clock::sleep(std::time::Duration::from_millis(100)).await;
+                // nothing announces that descriptors are free again: a stated schedule, not an event wait
+                stund::Schedule::every(
+                    "an accept failed: descriptors may be exhausted",
+                    std::time::Duration::from_millis(100),
+                )
+                .next()
+                .await;
                 continue;
             }
         };

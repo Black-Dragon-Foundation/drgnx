@@ -1426,8 +1426,13 @@ async fn wait_gone(pid: i32, start_time: u64) {
             return;
         }
     }
+    // no pidfd to wait on (not Linux, or the kernel gave none): another process's end raises no event here
+    let mut look = stund::Schedule::every(
+        "a process's end, where no pidfd can be had",
+        Duration::from_millis(100),
+    );
     while unit::same_process(pid, start_time) {
-        crate::clock::sleep(Duration::from_millis(100)).await;
+        look.next().await;
     }
 }
 

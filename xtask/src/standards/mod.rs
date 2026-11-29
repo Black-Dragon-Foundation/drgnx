@@ -359,7 +359,7 @@ fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Findin
 }
 
 /// Whether the file at REL (relative to the repository) is test code as a whole: a `tests/` folder, a `tests.rs` or
-/// `…_tests.rs` file, a bench or a fuzz target.
+/// `…_tests.rs` or `tests_….rs` file, a bench or a fuzz target.
 fn is_test_path(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or_default();
     rel.contains("/tests/")
@@ -367,6 +367,7 @@ fn is_test_path(rel: &str) -> bool {
         || rel.contains("/fuzz_targets/")
         || name == "tests.rs"
         || name.ends_with("_tests.rs")
+        || name.starts_with("tests_")
 }
 
 fn parse_failure(file: PathBuf, krate: &str, why: String) -> Finding {

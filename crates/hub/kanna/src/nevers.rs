@@ -72,9 +72,13 @@ impl HostAddrsWatch {
 
     /// [`Self::refresh`] every [`HOST_ADDRS_EVERY`], for good.
     pub async fn run(self) {
+        let mut due = stund::Schedule::every(
+            "the host's interface addresses have no change event here",
+            HOST_ADDRS_EVERY,
+        );
         loop {
             self.refresh();
-            crate::clock::sleep(HOST_ADDRS_EVERY).await;
+            due.next().await;
         }
     }
 }
@@ -174,9 +178,13 @@ impl NeverSetWatch {
 
     /// [`Self::read_machine`] every [`MACHINE_EVERY`], for good.
     pub async fn run(self) {
+        let mut due = stund::Schedule::every(
+            "podman machine's control ports have no change event",
+            MACHINE_EVERY,
+        );
         loop {
             self.read_machine();
-            crate::clock::sleep(MACHINE_EVERY).await;
+            due.next().await;
         }
     }
 }

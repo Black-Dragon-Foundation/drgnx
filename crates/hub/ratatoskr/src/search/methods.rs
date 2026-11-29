@@ -893,13 +893,18 @@ impl Hub {
         project.start_tier2();
         let weak = Arc::downgrade(&project);
         clock::spawn("search:driver", async move {
+            // tier 1 takes what the file watch noted, one step a tick
+            let mut due = stund::Schedule::every(
+                "search tier 1 takes what the file watch noted",
+                DRIVER_TICK,
+            );
             loop {
                 let Some(p) = weak.upgrade() else { return };
                 if let Err(e) = p.tick().await {
                     tracing::warn!("search: tier 1 of {}: {e}", p.root().display());
                 }
                 drop(p);
-                clock::sleep(DRIVER_TICK).await;
+                due.next().await;
             }
         });
         open.insert(

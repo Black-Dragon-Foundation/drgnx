@@ -464,15 +464,19 @@ impl Gcp {
 
     /// Waits for operation OP to be done; its error classified (GCE puts capacity and quota there).
     async fn finish(&self, mut op: Value) -> Result<Value, CloudError> {
-        let started = crate::clock::now();
+        // the cloud announces nothing to this process: a lease on the operation, ending in a typed error
+        let mut lease = stund::Lease::new(
+            "a GCE operation to finish",
+            Duration::from_secs(2),
+            OPERATION_WAIT,
+        );
         while op["status"] != "DONE" {
-            if started.elapsed() >= OPERATION_WAIT {
+            if lease.tick().await.is_err() {
                 return Err(CloudError::Transient(format!(
                     "the operation {} did not finish within {OPERATION_WAIT:?}",
                     op["name"]
                 )));
             }
-            crate::clock::sleep(Duration::from_secs(2)).await;
             let name = op["name"]
                 .as_str()
                 .filter(|n| gce_name(n))

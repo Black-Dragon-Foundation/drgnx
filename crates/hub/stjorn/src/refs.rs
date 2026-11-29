@@ -109,34 +109,46 @@ fn watch_repo(
 ) {
     let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
     crate::clock::spawn("refs:watch", async move {
+        // a debounce: a burst of ref events is one look, a second after it began
+        let mut burst = stund::Schedule::every(
+            "a burst of ref events is one look",
+            std::time::Duration::from_secs(1),
+        );
         loop {
+            // the watcher's own event ends the wait: nothing is looked at until one comes
             let r = rx.clone();
-            let moved = crate::clock::blocking(move || {
-                // every waiting event is drained, so one second's burst is one look
-                let mut moved = false;
-                for e in saman::lock(&r).try_iter() {
-                    moved |= matches!(
-                        e,
-                        hrafn::WatchEvent::Git { .. }
-                            | hrafn::WatchEvent::Ref { .. }
-                            | hrafn::WatchEvent::Overflow
-                    );
-                }
-                moved
-            })
-            .await
-            .unwrap_or(false);
-            if moved {
-                let branches = settings.values_for(None).work_integration_branches;
-                match on_git_event(&db, &repo, &branches).await {
-                    Ok(l) if !l.is_empty() => {
-                        tracing::info!(repo = %repo.display(), "refs: {} merges landed", l.len())
-                    }
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!(repo = %repo.display(), "refs: {e}"),
-                }
+            let first = crate::clock::blocking(move || saman::lock(&r).recv().ok())
+                .await
+                .ok()
+                .flatten();
+            let Some(first) = first else {
+                // the watcher ended
+                return;
+            };
+            let is_ref = |e: &hrafn::WatchEvent| {
+                matches!(
+                    e,
+                    hrafn::WatchEvent::Git { .. }
+                        | hrafn::WatchEvent::Ref { .. }
+                        | hrafn::WatchEvent::Overflow
+                )
+            };
+            if !is_ref(&first) {
+                continue;
             }
-            crate::clock::sleep(std::time::Duration::from_secs(1)).await;
+            burst.next().await;
+            // every event that came meanwhile is drained: the burst is one look
+            let r = rx.clone();
+            let drained = crate::clock::blocking(move || saman::lock(&r).try_iter().count()).await;
+            tracing::trace!(drained = ?drained.ok(), "refs: the burst is one look");
+            let branches = settings.values_for(None).work_integration_branches;
+            match on_git_event(&db, &repo, &branches).await {
+                Ok(l) if !l.is_empty() => {
+                    tracing::info!(repo = %repo.display(), "refs: {} merges landed", l.len())
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(repo = %repo.display(), "refs: {e}"),
+            }
         }
     });
 }

@@ -94,7 +94,13 @@ async fn accept_loop(listener: TcpListener, socket: PathBuf) {
             Err(e) => {
                 // EMFILE and friends: back off instead of spinning.
                 annall::err_line(&format!("gleipnir relay: accept: {e}"));
-                stund::sleep(Duration::from_millis(100)).await;
+                // nothing announces that descriptors are free again: a stated schedule, not an event wait
+                stund::Schedule::every(
+                    "an accept failed: descriptors may be exhausted",
+                    Duration::from_millis(100),
+                )
+                .next()
+                .await;
             }
         }
     }
@@ -125,8 +131,13 @@ pub async fn run(pairs: Vec<RelayPair>, ready: Option<OwnedFd>) -> io::Result<()
 
 /// Resolves when the parent process changes (the sandbox's init went away).
 async fn parent_gone(initial: Option<rustix::process::Pid>) {
+    // the parent is another process's: no event reaches this helper when it changes, so its pid is read once a second
+    let mut watch = stund::Schedule::every(
+        "the sandbox's init went away: a parent change raises no event here",
+        Duration::from_secs(1),
+    );
     loop {
-        stund::sleep(Duration::from_secs(1)).await;
+        watch.next().await;
         if rustix::process::getppid() != initial {
             return;
         }

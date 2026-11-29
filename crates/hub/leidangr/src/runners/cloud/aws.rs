@@ -510,7 +510,12 @@ impl super::image::ImageApi for Aws {
         limit: std::time::Duration,
     ) -> BoxFuture<'a, Result<(), CloudError>> {
         Box::pin(async move {
-            let started = crate::clock::now();
+            // the cloud announces nothing to this process: a lease on the machine's state, ending in a typed error
+            let mut lease = stund::Lease::new(
+                "the image build machine to power off",
+                std::time::Duration::from_secs(10),
+                limit,
+            );
             loop {
                 match self.describe(id).await {
                     Ok(i) if i.state == InstanceState::Stopped => return Ok(()),
@@ -523,13 +528,12 @@ impl super::image::ImageApi for Aws {
                     Ok(_) | Err(CloudError::Transient(_)) => {}
                     Err(e) => return Err(e),
                 }
-                if started.elapsed() >= limit {
+                if lease.tick().await.is_err() {
                     return Err(CloudError::Other(format!(
                         "the image build machine {id} did not power off within {limit:?} (a build step failed; \
                          its console shows which)"
                     )));
                 }
-                crate::clock::sleep(std::time::Duration::from_secs(10)).await;
             }
         })
     }

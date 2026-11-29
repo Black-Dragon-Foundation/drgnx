@@ -30,8 +30,11 @@ impl Inner {
             &pguard::Reading::default(),
         );
         let mut t = pguard::Tracker::new(last);
+        // the guard's reading: the slice's use and the log's growth announce nothing, so it is a schedule by its nature
+        let mut due =
+            stund::Schedule::every("the progress guard reads a job's slice and log", period);
         loop {
-            crate::clock::sleep(period).await;
+            due.next().await;
             let at = crate::clock::now() - t0;
             last = pguard::read(at, slice.as_deref(), &logs, &last);
             if let Some(s) = t.see(last, &l) {
@@ -556,8 +559,10 @@ impl Inner {
         let me = self.clone();
         let id = id.to_owned();
         crate::clock::spawn("exec:progress", async move {
+            // a job's progress file is another program's: nothing announces a write to it
+            let mut due = stund::Schedule::every("a job's progress file", progress::EVERY);
             while me.end(&id).is_none() && me.look_progress(&id, false) {
-                crate::clock::sleep(progress::EVERY).await;
+                due.next().await;
             }
             // a job that left the table without its end (lost) takes its watch with it
             saman::lock(&me.progress).remove(&id);
