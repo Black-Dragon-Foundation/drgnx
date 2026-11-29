@@ -9,7 +9,7 @@
 //! uses the workspace's proptest without a new dependency.
 
 use einherjar::session::life::{
-    AfterExit, AgentExit, Effect, EndReason, Event, Hold, Holds, LaunchFail, Life, Policy,
+    AfterExit, AgentExit, Effect, EndReason, Event, Hold, Holds, How, LaunchFail, Life, Policy,
     RELAUNCH_WINDOW, ResumeCause, Row, Source, Stamp, SwapKind, WaitsOn, core_of, process, restart,
     transition, waiting_on,
 };
@@ -51,11 +51,22 @@ enum Op {
     Wake,
     Resume,
     LaunchOk,
+    /// The launch under way fails: 0 refused (retried), 1 its profile gone, 2 the recorded conversation cannot be
+    /// restored (the next attempt is a fresh one).
     LaunchFail {
-        profile_gone: bool,
+        kind: u8,
     },
     Detach,
     Reattach,
+    /// A rewind: the swap's cut and the new conversation's launch.
+    Rewind,
+    /// A job the session started runs.
+    JobStart,
+    /// A late event of the process of a past epoch (WHICH of them, EV kind): the cut turn's answer, a tool call's end.
+    Late {
+        which: u8,
+        ev: u8,
+    },
     LockBroken,
     /// A launch under way is told something first (a fork's summary, held when HOLD).
     Told {
@@ -87,9 +98,12 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::Wake),
         1 => Just(Op::Resume),
         3 => Just(Op::LaunchOk),
-        1 => any::<bool>().prop_map(|profile_gone| Op::LaunchFail { profile_gone }),
+        1 => (0u8..3).prop_map(|kind| Op::LaunchFail { kind }),
         1 => Just(Op::Detach),
         1 => Just(Op::Reattach),
+        2 => Just(Op::Rewind),
+        2 => Just(Op::JobStart),
+        3 => (any::<u8>(), 0u8..4).prop_map(|(which, ev)| Op::Late { which, ev }),
         1 => Just(Op::LockBroken),
         1 => any::<bool>().prop_map(|hold| Op::Told { hold }),
         1 => Just(Op::Stale),
@@ -144,10 +158,12 @@ fn delivery_op() -> impl Strategy<Value = Op> {
             .prop_map(|(code, signal)| Op::Exit { code, signal }),
         1 => Just(Op::Restart),
         3 => Just(Op::LaunchOk),
-        2 => any::<bool>().prop_map(|profile_gone| Op::LaunchFail { profile_gone }),
+        2 => (0u8..3).prop_map(|kind| Op::LaunchFail { kind }),
         3 => Just(Op::Sending),
         2 => Just(Op::Written),
         3 => Just(Op::Answer { cancelled: false, jobs: false }),
+        2 => Just(Op::Rewind),
+        2 => (any::<u8>(), 0u8..4).prop_map(|(which, ev)| Op::Late { which, ev }),
         1 => Just(Op::Resume),
         1 => (0u32..60_000).prop_map(Op::Tick),
         1 => Just(Op::FireTimers),
@@ -215,6 +231,10 @@ struct Model {
     launching: Option<u64>,
     /// The epoch whose process runs.
     running: Option<u64>,
+    /// The epochs whose process ran (late events of them reach the session).
+    past: Vec<u64>,
+    /// The session's MCP socket: open from the start, released only by the session's end.
+    socket_open: bool,
     /// Exits the shell feeds next (a kill it did).
     exits: Vec<AgentExit>,
     jobs: u32,
@@ -245,6 +265,8 @@ impl Model {
             timers: Vec::new(),
             launching: Some(1),
             running: None,
+            past: Vec::new(),
+            socket_open: true,
             exits: Vec::new(),
             jobs: 0,
             process_gone: 0,
@@ -312,13 +334,17 @@ impl Model {
                 }
                 Effect::Install { epoch } => {
                     self.running = Some(epoch);
+                    self.past.push(epoch);
                     self.processes += 1;
                 }
                 Effect::ProcessGone => {
                     self.process_gone += 1;
                     self.running = None;
                 }
-                Effect::SessionEnd(_) => self.session_end += 1,
+                Effect::SessionEnd(_) => {
+                    self.session_end += 1;
+                    self.socket_open = false;
+                }
                 Effect::Arm { at, timer } => self.timers.push((at, Event::Due(timer))),
                 Effect::Turn(TurnEffect::ArmStopDeadline { turn }) => self.timers.push((
                     self.now + 2000,
@@ -463,19 +489,114 @@ impl Model {
                 Some(epoch) => self.apply(Event::Launched { epoch }),
                 None => Ok(()),
             },
-            Op::LaunchFail { profile_gone } => match self.launching.take() {
+            Op::LaunchFail { kind } => match self.launching.take() {
                 Some(epoch) => {
-                    let why = if profile_gone {
-                        LaunchFail::ProfileGone { name: "p".into() }
-                    } else {
-                        LaunchFail::Refused { why: "no".into() }
+                    let why = match kind {
+                        0 => LaunchFail::Refused { why: "no".into() },
+                        1 => LaunchFail::ProfileGone { name: "p".into() },
+                        _ => LaunchFail::Unrestorable {
+                            why: "no such conversation".into(),
+                            notice: "[restarted]".into(),
+                        },
                     };
-                    self.apply(Event::LaunchFailed { epoch, why })
+                    let unrestorable = kind == 2;
+                    let resume = matches!(
+                        self.row.life,
+                        Life::Resuming {
+                            how: How::Resume,
+                            ..
+                        }
+                    );
+                    self.apply(Event::LaunchFailed { epoch, why })?;
+                    // the fallback is a step, not a retry: the next attempt is launched at once, as a fresh start
+                    if unrestorable && resume && self.launching.is_none() && !self.ended() {
+                        return Err(format!(
+                            "an unrestorable resume started no new attempt: {:?}",
+                            self.row.life
+                        ));
+                    }
+                    Ok(())
                 }
                 None => Ok(()),
             },
             Op::Detach => self.apply(Event::Detach(SwapKind::Rewind)),
-            Op::Reattach => self.apply(Event::Reattach),
+            Op::Reattach => {
+                self.apply(Event::Reattach)?;
+                // the old conversation is gone, and with it the holds bound to it
+                if matches!(self.row.life, Life::Resuming { .. })
+                    && self.row.holds.iter().any(|h| {
+                        matches!(
+                            h,
+                            Hold::Pausing {
+                                source: Source::Revert | Source::Move
+                            } | Hold::Held {
+                                source: Source::Revert | Source::Move
+                            }
+                        )
+                    })
+                {
+                    return Err(format!(
+                        "a swap kept the holds of its old conversation: {:?}",
+                        self.row.holds
+                    ));
+                }
+                Ok(())
+            }
+            Op::Rewind => {
+                self.apply(Event::Detach(SwapKind::Rewind))?;
+                self.apply(Event::Reattach)
+            }
+            Op::JobStart => {
+                self.jobs += 1;
+                self.apply(Event::JobsRunning)
+            }
+            Op::Late { which, ev } => {
+                // an epoch whose process is gone: neither the row nor the core moves
+                let gone: Vec<u64> = self
+                    .past
+                    .iter()
+                    .copied()
+                    .filter(|e| Some(*e) != process(&self.row.life))
+                    .collect();
+                if gone.is_empty() {
+                    return Ok(());
+                }
+                let epoch = gone[usize::from(which) % gone.len()];
+                let ev = match ev {
+                    0 => TurnEvent::ToolCompleted,
+                    1 => TurnEvent::PromptDone {
+                        turn,
+                        cancelled: true,
+                        jobs: false,
+                    },
+                    2 => TurnEvent::PromptDone {
+                        turn,
+                        cancelled: false,
+                        jobs: false,
+                    },
+                    _ => TurnEvent::PromptFailed {
+                        turn,
+                        closed: false,
+                        jobs: false,
+                    },
+                };
+                let key = |m: &Model| {
+                    (
+                        m.row.rev,
+                        m.row.life.clone(),
+                        m.row.holds.clone(),
+                        m.row.queue.clone(),
+                        m.core.status(),
+                        m.core.turn(),
+                    )
+                };
+                let before = key(self);
+                self.apply(Event::Proc { epoch, ev })?;
+                if key(self) != before {
+                    return Err(format!("a late event of epoch {epoch} changed the session"));
+                }
+                Ok(())
+            }
             Op::LockBroken => self.apply(Event::LockBroken("mode".into())),
             Op::Told { hold } => self.apply(Event::Told {
                 item: Some(item("told", Origin::Hub, None)),
@@ -565,6 +686,37 @@ impl Model {
                 }
                 _ => {}
             }
+        }
+        // 3b. no hold that nothing can lift: a source pauses a turn only while one runs (its end makes the hold the
+        // owner's to lift), and the session's MCP socket is open until its end and released by it only
+        if self
+            .row
+            .holds
+            .iter()
+            .any(|h| matches!(h, Hold::Pausing { .. }))
+            && self.core.status() != SessionStatus::Busy
+        {
+            return Err(format!(
+                "{:?} pauses a turn that does not run ({life:?})",
+                self.row.holds
+            ));
+        }
+        if self.socket_open == self.ended() {
+            return Err(format!(
+                "the socket is {} while the session is {life:?}",
+                if self.socket_open { "open" } else { "released" }
+            ));
+        }
+        // a launch is under way exactly while the row waits on one
+        let waits_on_launch = matches!(
+            life,
+            Life::Starting { .. } | Life::Resuming { retry_at: None, .. }
+        );
+        if waits_on_launch != self.launching.is_some() {
+            return Err(format!(
+                "{life:?} with the launch under way {:?}",
+                self.launching
+            ));
         }
         // 4. one launch at a time (checked as effects come), and the relaunch limit in its window
         let recent = self
