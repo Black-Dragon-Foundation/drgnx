@@ -36,6 +36,7 @@ fn the_old_defaults_convert_to_the_new_defaults() {
         ".work.only-user-closes",
         ".work.integration-branches",
         ".work.flake-proof-runs",
+        ".search.rerank",
     ] {
         shipped.remove(k);
     }

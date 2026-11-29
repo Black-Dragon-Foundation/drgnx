@@ -727,12 +727,10 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
             assert!(st.success(), "git {args:?}");
         };
         git(&["init", "-q", "-b", "main"]);
-        let long: String = (0..60)
-            .map(|i| format!("(defun long-fn-{i} () \"Doc of {i}.\" {i})\n\n"))
-            .collect();
-        ratatoskr::fsio::write(root.join("long.el"), long).unwrap();
+        // the project opens (and may chunk what is there) before the tokens are set: the long file comes after
+        ratatoskr::fsio::write(root.join("small.el"), "(defun small () 1)\n").unwrap();
         git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "one long file"]);
+        git(&["commit", "-q", "-m", "a small file"]);
         let p = Project::open(ProjectSpec {
             root: root.clone(),
             state: state.path().to_path_buf(),
@@ -747,6 +745,12 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
         .await
         .unwrap();
         p.set_token_count(Some(std::sync::Arc::new(PoolTokens(pool))));
+        let long: String = (0..60)
+            .map(|i| format!("(defun long-fn-{i} () \"Doc of {i}.\" {i})\n\n"))
+            .collect();
+        ratatoskr::fsio::write(root.join("long.el"), long).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one long file"]);
         p.refresh_now().await.unwrap();
         let texts: Vec<String> = p
             .store()
