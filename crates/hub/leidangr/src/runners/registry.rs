@@ -292,6 +292,43 @@ pub struct Registry {
     busy: tokio::sync::Mutex<()>,
     /// Why a runner still runs an older bundle than the hub's: its last link's copy failed, and why (by name).
     stale: Mutex<BTreeMap<String, String>>,
+    /// Where each runner's bundle copy stands while one runs (by name): written only by [`Registry::copy_bundle`],
+    /// through [`CopyEnds`], which removes the entry however the copy ends (done, failed, or the call dropped).
+    copying: Mutex<BTreeMap<String, Copying>>,
+}
+
+/// Where a bundle copy stands: the file it is copying (1-based) of all of them, and the bytes of the files already in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Copying {
+    file: usize,
+    files: usize,
+    sent: u64,
+    total: u64,
+}
+
+impl Copying {
+    /// What the runner's row says of it, for example `copying the bundle (2 of 3, 41 MB of 120 MB)`.
+    fn say(&self) -> String {
+        format!(
+            "copying the bundle ({} of {}, {} MB of {} MB)",
+            self.file,
+            self.files,
+            self.sent / 1_000_000,
+            self.total / 1_000_000
+        )
+    }
+}
+
+/// Ends runner NAME's copy state when its copy ends, however it ends.
+struct CopyEnds<'a> {
+    copying: &'a Mutex<BTreeMap<String, Copying>>,
+    name: String,
+}
+
+impl Drop for CopyEnds<'_> {
+    fn drop(&mut self) {
+        saman::lock(self.copying).remove(&self.name);
+    }
 }
 
 /// What a command printed, and how it ended.
@@ -564,6 +601,7 @@ impl Registry {
             cfg,
             busy: tokio::sync::Mutex::new(()),
             stale: Mutex::default(),
+            copying: Mutex::default(),
         }
     }
 
@@ -862,7 +900,31 @@ impl Registry {
         } else {
             ("sha256sum -c -", String::new())
         };
+        // the files the hub has, with their sizes: what the runner's row says of the copy while it runs
+        let mut present: Vec<(&str, u64)> = Vec::new();
         for &file in files {
+            if file == "sleipnir" {
+                present.push((file, sleipnir.len() as u64));
+            } else if let Ok(m) = tokio::fs::metadata(dir.join(file)).await {
+                present.push((file, m.len()));
+            }
+        }
+        let total: u64 = present.iter().map(|&(_, n)| n).sum();
+        let _ends = CopyEnds {
+            copying: &self.copying,
+            name: cfg.name.clone(),
+        };
+        let mut sent = 0;
+        for (i, &(file, size)) in present.iter().enumerate() {
+            saman::lock(&self.copying).insert(
+                cfg.name.clone(),
+                Copying {
+                    file: i + 1,
+                    files: present.len(),
+                    sent,
+                    total,
+                },
+            );
             let bytes = if file == "sleipnir" {
                 sleipnir.clone()
             } else {
@@ -881,6 +943,7 @@ impl Registry {
             );
             // exactly LEN bytes are read, so the copy never waits for the end of the input
             self.sh_ok(cfg, &script, &bytes, LONG).await?;
+            sent += size;
         }
         Ok(bundle)
     }
@@ -907,6 +970,11 @@ impl Registry {
         // a new bundle has passed no check: no job goes there until its canary passes
         self.cfg.queue.set_unproven(&rec.name);
         Ok(Some(new))
+    }
+
+    /// Where NAME's bundle copy stands, as its row says it (none: no copy runs).
+    fn copy_state(&self, name: &str) -> Option<String> {
+        saman::lock(&self.copying).get(name).map(Copying::say)
     }
 
     /// Why NAME runs an older bundle than the hub's, for its row (none: it runs the hub's).
@@ -1368,6 +1436,8 @@ impl Registry {
             Some(row) => (row.state, row.strikes, row.last, row.checked),
             None => ("not connected".to_string(), 0, None, None),
         };
+        // a bundle copy in progress is the runner's state: the link is not up until it ends
+        let state = self.copy_state(&r.name).unwrap_or(state);
         // the last passing health check, as the job store keeps the runner's health
         let checked = passed.map(|t| t as f64);
         let jobs = self.cfg.queue.runner_jobs(&r.name);
@@ -1421,8 +1491,14 @@ impl Registry {
     }
 
     /// NAME's health check now: a Mac's toolchains installed again (any new pin), linked again when its link is gone,
-    /// then the queue's check at its next tick.
+    /// then the queue's check at its next tick. While the runner's bundle is being copied it answers at once with where
+    /// the copy stands, without the lock: the copy holds the runner's sessions, so a check could do nothing there, and
+    /// only `upgrade` (which changes the bundle too) waits for it.
     pub async fn check(&self, name: &str) -> Result<wire::Runner, RegError> {
+        if self.copy_state(name).is_some() {
+            let rec = self.record(name).await?;
+            return self.view(&rec).await;
+        }
         let _g = self.busy.lock().await;
         let rec = self.record(name).await?;
         // the sessions are free for one command only while serve isn't running on them (a Mac's attempts outlive
