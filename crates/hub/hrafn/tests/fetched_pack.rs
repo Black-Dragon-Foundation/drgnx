@@ -95,6 +95,35 @@ fn dead(set: &ParserSet) -> Vec<(String, Unavailable)> {
         .collect()
 }
 
+/// The row of the Hrafn state design: two sets that hold a pack of the same name each own its worker. One set's pack dies
+/// and the other's keeps chunking; the dead one is not revived by the other's answers and ends without touching it.
+#[test]
+fn fetched_packs_of_two_sets_do_not_meet() {
+    use hrafn::chunk::worker::WorkerError;
+    let (text, path) = ("class C { void M() {} }\n", "src/C.xcs");
+    let live = ParserSet::build(grammars(), vec![fetched()], Arc::new(InProcess));
+    let ended = ParserSet::build(grammars(), vec![fetched()], Arc::new(Refuses));
+    let chunk = |set: &ParserSet| {
+        set.fetched("csharpx")
+            .expect("the set holds the pack")
+            .chunk(path, false, text, BUDGET)
+    };
+    assert!(chunk(&live).is_ok());
+    assert!(matches!(chunk(&ended), Err(WorkerError::Dead(_))));
+    // each answer is its own set's: the live set's answer does not revive the other, the other's death does not end it
+    for _ in 0..3 {
+        assert!(chunk(&live).is_ok());
+        assert!(matches!(chunk(&ended), Err(WorkerError::Dead(_))));
+    }
+    assert!(dead(&live).is_empty());
+    assert_eq!(dead(&ended).len(), 1);
+    // the same pack, the same stamp: nothing in it names the set
+    assert_eq!(live.stamp(), ended.stamp());
+    drop(ended);
+    assert!(chunk(&live).is_ok());
+    assert!(dead(&live).is_empty());
+}
+
 #[test]
 fn a_fetched_packs_files_are_chunked_by_its_worker_and_read_as_text_when_it_cannot_run() {
     let text = "namespace N { class Cache { void Put(int k) {} } }\n";
