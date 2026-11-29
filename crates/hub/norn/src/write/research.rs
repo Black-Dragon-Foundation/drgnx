@@ -532,6 +532,8 @@ pub struct FindingFields {
     pub number: Option<u32>,
     pub supports: Vec<String>,
     pub contradicts: Vec<String>,
+    /// The specs, decisions, rulings and memories that rest on this finding (`rests_on` links to it).
+    pub for_records: Vec<String>,
     /// `extracted` for a claim the adoption took from a file.
     pub read_how: ReadHow,
 }
@@ -644,6 +646,17 @@ pub fn finding_add(
                 })?;
             recorded::link(tx, n, kind, e.n, Origin::Recorded, None)?;
         }
+    }
+    for rec in &f.for_records {
+        let e = entity::by_id(tx.sql(), rec)?
+            .filter(|e| {
+                e.retired_tx.is_none() && crate::kinds::link_allowed("rests_on", &e.kind, "finding")
+            })
+            .ok_or_else(|| Refused::BadTarget {
+                what: "spec, decision, ruling or memory",
+                id: rec.clone(),
+            })?;
+        recorded::link(tx, e.n, "rests_on", n, Origin::Recorded, None)?;
     }
     Ok(id)
 }

@@ -270,6 +270,12 @@ impl From<urdr::SqliteError> for Refused {
     }
 }
 
+impl From<Refused> for crate::store::CoordError {
+    fn from(r: Refused) -> Self {
+        crate::store::CoordError::from(WriteError::from(r))
+    }
+}
+
 impl From<Refused> for WriteError {
     fn from(r: Refused) -> Self {
         match r {

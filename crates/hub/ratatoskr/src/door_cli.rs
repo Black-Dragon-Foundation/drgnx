@@ -70,7 +70,13 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr flake list [--json]\n\
     \x20      ratatoskr flake own TEST OWNER [--json]\n\
     \x20      ratatoskr flake fixed TEST COMMIT [--json]\n\
-    \x20      ratatoskr flake wontfix TEST REASON [--json]";
+    \x20      ratatoskr flake wontfix TEST REASON [--json]\n\
+    \x20      ratatoskr memory list [--json]\n\
+    \x20      ratatoskr memory candidates [--json]\n\
+    \x20      ratatoskr memory show ID [--json]\n\
+    \x20      ratatoskr memory forget ID REASON [--json]\n\
+    \x20      ratatoskr memory confirm ID [--json]\n\
+    \x20      ratatoskr memory check [--recall FILE] [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DoorCommand {
@@ -210,6 +216,27 @@ pub enum Sub {
         test: String,
         reason: String,
     },
+    /// The memories, or only the candidates waiting for the user (`memory/read list`).
+    MemoryList {
+        candidates: bool,
+    },
+    /// One memory (`memory/read show`).
+    MemoryShow {
+        id: String,
+    },
+    /// A memory forgotten, or a candidate dropped, with why (`memory/write forget`).
+    MemoryForget {
+        id: String,
+        reason: String,
+    },
+    /// A candidate confirmed (`memory/write confirm`).
+    MemoryConfirm {
+        id: String,
+    },
+    /// The weekly check now, with the recall set at FILE when given (`memory/read check`).
+    MemoryCheck {
+        recall: Option<String>,
+    },
 }
 
 /// P as an absolute path (from the folder the command runs in), with `.` and `..` left to the hub.
@@ -287,6 +314,10 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             Long(name @ ("task" | "waits-for" | "repo")) if group == "queue" => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
+            Long("recall") if group == "memory" => opts.push((
+                "recall".to_owned(),
+                p.value().map_err(e)?.string().map_err(e)?,
+            )),
             Long("plan") if group == "lane" => opts.push((
                 "plan".to_owned(),
                 p.value().map_err(e)?.string().map_err(e)?,
@@ -437,6 +468,19 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
         ("flake", ["wontfix", test, reason]) => Sub::FlakeWontfix {
             test: (*test).into(),
             reason: (*reason).into(),
+        },
+        ("memory", ["list"]) => Sub::MemoryList { candidates: false },
+        ("memory", ["candidates"]) => Sub::MemoryList { candidates: true },
+        ("memory", ["show", id]) => Sub::MemoryShow { id: (*id).into() },
+        ("memory", ["forget", id, reason]) => Sub::MemoryForget {
+            id: (*id).into(),
+            reason: (*reason).into(),
+        },
+        ("memory", ["confirm", id]) => Sub::MemoryConfirm { id: (*id).into() },
+        ("memory", ["check"]) => Sub::MemoryCheck {
+            recall: take_opt(&mut opts, "recall")
+                .map(|f| absolute(&f))
+                .transpose()?,
         },
         ("records", ["resolve", id]) => match keep.take().as_deref() {
             Some(k @ ("file" | "graph")) => Sub::RecordsResolve {
@@ -965,6 +1009,88 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
                 json!({"op": "wontfix", "test": test, "reason": reason}),
             )?;
             Ok((format!("{test}: won't fix ({reason})\n"), a, true))
+        }
+        Sub::MemoryList { candidates } => {
+            let a = hub(
+                "memory/read",
+                json!({"op": "list", "candidates": candidates}),
+            )?;
+            let mut out = String::new();
+            for m in a["rows"].as_array().into_iter().flatten() {
+                let word = |k: &str| m[k].as_str().unwrap_or("");
+                out.push_str(&format!(
+                    "{}  {}  {}  {}  {}\n",
+                    m["state"].as_str().unwrap_or(word("status")),
+                    word("authority"),
+                    word("id"),
+                    word("name"),
+                    word("description")
+                ));
+            }
+            if out.is_empty() {
+                out.push_str(if *candidates {
+                    "no candidates waiting\n"
+                } else {
+                    "no memories\n"
+                });
+            }
+            Ok((out, a, true))
+        }
+        Sub::MemoryShow { id } => {
+            let a = hub("memory/read", json!({"op": "show", "id": id}))?;
+            let row = a["rows"].get(0).cloned().unwrap_or(Value::Null);
+            let mut text = format!(
+                "{}\nstate: {}\nauthority: {}\n\n{}\n",
+                row["name"].as_str().unwrap_or(id),
+                row["state"].as_str().unwrap_or("?"),
+                row["authority"].as_str().unwrap_or("?"),
+                row["body"].as_str().unwrap_or("")
+            );
+            if let Some(w) = row["why"].as_str() {
+                text.push_str(&format!("\nWhy: {w}\n"));
+            }
+            Ok((text, a, true))
+        }
+        Sub::MemoryForget { id, reason } => {
+            let a = hub(
+                "memory/write",
+                json!({"op": "forget", "id": id, "reason": reason}),
+            )?;
+            Ok((
+                format!("{id}: {}\n", a["state"].as_str().unwrap_or("forgotten")),
+                a,
+                true,
+            ))
+        }
+        Sub::MemoryConfirm { id } => {
+            let a = hub("memory/write", json!({"op": "confirm", "id": id}))?;
+            Ok((
+                format!("{id}: {}\n", a["state"].as_str().unwrap_or("active")),
+                a,
+                true,
+            ))
+        }
+        Sub::MemoryCheck { recall } => {
+            let mut p = json!({"op": "check"});
+            if let Some(f) = recall {
+                p["recall"] = json!(f);
+            }
+            let a = hub("memory/read", p)?;
+            let mut out = String::new();
+            for r in a["rows"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    "{}: {}\n",
+                    r["id"].as_str().unwrap_or("?"),
+                    r["finding"].as_str().unwrap_or("")
+                ));
+            }
+            if out.is_empty() {
+                out.push_str("nothing is stale\n");
+            }
+            if let Some(r) = a["recall_at_5"].as_f64() {
+                out.push_str(&format!("recall@5: {r:.2}\n"));
+            }
+            Ok((out, a, true))
         }
     }
 }

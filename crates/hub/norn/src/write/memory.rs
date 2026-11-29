@@ -221,7 +221,8 @@ pub fn memory_id(scope: &Scope, name: &str) -> String {
     format!("memory:{}", hex12(&format!("{}\n{name}", scope.as_text())))
 }
 
-fn hex12(text: &str) -> String {
+/// 12 hex digits of TEXT's hash: the tail of a record's id.
+pub fn hex12(text: &str) -> String {
     use sha1::{Digest, Sha1};
     Sha1::digest(text)
         .iter()

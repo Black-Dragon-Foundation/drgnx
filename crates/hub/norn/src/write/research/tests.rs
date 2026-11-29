@@ -162,6 +162,7 @@ fn a_finding_cites_its_source_and_is_found_in_its_research() {
         number: Some(1),
         supports: Vec::new(),
         contradicts: Vec::new(),
+        for_records: Vec::new(),
         read_how: ReadHow::FirstHand,
     };
     let id = as_(&mut fx, &a, |tx| finding_add(tx, f.clone(), &a, true)).unwrap();
@@ -195,6 +196,7 @@ fn a_finding_that_leans_on_context_or_names_no_source_is_refused() {
         number: None,
         supports: Vec::new(),
         contradicts: Vec::new(),
+        for_records: Vec::new(),
         read_how: ReadHow::FirstHand,
     };
     let got = as_(&mut fx, &a, |tx| finding_add(tx, lean.clone(), &a, true));

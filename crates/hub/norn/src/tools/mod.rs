@@ -24,6 +24,7 @@ pub mod job;
 pub mod jobs;
 pub mod lanes;
 pub mod manager;
+pub mod memory;
 pub mod pair;
 pub mod plan;
 pub mod procedure;
@@ -32,6 +33,7 @@ pub mod read;
 pub mod records;
 pub mod report;
 pub mod reports;
+pub mod research;
 pub mod settings;
 pub mod tracker;
 
@@ -271,6 +273,17 @@ pub trait Hub: Send + Sync {
         Box::pin(async { Err("the lane brief is the hub's: none here".to_string()) })
     }
 
+    /// The memory layer's reads that need Hrafn (`memory_recall`, `research_recall`, `memory_brief`), asked as OP with
+    /// ARGS for the caller working in HOME: the answer's text, or the refusal's. The default (no hub): none.
+    fn memory_op(
+        &self,
+        _op: &str,
+        _args: serde_json::Value,
+        _home: Option<PathBuf>,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async { Err("recall is the hub's: none here".to_string()) })
+    }
+
     /// A card a tool made or changed, as the `card` event the editors get (`{id, kind, title, state, data}`).  The
     /// default (no editors): nothing.
     fn card_event(&self, _event: serde_json::Value) {}
@@ -436,11 +449,30 @@ pub const OUTSIDE_WORK_TOOLS: &[&str] = &[
     "flake_read",
 ];
 
+/// The memory and research area's slice (§5.12, §5.15): memories, recaps, dead ends, entities, research, findings and
+/// sources.
+pub const OUTSIDE_MEMORY_TOOLS: &[&str] = &[
+    "memory_write",
+    "memory_forget",
+    "memory_read",
+    "recap_write",
+    "dead_end_add",
+    "entity_write",
+    "memory_recall",
+    "research_recall",
+    "why",
+    "source_add",
+    "research_write",
+    "finding_add",
+];
+
 /// Every tool name a bound outside agent gets on top of [`tools`]: the concatenation of each area's slice
-/// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`]; an area adds its own slice and one line here).
+/// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`], [`OUTSIDE_MEMORY_TOOLS`]; an area adds its own slice and one line
+/// here).
 pub fn outside_tool_names() -> Vec<&'static str> {
     let mut all = OUTSIDE_RECORD_TOOLS.to_vec();
     all.extend(OUTSIDE_WORK_TOOLS);
+    all.extend(OUTSIDE_MEMORY_TOOLS);
     all
 }
 
