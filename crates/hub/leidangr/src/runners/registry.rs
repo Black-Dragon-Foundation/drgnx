@@ -2167,63 +2167,152 @@ mod tests {
         })
     }
 
+    /// A rig whose hub bundle has all three files (`sleipnir` 2 MB, `drgnx-key` and the px 1 MB each) and whose copy
+    /// commands each wait for a place in GATE: the start's copy of a bundle that takes its time.
+    async fn rig_copying(gate: Arc<tokio::sync::Semaphore>) -> Rig {
+        let sleipnir = vec![7u8; 2_000_000];
+        let r = rig_gated(Some(&sleipnir[..]), None, Some(gate)).await;
+        with_choices(&r).await;
+        for file in ["drgnx-key", "drgnx-px-x86_64-linux-musl"] {
+            eitri::replace_file(
+                &r._dir.path().join("x86_64").join(file),
+                &vec![1u8; 1_000_000],
+            )
+            .unwrap();
+        }
+        r
+    }
+
+    /// START (the hub's start task) polled, a count of executor turns and never a clock, until the copy has opened its
+    /// N-th command (each holds the runner's sessions until its gate place comes).
+    async fn until_copy_command<S: std::future::Future<Output = ()> + Unpin>(
+        start: &mut S,
+        r: &Rig,
+        n: usize,
+    ) {
+        for _ in 0..10_000 {
+            if saman::lock(&r.opened)
+                .iter()
+                .filter(|c| c[0] == "sh")
+                .count()
+                >= n
+            {
+                return;
+            }
+            tokio::select! {
+                biased;
+                () = &mut *start => panic!("the start ended before its copy command {n} opened"),
+                () = tokio::task::yield_now() => {}
+            }
+        }
+        panic!("the start's copy command {n} never opened");
+    }
+
+    /// A `check` of r1 while START's copy holds the sessions: its answer, given within a bound of executor turns (the
+    /// start polled meanwhile, as the hub's task is). None: it was still waiting.
+    async fn check_while_copying<S: std::future::Future<Output = ()> + Unpin>(
+        start: &mut S,
+        r: &Rig,
+    ) -> Option<Result<wire::Runner, RegError>> {
+        let check = r.reg.check("r1");
+        tokio::pin!(check);
+        for _ in 0..500 {
+            tokio::select! {
+                biased;
+                answer = &mut check => return Some(answer),
+                () = &mut *start => panic!("the start ended with its copy held"),
+                () = tokio::task::yield_now() => {}
+            }
+        }
+        None
+    }
+
     // [D] (the org hub's real-path rerun, 2026-11-29: `runner check desktop` answered "sessions are open already" for
-    // minutes after the start): the link at the hub's start is one change at a time like any other: a `check` that
-    // arrives while its bundle is being copied waits for it and then finds the runner linked, never refused for the
-    // sessions the copy holds
+    // minutes after the start; item 11, the user: "queue it after the switch"): a `check` that arrives while the start
+    // copies the bundle answers at once with where the copy stands, never waiting for it and never refused, and the
+    // answer changes as the copy goes on; once the copy ends the state is the link's own
     #[test]
-    fn a_check_during_the_starts_bundle_copy_waits_for_it_and_is_not_refused() {
+    fn a_check_during_the_starts_bundle_copy_answers_at_once_with_the_copy_state() {
         saman::block_on_current(async move {
             let gate = Arc::new(tokio::sync::Semaphore::new(0));
-            let r = rig_gated(Some(b"the new sleipnir"), None, Some(gate.clone())).await;
-            with_choices(&r).await;
-            let start = r.reg.connect_all();
-            tokio::pin!(start);
-            // every wait below is a count of executor turns, never a clock: the copy's command is open and holds the
-            // sessions (the start is polled meanwhile, as the hub's task would be)
-            let mut turns = 0;
-            while !saman::lock(&r.opened).iter().any(|c| c[0] == "sh") {
-                turns += 1;
-                assert!(turns < 10_000, "the start's copy never began");
-                tokio::select! {
-                    biased;
-                    () = &mut start => panic!("the start ended before its copy began"),
-                    () = tokio::task::yield_now() => {}
-                }
-            }
-            let check = r.reg.check("r1");
-            tokio::pin!(check);
-            // the check is read as a state: still waiting while the copy holds the sessions (a refusal is an answer)
-            for _ in 0..500 {
-                tokio::select! {
-                    biased;
-                    answer = &mut check => panic!("the check answered while the copy held the sessions: {answer:?}"),
-                    () = &mut start => panic!("the start ended with its copy held"),
-                    () = tokio::task::yield_now() => {}
-                }
-            }
-            // the copy ends: both finish, the check linked (not refused)
+            let r = rig_copying(gate.clone()).await;
+            let mut start = Box::pin(r.reg.connect_all());
+            until_copy_command(&mut start, &r, 1).await;
+            let row = check_while_copying(&mut start, &r)
+                .await
+                .expect("the check waited for the copy")
+                .expect("the check was refused during the copy");
+            assert_eq!(row.state, "copying the bundle (1 of 3, 0 MB of 4 MB)");
+            // the first file is in: the second is on its way, and the list says the same
+            gate.add_permits(1);
+            until_copy_command(&mut start, &r, 2).await;
+            let row = check_while_copying(&mut start, &r)
+                .await
+                .expect("the check waited for the copy")
+                .expect("the check was refused during the copy");
+            assert_eq!(row.state, "copying the bundle (2 of 3, 2 MB of 4 MB)");
+            assert_eq!(state(&r.reg).await, row.state, "the list says it too");
+            // the copy ends: the start ends, the copy is recorded and the state is the link's own
             gate.add_permits(100);
-            let (mut started, mut checked) = (false, None);
             for _ in 0..20_000 {
-                if started && checked.is_some() {
-                    break;
-                }
                 tokio::select! {
                     biased;
-                    () = &mut start, if !started => started = true,
-                    answer = &mut check, if checked.is_none() => checked = Some(answer),
+                    () = &mut start => break,
                     () = tokio::task::yield_now() => {}
                 }
             }
-            assert!(started, "the start never ended after its copy was released");
-            let checked = checked.expect("the check never answered after the copy ended");
-            assert!(checked.is_ok(), "{checked:?}");
             assert_eq!(
                 stored(&r).await.bundle,
-                bundle_version(b"the new sleipnir"),
+                bundle_version(&vec![7u8; 2_000_000]),
                 "the start's copy was recorded"
             );
+            assert!(
+                !state(&r.reg).await.starts_with("copying"),
+                "the copy ended: {}",
+                state(&r.reg).await
+            );
+        })
+    }
+
+    // [D]: only `upgrade` waits for the copy (it changes the bundle, as the copy does); and a start that ends however
+    // it ends (here: dropped) leaves no copy state behind
+    #[test]
+    fn an_upgrade_waits_for_the_copy_and_a_dropped_start_ends_the_copy_state() {
+        saman::block_on_current(async move {
+            let gate = Arc::new(tokio::sync::Semaphore::new(0));
+            let r = rig_copying(gate.clone()).await;
+            let mut start = Box::pin(r.reg.connect_all());
+            until_copy_command(&mut start, &r, 1).await;
+            {
+                let upgrade = r.reg.upgrade("r1");
+                tokio::pin!(upgrade);
+                for _ in 0..500 {
+                    tokio::select! {
+                        biased;
+                        answer = &mut upgrade => panic!("the upgrade answered during the copy: {answer:?}"),
+                        () = &mut start => panic!("the start ended with its copy held"),
+                        () = tokio::task::yield_now() => {}
+                    }
+                }
+            }
+            drop(start);
+            assert!(
+                !state(&r.reg).await.starts_with("copying"),
+                "the dropped start left its copy state: {}",
+                state(&r.reg).await
+            );
+        })
+    }
+
+    // [D]: a copy that fails ends the copy state too: the runner is linked and ready on the bundle it has
+    #[test]
+    fn a_failed_copy_ends_the_copy_state() {
+        saman::block_on_current(async move {
+            let r = rig_with(Some(b"the new sleipnir"), Some("No space left on device")).await;
+            let rec = with_choices(&r).await;
+            r.reg.connect(&rec).await.unwrap();
+            until_ready(&r.q).await;
+            assert_eq!(state(&r.reg).await, "ready");
         })
     }
 
