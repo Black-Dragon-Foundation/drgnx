@@ -17,10 +17,7 @@ impl Queue {
         for e in &mut ends {
             for s in &mut e.stages {
                 if s.log.is_none() {
-                    let log = self.exec_root.join(&s.job).join("log");
-                    if log.exists() {
-                        s.log = Some(log.display().to_string());
-                    }
+                    s.log = self.job_log(&s.job);
                 }
             }
         }
@@ -44,6 +41,13 @@ impl Queue {
         }
         drop(st);
         ends
+    }
+
+    /// Job JOB's log file as the hub holds it, when there is one: what a stage's end names, read from the folder, never
+    /// kept.
+    fn job_log(&self, job: &str) -> Option<String> {
+        let log = self.exec_root.join(job).join("log");
+        log.exists().then(|| log.display().to_string())
     }
 
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
@@ -96,7 +100,7 @@ impl Queue {
                             .as_ref(),
                     ),
                     rc: Some(super::check::rc_text(s.verdict, None)),
-                    log: s.log.clone(),
+                    log: s.log.clone().or_else(|| self.job_log(&s.job)),
                 })
                 .collect(),
             ended: Some(e.clone()),
