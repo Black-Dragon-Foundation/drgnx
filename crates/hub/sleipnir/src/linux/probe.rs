@@ -202,8 +202,8 @@ impl Probe {
         let path = self.folder.join(TEST_MACHINE);
         let text = match eitri::read_string(std::path::Path::new(&path), eitri::SMALL_FILE) {
             Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(m),
-            Err(e) => return Err(e),
+            Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(m),
+            Err(e) => return Err(e.into()),
         };
         let f: Facts = serde_json::from_str(&text).map_err(|e| {
             io::Error::new(
