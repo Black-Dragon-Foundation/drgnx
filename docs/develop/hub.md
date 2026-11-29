@@ -627,7 +627,7 @@ worth nothing on another connection, because each connection's challenge differs
    - no proof leaves the class as it is (`service` on the main socket).
 4. The reply is `{proto: 1, proto_min: 1, drgnx_version, schema, records: 2, class, methods, runtime: {version,
    commit}, proof?}`. `drgnx_version` is the build commit, `schema` is work.db's `meta.schema` (Ratatoskr makes
-   or migrates the file before it serves, so 7 unless the file is newer, or older and its migration failed), and `methods` names every method of the registry. `proof` is the hub's own, `HMAC-SHA256(cap,
+   the file, or makes it again when it has another schema, before it serves: always 20), and `methods` names every method of the registry. `proof` is the hub's own, `HMAC-SHA256(cap,
    "drgnx-hub hub " + nonce + " " + HUB_NONCE)`. It is sent only after a valid client proof.
 
 A connection answers one `hello`: a second one is `proto` "hello was already answered on this connection", whatever
@@ -644,23 +644,17 @@ is given `s/SID` alone. The per-session sockets of later phases (`mcp.sock`, `se
 the same directory.
 
 **The store at start.** Before it serves anything the hub opens `<data>/work.db` with the graph writer and
-`norn::migrate7`'s opening rule ([store.md](store.md#migration-from-schema-6-task-11)), and waits for its answer: a
-missing file is made at the current schema (`norn::store::SCHEMA`, 19), a schema-6 one is copied to
-`<data>/backup/work-pre7-<unix>.db`, checked, and migrated in one transaction, so the first request sees the current
-schema. A newer file (above it) makes the hub read-only; a
-file below 6, or a migration that failed, leaves the writer not ready (writes answer its text) and the hub serves
-the rest. A failed migration is not tried again until the hub restarts. The coordination writer
+`norn::schema::open_rule` ([store.md](store.md#one-schema-no-migrations-before-launch)), and waits for its answer: a
+missing file is made at the one schema (`norn::schema::SCHEMA`, 20), and a file of any other schema is deleted and made
+again (no copy; a new `instance` and a `reset` note in `kv`, which `status.store` and the doctor say), so the first
+request sees the current schema. The records are imported again from the docs. The coordination writer
 (`norn::store::CoordDb`) and the coordination tools' graph store run on the same file.
 
-**`work.db` read-only.** The front reads work.db through `urdr::open_readonly` on a thread of its own (`store.rs`).
-It reads `meta.schema` (schema 7's `meta` view over `kv`) at the start and every 2 s. While it is above this hub's 12,
-the hub is read-only: a method that writes is `schema`, and `status.read_only` is the schema.
+**`work.db` reads.** The front reads work.db through `urdr::open_readonly` on a thread of its own (`store.rs`), at the
+start and on each 2 s tick, and the hub knows no read-only mode: the file has the schema or it is made again.
 
-**Rolling back.** The way back from schema 7 is `drgnx hub stop`, then `ratatoskr store restore-pre7 --yes`: the
-newest pre-migration copy that checks is put back as `work.db`, and the schema-7 file is kept aside with its `-wal`
-and `-shm` as `work.db.schema7-<unix>`. Then install the drgnx from before the move to schema 7: its hub opens
-schema 6. `ratatoskr store migrate-check --db FILE --scratch DIR [--json]` migrates a copy and prints only counts
-(the dry run before a rollout).
+**No way back.** There is no pre-migration copy and no `store restore-pre7` or `store migrate-check`: before launch a
+store is disposable, and `graph/backup` (the daily copies) is the only copy.
 
 **`ratatoskr methods --json|--markdown`** prints the registry: `crates/hub/protocol/methods.json`'s content, or the table
 in [The registry](#the-registry-protocol-v1).
@@ -727,15 +721,15 @@ is no claim of zeroisation.
 **The front's writes.** The front writes work.db's coordination and job tables itself, through norn's writer
 (`crates/hub/ratatoskr/src/coord.rs`; [coordination.md](coordination.md#who-writes-what)): the editor's
 `cards/settle`, `messages/send`, `messages/mark`, `events/add` and `review/mark`. Each is
-decoded by the registry, written in one transaction and answered typed. A work.db that is not ready (below schema 6, or a migration that failed) is `internal` with the
-opening rule's text (the writer looks at the file once more first); a newer one is `schema`; a busy one `internal` "work.db is busy; retry" (a
+decoded by the registry, written in one transaction and answered typed. A work.db that is not ready (the opening rule failed) is `internal` with the
+opening rule's text (the writer looks at the file once more first); a busy one `internal` "work.db is busy; retry" (a
 `best_effort` event answers `{}`); a writer's refusal (a `seen` from the future, a review
 state) `invalid-params` with its text. `coord/notify`, from any
-class, wakes the `events` broadcast. `status` says `store: {schema, writer: ready | not-ready |
-read-only, writes, migrated_at?, failed?, wal_bytes?, last_backup?, backup_ok?, history_backup?, denied_in?}`: the
-writer's state from its opening rule's last answer, the transactions the front's methods committed since start, when the
-move from schema 6 committed, why a migration failed, the WAL's size, and the copies that still hold what the deny-list
-kept out of the migration (`last_backup` and `backup_ok` come with the daily backups; `history_backup` says whether the
+class, wakes the `events` broadcast. `status` says `store: {schema, writer: ready | not-ready,
+writes, instance?, reset?, failed?, wal_bytes?, last_backup?, backup_ok?, history_backup?}`: the
+writer's state from its opening rule's last answer, the transactions the front's methods committed since start, the
+file's instance, the note of the last reset ("schema A to B"), why the opening rule failed, the WAL's size
+(`last_backup` and `backup_ok` come with the daily backups; `history_backup` says whether the
 last night's copies of the edit histories were all good). `graph/backup` and the nightly timer also copy each
 project's `history.db` to `<data>/backup/history-<project>.db` (one copy each, replaced, never rotated) and answer
 `history: [{project, path, ok, bytes}]`; a failed one never fails the `work.db` copy.
