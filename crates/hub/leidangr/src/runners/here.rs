@@ -121,6 +121,9 @@ pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
 /// The in-process runner started for QUEUE: installed, linked and registered as the runner [`LOCAL`]. A supervisor
 /// starts it again when `serve` ends. Runs inside a tokio runtime.
 pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
+    // the runner's folder exists whatever the spec says of bundles: its probe reads the disk it stands on
+    std::fs::create_dir_all(&spec.root)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", spec.root.display())).with_source(e))?;
     let exe = install(&spec)?;
     let cfg = Config {
         root: spec.root,

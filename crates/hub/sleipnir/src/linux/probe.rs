@@ -108,7 +108,7 @@ impl Probe {
             cpu_some10: some("cpu")?,
             io_full10: self.pressure("io")?.full.map(|f| f.avg10).unwrap_or(0.0),
             app_mem_some10: match limits.psi.app_mem_some10 {
-                Some(_) => Some(self.app_pressure()?.some.avg10),
+                Some(_) => self.app_pressure()?.map(|p| p.some.avg10),
                 None => None,
             },
         };
@@ -240,11 +240,14 @@ impl Probe {
         )?)
     }
 
-    /// The pressure of the user's own work: `app.slice` under the user manager (a workstation's yardstick).
-    pub fn app_pressure(&self) -> io::Result<Pressure> {
-        parse_pressure(&crate::fsio::read_to_string(
-            self.manager.join("app.slice/memory.pressure"),
-        )?)
+    /// The pressure of the user's own work: `app.slice` under the user manager (a workstation's yardstick). None: this
+    /// host has no such slice (no user systemd, a container): there is no yardstick, which is no error.
+    pub fn app_pressure(&self) -> io::Result<Option<Pressure>> {
+        match crate::fsio::read_to_string(self.manager.join("app.slice/memory.pressure")) {
+            Ok(text) => parse_pressure(&text).map(Some),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// `/proc/sys/kernel/random/boot_id`.
