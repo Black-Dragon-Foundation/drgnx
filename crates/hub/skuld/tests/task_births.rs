@@ -4,8 +4,8 @@
 //! test-pattern: D (the workspace's own sources, read as text).
 //!
 //! Every `EntityNew { … }` in the production code of `norn`, `stjorn` and `ratatoskr` is checked by its `kind`:
-//! - `"task"` is built only by `norn::lifecycle::task::born` (the exit from none) and by the job's own tasks
-//!   (`norn::write::jobs::job_create`, a job's lifecycle);
+//! - `"task"` is built only by `norn::lifecycle::task::born` (the exit from none; a job's own tasks are born through
+//!   it too, `BirthFrom::Job`);
 //! - `"plan"` only by `norn::plan::write`;
 //! - a kind that is not a string literal (nor a `const` of one in the same file) is a site whose kinds come from
 //!   elsewhere: it is in [`VARIABLE`] with the reason it never holds `task` or `plan`, and that list only shrinks.
@@ -27,7 +27,6 @@ const CRATES: &[&str] = &["norn", "stjorn", "ratatoskr"];
 /// The one writer of each kind: (kind, file under `crates/hub/`, fn).
 const WRITERS: &[(&str, &str, &str)] = &[
     ("task", "norn/src/lifecycle/task.rs", "born"),
-    ("task", "norn/src/write/jobs.rs", "job_create"),
     ("plan", "norn/src/plan.rs", "write"),
 ];
 
@@ -44,9 +43,9 @@ const VARIABLE: &[(&str, &str, &str)] = &[
         "its callers pass the runner kinds (KINDS), huddle and always",
     ),
     (
-        "stjorn/src/records/structure.rs",
-        "create_piece",
-        "its `task` and `plan` arms birth through task::create and plan::write; this arm is every other kind",
+        "norn/src/recorded.rs",
+        "create",
+        "the records writer: it refuses a kind with a lifecycle (task, plan, lane, grant) before it makes the row",
     ),
 ];
 

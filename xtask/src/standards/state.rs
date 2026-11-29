@@ -574,6 +574,22 @@ impl<'ast> Visit<'ast> for State<'_> {
             self.visit_expr(&m.receiver);
             return;
         }
+        // `timeout(d, rx.recv()).await`: the future is handed to a call that is awaited, so it is async too
+        if let Expr::Call(c) = &*a.base {
+            self.visit_expr(&c.func);
+            for arg in &c.args {
+                match arg {
+                    Expr::MethodCall(m)
+                        if matches!(m.method.to_string().as_str(), "recv" | "join" | "wait")
+                            && m.args.is_empty() =>
+                    {
+                        self.visit_expr(&m.receiver);
+                    }
+                    other => self.visit_expr(other),
+                }
+            }
+            return;
+        }
         visit::visit_expr_await(self, a);
     }
 

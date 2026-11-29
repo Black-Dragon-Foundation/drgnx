@@ -723,6 +723,11 @@ fn a_sleep_in_a_loop_is_a_poll_but_a_closure_in_it_is_not() {
     let ws = fixture();
     let (_, out) = run(ws.path(), &[]);
     assert_eq!(state_lines(&out, "polls.rs", "no-poll"), ["5"], "{out}");
+    // a `tests_*.rs` file is test code as a whole: the same loop there is not scanned
+    assert!(
+        state_lines(&out, "tests_polls.rs", "no-poll").is_empty(),
+        "{out}"
+    );
 }
 
 #[test]
