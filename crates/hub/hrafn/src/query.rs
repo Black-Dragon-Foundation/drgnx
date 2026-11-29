@@ -394,13 +394,14 @@ pub const NEWER_SQL: &str = "select key, vec, last_used from vc.chunk_vec where 
 /// The store's own embeddable chunk keys, one pass over the key index.
 pub const REPO_KEYS_SQL: &str = "select distinct key from chunk where embed = 1";
 
-/// The visible chunks of a content key (?1), in the view ?2: one per `(path, blob)` that holds the text, its first, at
-/// most 8 (none: the vector is kept for a file that is gone, or only another worktree has the content). A text in two
-/// files is two hits, each scored with its own path.
+/// The visible chunks of a content key (?1), in the view ?2: one per chunk row that holds the text (rows are shared by
+/// every file of one parse key), with the first path that names it, at most 8 (none: the vector is kept for a file that
+/// is gone, or only another worktree has the content). A text in two files of one parse key is one hit, scored with that
+/// first path, as the keyword route ranks it.
 pub const KEY_CHUNKS_SQL: &str = concat!(
-    "select min(c.id), f.path from chunk c cross join ",
+    "select c.id, min(f.path) from chunk c cross join ",
     seen_through!("c", "?2"),
-    " where c.key = ?1 and c.embed = 1 group by f.path, c.parse order by 1 limit 8"
+    " where c.key = ?1 and c.embed = 1 group by c.id order by 1 limit 8"
 );
 
 /// A chunk text's vector for key ?1: one primary-key probe of the cache's `chunk_vec`.

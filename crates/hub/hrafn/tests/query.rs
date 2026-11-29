@@ -688,10 +688,10 @@ fn path_vector_lifts_the_file_named_by_the_query() {
     })
 }
 
-/// Pattern D (Hrafn redesign Task 9). One text in two files is one key and one vector, and two hits: the key resolves
-/// to every file that holds it.
+/// Pattern D (Hrafn redesign Task 9, schema 12). One text in two files of one parse key is one key, one vector and one
+/// chunk row, so one hit (under its first path): content is shared, not copied per file.
 #[test]
-fn one_key_in_two_files_is_two_hits() {
+fn one_key_in_two_files_is_one_hit() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
@@ -761,14 +761,8 @@ fn one_key_in_two_files_is_two_hits() {
         )
         .await
         .unwrap();
-        let mut first_two: Vec<&str> = a.hits.iter().take(2).map(|h| h.path.as_str()).collect();
-        first_two.sort();
-        assert_eq!(
-            first_two,
-            ["lib/a/util.el", "lib/b/util.el"],
-            "{:?}",
-            a.hits
-        );
+        let first_two: Vec<&str> = a.hits.iter().take(2).map(|h| h.path.as_str()).collect();
+        assert_eq!(first_two, ["lib/a/util.el", "other.el"], "{:?}", a.hits);
         assert!(a.hits.iter().take(2).all(|h| h.routes == ["vector"]));
     })
 }

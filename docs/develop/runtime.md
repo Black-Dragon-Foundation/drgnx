@@ -2057,7 +2057,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   chunks, where a common word matches 40,000); vectors are scanned by Hamming
   distance over the sign bits of the cache's chunk vectors whose keys are the store's own, and the nearest 200 keys
   are re-ranked: each key is every place the view
-  sees its text (`KEY_CHUNKS_SQL`: one place per file and parse key, at most 8; the keyword route ranks a shared chunk once), and
+  sees its text (`KEY_CHUNKS_SQL`: one place per chunk row, at most 8, under its first path: a text in two files of one parse key is one hit, as on the keyword route), and
   each place scores `dot8(q, chunk) + PATH_WEIGHT · dot8(q, its path's vector) + DIR_WEIGHT · the best dot8(q, one of
   its directories' vectors)`, the best 50 kept (`Query::path_weight` and `dir_weight`, `hrafn::query`'s constants
   except in an eval that tunes them: both 0.1, the best mean chunk MRR@10 of the four sets' dev halves with Qwen3; a path or directory without a vector adds nothing; each is read once per query,
