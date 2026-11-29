@@ -63,7 +63,7 @@ async fn count(s: &CodeStore, sql: &'static str) -> i64 {
 
 async fn store() -> (tempfile::TempDir, CodeStore) {
     let dir = tempfile::tempdir().unwrap();
-    let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
+    let s = crate::open_store(&dir.path().join("p.db")).unwrap();
     (dir, s)
 }
 

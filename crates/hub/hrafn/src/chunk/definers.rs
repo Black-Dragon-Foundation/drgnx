@@ -206,7 +206,7 @@ fn symbol_of(s: &str) -> Option<String> {
 /// What a form defines.
 pub(crate) struct Def {
     pub name: String,
-    pub kind: &'static str,
+    pub kind: std::borrow::Cow<'static, str>,
     /// Its own span, when it is not the whole form's (a method in an `impl`).
     pub span: Option<(usize, usize)>,
     /// Its own first docstring line, when it is not the form's.
@@ -216,7 +216,7 @@ pub(crate) struct Def {
 fn def(name: impl Into<String>, kind: &'static str) -> Def {
     Def {
         name: name.into(),
-        kind,
+        kind: kind.into(),
         span: None,
         doc1: None,
     }

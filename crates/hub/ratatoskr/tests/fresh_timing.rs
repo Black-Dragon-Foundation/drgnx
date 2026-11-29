@@ -207,6 +207,7 @@ fn edit_to_vector_and_engine_start() {
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders: Vec::new(),
             power_root: PathBuf::from("/nonexistent"),

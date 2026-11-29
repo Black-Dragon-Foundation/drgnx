@@ -266,15 +266,10 @@ impl Launch for Unavailable {
     }
 }
 
-/// The hub's side at start: the fetched packs installed for the chunker, their workers under this binary's sandbox (the
-/// full tier) or, where there is none, a launcher that says why (each pack then reads as text, with the reason in the
-/// doctor). Nothing starts until a file of a pack is chunked.
-pub fn install_hub(env: &runstav::paths::Env) {
-    let packs = fetched(env);
-    if packs.is_empty() {
-        return;
-    }
-    let launcher: Arc<dyn Launch> = match std::env::current_exe() {
+/// The launcher of the hub's fetched packs' workers: under this binary's sandbox (the full tier) or, where there is
+/// none, one that says why (each pack then reads as text, with the reason in the doctor).
+fn launcher(env: &runstav::paths::Env) -> Arc<dyn Launch> {
+    match std::env::current_exe() {
         Err(e) => Arc::new(Unavailable(format!("no path for the hub's binary: {e}"))),
         Ok(exe) => {
             match gleipnir::Sandbox::detect(
@@ -289,8 +284,68 @@ pub fn install_hub(env: &runstav::paths::Env) {
                 ))),
             }
         }
+    }
+}
+
+/// The lock file and the `grammars/` folder the hub parses with: `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` when both
+/// are set (how a test run points at libraries built beforehand, `test/packs/hub-grammars.sh`), else the config's lock
+/// and the data's `grammars/`.
+fn grammar_paths(env: &runstav::paths::Env) -> (PathBuf, PathBuf) {
+    match (
+        std::env::var_os("DRGNX_PACK_LOCK"),
+        std::env::var_os("DRGNX_PACK_GRAMMARS"),
+    ) {
+        (Some(lock), Some(grammars)) => (PathBuf::from(lock), PathBuf::from(grammars)),
+        _ => (
+            runstav::paths::config_dir(env).join("drgnx.lock.eld"),
+            runstav::paths::data_dir(env).join("grammars"),
+        ),
+    }
+}
+
+/// The parser set the lock, `active.eld` and the grammar libraries name now: the built-in packs' grammars loaded, the
+/// fetched packs' workers under LAUNCH (started on first use). Nothing is held process-wide: the hub's owner keeps the
+/// result in its `Parsers` (the doctor and the eval build their own).
+pub fn load_with(
+    env: &runstav::paths::Env,
+    launch: Arc<dyn Launch>,
+) -> villa::Result<hrafn::chunk::ParserSet> {
+    let (lock, grammars) = grammar_paths(env);
+    let loaded = skald::registry::Grammars::load_lock(&lock, &grammars)?;
+    Ok(hrafn::chunk::ParserSet::build(loaded, fetched(env), launch))
+}
+
+/// The set of the grammars `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` name (a test run's libraries, built beforehand by
+/// `test/packs/hub-grammars.sh`), with no fetched pack. Panics when they are not set: for tests.
+pub fn test_set() -> hrafn::chunk::ParserSet {
+    let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
+    let grammars =
+        PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
+    hrafn::chunk::ParserSet::of_grammars(
+        skald::registry::Grammars::load_lock(&lock, &grammars).expect("the tests' grammars"),
+    )
+}
+
+/// A holder of a new [`test_set`]: for the tests' stores and projects.
+pub fn test_parsers() -> Arc<hrafn::chunk::Parsers> {
+    Arc::new(hrafn::chunk::Parsers::new(test_set()))
+}
+
+/// [`load_with`] with the hub's own launcher: the workers under the sandbox where it is usable (it is looked for only
+/// when a fetched pack exists). A lock that cannot be read gives the text-only set, logged: every file reads as text.
+pub fn load(env: &runstav::paths::Env) -> hrafn::chunk::ParserSet {
+    let launch: Arc<dyn Launch> = if fetched(env).is_empty() {
+        Arc::new(Unavailable("no fetched pack".into()))
+    } else {
+        launcher(env)
     };
-    hrafn::chunk::worker::install(packs, launcher);
+    match load_with(env, launch) {
+        Ok(set) => set,
+        Err(e) => {
+            tracing::warn!("no grammars ({e}): every file reads as text");
+            hrafn::chunk::ParserSet::text_only()
+        }
+    }
 }
 
 /// Test builds only: the worker in this process on two pipes (`serve` is what the real worker runs), and a fetched pack
@@ -299,7 +354,6 @@ pub fn install_hub(env: &runstav::paths::Env) {
 pub mod fixture {
     use super::*;
     use hrafn::chunk::worker::{Fetched, Init, serve};
-    use std::sync::MutexGuard;
 
     struct InProcess;
 
@@ -324,23 +378,13 @@ pub mod fixture {
         }
     }
 
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-    /// The pack `PACK` claiming `.EXT`, installed for the chunker until the guard drops (tests of the process-wide set
-    /// take turns).
-    pub struct Installed(#[allow(dead_code)] MutexGuard<'static, ()>);
-
-    impl Drop for Installed {
-        fn drop(&mut self) {
-            hrafn::chunk::worker::install(vec![], Arc::new(InProcess));
-        }
-    }
-
-    pub fn install_csharp(pack: &str, ext: &str) -> Installed {
-        let guard = saman::lock(&ONE_AT_A_TIME);
+    /// The set of the tests' lock and grammars (`DRGNX_PACK_LOCK`, `DRGNX_PACK_GRAMMARS`) with the pack `PACK` claiming
+    /// `.EXT` added: its worker runs in this process. Each caller owns its set, so tests need no turns.
+    pub fn install_csharp(pack: &str, ext: &str) -> hrafn::chunk::ParserSet {
         let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
         let grammars =
             PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
+        let loaded = skald::registry::Grammars::load_lock(&lock, &grammars).unwrap();
         let entry = skald::registry::from_lock(&std::fs::read(lock).unwrap(), &grammars)
             .unwrap()
             .into_iter()
@@ -349,7 +393,8 @@ pub mod fixture {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp");
         let m = skald::builtin::get("csharp").expect("the csharp pack");
         let read = |f: &str| eitri::fs::read_to_string(dir.join(f)).unwrap();
-        hrafn::chunk::worker::install(
+        hrafn::chunk::ParserSet::build(
+            loaded,
             vec![Fetched {
                 spec: WorkerSpec {
                     pack: pack.into(),
@@ -368,7 +413,6 @@ pub mod fixture {
                 extensions: vec![ext.into()],
             }],
             Arc::new(InProcess),
-        );
-        Installed(guard)
+        )
     }
 }

@@ -165,7 +165,7 @@ impl Caches {
 
 /// The ids (file stems) of STATE's repo stores, `<state>/code/*.db`.
 fn repo_stores(state: &Path) -> Vec<String> {
-    db_stems(&state.join("code"))
+    hrafn::CodeStore::projects(state)
 }
 
 /// The stems of the `*.db` files in DIR, sorted.

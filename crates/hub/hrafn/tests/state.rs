@@ -79,7 +79,7 @@ struct Fx {
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("code")).unwrap();
-    let s = CodeStore::open(&dir.path().join("code/a.db")).unwrap();
+    let s = crate::open_store(&dir.path().join("code/a.db")).unwrap();
     let c = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
     let c2 = VectorCache::open_writer(&dir.path().join("vectors"), FP2, "{}").unwrap();
     Fx {

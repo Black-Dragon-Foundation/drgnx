@@ -122,11 +122,24 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
     );
     let got = w.chunk("Cache.cs", false, &text, BUDGET);
     let (chunks, symbols, refs) = got.unwrap_or_else(|e| panic!("{e}"));
-    let (c2, s2, r2) = chunk_file_refs("Cache.cs", Lang::Csharp, false, &text, BUDGET);
+    let (c2, s2, r2) = chunk_file_refs(
+        &ratatoskr::parse_worker::test_set(),
+        "Cache.cs",
+        Lang::Csharp,
+        false,
+        &text,
+        BUDGET,
+    );
     assert_eq!((chunks, symbols, refs), (c2, s2, r2));
     // structural search and inline values over the same sandboxed process
     let probe = "class G { void M() { Foo(2); Foo(3); } }";
-    let own = hrafn::structural::Pattern::new(Lang::Csharp, "Foo($A)", None).unwrap();
+    let own = hrafn::structural::Pattern::new(
+        &ratatoskr::parse_worker::test_set(),
+        Lang::Csharp,
+        "Foo($A)",
+        None,
+    )
+    .unwrap();
     assert_eq!(
         w.find("Foo($A)", probe).unwrap_or_else(|e| panic!("{e}")),
         own.find(probe.as_bytes()).unwrap()

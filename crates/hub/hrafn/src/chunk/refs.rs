@@ -15,7 +15,6 @@
 use super::definers;
 use super::ts::Kind;
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Mutex;
 use tree_sitter::{CaptureQuantifier, Node, Query, QueryCursor, StreamingIterator, Tree};
 
 /// How many first lines a reference keeps.
@@ -82,12 +81,6 @@ pub(super) fn tags_source(kind: Kind) -> &'static str {
     }
 }
 
-/// KIND's reference query on its pack's grammar, compiled on first use; none while the grammar is not built or when
-/// the query does not compile against it (a test pins that each one does). Only a built one is kept.
-fn compile(kind: Kind) -> Option<Query> {
-    compile_tags(&super::registry::language(kind)?, tags_source(kind))
-}
-
 /// SOURCE (a `tags.scm`) against LANGUAGE with only its reference patterns left on.
 pub(super) fn compile_tags(language: &tree_sitter::Language, source: &str) -> Option<Query> {
     let mut q = Query::new(language, source).ok()?;
@@ -105,17 +98,6 @@ pub(super) fn compile_tags(language: &tree_sitter::Language, source: &str) -> Op
             q.disable_pattern(p);
         }
     }
-    Some(q)
-}
-
-pub(super) fn query(kind: Kind) -> Option<&'static Query> {
-    static QUERIES: Mutex<Vec<(Kind, &'static Query)>> = Mutex::new(Vec::new());
-    let mut all = saman::lock(&QUERIES);
-    if let Some((_, q)) = all.iter().find(|(k, _)| *k == kind) {
-        return Some(q);
-    }
-    let q: &'static Query = Box::leak(Box::new(compile(kind)?));
-    all.push((kind, q));
     Some(q)
 }
 

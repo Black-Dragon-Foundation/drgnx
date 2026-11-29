@@ -32,7 +32,7 @@ fn latest() -> String {
 fn open_creates_v1() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("p.db")).unwrap();
         assert_eq!(s.meta_get("schema").await.unwrap(), Some(latest()));
         for t in [
             "tree",
@@ -71,7 +71,7 @@ fn reopen_is_idempotent() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("p.db");
-        let s = CodeStore::open(&p).unwrap();
+        let s = crate::open_store(&p).unwrap();
         // a parsed row comes with its content (the snapshot owner refuses one without)
         s.replace_chunks("a.el", "b", vec![chunk("x", "", "alpha")], vec![])
             .await
@@ -80,7 +80,7 @@ fn reopen_is_idempotent() {
         saman::spawn_blocking("hrafn-test", move || s.shutdown())
             .await
             .unwrap();
-        let s = CodeStore::open(&p).unwrap();
+        let s = crate::open_store(&p).unwrap();
         assert_eq!(count(&s, "select count(*) from file").await, 1);
         assert_eq!(s.meta_get("schema").await.unwrap(), Some(latest()));
         assert_eq!(
@@ -103,7 +103,7 @@ fn keys_change_with_the_text_and_its_kind() {
 fn symbols_column_keeps_whole_names_and_body_splits_them() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("p.db")).unwrap();
         let c = chunk(
             "(defun drgnx-timer--fire ())",
             "drgnx-timer--fire",
@@ -141,7 +141,7 @@ fn symbols_column_keeps_whole_names_and_body_splits_them() {
 fn fts_row_deleted_with_chunk() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("p.db")).unwrap();
         let sym = SymbolIn {
             name: "foo-bar".into(),
             kind: "function".into(),
@@ -199,7 +199,7 @@ fn fts_row_deleted_with_chunk() {
 fn vacuum_keeps_chunk_ids() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("p.db")).unwrap();
         let ids = s
             .replace_chunks(
                 "a.el",

@@ -8,7 +8,9 @@
 //! refresh the hub reports the store's live key set to each cache ([`hold`]), which keeps it from the collection.
 
 use crate::cache::VectorCache;
-use crate::chunk::{BUDGET, CHUNKER_VERSION, PARSE_VERSION, chunk_file_refs, embed_text_and_key};
+use crate::chunk::{
+    BUDGET, CHUNKER_VERSION, PARSE_VERSION, ParserSet, chunk_file_refs, embed_text_and_key,
+};
 use crate::files::Listed;
 use crate::memo;
 use crate::snapshot::{Applied, Change, Content, content_ids};
@@ -30,7 +32,7 @@ pub const BATCH_BYTES: usize = 1 << 20;
 pub(crate) const META_CHUNKER: &str = "chunker_version";
 /// The parse whose symbols (and later references) the stored rows hold ([`PARSE_VERSION`]).
 pub(crate) const META_PARSE: &str = "parse_version";
-/// The language stamp the stored rows were parsed under ([`crate::chunk::lang_stamp`]): a pack changed or a grammar
+/// The language stamp the stored rows were parsed under ([`crate::chunk::ParserSet::stamp`]): a pack changed or a grammar
 /// was built since.
 pub(crate) const META_LANGS: &str = "lang_stamp";
 /// The commit the index was last built from (the pass that named one wrote it).
@@ -155,14 +157,15 @@ enum Pending {
 
 /// L's rows from BYTES: its chunks, symbols and references, none for a file listed unparsed (its bytes are not looked
 /// at).
-pub(crate) fn build(l: &Listed, bytes: &[u8]) -> Built {
-    build_with(l, bytes, BUDGET)
+pub(crate) fn build(set: &ParserSet, l: &Listed, bytes: &[u8]) -> Built {
+    build_with(set, l, bytes, BUDGET)
 }
 
 /// [`build`] with a chunk budget of BUDGET non-whitespace characters, then every chunk that is embedded fitted to the
 /// model's tokens (`tokens.rs`): a file with a chunk over the limit is chunked again with half the budget, until each
 /// fits (or the budget is [`MIN_BUDGET`] characters, which fits any limit).
 pub(crate) async fn build_fitted(
+    set: &ParserSet,
     l: &Listed,
     bytes: &[u8],
     counter: Option<&dyn crate::tokens::TokenCount>,
@@ -170,7 +173,7 @@ pub(crate) async fn build_fitted(
     let limit = counter.map_or(crate::tokens::DEFAULT_LIMIT, |c| c.limit());
     let mut budget = BUDGET;
     loop {
-        let b = build_with(l, bytes, budget);
+        let b = build_with(set, l, bytes, budget);
         if budget <= crate::tokens::MIN_BUDGET {
             return b;
         }
@@ -188,10 +191,10 @@ pub(crate) async fn build_fitted(
     }
 }
 
-fn build_with(l: &Listed, bytes: &[u8], budget: usize) -> Built {
+fn build_with(set: &ParserSet, l: &Listed, bytes: &[u8], budget: usize) -> Built {
     let (chunks, symbols, refs) = if l.parsed {
         let text = String::from_utf8_lossy(bytes);
-        chunk_file_refs(&l.path, l.lang, l.generated || !l.embed, &text, budget)
+        chunk_file_refs(set, &l.path, l.lang, l.generated || !l.embed, &text, budget)
     } else {
         Default::default()
     };
@@ -246,14 +249,18 @@ fn build_with(l: &Listed, bytes: &[u8], budget: usize) -> Built {
 }
 
 /// A listed file's chunks and symbols as tier 1 writes them (what a worktree's overlay writes too).
-pub fn built(l: &Listed, bytes: &[u8]) -> (Vec<ChunkIn>, Vec<SymbolIn>) {
-    let b = build(l, bytes);
+pub fn built(set: &ParserSet, l: &Listed, bytes: &[u8]) -> (Vec<ChunkIn>, Vec<SymbolIn>) {
+    let b = build(set, l, bytes);
     (b.chunks, b.symbols)
 }
 
 /// [`built`] with the file's references.
-pub fn built_refs(l: &Listed, bytes: &[u8]) -> (Vec<ChunkIn>, Vec<SymbolIn>, Vec<RefIn>) {
-    let b = build(l, bytes);
+pub fn built_refs(
+    set: &ParserSet,
+    l: &Listed,
+    bytes: &[u8],
+) -> (Vec<ChunkIn>, Vec<SymbolIn>, Vec<RefIn>) {
+    let b = build(set, l, bytes);
     (b.chunks, b.symbols, b.refs)
 }
 
@@ -318,10 +325,10 @@ pub(crate) async fn pass(
 }
 
 /// Whether the store's rows were parsed under another language stamp than this process's
-/// ([`crate::chunk::lang_stamp`]): a grammar was built or removed, or a pack changed, since. Tier 1 then runs although
-/// no file changed. A store never built is not stale: its first pass runs anyway.
+/// ([`crate::chunk::ParserSet::stamp`] of the store's set now): a grammar was built or removed, or a pack changed,
+/// since. Tier 1 then runs although no file changed. A store never built is not stale: its first pass runs anyway.
 pub async fn langs_stale(store: &CodeStore) -> Result<bool, StoreError> {
-    let stamp = crate::chunk::lang_stamp();
+    let stamp = store.parsers().current().stamp().to_owned();
     let langs = store.handle().read(|c| urdr::meta(c, META_LANGS)).await?;
     Ok(langs.is_some_and(|l| l != stamp))
 }
@@ -355,7 +362,9 @@ async fn refresh_files(
     caches: &[&VectorCache],
     pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
-    let stamp = crate::chunk::lang_stamp();
+    // the pass parses with one set, and stamps its rows with that set's stamp
+    let set = store.parsers().current();
+    let stamp = set.stamp().to_owned();
     let since = pass.at;
     // the pass is `Building` from its first transaction on: a kill from here on resumes it at the next open
     store
@@ -396,7 +405,7 @@ async fn refresh_files(
     };
     let counter = store.token_count();
     let built = async |l: &Listed, bytes: &[u8]| {
-        let mut b = build_fitted(l, bytes, counter.as_deref()).await;
+        let mut b = build_fitted(&set, l, bytes, counter.as_deref()).await;
         b.force = flipped(l);
         b
     };
@@ -521,7 +530,6 @@ async fn refresh_files(
     };
     out.files_changed += gone.len() as u32;
     let (p, head) = (pass.clone(), pass.head.clone());
-    let stamp = stamp.clone();
     // the last batch: the gone files, the rebuild's stamps, the commit, and the dirty rows the pass served
     let mut last: Vec<Change> = gone
         .iter()

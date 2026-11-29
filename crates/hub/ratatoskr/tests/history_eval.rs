@@ -77,6 +77,7 @@ fn history_questions_recall_at_5() {
             state,
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders: Vec::new(),
             power_root: PathBuf::from("/nonexistent"),

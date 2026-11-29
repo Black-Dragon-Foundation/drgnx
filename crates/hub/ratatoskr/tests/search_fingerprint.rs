@@ -155,6 +155,7 @@ async fn project(embedders: Vec<Arc<dyn DocEmbedder>>) -> Fixture {
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders,
             power_root: PathBuf::from("/nonexistent"),

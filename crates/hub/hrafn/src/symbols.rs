@@ -466,12 +466,17 @@ fn nest(all: Vec<OutlineRow>) -> Vec<OutlineEntry> {
 /// PATH's definitions as TEXT has them (an editor's unsaved buffer, a file the index does not hold), as [`outline`]
 /// gives an indexed file's: the same parse, in file order, each with the number of definitions around it, and the
 /// language it was parsed as.  None for a language with no definitions to find (plain text).
-pub fn outline_text(path: &str, text: &str) -> Option<(crate::Lang, Vec<OutlineEntry>)> {
+pub fn outline_text(
+    set: &crate::chunk::ParserSet,
+    path: &str,
+    text: &str,
+) -> Option<(crate::Lang, Vec<OutlineEntry>)> {
     let (lang, _) = crate::files::classify(path, text.as_bytes());
     if lang == crate::Lang::Text {
         return None;
     }
-    let (_, mut symbols) = crate::chunk::chunk_file(path, lang, false, text, crate::chunk::BUDGET);
+    let (_, mut symbols) =
+        crate::chunk::chunk_file(set, path, lang, false, text, crate::chunk::BUDGET);
     // the index's order: by start, the longer first, else as found
     symbols.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let all = symbols

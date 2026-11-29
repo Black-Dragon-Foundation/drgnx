@@ -9,7 +9,7 @@
 use hrafn::eval::usages::{KINDS, TEXT, USAGES_PIN, UsageAnswer, UsageCase, read_usages, score};
 use hrafn::map::usages;
 use hrafn::query::{DIR_WEIGHT, PATH_WEIGHT, Query};
-use hrafn::{CodeStore, Listed, Scope, View, classify, refresh};
+use hrafn::{Listed, Scope, View, classify, refresh};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -156,7 +156,7 @@ fn every_listed_usage_is_found_at_the_pin() {
             .map(|p| (p.clone(), at_pin(&repo, p)))
             .collect();
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("s.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("s.db")).unwrap();
         let l: Vec<Listed> = files.iter().map(|(p, t)| listed(p, t)).collect();
         refresh(
             &s,

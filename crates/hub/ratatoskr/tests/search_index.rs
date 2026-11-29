@@ -434,6 +434,7 @@ fn project_spec(f: &Fixture, embedders: Vec<Arc<WorkerEmbedder>>, power: &Path) 
         state: f.state.path().to_path_buf(),
         home: f.home.path().to_path_buf(),
         config_dir: f.home.path().join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: embedders
             .into_iter()
@@ -588,6 +589,7 @@ fn denied_root_refused_and_canary_never_embedded() {
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders: vec![],
             power_root: PathBuf::from("/nonexistent"),
@@ -1273,23 +1275,21 @@ async fn symbol_count(p: &Project, name: &'static str) -> i64 {
 }
 
 /// Pattern D. A grammar built after the last pass moves the language stamp: the hub's tick runs tier 1 though no
-/// file changed, and the file that read as text has its symbol. The grammar registry is the process's (nextest gives
-/// this row a process of its own); the row puts the test run's grammars back at its end.
+/// file changed, and the file that read as text has its symbol. The grammar is a new set the project's holder takes
+/// (`search.packs_reload`'s effect); nothing is process-wide.
 #[test]
 fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let lock = std::env::var("DRGNX_PACK_LOCK").expect("the test run's pack grammars");
-        let grammars = std::env::var("DRGNX_PACK_GRAMMARS").expect("the test run's pack grammars");
         let f = fixture(&[(
             "a.py".to_string(),
             "def make_widget(n):\n    return n\n".to_string(),
         )]);
-        let p = Project::open(project_spec(&f, vec![], Path::new("/nonexistent")))
-            .await
-            .unwrap();
+        let parsers = std::sync::Arc::new(hrafn::chunk::Parsers::text_only());
+        let mut spec = project_spec(&f, vec![], Path::new("/nonexistent"));
+        spec.parsers = parsers.clone();
+        let p = Project::open(spec).await.unwrap();
 
         // the Python grammar is not built: the file reads as text, and a tick with nothing new does nothing
-        skald::registry::install(Vec::new());
         p.refresh_now().await.unwrap();
         assert_eq!(symbol_count(&p, "make_widget").await, 0);
         assert!(
@@ -1298,7 +1298,7 @@ fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
         );
 
         // the grammar is built: the next tick parses the unedited file again
-        skald::registry::install_from(Path::new(&lock), Path::new(&grammars)).unwrap();
+        assert!(parsers.replace(ratatoskr::parse_worker::test_set()).moved());
         assert!(
             p.tick().await.unwrap().is_some(),
             "the moved stamp runs tier 1"

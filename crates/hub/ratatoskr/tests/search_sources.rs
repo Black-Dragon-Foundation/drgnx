@@ -591,6 +591,7 @@ async fn project(n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
         state: state.path().to_path_buf(),
         home: home.path().to_path_buf(),
         config_dir: home.path().join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: Path::new("/nonexistent").to_path_buf(),

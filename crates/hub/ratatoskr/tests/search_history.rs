@@ -150,7 +150,12 @@ fn filter(r: &Repo) -> Filter {
 }
 
 fn open_history(r: &Repo, state: &Path) -> History {
-    History::open(&state.join("history.db"), &r.root).unwrap()
+    History::open(
+        &state.join("history.db"),
+        &r.root,
+        ratatoskr::parse_worker::test_parsers(),
+    )
+    .unwrap()
 }
 
 /// The texts of the vectors the history lacks in a cache of the test model.
@@ -874,6 +879,7 @@ async fn project(
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power.to_path_buf(),
@@ -1166,7 +1172,12 @@ fn an_imported_pack_drops_unknown_shas() {
         assert!(of(&shared) > 0 && of(&only_a) > 0);
         // machine b: the clone's history, and the pack
         let b_caches = Caches::shared(sb.path());
-        let hb = History::open(&sb.path().join("history.db"), &clone).unwrap();
+        let hb = History::open(
+            &sb.path().join("history.db"),
+            &clone,
+            ratatoskr::parse_worker::test_parsers(),
+        )
+        .unwrap();
         let fb = Filter::read(&clone, &Default::default(), Arc::new(|_: &str| true)).unwrap();
         hb.sync(&fb, T0, None).await.unwrap();
         let got = packs::import_with(

@@ -17,11 +17,12 @@
 //! runs the saved file.
 
 use super::session::Stop;
+use hrafn::chunk::ParserSet;
 use hrafn::inline_scan::{Lists, scan};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use tree_sitter::{Parser, Tree};
 
 /// Values a line shows at most.
@@ -53,7 +54,8 @@ pub struct Shown {
 /// The parse cache and each session's last values.
 #[derive(Default)]
 pub struct Inline {
-    trees: Mutex<VecDeque<(u64, Tree)>>,
+    /// Each tree with the set whose grammar library it points into (the tree first: it drops before the set).
+    trees: Mutex<VecDeque<(u64, Tree, Arc<ParserSet>)>>,
     parses: AtomicU64,
     last: Mutex<HashMap<String, HashMap<String, String>>>,
 }
@@ -105,15 +107,23 @@ impl Inline {
         self.parses.load(Ordering::Relaxed)
     }
 
-    /// TEXT's tree in LANG (its grammar LANGUAGE), from the cache when its digest is there.
-    fn tree(&self, text: &str, lang: hrafn::Lang, language: tree_sitter::Language) -> Option<Tree> {
+    /// TEXT's tree in LANG (its grammar LANGUAGE of the set SET), from the cache when its digest (of the text, the
+    /// language and the set's version: a new set misses) is there.
+    fn tree(
+        &self,
+        set: &Arc<ParserSet>,
+        text: &str,
+        lang: hrafn::Lang,
+        language: tree_sitter::Language,
+    ) -> Option<Tree> {
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         h.update(text.as_bytes());
         h.update(format!("{lang:?}").as_bytes());
+        h.update(&set.version().to_le_bytes());
         let digest = h.digest();
         {
             let mut trees = lock(&self.trees);
-            if let Some(i) = trees.iter().position(|(d, _)| *d == digest) {
+            if let Some(i) = trees.iter().position(|(d, _, _)| *d == digest) {
                 let hit = trees.remove(i)?;
                 let tree = hit.1.clone();
                 trees.push_front(hit);
@@ -125,7 +135,7 @@ impl Inline {
         let tree = p.parse(text, None)?;
         self.parses.fetch_add(1, Ordering::Relaxed);
         let mut trees = lock(&self.trees);
-        trees.push_front((digest, tree.clone()));
+        trees.push_front((digest, tree.clone(), set.clone()));
         trees.truncate(CACHED);
         Some(tree)
     }
@@ -134,6 +144,7 @@ impl Inline {
     /// previous stop (none: nothing is marked changed).
     pub fn lines(
         &self,
+        set: &Arc<ParserSet>,
         path: &str,
         text: &str,
         line: u32,
@@ -143,18 +154,18 @@ impl Inline {
         let (lang, _) = hrafn::classify(path, text.as_bytes());
         let row = line.saturating_sub(1) as usize;
         let found = if lang == hrafn::Lang::Text
-            && let Some(pack) = hrafn::chunk::worker::claims(path)
+            && let Some(pack) = set.claims(path)
         {
             // a fetched pack's grammar is not loaded here: its worker walks the tree
-            match hrafn::chunk::worker::scan(&pack, text, row) {
+            match pack.scan(text, row) {
                 Ok(found) => found,
                 Err(_) => return vec![],
             }
         } else {
-            let Some(language) = hrafn::structural::language(lang) else {
+            let Some(language) = hrafn::structural::language(set, lang) else {
                 return vec![];
             };
-            let Some(tree) = self.tree(text, lang, language) else {
+            let Some(tree) = self.tree(set, text, lang, language) else {
                 return vec![];
             };
             scan(&tree, text, row, lists())
@@ -235,7 +246,7 @@ impl Inline {
     /// The `debug-inline` event of SESSION's STOP: its selected frame's file read from disk, its values marked against
     /// the session's previous stop (which this stop then becomes). A frame with no file, or one that cannot be read:
     /// no lines.
-    pub fn at_stop(&self, session: &str, stop: &Stop) -> Value {
+    pub fn at_stop(&self, set: &Arc<ParserSet>, session: &str, stop: &Stop) -> Value {
         let frame = stop
             .frames
             .iter()
@@ -288,7 +299,9 @@ impl Inline {
         last.insert(session.to_owned(), now);
         drop(last);
         let shown = match path.map(|p| (p, eitri::fs::read_to_string(p))) {
-            Some((p, Ok(text))) if line > 0 => self.lines(p, &text, line, &vars, before.as_ref()),
+            Some((p, Ok(text))) if line > 0 => {
+                self.lines(set, p, &text, line, &vars, before.as_ref())
+            }
             _ => vec![],
         };
         let lines: Vec<Value> = shown

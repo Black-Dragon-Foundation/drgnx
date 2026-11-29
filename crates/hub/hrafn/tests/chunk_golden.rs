@@ -41,7 +41,7 @@ fn render(files: &[&str], dir: PathBuf) -> String {
     for name in files {
         let text = eitri::read_string(&dir.join(name), 4 << 20).unwrap();
         let (lang, _) = classify(name, text.as_bytes());
-        let (chunks, symbols) = chunk_file(name, lang, false, &text, BUDGET);
+        let (chunks, symbols) = chunk_file(crate::set(), name, lang, false, &text, BUDGET);
         writeln!(out, "# {name} {}", lang.as_str()).unwrap();
         for c in &chunks {
             let key: String = embed_text_and_key(c)
@@ -103,9 +103,16 @@ fn embed_text_has_no_path() {
             let text = eitri::read_string(&dir.join(name), 4 << 20).unwrap();
             let path = format!("deep/nested/{name}");
             let (lang, _) = classify(&path, text.as_bytes());
-            let (chunks, _) = chunk_file(&path, lang, false, &text, BUDGET);
+            let (chunks, _) = chunk_file(crate::set(), &path, lang, false, &text, BUDGET);
             assert!(!chunks.is_empty(), "{path}");
-            let (elsewhere, _) = chunk_file(&format!("other/{name}"), lang, false, &text, BUDGET);
+            let (elsewhere, _) = chunk_file(
+                crate::set(),
+                &format!("other/{name}"),
+                lang,
+                false,
+                &text,
+                BUDGET,
+            );
             let texts = |cs: &[hrafn::chunk::Chunk]| -> Vec<String> {
                 cs.iter().map(|c| c.embed_text.clone()).collect()
             };

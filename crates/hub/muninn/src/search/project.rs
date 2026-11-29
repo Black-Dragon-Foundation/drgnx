@@ -196,11 +196,6 @@ fn index_locked(root: &Path) -> bool {
     dir.join("index.lock").exists()
 }
 
-/// `<state>/code/<id>.db`.
-pub fn store_path(state: &Path, id: &str) -> PathBuf {
-    state.join("code").join(format!("{id}.db"))
-}
-
 /// What a project is opened with.
 pub struct ProjectSpec {
     /// Any checkout of the project: a linked worktree means its main checkout.
@@ -212,6 +207,8 @@ pub struct ProjectSpec {
     /// HOME and the config directory, for the deny-list.
     pub home: PathBuf,
     pub config_dir: PathBuf,
+    /// The hub's parser set holder: the store's passes chunk with the set in use at each pass.
+    pub parsers: Arc<hrafn::chunk::Parsers>,
     /// The project's user layer (`search.rules`) and `search.off`, as the hub resolved them. The repo's
     /// layer (`.drgnx/search.toml`) is read at every listing, not here.
     pub config: Config,
@@ -469,12 +466,6 @@ impl Project {
         if let RootVerdict::Denied { why } = deny.check_root(&root) {
             return Err(ProjectError::Denied(why));
         }
-        let path = store_path(&spec.state, &id);
-        if let Some(dir) = path.parent().map(Path::to_path_buf) {
-            crate::clock::blocking(move || std::fs::create_dir_all(dir))
-                .await
-                .map_err(io::Error::other)??;
-        }
         // the base: another checkout of this project when the setting names one, else the main checkout
         let base = match spec.base {
             Some(b) => {
@@ -497,7 +488,7 @@ impl Project {
             }
             None => root.clone(),
         };
-        let store = CodeStore::open(&path)?;
+        let store = CodeStore::open_project(&spec.state, &id, spec.parsers)?;
         // another base: the base is built again from it, and every tree re-seeds against it
         let named = base.to_string_lossy().into_owned();
         if store.meta_get(META_BASE_ROOT).await?.as_deref() != Some(named.as_str()) {
@@ -2012,7 +2003,8 @@ impl Inner {
             .get_or_try_init(|| async {
                 let path = super::history::history_path(&self.state_dir, &self.id);
                 let root = self.root.clone();
-                let h = clock::blocking(move || History::open(&path, &root))
+                let parsers = self.store.parsers().clone();
+                let h = clock::blocking(move || History::open(&path, &root, parsers))
                     .await
                     .map_err(io::Error::other)??;
                 Ok::<_, ProjectError>(Arc::new(h))

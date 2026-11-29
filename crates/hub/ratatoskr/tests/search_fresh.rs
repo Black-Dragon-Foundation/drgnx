@@ -243,6 +243,7 @@ async fn open_at(home: &Path, state: &Path, power_root: &Path, permits: usize) -
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power_root.to_path_buf(),

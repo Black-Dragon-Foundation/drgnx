@@ -226,7 +226,7 @@ fn remove_files(state: &Path, id: &str, base: Option<&Path>) -> villa::Result<De
 
 /// The files of store ID under STATE: the database and its WAL and shared-memory files.
 pub fn store_files(state: &Path, id: &str) -> Vec<PathBuf> {
-    let db = super::project::store_path(state, id);
+    let db = hrafn::CodeStore::path_of(state, id);
     let mut out = vec![db.clone()];
     for ext in ["db-wal", "db-shm"] {
         out.push(db.with_extension(ext));

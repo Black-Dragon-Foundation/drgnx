@@ -18,9 +18,9 @@ pub(super) struct Find {
 }
 
 /// LANG, a name of Hrafn's (`rust`, `elisp`, …) as a language with a grammar; `Err` says why not.
-pub(super) fn lang_of(name: &str) -> Result<Lang, String> {
+pub(super) fn lang_of(set: &hrafn::chunk::ParserSet, name: &str) -> Result<Lang, String> {
     let l = Lang::parse(name);
-    if l.as_str() != name || structural::Grammar::of(l).is_none() {
+    if l.as_str() != name || structural::Grammar::of(set, l).is_none() {
         return Err(format!("no grammar for {name}"));
     }
     Ok(l)
@@ -31,6 +31,7 @@ pub(super) type Batch = Vec<(Match, Mark)>;
 
 /// The patterns a search made, one per language (`Err`: the language's refusal, said once).
 struct Patterns<'a> {
+    set: &'a hrafn::chunk::ParserSet,
     find: &'a Find,
     by_lang: HashMap<Lang, Result<Pattern, String>>,
     /// The refusals of fetched packs' grammars (their workers parse the pattern), once each.
@@ -39,22 +40,24 @@ struct Patterns<'a> {
 
 impl Patterns<'_> {
     fn get(&mut self, lang: Lang) -> &Result<Pattern, String> {
-        let pattern = &self.find.pattern;
+        let (set, pattern) = (self.set, &self.find.pattern);
         self.by_lang
             .entry(lang)
-            .or_insert_with(|| Pattern::new(lang, pattern, None).map_err(|e| e.to_string()))
+            .or_insert_with(|| Pattern::new(set, lang, pattern, None).map_err(|e| e.to_string()))
     }
 }
 
 /// Search Q's files for FIND, handing each file's matches to ON_FILE. Stops when CANCEL is set. `Err` is why the
 /// search could not run, or each language the pattern is not valid in (those files are skipped).
 pub(super) fn run(
+    set: &hrafn::chunk::ParserSet,
     q: &Query,
     find: &Find,
     cancel: &AtomicBool,
     mut on_file: impl FnMut(Batch),
 ) -> Result<(), String> {
     let mut patterns = Patterns {
+        set,
         find,
         by_lang: HashMap::new(),
         fetched: Vec::new(),
@@ -87,12 +90,12 @@ pub(super) fn run(
         // a file of a fetched pack: its worker searches it (a search for one language of Hrafn's skips it)
         if lang == Lang::Text
             && find.lang.is_none()
-            && let Some(pack) = hrafn::chunk::worker::claims(file)
+            && let Some(pack) = set.claims(file)
         {
             let Ok(text) = std::str::from_utf8(&bytes) else {
                 return;
             };
-            match hrafn::chunk::worker::find(&pack, &find.pattern, text) {
+            match pack.find(&find.pattern, text) {
                 Ok(found) => {
                     let batch = matches_of(file, &bytes, &found);
                     if !batch.is_empty() {
@@ -108,7 +111,7 @@ pub(super) fn run(
             }
             return;
         }
-        if find.lang.is_some_and(|l| l != lang) || structural::Grammar::of(lang).is_none() {
+        if find.lang.is_some_and(|l| l != lang) || structural::Grammar::of(set, lang).is_none() {
             return;
         }
         let Ok(p) = patterns.get(lang) else { return };
@@ -170,7 +173,20 @@ mod tests {
         f.to_string_lossy().into_owned()
     }
 
+    fn set() -> hrafn::chunk::ParserSet {
+        crate::parse_worker::test_set()
+    }
+
     fn search(
+        dir: &std::path::Path,
+        pattern: &str,
+        lang: Option<Lang>,
+    ) -> (Vec<Batch>, Result<(), String>) {
+        search_in(&set(), dir, pattern, lang)
+    }
+
+    fn search_in(
+        set: &hrafn::chunk::ParserSet,
         dir: &std::path::Path,
         pattern: &str,
         lang: Option<Lang>,
@@ -184,7 +200,7 @@ mod tests {
             lang,
         };
         let mut out = Vec::new();
-        let r = run(&q, &find, &AtomicBool::new(false), |b| out.push(b));
+        let r = run(set, &q, &find, &AtomicBool::new(false), |b| out.push(b));
         out.sort_by(|a, b| a[0].0.file.cmp(&b[0].0.file));
         (out, r)
     }
@@ -193,7 +209,7 @@ mod tests {
     #[cfg(feature = "test-hooks")]
     #[test]
     fn a_fetched_packs_files_are_searched_through_its_worker() {
-        let _pack = crate::parse_worker::fixture::install_csharp("csharpx", "xcs");
+        let set = crate::parse_worker::fixture::install_csharp("csharpx", "xcs");
         let d = tempfile::tempdir().unwrap();
         let f = put(
             d.path(),
@@ -201,7 +217,7 @@ mod tests {
             "class G { void M() {\n  Foo(2);\n  Bar(3);\n  Foo(4);\n} }\n",
         );
         put(d.path(), "b.xcs", "class H { }\n");
-        let (batches, r) = search(d.path(), "Foo($A)", None);
+        let (batches, r) = search_in(&set, d.path(), "Foo($A)", None);
         assert!(r.is_ok(), "{r:?}");
         assert_eq!(batches.len(), 1);
         let rows: Vec<(u32, String)> = batches[0]
@@ -214,7 +230,7 @@ mod tests {
         assert_eq!(rows, [(2, "2".to_owned()), (4, "4".to_owned())]);
         assert_eq!(batches[0][0].0.file, f);
         // a pattern the pack's grammar refuses is the search's error
-        let (none, r) = search(d.path(), "Foo(", None);
+        let (none, r) = search_in(&set, d.path(), "Foo(", None);
         assert!(none.is_empty());
         assert!(r.unwrap_err().contains("pattern is not valid"), "said");
     }
@@ -273,8 +289,9 @@ mod tests {
 
     #[test]
     fn a_language_name_needs_a_grammar() {
-        assert_eq!(lang_of("rust"), Ok(Lang::Rust));
-        assert!(lang_of("org").is_err());
-        assert!(lang_of("klingon").is_err());
+        let set = set();
+        assert_eq!(lang_of(&set, "rust"), Ok(Lang::Rust));
+        assert!(lang_of(&set, "org").is_err());
+        assert!(lang_of(&set, "klingon").is_err());
     }
 }

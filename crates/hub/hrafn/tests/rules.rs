@@ -261,7 +261,7 @@ fn linguist_generated_is_ignored_by_default() {
 }
 
 async fn store_of(d: &Path) -> CodeStore {
-    CodeStore::open(&d.join(".git/code.db")).unwrap()
+    crate::open_store(&d.join(".git/code.db")).unwrap()
 }
 
 async fn index(s: &CodeStore, d: &Path, l: &[Listed]) {

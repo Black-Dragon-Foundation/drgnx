@@ -250,6 +250,8 @@ pub struct CodeStore {
     /// The hub's change bus and this store's name on it, once the hub made the store its owner
     /// ([`CodeStore::publish_to`]): each published snapshot is one change.
     pub(crate) bus: std::sync::OnceLock<(straumr::Bus, straumr::StoreId)>,
+    /// The parser set the passes chunk with, shared with the hub's other stores.
+    parsers: Arc<crate::chunk::Parsers>,
 }
 
 /// `file:PATH?mode=ro`, with what a SQLite URI treats specially percent-encoded.
@@ -310,6 +312,15 @@ impl CodeStore {
     /// of another schema version is not migrated: it is removed and made anew, and the next pass rebuilds it from the
     /// tree (no migrations before the launch; [`crate::schema`]).
     pub fn open(path: &Path) -> Result<CodeStore, StoreError> {
+        CodeStore::open_with(path, Arc::new(crate::chunk::Parsers::text_only()))
+    }
+
+    /// [`CodeStore::open`] with PARSERS, the holder of the parser set its passes chunk with (the hub's, shared by every
+    /// store; a store opened without one reads every file as text).
+    pub fn open_with(
+        path: &Path,
+        parsers: Arc<crate::chunk::Parsers>,
+    ) -> Result<CodeStore, StoreError> {
         rebuild_if_other_schema(path)?;
         let spec = || StoreSpec {
             path: path.to_path_buf(),
@@ -335,7 +346,13 @@ impl CodeStore {
             attached: Default::default(),
             tokens: Mutex::new(None),
             bus: std::sync::OnceLock::new(),
+            parsers,
         })
+    }
+
+    /// The holder of the parser set this store's passes chunk with: each pass takes the set once at its start.
+    pub fn parsers(&self) -> &Arc<crate::chunk::Parsers> {
+        &self.parsers
     }
 
     /// This store is the owner of NAME on BUS: registered at the instance and epoch its file holds (a subscriber of the

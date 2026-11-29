@@ -31,6 +31,11 @@ fn env(display: Display, scale: f32) -> ViewEnv {
     }
 }
 
+/// [`super::shown_of`] with the tests' grammars.
+fn shown_of(path: &str, text: &str) -> Shown {
+    super::shown_of(&crate::parse_worker::test_set(), path, text)
+}
+
 fn entries(text: &str) -> Vec<OutlineEntry> {
     match shown_of("src/a.rs", text) {
         Shown::Entries(e) => e,

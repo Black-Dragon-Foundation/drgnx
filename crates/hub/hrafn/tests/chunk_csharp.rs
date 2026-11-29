@@ -30,7 +30,7 @@ fn cs_files_are_csharp() {
 #[test]
 fn csharp_symbols_types_members_and_namespaces() {
     let text = fixture("Cache.cs");
-    let (_, symbols) = chunk_file("Cache.cs", Lang::Csharp, false, &text, BUDGET);
+    let (_, symbols) = chunk_file(crate::set(), "Cache.cs", Lang::Csharp, false, &text, BUDGET);
     let got: Vec<(String, String)> = symbols
         .iter()
         .map(|s| (s.name.clone(), s.kind.clone()))
@@ -64,7 +64,7 @@ fn csharp_symbols_types_members_and_namespaces() {
 #[test]
 fn csharp_references_are_calls_constructions_and_bases() {
     let text = "class B : Base, IFoo<int>, System.IDisposable, System.IEquatable<B> {\n  void F() {\n    Bee(1);\n    obj.Cee();\n    Dee<int>(3);\n    var e = new Eff(2);\n    var g = new Gen<int>();\n    var s = new System.Text.StringBuilder();\n    var l = new System.Collections.Generic.List<int>();\n  }\n}\n";
-    let (_, _, refs) = chunk_file_refs("a.cs", Lang::Csharp, false, text, BUDGET);
+    let (_, _, refs) = chunk_file_refs(crate::set(), "a.cs", Lang::Csharp, false, text, BUDGET);
     let mut names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
     names.sort();
     assert_eq!(
@@ -88,7 +88,8 @@ fn csharp_references_are_calls_constructions_and_bases() {
 #[test]
 fn csharp_chunks_and_their_vector_keys_stay_as_designed() {
     let text = fixture("Cache.cs");
-    let (chunks, symbols) = chunk_file("Cache.cs", Lang::Csharp, false, &text, BUDGET);
+    let (chunks, symbols) =
+        chunk_file(crate::set(), "Cache.cs", Lang::Csharp, false, &text, BUDGET);
     let mut out = String::new();
     for c in &chunks {
         let key: String = embed_text_and_key(c)

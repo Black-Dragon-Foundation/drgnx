@@ -11,9 +11,9 @@
 //! [`Reply::Ready`] once the library loaded and the queries built, then one reply per request.
 //!
 //! The hub side is [`Worker`] (one process, restarted after a failure; three failures in ten minutes and the pack reads as
-//! text until the hub restarts) and the process-wide set of fetched packs ([`install`], [`claims`], [`chunk`]). Starting
-//! the process is the [`Launch`] trait's: the hub installs a sandboxed one; there is none by default, so without one a
-//! fetched pack's files read as text.
+//! text until its set is replaced) and the fetched packs of a parser set ([`FetchedPack`]). Starting the process is the
+//! [`Launch`] trait's: the hub gives its set a sandboxed one; there is none by default, so without one a fetched pack's
+//! files read as text.
 
 use super::{Chunk, Symbol, refs, refs::Ref, registry, ts};
 use serde::{Deserialize, Serialize};
@@ -1086,7 +1086,9 @@ pub struct Fetched {
     pub extensions: Vec<String>,
 }
 
-struct Entry {
+/// A fetched pack of a [`super::ParserSet`]: its extensions, what its results depend on, and its worker (started on first
+/// use). The set holds it; its worker ends when the set drops.
+pub struct FetchedPack {
     pack: String,
     extensions: Vec<String>,
     /// What the pack's results depend on: its library's hash, extensions and queries.
@@ -1094,112 +1096,79 @@ struct Entry {
     worker: Mutex<Worker>,
 }
 
-static PACKS: Mutex<Vec<Arc<Entry>>> = Mutex::new(Vec::new());
+impl FetchedPack {
+    /// The pack F, its worker started by LAUNCH on first use.
+    pub fn new(f: Fetched, launch: Arc<dyn Launch>) -> FetchedPack {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for part in [
+            f.spec.pack.as_str(),
+            f.spec.sha256.as_str(),
+            &f.extensions.join(","),
+            &f.init.chunks_scm,
+            f.init.tags_scm.as_deref().unwrap_or(""),
+            &serde_json::to_string(&f.init.docs).unwrap_or_default(),
+        ] {
+            h.update(part.as_bytes());
+            h.update([0]);
+        }
+        let digest = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        FetchedPack {
+            pack: f.spec.pack.clone(),
+            extensions: f.extensions,
+            digest,
+            worker: Mutex::new(Worker::new(f.spec, f.init, launch)),
+        }
+    }
 
-/// The fetched packs the hub chunks (replacing the earlier set, whose workers end), each started on first use by LAUNCH.
-pub fn install(packs: Vec<Fetched>, launch: Arc<dyn Launch>) {
-    let entries: Vec<Arc<Entry>> = packs
-        .into_iter()
-        .map(|f| {
-            use sha2::{Digest, Sha256};
-            let mut h = Sha256::new();
-            for part in [
-                f.spec.pack.as_str(),
-                f.spec.sha256.as_str(),
-                &f.extensions.join(","),
-                &f.init.chunks_scm,
-                f.init.tags_scm.as_deref().unwrap_or(""),
-                &serde_json::to_string(&f.init.docs).unwrap_or_default(),
-            ] {
-                h.update(part.as_bytes());
-                h.update([0]);
-            }
-            let digest = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            Arc::new(Entry {
-                pack: f.spec.pack.clone(),
-                extensions: f.extensions,
-                digest,
-                worker: Mutex::new(Worker::new(f.spec, f.init, launch.clone())),
-            })
-        })
-        .collect();
-    let old = std::mem::replace(&mut *saman::lock(&PACKS), entries);
-    drop(old);
-}
+    pub fn pack(&self) -> &str {
+        &self.pack
+    }
 
-/// A string that changes when the set of fetched packs, or any pack's library or queries, does: part of the language
-/// stamp, so the index parses a project's files again when a pack is installed, updated or removed.
-pub fn stamp_part() -> String {
-    saman::lock(&PACKS)
-        .iter()
-        .map(|e| format!("{}={}", e.pack, e.digest))
-        .collect::<Vec<_>>()
-        .join(";")
-}
+    /// What the pack's results depend on.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
 
-/// The fetched pack whose files have PATH's extension.
-pub fn claims(path: &str) -> Option<String> {
-    let ext = path.rsplit('/').next()?.rsplit_once('.')?.1;
-    saman::lock(&PACKS)
-        .iter()
-        .find(|e| e.extensions.iter().any(|x| x == ext))
-        .map(|e| e.pack.clone())
-}
+    /// Whether the pack's files have the extension EXT (no dot).
+    pub fn has_extension(&self, ext: &str) -> bool {
+        self.extensions.iter().any(|x| x == ext)
+    }
 
-/// PATH's file chunked by PACK's worker; none when the pack reads as text or the file did not chunk (the reason is
-/// returned for the log: `Err`).
-pub fn chunk(
-    pack: &str,
-    path: &str,
-    generated: bool,
-    text: &str,
-    budget: usize,
-) -> Result<Chunked, WorkerError> {
-    let entry = entry(pack)?;
-    let mut w = saman::lock(&entry.worker);
-    w.chunk(path, generated, text, budget)
-}
+    /// PATH's file chunked by the pack's worker; the reason when the pack reads as text or the file did not chunk.
+    pub fn chunk(
+        &self,
+        path: &str,
+        generated: bool,
+        text: &str,
+        budget: usize,
+    ) -> Result<Chunked, WorkerError> {
+        saman::lock(&self.worker).chunk(path, generated, text, budget)
+    }
 
-/// The matches of the structural PATTERN in TEXT by PACK's worker.
-pub fn find(
-    pack: &str,
-    pattern: &str,
-    text: &str,
-) -> Result<Vec<crate::structural::Match>, WorkerError> {
-    saman::lock(&entry(pack)?.worker).find(pattern, text)
-}
+    /// The matches of the structural PATTERN in TEXT by the pack's worker.
+    pub fn find(
+        &self,
+        pattern: &str,
+        text: &str,
+    ) -> Result<Vec<crate::structural::Match>, WorkerError> {
+        saman::lock(&self.worker).find(pattern, text)
+    }
 
-/// The fold ranges of TEXT by PACK's worker.
-pub fn folds(pack: &str, text: &str) -> Result<Vec<super::folds::Fold>, WorkerError> {
-    saman::lock(&entry(pack)?.worker).folds(text)
-}
+    /// The fold ranges of TEXT by the pack's worker.
+    pub fn folds(&self, text: &str) -> Result<Vec<super::folds::Fold>, WorkerError> {
+        saman::lock(&self.worker).folds(text)
+    }
 
-/// The names inline values show for a stop at ROW (from 0) of TEXT, by PACK's worker.
-pub fn scan(
-    pack: &str,
-    text: &str,
-    row: usize,
-) -> Result<Vec<(usize, usize, String)>, WorkerError> {
-    saman::lock(&entry(pack)?.worker).scan(text, row)
-}
+    /// The names inline values show for a stop at ROW (from 0) of TEXT, by the pack's worker.
+    pub fn scan(&self, text: &str, row: usize) -> Result<Vec<(usize, usize, String)>, WorkerError> {
+        saman::lock(&self.worker).scan(text, row)
+    }
 
-fn entry(pack: &str) -> Result<Arc<Entry>, WorkerError> {
-    saman::lock(&PACKS)
-        .iter()
-        .find(|e| e.pack == pack)
-        .cloned()
-        .ok_or_else(|| WorkerError::Dead(format!("pack {pack} is not installed")))
-}
-
-/// (pack, reason) of each fetched pack that reads as text now: what the doctor prints.
-pub fn dead() -> Vec<(String, String)> {
-    saman::lock(&PACKS)
-        .iter()
-        .filter_map(|e| {
-            let w = saman::lock(&e.worker);
-            w.dead().map(|d| (e.pack.clone(), d.to_owned()))
-        })
-        .collect()
+    /// Why the pack reads as text now, when it does: what the doctor prints.
+    pub fn dead(&self) -> Option<String> {
+        saman::lock(&self.worker).dead().map(str::to_owned)
+    }
 }
 
 #[cfg(test)]

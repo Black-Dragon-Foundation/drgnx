@@ -2,7 +2,7 @@
 //! the stop) over golden fixtures, the levels it follows, a change through a call, and Python < 3.12's candidates.
 
 use super::BoxFut;
-use super::origin::{self, Link, Replay, Traced, trail};
+use super::origin::{self, Ask, Link, Replay, Traced, trail};
 use std::path::{Path, PathBuf};
 
 const STOCK: &str = include_str!("../tests/fixtures/origin/stock.py");
@@ -95,9 +95,18 @@ fn the_trail_of_a_value_follows_its_operands_three_levels() {
             old: false,
         };
         let mut levels = Vec::new();
-        let t = trail(&r, "r1", 3, "shortfall", 3, Vec::new, |l| {
-            levels.push(l.len())
-        })
+        let t = trail(
+            &crate::test_set(),
+            &r,
+            &Ask {
+                run: "r1",
+                stop: 3,
+                question: "shortfall",
+                depth: 3,
+            },
+            Vec::new,
+            |l| levels.push(l.len()),
+        )
         .await
         .unwrap();
         let got: Vec<String> = t.links.iter().map(short).collect();
@@ -128,7 +137,13 @@ fn a_change_through_a_call_is_a_link_inside_the_method() {
             script: STOCK,
             old: false,
         };
-        let t = trail(&r, "r1", 3, "log", 1, Vec::new, |_| {})
+        let ask = Ask {
+            run: "r1",
+            stop: 3,
+            question: "log",
+            depth: 1,
+        };
+        let t = trail(&crate::test_set(), &r, &ask, Vec::new, |_| {})
             .await
             .unwrap();
         let got: Vec<String> = t.links.iter().map(short).collect();
@@ -150,9 +165,20 @@ fn python_before_3_12_gets_labelled_candidates() {
             old: true,
         };
         let files = || vec![("/p/stock.py".to_owned(), STOCK.to_owned())];
-        let t = trail(&r, "r1", 3, "item.reserve", 3, files, |_| {})
-            .await
-            .unwrap();
+        let t = trail(
+            &crate::test_set(),
+            &r,
+            &Ask {
+                run: "r1",
+                stop: 3,
+                question: "item.reserve",
+                depth: 3,
+            },
+            files,
+            |_| {},
+        )
+        .await
+        .unwrap();
         let got: Vec<(String, u32, bool)> = t
             .links
             .iter()
@@ -172,7 +198,11 @@ fn python_before_3_12_gets_labelled_candidates() {
                 .contains("candidates, not traced")
         );
         // a plain name, augmented assignments included
-        let c = origin::candidates(&[("/p/a.py".into(), "x = 1\ny = x\nx += 2\n".into())], "x");
+        let c = origin::candidates(
+            &crate::test_set(),
+            &[("/p/a.py".into(), "x = 1\ny = x\nx += 2\n".into())],
+            "x",
+        );
         assert_eq!(c.iter().map(|l| l.line).collect::<Vec<_>>(), vec![1, 3]);
     })
 }
@@ -269,9 +299,14 @@ fn a_js_files_stores_name_their_target_reads_and_pure_value() {
     let files = vec![("/p/stock.js".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/stock.js").unwrap();
     let got: Vec<(u32, String, Vec<String>, Option<String>)> =
-        origin::stores(lang, &files, "shortfall")
+        origin::stores(&crate::test_set(), lang, &files, "shortfall")
             .into_iter()
-            .chain(origin::stores(lang, &files, "item.reserve"))
+            .chain(origin::stores(
+                &crate::test_set(),
+                lang,
+                &files,
+                "item.reserve",
+            ))
             .map(|s| (s.line, s.target, s.operands, s.pure))
             .collect();
     assert_eq!(
@@ -288,7 +323,7 @@ fn a_js_files_stores_name_their_target_reads_and_pure_value() {
         ]
     );
     // a call is never logged again: no value, only what it reads
-    let item = origin::stores(lang, &files, "item");
+    let item = origin::stores(&crate::test_set(), lang, &files, "item");
     assert_eq!(item.len(), 1, "{item:?}");
     assert_eq!((item[0].line, item[0].pure.clone()), (10, None));
 }
@@ -299,10 +334,11 @@ fn a_cpp_files_stores_are_declarations_and_assignments() {
     let files = vec![("/p/m.cpp".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/m.cpp").unwrap();
     assert_eq!(lang, hrafn::Lang::Cpp);
-    let got: Vec<(u32, Vec<String>, Option<String>)> = origin::stores(lang, &files, "x")
-        .into_iter()
-        .map(|s| (s.line, s.operands, s.pure))
-        .collect();
+    let got: Vec<(u32, Vec<String>, Option<String>)> =
+        origin::stores(&crate::test_set(), lang, &files, "x")
+            .into_iter()
+            .map(|s| (s.line, s.operands, s.pure))
+            .collect();
     assert_eq!(
         got,
         vec![
@@ -319,10 +355,11 @@ fn a_csharp_files_stores_are_declarations_and_assignments() {
     let files = vec![("/p/M.cs".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/M.cs").unwrap();
     assert_eq!(lang, hrafn::Lang::Csharp);
-    let got: Vec<(u32, Vec<String>, Option<String>)> = origin::stores(lang, &files, "x")
-        .into_iter()
-        .map(|s| (s.line, s.operands, s.pure))
-        .collect();
+    let got: Vec<(u32, Vec<String>, Option<String>)> =
+        origin::stores(&crate::test_set(), lang, &files, "x")
+            .into_iter()
+            .map(|s| (s.line, s.operands, s.pure))
+            .collect();
     assert_eq!(
         got,
         vec![
@@ -338,10 +375,11 @@ fn a_go_files_stores_are_assignments_and_short_declarations() {
     let text = "package main\n\nfunc f(a int, b []int) int {\n\tx := a + len(b)\n\tx += b[0]\n\tx = a\n\treturn x\n}\n";
     let files = vec![("/p/m.go".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/m.go").unwrap();
-    let got: Vec<(u32, Vec<String>, Option<String>)> = origin::stores(lang, &files, "x")
-        .into_iter()
-        .map(|s| (s.line, s.operands, s.pure))
-        .collect();
+    let got: Vec<(u32, Vec<String>, Option<String>)> =
+        origin::stores(&crate::test_set(), lang, &files, "x")
+            .into_iter()
+            .map(|s| (s.line, s.operands, s.pure))
+            .collect();
     assert_eq!(
         got,
         vec![

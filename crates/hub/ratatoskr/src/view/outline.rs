@@ -93,11 +93,11 @@ impl Outlines {
 }
 
 /// What TEXT of PATH shows: its definitions, else a notice.
-pub fn shown_of(path: &str, text: &str) -> Shown {
+pub fn shown_of(set: &hrafn::chunk::ParserSet, path: &str, text: &str) -> Shown {
     if too_large(text.len() as u64) {
         return Shown::Notice(LARGE);
     }
-    match hrafn::symbols::outline_text(path, text) {
+    match hrafn::symbols::outline_text(set, path, text) {
         Some((_, entries)) if !entries.is_empty() => Shown::Entries(entries),
         _ => Shown::Notice(NONE),
     }
@@ -343,9 +343,12 @@ async fn refresh(f: &Front, conn: u64, view: &str, generation: u64) {
         None => Shown::Notice(NONE),
         Some(file) => match text_of(f, &file).await {
             Err(notice) => Shown::Notice(notice),
-            Ok(text) => crate::clock::blocking(move || shown_of(&file, &text))
-                .await
-                .unwrap_or(Shown::Notice(NONE)),
+            Ok(text) => {
+                let set = f.search.parsers().current();
+                crate::clock::blocking(move || shown_of(&set, &file, &text))
+                    .await
+                    .unwrap_or(Shown::Notice(NONE))
+            }
         },
     };
     let shown = Arc::new(shown);
@@ -419,7 +422,10 @@ pub fn scopes_at(entries: &[OutlineEntry], line: u32) -> Vec<OutlineScope> {
 /// FILE's definitions for its text TEXT: the parse kept for that text, else a new one (kept, the oldest let go past
 /// [`PARSED_FILES`]).
 async fn parsed(f: &Front, file: &str, text: String) -> Arc<Vec<OutlineEntry>> {
+    // the kept parse is keyed by the text and the set that parsed it: a new set is a miss, never a stale answer
+    let set = f.search.parsers().current();
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    set.version().hash(&mut h);
     text.hash(&mut h);
     let hash = h.finish();
     {
@@ -429,7 +435,7 @@ async fn parsed(f: &Front, file: &str, text: String) -> Arc<Vec<OutlineEntry>> {
         }
     }
     let path = file.to_owned();
-    let entries = crate::clock::blocking(move || match shown_of(&path, &text) {
+    let entries = crate::clock::blocking(move || match shown_of(&set, &path, &text) {
         Shown::Entries(e) => e,
         Shown::Notice(_) => Vec::new(),
     })

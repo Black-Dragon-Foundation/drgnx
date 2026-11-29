@@ -26,7 +26,6 @@
 use super::definers::Def;
 use super::ts::{block_doc_before, c_declarator_name, doc_before, py_docstring_of, text_of};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 use tree_sitter::{Language, Node, Query, QueryCursor, StreamingIterator};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,7 +37,7 @@ pub(super) enum DocKind {
 
 #[derive(Clone, Copy)]
 enum Role {
-    Def(&'static str),
+    Def(usize),
     Name,
     Doc,
     DocOwner,
@@ -60,23 +59,13 @@ struct Pat {
 pub(super) struct Spec {
     query: Query,
     roles: Vec<Role>,
+    /// The kinds the pack's `@definition.KIND` captures name: `Role::Def(i)` is `kinds[i]`.
+    kinds: Vec<Box<str>>,
     pats: Vec<Pat>,
     line: Option<String>,
     block: bool,
     members: Vec<DocKind>,
     top: Vec<DocKind>,
-}
-
-/// A kind as a `&'static str`: the distinct kinds of all packs, interned (a few dozen).
-fn intern(s: &str) -> &'static str {
-    static KINDS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-    let mut k = saman::lock(&KINDS);
-    if let Some(found) = k.iter().find(|x| **x == s) {
-        return found;
-    }
-    let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
-    k.push(leaked);
-    leaked
 }
 
 impl Spec {
@@ -90,6 +79,7 @@ impl Spec {
         top: &[DocKind],
     ) -> Result<Spec, String> {
         let query = Query::new(language, scm).map_err(|e| e.to_string())?;
+        let mut kinds: Vec<Box<str>> = Vec::new();
         let roles = query
             .capture_names()
             .iter()
@@ -102,7 +92,10 @@ impl Spec {
                 "skip" => Role::Skip,
                 "wrapper" => Role::Wrapper,
                 "wrapped" => Role::Wrapped,
-                n if n.starts_with("definition.") => Role::Def(intern(&n["definition.".len()..])),
+                n if n.starts_with("definition.") => {
+                    kinds.push(n["definition.".len()..].into());
+                    Role::Def(kinds.len() - 1)
+                }
                 _ => Role::Other,
             })
             .collect();
@@ -122,6 +115,7 @@ impl Spec {
         Ok(Spec {
             query,
             roles,
+            kinds,
             pats,
             line: line.map(str::to_string),
             block,
@@ -174,11 +168,11 @@ impl Spec {
         n: Node<'t>,
         text: &str,
     ) -> (Vec<Def>, Option<(String, String)>) {
-        struct Cand<'t> {
+        struct Cand<'t, 'k> {
             pat: usize,
             d: Node<'t>,
             name: Option<Node<'t>>,
-            kind: &'static str,
+            kind: &'k str,
         }
         let mut cands: Vec<Cand> = Vec::new();
         let mut containers: HashSet<usize> = HashSet::new();
@@ -193,7 +187,7 @@ impl Spec {
                 match role {
                     Role::Def(k) => {
                         d = Some(*node);
-                        kind = Some(*k);
+                        kind = Some(&*self.kinds[*k]);
                     }
                     Role::Name => name = Some(*node),
                     Role::Doc => doc = Some(*node),
@@ -224,8 +218,8 @@ impl Spec {
         });
 
         // rule 2: the chain from each definition up to N; rule 3: its member node
-        struct Kept<'t> {
-            c: Cand<'t>,
+        struct Kept<'t, 'k> {
+            c: Cand<'t, 'k>,
             depth: usize,
             member: Option<Node<'t>>,
         }
@@ -314,7 +308,7 @@ impl Spec {
                 });
                 Some(Def {
                     name,
-                    kind: k.c.kind,
+                    kind: k.c.kind.to_owned().into(),
                     span,
                     doc1: doc1.map(|d| d.0),
                 })

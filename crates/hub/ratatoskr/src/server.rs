@@ -250,13 +250,19 @@ pub async fn run(args: ServeArgs) -> Exit {
     );
     front.extensions.configure(&env);
     front.search.bind(&front);
+    // before the debug sessions are made: they take the hub's parser set holder from here
+    if let Some(d) = front.dirs.get() {
+        front.search.configure(
+            &env,
+            d.home.clone(),
+            d.config.clone(),
+            runtime.clone(),
+            // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now
+            Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(&env))),
+        );
+    }
     front.debug.bind(&front);
     front.core.git.bind(&front);
-    if let Some(d) = front.dirs.get() {
-        front
-            .search
-            .configure(&env, d.home.clone(), d.config.clone(), runtime.clone());
-    }
     // before anything is served: a hub that could not be hardened takes no key
     front.gate.set_hardened(hardened);
     #[cfg(feature = "test-hooks")]

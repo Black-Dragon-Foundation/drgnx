@@ -326,8 +326,14 @@ fn ipynb_is_a_notebook_and_its_cells_are_chunked_by_their_languages_in_the_views
     assert_eq!(Lang::Notebook.as_str(), "notebook");
     assert_eq!(Lang::parse("notebook"), Lang::Notebook);
     let text = fixture("with-code.ipynb");
-    let (chunks, symbols, refs) =
-        chunk_file_refs("work/cache.ipynb", Lang::Notebook, false, &text, BUDGET);
+    let (chunks, symbols, refs) = chunk_file_refs(
+        crate::set(),
+        "work/cache.ipynb",
+        Lang::Notebook,
+        false,
+        &text,
+        BUDGET,
+    );
     let nb = Notebook::parse(text.clone(), &mut ids("m")).unwrap();
     let view = nb.view();
     let names: Vec<(&str, &str)> = symbols
@@ -356,6 +362,7 @@ fn ipynb_is_a_notebook_and_its_cells_are_chunked_by_their_languages_in_the_views
     assert!(refs.iter().any(|r| r.name == "add"), "{refs:?}");
     // a file that is not a notebook reads as text
     let (tc, ts, _) = chunk_file_refs(
+        crate::set(),
         "x.ipynb",
         Lang::Notebook,
         false,
@@ -368,8 +375,14 @@ fn ipynb_is_a_notebook_and_its_cells_are_chunked_by_their_languages_in_the_views
 #[test]
 fn notebook_chunks_and_their_vector_keys_stay_as_designed() {
     let text = fixture("with-code.ipynb");
-    let (chunks, symbols, _) =
-        chunk_file_refs("work/cache.ipynb", Lang::Notebook, false, &text, BUDGET);
+    let (chunks, symbols, _) = chunk_file_refs(
+        crate::set(),
+        "work/cache.ipynb",
+        Lang::Notebook,
+        false,
+        &text,
+        BUDGET,
+    );
     let mut out = String::new();
     for c in &chunks {
         let key: String = embed_text_and_key(c)

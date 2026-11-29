@@ -267,12 +267,19 @@ pub struct History {
     repo: PathBuf,
     holder: String,
     handle: Handle,
+    /// The hub's parser set holder: each sync reads a commit's definitions with the set in use then.
+    parsers: Arc<hrafn::chunk::Parsers>,
     _store: Store,
 }
 
 impl History {
-    /// The history in DB (made, 0600, when there is none) of the repository whose checkout is REPO.
-    pub fn open(db_path: &Path, repo: &Path) -> villa::Result<History> {
+    /// The history in DB (made, 0600, when there is none) of the repository whose checkout is REPO, reading the
+    /// definitions of its commits with the set PARSERS holds.
+    pub fn open(
+        db_path: &Path,
+        repo: &Path,
+        parsers: Arc<hrafn::chunk::Parsers>,
+    ) -> villa::Result<History> {
         use std::os::unix::fs::DirBuilderExt;
         if let Some(dir) = db_path.parent() {
             std::fs::DirBuilder::new()
@@ -297,6 +304,7 @@ impl History {
             repo: repo.to_path_buf(),
             holder: holder_id(&stem),
             handle,
+            parsers,
             _store: store,
         })
     }
@@ -359,7 +367,8 @@ impl History {
         };
         for batch in todo.chunks(READ_BATCH) {
             let (repo, batch, f) = (self.repo.clone(), batch.to_vec(), filter.clone());
-            let rows = joined(clock::blocking(move || rows_of(&repo, &batch, &f)).await)?;
+            let set = self.parsers.current();
+            let rows = joined(clock::blocking(move || rows_of(&set, &repo, &batch, &f)).await)?;
             report.read += rows.len();
             self.write(move |c| store::insert(c, &rows)).await?;
         }
@@ -589,7 +598,12 @@ pub fn history_path(state: &Path, id: &str) -> PathBuf {
 }
 
 /// The rows of the commits SHAS of REPO (blocking: runs git).
-fn rows_of(repo: &Path, shas: &[String], filter: &Filter) -> villa::Result<Vec<store::CommitRows>> {
+fn rows_of(
+    set: &hrafn::chunk::ParserSet,
+    repo: &Path,
+    shas: &[String],
+    filter: &Filter,
+) -> villa::Result<Vec<store::CommitRows>> {
     let raws = read::commits(repo, shas)?;
     let mut out = Vec::with_capacity(raws.len());
     for c in raws {
@@ -624,7 +638,7 @@ fn rows_of(repo: &Path, shas: &[String], filter: &Filter) -> villa::Result<Vec<s
                 }
             }
             if c.parents.len() <= 1 {
-                syms.extend(symbols::of_file(repo, &c, f));
+                syms.extend(symbols::of_file(set, repo, &c, f));
             }
         }
         out.push(store::CommitRows {

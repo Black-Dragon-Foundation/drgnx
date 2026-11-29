@@ -159,6 +159,7 @@ async fn start(front: &Front, p: DebugOrigin) -> Result<DebugOriginStarted, Erro
         p.expr.clone(),
         p.depth.unwrap_or(origin::DEPTH_MAX),
     );
+    let set = front.search.parsers().current();
     crate::clock::spawn("debug:origin", async move {
         let mut links: Vec<Link> = Vec::new();
         let mut level = 1u64;
@@ -167,15 +168,26 @@ async fn start(front: &Front, p: DebugOrigin) -> Result<DebugOriginStarted, Erro
         first["level"] = json!(1);
         send(first);
         let src = || sources(&rec, &run, stop);
-        let r = origin::trail(replay.as_ref(), &run, stop, &expr, depth, src, |found| {
-            links.extend(found.iter().cloned());
-            level += 1;
-            let mut v = base.clone();
-            v["state"] = json!("tracing");
-            v["level"] = json!(level);
-            v["links"] = json!(links.iter().map(origin::link_json).collect::<Vec<_>>());
-            send(v);
-        })
+        let r = origin::trail(
+            &set,
+            replay.as_ref(),
+            &origin::Ask {
+                run: &run,
+                stop,
+                question: &expr,
+                depth,
+            },
+            src,
+            |found| {
+                links.extend(found.iter().cloned());
+                level += 1;
+                let mut v = base.clone();
+                v["state"] = json!("tracing");
+                v["level"] = json!(level);
+                v["links"] = json!(links.iter().map(origin::link_json).collect::<Vec<_>>());
+                send(v);
+            },
+        )
         .await;
         let mut v = base.clone();
         match r {

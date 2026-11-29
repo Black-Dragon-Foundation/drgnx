@@ -29,7 +29,7 @@ pub struct Defs {
 }
 
 /// The definitions of the file PATH whose text is TEXT; none for a language with no definitions or a file too large.
-pub fn defs(path: &str, text: &str) -> Option<Defs> {
+pub fn defs(set: &hrafn::chunk::ParserSet, path: &str, text: &str) -> Option<Defs> {
     if text.len() > MAX_BYTES {
         return None;
     }
@@ -37,7 +37,7 @@ pub fn defs(path: &str, text: &str) -> Option<Defs> {
     if matches!(lang, Lang::Text | Lang::Org | Lang::Markdown) {
         return None;
     }
-    let (_, symbols) = chunk_file(path, lang, false, text, BUDGET);
+    let (_, symbols) = chunk_file(set, path, lang, false, text, BUDGET);
     let mut defs: Vec<Def> = symbols
         .into_iter()
         .map(|s| Def {

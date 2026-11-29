@@ -8,13 +8,17 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// The definitions of TEXT (PATH's): name to the line ranges it is defined at.
-fn definitions(path: &str, text: &str) -> HashMap<String, Vec<(u32, u32)>> {
+fn definitions(
+    set: &hrafn::chunk::ParserSet,
+    path: &str,
+    text: &str,
+) -> HashMap<String, Vec<(u32, u32)>> {
     let (lang, _) = hrafn::classify(path, text.as_bytes());
     let mut out: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
     if lang == hrafn::Lang::Text || text.is_empty() {
         return out;
     }
-    let (_, symbols) = hrafn::chunk::chunk_file(path, lang, false, text, hrafn::chunk::BUDGET);
+    let (_, symbols) = hrafn::chunk::chunk_file(set, path, lang, false, text, hrafn::chunk::BUDGET);
     for s in symbols {
         out.entry(s.name)
             .or_default()
@@ -26,6 +30,7 @@ fn definitions(path: &str, text: &str) -> HashMap<String, Vec<(u32, u32)>> {
 /// What commit C did to the definitions of its file F: `(path, name, change)` (blocking: reads the before and after
 /// texts). A file of no language with definitions has none.
 pub(super) fn of_file(
+    set: &hrafn::chunk::ParserSet,
     repo: &Path,
     c: &RawCommit,
     f: &RawFile,
@@ -47,8 +52,8 @@ pub(super) fn of_file(
         return Vec::new();
     };
     let (b, a) = (
-        definitions(before_path, &before),
-        definitions(&f.path, &after),
+        definitions(set, before_path, &before),
+        definitions(set, &f.path, &after),
     );
     let hit = |ranges: &[(u32, u32)], lines: &[u32]| {
         ranges

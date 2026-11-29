@@ -70,7 +70,7 @@ impl Fixture {
             &main,
             &["worktree", "add", "-q", "-b", "t", t.to_str().unwrap()],
         );
-        let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let store = crate::open_store(&dir.path().join("code.db")).unwrap();
         let gitdir = git_out(&t, &["rev-parse", "--git-dir"]);
         let tree = store
             .tree_open("wt-t", t.to_str().unwrap(), &gitdir, DoorKind::Cli)
@@ -490,7 +490,7 @@ fn crash_mid_seed_reseeds() {
             .unwrap()
             .join()
             .unwrap();
-        let store = CodeStore::open(&path).unwrap();
+        let store = crate::open_store(&path).unwrap();
         let f = Fixture {
             _dir,
             main,

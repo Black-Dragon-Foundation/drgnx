@@ -157,12 +157,15 @@ pub struct Search {
     /// The usable GPUs beyond the chosen one at the last resolve (the one-time notice offers them).
     extra: Mutex<Vec<engine_pick::EngineDevice>>,
     offer: engine_notice::Offer,
+    /// The parser set every project, history and view of the hub parses with: the one owner of it.
+    parsers: Arc<hrafn::chunk::Parsers>,
 }
 
 impl Search {
-    /// Hrafn's hub state for ENV, its installs' rows in RUNTIME.
-    pub fn new(env: &Env, runtime: urdr::Handle) -> Search {
+    /// Hrafn's hub state for ENV, its installs' rows in RUNTIME, parsing with PARSERS.
+    pub fn new(env: &Env, runtime: urdr::Handle, parsers: Arc<hrafn::chunk::Parsers>) -> Search {
         Search {
+            parsers,
             models: models_root(env),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
             installs: Arc::new(install::Installs::new(runtime)),
@@ -173,6 +176,11 @@ impl Search {
             extra: Mutex::new(Vec::new()),
             offer: engine_notice::Offer::new(),
         }
+    }
+
+    /// The hub's parser set holder.
+    pub fn parsers(&self) -> &Arc<hrafn::chunk::Parsers> {
+        &self.parsers
     }
 
     /// The installs' owner.

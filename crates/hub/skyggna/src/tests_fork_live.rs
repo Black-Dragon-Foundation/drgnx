@@ -525,9 +525,20 @@ fn a_python_trail_is_traced_in_sealed_replays() {
             resolved: f.resolved.clone(),
             root: f.root.clone(),
         };
-        let t = super::origin::trail(&r, "r1", AT, "shortfall", 3, Vec::new, |_| {})
-            .await
-            .unwrap();
+        let t = super::origin::trail(
+            &crate::test_set(),
+            &r,
+            &super::origin::Ask {
+                run: "r1",
+                stop: AT,
+                question: "shortfall",
+                depth: 3,
+            },
+            Vec::new,
+            |_| {},
+        )
+        .await
+        .unwrap();
         let got: Vec<(u32, &str, Option<&str>, u32)> = t
             .links
             .iter()
@@ -576,7 +587,19 @@ fn a_js_trail_is_traced_by_logpoints_in_sealed_replays() {
         };
         let file = f.root.join("stock.js").display().to_string();
         let sources = || vec![(file.clone(), text.to_owned())];
-        let t = super::origin::trail(&r, "r1", AT, "shortfall", 3, sources, |_| {}).await;
+        let t = super::origin::trail(
+            &crate::test_set(),
+            &r,
+            &super::origin::Ask {
+                run: "r1",
+                stop: AT,
+                question: "shortfall",
+                depth: 3,
+            },
+            sources,
+            |_| {},
+        )
+        .await;
         assert!(t.is_ok(), "{t:?}");
         let t = t.unwrap();
         let got: Vec<(u32, &str, Option<&str>, u32)> = t

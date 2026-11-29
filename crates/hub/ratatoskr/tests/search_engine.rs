@@ -737,6 +737,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders: Vec::new(),
             power_root: power.path().to_path_buf(),

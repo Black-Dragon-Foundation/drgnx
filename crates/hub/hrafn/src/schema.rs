@@ -21,10 +21,53 @@
 /// refused (the row, and its `seq`, went with the file).
 pub const SCHEMA_VERSION: u32 = 14;
 
+/// The folder of the projects' stores under the hub's state: `<state>/code/<id>.db`.
+pub const CODE_DIR: &str = "code";
+
+/// The file of a scratch store (an evaluation's own state) in its folder.
+pub const SCRATCH_DB: &str = "code.db";
+
+/// The one door to the code stores' files: where a project's store lives, which ones exist, and opening them.
 impl crate::CodeStore {
+    /// `<state>/code/<id>.db`: where project ID's store is.
+    pub fn path_of(state: &std::path::Path, id: &str) -> std::path::PathBuf {
+        state.join(CODE_DIR).join(format!("{id}.db"))
+    }
+
+    /// Project ID's store under STATE (made, with its folder, when there is none), its passes chunking with the set
+    /// PARSERS holds.
+    pub fn open_project(
+        state: &std::path::Path,
+        id: &str,
+        parsers: std::sync::Arc<crate::chunk::Parsers>,
+    ) -> Result<crate::CodeStore, crate::StoreError> {
+        let path = crate::CodeStore::path_of(state, id);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(crate::StoreError::Io)?;
+        }
+        crate::CodeStore::open_with(&path, parsers)
+    }
+
+    /// The ids (file stems) of the projects' stores under STATE, sorted.
+    pub fn projects(state: &std::path::Path) -> Vec<String> {
+        let Ok(rd) = std::fs::read_dir(state.join(CODE_DIR)) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "db"))
+            .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .collect();
+        out.sort();
+        out
+    }
+
     /// The store in the scratch folder DIR (an evaluation's own state, not a project's): `DIR/code.db`.
-    pub fn open_in(dir: &std::path::Path) -> Result<crate::CodeStore, crate::StoreError> {
-        crate::CodeStore::open(&dir.join("code.db"))
+    pub fn open_scratch(
+        dir: &std::path::Path,
+        parsers: std::sync::Arc<crate::chunk::Parsers>,
+    ) -> Result<crate::CodeStore, crate::StoreError> {
+        crate::CodeStore::open_with(&dir.join(SCRATCH_DB), parsers)
     }
 }
 

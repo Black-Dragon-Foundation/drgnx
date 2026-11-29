@@ -60,6 +60,7 @@ impl Hub {
                         .join("debug-breakpoints"),
                 ),
             );
+            d.on_parsers(front.search.parsers());
             // every session is recorded (spec §19.2), sealed under the keyring's key: read now, never asked for
             let rec = d.record_into(super::runs_wire::opts(front));
             crate::clock::spawn("debug:runs-key", async move {

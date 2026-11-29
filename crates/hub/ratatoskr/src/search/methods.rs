@@ -57,6 +57,8 @@ struct Dirs {
     runtime: urdr::Handle,
     /// The state's vector caches, shared by every project and the embed server.
     caches: Arc<super::caches::Caches>,
+    /// The parser set holder every project of the hub opens its store with (the hub's one).
+    parsers: Arc<hrafn::chunk::Parsers>,
 }
 
 /// A running download's progress: bytes held and bytes in all. Whether it runs, and how it ended, is the install row's.
@@ -405,9 +407,17 @@ impl Hub {
 
     /// Where things are, once the server knows: ENV for the state and cache folders, HOME and CONFIG for the deny-list,
     /// RUNTIME for the model consent.
-    pub fn configure(&self, env: &Env, home: PathBuf, config: PathBuf, runtime: urdr::Handle) {
+    pub fn configure(
+        &self,
+        env: &Env,
+        home: PathBuf,
+        config: PathBuf,
+        runtime: urdr::Handle,
+        parsers: Arc<hrafn::chunk::Parsers>,
+    ) {
         annall::done(
-            self.search.set(Search::new(env, runtime.clone())),
+            self.search
+                .set(Search::new(env, runtime.clone(), parsers.clone())),
             "methods",
         );
         // the installs' restart story: one an earlier hub run left running has failed (the row's, never the files');
@@ -433,6 +443,7 @@ impl Hub {
                 home,
                 config,
                 runtime,
+                parsers,
             }),
             "methods",
         );
@@ -589,6 +600,14 @@ impl Hub {
             .get()
             .map(Arc::as_ref)
             .ok_or_else(|| internal("search is not set up in this hub (no folders yet)"))
+    }
+
+    /// The hub's parser set holder; a text-only one while search is not set up (nothing then parses).
+    pub fn parsers(&self) -> Arc<hrafn::chunk::Parsers> {
+        match self.dirs.get() {
+            Some(d) => d.parsers.clone(),
+            None => Arc::new(hrafn::chunk::Parsers::text_only()),
+        }
     }
 
     fn dirs(&self) -> Result<&Dirs, Error> {
@@ -842,6 +861,7 @@ impl Hub {
                 caches: dirs.caches.clone(),
                 home: dirs.home.clone(),
                 config_dir: dirs.config.clone(),
+                parsers: dirs.parsers.clone(),
                 config,
                 // its sources come with the transition below, as every change of them does
                 embedders: Vec::new(),
@@ -1023,7 +1043,7 @@ impl Hub {
                 ));
             }
             Some(
-                hrafn::structural::Pattern::new(lang, &text, None)
+                hrafn::structural::Pattern::new(&self.parsers().current(), lang, &text, None)
                     .map_err(|e| error(ErrorCode::InvalidParams, e, Some("text")))?,
             )
         } else {
@@ -2061,7 +2081,7 @@ impl Hub {
 
     /// Store ID's row: its counts read-only, its state from the open project or from what the user set.
     async fn root_info(&self, state: &Path, id: &str) -> Option<w::RootInfo> {
-        let path = super::project::store_path(state, id);
+        let path = hrafn::CodeStore::path_of(state, id);
         let bytes: u64 = super::manage::store_files(state, id)
             .iter()
             .filter_map(|f| std::fs::metadata(f).ok())
@@ -2146,7 +2166,7 @@ impl Hub {
                 }
                 .map_err(project_error)?,
                 None => {
-                    let store = hrafn::CodeStore::open(&super::project::store_path(&state, &id))
+                    let store = hrafn::CodeStore::open_project(&state, &id, dirs.parsers.clone())
                         .map_err(internal)?;
                     // the user's state written, `index now` kept
                     let was = store
@@ -2193,7 +2213,7 @@ impl Hub {
                     Some("root"),
                 )
             })?;
-        if !super::project::store_path(&state, &id).exists() {
+        if !hrafn::CodeStore::path_of(&state, &id).exists() {
             return Err(error(
                 ErrorCode::InvalidParams,
                 "no index of this root",
@@ -2301,7 +2321,10 @@ const SYMBOL_AT_MAX: u64 = 2_000_000;
 
 /// `search/symbol-at`: FILE read and outlined off the runtime's threads; a file that is missing, too large or outside
 /// ROOT names nothing.
-async fn symbol_at(a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
+async fn symbol_at(
+    set: &Arc<hrafn::chunk::ParserSet>,
+    a: w::SymbolAtParams,
+) -> Result<w::SymbolAt, Error> {
     let rel = Path::new(&a.file);
     if a.file.is_empty()
         || rel.is_absolute()
@@ -2316,6 +2339,7 @@ async fn symbol_at(a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
         });
     }
     let path = Path::new(a.root.as_str()).join(rel);
+    let set = set.clone();
     let name = crate::clock::blocking(move || {
         let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
         let bytes = if small {
@@ -2323,7 +2347,7 @@ async fn symbol_at(a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
         } else {
             return None;
         };
-        hrafn::chunk::symbol_at_line(&a.file, &String::from_utf8_lossy(&bytes), a.line)
+        hrafn::chunk::symbol_at_line(&set, &a.file, &String::from_utf8_lossy(&bytes), a.line)
     })
     .await
     .unwrap_or(None);
@@ -2366,7 +2390,9 @@ pub async fn serve(
         }
         Params::SearchModelDownload(d) => hub.model_download(front, d).await.map(|s| json!(s)),
         Params::SearchModelImport(i) => hub.model_import(front, i).await.map(|s| json!(s)),
-        Params::SearchSymbolAt(a) => symbol_at(a).await.map(|s| json!(s)),
+        Params::SearchSymbolAt(a) => symbol_at(&hub.parsers().current(), a)
+            .await
+            .map(|s| json!(s)),
         Params::SearchSymbols(a) => hub.symbols(front, a).await.map(|s| json!(s)),
         Params::SearchOutline(a) => hub.outline(front, a).await.map(|o| json!(o)),
         Params::SearchWhy(a) => hub.why(front, a).await.map(|o| json!(o)),

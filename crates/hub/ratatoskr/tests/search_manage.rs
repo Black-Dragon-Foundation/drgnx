@@ -32,7 +32,7 @@ mod shared_caches {
     }
 }
 use ratatoskr::search::manage::{self, PauseWhy, RootState};
-use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, Wait, store_path};
+use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
@@ -190,6 +190,7 @@ async fn open(
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power.to_path_buf(),
@@ -504,7 +505,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             .await
             .unwrap();
         assert!(
-            !store_path(state.path(), &a_id).exists(),
+            !hrafn::CodeStore::path_of(state.path(), &a_id).exists(),
             "the store is gone"
         );
         assert!(!packs.exists(), "the packs are gone");

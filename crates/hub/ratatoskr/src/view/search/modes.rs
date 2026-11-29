@@ -82,9 +82,12 @@ pub(super) async fn found(
     let parse = context && matches!(mode, Mode::Symbol { .. });
     let (batches, counts) = batches(f, root, mode).await?;
     kinds(counts);
+    // the run's files are read with the set in use as it starts
+    let set = f.search.parsers().current();
     for (file, ms, marks) in batches {
+        let set = set.clone();
         let (file, ms, read) = crate::clock::blocking(move || {
-            let read = run::read(Path::new(&file), &ms, parse).map(|r| marked(r, marks));
+            let read = run::read(&set, Path::new(&file), &ms, parse).map(|r| marked(r, marks));
             (file, ms, read)
         })
         .await
@@ -512,7 +515,7 @@ mod tests {
             sig: "fn parse(s: &str)".into(),
         });
         let r = marked(
-            run::read(&path, &ms, true).unwrap(),
+            run::read(&crate::parse_worker::test_set(), &path, &ms, true).unwrap(),
             vec![def, None, None, None],
         );
         let f = run::Found::new(file.clone(), ms, vec![0, 1, 2, 3], Some(r));

@@ -3,6 +3,7 @@
 
 use super::engine::Spec;
 use super::merge::{self, Form};
+use super::parsers::ParserSet;
 use super::refs::{self, Ref};
 use super::{Chunk, Nws, Symbol};
 use tree_sitter::Node;
@@ -191,29 +192,25 @@ fn nested_cuts(n: Node, text: &str, nws: &Nws, budget: usize, out: &mut Vec<(usi
 }
 
 pub(super) fn chunk(
+    set: &ParserSet,
     kind: Kind,
     path: &str,
     generated: bool,
     text: &str,
     budget: usize,
 ) -> Option<(Vec<Chunk>, Vec<Symbol>, Vec<Ref>)> {
-    let spec = super::registry::spec(kind)?;
-    let language = super::registry::language(kind)?;
+    let spec = set.spec(kind)?;
+    let language = set.language(kind)?;
     chunk_with(
         Some(kind),
         spec,
-        &language,
-        refs_of(kind),
+        language,
+        set.refs(kind),
         path,
         generated,
         text,
         budget,
     )
-}
-
-/// The reference query of KIND, when it has one that built.
-fn refs_of(kind: Kind) -> Option<&'static tree_sitter::Query> {
-    super::refs::query(kind)
 }
 
 /// A file chunked by SPEC on LANGUAGE (a built-in pack's, or the one a worker was given), its references by TAGS.
@@ -300,13 +297,9 @@ mod tests {
 
     #[test]
     fn every_pack_queries_compile_against_its_grammar() {
-        for (kind, r) in super::super::registry::build_all() {
-            assert!(
-                r.is_ok(),
-                "{}: {:?}",
-                Kind::ALL.iter().position(|k| *k == kind).unwrap(),
-                r
-            );
+        let set = super::super::parsers::set_from_env();
+        for (pack, r) in set.check_queries() {
+            assert!(r.is_ok(), "{pack}: {r:?}");
         }
     }
 }

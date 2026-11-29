@@ -812,23 +812,31 @@ fn packs_section(env: &Env) -> Value {
     let removed = std::fs::read(paths::config_dir(env).join("drgnx.lock.eld"))
         .map(|b| skald::registry::removed_from_lock(&b))
         .unwrap_or_default();
-    let mut rows: Vec<Value> = hrafn::chunk::hub_grammars()
+    // the doctor loads the set itself, as the hub's next start would (the hub's own is its `search.packs`)
+    let set = crate::parse_worker::load(env);
+    let mut rows: Vec<Value> = set
+        .packs()
         .into_iter()
         .map(|(pack, grammar)| {
             if removed.iter().any(|r| r == pack) {
                 return json!({"pack": pack, "built": false, "removed": true});
             }
-            match skald::registry::language(grammar) {
-                Ok(_) => json!({"pack": pack, "built": true}),
-                Err(e) => json!({"pack": pack, "built": false, "why": e.reason}),
+            match grammar {
+                Ok(()) => json!({"pack": pack, "built": true}),
+                Err(m) => json!({"pack": pack, "built": false, "why": m.why.to_string()}),
             }
         })
         .collect();
     // a fetched pack whose worker cannot run (the reduced tier, no sandbox, repeated failures): its files read as text
     rows.extend(
-        hrafn::chunk::worker::dead()
+        set.unavailable()
             .into_iter()
-            .map(|(pack, why)| json!({"pack": pack, "built": false, "why": why, "fetched": true})),
+            .filter_map(|(pack, why)| match why {
+                hrafn::chunk::Unavailable::Worker(why) => {
+                    Some(json!({"pack": pack, "built": false, "why": why, "fetched": true}))
+                }
+                _ => None,
+            }),
     );
     Value::Array(rows)
 }

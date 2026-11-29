@@ -463,7 +463,14 @@ fn worktree_search_p95() {
             let text = line_text(f, line);
             let path = format!("src/m{f}.rs");
             let (chunks, symbols) =
-                hrafn::chunk::chunk_file(&path, Lang::Rust, false, &text, hrafn::chunk::BUDGET);
+                hrafn::chunk::chunk_file(
+                    &ratatoskr::parse_worker::test_set(),
+                    &path,
+                    Lang::Rust,
+                    false,
+                    &text,
+                    hrafn::chunk::BUDGET,
+                );
             let chunks = chunks
                 .into_iter()
                 .map(|c| {
@@ -746,6 +753,7 @@ fn usages_steps_at_50k_chunks() {
             state,
             home: home.clone(),
             config_dir: home.join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders: Vec::new(),
             power_root: PathBuf::from("/nonexistent"),
