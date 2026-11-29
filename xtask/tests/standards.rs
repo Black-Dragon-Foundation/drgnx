@@ -352,35 +352,127 @@ fn changed_scans_only_the_named_files() {
     assert!(!out.contains("crates/bad/src/alias.rs"), "{out}");
 }
 
+/// Every finding counts: no crate is "not clean yet", so a table with no mark at all enforces every finding the scan
+/// lists, and the old freeze of the commit-msg hook is gone.
 #[test]
-fn commit_msg_freezes_a_crate_not_clean() {
+fn no_crate_is_exempt_from_the_scan() {
     let ws = fixture();
     let table = ws.path().join("standards.toml");
     let text = std::fs::read_to_string(&table).unwrap();
-    std::fs::write(&table, text.replace("bad = { clean = true }", "bad = {}")).unwrap();
+    let text = text
+        .replace("{ clean = true, ui = true }", "{ ui = true }")
+        .replace("{ clean = true }", "{}");
+    std::fs::write(&table, text).unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    let listed = out.lines().filter(|l| l.contains(": [")).count();
+    assert!(
+        out.contains(&format!("standards: {listed} enforced finding(s)")),
+        "{out}"
+    );
+    assert!(!out.contains("not clean yet"), "{out}");
     let msg = ws.path().join("MSG");
     std::fs::write(&msg, "bad: a feature\n").unwrap();
-    let file = "crates/bad/src/print.rs";
-    let (code, out) = run(ws.path(), &["--commit-msg", msg.to_str().unwrap(), file]);
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("touches bad, not clean yet"), "{out}");
-    std::fs::write(&msg, "migrate(bad): prints through the owner\n").unwrap();
-    assert_eq!(
-        run(ws.path(), &["--commit-msg", msg.to_str().unwrap(), file]).0,
-        0
+    let (code, out) = run(
+        ws.path(),
+        &[
+            "--commit-msg",
+            msg.to_str().unwrap(),
+            "crates/bad/src/print.rs",
+        ],
     );
-    std::fs::write(&msg, "owner: a feature\n").unwrap();
+    assert_eq!(code, 2, "{out}");
+}
+
+/// A member that takes no workspace lints is a finding, marked or not; so is a separate workspace (listed in the
+/// root's `exclude`) that takes none of its own.
+#[test]
+fn a_member_without_the_workspace_lints_fails() {
+    let ws = fixture();
+    let dir = ws.path().join("crates/unmarked");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"unmarked\"\nversion.workspace = true\nedition.workspace = true\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+    let root = ws.path().join("Cargo.toml");
+    let text = std::fs::read_to_string(&root).unwrap();
+    std::fs::write(
+        &root,
+        text.replace(
+            "\"crates/uiapp\",",
+            "\"crates/uiapp\",\n    \"crates/unmarked\",",
+        ),
+    )
+    .unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("crates/unmarked/Cargo.toml:1: [standards/table] `unmarked` must have `[lints] workspace = true`"),
+        "{out}"
+    );
+}
+
+/// A separate workspace (the root's `exclude`: the fuzz crates, the plugin fixtures) is scanned like a member, and its
+/// manifest must take lints of its own.
+#[test]
+fn a_separate_workspace_is_scanned_and_takes_lints() {
+    let ws = fixture();
+    let dir = ws.path().join("crates/sep");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"sep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn f() {\n    println!(\"x\");\n}\n",
+    )
+    .unwrap();
+    let root = ws.path().join("Cargo.toml");
+    let text = std::fs::read_to_string(&root).unwrap();
+    std::fs::write(
+        &root,
+        text.replace(
+            "resolver = \"3\"",
+            "exclude = [\"crates/sep\"]\nresolver = \"3\"",
+        ),
+    )
+    .unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
     assert_eq!(
-        run(
-            ws.path(),
-            &[
-                "--commit-msg",
-                msg.to_str().unwrap(),
-                "crates/owner/src/lib.rs"
-            ]
-        )
-        .0,
-        0
+        lines(&out, "crates/sep/src/lib.rs", "[logging/no-print]").len(),
+        1,
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "crates/sep/Cargo.toml:1: [standards/table] `sep` must have its own `[lints]`"
+        ),
+        "{out}"
+    );
+}
+
+/// The size rule: no code file over 3,000 lines (AGENTS.md, "Size"); 3,000 exactly passes.
+#[test]
+fn a_file_over_3000_lines_fails() {
+    let ws = fixture();
+    let src = ws.path().join("crates/bad/src");
+    std::fs::write(src.join("big.rs"), "//\n".repeat(3001)).unwrap();
+    std::fs::write(src.join("edge.rs"), "//\n".repeat(3000)).unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("crates/bad/src/big.rs:3001: [standards/file-size] 3001 lines"),
+        "{out}"
+    );
+    assert!(
+        lines(&out, "crates/bad/src/edge.rs", "[standards/file-size]").is_empty(),
+        "{out}"
     );
 }
 
