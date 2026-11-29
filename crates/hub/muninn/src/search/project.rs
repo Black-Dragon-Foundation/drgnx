@@ -505,6 +505,7 @@ impl Project {
         // edits may have happened while the hub was down: every tree is checked on its next use
         store.trees_reopened().await?;
         let user = UserSet::parse(store.meta_get(META_STATE).await?.as_deref());
+        let last_save = hrafn::save::last_seq(&store).await?;
         let (status, _) = watch::channel(Status {
             tier2: Tier2::Waiting(Wait::User),
             embedded: 0,
@@ -545,7 +546,7 @@ impl Project {
                 trees: Mutex::new(HashMap::new()),
                 jobs: Mutex::new(Vec::new()),
                 fed: false.into(),
-                save_seq: 0.into(),
+                save_seq: last_save.into(),
                 swept: Mutex::new(None),
                 watch_budget: Mutex::new(None),
                 listing: Mutex::new(Default::default()),
@@ -1779,6 +1780,7 @@ impl Inner {
                 door: &GitCli,
                 config: &self.config,
                 allow: &|p: &str| self.allowed(p),
+                now_ms: now,
             };
             let out = hrafn::save::saved(&self.store, &ctx, &saves).await?;
             if !out.to_pass.is_empty() {

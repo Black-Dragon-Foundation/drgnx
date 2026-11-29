@@ -17,7 +17,9 @@
 /// carries its count `n`, `wild` is a gram (`-1`), `ngram_blob` has no `wild` column, `ngram_seg` has a state, a blob
 /// count and a merge's cursor; `file` carries the save's `seq`, the parse still `owed` and the file's status
 /// (`dev`, `ino`, `stat_size`, `mtime_ns`, `ctime_ns`, `stat_at`).
-pub const SCHEMA_VERSION: u32 = 13;
+/// 14: `gone(path, seq)`: the save sequence of a path a save found deleted, so an older save of it that arrives later is
+/// refused (the row, and its `seq`, went with the file).
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// SQL for a new random (version 4) UUID, lower-case hex in its 8-4-4-4-12 groups.
 macro_rules! new_instance {
@@ -192,6 +194,11 @@ create table ngram_post(
   primary key(gram, seg)
 ) without rowid;
 create index ngram_post_seg on ngram_post(seg, gram);
+
+create table gone(
+  path text primary key,
+  seq integer not null
+) without rowid;
 
 create table dirty(
   path text primary key,

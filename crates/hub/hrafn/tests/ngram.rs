@@ -454,8 +454,8 @@ fn a_blob_the_index_does_not_hold_is_always_read() {
     });
 }
 
-/// A segment per pass, merged by level: after enough passes the segments are fewer than the passes and the answers
-/// do not change.
+/// A segment per pass, merged by level once the owner runs `maintain`: the segments are fewer than the passes and the
+/// answers do not change.
 #[test]
 fn segments_merge_and_the_answers_stay() {
     saman::block_on_current(async {
@@ -469,6 +469,8 @@ fn segments_merge_and_the_answers_stay() {
             commit(&r.root, "more");
             r.index().await;
         }
+        // a pass merges nothing: the owner's `maintain` after the commits does, a step at a time
+        hrafn::maintain(&r.store).await.unwrap();
         let (segments, blobs) = r.store.ngram_stats().await.unwrap();
         assert!(segments < 9, "{segments} segments after 9 passes");
         assert!(blobs >= 9, "{blobs} blobs");

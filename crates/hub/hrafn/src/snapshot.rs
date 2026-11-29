@@ -135,6 +135,8 @@ pub enum Change {
         grams: Option<crate::ngram::Grams>,
         stat: Option<(Stat, i64)>,
         seq: u64,
+        /// The save's time, in milliseconds on the owner's clock: its dirty row settles by it.
+        at: i64,
     },
     /// PATH is gone from VIEW (a save found it deleted), unless the row holds a save at or after SEQ.
     Gone { view: View, path: String, seq: u64 },
@@ -404,13 +406,11 @@ fn moves_files(ch: &Change) -> bool {
     )
 }
 
-/// What the batch's changes share as they are made: the effects on the base view's files, the pass's guard and the time.
+/// What the batch's changes share as they are made: the effects on the base view's files, and the pass's guard.
 struct Ctx {
     fx: Effects,
     /// A base row whose save is newer than this is not written by a `Put` (a pass's).
     guard: u64,
-    /// Now, in milliseconds.
-    now: i64,
 }
 
 /// The batch in the caller's transaction: every change in order, inside a savepoint that a refused batch rolls back. The
@@ -420,7 +420,6 @@ fn apply_in(c: &Connection, changes: &[Change]) -> urdr::Result<(Applied, Effect
     let mut ctx = Ctx {
         fx: Effects::default(),
         guard: u64::MAX,
-        now: crate::index::now_secs().saturating_mul(1000),
     };
     let mut outcomes = Vec::with_capacity(changes.len());
     let mut missed = Vec::new();
@@ -624,6 +623,7 @@ fn change(
             grams,
             stat,
             seq,
+            at: save_at,
         } => {
             let tree = view.tree();
             if row_seq(c, tree, &row.path)? >= *seq as i64 {
@@ -631,6 +631,8 @@ fn change(
             }
             if tree == 0 {
                 transition(c, &row.path, row.blob.as_deref())?;
+                c.prepare("delete from gone where path = ?1")?
+                    .execute([&row.path])?;
             }
             if let (true, Some(g), Some(blob)) = (row.parsed, grams.as_ref(), row.blob.as_deref()) {
                 ngram::write_segment(c, &[(blob, g)])?;
@@ -652,7 +654,7 @@ fn change(
                 row.path,
                 *seq as i64,
                 owed,
-                ctx.now,
+                save_at,
                 s.map(|s| s.dev as i64),
                 s.map(|s| s.ino as i64),
                 s.map(|s| s.size as i64),
@@ -660,7 +662,7 @@ fn change(
                 s.map(|s| s.ctime_ns),
                 at
             ])?;
-            crate::state::mark(c, &row.path, Cause::Edit, ctx.now)?;
+            crate::state::mark(c, &row.path, Cause::Edit, *save_at)?;
             if tree == 0 {
                 ctx.fx.put(row.path.clone(), entry_of(c, row, owed, s)?);
             }
@@ -675,6 +677,8 @@ fn change(
             if tree == 0 {
                 transition(c, path, None)?;
                 ctx.fx.put(path.clone(), None);
+                c.prepare("insert or replace into gone(path, seq) values (?1, ?2)")?
+                    .execute(params![path, *seq as i64])?;
             }
             remove_file_row(c, tree, path)?;
             ctx.fx.moved = true;
@@ -754,6 +758,7 @@ fn change(
             c.execute("delete from file", [])?;
             c.execute("delete from path_key", [])?;
             ngram::clear(c)?;
+            c.execute("delete from gone", [])?;
             ctx.fx.reset();
             stale_all(c, StaleWhy::Reset)?;
             c.execute(
@@ -796,6 +801,11 @@ fn change(
         }
         Change::EndPass { served, pass } => {
             crate::state::end_pass(c, *served, pass)?;
+            // the pass listed the tree after every save up to its mark: a deleted path's sequence is no longer needed
+            c.execute(
+                "delete from gone where seq <= ?1",
+                [i64::try_from(pass.mark).unwrap_or(i64::MAX)],
+            )?;
             Ok(Outcome::Done)
         }
         Change::EditStamp { tree, paths, at } => {
@@ -810,12 +820,21 @@ fn change(
 
 /// The save sequence TREE's row of PATH holds (0: none, or never saved).
 fn row_seq(c: &Connection, tree: i64, path: &str) -> urdr::Result<i64> {
-    Ok(
-        c.prepare("select seq from file where tree = ?1 and path = ?2")?
-            .query_row(params![tree, path], |r| r.get(0))
-            .optional()?
-            .unwrap_or(0),
-    )
+    let row: i64 = c
+        .prepare("select seq from file where tree = ?1 and path = ?2")?
+        .query_row(params![tree, path], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0);
+    if tree != 0 {
+        return Ok(row);
+    }
+    // a path a save found deleted keeps the sequence of that save, so an older one that arrives later is refused
+    let gone: i64 = c
+        .prepare("select seq from gone where path = ?1")?
+        .query_row([path], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0);
+    Ok(row.max(gone))
 }
 
 /// Every tree that is not seeding goes stale for WHY.
