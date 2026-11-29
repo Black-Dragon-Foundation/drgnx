@@ -732,6 +732,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "a small file"]);
         let p = Project::open(ProjectSpec {
+            door: norn::project::Door::in_dir(state.path()),
             root: root.clone(),
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),

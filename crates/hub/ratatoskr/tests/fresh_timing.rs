@@ -202,6 +202,7 @@ fn edit_to_vector_and_engine_start() {
         let files = corpus(&root);
         let e = engine();
         let p = Project::open(ProjectSpec {
+            door: norn::project::Door::in_dir(state.path()),
             root: root.clone(),
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc abc15e0d3857618ba7f7ba601723e7349b5621e211342422251b806921ecd25d # shrinks to events = [Repo { key: 2, origin: Some(0), joined: false, empty: false, shallow: true }, Repo { key: 3, origin: Some(0), joined: false, empty: false, shallow: false }, Repo { key: 2, origin: None, joined: false, empty: false, shallow: false }, Repo { key: 2, origin: None, joined: true, empty: false, shallow: false }]
+cc d6d6ba6ee4a9171e6eb9731aabfa650ce4e07ac68fa210fda3d1d9c88c4647a0 # shrinks to events = [Repo { key: 3, origin: Some(1), joined: false, empty: false, shallow: true }, Repo { key: 3, origin: None, joined: false, empty: false, shallow: false }, Repo { key: 2, origin: Some(1), joined: true, empty: false, shallow: false }]

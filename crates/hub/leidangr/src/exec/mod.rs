@@ -467,8 +467,8 @@ pub struct Inner {
     unsettled: Arc<Unsettled>,
     /// Who launches a job a `start` enters: see [`Admit`].
     admit: Mutex<Admit>,
-    /// The project registry, read from `runtime.db` at its first use ([`Inner::projects`]).
-    projects: tokio::sync::OnceCell<Mutex<Projects>>,
+    /// The project registry: norn's project table through its door, made at its first use ([`Inner::projects`]).
+    projects: tokio::sync::OnceCell<Projects>,
     /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
     /// when the check ends (`ratatoskr`'s `exec::check::start`).
     pub frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
@@ -1041,7 +1041,7 @@ impl Runner {
     }
 
     /// The project registry; none before the runner is open.
-    pub async fn projects(&self) -> Option<&Mutex<Projects>> {
+    pub async fn projects(&self) -> Option<&Projects> {
         Some(self.inner.get()?.projects().await)
     }
 

@@ -671,13 +671,11 @@ mod tests {
             let sha = format!("{:040x}", 0xa1fa_u128);
             saman::lock(coord.projects()).insert(
                 home.clone(),
-                Some(ProjectRef {
-                    id: format!("project:{}", &sha[28..]),
-                    root: home.clone(),
-                    slug: "alpha".into(),
-                    root_commit: Some(sha.clone()),
-                    roots: vec![sha],
-                }),
+                Some(ProjectRef::fixture(
+                    home.to_str().unwrap(),
+                    "alpha",
+                    &[&sha],
+                )),
             );
             World {
                 _dir: dir,

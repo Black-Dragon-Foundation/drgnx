@@ -16,8 +16,8 @@
 //! - the queue's history: `rq_history` and `rq_rows` ([`crate::runners::queue`]).
 //! - the plugins: `plugin` (hashes, the approval and the manifest's reach) and `plugin_kv`; approvals live here and in no
 //!   settings file.
-//! - the disk register and the project registry: `disk_items`, `disk_evictions`, `disk_fs`, `projects`, `project_clones`
-//!   ([`crate::runners::disk`], [`crate::runners::projects`]).
+//! - the disk register: `disk_items`, `disk_evictions`, `disk_fs` ([`crate::runners::disk`]). The project registry is
+//!   norn's (the `project` entities of work.db): runtime.db has no table of it.
 //! - the job store (`leidangr::runners::job`): `job` (one row per job: its phase's word, when it ended, and the whole job as
 //!   JSON: its only truth), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_artifact` (one row
 //!   per key and role), `job_unit_pass` and `job_listing` (views written in the transaction that ends a job),
@@ -70,9 +70,6 @@ create table disk_fs(machine text not null, at integer not null, unallocated int
  data_used integer not null, data_total integer not null, meta_used integer not null, \
  meta_total integer not null, reclaim_count integer, reclaim_bytes integer, dynamic_reclaim integer, \
  primary key (machine, at)); \
-create table projects(id text primary key, name text not null unique, origin text not null, \
- roots text not null); \
-create table project_clones(common_dir text primary key, project text not null, root text not null); \
 create table job_unit_pass(stage text not null, unit text not null, key text not null, \
  job text not null, at integer not null, tests integer not null, primary key (stage, unit, key)); \
 create index job_unit_pass_job on job_unit_pass(job); \
@@ -217,13 +214,13 @@ mod tests {
             .unwrap();
         // an agent session keeps the machine its next jobs go to (11)
         fresh.prepare("select machine from asession").unwrap();
-        // the project registry (12)
-        fresh
-            .prepare("select id, name, origin, roots from projects")
-            .unwrap();
-        fresh
-            .prepare("select common_dir, project, root from project_clones")
-            .unwrap();
+        // the project registry is norn's: runtime.db holds none of it
+        assert!(fresh.prepare("select id from projects").is_err());
+        assert!(
+            fresh
+                .prepare("select common_dir from project_clones")
+                .is_err()
+        );
     }
 
     // [D] pure (a file): the queue's tables have the design's columns (§7.4), exactly

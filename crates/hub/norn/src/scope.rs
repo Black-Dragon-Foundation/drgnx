@@ -283,13 +283,7 @@ pub(crate) mod testkit {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        ProjectRef {
-            id: format!("project:{}", &sha[..12]),
-            root: PathBuf::from("/nowhere").join(slug),
-            slug: slug.into(),
-            root_commit: Some(sha.clone()),
-            roots: vec![sha],
-        }
+        ProjectRef::fixture(&format!("/nowhere/{slug}"), slug, &[&sha])
     }
 
     /// The project SLUG ([`project_ref`]), registered: its `n`.
@@ -569,15 +563,10 @@ mod tests {
 
     fn cache_with(dir: &str, n: i64) -> ProjectCache {
         let mut cache = ProjectCache::default();
-        let p = ProjectRef {
-            id: "project:0123456789ab".into(),
-            root: PathBuf::from(dir),
-            slug: "proj".into(),
-            root_commit: Some("0123456789ab0123456789ab0123456789ab0123".into()),
-            roots: vec!["0123456789ab0123456789ab0123456789ab0123".into()],
-        };
+        let p = ProjectRef::fixture(dir, "proj", &["0123456789ab0123456789ab0123456789ab0123"]);
+        let key = p.look.key.clone();
         cache.insert(PathBuf::from(dir), Some(p));
-        cache.set_registered("project:0123456789ab", n);
+        cache.set_registered(&key, n);
         cache
     }
 

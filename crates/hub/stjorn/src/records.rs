@@ -2814,6 +2814,7 @@ pub mod fixture {
         std::fs::create_dir_all(&config).unwrap();
         let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
         let settings = Arc::new(hattr::Settings::new());
+        settings.bind_projects(norn::project::Door::new(db.clone()));
         settings.open(config.clone(), runtime);
         let mirrors = Mirrors::default();
         mirrors.bind_settings(settings.clone());

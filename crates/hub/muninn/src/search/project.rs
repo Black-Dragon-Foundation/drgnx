@@ -130,8 +130,15 @@ pub struct TreeLive {
     pub last: Option<hrafn::overlay::Seed>,
 }
 
-/// The project of ROOT: its main checkout's real path and its id (the settings module owns it).
-pub use hattr::project::project_id;
+/// The project of ROOT: its main checkout's real path and its id. Norn's door owns the definition (a minted id, kept
+/// across a move, shared by clones and worktrees); this keeps none.
+pub async fn project_id(
+    door: &norn::project::Door,
+    root: &Path,
+) -> villa::Result<(PathBuf, String)> {
+    let who = door.identify(root).await?;
+    Ok((who.root, who.id))
+}
 
 /// The files of ROOT by git recency: those changed by the newest commits first, each once (blocking: runs git).
 fn git_recency(root: &Path) -> io::Result<Vec<String>> {
@@ -209,6 +216,8 @@ pub struct ProjectSpec {
     pub config_dir: PathBuf,
     /// The hub's parser set holder: the store's passes chunk with the set in use at each pass.
     pub parsers: Arc<hrafn::chunk::Parsers>,
+    /// Norn's door to the project table: which project the root is in, and so its store.
+    pub door: norn::project::Door,
     /// The project's user layer (`search.rules`) and `search.off`, as the hub resolved them. The repo's
     /// layer (`.drgnx/search.toml`) is read at every listing, not here.
     pub config: Config,
@@ -463,24 +472,28 @@ impl Project {
         if let RootVerdict::Denied { why } = deny.check_root(&spec.root) {
             return Err(ProjectError::Denied(why));
         }
-        let given = spec.root.clone();
-        let (root, id) = crate::clock::blocking(move || project_id(&given))
+        let (root, id) = project_id(&spec.door, &spec.root)
             .await
-            .map_err(io::Error::other)??;
+            .map_err(|e| io::Error::other(e.to_string()))?;
         if let RootVerdict::Denied { why } = deny.check_root(&root) {
             return Err(ProjectError::Denied(why));
         }
         // the base: another checkout of this project when the setting names one, else the main checkout
         let base = match spec.base {
             Some(b) => {
-                let (r2, b2) = (root.clone(), b.clone());
-                let same = crate::clock::blocking(move || {
-                    let real = std::fs::canonicalize(&b2).ok()?;
-                    (project_id(&real).ok()?.0 == r2).then_some(real)
-                })
-                .await
-                .ok()
-                .flatten();
+                let b2 = b.clone();
+                let real = crate::clock::blocking(move || std::fs::canonicalize(&b2).ok())
+                    .await
+                    .ok()
+                    .flatten();
+                let same = match real {
+                    Some(real) => project_id(&spec.door, &real)
+                        .await
+                        .ok()
+                        .filter(|(r, _)| *r == root)
+                        .map(|_| real),
+                    None => None,
+                };
                 if same.is_none() {
                     tracing::warn!(
                         "search: search.base {} is not a checkout of {}: the main checkout is the base",

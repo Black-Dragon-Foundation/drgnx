@@ -556,7 +556,7 @@ pub async fn start(
     };
     // the session's steps are filed under its plan and project
     let plan = super::plan_id(&l.job);
-    let project = crate::graph::project_of(&repo)
+    let project = crate::graph::project_of(&front.writer().db, &repo)
         .await
         .map_err(super::internal)?
         .map(|p| p.id);

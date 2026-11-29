@@ -110,23 +110,32 @@ impl W {
             .unwrap()
     }
 
-    /// A folder that is a project of its own; the project's id.
-    fn place(&self, slug: &str) -> (PathBuf, String) {
+    /// A folder that is a project of its own (the store mints its id when a tool first asks: [`W::project_id`]).
+    fn place(&self, slug: &str) -> PathBuf {
         let root = self.dir.path().join(slug);
         std::fs::create_dir_all(&root).unwrap();
+        saman::lock(self.coord.projects()).insert(root.clone(), Some(self.pref(slug)));
+        root
+    }
+
+    /// The project of the folder SLUG that [`W::place`] makes.
+    fn pref(&self, slug: &str) -> ProjectRef {
+        let root = self.dir.path().join(slug);
         let sha = format!("{:040x}", 0xabcd_u128 + slug.len() as u128);
-        let id = format!("project:{}", &sha[28..]);
-        saman::lock(self.coord.projects()).insert(
-            root.clone(),
-            Some(ProjectRef {
-                id: id.clone(),
-                root: root.clone(),
-                slug: slug.into(),
-                root_commit: Some(sha.clone()),
-                roots: vec![sha],
-            }),
-        );
-        (root, id)
+        ProjectRef::fixture(root.to_str().unwrap(), slug, &[&sha])
+    }
+
+    /// The id of SLUG's project, as the entity says it (made in the store when it is new).
+    async fn project_id(&self, slug: &str) -> String {
+        let p = self.pref(slug);
+        self.db
+            .write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+                let n = norn::project::register(tx, &p)?;
+                Ok(entity::by_n(tx.sql(), n)?.map(|e| e.id))
+            })
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     fn agent(&self, home: &std::path::Path) -> Identity {
@@ -463,11 +472,12 @@ fn a_removed_recordings_run_stays_with_replay_marked_gone() {
 fn task_read_find_kind_run_finds_a_gate_check_and_a_recording() {
     saman::block_on_current(async {
         let w = W::new().await;
-        let (home, pid) = w.place("pa");
+        let home = w.place("pa");
         let a = w.agent(&home);
         // one tool call makes the project's entity
         let (err, text, _) = w.call(&a, "task_read", json!({"op": "find"})).await;
         assert!(!err, "{text}");
+        let pid = w.project_id("pa").await;
         let mut gate = sent(|f| f(&end(CheckRole::Gate))).remove(0);
         gate.project = Some(pid.clone());
         let gate_id = record_run(&w.db, &gate).await.unwrap();
@@ -498,9 +508,10 @@ fn task_read_find_kind_run_finds_a_gate_check_and_a_recording() {
 fn graph_read_neighbors_of_a_commit_include_its_runs() {
     saman::block_on_current(async {
         let w = W::new().await;
-        let (home, pid) = w.place("pa");
+        let home = w.place("pa");
         let a = w.agent(&home);
         w.call(&a, "task_read", json!({"op": "find"})).await;
+        let pid = w.project_id("pa").await;
         w.commit("c0ffee").await;
         let mut gate = sent(|f| f(&end(CheckRole::Gate))).remove(0);
         gate.project = Some(pid);

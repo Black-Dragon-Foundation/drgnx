@@ -238,6 +238,7 @@ async fn fixture(sources: Vec<Arc<dyn Source>>, power_root: &Path, permits: usiz
 /// The project of HOME/src/p with its state in STATE.
 async fn open_at(home: &Path, state: &Path, power_root: &Path, permits: usize) -> Project {
     Project::open(ProjectSpec {
+        door: norn::project::Door::in_dir(state),
         root: home.join("src/p"),
         caches: ratatoskr::search::caches::Caches::new(state),
         state: state.to_path_buf(),

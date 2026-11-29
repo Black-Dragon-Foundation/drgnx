@@ -314,6 +314,10 @@ impl CodeStore {
     /// Open (creating) the store at `path`, WAL, mode 0600. The binary passes `<state>/code/<project-id>.db`. A store
     /// of another schema version is not migrated: it is removed and made anew, and the next pass rebuilds it from the
     /// tree (no migrations before the launch; [`crate::schema`]).
+    ///
+    /// This is the text-only open: its parser set has no grammar, so every file reads as text. It stays `pub` for the
+    /// integration tests (ten files open a store this way); product code opens through [`CodeStore::open_with`], which
+    /// takes the hub's shared parsers.
     pub fn open(path: &Path) -> Result<CodeStore, StoreError> {
         CodeStore::open_with(path, Arc::new(crate::chunk::Parsers::text_only()))
     }

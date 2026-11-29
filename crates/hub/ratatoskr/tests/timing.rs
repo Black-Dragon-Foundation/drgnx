@@ -748,6 +748,7 @@ fn usages_steps_at_50k_chunks() {
         let (state, home) = (dir.path().join("state"), dir.path().join("home"));
         std::fs::create_dir_all(&home).unwrap();
         let p = Project::open(ProjectSpec {
+            door: norn::project::Door::in_dir(&state),
             root: root.clone(),
             caches: ratatoskr::search::caches::Caches::new(&state),
             state,

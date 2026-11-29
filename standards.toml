@@ -529,6 +529,17 @@ writers = ["crates/hub/norn/src/lifecycle/lane.rs"]
 version = "the graph's tx.id"
 restart = "read from the graph"
 
+# the one project table (docs/develop/store-map.md): minted ids, the checkout map, Provisional -> Bound; hattr, muninn
+# and leidangr read it through `norn::project::Door` and keep no definition of their own
+[[store]]
+name = "project"
+owner = "norn"
+class = "source"
+kinds = ["project"]
+writers = ["crates/hub/norn/src/project.rs"]
+version = "the graph's tx.id"
+restart = "read from the graph; a Provisional project is matched again when git answers (its place is kept)"
+
 [[store]]
 name = "merge"
 owner = "norn"
@@ -548,7 +559,7 @@ schema = 5
 tables = [
     "job", "job_event", "job_input", "job_units", "job_check", "job_tests", "job_listing",
     "job_unit_pass", "job_artifact", "job_presence", "attempt", "runner_health", "runner_allow",
-    "local_feature", "disk_fs", "disk_items", "disk_evictions", "graph_event", "projects", "project_clones",
+    "local_feature", "disk_fs", "disk_items", "disk_evictions", "graph_event",
     "rq_rows", "rq_history",
 ]
 writers = ["crates/hub/leidangr/src/runners/"]

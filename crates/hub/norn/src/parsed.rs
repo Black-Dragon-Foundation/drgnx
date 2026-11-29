@@ -644,7 +644,7 @@ pub(crate) fn drop_file_and_spec(tx: &Tx<'_>, path: &str) -> Result<(), WriteErr
 fn register_projects(tx: &mut Tx<'_>, projects: &mut ProjectCache) -> Result<(), WriteError> {
     for p in projects.unregistered() {
         let n = project::register(tx, &p)?;
-        projects.set_registered(&p.id, n);
+        projects.set_registered(&p.look.key, n);
     }
     Ok(())
 }

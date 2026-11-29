@@ -589,13 +589,15 @@ mod tests {
         std::fs::create_dir_all(&config).unwrap();
         let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
         let settings = std::sync::Arc::new(hattr::Settings::new());
+        let db = CoordDb::spawn(dir.path().join("work.db"));
+        settings.bind_projects(norn::project::Door::new(db.clone()));
         settings.open(config.clone(), runtime);
         let mirrors = super::super::Mirrors::default();
         mirrors.bind_settings(settings.clone());
         let f = Fix {
             hub: dir.path().join("hub"),
             root,
-            db: CoordDb::spawn(dir.path().join("work.db")),
+            db,
             mirrors,
             deny: DenyList::load(&dir.path().join("home"), &config),
             settings,

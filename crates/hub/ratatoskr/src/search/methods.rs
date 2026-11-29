@@ -671,22 +671,16 @@ impl Hub {
     }
 
     /// The names the editor's per-project settings of ROOT's project are under (its id and slug).
-    async fn project_names(root: &Path) -> Result<Vec<String>, String> {
+    async fn project_names(front: &Front, root: &Path) -> Result<Vec<String>, String> {
         // git runs (up to 3 s): not on a runtime worker; a git that cannot answer is an error, never the global
         // settings in the project's place
-        let project = eykt::project::project_of(root)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(project
-            .iter()
-            .flat_map(|p| [p.id.clone(), p.slug.clone()])
-            .collect())
+        front.project_names(root).await.map_err(|e| e.to_string())
     }
 
     /// The checkout `search.base` names for ROOT's project, when it does; `Err` (naming git) when the project
     /// cannot be read.
     async fn base_for(front: &Front, root: &Path) -> Result<Option<PathBuf>, String> {
-        let names = Self::project_names(root).await?;
+        let names = Self::project_names(front, root).await?;
         Ok(names
             .iter()
             .find_map(|p| {
@@ -704,7 +698,7 @@ impl Hub {
     /// (`.drgnx/search.toml`, in the base checkout) is not read here: tier 1 reads it at every listing.
     async fn config_for(&self, front: &Front, root: &Path) -> Result<Config, String> {
         let mut cfg = Config::default();
-        let names = Self::project_names(root).await?;
+        let names = Self::project_names(front, root).await?;
         let get = |name: &str| -> Option<Value> {
             names.iter().find_map(|p| {
                 front
@@ -772,17 +766,13 @@ impl Hub {
         // so a project opened below shares these caches
         let caches = dirs.caches.clone();
         caches.set_cap(front.settings.current().loaded.values.search_cache_cap);
-        let given = root.to_path_buf();
-        let (real, id) = crate::clock::blocking(move || project_id(&given))
-            .await
-            .map_err(internal)?
-            .map_err(|e| {
-                error(
-                    ErrorCode::InvalidParams,
-                    format!("{}: {e}", root.display()),
-                    Some("root"),
-                )
-            })?;
+        let (real, id) = project_id(&front.door(), root).await.map_err(|e| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("{}: {e}", root.display()),
+                Some("root"),
+            )
+        })?;
         let mut embedders: Vec<Arc<dyn DocEmbedder>> = Vec::new();
         // what each embedder proves now: the project is another one when a fingerprint changes (a server swapped for
         // another model), and a server that does not answer has none
@@ -859,6 +849,7 @@ impl Hub {
                 home: dirs.home.clone(),
                 config_dir: dirs.config.clone(),
                 parsers: dirs.parsers.clone(),
+                door: front.door(),
                 config,
                 // its sources come with the transition below, as every change of them does
                 embedders: Vec::new(),
@@ -1488,16 +1479,13 @@ impl Hub {
         check_rel(&a.path, "path")?;
         let dirs = self.dirs()?;
         let given = PathBuf::from(a.root.as_str());
-        let (real, _) = crate::clock::blocking(move || project_id(&given))
-            .await
-            .map_err(internal)?
-            .map_err(|e| {
-                error(
-                    ErrorCode::InvalidParams,
-                    format!("not a project folder: {e}"),
-                    Some("root"),
-                )
-            })?;
+        let (real, _) = project_id(&front.door(), &given).await.map_err(|e| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("not a project folder: {e}"),
+                Some("root"),
+            )
+        })?;
         let unread = |e: String| internal(format!("search: {e}"));
         let base = Self::base_for(front, &real).await.map_err(unread)?;
         let base = base.unwrap_or(real);
@@ -2212,16 +2200,13 @@ impl Hub {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
         let given = PathBuf::from(p.root.as_str());
-        let (real, id) = crate::clock::blocking(move || project_id(&given))
-            .await
-            .map_err(internal)?
-            .map_err(|e| {
-                error(
-                    ErrorCode::InvalidParams,
-                    format!("{}: {e}", p.root.as_str()),
-                    Some("root"),
-                )
-            })?;
+        let (real, id) = project_id(&front.door(), &given).await.map_err(|e| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("{}: {e}", p.root.as_str()),
+                Some("root"),
+            )
+        })?;
         if !hrafn::CodeStore::path_of(&state, &id).exists() {
             return Err(error(
                 ErrorCode::InvalidParams,

@@ -55,13 +55,11 @@ fn make(dir: &Path) -> World {
     let sha = format!("{:040x}", 0xd06f00d_u128);
     saman::lock(coord.projects()).insert(
         home.clone(),
-        Some(ProjectRef {
-            id: format!("project:{}", &sha[28..]),
-            root: home.clone(),
-            slug: "alpha".into(),
-            root_commit: Some(sha.clone()),
-            roots: vec![sha],
-        }),
+        Some(ProjectRef::fixture(
+            &home.to_string_lossy(),
+            "alpha",
+            &[&sha],
+        )),
     );
     let who = Identity::Session {
         agent: "s-0000000a".into(),

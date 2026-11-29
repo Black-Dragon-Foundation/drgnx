@@ -40,15 +40,24 @@ struct Hub {
     dir: tempfile::TempDir,
     s: Settings,
     _store: urdr::Store,
+    /// work.db's store, which holds the project table the settings ask through their door.
+    work: norn::store::CoordDb,
 }
 
 fn hub() -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let (_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
     let s = Settings::new();
+    let work = norn::store::CoordDb::spawn(dir.path().join(norn::schema::FILE));
+    s.bind_projects(norn::project::Door::new(work.clone()));
     s.open(dir.path().to_path_buf(), db);
     saman::block_on_current(s.refresh());
-    Hub { dir, s, _store }
+    Hub {
+        dir,
+        s,
+        _store,
+        work,
+    }
 }
 
 #[test]
@@ -64,7 +73,7 @@ fn two_worktrees_of_one_repository_share_the_project_local_file() {
     let (id_main, _) = h.s.serve(&main).unwrap();
     let (id_wt, _) = h.s.serve(&wt).unwrap();
     assert_eq!(id_main, id_wt);
-    assert_eq!(id_main.len(), 16);
+    assert_eq!(id_main.len(), 13, "a minted id: p and 12 hex");
     h.s.set_project_local(&id_main, "search.off", serde_json::json!(true))
         .unwrap();
     // the choice holds in both worktrees (asked by root, or by id)
@@ -101,7 +110,58 @@ fn a_folder_that_is_not_a_repository_has_its_own_id() {
     let (a, _) = h.s.serve(&main).unwrap();
     let (b, _) = h.s.serve(&plain).unwrap();
     assert_ne!(a, b);
-    assert_eq!(b, crate::project::project_id(&plain).unwrap().1);
+    // keyed by its path: the same folder is the same project again
+    assert_eq!(h.s.serve(&plain).unwrap().0, b);
+}
+
+/// The rows of the one project identity, as the settings see them: a moved checkout keeps its project-local file, and
+/// two clones of one origin share it.
+#[test]
+fn a_moved_checkout_and_a_second_clone_keep_the_same_project_local_file() {
+    let h = hub();
+    let work = tempfile::tempdir().unwrap();
+    let (one, two) = (work.path().join("one"), work.path().join("two"));
+    repo(&one);
+    git(
+        &one,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/t/app.git",
+        ],
+    );
+    let (id, _) = h.s.serve(&one).unwrap();
+    h.s.set_project_local(&id, "search.off", serde_json::json!(true))
+        .unwrap();
+    // a clone elsewhere (the same origin, a shared root): the same project, so the same choice
+    git(
+        work.path(),
+        &["clone", "-q", one.to_str().unwrap(), two.to_str().unwrap()],
+    );
+    git(
+        &two,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/t/app.git",
+        ],
+    );
+    assert_eq!(h.s.serve(&two).unwrap().0, id);
+    assert!(h.s.values_for(Some(&id)).search_off);
+    // the first one moves: it is still the project, and its settings and file are where they were
+    let moved = work.path().join("moved");
+    eitri::rename_dir(&one, &moved).unwrap();
+    assert_eq!(h.s.serve(&moved).unwrap().0, id);
+    assert!(h.s.values_for(Some(&id)).search_off);
+    assert_eq!(
+        h.s.project_local_value(&moved, "search.off"),
+        Some(serde_json::json!(true))
+    );
+    // the door's table is the one store: a restart of the settings (a new door on the same file) reads the same id
+    let again = norn::project::Door::new(h.work.clone());
+    assert_eq!(again.identify_blocking(&moved).unwrap().id, id);
 }
 
 #[test]

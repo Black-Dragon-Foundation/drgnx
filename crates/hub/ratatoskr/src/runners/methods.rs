@@ -41,7 +41,9 @@ fn project_view(p: crate::runners::projects::Project) -> Project {
 pub async fn project_add(f: &Front, _: &Caller, p: ProjectAddParams) -> Result<Project, Error> {
     let projects = crate::exec::projects(f).await?;
     let name = p.name.map(|n| n.into_inner());
-    let r = saman::lock(projects).add(std::path::Path::new(p.path.as_str()), name.as_deref());
+    let r = projects
+        .add(std::path::Path::new(p.path.as_str()), name.as_deref())
+        .await;
     r.map(project_view).map_err(|e| invalid_at(e, "path"))
 }
 
@@ -57,7 +59,7 @@ fn invalid_at(e: villa::Error, path: &str) -> Error {
 /// `jobs/project-list`: every registered project.
 pub async fn project_list(f: &Front, _: &Caller, _: Empty) -> Result<Projects, Error> {
     let projects = crate::exec::projects(f).await?;
-    let list = saman::lock(projects).list();
+    let list = projects.list().await;
     Ok(Projects {
         projects: list.into_iter().map(project_view).collect(),
     })
@@ -97,7 +99,7 @@ pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Err
 pub async fn project_remove(f: &Front, _: &Caller, p: ProjectRemoveParams) -> Result<bool, Error> {
     let projects = crate::exec::projects(f).await?;
     let id = forseti::ProjectId(p.id.into_inner());
-    let r = saman::lock(projects).remove(&id);
+    let r = projects.remove(&id).await;
     r.map(|()| true).map_err(|e| invalid_at(e, "id"))
 }
 

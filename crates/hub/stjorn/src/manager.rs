@@ -153,7 +153,7 @@ pub async fn role(f: &dyn Host, c: &Caller, p: RoleParams) -> Result<bool, Error
 async fn link_budget(f: &dyn Host, sid: &str, job: Option<&str>, cwd: &Path) {
     let b = &f.budgets();
     let mine = session::scope_of(Role::Manager, sid);
-    let project = match crate::graph::project_of(cwd).await {
+    let project = match crate::graph::project_of(&f.writer().db, cwd).await {
         Ok(p) => p.map(|p| p.id),
         // the budget links up to its run's plan or spec only, and the log says why
         Err(e) => {

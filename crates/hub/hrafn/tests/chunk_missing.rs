@@ -33,3 +33,31 @@ fn a_pack_with_no_built_grammar_reads_as_text_and_is_said_once_per_set() {
     chunk_file(&other, "a.rs", lang, false, text, BUDGET);
     assert!(other.said().iter().any(|(p, _)| p == "rust"));
 }
+
+/// The row of the Hrafn state design: a pack's reason is said once for each set, whatever the number of calls, and the
+/// doctor's list (`unavailable`) names it once too. Many calls of one set never add a second line, a set that was not
+/// asked says nothing, and a third set says it for itself.
+#[test]
+fn unavailable_is_said_once_per_set() {
+    let text = "pub fn alpha() {}\n";
+    let (a, b, untouched) = (
+        ParserSet::text_only(),
+        ParserSet::text_only(),
+        ParserSet::text_only(),
+    );
+    for _ in 0..5 {
+        chunk_file(&a, "a.rs", Lang::Rust, false, text, BUDGET);
+    }
+    chunk_file(&b, "a.rs", Lang::Rust, false, text, BUDGET);
+    let once = |set: &ParserSet| set.said().into_iter().filter(|(p, _)| p == "rust").count();
+    assert_eq!((once(&a), once(&b), once(&untouched)), (1, 1, 0));
+    // what the doctor lists is the set's grammars, once for the pack, said or not
+    for set in [&a, &b, &untouched] {
+        let listed = set
+            .unavailable()
+            .into_iter()
+            .filter(|(p, w)| p == "rust" && matches!(w, Unavailable::Grammar(_)))
+            .count();
+        assert_eq!(listed, 1);
+    }
+}

@@ -1102,7 +1102,8 @@ pub async fn plan(
             data.insert("profiles".into(), Value::Object(profiles));
         }
         if let Some(repo) = &read.repo
-            && let Ok(Some(project)) = crate::graph::project_of(Path::new(repo)).await
+            && let Ok(Some(project)) =
+                crate::graph::project_of(&front.writer().db, Path::new(repo)).await
         {
             data.insert("project".into(), json!(project.id));
         }

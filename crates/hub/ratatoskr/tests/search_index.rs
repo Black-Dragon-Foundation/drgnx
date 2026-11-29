@@ -429,6 +429,7 @@ fn fixture(files: &[(String, String)]) -> Fixture {
 
 fn project_spec(f: &Fixture, embedders: Vec<Arc<WorkerEmbedder>>, power: &Path) -> ProjectSpec {
     ProjectSpec {
+        door: norn::project::Door::in_dir(f.state.path()),
         root: f.root.clone(),
         caches: ratatoskr::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
@@ -520,13 +521,15 @@ fn worktree_maps_to_the_main_store() {
             &f.root,
             &["worktree", "add", "-q", "-b", "topic", wt.to_str().unwrap()],
         );
-        let (main_root, main_id) = project_id(&f.root).unwrap();
-        let (wt_root, wt_id) = project_id(&wt).unwrap();
+        let door = norn::project::Door::in_dir(f.state.path());
+        let (main_root, main_id) = project_id(&door, &f.root).await.unwrap();
+        let (wt_root, wt_id) = project_id(&door, &wt).await.unwrap();
         assert_eq!(wt_id, main_id);
         assert_eq!(wt_root, main_root);
         assert_eq!(main_root, std::fs::canonicalize(&f.root).unwrap());
-        assert_eq!(main_id.len(), 16);
-        assert!(main_id.bytes().all(|b| b.is_ascii_hexdigit()));
+        // minted: `p` and 12 hex
+        assert_eq!(main_id.len(), 13);
+        assert!(main_id.starts_with('p') && main_id[1..].bytes().all(|b| b.is_ascii_hexdigit()));
 
         let mut s = project_spec(&f, vec![], Path::new("/nonexistent"));
         s.root = wt.clone();
@@ -557,7 +560,9 @@ fn worktree_without_its_main_checkout_is_its_own_root() {
                 }
             }
         }
-        let (root, _) = project_id(&wt).unwrap();
+        let (root, _) = project_id(&norn::project::Door::in_dir(f.state.path()), &wt)
+            .await
+            .unwrap();
         assert_eq!(root, std::fs::canonicalize(&wt).unwrap());
         let mut s = project_spec(&f, vec![], Path::new("/nonexistent"));
         s.root = root;
@@ -584,6 +589,7 @@ fn denied_root_refused_and_canary_never_embedded() {
         repo_at(&inside, &[("a.el", "(defun a () 1)\n")]);
         let state = tempfile::tempdir().unwrap();
         let spec_for = |root: PathBuf| ProjectSpec {
+            door: norn::project::Door::in_dir(state.path()),
             root,
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
