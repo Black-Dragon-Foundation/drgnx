@@ -2,7 +2,7 @@
 //! also runs on Linux, which is where they are written): placement and the trust filter, a runner's returned files
 //! never written through a link, the generated ssh config
 //! against a localhost `sshd`, a sync into a local mirror, an agent's job with no eligible runner, and `runner add` of
-//! a macOS host. A Mac is a hub here and never a runner. The sshd row is `#[ignore = "macos-sshd"]`: the lane turns
+//! a macOS host (a Mac is a hub and a runner). The sshd row is `#[ignore = "macos-sshd"]`: the lane turns
 //! on Remote Login with a throwaway key and a `localhost` entry in `~/.ssh/config`, names the host in
 //! `DRGNX_TEST_SSHD_HOST` and runs `cargo test --test macos -- --ignored` (docs/develop/ci.md, "macOS").
 //!

@@ -1,5 +1,9 @@
 # Performance
 
+> **Retired in part (the Emacs framework).** The timing lanes, budgets and history here were measured in a GUI Emacs
+> session (`bin/drgnx perf`), which is no longer in the repository. The Rust measurements are `cargo xtask measure` and
+> the benches under `crates/*/benches`. The page stays only until its remaining parts are moved or deleted.
+
 drgnx is measured, not guessed at: every interaction it cares about is timed in a real GUI session (the
 [harness](harness.md)), judged against budgets, and kept in a history.
 

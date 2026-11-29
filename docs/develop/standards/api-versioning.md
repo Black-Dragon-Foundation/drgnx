@@ -62,7 +62,7 @@ the answer comes to `entry.answered`.
 - An API failure (`result<_, E>`) is returned, never raised: `nil, error` (a table `{ kind = "refused", message = "…" }`); success is the value (or `true`) alone. A
   misuse (wrong argument, a busy API) is raised. A script's function that breaks the contract (`true, "kind"`, a lone
   `nil`, an unknown kind or a missing message) is refused, never read as success.
-- A call from inside a call is refused with an error, never a deadlock; a panic in the API does not poison later calls.
+- A call from inside a call is refused with an error, never a deadlock; a panic in the API poisons its lock and fails the extension (no call after it succeeds, nothing recovers the lock).
 
 **Enforced by:** `wit-check` in CI, and the scan rule `no-hand-luau-binding` (an `impl … UserData` anywhere but
 `sattr`). Owner: `sattr`. Conformance: `crates/ext/sattr/tests/conformance.rs` (every function of the world is bound,

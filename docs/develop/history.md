@@ -10,8 +10,10 @@ Git decides merged text; Loro holds element ids; the selective revert is drgnx's
 
 ## `history.db`
 
-One per project (`History::open(dir)` → `<dir>/history.db`), on urdr's store: WAL, `0600`, full sync, migrations as
-data (`schema.rs`; schema 4). The hub is its only writer. A record and the document updates it carries go in one
+One per project (`History::open(dir)` → `<dir>/history.db`; the hub's `dir` is `<state>/hub/history/<project>/`), on
+urdr's store: WAL, `0600`, full sync, one schema as data (`schema.rs`, schema 6; no migrations: a file of another schema
+is deleted and made again). The schema numbers in the sections below say where a table first appeared. The hub is its
+only writer. A record and the document updates it carries go in one
 transaction (`History::put_op`), so a multi-file action is all there or not at all.
 
 | Table | Holds |
@@ -211,7 +213,8 @@ buffer's text beside the document, in memory only, and checks the hash against i
 `branch`) or `Target::Pattern` (every place the text was typed, deleted or not, on any branch). Each branch's document is
 exported as JSON updates, the characters become `*`, and the result is imported into a fresh document that replaces the
 rows, so every element id, position and anchor stays. Then `secure_delete` is on, previews are dropped, backups
-(`History::backup(name)` → `<dir>/backup/<name>.db`, `VACUUM INTO`) are deleted, and `VACUUM` plus a truncating WAL
+(`History::backup(name)` → `<dir>/backup/<name>.db`, `VACUUM INTO`, a copy made beside the store; not the nightly
+copy under `<data>/backup/`, "Backup" below) are deleted, and `VACUUM` plus a truncating WAL
 checkpoint leave the secret in no file. The `excise` record says how many characters, never which.
 
 `history.db` is the sixth door of the personal-notes canary (`crates/hub/norn/tests/canary.rs`): a file the

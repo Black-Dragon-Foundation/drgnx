@@ -19,8 +19,9 @@ with drgnx, and nothing is downloaded by a build script.
   `zig build --system <deps> -Doptimize=ReleaseFast -Dcpu=baseline -Dtarget=<the Cargo target>` with a fresh, empty
   `ZIG_GLOBAL_CACHE_DIR` (a non-empty cache can crash Zig 0.17, and an empty one proves nothing else was used). It then
   links `libghostty-vt.a`. The build takes a few minutes on first use and is cached in the target directory.
-- **Zig:** a `zig` 0.17.x on PATH (or `ZIG`). `install.sh` and `drgnx update` fetch a pinned, checksummed one when there is
-  none (see [the runtime](runtime.md#zig)); a missing or other Zig stops the build with a message naming 0.17.x.
+- **Zig:** a `zig` 0.17.x on PATH (or `ZIG`); nothing installs it for you. CI's images get the same pinned Zig from
+  `test/container/zig.sh` (see [the runtime](runtime.md#zig)); a missing or other Zig stops the build with a message
+  naming 0.17.x.
 - **Your own library:** `GHOSTTY_VT_LIB=<dir holding libghostty-vt.a>` links that instead and runs no Zig. At run time
   `ghostty_vt_check()` compares the library's `ghostty_build_info` with the pin.
 - **Features:** `ghostty` (default) builds and links the engine; with it off the crate is empty, which is how a target

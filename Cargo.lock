@@ -6590,6 +6590,7 @@ dependencies = [
  "stig",
  "subtle",
  "tempfile",
+ "tidindi",
  "tokio-util",
  "villa",
  "zeroize",
@@ -8075,6 +8076,8 @@ version = "0.1.0"
 dependencies = [
  "rodd",
  "saman",
+ "schemars 1.2.3",
+ "serde",
  "villa",
 ]
 

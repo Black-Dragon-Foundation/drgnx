@@ -671,7 +671,9 @@ stays the truth for a setting; the store records its history as entities of kind
 | any other schema, older or newer | deleted with its `-wal` and `-shm` (no copy, never opened for writing) and made again, with a new `instance` and `reset = "schema A to B"` in `kv` (the doctor says "made again") |
 
 There is no step chain, no pre-migration copy and no read-only "newer" mode: a store of another schema is disposable
-and its records are imported again from the docs. Migrations return once the system is stable, before v1. The sections
+and its records are imported again from the docs (`stjorn::records::adopt::readopt`: the plans, specs and decision
+records under the org folder, then the ledgers, each a mirror again; the deny-list still applies; it runs when its
+caller names the store, and its test uses a sandbox's). Migrations return once the system is stable, before v1. The sections
 below say what each table holds; the schema numbers in their titles are where the table first appeared.
 
 ## Schema 8: exec, report, proposal and the step table (agent system part 1, Task 4)
