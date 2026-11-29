@@ -163,6 +163,11 @@ impl SessionPair {
     }
 }
 
+/// When a file's last refusal of a session's write was: a second one within [`REFUSAL_WINDOW`] makes the agent wait.
+struct LastRefusal {
+    at: tokio::time::Instant,
+}
+
 #[derive(Default)]
 struct St {
     sessions: HashMap<String, SessionPair>,
@@ -173,7 +178,7 @@ struct St {
     pending: HashMap<WriteId, Pending>,
     /// Reads waiting for an editor's text: the connection asked, and where its answer goes.
     reads: HashMap<u64, (u64, oneshot::Sender<PairReadAnswer>)>,
-    refusals: HashMap<(String, PathBuf), Vec<tokio::time::Instant>>,
+    refusals: HashMap<(String, PathBuf), LastRefusal>,
     waiting: HashMap<String, Waiting>,
     /// The user's own writes waiting for their turn in a file's queue ([`Door::user_turn`]): told when it comes.
     turns: HashMap<WriteId, oneshot::Sender<()>>,
@@ -902,10 +907,11 @@ impl Door {
         let now = crate::clock::now();
         let mut st = lock(&self.st);
         let key = (session.to_string(), file.to_path_buf());
-        let times = st.refusals.entry(key).or_default();
-        times.retain(|t| now.duration_since(*t) < REFUSAL_WINDOW);
-        times.push(now);
-        if times.len() >= 2 {
+        let twice = st
+            .refusals
+            .insert(key, LastRefusal { at: now })
+            .is_some_and(|before| now.duration_since(before.at) < REFUSAL_WINDOW);
+        if twice {
             let lines = answer.as_ref().and_then(|a| a.lines);
             st.waiting.insert(
                 session.to_string(),

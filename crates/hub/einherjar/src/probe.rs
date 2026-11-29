@@ -69,11 +69,18 @@ pub async fn probe(
     let cwd = crate::launch::scratch_dir(&env, &sid)
         .map_err(|r| internal(format!("scratch directory: {}", r.message)))?;
     let result = run(front, &profile, &sid, &cwd, wait).await;
-    annall::done(std::fs::remove_dir_all(&cwd), "std::fs::remove_dir_all");
     // the sandboxed launch made its session dir (and, on macOS, its profile file in it)
-    if let Ok(dir) = runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), &sid) {
-        annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
-    }
+    let session = runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), &sid).ok();
+    annall::done(
+        crate::clock::blocking(move || {
+            annall::done(std::fs::remove_dir_all(&cwd), "std::fs::remove_dir_all");
+            if let Some(dir) = session {
+                annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
+            }
+        })
+        .await,
+        "the probe's folders removed",
+    );
     result
 }
 

@@ -227,7 +227,10 @@ pub async fn start_browser_with(
     net.set_web(web);
     let cdp = dir.join(runstav::paths::SESSION_CDP_SOCKET);
     let listener = stofn::socket::bind_socket(&cdp)?;
-    let m = std::fs::symlink_metadata(&cdp)?;
+    let at = cdp.clone();
+    let m = crate::clock::blocking(move || std::fs::symlink_metadata(&at))
+        .await
+        .map_err(io::Error::other)??;
     b.hub.set_nonblocking(true)?;
     let host = tokio::net::UnixStream::from_std(b.hub)?;
     let cur = front.settings().current();
@@ -296,13 +299,6 @@ pub async fn start_browser_with(
     Ok(())
 }
 
-/// The reasons a notice was raised for in this hub run: one notice per reason (OD1 (b)).
-#[cfg_attr(
-    any(test, feature = "test-hooks", feature = "test-support"),
-    allow(dead_code)
-)]
-static NOTICED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-
 /// A session that starts without the browser its cell allows (N): the hub's notice, once per reason per hub run,
 /// with the fix.  (A test launch is unsandboxed and never asks.)
 #[cfg_attr(
@@ -310,14 +306,7 @@ static NOTICED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec:
     allow(dead_code)
 )]
 pub fn no_browser_notice(front: &dyn Host, n: &crate::sandbox::NoBrowser) {
-    let first = {
-        let mut seen = saman::lock(&NOTICED);
-        let first = !seen.contains(&n.kind);
-        if first {
-            seen.push(n.kind);
-        }
-        first
-    };
+    let first = front.agent_hub().first_notice(n.kind);
     tracing::info!(why = %n.why, "a session starts without the agent browser");
     if first {
         front.broadcast(

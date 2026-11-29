@@ -191,6 +191,35 @@ pub async fn set_role(db: &urdr::Handle, sid: &str, role: &str) -> Result<(), ur
     Ok(())
 }
 
+/// What a manager delegated to worker SID (CELLS, as JSON) kept, as of AT: the one row of its delegation.
+pub async fn keep_delegation(
+    db: &urdr::Handle,
+    sid: &str,
+    cells: String,
+    at: f64,
+) -> Result<(), urdr::Error> {
+    let s = sid.to_owned();
+    db.write(move |c| {
+        c.execute(
+            "insert or replace into delegation(sid, cells, at) values (?1, ?2, ?3)",
+            (s, cells, at),
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// The machine session SID's next jobs go to (`Auto`, `local` or a runner's name), kept with its row (none: the
+/// session has no row).
+pub async fn set_machine(db: &urdr::Handle, sid: &str, machine: &str) -> Result<(), urdr::Error> {
+    let (s, m) = (sid.to_owned(), machine.to_owned());
+    db.write(move |c| {
+        c.execute("update asession set machine = ?2 where sid = ?1", (s, m))?;
+        Ok(())
+    })
+    .await
+}
+
 /// The rows of a session that never started, gone: its row and its delegation.
 pub async fn delete_session(db: &urdr::Handle, sid: &str) -> Result<(), urdr::Error> {
     let s = sid.to_owned();

@@ -616,8 +616,8 @@ pub async fn delete_row(db: &urdr::Handle, sid: &str) {
 /// The `session` entity (`run_by` its agent, `works_on` its task); best effort: a store that is not ready, or a task
 /// the graph does not know, leaves the session running.
 async fn record_entities(front: &dyn Host, caller: &Caller, s: &Session) {
-    use urdr::graph::entity::{self, EntityNew, Origin};
-    use urdr::graph::link;
+    use norn::recorded::{self, Record};
+    use urdr::graph::entity::{self, Origin};
     let (sid, name, profile, task) = (
         s.id.clone(),
         s.name.clone(),
@@ -630,15 +630,13 @@ async fn record_entities(front: &dyn Host, caller: &Caller, s: &Session) {
         "profile": s.profile, "role": format!("{:?}", s.role).to_lowercase(), "cwd": s.cwd,
         "job": s.job, "about": s.about, "brainstorm": s.document.is_some(),
     });
-    let new = |id: String, kind: &str, title: String, data: Value| EntityNew {
+    let new = |id: String, kind: &str, title: String, data: Value| Record {
         id,
         kind: kind.into(),
         project: None,
         title: Some(title),
         status: None,
         body: None,
-        priority: None,
-        assignee: None,
         data,
         origin: Origin::Recorded,
         source: None,
@@ -667,14 +665,14 @@ async fn record_entities(front: &dyn Host, caller: &Caller, s: &Session) {
             {
                 Some(a) => a.n,
                 None => {
-                    entity::create(tx, new(agent_id, "agent", profile.clone(), json!({})))
+                    recorded::create(tx, new(agent_id, "agent", profile.clone(), json!({})))
                         .map_err(refused)?
                         .n
                 }
             };
-            let ses = entity::create(tx, new(format!("session:{sid}"), "session", name, data))
+            let ses = recorded::create(tx, new(format!("session:{sid}"), "session", name, data))
                 .map_err(refused)?;
-            link::add(tx, ses.n, "run_by", agent, None, Origin::Recorded, None).map_err(refused)?;
+            recorded::link(tx, ses.n, "run_by", agent, Origin::Recorded, None).map_err(refused)?;
             if let Some(t) = task
                 && let Some(te) = entity::by_id(
                     tx.sql(),
@@ -682,7 +680,7 @@ async fn record_entities(front: &dyn Host, caller: &Caller, s: &Session) {
                 )
                 .map_err(|e| norn::store::CoordError::Refused(e.to_string()))?
             {
-                link::add(tx, ses.n, "works_on", te.n, None, Origin::Recorded, None)
+                recorded::link(tx, ses.n, "works_on", te.n, Origin::Recorded, None)
                     .map_err(refused)?;
             }
             Ok(())
@@ -2331,23 +2329,15 @@ pub async fn move_session(
     let linked = front
         .writer()
         .write(caller, "agents/move", move |tx| {
-            use urdr::graph::{entity, link};
+            use urdr::graph::entity;
             let refused =
                 |e: urdr::graph::WriteError| norn::store::CoordError::Refused(e.to_string());
             let missing = |e: urdr::SqliteError| norn::store::CoordError::Refused(e.to_string());
             let a = entity::by_id(tx.sql(), &from).map_err(missing)?;
             let b = entity::by_id(tx.sql(), &to).map_err(missing)?;
             if let (Some(a), Some(b)) = (a, b) {
-                link::add(
-                    tx,
-                    a.n,
-                    "relates",
-                    b.n,
-                    None,
-                    entity::Origin::Recorded,
-                    None,
-                )
-                .map_err(refused)?;
+                norn::recorded::link(tx, a.n, "relates", b.n, entity::Origin::Recorded, None)
+                    .map_err(refused)?;
             }
             Ok(())
         })

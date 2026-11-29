@@ -105,6 +105,8 @@ pub struct Hub {
     steps: StepBus,
     /// Each live session's ordinal, handle and monogram ([`identity`]).
     pub identities: Arc<identity::Pool>,
+    /// The reasons a notice was raised for in this hub run: one notice per reason ([`net::no_browser_notice`]).
+    noticed: Mutex<Vec<&'static str>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -112,6 +114,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Hub {
+    /// Whether KIND is raised for the first time in this hub run (and from now on it is not).
+    pub fn first_notice(&self, kind: &'static str) -> bool {
+        let mut seen = lock(&self.noticed);
+        let first = !seen.contains(&kind);
+        if first {
+            seen.push(kind);
+        }
+        first
+    }
+
     /// `runtime.db`, where the sessions are recorded (the server gives it once, after it opened).
     pub fn open_store(&self, db: urdr::Handle) {
         annall::done(self.db.set(db), "mod");
