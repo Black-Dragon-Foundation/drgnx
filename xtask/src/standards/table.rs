@@ -461,9 +461,41 @@ fn entry(path: &str, id: &str, owner: &str) -> String {
     )
 }
 
-/// The clippy.toml of a crate (KRATE) or of the root (None): every row's paths but those of the rows KRATE owns.
-fn clippy_config(table: &Table, krate: Option<&str>) -> String {
+/// Clippy paths that an external crate's own macro expands to, by the dependency that brings the macro: `disallowed_methods`
+/// reports such a call at the macro call's span and cannot tell it from our code (it has no check for an expansion
+/// of another crate), so it is left out of the clippy.toml of a crate that depends on that crate. Nothing is exempted
+/// otherwise: the scanner (`scan.rs`) reads the same paths from the table and still bans them in the crate's own
+/// source, macro arguments included, so our own `File::create` in a fuzz target fails the scan.
+///
+/// libfuzzer-sys's `fuzz_target!` expands to `std::fs::File::create` (it opens the debug-output file named by
+/// `RUST_LIBFUZZER_DEBUG_PATH`), once at every target.
+const EXTERNAL_EXPANSIONS: &[(&str, &str)] = &[("libfuzzer-sys", "std::fs::File::create")];
+
+/// The paths of EXTERNAL_EXPANSIONS that the crate in DIR depends on the macro crate for.
+fn external_expansions(dir: &Path) -> Vec<&'static str> {
+    let Some(manifest) = read_toml(&dir.join("Cargo.toml")) else {
+        return Vec::new();
+    };
+    EXTERNAL_EXPANSIONS
+        .iter()
+        .filter(|(dep, _)| {
+            ["dependencies", "dev-dependencies", "build-dependencies"]
+                .iter()
+                .any(|kind| manifest.get(*kind).and_then(|t| t.get(*dep)).is_some())
+        })
+        .map(|(_, path)| *path)
+        .collect()
+}
+
+/// The clippy.toml of a crate (KRATE) or of the root (None): every row's paths but those of the rows KRATE owns, and
+/// but DROPPED (see EXTERNAL_EXPANSIONS).
+fn clippy_config(table: &Table, krate: Option<&str>, dropped: &[&str]) -> String {
     let mut s = String::from(HEADER);
+    for p in dropped {
+        s.push_str(&format!(
+            "# `{p}` is not listed: a macro of an external dependency expands to it, which clippy cannot tell from our code; the scanner still bans it in this crate's source (xtask/src/standards/table.rs, EXTERNAL_EXPANSIONS).\n"
+        ));
+    }
     let rows: Vec<&Standard> = table
         .standard
         .iter()
@@ -471,7 +503,7 @@ fn clippy_config(table: &Table, krate: Option<&str>) -> String {
         .collect();
     s.push_str("disallowed-methods = [\n");
     for r in &rows {
-        for p in &r.clippy {
+        for p in r.clippy.iter().filter(|p| !dropped.contains(&p.as_str())) {
             s.push_str(&entry(p, &r.id, &r.owner));
         }
     }
@@ -492,7 +524,7 @@ pub fn clippy_files(root: &Path, table: &Table, members: &[Member]) -> Vec<(Path
     let mut files = Vec::new();
     let all_clean = members.iter().all(|m| table.is_clean(&m.name));
     let root_text = if all_clean {
-        clippy_config(table, None)
+        clippy_config(table, None, &[])
     } else {
         format!(
             "{HEADER}# Not every crate is clean yet: the lists are in each clean crate's own clippy.toml, and reach this file\n# once every member is clean.\n"
@@ -502,7 +534,7 @@ pub fn clippy_files(root: &Path, table: &Table, members: &[Member]) -> Vec<(Path
     for m in members.iter().filter(|m| table.is_clean(&m.name)) {
         files.push((
             m.dir.join("clippy.toml"),
-            clippy_config(table, Some(&m.name)),
+            clippy_config(table, Some(&m.name), &external_expansions(&m.dir)),
         ));
     }
     files

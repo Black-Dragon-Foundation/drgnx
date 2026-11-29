@@ -354,6 +354,37 @@ fn generated_clippy_config_is_checked() {
     );
 }
 
+/// A crate that depends on libfuzzer-sys has `std::fs::File::create` out of its generated clippy.toml, because the
+/// macro of that crate expands to it and clippy cannot tell the expansion from our code; no other path, and no other
+/// crate, loses anything. The scanner still bans our own `File::create` inside `fuzz_target!`.
+#[test]
+fn a_fuzz_crate_drops_only_file_create_from_its_clippy_config() {
+    let ws = fixture();
+    let fuzzy = get(ws.path().join("crates/fuzzy/clippy.toml")).unwrap();
+    let bad = get(ws.path().join("crates/bad/clippy.toml")).unwrap();
+    assert!(
+        !fuzzy.contains("path = \"std::fs::File::create\""),
+        "{fuzzy}"
+    );
+    assert!(fuzzy.contains("is not listed"), "{fuzzy}");
+    // every other path stays
+    assert!(fuzzy.contains("std::process::Command::new"), "{fuzzy}");
+    assert!(fuzzy.contains("std::fs::OpenOptions::open"), "{fuzzy}");
+    // a crate without the dependency keeps File::create
+    assert!(bad.contains("path = \"std::fs::File::create\""), "{bad}");
+    assert!(!bad.contains("is not listed"), "{bad}");
+}
+
+#[test]
+fn file_create_in_a_fuzz_target_still_fails_the_scan() {
+    let ws = fixture();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    let hits = lines(&out, "crates/fuzzy/src/lib.rs", "[files/disallowed-path]");
+    assert_eq!(hits.len(), 1, "{out}");
+    assert!(hits[0].starts_with("crates/fuzzy/src/lib.rs:2:"), "{out}");
+}
+
 #[test]
 fn changed_scans_only_the_named_files() {
     let ws = fixture();

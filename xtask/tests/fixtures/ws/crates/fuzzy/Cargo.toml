@@ -1,0 +1,10 @@
+[package]
+name = "fuzzy"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[lints]
+workspace = true

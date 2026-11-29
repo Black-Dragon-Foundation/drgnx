@@ -2,6 +2,7 @@
 owner = { clean = true }
 villa = { clean = true }
 bad = { clean = true }
+fuzzy = { clean = true }
 app = { clean = true }
 glitnir = { clean = true }
 canvas = { clean = true }
@@ -12,6 +13,12 @@ reactive = { clean = true, ui = true }
 id = "processes"
 owner = "owner"
 clippy = ["std::process::Command::new", "std::fs::OpenOptions::open"]
+conformance = "crates/owner/tests/conformance.rs"
+
+[[standard]]
+id = "files"
+owner = "villa"
+clippy = ["std::fs::File::create"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]
