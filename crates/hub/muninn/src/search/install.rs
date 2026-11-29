@@ -1,5 +1,5 @@
 //! A model's install: the built-in model's files, or the engine's GGUF with this machine's engine assets. Its one store
-//! is a `kv` row of `runtime.db` per model ([`Install`]), and its one writer is [`Installs::transition`], which holds
+//! is a `kv` row of `runtime.db` per model ([`Install`]), and its one writer is [`Installs::apply`], which holds
 //! one lock per model, so a download and an import (or two of either) never run at once. Whether a model may be used is
 //! the row's, never whether its files are there: files are only what an `Installed` row describes, and a reader that
 //! finds one of them gone moves the row to [`Install::NotInstalled`] through the same transition.
@@ -214,8 +214,9 @@ impl Installs {
         serde_json::from_str(&text).ok()
     }
 
-    /// The one writer: MODEL's row under EV, read and written under MODEL's lock. The row after it, or why not.
-    pub async fn transition(&self, model: &str, ev: Event) -> Result<Option<Install>, Refused> {
+    /// The one writer: MODEL's row under EV, read and written under MODEL's lock. The row after it, or why not. The
+    /// transition itself is [`step`], a plain `fn`; this is the store round trip around it.
+    pub async fn apply(&self, model: &str, ev: Event) -> Result<Option<Install>, Refused> {
         let lock = {
             let mut locks = saman::lock(&self.locks);
             locks.entry(model.to_owned()).or_default().clone()
@@ -238,7 +239,7 @@ impl Installs {
     /// The restart story for MODELS: an install cut off by the hub's end has failed.
     pub async fn at_start(&self, models: &[&str]) {
         for m in models {
-            annall::done(self.transition(m, Event::HubStart).await, "search: install");
+            annall::done(self.apply(m, Event::HubStart).await, "search: install");
         }
     }
 
@@ -260,7 +261,7 @@ impl Installs {
         }) {
             tracing::warn!("search: {model}: {file} is gone");
             annall::done(
-                self.transition(model, Event::FileGone { file }).await,
+                self.apply(model, Event::FileGone { file }).await,
                 "search: install",
             );
             return None;
@@ -354,16 +355,10 @@ mod tests {
                 let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
                 let first = Installs::new(db);
                 assert_eq!(first.row("m").await, None);
+                first.apply("m", Event::Start(By::Download)).await.unwrap();
+                first.apply("n", Event::Start(By::Import)).await.unwrap();
                 first
-                    .transition("m", Event::Start(By::Download))
-                    .await
-                    .unwrap();
-                first
-                    .transition("n", Event::Start(By::Import))
-                    .await
-                    .unwrap();
-                first
-                    .transition(
+                    .apply(
                         "n",
                         Event::Done {
                             sha: "ab".into(),
@@ -375,9 +370,7 @@ mod tests {
             }
             let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
             let next = Installs::new(db);
-            next.transition("o", Event::Start(By::Download))
-                .await
-                .unwrap();
+            next.apply("o", Event::Start(By::Download)).await.unwrap();
             for _ in 0..2 {
                 next.at_start(&["m", "n", "o"]).await;
                 assert_eq!(
@@ -409,15 +402,15 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
             let i = Installs::new(db);
-            i.transition("m", Event::Start(By::Download)).await.unwrap();
+            i.apply("m", Event::Start(By::Download)).await.unwrap();
             i.at_start(&["m"]).await;
             assert_eq!(
-                i.transition("m", Event::Start(By::Download)).await,
+                i.apply("m", Event::Start(By::Download)).await,
                 Err(Refused::Running(By::Download)),
                 "joined"
             );
             let done = i
-                .transition(
+                .apply(
                     "m",
                     Event::Done {
                         sha: "r".into(),
@@ -444,23 +437,23 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
             let i = Installs::new(db);
-            i.transition("m", Event::Start(By::Download)).await.unwrap();
+            i.apply("m", Event::Start(By::Download)).await.unwrap();
             assert_eq!(
-                i.transition("m", Event::Start(By::Import)).await,
+                i.apply("m", Event::Start(By::Import)).await,
                 Err(Refused::Running(By::Download))
             );
             assert_eq!(
-                i.transition("m", Event::Start(By::Download)).await,
+                i.apply("m", Event::Start(By::Download)).await,
                 Err(Refused::Running(By::Download))
             );
-            i.transition("m", Event::Fail { detail: "x".into() })
+            i.apply("m", Event::Fail { detail: "x".into() })
                 .await
                 .unwrap();
             assert_eq!(
-                i.transition("m", Event::Fail { detail: "y".into() }).await,
+                i.apply("m", Event::Fail { detail: "y".into() }).await,
                 Err(Refused::NotRunning)
             );
-            assert!(i.transition("m", Event::Start(By::Import)).await.is_ok());
+            assert!(i.apply("m", Event::Start(By::Import)).await.is_ok());
         })
     }
 
@@ -474,8 +467,8 @@ mod tests {
             let i = Installs::new(db);
             let file = dir.path().join("w.bin");
             eitri::fs::write(&file, b"four").unwrap();
-            i.transition("m", Event::Start(By::Import)).await.unwrap();
-            i.transition(
+            i.apply("m", Event::Start(By::Import)).await.unwrap();
+            i.apply(
                 "m",
                 Event::Done {
                     sha: "s".into(),

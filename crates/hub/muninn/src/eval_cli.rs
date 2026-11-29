@@ -581,8 +581,7 @@ fn gen_sets(root: &Path, out: Option<PathBuf>) -> villa::Result<String> {
     let rt = runtime()?;
     let state = scratch("gen");
     std::fs::create_dir_all(&state).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store =
-        CodeStore::open(&state.join("code.db")).map_err(|e| villa::Error::io(e.to_string()))?;
+    let store = CodeStore::open_in(&state).map_err(|e| villa::Error::io(e.to_string()))?;
     let rows = rt.block_on(async {
         index(&store, root, &[]).await?;
         eval::generate(root, &GitCli, &store)
@@ -814,8 +813,7 @@ fn dump_chunks(
     let rt = runtime()?;
     let state_dir = state.unwrap_or_else(|| scratch("dump"));
     std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store =
-        CodeStore::open(&state_dir.join("code.db")).map_err(|e| villa::Error::io(e.to_string()))?;
+    let store = CodeStore::open_in(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
     let (fp, record) = eval_fingerprint("dump-chunks", 0);
     let cache = VectorCache::open_writer(&state_dir.join("vectors"), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -921,8 +919,7 @@ fn run_set(
     }
     let state_dir = state.clone().unwrap_or_else(|| scratch("run"));
     std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store =
-        CodeStore::open(&state_dir.join("code.db")).map_err(|e| villa::Error::io(e.to_string()))?;
+    let store = CodeStore::open_in(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
     // the vectors in STATE's cache, the source's own (a second writer, a hub on the same state, is refused)
     let (fp, record) = eval_fingerprint(&model_id, dims);
     let cache = VectorCache::open_writer(&state_dir.join("vectors"), &fp, &record)

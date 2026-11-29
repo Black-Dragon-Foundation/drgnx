@@ -166,13 +166,37 @@ pub struct Deleted {
 /// Deletes the index of the store ID (`<state>/code/<ID>.db`, its base checkout BASE): its holds in every cache of
 /// CACHES (with the vectors only it held), the store's files, and BASE's `.drgnx/packs/`. The project must be closed.
 pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> villa::Result<Deleted> {
+    // the store first: a cache opened after this registers no hold for it again
+    let (state, id_owned, base) = (
+        caches.state().to_path_buf(),
+        id.to_owned(),
+        base.map(Path::to_path_buf),
+    );
+    let mut gone =
+        crate::clock::blocking(move || remove_files(&state, &id_owned, base.as_deref())).await??;
+    for ident in caches.stored() {
+        let cache = caches
+            .get(&ident)
+            .await
+            .map_err(|e| villa::Error::io(e.to_string()))?;
+        gone.vectors += u64::from(
+            cache
+                .drop_holder(id)
+                .await
+                .map_err(|e| villa::Error::invalid(e.to_string()))?,
+        );
+    }
+    Ok(gone)
+}
+
+/// The store ID's files under STATE removed, and BASE's `.drgnx/packs/`: what that freed (no vectors yet). Blocking.
+fn remove_files(state: &Path, id: &str, base: Option<&Path>) -> villa::Result<Deleted> {
     let mut gone = Deleted {
         bytes: 0,
         vectors: 0,
         packs: 0,
     };
-    // the store first: a cache opened after this registers no hold for it again
-    for f in store_files(caches.state(), id) {
+    for f in store_files(state, id) {
         if let Ok(m) = std::fs::metadata(&f) {
             std::fs::remove_file(&f)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))?;
@@ -196,18 +220,6 @@ pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> vill
         }
         std::fs::remove_dir_all(&packs)
             .map_err(|e| villa::Error::io(format!("{}: {e}", packs.display())))?;
-    }
-    for ident in caches.stored() {
-        let cache = caches
-            .get(&ident)
-            .await
-            .map_err(|e| villa::Error::io(e.to_string()))?;
-        gone.vectors += u64::from(
-            cache
-                .drop_holder(id)
-                .await
-                .map_err(|e| villa::Error::invalid(e.to_string()))?,
-        );
     }
     Ok(gone)
 }

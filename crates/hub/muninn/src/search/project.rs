@@ -207,6 +207,8 @@ pub struct ProjectSpec {
     pub root: PathBuf,
     /// The hub's state directory.
     pub state: PathBuf,
+    /// The state's vector caches, shared by every project of it.
+    pub caches: Arc<Caches>,
     /// HOME and the config directory, for the deny-list.
     pub home: PathBuf,
     pub config_dir: PathBuf,
@@ -468,8 +470,10 @@ impl Project {
             return Err(ProjectError::Denied(why));
         }
         let path = store_path(&spec.state, &id);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+        if let Some(dir) = path.parent().map(Path::to_path_buf) {
+            crate::clock::blocking(move || std::fs::create_dir_all(dir))
+                .await
+                .map_err(io::Error::other)??;
         }
         // the base: another checkout of this project when the setting names one, else the main checkout
         let base = match spec.base {
@@ -516,7 +520,7 @@ impl Project {
                 base,
                 id,
                 store,
-                caches: Caches::shared(&spec.state),
+                caches: spec.caches,
                 held: Mutex::new(HashMap::new()),
                 deny,
                 config: spec.config,

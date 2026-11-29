@@ -1,6 +1,6 @@
 //! The hub's vector caches (Hrafn redesign §7.1): one [`hrafn::VectorCache`] per fingerprint under
 //! `<state>/vectors/`, opened as its writer the first time a fingerprint is used, and shared by every project of the
-//! state (one [`Caches`] per state directory in the process, [`Caches::shared`]).
+//! state (the hub holds its [`Caches`], [`Caches::new`]; a process with several states holds a [`CacheSet`]).
 //!
 //! - **Holders.** At a cache's first open every repo store on disk (`<state>/code/*.db`) is registered as a holder
 //!   (MP-21); each refresh then reports its store's live key set (`hrafn::hold`).
@@ -14,7 +14,7 @@ use hrafn::{StoreError, VectorCache};
 use hrafn_embed::fingerprint::Identity;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// How often the caches are swept.
@@ -30,30 +30,38 @@ pub struct Caches {
     last_sweep: Mutex<Option<tokio::time::Instant>>,
 }
 
-/// The process's caches, by state directory.
-fn registry() -> &'static Mutex<HashMap<PathBuf, Weak<Caches>>> {
-    static R: OnceLock<Mutex<HashMap<PathBuf, Weak<Caches>>>> = OnceLock::new();
-    R.get_or_init(Default::default)
-}
+/// Several states' caches in one process, by state directory (a test hub with more than one state): one owner, whose
+/// [`CacheSet::of`] gives the one [`Caches`] of a state. The hub has one state and holds its [`Caches`] itself
+/// ([`Caches::new`]).
+#[derive(Default)]
+pub struct CacheSet(Mutex<HashMap<PathBuf, Weak<Caches>>>);
 
-impl Caches {
-    /// The caches of STATE (`STATE/vectors/`): one per state directory in this process, so two projects of the state
-    /// share each cache's one writer.
-    pub fn shared(state: &Path) -> Arc<Caches> {
-        let mut r = saman::lock(registry());
+impl CacheSet {
+    /// The caches of STATE: the same one while any holder has it, so two projects of the state share each cache's one
+    /// writer.
+    pub fn of(&self, state: &Path) -> Arc<Caches> {
+        let mut r = saman::lock(&self.0);
         if let Some(c) = r.get(state).and_then(Weak::upgrade) {
             return c;
         }
         r.retain(|_, w| w.strong_count() > 0);
-        let c = Arc::new(Caches {
+        let c = Caches::new(state);
+        r.insert(state.to_path_buf(), Arc::downgrade(&c));
+        c
+    }
+}
+
+impl Caches {
+    /// The caches of STATE (`STATE/vectors/`); every project of the state holds this one, so they share each cache's
+    /// one writer.
+    pub fn new(state: &Path) -> Arc<Caches> {
+        Arc::new(Caches {
             state: state.to_path_buf(),
             dir: state.join("vectors"),
             open: Default::default(),
             cap: Mutex::new(None),
             last_sweep: Mutex::new(None),
-        });
-        r.insert(state.to_path_buf(), Arc::downgrade(&c));
-        c
+        })
     }
 
     /// `<state>/vectors/`.

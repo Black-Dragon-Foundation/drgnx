@@ -21,6 +21,13 @@
 /// refused (the row, and its `seq`, went with the file).
 pub const SCHEMA_VERSION: u32 = 14;
 
+impl crate::CodeStore {
+    /// The store in the scratch folder DIR (an evaluation's own state, not a project's): `DIR/code.db`.
+    pub fn open_in(dir: &std::path::Path) -> Result<crate::CodeStore, crate::StoreError> {
+        crate::CodeStore::open(&dir.join("code.db"))
+    }
+}
+
 /// SQL for a new random (version 4) UUID, lower-case hex in its 8-4-4-4-12 groups.
 macro_rules! new_instance {
     () => {

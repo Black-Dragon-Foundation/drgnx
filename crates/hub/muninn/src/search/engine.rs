@@ -197,6 +197,8 @@ pub struct EngineSpec {
     /// The read of the device's free video memory without a GPU context ([`engine_hold::free_native`] on this
     /// machine); none, or a read that cannot tell: the engine's own `--list-devices`.
     pub free: Option<engine_hold::FreeFn>,
+    /// The hub's devices every engine shares: one read at a time, and our own engines' memory.
+    pub devices: Arc<engine_hold::Devices>,
     /// Whether it stays up between requests (`search.engine.keep-warm`).
     pub keep_warm: KeepWarm,
 }
@@ -553,25 +555,26 @@ fn gguf_bytes(spec: &EngineSpec) -> u64 {
 /// says. One read at a time across the hub ([`engine_hold::reading`]).
 async fn device_free(spec: &EngineSpec, device: &str) -> Option<u64> {
     let (exe, native, d) = (spec.exe.clone(), spec.free.clone(), device.to_owned());
-    engine_hold::reading(device, move || {
-        if let Some(read) = native
-            && let Some(free) = read(&d)
-        {
-            return Some(free);
-        }
-        let text = super::engine_doctor::list_devices(&exe);
-        super::engine_pick::parse_devices(&text)
-            .into_iter()
-            .find(|x| x.id == d)
-            .and_then(|x| x.free_mib)
-    })
-    .await
+    spec.devices
+        .reading(device, move || {
+            if let Some(read) = native
+                && let Some(free) = read(&d)
+            {
+                return Some(free);
+            }
+            let text = super::engine_doctor::list_devices(&exe);
+            super::engine_pick::parse_devices(&text)
+                .into_iter()
+                .find(|x| x.id == d)
+                .and_then(|x| x.free_mib)
+        })
+        .await
 }
 
 /// FREE with the video memory of every engine of ours on DEVICE counted back in: what the device would have free if the
 /// hub ran none, so our own engines never read as another program.
-fn free_of_ours(device: &str, free: Option<u64>) -> Option<u64> {
-    free.map(|f| f + engine_hold::ours(device))
+fn free_of_ours(spec: &EngineSpec, device: &str, free: Option<u64>) -> Option<u64> {
+    free.map(|f| f + spec.devices.ours(device))
 }
 
 /// Why DEVICE is held at this look: another program uses it, or its free video memory fell by half the engine's need
@@ -592,7 +595,7 @@ async fn look(
     // before the engine runs, a start that does not fit is refused with the numbers (`start`); the signal is for the
     // memory another program takes while it runs
     let (_, baseline) = running?;
-    let free = free_of_ours(&device, device_free(&spec, &device).await);
+    let free = free_of_ours(&spec, &device, device_free(&spec, &device).await);
     let need = engine_limits::vram_need_mib(gguf_bytes(&spec), ctx);
     engine_hold::vram_taken(baseline, free, need)
 }
@@ -779,8 +782,8 @@ async fn start(
             (Some(b), Some(a)) => b.saturating_sub(a),
             _ => engine_limits::vram_need_mib(gguf_bytes(&s), ctx),
         };
-        r._ours = Some(engine_hold::Ours::new(d, own));
-        r.baseline = free_of_ours(d, after);
+        r._ours = Some(s.devices.claim(d, own));
+        r.baseline = free_of_ours(&s, d, after);
     }
     let mut checked = None;
     if let Some(check) = &s.selfcheck {
