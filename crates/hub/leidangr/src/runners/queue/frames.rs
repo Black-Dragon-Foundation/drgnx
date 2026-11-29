@@ -281,6 +281,22 @@ impl Queue {
         }
     }
 
+    /// Returns once runner NAME's probe is in (its features are known): what a test waits for to put the probe before
+    /// a start, deterministically. Woken by each link event, never by a clock.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn probed(&self, name: &str) {
+        loop {
+            let heard = self.heard.notified();
+            let mut heard = std::pin::pin!(heard);
+            // registered before the look, so an event between the two is not missed
+            heard.as_mut().enable();
+            if self.lock().runners.get(name).is_some_and(|r| r.probed) {
+                return;
+            }
+            heard.await;
+        }
+    }
+
     fn link_lost(&self, st: &mut St, runner: &str, now: u64, out: &mut Vec<Outcome>) {
         st.telemetry.lost(runner);
         // a health check the loss cut short is no verdict on the runner: its canary's attempt is no job that ran

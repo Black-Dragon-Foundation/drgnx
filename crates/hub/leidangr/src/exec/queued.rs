@@ -254,6 +254,13 @@ impl Inner {
                 Ok(()) => self.clone().launch(&id, &dir, spec, None).await,
                 Err(e) => Err(e),
             };
+            // a machine's fact that stops the launch is the job's end (infra, naming it), never the start's answer
+            if let Err(e) = &r
+                && e.rule == Rule::Setup
+            {
+                self.end_unstarted(&id, &dir, &e.message).await;
+                return Ok(id);
+            }
             if r.is_err() {
                 self.queue.release(&id);
                 crate::soft::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
@@ -292,6 +299,14 @@ impl Inner {
             return Ok(id);
         };
         let r = self.clone().launch(&id, &dir, spec, Some(slot)).await;
+        // the same answer whichever of the machine's probe and this start came first: a machine's fact that stops the
+        // launch ends the job infra, naming it, and the start says Ok
+        if let Err(e) = &r
+            && e.rule == Rule::Setup
+        {
+            self.end_unstarted(&id, &dir, &e.message).await;
+            return Ok(id);
+        }
         if r.is_err() {
             crate::soft::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
             self.pump();
@@ -606,13 +621,23 @@ impl Inner {
             }
         };
         drop(permit);
-        if let Some(why) = failed {
-            crate::soft::done(
-                crate::fsio::write(dir.join("log"), format!("could not start: {why}\n")),
-                "crate::fsio::write",
-            );
+        match failed {
+            Some(why) => self.end_unstarted(&id, &dir, &why).await,
+            None => {
+                self.finish(&id).await;
+                self.pump();
+            }
         }
-        self.finish(&id).await;
+    }
+
+    /// Job ID could not start (WHY): the log says so, and its end (infra, naming WHY: the launch recorded it, or its
+    /// slot's drop ended it cancelled) is taken in.
+    async fn end_unstarted(self: &Arc<Self>, id: &str, dir: &Path, why: &str) {
+        crate::soft::done(
+            crate::fsio::write(dir.join("log"), format!("could not start: {why}\n")),
+            "crate::fsio::write",
+        );
+        self.finish(id).await;
         self.pump();
     }
 }

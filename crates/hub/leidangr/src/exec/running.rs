@@ -254,7 +254,7 @@ impl Inner {
         let launched = self.clone().launch_with(id, dir, spec, &mut permit).await;
         // a launch that failed while it still held its slot ends the job infra, naming why (the slot's drop would end
         // it cancelled, with no cause)
-        if let (Err(e), Some(_)) = (&launched, &permit) {
+        if let Err(e) = &launched {
             let why = format!("could not start: {}", e.message);
             self.queue.ended(
                 id,

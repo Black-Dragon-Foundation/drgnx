@@ -978,6 +978,44 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
     })
 }
 
+/// [D] (placement is the only eligibility decision) the same refusal with this machine's probe in BEFORE the start, so
+/// the job is admitted at once and its launch is the start's own: `start` still answers Ok, and the job ends infra
+/// naming the cause, as when the probe came after (`a_container_job_whose_caps_podman_cannot_enforce_is_refused`).
+#[test]
+fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let fake = d.path().join("podman");
+        let ran = d.path().join("ran");
+        hlaup::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
+                 \"cgroupManager\":\"cgroupfs\",\"cgroupControllers\":[\"cpu\",\"memory\",\"pids\"]}}}}'; exit 0; fi\n\
+                 echo \"$1\" >> {}\n",
+                ran.display()
+            ),
+        )
+        .unwrap();
+        let r = Runner::default();
+        r.open(
+            d.path().join("exec"),
+            Hooks {
+                podman: Some(fake),
+                ..hooks()
+            },
+        );
+        // the order is forced: the machine's probe is in before the start
+        r.queue().unwrap().probed(queue::LOCAL).await;
+        let id = r.start(container_spec(d.path())).await.unwrap();
+        let row = ended(&r, &id).await;
+        assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
+        let end = end_text(&r, &id);
+        assert!(end.contains("cgroupfs"), "{end}");
+        assert!(!ran.exists(), "podman was asked to pull or run");
+    })
+}
+
 #[test]
 fn a_container_job_runs_the_fixed_podman_line() {
     saman::block_on_current(async move {
