@@ -451,6 +451,7 @@ impl Queue {
             } => {
                 if let Some(r) = st.runners.get_mut(runner) {
                     r.features = features;
+                    r.probed = true;
                 }
                 if let Some(c) = st.runners.get_mut(runner).and_then(|r| r.check.as_mut()) {
                     c.facts.probed = true;

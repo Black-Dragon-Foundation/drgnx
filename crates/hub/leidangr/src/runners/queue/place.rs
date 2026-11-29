@@ -406,6 +406,9 @@ impl Queue {
         let never = |m: &str, why: String| refusal(m, WaitReason::Trust(why), Class::Never, None);
         // an artifact build this machine can't make, or an artifact on a runner, keeps the job off this machine
         // the stage's architecture is the plan's choice: a machine of another one never takes the job
+        // a stage no machine's architecture fits waits, naming it: a runner of that architecture may be added
+        let arch_wait =
+            |m: &str, why: String| refusal(m, WaitReason::Trust(why), Class::Transient, None);
         let want = q.place.arch.as_deref();
         let wrong_arch = |machine: &str, have: &str| {
             want.filter(|w| *w != have)
@@ -415,7 +418,7 @@ impl Queue {
         if let Some(why) = wrong_arch("this machine", LOCAL_ARCH) {
             cands.clear();
             local_off = true;
-            off.push(never(LOCAL, why));
+            off.push(arch_wait(LOCAL, why));
         } else if let Some((why, class)) = Self::local_refusal(st, job) {
             cands.clear();
             local_off = true;
@@ -434,8 +437,9 @@ impl Queue {
         } else {
             None
         };
-        // a job in no registered project stays on this machine: its own runner takes it, as the in-place path does
-        let only_local = leave.is_some() && q.place.unregistered.is_some() && !pinned && !local_off;
+        // a job in no registered project stays on this machine: its in-place path takes it (a runner job: its own
+        // runner), so this machine is never among the machines kept off for it
+        let only_local = leave.is_some() && q.place.unregistered.is_some() && !local_off;
         if let Some(why) = leave {
             for name in st.runners.keys() {
                 if !(only_local && name == LOCAL) {
@@ -457,7 +461,7 @@ impl Queue {
                 continue;
             }
             if let Some(why) = wrong_arch(name, &r.r.arch) {
-                off.push(never(name, why));
+                off.push(arch_wait(name, why));
                 continue;
             }
             if let Some(hosts) = &bound
@@ -552,7 +556,7 @@ impl Queue {
     /// is linking, or its health check has not passed).
     fn local_podman(st: &St) -> Option<bool> {
         let r = st.runners.get(LOCAL)?;
-        matches!(r.state, RunnerState::Ready).then(|| r.features.iter().any(|f| f == "podman"))
+        r.probed.then(|| r.features.iter().any(|f| f == "podman"))
     }
 
     /// Why this machine may not run the container job SPEC: its runner's probe has no podman

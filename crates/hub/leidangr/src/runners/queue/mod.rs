@@ -593,6 +593,8 @@ struct Remote {
     synced: Vec<String>,
     /// The features its last probe offered (`probe-result`): what it has as a candidate (none before its first probe).
     features: Vec<String>,
+    /// Whether a probe has answered: what `features` lacks is then known to be missing there, not unknown yet.
+    probed: bool,
     /// The opt-in container features the user allowed there, as (project, feature) (`runners/feature`).
     enabled: BTreeSet<(Feature, ProjectId)>,
     /// `runner upgrade` drains it first: offered no job meanwhile ([`Queue::upgrade_drain`]).
@@ -1959,6 +1961,7 @@ impl Queue {
                 ready: None,
                 synced: vec![],
                 features: vec![],
+                probed: false,
                 enabled: BTreeSet::new(),
                 upgrade: None,
             },
@@ -1970,6 +1973,7 @@ impl Queue {
     pub fn set_features(&self, name: &str, features: Vec<String>) {
         if let Some(r) = self.lock().runners.get_mut(name) {
             r.features = features;
+            r.probed = true;
         }
     }
 
