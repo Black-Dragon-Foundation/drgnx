@@ -12,7 +12,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
 {"do": "send", "conn": "e", "json": {"id": 2, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
 {"do": "expect", "conn": "e", "json": {"id": 2, "result": {"seq": "$number"}}}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "tool:exec head -c 600000 /dev/zero | tr -c x x"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "tool:exec yes x | head -c 600000"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "tool", "id": "$capture:tid", "status": "completed", "outputBytes": 600000}]]}}}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle"}}}, "within_ms": 10000}

@@ -1050,6 +1050,24 @@ mod tests {
         })
     }
 
+    /// A child has SIGPIPE at its default, as under std's `Command`: `yes | head -c 10` ends at once, and `yes` dies of
+    /// the signal instead of reporting "Broken pipe" on its stderr. (An ignored SIGPIPE would make every pipeline a
+    /// user's job or tool runs over-produce.)
+    #[test]
+    fn a_child_gets_sigpipe_at_its_default() {
+        saman::block_on_current(async {
+            let mut child = spawn(sh("yes | head -c 10 >/dev/null", true))
+                .await
+                .unwrap();
+            assert!(child.wait().await.unwrap().unwrap().success());
+            assert_eq!(
+                child.stderr_tail(),
+                "",
+                "yes saw EPIPE: SIGPIPE was ignored"
+            );
+        })
+    }
+
     /// A parent started as a background job (`nohup`, a script's `&`) has SIGINT and SIGQUIT ignored, and a child
     /// inherits that: a shell then cannot trap SIGINT and a kernel's interrupt would do nothing. The child gets both
     /// at their defaults.
