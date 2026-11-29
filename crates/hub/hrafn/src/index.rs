@@ -139,9 +139,42 @@ enum Pending {
 /// L's rows from BYTES: its chunks, symbols and references, none for a file listed unparsed (its bytes are not looked
 /// at).
 pub(crate) fn build(l: &Listed, bytes: &[u8]) -> Built {
+    build_with(l, bytes, BUDGET)
+}
+
+/// [`build`] with a chunk budget of BUDGET non-whitespace characters, then every chunk that is embedded fitted to the
+/// model's tokens (`tokens.rs`): a file with a chunk over the limit is chunked again with half the budget, until each
+/// fits (or the budget is [`MIN_BUDGET`] characters, which fits any limit).
+pub(crate) async fn build_fitted(
+    l: &Listed,
+    bytes: &[u8],
+    counter: Option<&dyn crate::tokens::TokenCount>,
+) -> Built {
+    let limit = counter.map_or(crate::tokens::DEFAULT_LIMIT, |c| c.limit());
+    let mut budget = BUDGET;
+    loop {
+        let b = build_with(l, bytes, budget);
+        if budget <= crate::tokens::MIN_BUDGET {
+            return b;
+        }
+        let mut all = true;
+        for c in b.chunks.iter().filter(|c| c.embed) {
+            if !crate::tokens::fits(&c.embed_text, limit, counter).await {
+                all = false;
+                break;
+            }
+        }
+        if all {
+            return b;
+        }
+        budget /= 2;
+    }
+}
+
+fn build_with(l: &Listed, bytes: &[u8], budget: usize) -> Built {
     let (chunks, symbols, refs) = if l.parsed {
         let text = String::from_utf8_lossy(bytes);
-        chunk_file_refs(&l.path, l.lang, l.generated || !l.embed, &text, BUDGET)
+        chunk_file_refs(&l.path, l.lang, l.generated || !l.embed, &text, budget)
     } else {
         Default::default()
     };
@@ -213,8 +246,9 @@ pub fn built_refs(l: &Listed, bytes: &[u8]) -> (Vec<ChunkIn>, Vec<SymbolIn>, Vec
 /// those of the fingerprints tier 2 fills, for `keys_missing`. This is [`crate::state::apply`] with a pass of no
 /// cause of its own (a startup's, now, with no commit), which the hub's passes name.
 ///
-/// Every write is by content: a file's base row is replaced, its `(path, blob)` is chunked only when no row (a
-/// worktree's) has its content already, and the pair the row named before is swept only when no worktree still names
+/// Every write is by content: a file's base row is replaced, its content is chunked only when no row (another path's,
+/// a worktree's) has its parse key already (`FileRow::parse_key`: the blob, its language and its no-embed flag), so a
+/// rename or a branch switch parses nothing, and the key the row named before is swept only when no row still names
 /// it. A chunker change clears every worktree's rows first (they re-seed), so all content is written by the new one.
 /// Each batch's transaction holds whole files: their rows, content and path keys.
 ///
@@ -324,8 +358,9 @@ async fn refresh_files(
             .get(&l.path)
             .is_some_and(|g| *g != (l.generated || !l.embed))
     };
-    let built = |l: &Listed, bytes: &[u8]| {
-        let mut b = build(l, bytes);
+    let counter = store.token_count();
+    let built = async |l: &Listed, bytes: &[u8]| {
+        let mut b = build_fitted(l, bytes, counter.as_deref()).await;
         b.force = flipped(l);
         b
     };
@@ -341,17 +376,17 @@ async fn refresh_files(
     let stored: HashSet<String> = if rebuild {
         HashSet::new()
     } else {
-        let pairs: Vec<(String, String)> = changed
+        let keys: Vec<(String, String)> = changed
             .iter()
             .filter(|l| !flipped(l))
-            .map(|l| (l.path.clone(), l.blob.clone()))
+            .filter_map(|l| Some((l.path.clone(), row_of(l).parse_key()?)))
             .collect();
         store
             .handle()
             .read(move |c| {
                 let mut out = HashSet::new();
-                for (p, b) in pairs {
-                    if !content_ids(c, &p, &b)?.is_empty() {
+                for (p, k) in keys {
+                    if !content_ids(c, &k)?.is_empty() {
                         out.insert(p);
                     }
                 }
@@ -378,11 +413,11 @@ async fn refresh_files(
             }
             // a file listed unparsed is its row alone: nothing of it is read
             if !l.parsed {
-                pending.push(Pending::Built(built(l, &[])));
+                pending.push(Pending::Built(built(l, &[]).await));
                 continue;
             }
             match read(&l.path).map(|b| take(l, b)) {
-                Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes))),
+                Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await)),
                 Ok(None) => {
                     let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                     marks.push((l.path.clone(), cause));
@@ -425,7 +460,7 @@ async fn refresh_files(
             });
             for l in batch.iter().filter(|l| missed.contains(&l.path)) {
                 match read(&l.path).map(|b| take(l, b)) {
-                    Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes))),
+                    Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await)),
                     Ok(None) => {
                         let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                         marks.push((l.path.clone(), cause));
@@ -645,8 +680,8 @@ async fn window_of(
                 let mut by_path = c.prepare(concat!(
                     // (`+c.embed` keeps the planner on the path index; a key's first chunk is found by the key
                     // index, not by grouping every chunk of the store once per path)
-                    "select c.key, c.embed_text, c.path from chunk c
-                     where c.path = ?1 and +c.embed = 1
+                    "select c.key, c.embed_text, f.path from file f cross join chunk c on c.parse = f.parse
+                     where f.tree = 0 and f.path = ?1 and +c.embed = 1
                        and not exists (select 1 from chunk d where d.embed = 1 and d.key = c.key and d.id < c.id)
                        and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
                     not_skipped!("c.key", "0"),
@@ -676,7 +711,9 @@ async fn window_of(
             let mut q = c.prepare(concat!(
                 // (`not indexed`: the chunks in id order from the cursor, stopping at the limit; the planner's
                 // choice, the `embed` index, reads every missing chunk and sorts them)
-                "select c.key, c.embed_text, c.path, c.id from chunk c not indexed
+                "select c.key, c.embed_text,
+                        coalesce((select min(f.path) from file f where f.parse = c.parse), ''), c.id
+                 from chunk c not indexed
                  where c.embed = 1 and c.id > ?2
                    and not exists (select 1 from vc.chunk_vec v where v.key = c.key)
                    and not exists (select 1 from chunk d where d.embed = 1 and d.key = c.key and d.id < c.id)",
@@ -832,17 +869,18 @@ pub async fn reset(store: &CodeStore) -> Result<(), StoreError> {
 /// their text, so a scan of the table reads the whole store: 100 ms of every query at 50,000 chunks). They count the
 /// base's content only (a chunk the base's row of its path names), probing `file` by its key per chunk, and the
 /// attached cache's `chunk_vec` by its key.
-pub const LAG_TOTAL_SQL: &str = "select count(*) from chunk c where c.embed = 1
-     and exists (select 1 from file f where f.tree = 0 and f.path = c.path and f.blob = c.blob)";
+pub const LAG_TOTAL_SQL: &str =
+    "select count(*) from file f cross join chunk c on c.parse = f.parse
+     where f.tree = 0 and c.embed = 1";
 pub const LAG_BEHIND_SQL: &str = concat!(
-    "select count(*) from chunk c where c.embed = 1
-     and exists (select 1 from file f where f.tree = 0 and f.path = c.path and f.blob = c.blob)
+    "select count(*) from file f cross join chunk c on c.parse = f.parse
+     where f.tree = 0 and c.embed = 1
      and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
     not_skipped!("c.key", "0")
 );
 pub const LAG_FILES_SQL: &str = concat!(
-    "select count(distinct c.path) from chunk c where c.embed = 1
-     and exists (select 1 from file f where f.tree = 0 and f.path = c.path and f.blob = c.blob)
+    "select count(distinct f.path) from file f cross join chunk c on c.parse = f.parse
+     where f.tree = 0 and c.embed = 1
      and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
     not_skipped!("c.key", "0")
 );
@@ -855,16 +893,16 @@ pub const LAG_TREE_SQL: &str = concat!(
        (select count(*) from file where tree = ?1)
      from (
        select 1 as sign,
-         (select count(*) from chunk c where c.path = t.path and c.blob = t.blob and c.embed = 1) as total,
-         (select count(*) from chunk c where c.path = t.path and c.blob = t.blob and c.embed = 1
+         (select count(*) from chunk c where c.parse = t.parse and c.embed = 1) as total,
+         (select count(*) from chunk c where c.parse = t.parse and c.embed = 1
             and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
     not_skipped!("c.key", "0"),
     ") as behind
        from file t where t.tree = ?1 and t.blob is not null
        union all
        select -1,
-         (select count(*) from chunk c where c.path = b.path and c.blob = b.blob and c.embed = 1),
-         (select count(*) from chunk c where c.path = b.path and c.blob = b.blob and c.embed = 1
+         (select count(*) from chunk c where c.parse = b.parse and c.embed = 1),
+         (select count(*) from chunk c where c.parse = b.parse and c.embed = 1
             and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
     not_skipped!("c.key", "0"),
     ")

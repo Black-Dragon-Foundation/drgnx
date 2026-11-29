@@ -454,7 +454,7 @@ pub async fn fresh_of(
             let mut st = c.prepare(concat!(
                 "select f.path, max(f.edit_at) as at from file f
                  where f.edit_at >= ?1
-                   and exists (select 1 from chunk k where k.path = f.path and k.blob = f.blob and k.embed = 1
+                   and exists (select 1 from chunk k where k.parse = f.parse and k.embed = 1
                                  and not exists (select 1 from vc.chunk_vec v where v.key = k.key)",
                 crate::index::not_skipped!("k.key", "0"),
                 ") group by f.path

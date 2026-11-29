@@ -744,8 +744,8 @@ async fn sample_names(
             // one pass over the table; the uniqueness is counted here (a `name in (select … group by name having …)`
             // ran for minutes on a 16,000-chunk project)
             let mut q = c.prepare(
-                "select s.name, s.path, f.class, coalesce(c.symbol, '') from symbol s
-                 join file f on f.tree = 0 and f.path = s.path and f.blob = s.blob
+                "select s.name, f.path, f.class, coalesce(c.symbol, '') from symbol s
+                 join file f on f.tree = 0 and f.parse = s.parse
                  join chunk c on c.id = s.chunk",
             )?;
             let rows = q
@@ -993,8 +993,8 @@ fn run_set(
     let per_file: HashMap<String, u32> = rt
         .block_on(store.handle().read(|c| {
             let mut q = c.prepare(
-                "select c.path, count(*) from chunk c
-                 join file f on f.tree = 0 and f.path = c.path and f.blob = c.blob group by c.path",
+                "select f.path, count(*) from file f
+                 join chunk c on c.parse = f.parse where f.tree = 0 group by f.path",
             )?;
             let rows = q
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?

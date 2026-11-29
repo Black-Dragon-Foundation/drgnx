@@ -5,7 +5,7 @@
 //!   test, then by kind). Prefix and trigram matches on names, from the identifier-like tokens of the question, add a
 //!   ranked list that is never pinned. A token that names a file (a path, a file name, a file's stem) adds a path
 //!   list. Identifier tokens are exact phrases on the `symbols` column and their parts a phrase on `doc` and `body`;
-//!   the other words are OR'ed over `doc` and `body`; `bm25(chunk_fts, 5, 5, 2, 1)` ranks them on the FTS index,
+//!   the other words are OR'ed over `doc` and `body`; `bm25(chunk_fts, 5, 2, 1)` ranks them on the FTS index,
 //!   and the view's predicate is applied to the ranked candidates until the list is full.
 //! - **Vectors** (when the caller gives the query's vector and its fingerprint's cache, attached as `vc`) are scanned by
 //!   Hamming distance over the sign bits of the chunk vectors whose keys are this store's (the cache is the machine's),
@@ -257,21 +257,20 @@ fn ids(c: &Connection, sql: &str, p: impl rusqlite::Params) -> rusqlite::Result<
     c.prepare(sql)?.query_map(p, |r| r.get(0))?.collect()
 }
 
-/// The `file` row (alias `f`) through which a view sees a row (alias ROW) of `chunk` or `symbol`: its path's row in
-/// the view, the tree's over the base's (`?V` is the view's tree, 0 for the base, so the base view reads one row). The
-/// row is visible when `f.blob = ROW.blob`; a tombstone (NULL) matches nothing. At most two primary-key probes of
-/// `file` per candidate. Every route applies it **before** its `limit` (H16 overlay design §4), and the view's tree is
-/// each statement's last parameter.
+/// The `file` rows (alias `f`) through which a view sees a row (alias ROW) of `chunk`, `symbol` or `ref`: the files
+/// that hold its content (`f.parse = ROW.parse`, on the `file_parse` index) whose row is their path's row in the view,
+/// the tree's over the base's (`?V` is the view's tree, 0 for the base, so the base view reads one row). A tombstone
+/// has no parse key and matches nothing. A row of content that two files hold is seen once through each, with its
+/// own `f.path`. One primary-key probe of `file` per file. Every route applies it **before** its `limit` (H16 overlay
+/// design §4), and the view's tree is each statement's last parameter.
 macro_rules! seen_through {
     ($row:literal, $view:literal) => {
         concat!(
-            "file f on f.path = ",
+            "file f on f.parse = ",
             $row,
-            ".path and f.tree = (select max(o.tree) from file o where o.tree in (0, ",
+            ".parse and f.tree = (select max(o.tree) from file o where o.tree in (0, ",
             $view,
-            ") and o.path = ",
-            $row,
-            ".path)"
+            ") and o.path = f.path)"
         )
     };
 }
@@ -279,9 +278,9 @@ pub(crate) use seen_through;
 
 /// An exact name's definitions in the view (?1 the name).
 pub const PINNED_SQL: &str = concat!(
-    "select s.chunk, s.kind, f.class, s.path from symbol s cross join ",
+    "select s.chunk, s.kind, f.class, f.path from symbol s cross join ",
     seen_through!("s", "?2"),
-    " where s.name = ?1 and f.blob = s.blob"
+    " where s.name = ?1"
 );
 
 fn pinned(c: &Connection, name: &str, view: View) -> rusqlite::Result<Vec<i64>> {
@@ -310,17 +309,17 @@ fn pinned(c: &Connection, name: &str, view: View) -> rusqlite::Result<Vec<i64>> 
 pub const NAME_PREFIX_SQL: &str = concat!(
     "select s.chunk from symbol s cross join ",
     seen_through!("s", "?2"),
-    " where s.name like ?1 escape '\\' and f.blob = s.blob order by length(s.name) limit 30"
+    " where s.name like ?1 escape '\\' order by length(s.name) limit 30"
 );
 pub const NAME_EXACT_SQL: &str = concat!(
     "select s.chunk from symbol s cross join ",
     seen_through!("s", "?2"),
-    " where s.name = ?1 and f.blob = s.blob limit 30"
+    " where s.name = ?1 limit 30"
 );
 pub const NAME_TRIGRAM_SQL: &str = concat!(
     "select s.chunk from symbol_fts join symbol s on s.id = symbol_fts.rowid cross join ",
     seen_through!("s", "?2"),
-    " where symbol_fts match ?1 and f.blob = s.blob limit 30"
+    " where symbol_fts match ?1 limit 30"
 );
 
 fn names(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> {
@@ -343,13 +342,13 @@ fn names(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> 
 /// The first chunk of each file whose path holds ?1 (the `file` table has a row per file; the `chunk` table has one per
 /// chunk, each with its text: a scan of it for a `like` was 7 ms per token at 50,000 chunks).
 pub const PATH_ANY_SQL: &str = "select id from (
-       select (select min(c.id) from chunk c where c.path = f.path and c.blob = f.blob) as id, f.path as p
+       select (select min(c.id) from chunk c where c.parse = f.parse) as id, f.path as p
        from file f where f.tree in (0, ?2) and f.blob is not null and lower(f.path) like ?1 escape '\\'
          and f.tree = (select max(o.tree) from file o where o.tree in (0, ?2) and o.path = f.path))
      where id is not null order by length(p) limit 30";
 /// The same for a path whose file name is ?1 or starts with it (`/name.` in ?1, `name.` in ?2).
 pub const PATH_NAME_SQL: &str = "select id from (
-       select (select min(c.id) from chunk c where c.path = f.path and c.blob = f.blob) as id, f.path as p
+       select (select min(c.id) from chunk c where c.parse = f.parse) as id, f.path as p
        from file f where f.tree in (0, ?3) and f.blob is not null
          and (lower(f.path) like ?1 escape '\\' or lower(f.path) like ?2 escape '\\')
          and f.tree = (select max(o.tree) from file o where o.tree in (0, ?3) and o.path = f.path))
@@ -399,9 +398,9 @@ pub const REPO_KEYS_SQL: &str = "select distinct key from chunk where embed = 1"
 /// most 8 (none: the vector is kept for a file that is gone, or only another worktree has the content). A text in two
 /// files is two hits, each scored with its own path.
 pub const KEY_CHUNKS_SQL: &str = concat!(
-    "select min(c.id), c.path from chunk c cross join ",
+    "select min(c.id), f.path from chunk c cross join ",
     seen_through!("c", "?2"),
-    " where c.key = ?1 and c.embed = 1 and f.blob = c.blob group by c.path, c.blob order by 1 limit 8"
+    " where c.key = ?1 and c.embed = 1 group by f.path, c.parse order by 1 limit 8"
 );
 
 /// A chunk text's vector for key ?1: one primary-key probe of the cache's `chunk_vec`.
@@ -662,13 +661,13 @@ fn follow(c: &Connection, s: &mut Signs, behind: crate::memo::Behind) -> rusqlit
 /// The keyword ranking (?1 the MATCH, ?2 how many), on the FTS index alone: every match is scored (with shared content,
 /// once per distinct content, not per tree), the rowid breaking ties so a longer ranking extends a shorter one.
 pub const KEYWORD_RANK_SQL: &str = "select rowid from chunk_fts where chunk_fts match ?1 \
-     order by bm25(chunk_fts, 5, 5, 2, 1), rowid limit ?2";
+     order by bm25(chunk_fts, 5, 2, 1), rowid limit ?2";
 
 /// Whether the view (?2) sees chunk ?1.
 pub const VISIBLE_SQL: &str = concat!(
     "select 1 from chunk c cross join ",
     seen_through!("c", "?2"),
-    " where c.id = ?1 and f.blob = c.blob"
+    " where c.id = ?1"
 );
 
 /// The keyword list: the best LIST chunks for the MATCH M that VIEW sees. FTS5 ranks first, on its own index
@@ -772,9 +771,9 @@ struct Meta {
 
 /// A hit's chunk and the class of the view's file row it is seen through; none when the view does not see it.
 pub const META_SQL: &str = concat!(
-    "select c.path, c.line_start, c.line_end, c.symbol, c.embed_text, f.class, f.generated from chunk c cross join ",
+    "select f.path, c.line_start, c.line_end, c.symbol, c.embed_text, f.class, f.generated from chunk c cross join ",
     seen_through!("c", "?2"),
-    " where c.id = ?1 and f.blob = c.blob"
+    " where c.id = ?1 order by f.path limit 1"
 );
 
 fn meta(c: &Connection, id: i64, view: View) -> rusqlite::Result<Option<Meta>> {

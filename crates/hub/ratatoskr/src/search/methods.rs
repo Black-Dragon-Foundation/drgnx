@@ -769,8 +769,11 @@ impl Hub {
         // another model), and a server that does not answer has none
         let mut fingerprints: Vec<String> = Vec::new();
         // the local engine first, when the role names it and it may run (it knows its fingerprint without a start)
+        // and its tokenizer, which Hrafn fits the chunks to (none without the engine)
+        let mut tokens: Option<Arc<dyn hrafn::TokenCount>> = None;
         if let Some((_, e)) = self.engine(front).await {
             fingerprints.push(e.identity().fp.hex());
+            tokens = Some(Arc::new(super::engine_pool::PoolTokens(e.clone())));
             embedders.push(e);
         }
         for (i, s) in self.servers(front).into_iter().enumerate() {
@@ -817,6 +820,7 @@ impl Hub {
             && o.sig == sig
         {
             o.project.set_battery_engine(battery_engine);
+            o.project.set_token_count(tokens);
             if o.sources != sources_sig {
                 o.project
                     .set_sources(self.sources_of(front, embedders, remotes), wait);
@@ -845,6 +849,7 @@ impl Hub {
             .await
             .map_err(project_error)?,
         );
+        project.set_token_count(tokens);
         project.set_sources(self.sources_of(front, embedders, remotes), wait);
         let common = real.join(".git");
         let watch = Arc::new(hrafn::ProjectWatch::new(move || {
@@ -1812,8 +1817,8 @@ impl Hub {
             .read(|c| {
                 let mut st = c.prepare(
                     "select f.class, count(*), coalesce(sum(n.n), 0) from file f
-                     left join (select path, blob, count(*) as n from chunk group by path, blob) n
-                       on n.path = f.path and n.blob = f.blob
+                     left join (select parse, count(*) as n from chunk group by parse) n
+                       on n.parse = f.parse
                      where f.tree = 0 group by f.class order by f.class",
                 )?;
                 let classes = st

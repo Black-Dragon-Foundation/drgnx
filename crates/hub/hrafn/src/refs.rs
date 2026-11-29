@@ -1,5 +1,5 @@
-//! The references a view sees: the `ref` rows (schema v5, written by tier 1 from `chunk::refs`) of the `(path, blob)`
-//! pairs the view's `file` rows name, by name. The usages and the graph read them; they answer from the index alone.
+//! The references a view sees: the `ref` rows (schema v5, written by tier 1 from `chunk::refs`) of the parse keys
+//! the view's `file` rows name, by name. The usages and the graph read them; they answer from the index alone.
 
 use crate::query::seen_through;
 use crate::store::{CodeStore, StoreError};
@@ -19,28 +19,23 @@ pub struct RefRow {
 
 /// A name's references in the view (?2), by path (on `ref_name`).
 pub const REFS_SQL: &str = concat!(
-    "select r.path, r.blob, f.class, r.n, r.lines from ref r cross join ",
+    "select f.path, f.blob, f.class, r.n, r.lines from ref r cross join ",
     seen_through!("r", "?2"),
-    " where r.name = ?1 and f.blob = r.blob order by r.path"
+    " where r.name = ?1 order by f.path"
 );
 
-/// A name's `(path, blob, n)` in every pair, the view not applied: on `ref_name` alone (schema v6 carries `n`), for the
-/// usages, which filter the pairs by the view's graph (`map::usages`).
-pub const COUNTS_SQL: &str = "select path, blob, n from ref where name = ?1";
+/// A name's `(parse, n)` in every parse key, the view not applied: on `ref_name` alone (schema v6 carries `n`), for the
+/// usages, which filter the keys by the view's graph (`map::usages`).
+pub const COUNTS_SQL: &str = "select parse, n from ref where name = ?1";
 
-/// One pair's first lines of a name, on the primary key.
-const LINES_SQL: &str = "select lines from ref where path = ?1 and blob = ?2 and name = ?3";
+/// One parse key's first lines of a name, on the primary key.
+const LINES_SQL: &str = "select lines from ref where parse = ?1 and name = ?2";
 
-/// The first lines of NAME in the pair `(path, blob)`.
-pub(crate) fn lines(
-    c: &Connection,
-    path: &str,
-    blob: &str,
-    name: &str,
-) -> rusqlite::Result<Vec<u32>> {
+/// The first lines of NAME in the rows of PARSE.
+pub(crate) fn lines(c: &Connection, parse: &str, name: &str) -> rusqlite::Result<Vec<u32>> {
     let lines: Option<String> = c
         .prepare(LINES_SQL)?
-        .query_row(params![path, blob, name], |r| r.get(0))
+        .query_row(params![parse, name], |r| r.get(0))
         .map(Some)
         .or_else(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => Ok(None),

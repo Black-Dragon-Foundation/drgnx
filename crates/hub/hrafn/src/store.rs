@@ -187,6 +187,16 @@ pub fn path_key(path: &str) -> [u8; 32] {
 }
 
 impl FileRow {
+    /// The key of the rows parsed from this file's content (`chunk.parse`, `symbol.parse`, `ref.parse`): its blob, and
+    /// the two things of its path the parse reads, its language and its no-embed flag. So a rename, a copy or a branch
+    /// switch that keeps the three reads the rows already there, and the same bytes under another language or flag are
+    /// their own rows. None: a tombstone, or a file listed unparsed (it has no rows).
+    pub fn parse_key(&self) -> Option<String> {
+        let blob = self.blob.as_deref()?;
+        self.parsed
+            .then(|| format!("{blob}:{}:{}", self.lang, u8::from(self.generated)))
+    }
+
     /// A worktree's tombstone of PATH.
     pub fn tombstone(path: &str) -> FileRow {
         FileRow {
@@ -233,6 +243,9 @@ pub struct CodeStore {
     kept: crate::snapshot::Kept,
     path: PathBuf,
     attached: Attached,
+    /// The embedding model's tokenizer, when the hub has set one (`tokens.rs`): what tier 1 and the overlay fit their
+    /// chunks to.
+    tokens: Mutex<Option<Arc<dyn crate::tokens::TokenCount>>>,
 }
 
 /// `file:PATH?mode=ro`, with what a SQLite URI treats specially percent-encoded.
@@ -309,7 +322,19 @@ impl CodeStore {
             kept: Default::default(),
             path: path.to_path_buf(),
             attached: Default::default(),
+            tokens: Mutex::new(None),
         })
+    }
+
+    /// The tokenizer the chunks are fitted to from now on (none: the byte bound alone; `tokens.rs`). Files already
+    /// chunked keep their rows: they are fitted when their content next changes.
+    pub fn set_token_count(&self, tokens: Option<Arc<dyn crate::tokens::TokenCount>>) {
+        *saman::lock(&self.tokens) = tokens;
+    }
+
+    /// The tokenizer chunks are fitted to now.
+    pub(crate) fn token_count(&self) -> Option<Arc<dyn crate::tokens::TokenCount>> {
+        saman::lock(&self.tokens).clone()
     }
 
     /// The store's file.
@@ -356,9 +381,6 @@ impl CodeStore {
     pub(crate) fn attached(&self) -> Attached {
         self.attached.clone()
     }
-
-    /// Stub: the tokenizer chunks are fitted to (not used yet).
-    pub fn set_token_count(&self, _tokens: Option<Arc<dyn crate::tokens::TokenCount>>) {}
 
     /// The store's reads (closures on the store thread, read-only).
     pub fn handle(&self) -> &Reader {

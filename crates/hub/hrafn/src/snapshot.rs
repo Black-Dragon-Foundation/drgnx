@@ -599,8 +599,8 @@ fn transition(c: &Connection, path: &str, new: Option<&str>) -> urdr::Result<()>
 /// TREE's row of a file, as it is (`insert or replace`).
 fn insert_row(c: &Connection, tree: i64, f: &FileRow) -> urdr::Result<()> {
     c.prepare(
-        "insert or replace into file(tree, path, blob, class, lang, generated, size, indexed_at, parsed)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "insert or replace into file(tree, path, blob, class, lang, generated, size, indexed_at, parsed, parse)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?
     .execute(params![
         tree,
@@ -611,7 +611,8 @@ fn insert_row(c: &Connection, tree: i64, f: &FileRow) -> urdr::Result<()> {
         f.generated,
         f.size as i64,
         f.indexed_at,
-        f.parsed
+        f.parsed,
+        f.parse_key()
     ])?;
     Ok(())
 }
@@ -630,99 +631,102 @@ pub(crate) fn row_blob(
     })
 }
 
-/// The reference sweep of one pair: `(path, blob)`'s chunks (their FTS rows and symbols go by trigger) and references
-/// are deleted when no `file` row names the pair any more. Whether they went.
-fn sweep(c: &Connection, path: &str, blob: &str) -> urdr::Result<bool> {
+/// TREE's parse key of PATH: none when TREE has no row, or its row has none (a tombstone, an unparsed file). A read.
+fn row_parse(c: &Connection, tree: i64, path: &str) -> urdr::Result<Option<String>> {
+    Ok(
+        c.prepare("select parse from file where tree = ?1 and path = ?2")?
+            .query_row(params![tree, path], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten(),
+    )
+}
+
+/// The reference sweep of one parse key: its chunks (their FTS rows and symbols go by trigger) and references are
+/// deleted when no `file` row names the key any more. Whether they went.
+fn sweep(c: &Connection, parse: &str) -> urdr::Result<bool> {
     let named: bool = c
-        .prepare("select exists(select 1 from file where path = ?1 and blob = ?2)")?
-        .query_row(params![path, blob], |r| r.get(0))?;
+        .prepare("select exists(select 1 from file where parse = ?1)")?
+        .query_row([parse], |r| r.get(0))?;
     if named {
         return Ok(false);
     }
-    c.prepare("delete from chunk where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
-    c.prepare("delete from ref where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
+    c.prepare("delete from chunk where parse = ?1")?
+        .execute([parse])?;
+    c.prepare("delete from ref where parse = ?1")?
+        .execute([parse])?;
     Ok(true)
 }
 
-/// Every pair no `file` row names, swept at once (after a bulk delete of rows).
+/// Every parse key no `file` row names, swept at once (after a bulk delete of rows).
 fn sweep_all(c: &Connection) -> urdr::Result<()> {
     c.execute(
-        "delete from chunk where not exists
-           (select 1 from file f where f.path = chunk.path and f.blob = chunk.blob)",
+        "delete from chunk where not exists (select 1 from file f where f.parse = chunk.parse)",
         [],
     )?;
     c.execute(
-        "delete from ref where not exists
-           (select 1 from file f where f.path = ref.path and f.blob = ref.blob)",
+        "delete from ref where not exists (select 1 from file f where f.parse = ref.parse)",
         [],
     )?;
     Ok(())
 }
 
-/// `(path, blob)`'s chunk ids, in order (empty: the pair has no content stored). A read.
-pub(crate) fn content_ids(c: &Connection, path: &str, blob: &str) -> urdr::Result<Vec<i64>> {
-    let mut st = c.prepare("select id from chunk where path = ?1 and blob = ?2 order by id")?;
+/// PARSE's chunk ids, in order (empty: the key has no content stored). A read.
+pub(crate) fn content_ids(c: &Connection, parse: &str) -> urdr::Result<Vec<i64>> {
+    let mut st = c.prepare("select id from chunk where parse = ?1 order by id")?;
     let ids = st
-        .query_map(params![path, blob], |r| r.get(0))?
+        .query_map([parse], |r| r.get(0))?
         .collect::<Result<Vec<i64>, _>>()?;
     Ok(ids)
 }
 
-/// TREE's row of a file; the pair the row named before is swept.
+/// TREE's row of a file; the parse key the row named before is swept.
 fn write_file_row(c: &Connection, tree: i64, f: &FileRow) -> urdr::Result<()> {
-    let old = row_blob(c, tree, &f.path)?.flatten();
+    let old = row_parse(c, tree, &f.path)?;
     insert_row(c, tree, f)?;
-    if let Some(o) = old.filter(|o| Some(o) != f.blob.as_ref()) {
-        sweep(c, &f.path, &o)?;
+    if let Some(o) = old.filter(|o| Some(o) != f.parse_key().as_ref()) {
+        sweep(c, &o)?;
     }
     Ok(())
 }
 
-/// TREE's row of PATH removed, and its pair swept.
+/// TREE's row of PATH removed, and its parse key swept.
 fn remove_file_row(c: &Connection, tree: i64, path: &str) -> urdr::Result<()> {
-    let old = row_blob(c, tree, path)?.flatten();
+    let old = row_parse(c, tree, path)?;
     c.prepare("delete from file where tree = ?1 and path = ?2")?
         .execute(params![tree, path])?;
     if let Some(o) = old {
-        sweep(c, path, &o)?;
+        sweep(c, &o)?;
     }
     Ok(())
 }
 
-/// `(path, blob)`'s chunks, FTS rows, symbols and references in place of what the pair had. The new chunk ids, in
-/// order.
+/// PARSE's chunks, FTS rows, symbols and references in place of what the key had. The new chunk ids, in order.
 fn write_chunks(
     c: &Connection,
-    path: &str,
-    blob: &str,
+    parse: &str,
     chunks: &[ChunkIn],
     symbols: &[SymbolIn],
     refs: &[RefIn],
 ) -> urdr::Result<Vec<i64>> {
-    c.prepare("delete from chunk where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
-    c.prepare("delete from ref where path = ?1 and blob = ?2")?
-        .execute(params![path, blob])?;
-    let mut insert =
-        c.prepare("insert into ref(path, blob, name, n, lines) values (?1, ?2, ?3, ?4, ?5)")?;
+    c.prepare("delete from chunk where parse = ?1")?
+        .execute([parse])?;
+    c.prepare("delete from ref where parse = ?1")?
+        .execute([parse])?;
+    let mut insert = c.prepare("insert into ref(parse, name, n, lines) values (?1, ?2, ?3, ?4)")?;
     for r in refs {
         let lines: Vec<String> = r.lines.iter().map(u32::to_string).collect();
-        insert.execute(params![path, blob, r.name, r.n, lines.join(" ")])?;
+        insert.execute(params![parse, r.name, r.n, lines.join(" ")])?;
     }
     let mut ids = Vec::with_capacity(chunks.len());
     let mut chunk_insert = c.prepare(
-        "insert into chunk(path, blob, start, end, line_start, line_end, symbol, key, embed, embed_text)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "insert into chunk(parse, start, end, line_start, line_end, symbol, key, embed, embed_text)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
-    let mut fts_insert = c.prepare(
-        "insert into chunk_fts(rowid, path, symbols, doc, body) values (?1, ?2, ?3, ?4, ?5)",
-    )?;
+    let mut fts_insert =
+        c.prepare("insert into chunk_fts(rowid, symbols, doc, body) values (?1, ?2, ?3, ?4)")?;
     for ch in chunks {
         chunk_insert.execute(params![
-            path,
-            blob,
+            parse,
             ch.start,
             ch.end,
             ch.line_start,
@@ -733,26 +737,19 @@ fn write_chunks(
             ch.embed_text
         ])?;
         let id = c.last_insert_rowid();
-        fts_insert.execute(params![
-            id,
-            path,
-            encode_symbol(&ch.symbols),
-            ch.doc,
-            ch.body
-        ])?;
+        fts_insert.execute(params![id, encode_symbol(&ch.symbols), ch.doc, ch.body])?;
         ids.push(id);
     }
     let mut symbol_insert = c.prepare(
-        "insert into symbol(name, kind, path, blob, start, end, chunk, definer, doc1, line_start, line_end, sig)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        "insert into symbol(name, kind, parse, start, end, chunk, definer, doc1, line_start, line_end, sig)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
     for s in symbols {
         let chunk = ids.get(s.chunk).copied().ok_or(urdr::Error::Aborted)?;
         symbol_insert.execute(params![
             s.name,
             s.kind,
-            path,
-            blob,
+            parse,
             s.start,
             s.end,
             chunk,
@@ -777,15 +774,11 @@ fn write_version(
     built: Option<(&[ChunkIn], &[SymbolIn], &[RefIn])>,
     force: bool,
 ) -> urdr::Result<Option<Vec<i64>>> {
-    let Some(blob) = f.blob.as_deref() else {
+    let Some(parse) = f.parse_key() else {
         write_file_row(c, tree, f)?;
         return Ok(Some(vec![]));
     };
-    if !f.parsed {
-        write_file_row(c, tree, f)?;
-        return Ok(Some(vec![]));
-    }
-    let have = content_ids(c, &f.path, blob)?;
+    let have = content_ids(c, &parse)?;
     if !have.is_empty() && !force {
         write_file_row(c, tree, f)?;
         return Ok(Some(have));
@@ -794,7 +787,7 @@ fn write_version(
         return Ok(None);
     };
     write_file_row(c, tree, f)?;
-    write_chunks(c, &f.path, blob, chunks, symbols, refs).map(Some)
+    write_chunks(c, &parse, chunks, symbols, refs).map(Some)
 }
 
 /// The base's `path_key` rows made the set its file rows name: each parsed path whose content wants vectors

@@ -11,7 +11,9 @@
 /// 10: Hrafn h6 (the snapshot owner and the one admission): `file.parsed`, `tree.why`, the `instance` meta row.
 /// 11: Hrafn h7 (the sparse n-gram index): `ngram_seg`, `ngram_blob`, `ngram_post`; its weight table is
 /// [`crate::ngram::WEIGHTS_VERSION`], so a new table moves this version too.
-pub const SCHEMA_VERSION: u32 = 11;
+/// 12: Hrafn h7b (parse rows keyed by blob): `chunk`, `symbol` and `ref` carry `parse` and no path; `file.parse`; the
+/// FTS has no `path` column.
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// SQL for a new random (version 4) UUID, lower-case hex in its 8-4-4-4-12 groups.
 macro_rules! new_instance {
@@ -26,8 +28,10 @@ pub(crate) use new_instance;
 ///
 /// - **Views over shared content** (H16 overlay design §3, §9). `tree` registers the worktrees; `file` is the only
 ///   per-tree table (`tree = 0` is the base), and a NULL `blob` in a tree's row marks a path the tree does not have (a
-///   tombstone). Chunks, symbols and references are keyed by `(path, blob)` and shared by every `file` row that names
-///   the pair; the pair's rows go when the last such row goes (the reference sweep, `store::sweep`).
+///   tombstone). Chunks, symbols and references are keyed by the content's `parse` key, the file's blob with the two
+///   things of its path the parse reads, its language and its no-embed flag (`FileRow::parse_key`), so a path and a
+///   branch that hold the same blob share one set of rows and an unchanged blob is never parsed again. The rows go
+///   when the last `file` row naming the key goes (the reference sweep, `snapshot::sweep`). A path is the `file` row's.
 /// - `file.parsed`: 0 for a file listed for the exact modes alone (`files::Listed::parsed`): it has a row and no
 ///   chunks, symbols or references. `file.edit_at`: when an edit's pass wrote the base row.
 /// - `tree.why`: the reason of every state but `live` (`tree::TreeState`).
@@ -70,14 +74,15 @@ create table file(
   indexed_at integer not null default 0,
   edit_at integer,
   parsed integer not null default 1,
+  parse text,
   primary key(tree, path),
   check (blob is not null or tree > 0)
 ) without rowid;
-create index file_path_blob on file(path, blob);
+create index file_blob on file(blob);
+create index file_parse on file(parse);
 
 create table chunk(
   id integer primary key,
-  path text not null,
   start integer not null,
   end integer not null,
   line_start integer not null,
@@ -86,14 +91,14 @@ create table chunk(
   key blob not null,
   embed integer not null default 1,
   embed_text text not null,
-  blob text not null default ''
+  parse text not null
 );
 create index chunk_key on chunk(key);
-create index chunk_path_blob on chunk(path, blob, embed, key);
-create index chunk_embed on chunk(embed, key, path, blob);
+create index chunk_parse on chunk(parse, embed, key);
+create index chunk_embed on chunk(embed, key, parse);
 
 create virtual table chunk_fts using fts5(
-  path, symbols, doc, body,
+  symbols, doc, body,
   content = '', contentless_delete = 1
 );
 
@@ -101,8 +106,7 @@ create table symbol(
   id integer primary key,
   name text not null,
   kind text not null,
-  path text not null,
-  blob text not null,
+  parse text not null,
   start integer not null,
   end integer not null,
   chunk integer not null,
@@ -115,7 +119,7 @@ create table symbol(
 create index symbol_name on symbol(name);
 create index symbol_name_nc on symbol(name collate nocase);
 create index symbol_chunk on symbol(chunk);
-create index symbol_path_blob on symbol(path, blob);
+create index symbol_parse on symbol(parse);
 
 create virtual table symbol_fts using fts5(
   name,
@@ -134,14 +138,13 @@ create trigger chunk_ad after delete on chunk begin
 end;
 
 create table ref(
-  path text not null,
-  blob text not null,
+  parse text not null,
   name text not null,
   n integer not null,
   lines text not null,
-  primary key(path, blob, name)
+  primary key(parse, name)
 ) without rowid;
-create index ref_name on ref(name, path, blob, n);
+create index ref_name on ref(name, parse, n);
 
 create table path_key(
   path text primary key,
