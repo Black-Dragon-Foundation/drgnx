@@ -303,12 +303,21 @@ struct Inner {
 /// The set of the grammars `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` name (a test run's libraries), with no fetched
 /// pack: for the tests and the benches. Panics when they are not set.
 pub fn test_set() -> Arc<hrafn::chunk::ParserSet> {
+    Arc::new(test_parser_set())
+}
+
+/// The holder of [`test_set`]'s grammars, for a [`Debug`] under test ([`Debug::on_parsers`]).
+pub fn test_parsers() -> Arc<hrafn::chunk::Parsers> {
+    Arc::new(hrafn::chunk::Parsers::new(test_parser_set()))
+}
+
+fn test_parser_set() -> hrafn::chunk::ParserSet {
     let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
     let grammars =
         PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
-    Arc::new(hrafn::chunk::ParserSet::of_grammars(
+    hrafn::chunk::ParserSet::of_grammars(
         skald::registry::Grammars::load_lock(&lock, &grammars).expect("the tests' grammars"),
-    ))
+    )
 }
 
 /// A function told that a session or breakpoint changed.
