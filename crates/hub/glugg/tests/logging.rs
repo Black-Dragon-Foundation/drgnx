@@ -50,11 +50,8 @@ fn pty_bytes_never_logged() {
     // the engine is made on the thread that owns it (its handles are not Send)
     let t = saman::spawn_thread("worker-loop", move || {
         let worker = Worker::new(&opts).expect("engine");
-        let sub = tracing_subscriber::fmt()
-            .with_writer(move || sink.clone())
-            .with_max_level(tracing::Level::TRACE)
-            .finish();
-        tracing::subscriber::with_default(sub, || run(worker, pty, Some(ctl), None))
+        let sub = annall::daily::subscriber_to(move || sink.clone(), false);
+        tracing::dispatcher::with_default(&sub, || run(worker, pty, Some(ctl), None))
     })
     .unwrap();
     let mut w = hub.try_clone().unwrap();

@@ -326,6 +326,27 @@ pub fn capture() -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
     buf
 }
 
+/// Tests only: a subscriber that writes every event (TRACE and up) to the writer MAKE gives, as JSON lines when JSON. A
+/// test sets it for its own scope (`tracing::subscriber::with_default`, `set_default`): the one place a subscriber is
+/// built outside the hub's own log.
+#[cfg(any(test, feature = "test-support"))]
+pub fn subscriber_to<W>(
+    make: impl Fn() -> W + Send + Sync + 'static,
+    json: bool,
+) -> tracing::Dispatch
+where
+    W: io::Write + 'static,
+{
+    let base = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(make);
+    if json {
+        tracing::Dispatch::new(base.json().finish())
+    } else {
+        tracing::Dispatch::new(base.finish())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
