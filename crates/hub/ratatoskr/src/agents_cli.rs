@@ -639,16 +639,16 @@ fn run_setup(
         return 1;
     }
     let stdin = std::io::stdin();
-    match crate::graph_cli::confirm(yes, stdin.is_terminal()) {
-        crate::graph_cli::Confirm::Go => {}
-        crate::graph_cli::Confirm::Refuse => {
+    match spurn::terminal::confirm(yes, stdin.is_terminal()) {
+        spurn::terminal::Confirm::Go => {}
+        spurn::terminal::Confirm::Refuse => {
             annall::err_line(
                 "ratatoskr agents setup: run it in a terminal to confirm, or pass --yes",
             );
             return 2;
         }
-        crate::graph_cli::Confirm::Ask => {
-            if !crate::graph_cli::ask(
+        spurn::terminal::Confirm::Ask => {
+            if !spurn::terminal::ask(
                 "Write these changes?",
                 &mut stdin.lock(),
                 &mut annall::raw_err(),

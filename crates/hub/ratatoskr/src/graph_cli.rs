@@ -8,8 +8,9 @@
 //!
 //! `excise` is permanent: on a terminal it asks first, and without one it needs `--yes`.
 
+use spurn::terminal::{Confirm, ask, confirm};
 use std::ffi::OsString;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -935,34 +936,6 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     code
 }
 
-/// What an excise does before it asks the hub.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Confirm {
-    Go,
-    Ask,
-    Refuse,
-}
-
-/// `--yes` goes ahead; a terminal asks; anything else (a script, a pipe) refuses, because an excise cannot be undone.
-pub fn confirm(yes: bool, terminal: bool) -> Confirm {
-    match (yes, terminal) {
-        (true, _) => Confirm::Go,
-        (false, true) => Confirm::Ask,
-        (false, false) => Confirm::Refuse,
-    }
-}
-
-/// Ask QUESTION on OUT and read one line from INPUT: only `y` or `yes` goes ahead.
-pub fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write) -> bool {
-    annall::done(write!(out, "{question} [y/N] "), "write");
-    annall::done(out.flush(), "graph_cli");
-    let mut line = String::new();
-    if input.read_line(&mut line).is_err() {
-        return false;
-    }
-    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-}
-
 fn n(v: &Value) -> u64 {
     v.as_u64().unwrap_or(0)
 }
@@ -1501,20 +1474,6 @@ mod tests {
             again.request(Path::new("/w"), 0.0).unwrap().1,
             json!({"root": "/r", "adopt": true})
         );
-    }
-
-    #[test]
-    fn excise_asks_on_a_terminal() {
-        assert_eq!(confirm(false, true), Confirm::Ask);
-        assert_eq!(confirm(false, false), Confirm::Refuse);
-        assert_eq!(confirm(true, false), Confirm::Go);
-        assert_eq!(confirm(true, true), Confirm::Go);
-        let mut said = Vec::new();
-        assert!(ask("sure?", &mut "yes\n".as_bytes(), &mut said));
-        assert!(!ask("sure?", &mut "\n".as_bytes(), &mut said));
-        assert!(!ask("sure?", &mut "no\n".as_bytes(), &mut said));
-        assert!(!ask("sure?", &mut "".as_bytes(), &mut said));
-        assert!(String::from_utf8(said).unwrap().contains("sure? [y/N]"));
     }
 
     #[test]
