@@ -40,7 +40,7 @@ pub use excise::Target;
 pub use log::{FlushReason, Settler};
 pub use revert::{FilePreview, Mode, Overlap, OverlapChoice, RevertPreview};
 pub use revert_hunk::{HunkConflict, HunkPlan, HunkState, OpHunk};
-pub use store::{BranchKind, Cause, DocUpdate, History, Kind, OpRecord, Record};
+pub use store::{BranchKind, Cause, Cmd, DocUpdate, Done, History, Kind, OpRecord, Record, STORE};
 pub use text::{Coding, NotText};
 pub use vacuum::vacuum_file;
 
