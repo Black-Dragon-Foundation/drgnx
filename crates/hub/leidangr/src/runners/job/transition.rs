@@ -135,7 +135,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         )
     };
     let lost = |runner: &str| -> (Phase, Vec<Effect>) {
-        if job.spec.restartable {
+        // a canary that loses its runner ends: it is never in the queue (the check offers a new one)
+        if job.spec.restartable && job.kind != Kind::Canary {
             requeue(Requeue::RunnerLost)
         } else {
             end(
