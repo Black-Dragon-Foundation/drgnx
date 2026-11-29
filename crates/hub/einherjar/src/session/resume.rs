@@ -343,6 +343,16 @@ impl SessionCell {
         front: &dyn Host,
         epoch: u64,
     ) -> Result<Option<RestoreLevel>, Error> {
+        // a worker a manager started gets back what the manager delegated, once for the launch whatever its attempts
+        // are, before its first tool call
+        if let Some(rec) = read_rows(front.agent_hub(), Some(&self.id))
+            .await
+            .into_iter()
+            .next()
+            && rec.8.is_some()
+        {
+            crate::manager::restore_delegation(front, &self.id).await;
+        }
         let mut epoch = epoch;
         loop {
             let (why, err) = match self.attempt(front, epoch).await {
@@ -401,10 +411,6 @@ impl SessionCell {
         };
         // a restart cut its sent turn off: the transcript says so before the queue goes on
         let interrupted = cell.row().turn == life::TurnMark::Interrupted;
-        // a worker a manager started gets back what the manager delegated, before its first tool call
-        if parent.is_some() {
-            crate::manager::restore_delegation(front, &sid).await;
-        }
         let Some(profile) = find_profile(front, &profile_name) else {
             tracing::warn!(
                 sid,
