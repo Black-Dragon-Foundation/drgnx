@@ -103,7 +103,7 @@ impl Session {
                             });
                             (
                                 std::mem::take(&mut st.tool_ended)
-                                    .then(|| st.turn_step(TurnEvent::ToolCompleted)),
+                                    .then(|| st.proc_step(TurnEvent::ToolCompleted)),
                                 begun,
                                 live_out,
                                 moved,
@@ -273,24 +273,20 @@ impl Session {
                     signal,
                     stderr,
                 } => {
-                    let (gone, ending, stop_due) = {
-                        let st = self.locked();
-                        (
-                            // no process of the session's runs, or a newer launch's does
-                            life::process(&st.row.life) != Some(st.epoch),
-                            st.core.ending(),
-                            st.core.stop_killed(),
-                        )
+                    let (ending, stop_due) = {
+                        let st = lock(&self.state);
+                        (st.core.ending(), st.core.stop_killed())
                     };
-                    if gone || ending {
-                        // closed on purpose (a close, a swap, an end: what is bound to it went then), or the hub ends
-                        // (the row stays as it is for the next start): the row says what follows
+                    if ending {
+                        // the hub ends: the row stays as it is for the next start
                         self.remove_stubs();
                         drop(lock(&self.net).take());
                         self.changed();
                         return;
                     }
-                    // its own exit (or a Stop's deadline): `Exited`, ended or relaunched as `agents.after-exit` says
+                    // its exit, as the row has it: `Exited`, ended or relaunched as `agents.after-exit` says.  A
+                    // process the row no longer runs (closed on purpose, swapped, replaced) is dropped there: what was
+                    // bound to it went with its `ProcessGone`.
                     let exit = life::AgentExit {
                         code,
                         signal,
@@ -298,6 +294,10 @@ impl Session {
                         stop_due,
                     };
                     let fx = self.apply(life::Event::Exited(exit));
+                    if !fx.contains(&life::Effect::ProcessGone) {
+                        self.changed();
+                        return;
+                    }
                     {
                         let mut st = lock(&self.state);
                         st.stash = None;
@@ -467,7 +467,7 @@ impl Session {
     pub(super) async fn turn(self: Arc<Self>, turn: u64, item: Queued) {
         let send = self
             .locked()
-            .turn_step(TurnEvent::Sending { turn })
+            .proc_step(TurnEvent::Sending { turn })
             .fx
             .contains(&TurnEffect::Prompt { turn });
         tracing::debug!(sid = %self.id, turn, send, "turn: sending");
@@ -521,7 +521,7 @@ impl Session {
         // a Stop since `Sending` waited for the prompt's line: its cancel goes after it (`Written`)
         let sent = self.conn.send_prompt(&self.acp, blocks, None);
         tracing::debug!(sid = %self.id, turn, ok = sent.is_ok(), "turn: the prompt written");
-        self.turn_event(TurnEvent::Written { turn });
+        self.proc_event(TurnEvent::Written { turn });
         let out = match sent {
             Ok(answer) => answer.await,
             Err(e) => Err(e),
@@ -589,7 +589,7 @@ impl Session {
             };
             st.stash = None;
             st.step_close(now(), Some(used));
-            let stepped = st.turn_step(ev);
+            let stepped = st.proc_step(ev);
             (stepped, st.core.ending())
         };
         // a planning session's answer (empty when the turn failed) goes to Say it; any other chat pays one lookup

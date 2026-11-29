@@ -1230,6 +1230,21 @@ impl Session {
             l.policy = policy;
             l.turn_step(ev)
         };
+        self.after_turn_event(stepped)
+    }
+
+    /// [`Session::turn_event`] for what this process did, stamped with its epoch ([`life::Event::Proc`]).
+    fn proc_event(self: &Arc<Self>, ev: TurnEvent) -> Vec<TurnEffect> {
+        let policy = self.policy();
+        let stepped = {
+            let mut l = self.locked();
+            l.policy = policy;
+            l.proc_step(ev)
+        };
+        self.after_turn_event(stepped)
+    }
+
+    fn after_turn_event(self: &Arc<Self>, stepped: Stepped) -> Vec<TurnEffect> {
         let fx = stepped.fx.clone();
         self.perform(stepped);
         self.life_changed();

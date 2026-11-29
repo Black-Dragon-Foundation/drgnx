@@ -500,6 +500,13 @@ pub fn transition(
     if matches!(row.life, Life::Ended { .. }) {
         return vec![Effect::Refused(Refusal::Ended)];
     }
+    // a process's event is the running process's or nothing: a late answer of a process that is gone or replaced
+    // (a cut-off turn's `cancelled`, a swap's old agent) changes neither the row nor its version
+    if let Event::Proc { epoch, .. } = &ev
+        && process(&row.life) != Some(*epoch)
+    {
+        return Vec::new();
+    }
     let before = std::mem::discriminant(&row.life);
     let fx = step(row, core, ev, now, policy);
     if !matches!(fx.as_slice(), [Effect::Refused(_)]) {
@@ -741,7 +748,8 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             through_core(row, &mut parked, ev, now, policy)
         }
         Event::Turn(ev) => through_core(row, core, ev, now, policy),
-        Event::Proc { ev, .. } => step(row, core, Event::Turn(ev), now, policy),
+        // the epoch was checked by `transition`: this is the running process's
+        Event::Proc { ev, .. } => through_core(row, core, ev, now, policy),
         Event::JobsRunning => {
             if process(&row.life).is_none() || core.status() != SessionStatus::Idle {
                 return Vec::new();

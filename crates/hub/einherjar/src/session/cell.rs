@@ -544,6 +544,12 @@ impl Locked<'_> {
         self.st.turn_step(row, ev)
     }
 
+    /// EV, this process's own doing, through the session's one writer ([`State::proc_step`]).
+    pub(super) fn proc_step(&mut self, ev: TurnEvent) -> Stepped {
+        let row = &mut *self.row;
+        self.st.proc_step(row, ev)
+    }
+
     /// EV through the session's one writer ([`State::life_step`]).
     pub(super) fn life_step(&mut self, ev: life::Event) -> Stepped {
         let row = &mut *self.row;

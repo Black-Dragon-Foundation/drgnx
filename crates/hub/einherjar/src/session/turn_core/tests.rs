@@ -2040,6 +2040,8 @@ struct SwapShell {
     /// The conversation turns go to now: 0 the old one, 1 the new one.
     conv: u32,
     detached: bool,
+    /// The swap began: the old process's events are no longer the session's.
+    cut: bool,
     /// A turn started whose prompt the shell has not sent yet.
     unsent: Option<(u64, String)>,
     /// The turns each conversation works on, with their text.
@@ -2065,6 +2067,7 @@ impl SwapShell {
             gap,
             conv: 0,
             detached: false,
+            cut: false,
             unsent: None,
             running: BTreeMap::new(),
             reached: Vec::new(),
@@ -2144,6 +2147,11 @@ impl SwapShell {
             return;
         };
         self.running.remove(&t);
+        // the old process's epoch no longer runs once the swap began: the row drops its answer before the core
+        // (`life::Event::Proc`)
+        if conv == 0 && self.cut {
+            return;
+        }
         self.answering = Some(t);
         self.feed(TurnEvent::PromptDone {
             turn: t,
@@ -2194,6 +2202,7 @@ impl SwapShell {
             }
             SwapEv::Detach => {
                 self.detached = true;
+                self.cut = true;
                 self.feed(TurnEvent::Detach);
             }
             SwapEv::Reattach(told) => {

@@ -30,7 +30,8 @@ pub enum TurnEvent {
         if_free: bool,
     },
     /// The agent answered turn TURN's prompt; CANCELLED: its stop reason is `cancelled`.  JOBS: a job the session
-    /// started still runs.  The answer of a turn a [`TurnEvent::Detach`] cut off changes nothing.
+    /// started still runs.  The answer of a turn a [`TurnEvent::Detach`] cut off never gets here: it belongs to a
+    /// process the row no longer runs ([`super::life::Event::Proc`]).
     PromptDone {
         turn: u64,
         cancelled: bool,
@@ -213,8 +214,6 @@ pub struct TurnCore {
     emit_armed: bool,
     /// The conversation is being swapped: nothing starts.
     detached: bool,
-    /// Turns a detach cut off: their answers change nothing.
-    abandoned: Vec<u64>,
 }
 
 impl Default for TurnCore {
@@ -234,7 +233,6 @@ impl Default for TurnCore {
             held: Vec::new(),
             emit_armed: false,
             detached: false,
-            abandoned: Vec::new(),
         }
     }
 }
@@ -304,22 +302,14 @@ impl TurnCore {
                 fx
             }
             TurnEvent::PromptDone {
-                turn,
-                cancelled,
-                jobs,
+                cancelled, jobs, ..
             } => {
-                if self.forget_abandoned(turn) {
-                    return Vec::new();
-                }
                 // a cancel the hub asked for (a Stop, a pause) holds the queue by its own hold already
                 let error =
                     (cancelled && !self.ending && !self.cancelling).then_some(ErrorKind::Cancelled);
                 self.finish(error, jobs)
             }
-            TurnEvent::PromptFailed { turn, closed, jobs } => {
-                if self.forget_abandoned(turn) {
-                    return Vec::new();
-                }
+            TurnEvent::PromptFailed { closed, jobs, .. } => {
                 self.finish((!closed && !self.ending).then_some(ErrorKind::Prompt), jobs)
             }
             TurnEvent::Detach => {
@@ -337,7 +327,6 @@ impl TurnCore {
                     if !self.cancelling {
                         fx.extend(self.cancel());
                     }
-                    self.abandoned.push(self.turn);
                     self.status = SessionStatus::Idle;
                 }
                 // the turn is over: what paused it holds the queue now
@@ -735,12 +724,6 @@ impl TurnCore {
             .map(|(request, _)| TurnEffect::Cancel { request })
             .chain(cards.into_iter().map(|card| TurnEffect::Withdraw { card }))
             .collect()
-    }
-
-    /// Whether TURN is one a detach cut off (its answer is then forgotten with it).
-    fn forget_abandoned(&mut self, turn: u64) -> bool {
-        let at = self.abandoned.iter().position(|t| *t == turn);
-        at.map(|i| self.abandoned.remove(i)).is_some()
     }
 
     fn take_held(&mut self, request: u64) -> bool {

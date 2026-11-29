@@ -331,12 +331,25 @@ impl State {
         self.life_step(row, life::Event::Turn(ev))
     }
 
+    /// EV, something this process did (its answer, a tool call's end, its prompt on its way), stamped with its epoch:
+    /// the row takes it only while it runs this process ([`life::Event::Proc`]).
+    pub(super) fn proc_step(&mut self, row: &mut life::Row, ev: TurnEvent) -> Stepped {
+        let epoch = self.epoch;
+        self.life_step(row, life::Event::Proc { epoch, ev })
+    }
+
     /// EV applied to ROW (the cell's, locked before this `State`: [`Session::locked`]) by the session's one writer
     /// ([`life::transition`]): the row and the core changed together, the core's effects done as
     /// [`State::turn_step`]'s, the rest for the shell.  An ended session refuses as an exited one does.  The step of a
-    /// process that is not the one the row runs now (an older launch's) changes nothing.
+    /// process that is not the one the row runs now (an older launch's) changes nothing: its own events (its exit, its
+    /// close) need the row to run it, and the others never reach a newer process through an older object.
     pub(super) fn life_step(&mut self, row: &mut life::Row, ev: life::Event) -> Stepped {
-        if life::process(&row.life).is_some_and(|e| e != self.epoch) {
+        let running = life::process(&row.life);
+        let own = matches!(
+            ev,
+            life::Event::Exited(_) | life::Event::Close(_) | life::Event::JobsRunning
+        );
+        if running != Some(self.epoch) && (own || running.is_some()) {
             return Stepped::default();
         }
         let fx = life::transition(row, &mut self.core, ev, now_ms(), &self.policy);
