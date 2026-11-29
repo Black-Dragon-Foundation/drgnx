@@ -38,6 +38,8 @@ pub struct SaveCtx<'a> {
     pub door: &'a (dyn TreeGit + Sync),
     pub config: &'a Config,
     pub allow: &'a (dyn Fn(&str) -> bool + Sync),
+    /// Now, in milliseconds, on the owner's clock.
+    pub now_ms: i64,
 }
 
 /// What the saves became.
@@ -170,6 +172,7 @@ pub async fn saved(
                 grams: Some(grams),
                 stat,
                 seq: s.seq,
+                at: ctx.now_ms,
             },
         ));
     }
@@ -219,24 +222,51 @@ pub async fn restamp(store: &CodeStore, root: &Path, now_ns: i128) -> Result<u32
     let root = root.to_path_buf();
     let read = saman::spawn_blocking("hrafn-restamp", move || {
         let root_fd = eitri::open_path(&root, eitri::Kind::Dir)?;
-        let (mut stamps, mut dirty) = (Vec::new(), Vec::new());
+        let (mut stamps, mut dirty, mut differ) = (Vec::new(), Vec::new(), Vec::new());
         for (path, blob) in rows {
             let Ok((bytes, before, after)) =
                 eitri::read_regular_meta(root_fd.fd.as_fd(), Path::new(&path), u64::MAX)
             else {
                 continue;
             };
-            if blob_id(&bytes) != blob {
-                dirty.push(path);
-            } else if before == after
-                && let Some(stat) = trusted(Stat::of(&before), at)
-            {
-                stamps.push(Change::Stat {
+            let stat = (before == after)
+                .then(|| trusted(Stat::of(&before), at))
+                .flatten();
+            if blob_id(&bytes) == blob {
+                if let Some(stat) = stat {
+                    stamps.push(Change::Stat {
+                        path,
+                        blob,
+                        stat,
+                        at,
+                    });
+                }
+            } else {
+                differ.push((path, blob, stat));
+            }
+        }
+        // bytes whose own id is not the row's may still be the row's blob as git stores it (a conversion: `core.autocrlf`,
+        // a filter): git's id of the working file says. Those are stamped like the others (the scan reads such a file
+        // through the same door); only a file git also sees as another blob is an edit.
+        #[cfg(feature = "host")]
+        let ids: Vec<String> = if differ.is_empty() {
+            Vec::new()
+        } else {
+            let paths: Vec<String> = differ.iter().map(|d| d.0.clone()).collect();
+            crate::files::Git::blobs(&crate::files::GitCli, &root, &paths).unwrap_or_default()
+        };
+        #[cfg(not(feature = "host"))]
+        let ids: Vec<String> = Vec::new();
+        for (i, (path, blob, stat)) in differ.into_iter().enumerate() {
+            match (ids.get(i), stat) {
+                (Some(id), Some(stat)) if *id == blob => stamps.push(Change::Stat {
                     path,
                     blob,
                     stat,
                     at,
-                });
+                }),
+                (Some(id), None) if *id == blob => {}
+                _ => dirty.push(path),
             }
         }
         Ok::<_, eitri::FsError>((stamps, dirty))
@@ -254,6 +284,22 @@ pub async fn restamp(store: &CodeStore, root: &Path, now_ns: i128) -> Result<u32
         crate::state::mark_dirty(store, &dirty, Cause::Edit, ms).await?;
     }
     Ok(stamped)
+}
+
+/// The highest save sequence the store holds (a row's, or a deleted path's): the owner's counter starts above it, so a
+/// save after a restart is newer than the ones before it (a pass's guard and a row's refusal both compare against it).
+pub async fn last_seq(store: &CodeStore) -> Result<u64, StoreError> {
+    Ok(store
+        .handle()
+        .read(|c| {
+            let n: i64 = c.query_row(
+                "select max(coalesce((select max(seq) from file), 0), coalesce((select max(seq) from gone), 0))",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(u64::try_from(n).unwrap_or(0))
+        })
+        .await?)
 }
 
 /// A file over this many bytes is not read again to be stamped (its scans hash it).
