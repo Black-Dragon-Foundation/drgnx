@@ -61,8 +61,8 @@ enum Op {
     Told {
         hold: bool,
     },
-    /// The core's turn, queue and holds written to the row.
-    Persist,
+    /// A late event of a process that is gone (an older epoch): it changes nothing.
+    Stale,
     Tick(u32),
     FireTimers,
     Restart,
@@ -92,7 +92,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Reattach),
         1 => Just(Op::LockBroken),
         1 => any::<bool>().prop_map(|hold| Op::Told { hold }),
-        1 => Just(Op::Persist),
+        1 => Just(Op::Stale),
         2 => (0u32..2_000_000).prop_map(Op::Tick),
         2 => Just(Op::FireTimers),
         1 => Just(Op::Restart),
@@ -275,6 +275,12 @@ impl Model {
         self.effects(fx, was_ended)
     }
 
+    /// EV, something the running process did: stamped with its epoch (a process that is gone has none: it is dropped).
+    fn proc(&mut self, ev: TurnEvent) -> Result<(), String> {
+        let epoch = process(&self.row.life).unwrap_or(0);
+        self.apply(Event::Proc { epoch, ev })
+    }
+
     /// A relaunch is the launch an exit starts; a restart launching it again, or its retry, is the same relaunch.
     fn count_relaunch(&mut self, exited: bool, fx: &[Effect]) {
         let relaunch = fx.iter().any(|e| {
@@ -412,24 +418,24 @@ impl Model {
                 first: None,
             })),
             Op::Deliver => self.apply(Event::Turn(TurnEvent::QueueEdited(QueueEdit::Deliver))),
-            Op::Sending => self.apply(Event::Turn(TurnEvent::Sending { turn })),
-            Op::Written => self.apply(Event::Turn(TurnEvent::Written { turn })),
-            Op::ToolCompleted => self.apply(Event::Turn(TurnEvent::ToolCompleted)),
+            Op::Sending => self.proc(TurnEvent::Sending { turn }),
+            Op::Written => self.proc(TurnEvent::Written { turn }),
+            Op::ToolCompleted => self.proc(TurnEvent::ToolCompleted),
             Op::Answer { cancelled, jobs } => {
                 if jobs {
                     self.jobs += 1;
                 }
-                self.apply(Event::Turn(TurnEvent::PromptDone {
+                self.proc(TurnEvent::PromptDone {
                     turn,
                     cancelled,
                     jobs,
-                }))
+                })
             }
-            Op::PromptFailed => self.apply(Event::Turn(TurnEvent::PromptFailed {
+            Op::PromptFailed => self.proc(TurnEvent::PromptFailed {
                 turn,
                 closed: false,
                 jobs: false,
-            })),
+            }),
             Op::Exit { code, signal } => {
                 if self.running.is_none() {
                     return Ok(());
@@ -475,7 +481,20 @@ impl Model {
                 item: Some(item("told", Origin::Hub, None)),
                 hold,
             }),
-            Op::Persist => self.apply(Event::Persist),
+            Op::Stale => {
+                // an epoch no process runs: neither the row nor its version moves
+                let key = |m: &Model| (m.row.rev, m.row.life.clone(), m.core.status());
+                let before = key(self);
+                let epoch = process(&self.row.life).map_or(1, |e| e + 1);
+                self.apply(Event::Proc {
+                    epoch,
+                    ev: TurnEvent::ToolCompleted,
+                })?;
+                if key(self) != before {
+                    return Err("a stale process event changed the session".into());
+                }
+                Ok(())
+            }
             Op::Tick(ms) => {
                 self.now += u64::from(ms);
                 Ok(())
@@ -494,13 +513,13 @@ impl Model {
             }
             if self.core.status() == SessionStatus::Busy && self.running.is_some() {
                 let turn = self.core.turn();
-                self.apply(Event::Turn(TurnEvent::Sending { turn }))?;
-                self.apply(Event::Turn(TurnEvent::Written { turn }))?;
-                self.apply(Event::Turn(TurnEvent::PromptDone {
+                self.proc(TurnEvent::Sending { turn })?;
+                self.proc(TurnEvent::Written { turn })?;
+                self.proc(TurnEvent::PromptDone {
                     turn,
                     cancelled: false,
                     jobs: false,
-                }))?;
+                })?;
                 continue;
             }
             if !self.timers.is_empty() {

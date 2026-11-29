@@ -5,7 +5,7 @@
 //! on the cell; the transition that ends the session drops the cell.
 //!
 //! The doors (a send, a wake, a resume, a stop, a kill, the list) go to the cell.  An event is applied through the
-//! process serving it, else on a turn core parked from the row (nothing starts on it).  A launch is single-flight:
+//! process serving it, else on the cell's own core (nothing starts on it with no process).  A launch is single-flight:
 //! only the step that took the row to `Resuming` launches; a second door meanwhile joins it ([`life::Effect::Join`]).
 //!
 //! Lock order: the hub's table, then the cell (its row, then its process slot), then the process's `State`; no
@@ -18,6 +18,10 @@ pub struct SessionCell {
     /// Changed only by [`life::transition`], through [`Session::locked`] or the cell's own step when no process serves
     /// it ([`SessionCell::apply`]).
     row: Mutex<life::Row>,
+    /// The session's one turn core: its queue, holds and turn, owner of what the row copies of them ([`life::Row::keep`]).
+    /// It lives as long as the cell, across launches ([`TurnCore::launched`]); each process's `State` shares it.  Last in
+    /// the lock order (after the row and the process's state).
+    core: Arc<Mutex<TurnCore>>,
     /// Moves at every event applied to the row, and when the process serving it changes: what a joiner waits on.
     life_tx: tokio::sync::watch::Sender<u64>,
     /// The process serving the session now (none: none was launched since the hub started, or it is gone).
@@ -32,8 +36,8 @@ pub struct SessionCell {
 enum Taken {
     /// Not taken: asked only when free, and the session is not.
     No,
-    /// Taken: FX, what the step asks (a launch, a join); WRITE, the row is still to be written.
-    Yes { fx: Vec<life::Effect>, write: bool },
+    /// Taken: FX, what the step asks (a launch, a join).
+    Yes { fx: Vec<life::Effect> },
 }
 
 /// The settings the session's transitions read, as SETTINGS has them now.
@@ -68,9 +72,11 @@ pub(super) fn setting_u64(settings: &crate::settings::Settings, name: &str, defa
 impl SessionCell {
     /// Session ID's cell, its row ROW; HOST is the hub.
     pub fn new(id: &str, row: life::Row, host: Arc<crate::host::HubCell>) -> Arc<SessionCell> {
+        let core = Arc::new(Mutex::new(life::core_of(&row)));
         Arc::new(SessionCell {
             id: id.to_owned(),
             row: Mutex::new(row),
+            core,
             life_tx: tokio::sync::watch::channel(0).0,
             process: Mutex::new(None),
             host,
@@ -91,6 +97,25 @@ impl SessionCell {
     /// The row, locked: first in the lock order.
     pub(super) fn lock_row(&self) -> MutexGuard<'_, life::Row> {
         lock(&self.row)
+    }
+
+    /// The session's core, for a process's state to share.
+    pub(super) fn core(&self) -> Arc<Mutex<TurnCore>> {
+        self.core.clone()
+    }
+
+    /// The row as the core keeps it now ([`life::Row::keep`]), its version moved when that changed it: what the commit
+    /// writes (write-through).  Taken under both locks, so of two writes from different tasks the later state has the
+    /// newer version, and the older lands never after it ([`store::write`]).
+    pub(super) fn sealed(&self) -> life::Row {
+        let mut row = lock(&self.row);
+        let core = lock(&self.core);
+        let before = (row.turn, row.holds.clone(), row.queue.clone());
+        row.keep(&core);
+        if (row.turn, &row.holds, &row.queue) != (before.0, &before.1, &before.2) {
+            row.rev += 1;
+        }
+        row.clone()
     }
 
     /// Whoever waits on this session's life looks again.
@@ -154,8 +179,8 @@ impl SessionCell {
             .map_or_else(life::Policy::default, |f| policy_of(f.settings()))
     }
 
-    /// EV applied to the row by its one writer ([`life::transition`]): through the process serving it, else on a turn
-    /// core parked from the row (no process: nothing starts on it, what it keeps goes back to the row).  The timers it
+    /// EV applied to the row by its one writer ([`life::transition`]): through the process serving it, else here, on the
+    /// same core (with no process nothing starts on it, what reaches it waits in its queue).  The timers it
     /// arms are the cell's; the rest (a launch, a join, an end) returned for the caller, who writes the row first
     /// ([`SessionCell::commit`]).  A keyed wake the session holds already is not taken twice.
     pub fn apply(self: &Arc<Self>, ev: life::Event) -> Vec<life::Effect> {
@@ -166,13 +191,14 @@ impl SessionCell {
         let fx = {
             let mut row = self.lock_row();
             if let life::Event::Wake { item, .. } = &ev
-                && item.key.as_deref().is_some_and(|k| row.queue.has_key(k))
+                && item
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| lock(&self.core).queue().has_key(k))
             {
                 return Vec::new();
             }
-            let mut parked = life::core_of(&row);
-            parked.park();
-            life::transition(&mut row, &mut parked, ev, now_ms(), &policy)
+            life::transition(&mut row, &mut lock(&self.core), ev, now_ms(), &policy)
         };
         self.changed();
         let mut rest = Vec::new();
@@ -180,7 +206,13 @@ impl SessionCell {
             match e {
                 life::Effect::Arm { at, timer } => self.arm(at, timer),
                 life::Effect::Turn(TurnEffect::Discard(items)) => self.put_back(items),
-                // a parked core has no process to act on
+                // with no process there is nothing to act on; a refusal of the core reaches the door as the row's
+                life::Effect::Turn(TurnEffect::NotFree) => {
+                    rest.push(life::Effect::Refused(life::Refusal::NotFree));
+                }
+                life::Effect::Turn(TurnEffect::Exited) => {
+                    rest.push(life::Effect::Refused(life::Refusal::Exited));
+                }
                 life::Effect::Turn(_) => {}
                 e => rest.push(e),
             }
@@ -207,7 +239,7 @@ impl SessionCell {
         let Some(db) = self.front().and_then(|f| f.agent_hub().db().cloned()) else {
             return;
         };
-        let row = self.row();
+        let row = self.sealed();
         match store::write(&db, &self.id, &row, wake).await {
             Ok(true) => {}
             Ok(false) => tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept"),
@@ -218,7 +250,7 @@ impl SessionCell {
     /// Does the session hold the prompt the hub keyed KEY: in its row's queue, or with the process serving it
     /// ([`Session::holds_key`])?
     pub fn holds_key(&self, key: &str) -> bool {
-        if lock(&self.row).queue.has_key(key) {
+        if lock(&self.core).queue().has_key(key) {
             return true;
         }
         self.process().is_some_and(|p| p.holds_key(key))
@@ -231,16 +263,14 @@ impl SessionCell {
     /// the session has ended, or it exited and the prompt is not the user's.  The write and the launch go on in a task
     /// of their own ([`SessionCell::send`] waits for them).
     pub fn prompt(self: &Arc<Self>, item: Queued, if_free: bool) -> Result<bool, Error> {
-        let Taken::Yes { fx, write } = self.take(item, if_free)? else {
+        let Taken::Yes { fx } = self.take(item, if_free)? else {
             return Ok(false);
         };
-        if write {
-            let me = self.clone();
-            crate::clock::spawn("session:prompt", async move {
-                me.commit(None).await;
-                me.launch(&fx);
-            });
-        }
+        let me = self.clone();
+        crate::clock::spawn("session:prompt", async move {
+            me.commit(None).await;
+            me.launch(&fx);
+        });
         Ok(true)
     }
 
@@ -254,12 +284,10 @@ impl SessionCell {
     ) -> Result<bool, Error> {
         // watched before the step, so the install it may wait for is never missed
         let watch = self.watch();
-        let Taken::Yes { fx, write } = self.take(item, if_free)? else {
+        let Taken::Yes { fx } = self.take(item, if_free)? else {
             return Ok(false);
         };
-        if write {
-            self.commit(None).await;
-        }
+        self.commit(None).await;
         for e in fx {
             match e {
                 life::Effect::Launch { .. } => {
@@ -281,32 +309,19 @@ impl SessionCell {
     }
 
     /// ITEM applied as [`life::Event::Prompt`] by the session's one writer: through the process serving it, else on
-    /// the row.  Refused (Err), not taken (`IF_FREE` and not free), or taken, with what it asks and whether the row is
-    /// still to be written (a prompt the process's core took is written by its own persist).
+    /// the row.  Refused (Err), not taken (`IF_FREE` and not free), or taken, with what it asks.
     fn take(self: &Arc<Self>, item: Queued, if_free: bool) -> Result<Taken, Error> {
-        let ev = life::Event::Prompt { item, if_free };
-        let (turn, fx) = match self.process() {
-            Some(p) => p.apply_prompt(ev),
-            None => (Vec::new(), self.apply(ev)),
-        };
+        let fx = self.apply(life::Event::Prompt { item, if_free });
         let refused = fx.iter().find_map(|e| match e {
             life::Effect::Refused(r) => Some(*r),
             _ => None,
         });
         match refused {
-            Some(life::Refusal::NotFree) => return Ok(Taken::No),
-            Some(life::Refusal::Ended) => return Err(invalid("id", "the session has ended")),
-            Some(life::Refusal::Exited) => return Err(invalid("id", "the session has exited")),
-            None => {}
+            Some(life::Refusal::NotFree) => Ok(Taken::No),
+            Some(life::Refusal::Ended) => Err(invalid("id", "the session has ended")),
+            Some(life::Refusal::Exited) => Err(invalid("id", "the session has exited")),
+            None => Ok(Taken::Yes { fx }),
         }
-        if turn.contains(&TurnEffect::NotFree) {
-            return Ok(Taken::No);
-        }
-        if turn.contains(&TurnEffect::Exited) {
-            return Err(invalid("id", "the session has exited"));
-        }
-        let write = !turn.contains(&TurnEffect::Persist);
-        Ok(Taken::Yes { fx, write })
     }
 
     /// EV from a door (a send, a wake, a resume) applied and the row written (with WAKE's row gone in the same

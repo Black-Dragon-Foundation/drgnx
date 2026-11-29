@@ -599,7 +599,7 @@ pub async fn relaunch(
         ));
     };
     // the user held its wheel when the hub ended: still held, from the same snapshot
-    if lock(&s.state).core.wheel().is_some() {
+    if lock(&s.state).core().wheel().is_some() {
         s.pair.hold(&sid, true);
     }
     // a job it started still runs (re-attached before the sessions): it waits for it as before the restart

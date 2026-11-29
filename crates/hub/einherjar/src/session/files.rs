@@ -54,7 +54,7 @@ impl Fence {
     /// by this fence and by the pair door alike.
     pub fn held(session: &Session) -> bool {
         matches!(
-            lock(&session.state).core.wheel(),
+            lock(&session.state).core().wheel(),
             Some(WheelHold::Held { .. })
         )
     }

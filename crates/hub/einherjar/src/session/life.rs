@@ -417,9 +417,6 @@ pub enum Event {
     JobsRunning,
     /// A timer an [`Effect::Arm`] set is due.
     Due(Timer),
-    /// What the process's turn core keeps (its turn, queue and holds) goes to the row, to be written: a step the core
-    /// took outside a transition (a wheel's take, a Stop's deadline) reaches the store this way.
-    Persist,
     /// The launch under way is told ITEM first (a fork's summary, a fresh start's notice), the queue held when HOLD
     /// (a summary that waits for the user's message).
     Told { item: Option<Queued>, hold: bool },
@@ -521,6 +518,8 @@ pub fn transition(
     }
     let before = std::mem::discriminant(&row.life);
     let fx = step(row, core, ev, now, policy);
+    // write-through: the core is the owner of the queue, the holds and the turn; the row is its copy for the store
+    row.keep(core);
     if !matches!(fx.as_slice(), [Effect::Refused(_)]) {
         row.rev += 1;
         if std::mem::discriminant(&row.life) != before {
@@ -604,19 +603,15 @@ fn resume(row: &mut Row, cause: ResumeCause) -> Vec<Effect> {
 /// ending), then the session's.  The prompts that never ran are dropped ([`TurnEffect::Discard`]: the core's, or the
 /// row's when no process holds them), so a tombstone keeps no queue.
 fn end(row: &mut Row, core: &mut TurnCore, reason: EndReason, now: Stamp) -> Vec<Effect> {
-    let mut fx = Vec::new();
+    let mut fx: Vec<Effect> = core
+        .step(TurnEvent::Kill { why: KillWhy::User })
+        .into_iter()
+        .map(Effect::Turn)
+        .collect();
     if process(&row.life).is_some() {
-        fx.extend(
-            core.step(TurnEvent::Kill { why: KillWhy::User })
-                .into_iter()
-                .map(Effect::Turn),
-        );
         fx.push(Effect::ProcessGone);
-    } else if !row.queue.is_empty() {
-        let items = std::mem::take(&mut row.queue).items().cloned().collect();
-        fx.push(Effect::Turn(TurnEffect::Discard(items)));
     }
-    row.queue = Queue::default();
+    core.drop_queue();
     row.turn = TurnMark::Idle;
     row.life = Life::Ended {
         reason: reason.clone(),
@@ -626,29 +621,37 @@ fn end(row: &mut Row, core: &mut TurnCore, reason: EndReason, now: Stamp) -> Vec
     fx
 }
 
-/// ROW's process closed on purpose for WHY: what CORE keeps stays in the row (none of a running turn's own holds).
+/// ROW's process closed on purpose for WHY: the core stays, with its queue and holds, and nothing starts on it until the
+/// next process launches.
 fn close(row: &mut Row, core: &mut TurnCore, why: CloseWhy) -> Vec<Effect> {
     if process(&row.life).is_none() {
         return Vec::new();
     }
-    row.queue = core.kept();
-    row.holds = core.holds();
     row.turn = TurnMark::Idle;
     row.life = Life::Closed { why };
-    // what reaches it now waits in the row for the next process
-    core.park();
+    core.no_process();
     vec![Effect::CloseProcess, Effect::ProcessGone]
 }
 
-/// The row as CORE keeps the turn, the queue and the holds; a turn that ended with a job running arms the process's close.
-fn sync(row: &mut Row, core: &TurnCore, now: Stamp, policy: &Policy, fx: &mut Vec<Effect>) {
-    row.turn = core.mark();
-    row.holds = core.holds();
-    row.queue = core.kept();
+impl Row {
+    /// The row as CORE keeps the queue (with a turn's prompt that has not reached the agent at its front), the holds and,
+    /// while a process runs, the turn.  The one way these three get into the row: at the end of every transition, and
+    /// at the commit.
+    pub fn keep(&mut self, core: &TurnCore) {
+        if process(&self.life).is_some() {
+            self.turn = core.mark();
+        }
+        self.holds = core.holds();
+        self.queue = core.kept();
+    }
+}
+
+/// A turn that ended with a job running arms the process's close.
+fn sync(core: &TurnCore, now: Stamp, policy: &Policy, fx: &mut Vec<Effect>, live: bool) {
     let idle_on_job = fx
         .iter()
         .any(|e| matches!(e, Effect::Turn(TurnEffect::EndTurn { waiting: true, .. })));
-    if idle_on_job && process(&row.life).is_some() {
+    if idle_on_job && live {
         arm_close(core, now, policy, fx);
     }
 }
@@ -663,30 +666,25 @@ fn arm_close(core: &TurnCore, now: Stamp, policy: &Policy, fx: &mut Vec<Effect>)
     }
 }
 
-/// EV through the process's turn core, the row kept with it.
+/// EV through the session's turn core (the one core: with no process nothing starts on it, what reaches it waits in its
+/// queue).
 fn through_core(
-    row: &mut Row,
+    row: &Row,
     core: &mut TurnCore,
     ev: TurnEvent,
     now: Stamp,
     policy: &Policy,
 ) -> Vec<Effect> {
     let mut fx: Vec<Effect> = core.step(ev).into_iter().map(Effect::Turn).collect();
-    sync(row, core, now, policy, &mut fx);
+    sync(core, now, policy, &mut fx, process(&row.life).is_some());
     fx
-}
-
-/// ITEM for a session with no process: it waits in the row's queue.
-fn queue_in_row(row: &mut Row, item: Queued) {
-    row.queue
-        .push_keyed(item.text, item.origin, item.steer, item.key);
 }
 
 /// What a prompt does to a session with no process (closed, exited, its resume failed for good).
 enum Back {
-    /// It waits in the row and CAUSE resumes the session.
+    /// It waits in the core's queue and CAUSE resumes the session.
     Resume(ResumeCause),
-    /// It waits in the row for the user's choice (a wake to an exited session).
+    /// It waits in the core's queue for the user's choice (a wake to an exited session).
     Queue,
     /// Refused: the user chooses (a peer's prompt to an exited session).
     Refuse,
@@ -723,20 +721,20 @@ fn prompt(
         }
         Life::Starting { epoch } | Life::Resuming { epoch, .. } => {
             let epoch = *epoch;
-            queue_in_row(row, item);
+            core.enqueue(item);
             vec![Effect::Join { epoch }]
         }
         Life::Detached { .. } => {
-            queue_in_row(row, item);
+            core.enqueue(item);
             Vec::new()
         }
         Life::Closed { .. } | Life::Exited { .. } | Life::LaunchFailed { .. } => match back {
             Back::Resume(cause) => {
-                queue_in_row(row, item);
+                core.enqueue(item);
                 resume(row, cause)
             }
             Back::Queue => {
-                queue_in_row(row, item);
+                core.enqueue(item);
                 Vec::new()
             }
             Back::Refuse => vec![Effect::Refused(Refusal::Exited)],
@@ -747,13 +745,7 @@ fn prompt(
 
 fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Policy) -> Vec<Effect> {
     match ev {
-        // with no process the row holds the queue: the event goes through a parked core made from it (nothing starts
-        // on it), and what that keeps goes back to the row, for the next process's core
-        Event::Turn(ev) if process(&row.life).is_none() => {
-            let mut parked = core_of(row);
-            parked.park();
-            through_core(row, &mut parked, ev, now, policy)
-        }
+        // the session's one core takes it, with a process or without (nothing starts on a core with none)
         Event::Turn(ev) => through_core(row, core, ev, now, policy),
         // the epoch was checked by `transition`: this is the running process's
         Event::Proc { ev, .. } => through_core(row, core, ev, now, policy),
@@ -776,11 +768,11 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
                 return Vec::new();
             }
             row.life = Life::Live { epoch };
-            *core = core_of(row);
-            core.ready();
+            // the same core, its per-process fields reset
+            core.launched();
             let mut fx = vec![Effect::Install { epoch }];
             fx.extend(core.start_next().into_iter().map(Effect::Turn));
-            sync(row, core, now, policy, &mut fx);
+            sync(core, now, policy, &mut fx, true);
             fx
         }
         Event::LaunchFailed { epoch, why } => {
@@ -892,7 +884,7 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             };
             // the old conversation is gone, and with it the holds bound to it (a revert's own, a move's); a hold the
             // user set stays until they lift it
-            row.holds.retain(|h| !bound_to_conversation(h));
+            core.retain_holds(|h| !bound_to_conversation(h));
             resume(row, cause)
         }
         Event::Exited(exit) => {
@@ -905,8 +897,6 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
                 .into_iter()
                 .map(Effect::Turn)
                 .collect();
-            row.holds = core.holds();
-            row.queue = core.kept();
             row.turn = TurnMark::Idle;
             fx.push(Effect::ProcessGone);
             row.life = Life::Exited {
@@ -949,7 +939,6 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             }
             _ => end(row, core, EndReason::UserStop, now),
         },
-        // a close timer of a wait that ended since changes nothing
         // a close timer of an idle that ended since (a turn ran) changes nothing; the shell checked that a job still
         // runs.  A hold on the queue does not stop it: the holds stay in the row
         Event::Due(Timer::CloseIdle { turn }) => {
@@ -990,26 +979,11 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             };
             Vec::new()
         }
-        Event::Persist => {
-            if process(&row.life).is_some() {
-                row.turn = core.mark();
-                row.holds = core.holds();
-                row.queue = core.kept();
-            }
-            Vec::new()
-        }
         Event::Told { item, hold } => {
             if !matches!(row.life, Life::Starting { .. } | Life::Resuming { .. }) {
                 return Vec::new();
             }
-            if let Some(item) = item {
-                row.queue.push_front(item);
-            }
-            if hold {
-                row.holds.insert(Hold::Held {
-                    source: Source::User,
-                });
-            }
+            core.told(item, hold);
             Vec::new()
         }
     }
@@ -1084,7 +1058,9 @@ pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
     (r, fx)
 }
 
-/// A turn core for ROW's process, as the row keeps it: its queue and holds.
+/// The session's turn core as the store has it, made once when its cell is made (a new session's, or one read back at
+/// the hub's start): its queue and holds.  The core then lives as long as the cell, across launches
+/// ([`TurnCore::launched`]).
 pub fn core_of(row: &Row) -> TurnCore {
     TurnCore::restored(row.queue.clone(), row.holds.clone())
 }

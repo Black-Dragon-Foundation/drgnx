@@ -4,9 +4,17 @@
 use super::*;
 
 impl State {
+    /// A state with a core of its own (a unit test's: no cell).
+    #[cfg(test)]
     pub(super) fn new() -> State {
+        State::with_core(Arc::new(Mutex::new(TurnCore::new())))
+    }
+
+    /// The process's state, on the session's CORE (the cell's: it lives across launches).  Lock order: the cell's row,
+    /// then this state, then the core.
+    pub(super) fn with_core(core: Arc<Mutex<TurnCore>>) -> State {
         State {
-            core: TurnCore::new(),
+            core,
             policy: life::Policy::default(),
             epoch: 1,
             tool_ended: false,
@@ -48,6 +56,12 @@ impl State {
             usage: None,
             commands: Vec::new(),
         }
+    }
+
+    /// The session's turn core (the cell's), locked: last in the lock order, so never held across a call that takes the
+    /// cell's row or this state.
+    pub(super) fn core(&self) -> MutexGuard<'_, TurnCore> {
+        lock(&self.core)
     }
 
     /// What the transcript file is given next: each entry it does not hold yet, and each one it holds that changed
@@ -352,13 +366,28 @@ impl State {
         if running != Some(self.epoch) && (own || running.is_some()) {
             return Stepped::default();
         }
-        let fx = life::transition(row, &mut self.core, ev, now_ms(), &self.policy);
+        // the core's lock is held for the step only: what follows (`stepped`) reads it again
+        let fx = life::transition(row, &mut self.core(), ev, now_ms(), &self.policy);
         let (mut turn, mut rest) = (Vec::new(), Vec::new());
         for e in fx {
             match e {
+                // the core's own refusals reach the door as the row's
+                life::Effect::Turn(TurnEffect::NotFree) => {
+                    turn.push(TurnEffect::NotFree);
+                    rest.push(life::Effect::Refused(life::Refusal::NotFree));
+                }
+                life::Effect::Turn(TurnEffect::Exited) => {
+                    turn.push(TurnEffect::Exited);
+                    rest.push(life::Effect::Refused(life::Refusal::Exited));
+                }
                 life::Effect::Turn(t) => turn.push(t),
-                life::Effect::Refused(life::Refusal::NotFree) => turn.push(TurnEffect::NotFree),
-                life::Effect::Refused(_) => turn.push(TurnEffect::Exited),
+                life::Effect::Refused(r) => {
+                    turn.push(match r {
+                        life::Refusal::NotFree => TurnEffect::NotFree,
+                        _ => TurnEffect::Exited,
+                    });
+                    rest.push(life::Effect::Refused(r));
+                }
                 e => rest.push(e),
             }
         }
@@ -369,7 +398,7 @@ impl State {
 
     /// Does the prompt the hub keyed KEY wait in the core's queue or stand in the transcript ([`Session::holds_key`])?
     pub(super) fn holds(&self, key: &str) -> bool {
-        self.core.queue().has_key(key)
+        self.core().queue().has_key(key)
             || self.entries.iter().any(|e| {
                 e.kind == EntryType::User && e.rest.get("key").and_then(Value::as_str) == Some(key)
             })
@@ -470,7 +499,7 @@ impl State {
         if user {
             self.causes.user();
         } else {
-            let running = self.core.status() == SessionStatus::Busy;
+            let running = self.core().status() == SessionStatus::Busy;
             self.causes.entry(i, running);
         }
         i

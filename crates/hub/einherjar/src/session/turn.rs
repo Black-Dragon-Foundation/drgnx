@@ -184,7 +184,7 @@ impl Session {
                     self.schedule();
                 }
                 Event::Request(Incoming::Permission(req, resp)) => {
-                    let turn = lock(&self.state).core.turn();
+                    let turn = lock(&self.state).core().turn();
                     self.permission_request(
                         serde_json::to_value(&req).unwrap_or_default(),
                         resp,
@@ -275,7 +275,8 @@ impl Session {
                 } => {
                     let (ending, stop_due) = {
                         let st = lock(&self.state);
-                        (st.core.ending(), st.core.stop_killed())
+                        let core = st.core();
+                        (core.ending(), core.stop_killed())
                     };
                     if ending {
                         // the hub ends: the row stays as it is for the next start
@@ -590,7 +591,8 @@ impl Session {
             st.stash = None;
             st.step_close(now(), Some(used));
             let stepped = st.proc_step(ev);
-            (stepped, st.core.ending())
+            let ending = st.core().ending();
+            (stepped, ending)
         };
         // a planning session's answer (empty when the turn failed) goes to Say it; any other chat pays one lookup
         self.say

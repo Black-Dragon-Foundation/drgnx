@@ -595,10 +595,56 @@ impl TurnCore {
         &mut self.queue
     }
 
-    /// Its process was closed on purpose: nothing starts on this core any more (a prompt waits in the queue for the
-    /// next process's core, made from the session's row).
-    pub fn park(&mut self) {
+    /// Its process was closed on purpose: nothing starts on this core until the next process launches ([`launched`]);
+    /// what reaches it waits in the queue.
+    ///
+    /// [`launched`]: TurnCore::launched
+    pub fn no_process(&mut self) {
         self.detached = true;
+    }
+
+    /// A new process of the session launched: the core is the same one (the queue, the holds and the turn count carry
+    /// on), and what belonged to the process before it (the turn running, the requests it held, a kill under way, a swap,
+    /// the event pair's timer) is reset.  The session is idle.
+    pub fn launched(&mut self) {
+        *self = TurnCore {
+            queue: std::mem::take(&mut self.queue),
+            holds: std::mem::take(&mut self.holds),
+            turn: self.turn,
+            status: SessionStatus::Idle,
+            ..TurnCore::default()
+        };
+    }
+
+    /// ITEM waits in the queue (a prompt for a session whose process is gone or not yet there): the core takes nothing
+    /// else of it.
+    pub fn enqueue(&mut self, item: Queued) {
+        self.queue
+            .push_keyed(item.text, item.origin, item.steer, item.key);
+    }
+
+    /// A launch under way is told ITEM first (a fork's summary, a fresh start's notice), the queue held when HOLD (a
+    /// summary that waits for the user's message).
+    pub fn told(&mut self, item: Option<Queued>, hold: bool) {
+        if let Some(item) = item {
+            self.queue.push_front(item);
+        }
+        if hold {
+            self.holds.insert(Hold::Held {
+                source: Source::User,
+            });
+        }
+    }
+
+    /// The holds that satisfy KEEP stay; the others are lifted.
+    pub fn retain_holds(&mut self, keep: impl Fn(&Hold) -> bool) {
+        self.holds.retain(keep);
+    }
+
+    /// The session ended: what never ran is dropped with it.
+    pub fn drop_queue(&mut self) {
+        self.queue = Queue::default();
+        self.unsent = None;
     }
 
     /// The user held the wheel when the hub ended, measured from BASE: still held.

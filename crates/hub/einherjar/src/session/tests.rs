@@ -1046,7 +1046,7 @@ fn a_hold_cancels_when_the_tool_call_completes_and_holds_the_queue() {
         life: life::Life::Live { epoch: 1 },
         ..life::Row::new()
     };
-    st.core.ready();
+    st.core().ready();
     st.turn_step(
         &mut row,
         TurnEvent::Send {
@@ -1070,14 +1070,14 @@ fn a_hold_cancels_when_the_tool_call_completes_and_holds_the_queue() {
         json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
             "title": "Run", "kind": "execute", "status": "in_progress"}),
     ));
-    assert!(!st.tool_ended && !st.core.paused());
+    assert!(!st.tool_ended && !st.core().paused());
     st.apply(&upd(
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
             "status": "completed"}),
     ));
     assert!(std::mem::take(&mut st.tool_ended));
     let s = st.turn_step(&mut row, TurnEvent::ToolCompleted);
-    assert!(s.fx.contains(&TurnEffect::CancelTurn) && st.core.paused());
+    assert!(s.fx.contains(&TurnEffect::CancelTurn) && st.core().paused());
     let again = st.turn_step(&mut row, TurnEvent::ToolCompleted);
     assert!(again.fx.is_empty(), "the hold cancels once");
 }
@@ -1130,7 +1130,7 @@ fn commands_and_usage_are_state_not_entries() {
     assert!(st.entries.is_empty());
     assert_eq!(st.commands.len(), 1);
     assert_eq!(st.usage.as_ref().unwrap().used, Some(10.0));
-    assert_eq!(st.core.status(), SessionStatus::Starting);
+    assert_eq!(st.core().status(), SessionStatus::Starting);
 }
 
 /// [D] Only a chat in a project goes to the pair door: a worker's or a manager's `fs/write_text_file` keeps the

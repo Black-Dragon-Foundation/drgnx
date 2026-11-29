@@ -1015,6 +1015,15 @@ started that runs now (read from the exec registry, `Session::has_jobs`) is wait
 (`Timer::CloseIdle {turn}`, `agents.close-idle-after`); when it is due the process closes if no turn has run since and a
 job still runs. A session waiting on a job is not free for a delivery.
 
+**One turn core per session, across launches** (the cell owns it, `SessionCell::core`; each process's `State` shares
+it). The queue, the holds and the turn live there and only there. With no process (closed, exited, detached, a launch
+under way) the same core takes what reaches it and starts nothing (`TurnCore::no_process`); a launch resets only its
+per-process fields (`TurnCore::launched`). The stored row's `turn`, `holds` and `queue` are a write-through copy:
+`life::transition` ends with `Row::keep(core)`, and the commit seals the row from the core the same way
+(`SessionCell::sealed`). So there is no core made from the row at a launch, no parked core, and no step that asks to
+copy the core into the row (the old `Persist` event is gone). Lock order: the hub's table, the cell's row, the
+process slot, the process's `State`, the core.
+
 **Everything kept across a restart (Task 24).** The hub starts in this order: the jobs a hub before this one left running
 are watched again (`exec::ensure_open`; a session's wake would otherwise wait for its first `exec/*` call), the plan
 runner's tick pauses (`Runs::set_recovering`: a task whose worker is not back yet is not a dead one), the sessions

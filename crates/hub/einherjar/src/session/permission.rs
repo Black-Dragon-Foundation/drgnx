@@ -291,7 +291,7 @@ impl Session {
         };
         {
             let mut st = lock(&self.state);
-            let fx = st.core.step(TurnEvent::PermissionAsked {
+            let fx = st.core().step(TurnEvent::PermissionAsked {
                 request,
                 turn,
                 card,

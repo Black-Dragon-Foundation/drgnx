@@ -174,8 +174,9 @@ struct MdMessage {
 }
 
 struct State {
-    /// The turn, the queue, the Stop and the permission requests' choices (`turn_core.rs`).
-    core: TurnCore,
+    /// The turn, the queue, the Stop and the permission requests' choices (`turn_core.rs`): the session's one core, owned
+    /// by its cell and shared with each process's state (read it with [`State::core`]).
+    core: Arc<Mutex<TurnCore>>,
     /// The settings the transition reads, as they were at the last event the shell applied.
     policy: life::Policy,
     /// The launch this object's process (and `core`) is: set once, when it lands on the row.
@@ -800,28 +801,18 @@ impl Session {
         );
     }
 
-    /// The row as the core keeps it now (the turn, the holds, the queue with a turn's prompt that has not reached the
-    /// agent at its front, [`TurnCore::kept`]), its version moved: taken under the state's lock, so of two writes from
-    /// different tasks the later state has the newer version, and the older lands never after it ([`store::write`]).
-    fn row_now(&self) -> Option<(urdr::Handle, life::Row)> {
-        let db = self.db.clone()?;
-        let mut l = self.locked();
-        // through the one writer (it moves the version)
-        l.life_step(life::Event::Persist);
-        Some((db, l.row.clone()))
-    }
-
-    /// The row written ([`Session::row_now`]); returns once it has landed (write-ahead: what leaves the hub after it
-    /// waits for this).
+    /// The row written, as the core keeps it now ([`SessionCell::sealed`]); returns once it has landed (write-ahead: what
+    /// leaves the hub after it waits for this).
     pub async fn commit(&self) {
         self.commit_wake(None).await;
     }
 
     /// [`Session::commit`], with WAKE's `wake` row gone in the same transaction (the row holds its prompt now).
     pub(super) async fn commit_wake(&self, wake: Option<&str>) {
-        let Some((db, row)) = self.row_now() else {
+        let Some(db) = self.db.clone() else {
             return;
         };
+        let row = self.cell.sealed();
         match store::write(&db, &self.id, &row, wake).await {
             Ok(true) => {}
             Ok(false) => tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept"),
@@ -836,14 +827,14 @@ impl Session {
     }
 
     fn schedule(self: &Arc<Self>) {
-        let fx = lock(&self.state).core.step(TurnEvent::Changed);
+        let fx = lock(&self.state).core().step(TurnEvent::Changed);
         if !fx.contains(&TurnEffect::ArmEmit) {
             return;
         }
         let me = self.clone();
         crate::clock::spawn("session:emit", async move {
             crate::clock::sleep(EMIT_EVERY).await;
-            let fx = lock(&me.state).core.step(TurnEvent::EmitTick);
+            let fx = lock(&me.state).core().step(TurnEvent::EmitTick);
             if fx.contains(&TurnEffect::Emit) {
                 me.emit();
             }
@@ -1099,6 +1090,8 @@ impl Session {
         // the row first, then the State (the lock order)
         let row = self.cell.row();
         let st = lock(&self.state);
+        // then the core (one guard for the whole snapshot)
+        let core = st.core();
         Snapshot {
             ordinal: identity.as_ref().map(|i| i.ordinal),
             handle: identity.as_ref().map(|i| i.handle.clone()),
@@ -1110,12 +1103,12 @@ impl Session {
             cwd: Some(self.cwd.to_string_lossy().into_owned()),
             task: self.task.clone(),
             job: self.job.clone(),
-            status: Some(self.status_of(&st)),
+            status: Some(self.status_of(&core)),
             via: Some(self.via),
             mode: self.mode,
-            queue: st.core.queue().texts(),
+            queue: core.queue().texts(),
             // a take holds the queue at once, though the turn it stops ends after its tool call
-            paused: (st.core.paused() || st.core.wheel().is_some()).then_some(true),
+            paused: (core.paused() || core.wheel().is_some()).then_some(true),
             permissions: st.permissions.iter().map(|p| p.public.clone()).collect(),
             reviews: Vec::new(),
             usage: st.usage.clone(),
@@ -1139,13 +1132,13 @@ impl Session {
                 Some("machine".to_string())
             } else {
                 Some(self.live.ids(&self.id).join(","))
-                    .filter(|j| self.status_of(&st) == SessionStatus::Waiting && !j.is_empty())
+                    .filter(|j| self.status_of(&core) == SessionStatus::Waiting && !j.is_empty())
             },
             hooked: self.hooked.clone(),
             panel: self.panel.snapshot(),
             waiting: self.pair.waiting(&self.id),
             paired: self.pair.paired_now(&self.id),
-            held_by: st.core.wheel().map(|_| "user".to_string()),
+            held_by: core.wheel().map(|_| "user".to_string()),
             model: self.conn.reported_model(&self.acp),
             mcp: self.mcp_servers.clone(),
             background: st.background_view(self.own_jobs()),
@@ -1272,15 +1265,20 @@ impl Session {
         if follows && let Some(newer) = self.newer() {
             return newer.apply(ev);
         }
+        // a prompt is steered when the profile's mode is `steer`
+        let ev = match ev {
+            life::Event::Prompt { mut item, if_free } => {
+                item.steer = self.mode == Some(Mode::Steer);
+                life::Event::Prompt { item, if_free }
+            }
+            ev => ev,
+        };
         let policy = self.policy();
         let mut stepped = {
             let mut l = self.locked();
-            // a keyed wake the session holds already (in its row, its queue, its transcript) is not taken twice
+            // a keyed wake the session holds already (in its queue, its transcript) is not taken twice
             if let life::Event::Wake { item, .. } = &ev
-                && item
-                    .key
-                    .as_deref()
-                    .is_some_and(|k| l.row.queue.has_key(k) || l.holds(k))
+                && item.key.as_deref().is_some_and(|k| l.holds(k))
             {
                 return Vec::new();
             }
@@ -1299,43 +1297,6 @@ impl Session {
         self.perform(stepped);
         self.life_changed();
         rest
-    }
-
-    /// EV, a prompt from the cell's door ([`SessionCell::prompt`]), applied as [`Session::apply`] does, steered when
-    /// the profile's mode is `steer`: the core's effects (what it took, refused) and the rest, for the door.
-    pub(super) fn apply_prompt(
-        self: &Arc<Self>,
-        ev: life::Event,
-    ) -> (Vec<TurnEffect>, Vec<life::Effect>) {
-        if let Some(newer) = self.newer() {
-            return newer.apply_prompt(ev);
-        }
-        let ev = match ev {
-            life::Event::Prompt { mut item, if_free } => {
-                item.steer = self.mode == Some(Mode::Steer);
-                life::Event::Prompt { item, if_free }
-            }
-            ev => ev,
-        };
-        let policy = self.policy();
-        let mut stepped = {
-            let mut l = self.locked();
-            l.policy = policy;
-            l.life_step(ev)
-        };
-        let turn = stepped.fx.clone();
-        let rest: Vec<life::Effect> = stepped
-            .life
-            .iter()
-            .filter(|e| !matches!(e, life::Effect::Arm { .. }))
-            .cloned()
-            .collect();
-        stepped
-            .life
-            .retain(|e| matches!(e, life::Effect::Arm { .. }));
-        self.perform(stepped);
-        self.life_changed();
-        (turn, rest)
     }
 
     /// The row as it stands now.
@@ -1425,7 +1386,7 @@ impl Session {
         let me = self.clone();
         crate::clock::spawn("session:stop-answer", async move {
             crate::clock::sleep(STOP_ANSWER).await;
-            let fx = lock(&me.state).core.step(TurnEvent::Kill {
+            let fx = lock(&me.state).core().step(TurnEvent::Kill {
                 why: KillWhy::StopDue { turn },
             });
             if fx.contains(&TurnEffect::KillProcess) {
@@ -1473,7 +1434,7 @@ impl Session {
         let stepped = {
             let mut st = lock(&self.state);
             let (taken, fx) = st
-                .core
+                .core()
                 .take_wheel()
                 .map_err(|e| invalid("id", e.message()))?;
             if taken == wheel::Taken::Already {
@@ -1501,7 +1462,7 @@ impl Session {
             };
             let op = me.history_boundary().await;
             lock(&me.state)
-                .core
+                .core()
                 .set_wheel_base(wheel::HeldAt { tree, op }.to_store());
             me.commit().await;
             me.changed();
@@ -1519,7 +1480,7 @@ impl Session {
     /// its buffers there first (refused while one stays unsaved); then the user's changes since the hold go to the
     /// agent first ([`wheel::give_text`]), its queue after, and `agent-wheel free`.
     pub async fn wheel_give(self: &Arc<Self>) -> Result<(), Error> {
-        let base = match lock(&self.state).core.wheel() {
+        let base = match lock(&self.state).core().wheel() {
             Some(WheelHold::Held { base }) => wheel::HeldAt::from_store(base.as_deref()),
             Some(WheelHold::Taking) => return Err(refuse(wheel::NOT_YET)),
             None => return Err(refuse(wheel::NOT_HELD)),
@@ -1557,7 +1518,7 @@ impl Session {
         let stepped = {
             let mut st = lock(&self.state);
             let fx = st
-                .core
+                .core()
                 .give_wheel(wheel::give_text(&diff))
                 .map_err(|e| refuse(e.message()))?;
             st.stepped(fx)
@@ -1609,12 +1570,13 @@ impl Session {
     /// What the supervisor reads of this session.
     pub fn observe(&self) -> crate::supervisor::Obs {
         let st = lock(&self.state);
+        let core = st.core();
         crate::supervisor::Obs {
             sid: self.id.clone(),
             task: self.task.clone(),
             role: self.role,
             cwd: self.cwd.clone(),
-            status: st.core.status(),
+            status: self.status_of(&core),
             last_update: st.last_update,
             busy_elsewhere: !st.permissions.is_empty()
                 || st.cur.as_ref().map(|c| c.class) == Some(StepClass::MachineQueue),
@@ -1627,7 +1589,7 @@ impl Session {
                 .and_then(|u| Some(u.used? / u.size.filter(|s| *s > 0.0)?)),
             context_tokens: st.usage.as_ref().and_then(|u| u.used),
             jobs: self.live.ids(&self.id),
-            held: st.core.wheel().is_some(),
+            held: core.wheel().is_some(),
         }
     }
 
@@ -1635,9 +1597,8 @@ impl Session {
     pub fn mark_stalled(self: &Arc<Self>) {
         {
             let mut st = lock(&self.state);
-            if st.core.status() != SessionStatus::Busy
-                || st.cur.as_ref().map(|c| c.class) == Some(StepClass::Stalled)
-            {
+            let busy = st.core().status() == SessionStatus::Busy;
+            if !busy || st.cur.as_ref().map(|c| c.class) == Some(StepClass::Stalled) {
                 return;
             }
             st.stash_begin(StepClass::Stalled);
@@ -1646,14 +1607,14 @@ impl Session {
     }
 
     pub fn status(&self) -> SessionStatus {
-        self.status_of(&lock(&self.state))
+        self.status_of(&lock(&self.state).core())
     }
 
-    /// The core's status, where an idle session that is not held and has a job running waits on it: derived from the
+    /// CORE's status, where an idle session that is not held and has a job running waits on it: derived from the
     /// running jobs ([`life::waiting_on`]), never stored.
-    fn status_of(&self, st: &State) -> SessionStatus {
-        let s = st.core.status();
-        if s == SessionStatus::Idle && st.core.holds().is_empty() && self.has_jobs() {
+    fn status_of(&self, core: &TurnCore) -> SessionStatus {
+        let s = core.status();
+        if s == SessionStatus::Idle && core.holds().is_empty() && self.has_jobs() {
             SessionStatus::Waiting
         } else {
             s
@@ -1686,7 +1647,7 @@ impl Session {
     /// turn, never an interruption.
     pub fn is_free(&self) -> bool {
         life::process(&self.cell.life()).is_some()
-            && lock(&self.state).core.is_free()
+            && lock(&self.state).core().is_free()
             && !self.has_jobs()
     }
 
@@ -1892,7 +1853,7 @@ impl Session {
             limit: None,
         };
         let out = points::run(&front, &site, &call, prepared, Some(cell)).await;
-        if !lock(&self.state).core.asks_in(turn) {
+        if !lock(&self.state).core().asks_in(turn) {
             return SeamHooks::Answer(None);
         }
         match out.decision {
@@ -1961,7 +1922,8 @@ impl Session {
         {
             let mut st = lock(&self.state);
             if on {
-                if st.core.status() == SessionStatus::Busy {
+                let busy = st.core().status() == SessionStatus::Busy;
+                if busy {
                     st.stash_begin(StepClass::MachineQueue);
                 }
             } else if st.cur.as_ref().map(|c| c.class) == Some(StepClass::MachineQueue) {
