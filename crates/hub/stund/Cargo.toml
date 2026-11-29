@@ -18,6 +18,7 @@ tokio.workspace = true
 skuld = { path = "../skuld", version = "0.1.0" }
 tokio = { workspace = true, features = ["test-util", "macros", "rt"] }
 stund = { path = ".", features = ["test-hooks"] }
+proptest.workspace = true
 
 [lints]
 workspace = true

@@ -13,6 +13,9 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+mod calendar;
+pub use calendar::{format_duration, parse_duration, parse_rfc3339, rfc3339};
+
 #[cfg(feature = "test-hooks")]
 mod manual;
 #[cfg(feature = "test-hooks")]
