@@ -160,7 +160,8 @@ pub(crate) fn fake_platform(features: &'static [&'static str]) -> crate::runners
         let runtime = cfg.root.join("run");
         std::fs::create_dir_all(&runtime)
             .map_err(|e| villa::Error::io(format!("{}: {e}", runtime.display())))?;
-        let mut fake = sleipnir::serve::platform::fake::Fake::new(runtime);
+        // a host that meets the runner contract: its health check passes, so the machine's runner takes jobs
+        let mut fake = sleipnir::serve::platform::fake::Fake::healthy(runtime);
         fake.features = features.iter().map(|f| f.to_string()).collect();
         Ok(Box::new(fake) as Box<dyn sleipnir::serve::platform::Platform>)
     })

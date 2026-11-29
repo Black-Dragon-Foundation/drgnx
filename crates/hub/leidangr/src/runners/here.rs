@@ -128,7 +128,7 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
     let cfg = Config {
         root: spec.root,
         prefix: LOCAL.into(),
-        hub_id: "hub".into(),
+        hub_id: queue.hub_id().into(),
         profile: Profile::Workstation,
         name: LOCAL.into(),
         watchdog: None,

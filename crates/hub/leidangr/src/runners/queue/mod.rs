@@ -1930,6 +1930,12 @@ impl Queue {
         self.wake.notified().await
     }
 
+    /// This hub's id: what its `hello` says, and what the in-process runner's `serve` is configured with (a `serve`
+    /// answers only the hub it is of).
+    pub fn hub_id(&self) -> &str {
+        &self.hub_id
+    }
+
     /// The room job ID holds here until the slot is dropped (a launch that failed) or passes to its process
     /// ([`Slot::to_process`], then released at the process's exit).
     pub fn slot(self: &Arc<Self>, id: &str) -> Slot {

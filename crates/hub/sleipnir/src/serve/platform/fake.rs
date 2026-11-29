@@ -75,9 +75,21 @@ pub struct Fake {
     pub boot_id: String,
     /// The rows (by name, all passing) each launched attempt's result holds; none: a result without rows.
     pub rows: Vec<String>,
+    /// What the host lacks of the runner contract (`hello-ok`'s `missing`, the health check's judgement); empty: it
+    /// meets the contract. One item by default, so a test of `serve` alone sees the answer of a host that lacks one.
+    pub missing: Vec<Missing>,
 }
 
 impl Fake {
+    /// A fake that meets the runner contract: what the hub's tests of the in-process runner run `serve` on, so the
+    /// runner's health check passes.
+    pub fn healthy(runtime: PathBuf) -> Fake {
+        Fake {
+            missing: vec![],
+            ..Fake::new(runtime)
+        }
+    }
+
     /// A fake with RUNTIME for its reservation files and nothing recorded yet.
     pub fn new(runtime: PathBuf) -> Fake {
         Fake {
@@ -88,6 +100,10 @@ impl Fake {
             features: vec![],
             boot_id: "fake-boot".into(),
             rows: vec![],
+            missing: vec![Missing {
+                what: "fake item".into(),
+                fix: "nothing to do".into(),
+            }],
         }
     }
 }
@@ -123,10 +139,18 @@ impl Platform for Fake {
         self.boot_id.clone()
     }
     fn contract(&self) -> Result<Facts, Vec<Missing>> {
-        Err(vec![Missing {
-            what: "fake item".into(),
-            fix: "nothing to do".into(),
-        }])
+        if !self.missing.is_empty() {
+            return Err(self.missing.clone());
+        }
+        Ok(Facts {
+            arch: std::env::consts::ARCH.into(),
+            os: "linux".into(),
+            cores: 8,
+            mem_mib: 32_768,
+            disk_free_gb: 500,
+            linger: true,
+            ..Facts::default()
+        })
     }
     fn survives_link(&self) -> bool {
         true

@@ -16,7 +16,7 @@ fn platform() -> Platforms {
         let runtime = cfg.root.join("run");
         std::fs::create_dir_all(&runtime)
             .map_err(|e| villa::Error::io(format!("{}: {e}", runtime.display())))?;
-        let mut fake = sleipnir::serve::platform::fake::Fake::new(runtime);
+        let mut fake = sleipnir::serve::platform::fake::Fake::healthy(runtime);
         fake.rows = vec!["u1::t".into(), "u2::t".into()];
         fake.calls.borrow_mut().units = Some("u1 u1\nu2 u2\n".into());
         Ok(Box::new(fake) as Box<dyn Platform>)
