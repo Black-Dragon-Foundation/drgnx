@@ -1,7 +1,7 @@
 //! Task 11's rows: `exec/*` in this crate (the hub-level ones are `test/conformance/exec/*.jsonl`).
 
 use super::*;
-use runstav::methods::exec::ExecKind;
+use runstav::methods::exec::{ExecKind, StartParams};
 
 fn hooks() -> Hooks {
     Hooks {
@@ -382,12 +382,13 @@ fn a_job_whose_process_is_gone_is_lost() {
     });
 }
 
-fn start_params(machine: Option<&str>) -> StartParams {
-    serde_json::from_value(match machine {
+fn start_params(machine: Option<&str>) -> Ask {
+    let sp: StartParams = serde_json::from_value(match machine {
         Some(m) => json!({"argv": ["true"], "cwd": "/", "machine": m}),
         None => json!({"argv": ["true"], "cwd": "/"}),
     })
-    .unwrap()
+    .unwrap();
+    Ask::from(&sp)
 }
 
 /// [D] `machine`: none or `auto`, `local`, or a runner the hub knows; any other name is refused before anything starts.
@@ -461,7 +462,7 @@ fn rows_reach_the_queue_and_a_run_here_runs_them_all() {
     let p = params(
         json!({"argv": ["run", "{rows}"], "rows": {"parser": "junit", "dialect": "args:{name}", "listed": ["t1", "t2"]}}),
     );
-    let suite = suite_of(&p).expect("a suite");
+    let suite = p.rows.clone().expect("a suite");
     assert_eq!(
         suite,
         queue::Suite {
@@ -480,15 +481,17 @@ fn rows_reach_the_queue_and_a_run_here_runs_them_all() {
     };
     assert_eq!(local_argv(&argv, Some(&bare)), argv);
     assert_eq!(local_argv(&argv, None), argv);
-    assert_eq!(suite_of(&params(json!({}))), None);
+    assert_eq!(params(json!({})).rows, None);
 }
 
-fn params(extra: serde_json::Value) -> StartParams {
+/// The request `extra` adds to a bare one, as the wire decodes it and the hub then holds it.
+fn params(extra: serde_json::Value) -> Ask {
     let mut v = json!({"argv": ["true"], "cwd": "/"});
     v.as_object_mut()
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
-    serde_json::from_value(v).unwrap()
+    let sp: StartParams = serde_json::from_value(v).unwrap();
+    Ask::from(&sp)
 }
 
 #[test]

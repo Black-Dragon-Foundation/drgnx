@@ -241,28 +241,6 @@ pub struct RowsParam {
     pub listed: Bounded<Vec<Bounded<String, 512>>, 20000>,
 }
 
-impl StartParams {
-    /// The first field only the user may send that this request sets: an agent's job never has its own name,
-    /// environment or limits.
-    pub fn user_only_field(&self) -> Option<&'static str> {
-        if self.name.is_some() {
-            Some("name")
-        } else if self.env.is_some() {
-            Some("env")
-        } else if self.memory_max.is_some() {
-            Some("memory_max")
-        } else if self.mem_mib.is_some() {
-            Some("mem_mib")
-        } else if self.nice.is_some() {
-            Some("nice")
-        } else if self.no_timebox == Some(true) {
-            Some("no_timebox")
-        } else {
-            None
-        }
-    }
-}
-
 /// `job_start`'s arguments: `exec/start`'s without `priority` (the hub sets an agent's job's priority; `background`
 /// can only lower it). A request that names a priority is refused as an unknown field.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

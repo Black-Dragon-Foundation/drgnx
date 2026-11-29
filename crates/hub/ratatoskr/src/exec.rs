@@ -175,12 +175,12 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
 async fn placement(
     f: &Front,
     c: &Caller,
-    p: &StartParams,
+    p: &Ask,
     m: Machine,
     runners: bool,
 ) -> Result<Placement, Error> {
     // the project's own value (the set the editor sent for it, under its id or slug), else the global one
-    let projects = match p.cwd.as_ref().map(|c| PathBuf::from(c.as_str())) {
+    let projects = match p.cwd.clone() {
         // a git that cannot answer refuses the start: the global settings are never used in its project's place
         Some(at) => eykt::project::project_of(&at)
             .await
@@ -230,12 +230,7 @@ async fn placement(
     // the features the request names (`jobs run --feature`): a machine without one never takes the job
     let features: Vec<String> = features
         .into_iter()
-        .chain(
-            p.features
-                .iter()
-                .flat_map(|f| f.iter())
-                .map(|f| f.to_string()),
-        )
+        .chain(p.features.iter().cloned())
         .collect();
     let send = setting("runners.send")
         .and_then(|v| v.as_str().and_then(queue::SendMode::parse))
@@ -252,12 +247,7 @@ async fn placement(
         .and_then(|v| v.as_str().map(String::from))
         .filter(|s| !s.is_empty());
     // the project's heavy patterns mark a job whose command line holds one; nothing else marks a job heavy
-    let line = p
-        .argv
-        .iter()
-        .map(|a| a.to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let line = p.argv.join(" ");
     let marked = os == forseti::Os::Macos
         || setting("runners.heavy")
             .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
@@ -268,21 +258,16 @@ async fn placement(
     // user's always may. Asked only of a job that could leave at all, so a job that stays raises no card.
     let could_leave = runners
         && m != Machine::Local
-        && p.local_only != Some(true)
+        && !p.local_only
         && (send == queue::SendMode::All
-            || (send == queue::SendMode::Heavy && (p.heavy == Some(true) || marked)));
+            || (send == queue::SendMode::Heavy && (p.heavy || marked)));
     let machines_cell = match &c.sid {
         None => true,
         Some(_) if !could_leave => true,
         Some(sid) => {
-            let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-            let cwd = p
-                .cwd
-                .as_ref()
-                .map(|c| PathBuf::from(c.as_str()))
-                .unwrap_or_default();
+            let cwd = p.cwd.clone().unwrap_or_default();
             matches!(
-                decide_session_job(f, sid, &cwd, &argv, norn::matrix::Action::Machines).await,
+                decide_session_job(f, sid, &cwd, &p.argv, norn::matrix::Action::Machines).await,
                 crate::matrix_gate::Gate::Allow
             )
         }
@@ -291,21 +276,11 @@ async fn placement(
         // a machine the user's connection named is theirs: the row says "pinned by you"
         by_user: c.sid.is_none() && m != Machine::Auto,
         machine: m,
-        heavy: p.heavy == Some(true) || marked,
-        keys: p
-            .keys
-            .iter()
-            .flat_map(|k| k.iter())
-            .map(|k| k.to_string())
-            .collect(),
-        local_only: p.local_only == Some(true),
-        background: p.background == Some(true),
-        writes: p
-            .writes
-            .iter()
-            .flat_map(|w| w.iter())
-            .map(|w| w.to_string())
-            .collect(),
+        heavy: p.heavy || marked,
+        keys: p.keys.clone(),
+        local_only: p.local_only,
+        background: p.background,
+        writes: p.writes.clone(),
         priority: p.priority,
         send,
         machines_cell,
@@ -314,16 +289,11 @@ async fn placement(
         visibility,
         shared_overlay,
         origin_key,
-        suite: suite_of(p),
+        suite: p.rows.clone(),
         net_hosts: vec![],
         os,
         features,
-        needs: p
-            .needs
-            .iter()
-            .flat_map(|n| n.iter())
-            .map(|n| n.as_str().to_string())
-            .collect(),
+        needs: p.needs.clone(),
         lane: lane_of(p)?,
         unregistered: None,
         pack_overlay: false,
@@ -334,18 +304,8 @@ async fn placement(
 
 /// The keys REQUESTED by name, when each is on the project's `runners.job-keys` list and, for a session's job,
 /// the matrix's `job.keys` allows it (an Ask refuses the start with its card, as `code.edit`'s does).
-async fn job_keys(
-    f: &Front,
-    c: &Caller,
-    p: &StartParams,
-    cwd: &std::path::Path,
-) -> Result<(), Error> {
-    let names: Vec<String> = p
-        .keys
-        .iter()
-        .flat_map(|k| k.iter())
-        .map(|k| k.to_string())
-        .collect();
+async fn job_keys(f: &Front, c: &Caller, p: &Ask, cwd: &std::path::Path) -> Result<(), Error> {
+    let names = &p.keys;
     if names.is_empty() {
         return Ok(());
     }
@@ -354,11 +314,10 @@ async fn job_keys(
         .effective("runners.job-keys", None)
         .and_then(|(v, _)| serde_json::from_value::<Vec<String>>(v).ok())
         .unwrap_or_default();
-    crate::runners::keys::on_the_project_list(&names, &list)
+    crate::runners::keys::on_the_project_list(names, &list)
         .map_err(|why| error(ErrorCode::InvalidParams, format!("keys: {why}")))?;
     if let Some(sid) = &c.sid {
-        let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-        gate_session_job(f, sid, cwd, &argv, norn::matrix::Action::JobKeys).await?;
+        gate_session_job(f, sid, cwd, &p.argv, norn::matrix::Action::JobKeys).await?;
     }
     Ok(())
 }
@@ -490,7 +449,8 @@ async fn start_as(
     let q = r
         .open_queue()
         .map_err(|e| error(ErrorCode::Internal, e.message))?;
-    let machine = machine(&p, &q)?;
+    let ask = Ask::from(&p);
+    let machine = machine(&ask, &q)?;
     let runners = q.runners() > 0;
     let kind = match p.kind.unwrap_or(ExecKind::Other) {
         ExecKind::Cargo => CheckKind::Cargo,
@@ -499,7 +459,7 @@ async fn start_as(
         ExecKind::Other => CheckKind::Other,
         ExecKind::Container => CheckKind::Container,
     };
-    let user = user_job(&c.sid, kind, &p)?;
+    let user = user_job(&c.sid, kind, &ask)?;
     // a provider's key variable is refused as a key-like name is (the registry's check knows only the names)
     let key_envs = f.provider_key_envs();
     if let Some(i) = user.env.iter().position(|(n, _)| key_envs.contains(n)) {
@@ -545,7 +505,7 @@ async fn start_as(
         gate_session_job(f, sid, &cwd, &argv, action).await?;
         phases.end("matrix");
     }
-    job_keys(f, c, &p, &cwd).await?;
+    job_keys(f, c, &ask, &cwd).await?;
     phases.end("keys");
     // a confined user_u login can't run rootless podman: refused here, with the cause and an admin's fix
     if kind == CheckKind::Container
@@ -591,7 +551,7 @@ async fn start_as(
         _ => None,
     };
     phases.end("network");
-    let place = placement(f, c, &p, machine, runners).await?;
+    let place = placement(f, c, &ask, machine, runners).await?;
     phases.end("placement");
     // a Mac job runs on a Mac runner as a host job: never in a container, never on this machine
     if place.os == forseti::Os::Macos && (container.is_some() || place.local_only) {
@@ -608,7 +568,7 @@ async fn start_as(
         cwd,
         worktree,
         argv: p.argv.iter().map(|a| a.to_string()).collect(),
-        timebox: requested_timebox(&p),
+        timebox: requested_timebox(&ask),
         kind,
         container,
         user,

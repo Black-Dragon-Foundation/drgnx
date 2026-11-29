@@ -336,7 +336,7 @@ fn a_local_job_counts_what_its_slice_uses() {
     q.read_local_use(Box::new(move |id| {
         super::super::local::slice_used_mib(&manager, &crate::exec::unit::job_slice_name(id))
     }));
-    q.submit(job("x1", Priority::P3, 4096), 100);
+    q.submit(here_job("x1", Priority::P3, 4096), 100);
     assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
     q.tick(101);
     assert_eq!(here(&q, "x1").current_mib, 2560);
@@ -357,10 +357,10 @@ fn here(q: &Queue, id: &str) -> RunningJob {
 fn the_room_is_held_from_the_kill_until_the_exit() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
-    q.submit(job("x1", Priority::P3, 64), 100);
+    q.submit(here_job("x1", Priority::P3, 64), 100);
     assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
     q.stop("x1", "you", 101).unwrap();
-    q.submit(job("x2", Priority::P3, 64), 101);
+    q.submit(here_job("x2", Priority::P3, 64), 101);
     let late = 101 + jb::STOP_WAIT_S * 10;
     assert!(
         q.tick(late).starts.is_empty(),
@@ -383,7 +383,7 @@ fn a_restart_rebuilds_the_room_from_the_store_alone() {
     let dir = tempfile::tempdir().unwrap();
     let granted = {
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.submit(job("x1", Priority::P3, 4096), 100);
+        q.submit(here_job("x1", Priority::P3, 4096), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
         here(&q, "x1")
     };
@@ -395,7 +395,7 @@ fn a_restart_rebuilds_the_room_from_the_store_alone() {
         (granted.reserve_mib, granted.cores, granted.started)
     );
     assert_eq!(q.local_slots(), (1, 0));
-    q.submit(job("x2", Priority::P3, 64), 201);
+    q.submit(here_job("x2", Priority::P3, 64), 201);
     assert!(q.tick(201).starts.is_empty(), "x1 still holds the room");
 }
 
@@ -406,7 +406,7 @@ fn an_adopted_job_counts_once_with_its_placings_room() {
     let dir = tempfile::tempdir().unwrap();
     let granted = {
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.submit(job("x1", Priority::P3, 4096), 100);
+        q.submit(here_job("x1", Priority::P3, 4096), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
         here(&q, "x1")
     };
@@ -428,7 +428,7 @@ fn an_unreadable_slice_counts_its_reserve_and_says_so_once() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.read_local_use(Box::new(|_| None));
-    q.submit(job("x1", Priority::P3, 4096), 100);
+    q.submit(here_job("x1", Priority::P3, 4096), 100);
     q.tick(100);
     q.tick(101);
     q.tick(102);
@@ -439,7 +439,7 @@ fn an_unreadable_slice_counts_its_reserve_and_says_so_once() {
 
 /// Job ID (see [`job`]) that needs the jobs NEEDS.
 fn needing(id: &str, own: Priority, needs: &[&str]) -> Submit {
-    let mut s = job(id, own, 64);
+    let mut s = here_job(id, own, 64);
     s.spec.needs = needs.iter().map(|n| JobId((*n).into())).collect();
     s
 }
@@ -461,13 +461,13 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
         q.ended(id, Exited::new(Verdict::Pass, 5.0), at);
         q.release(id);
     };
-    q.submit(job("w1", Priority::P3, 64), 100);
+    q.submit(here_job("w1", Priority::P3, 64), 100);
     assert_eq!(q.tick(100).starts, vec!["w1".to_string()]);
     let mut t = job("t", Priority::P3, 64);
     t.spec.lane = forseti::Lane::Timing { pinned: None };
     t.place.machine = Machine::Local;
     q.submit(t, 101);
-    q.submit(job("p2", Priority::P2, 64), 101);
+    q.submit(here_job("p2", Priority::P2, 64), 101);
     // P2 work goes first, and other work isn't held while the drain can't start
     let started = q.tick(101).starts;
     assert!(started.contains(&"p2".to_string()), "{started:?}");
@@ -475,7 +475,7 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
         q.row("t").unwrap().waiting.as_deref(),
         Some("behind priority 2 work")
     );
-    q.submit(job("w2", Priority::P3, 64), 102);
+    q.submit(here_job("w2", Priority::P3, 64), 102);
     assert_eq!(q.tick(102).starts, vec!["w2".to_string()]);
     // the P2 result is in: the drain starts, new work waits, and the run waits for the machine to empty
     ran(&q, "p2", 110);
@@ -526,7 +526,7 @@ fn whole_run(machine: Machine) -> Submit {
 fn a_drain_that_cannot_finish_is_abandoned_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let q = drain_queue(dir.path());
-    q.submit(job("w1", Priority::P3, 64), 100);
+    q.submit(here_job("w1", Priority::P3, 64), 100);
     assert_eq!(q.tick(100).starts, vec!["w1".to_string()]);
     q.submit(whole_run(Machine::Local), 100);
     q.tick(100);
@@ -535,7 +535,7 @@ fn a_drain_that_cannot_finish_is_abandoned_and_says_so() {
         Some("local: the machine is draining")
     );
     let gave_up = 100 + forseti::drain::DRAIN_ABANDON_S;
-    q.submit(job("w2", Priority::P3, 64), gave_up);
+    q.submit(here_job("w2", Priority::P3, 64), gave_up);
     assert_eq!(
         q.tick(gave_up).starts,
         vec!["w2".to_string()],
@@ -567,8 +567,8 @@ const DRAINING_NO_RUNNERS: &str =
 fn p5_upkeep_is_evicted_for_the_drain() {
     let dir = tempfile::tempdir().unwrap();
     let q = drain_queue(dir.path());
-    q.submit(job("p5", Priority::P5, 64), 100);
-    q.submit(job("w", Priority::P4, 64), 100);
+    q.submit(here_job("p5", Priority::P5, 64), 100);
+    q.submit(here_job("w", Priority::P4, 64), 100);
     assert_eq!(q.tick(100).starts.len(), 2);
     q.submit(whole_run(Machine::Local), 100);
     assert!(q.tick(100).evict.is_empty());
@@ -621,7 +621,7 @@ fn a_consumer_waits_as_needs_and_holds_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
     // the store takes a need only once it holds it: the need first, then its consumer
-    q.submit(job("img", Priority::P3, 64), 100);
+    q.submit(here_job("img", Priority::P3, 64), 100);
     q.submit(needing("use", Priority::P3, &["img"]), 101);
     let t = q.tick(102);
     assert_eq!(t.starts, vec!["img".to_string()]);
@@ -638,7 +638,7 @@ fn a_consumer_waits_as_needs_and_holds_nothing() {
 fn a_p1_consumer_lifts_its_need_to_p1() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
-    q.submit(job("img", Priority::P4, 64), 100);
+    q.submit(here_job("img", Priority::P4, 64), 100);
     assert_eq!(q.tick(100).starts, vec!["img".to_string()]);
     q.submit(needing("use", Priority::P1, &["img"]), 101);
     q.tick(101);
@@ -651,7 +651,7 @@ fn a_p1_consumer_lifts_its_need_to_p1() {
 fn a_need_that_fails_ends_its_consumer_as_infra() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
-    q.submit(job("img", Priority::P3, 64), 100);
+    q.submit(here_job("img", Priority::P3, 64), 100);
     q.tick(100);
     q.submit(needing("use", Priority::P3, &["img"]), 101);
     q.ended("img", Exited::new(Verdict::Red, 5.0), 110);
@@ -1012,7 +1012,7 @@ fn a_job_pinned_to_a_benched_runner_ends_at_once() {
 fn a_finished_checks_stages_name_their_log_and_their_end() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
-    q.submit(job("x1", Priority::P3, 64), 100);
+    q.submit(here_job("x1", Priority::P3, 64), 100);
     assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
     q.open_check(
         super::super::checks::CheckRec {

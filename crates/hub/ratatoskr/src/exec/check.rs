@@ -537,30 +537,21 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             .iter()
             .filter_map(|n| jobs.get(n).cloned())
             .collect();
-        let mut sp = json!({
-            "argv": pl.argv,
-            "cwd": dir.display().to_string(),
-            "heavy": job.heavy,
-            "name": pl.stage,
-        });
-        if let Some(t) = job.timeout_s.filter(|t| (1..=86400).contains(t)) {
-            sp["timebox_s"] = json!(t);
-        }
-        if pl.image.is_some() {
-            sp["kind"] = json!("container");
-            sp["image"] = json!(pl.image);
-        }
-        if job.timing {
-            sp["lane"] = json!("timing");
-        }
-        if !needs.is_empty() {
-            sp["needs"] = json!(needs);
-        }
-        if !job.features.is_empty() {
-            sp["features"] = json!(job.features);
-        }
-        let sp: runstav::methods::exec::StartParams =
-            serde_json::from_value(sp).map_err(|e| invalid(e.to_string()))?;
+        let ask = Ask {
+            argv: pl.argv.clone(),
+            cwd: Some(dir.clone()),
+            heavy: job.heavy,
+            name: Some(pl.stage.clone()),
+            timebox_s: job.timeout_s.filter(|t| (1..=86400).contains(t)),
+            kind: pl.image.is_some().then_some(ExecKind::Container),
+            image: pl.image.clone(),
+            lane: job
+                .timing
+                .then_some(runstav::methods::exec::JobLane::Timing),
+            needs: needs.clone(),
+            features: job.features.clone(),
+            ..Ask::default()
+        };
         // a stage whose toolchain (or image) is an image artifact runs in that image here too, never on the host
         let artifact = pl
             .image
@@ -589,7 +580,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         } else {
             CheckKind::Other
         };
-        let user = user_job(&c.sid, kind, &sp)?;
+        let user = user_job(&c.sid, kind, &ask)?;
         if let Some(sid) = &c.sid {
             let action = if kind == CheckKind::Container {
                 norn::matrix::Action::JobContainer
@@ -598,9 +589,9 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             };
             gate_session_job(f, sid, &dir, &pl.argv, action).await?;
         }
-        job_keys(f, c, &sp, &dir).await?;
+        job_keys(f, c, &ask, &dir).await?;
         // the stage's `machine` pins it; the project file named it, not the user
-        let mut place = placement(f, c, &sp, job.pinned(), runners).await?;
+        let mut place = placement(f, c, &ask, job.pinned(), runners).await?;
         place.by_user = false;
         place.suite = job.suite.clone();
         place.pack_overlay = jobpack::overlay_entry(&found, &pl.stage);
@@ -627,14 +618,14 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             cwd: dir,
             worktree: Some(top.clone()),
             argv: pl.argv.clone(),
-            timebox: requested_timebox(&sp),
+            timebox: requested_timebox(&ask),
             kind,
             container,
             user,
             place,
         };
         let id = r
-            .start(spec)
+            .submit_pack(spec)
             .await
             .map_err(|e| invalid(format!("{}: {}", pl.stage, e.message)))?;
         jobs.insert(pl.stage.clone(), id.clone());

@@ -165,6 +165,14 @@ fn job(id: &str, own: Priority, mem_min: u64) -> Submit {
     }
 }
 
+/// [`job`] of a kind that acts in place (a session's, a sealed, a keyed one, a server): pinned to this machine's own
+/// in-place path, offered to no runner.
+fn here_job(id: &str, own: Priority, mem_min: u64) -> Submit {
+    let mut s = job(id, own, mem_min);
+    s.spec.local_only = true;
+    s
+}
+
 fn current(q: &Queue, id: &str) -> JobRef {
     let st = q.lock();
     let (attempt, a) = st.attempts.current(id).expect("an attempt");
@@ -1937,7 +1945,7 @@ fn a_run_here_is_this_machines_history() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        let j = job("x1", Priority::P3, 64);
+        let j = here_job("x1", Priority::P3, 64);
         let key = forseti::history_key(&j.spec);
         q.submit(j, 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
@@ -1949,13 +1957,13 @@ fn a_run_here_is_this_machines_history() {
     })
 }
 
-// [D] pure: a keyed job runs here as any other does (the hub's key socket hands it its keys): with no runner it
-// starts here; with this machine full, it goes to a runner that may get its keys
+// [D] pure: a keyed job acts in place (the hub's key socket hands it its keys): it starts here, and with this machine
+// full it waits for it, offered to no runner
 #[test]
-fn a_keyed_job_runs_here_too() {
+fn a_keyed_job_runs_here_only() {
     saman::block_on_current(async move {
         let keyed = |id: &str| {
-            let mut j = job(id, Priority::P3, 64);
+            let mut j = here_job(id, Priority::P3, 64);
             j.spec.keys = vec!["TOKEN".into()];
             j.spec.trust = JobTrust::PrivateKeys;
             j.place.keys = vec!["TOKEN".into()];
@@ -1966,14 +1974,16 @@ fn a_keyed_job_runs_here_too() {
         q.submit(keyed("x1"), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
         assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some(LOCAL));
-        // busy here: a runner of the user's own takes it
+        // busy here: a runner of the user's own never takes it
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
         q.submit(keyed("x2"), 100);
         assert!(q.tick(100).starts.is_empty());
-        assert_eq!(q.row("x2").unwrap().machine.as_deref(), Some("r1"));
+        assert_eq!(q.row("x2").unwrap().machine, None);
+        assert!(q.lock().attempts.current("x2").is_none());
     })
 }
 

@@ -3,12 +3,13 @@
 use super::*;
 use serde_json::json;
 
-fn params(extra: serde_json::Value) -> StartParams {
+fn params(extra: serde_json::Value) -> Ask {
     let mut v = json!({"argv": ["true"], "cwd": "/"});
     v.as_object_mut()
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
-    serde_json::from_value(v).unwrap()
+    let p: StartParams = serde_json::from_value(v).unwrap();
+    Ask::from(&p)
 }
 
 fn spec(starter: Starter, cwd: &Path, script: &str, timebox: Duration) -> ExecSpec {

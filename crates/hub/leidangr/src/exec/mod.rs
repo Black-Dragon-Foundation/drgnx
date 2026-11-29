@@ -16,6 +16,7 @@
 //! The `exec/*` method handlers, `check` (`jobs check`) and `hostgrants` (a session's host-port cards) stay in
 //! `ratatoskr`'s `exec`; they reach this module through its re-export.
 
+pub mod ask;
 pub mod container;
 pub mod ends;
 mod finish;
@@ -30,6 +31,7 @@ pub mod summary;
 pub mod toolchain;
 pub mod unit;
 
+pub use ask::Ask;
 pub use toolchain::env_stamp;
 use toolchain::tool_env;
 
@@ -43,7 +45,7 @@ use crate::runners::queue::{
 use crate::runners::sync;
 use crate::sandbox::SessionShape;
 use gleipnir::{Refusal, Rule};
-use runstav::methods::exec::{ExecDone, ExecRow, ExecStatus, ExecSummary, StartParams};
+use runstav::methods::exec::{ExecDone, ExecRow, ExecStatus, ExecSummary};
 use runstav::wire::{Error, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1040,6 +1042,16 @@ impl Runner {
         self.inner()?.clone().start(spec).await
     }
 
+    /// Submit a stage, an artifact build or a canary of a check, typed as the check holds it (its plan is
+    /// `spec.place.pack`; the freeze of its tree is the check's own, [`Inner::frozen`]). A pack job is never
+    /// in-place ([`ExecSpec::in_place`]): placement offers it the machines' runners, this machine's own among them.
+    pub async fn submit_pack(&self, spec: ExecSpec) -> Result<String, Refusal> {
+        if spec.place.pack.is_none() {
+            return Err(refusal("a pack job carries its plan"));
+        }
+        self.inner()?.clone().start(spec).await
+    }
+
     /// Job ID's facts as recorded at its submit, with the machine it ran on (a runner's job: `runner/NAME`, its env
     /// stamp the runner's name); none for a job outside a git tree, a server, or an unknown job.
     pub fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
@@ -1489,8 +1501,8 @@ pub fn error(code: ErrorCode, message: impl ToString) -> Error {
 }
 
 /// The request's `machine`: `auto` (the default), `local`, or a runner the queue knows; any other name is refused.
-pub fn machine(p: &StartParams, q: &Queue) -> Result<Machine, Error> {
-    let m = Machine::parse(p.machine.as_ref().map(|m| m.as_str()));
+pub fn machine(p: &Ask, q: &Queue) -> Result<Machine, Error> {
+    let m = Machine::parse(p.machine.as_deref());
     if let Machine::Runner(n) = &m
         && !q.has_runner(n)
     {
@@ -1504,10 +1516,10 @@ pub fn machine(p: &StartParams, q: &Queue) -> Result<Machine, Error> {
 
 /// The lane `exec/start` asks for (`lane`, `whole_machine`): a timing run is an island run unless it asks for the whole
 /// machine, which needs the timing lane and a named machine (design §5.6).
-pub fn lane_of(p: &StartParams) -> Result<forseti::Lane, Error> {
+pub fn lane_of(p: &Ask) -> Result<forseti::Lane, Error> {
     use runstav::methods::exec::JobLane;
     let timing = p.lane == Some(JobLane::Timing);
-    if p.whole_machine != Some(true) {
+    if !p.whole_machine {
         return Ok(if timing {
             forseti::Lane::Timing { pinned: Some(0) }
         } else {
@@ -1520,10 +1532,7 @@ pub fn lane_of(p: &StartParams) -> Result<forseti::Lane, Error> {
             "a whole-machine run is a timing run: lane \"timing\"",
         ));
     }
-    if matches!(
-        Machine::parse(p.machine.as_ref().map(|m| m.as_str())),
-        Machine::Auto
-    ) {
+    if matches!(Machine::parse(p.machine.as_deref()), Machine::Auto) {
         return Err(crate::agents::session::invalid(
             "whole_machine",
             "a whole-machine run names its machine (`machine`)",
@@ -1554,16 +1563,6 @@ pub fn pinned_host(hosts: &[String], pins: &[(String, std::net::IpAddr)]) -> Opt
         .cloned()
 }
 
-/// The request's `rows` as the queue's suite.
-pub fn suite_of(p: &StartParams) -> Option<queue::Suite> {
-    p.rows.as_ref().map(|r| queue::Suite {
-        parser: r.parser.to_string(),
-        dialect: r.dialect.as_ref().map(|d| d.to_string()),
-        listed: r.listed.iter().map(|l| l.to_string()).collect(),
-        classes: Default::default(),
-    })
-}
-
 /// ARGV as a run on this machine takes it: [`queue::ROWS`] becomes the selector of every row of SUITE (a job here
 /// runs once, whole). A suite with no dialect, or a name its dialect refuses, leaves ARGV as it is.
 pub fn local_argv(argv: &[String], suite: Option<&queue::Suite>) -> Vec<String> {
@@ -1575,7 +1574,7 @@ pub fn local_argv(argv: &[String], suite: Option<&queue::Suite>) -> Vec<String> 
 }
 
 /// The time box a request asks for: its `timebox_s`, else an hour (a job that asked for none ignores it).
-pub fn requested_timebox(p: &StartParams) -> Duration {
+pub fn requested_timebox(p: &Ask) -> Duration {
     Duration::from_secs(p.timebox_s.unwrap_or(3600))
 }
 
@@ -1595,7 +1594,7 @@ pub fn guard_of(spec: &ExecSpec) -> Option<GuardLimits> {
     })
 }
 
-pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &StartParams) -> Result<UserJob, Error> {
+pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &Ask) -> Result<UserJob, Error> {
     if sid.is_some()
         && let Some(field) = p.user_only_field()
     {
@@ -1604,7 +1603,7 @@ pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &StartParams) -> Resul
             format!("{field}: only the user sets this on a job"),
         ));
     }
-    if kind == CheckKind::Container && (p.env.is_some() || p.memory_max.is_some()) {
+    if kind == CheckKind::Container && (!p.env.is_empty() || p.memory_max.is_some()) {
         return Err(error(
             ErrorCode::InvalidParams,
             "a container job takes no env or memory_max: the image's caps apply",
@@ -1617,17 +1616,12 @@ pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &StartParams) -> Resul
         ));
     }
     Ok(UserJob {
-        name: p.name.as_ref().map(|n| n.to_string()),
-        env: p
-            .env
-            .iter()
-            .flat_map(|v| v.iter())
-            .map(|v| (v.name.as_str().to_string(), v.value.to_string()))
-            .collect(),
-        memory_max: p.memory_max.as_ref().map(|m| m.to_string()),
+        name: p.name.clone(),
+        env: p.env.clone(),
+        memory_max: p.memory_max.clone(),
         mem_mib: p.mem_mib,
         nice: p.nice,
-        no_timebox: p.no_timebox == Some(true),
+        no_timebox: p.no_timebox,
         stall_s: p.stall_s,
         silent_s: p.silent_s,
     })
