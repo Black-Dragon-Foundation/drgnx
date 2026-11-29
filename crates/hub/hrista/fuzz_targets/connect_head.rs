@@ -11,6 +11,6 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     if let Ok(text) = std::str::from_utf8(raw) {
-        let _ = parse_target(text);
+        std::hint::black_box(parse_target(text));
     }
 });

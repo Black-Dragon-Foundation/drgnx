@@ -30,6 +30,10 @@ brokkr = { path = "../brokkr" }
 urdr = { path = "../urdr", features = ["test-hooks"] }
 ferja = { path = "../ferja" }
 tokio = { version = "1.54", features = ["rt", "io-util", "time", "sync"] }
+# the owners the targets reach their runtime, clock, files and output through
+saman = { path = "../../std/saman" }
+stund = { path = "../stund" }
+stofn = { path = "../stofn" }
 
 [workspace]
 

@@ -24,7 +24,7 @@ impl Hub for NoHub {
 }
 
 struct World {
-    rt: tokio::runtime::Runtime,
+    rt: saman::Executor,
     ctx: Ctx,
     tools: Vec<Box<dyn Tool<Ctx>>>,
     task: String,
@@ -34,10 +34,7 @@ fn make(dir: &Path) -> World {
     let home = dir.join("work/alpha");
     std::fs::create_dir_all(&home).unwrap();
     let file = dir.join("work.db");
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = saman::Executor::new(1).unwrap();
     let coord = rt.block_on(async {
         let db = CoordDb::spawn(&file);
         // the writer makes the file at its first request
@@ -115,8 +112,10 @@ pub fn run(tool: &str, data: &[u8]) {
     let w = make(&dir);
     let text = args.to_string().replace("@T", &w.task);
     if let Ok(args) = serde_json::from_str::<Value>(&text) {
-        let _ = w.call(tool, args);
+        // a refusal is an answer: only a panic or a hang is a failure
+        std::hint::black_box(w.call(tool, args));
     }
     drop(w);
-    let _ = std::fs::remove_dir_all(&dir);
+    // the folder may be gone already (a failed start made none)
+    stofn::soft::done(std::fs::remove_dir_all(&dir), "remove the fuzz folder");
 }

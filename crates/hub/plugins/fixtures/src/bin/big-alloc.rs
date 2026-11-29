@@ -19,7 +19,7 @@ impl ability::Guest for C {
 
 impl hook::Guest for C {
     fn run(_point: Point, _input_json: String) -> Result<Verdict, String> {
-        plugin_fixtures::no_hook()
+        Ok(plugin_fixtures::no_hook())
     }
 }
 

@@ -8,7 +8,8 @@ use runstav::registry::Class;
 fuzz_target!(|line: &str| {
     for class in [Class::User, Class::Agent, Class::Service] {
         for (proto, read_only) in [(0, None), (1, None), (1, Some(9)), (u32::MAX, None)] {
-            let _ = prelude(class, proto, read_only, line);
+            // a refusal is an answer: only a panic is a failure
+            std::hint::black_box(prelude(class, proto, read_only, line));
         }
     }
 });

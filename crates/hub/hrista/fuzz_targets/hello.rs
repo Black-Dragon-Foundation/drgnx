@@ -7,6 +7,7 @@ use ratatoskr::hello::{Session, Socket, hello};
 use runstav::methods::hub::HelloParams;
 use runstav::proof::{self, Cap};
 use runstav::types::Hex64;
+use std::hint::black_box;
 use std::sync::OnceLock;
 
 const HUB_NONCE: &str = "00112233445566778899aabbccddeeff";
@@ -17,9 +18,10 @@ fn cap() -> &'static Cap {
         let dir = std::env::temp_dir().join(format!("drgnx-fuzz-cap-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("cap");
-        std::fs::write(&file, "ab".repeat(32)).unwrap();
+        stofn::fsio::write(&file, "ab".repeat(32)).unwrap();
         let cap = Cap::read(&file).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        // the folder is the run's own scratch: one that stays is no failure
+        stofn::soft::done(std::fs::remove_dir_all(&dir), "remove the fuzz folder");
         cap
     })
 }
@@ -42,14 +44,15 @@ fuzz_target!(|data: &[u8]| {
         job: None,
     };
     for socket in [Socket::Main, agent()] {
-        let _ = hello(&mut session(socket), cap(), &p, 0);
+        // a refusal is an answer: only a panic is a failure
+        black_box(hello(&mut session(socket), cap(), &p, 0));
     }
     let right = proof::client_proof(cap(), HUB_NONCE, p.nonce.as_str());
     p.proof = Hex64::new(right).ok();
     for socket in [Socket::Main, agent()] {
         let mut s = session(socket);
-        let _ = hello(&mut s, cap(), &p, 7);
+        black_box(hello(&mut s, cap(), &p, 7));
         // a second hello on the same connection is refused, whatever it holds
-        let _ = hello(&mut s, cap(), &p, 7);
+        black_box(hello(&mut s, cap(), &p, 7));
     }
 });

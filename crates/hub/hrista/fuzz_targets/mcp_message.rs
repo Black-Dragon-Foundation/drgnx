@@ -21,7 +21,7 @@ impl Hub for NoHub {
 }
 
 struct World {
-    rt: tokio::runtime::Runtime,
+    rt: saman::Executor,
     ctx: Arc<Ctx>,
     tools: Arc<[Box<dyn Tool<Ctx>>]>,
 }
@@ -51,10 +51,7 @@ fn world() -> &'static World {
             home: dir,
         };
         World {
-            rt: tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
+            rt: saman::Executor::new(1).unwrap(),
             ctx: Arc::new((coord, who)),
             tools: tools().into(),
         }

@@ -12,6 +12,9 @@ publish = false
 
 [dependencies]
 smidja = { path = "../smidja" }
+# the run's clock and its output lines
+stund = { path = "../../hub/stund" }
+stofn = { path = "../../hub/stofn" }
 
 [workspace]
 

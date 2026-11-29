@@ -4,10 +4,12 @@
 #![no_main]
 
 use std::cell::RefCell;
+use std::hint::black_box;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use libfuzzer_sys::fuzz_target;
+use stund::Instant;
 use urdr::Connection;
 use urdr::graph::ReadPool;
 use urdr::graph::schema::GRAPH_DDL;
@@ -17,7 +19,7 @@ const DEADLINE: Duration = Duration::from_millis(50);
 const SLACK: Duration = Duration::from_millis(100);
 
 struct World {
-    rt: tokio::runtime::Runtime,
+    rt: saman::Executor,
     pool: ReadPool,
     db: PathBuf,
     wal: PathBuf,
@@ -44,10 +46,7 @@ fn world() -> World {
         .unwrap();
     let read = |p: &PathBuf| std::fs::read(p).unwrap_or_default();
     World {
-        rt: tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap(),
+        rt: saman::Executor::new(1).unwrap(),
         pool: ReadPool::open(&db, 1),
         before: (read(&db), read(&wal)),
         db,
@@ -67,8 +66,8 @@ fuzz_target!(|data: &[u8]| {
     WORLD.with(|w| {
         let w = w.borrow();
         let start = Instant::now();
-        let _ =
-            w.rt.block_on(sqlro::run(&w.pool, sql.to_owned(), vec![], DEADLINE, 100));
+        // a refusal is an answer: only a panic, a stall or a changed file is a failure
+        black_box(w.rt.block_on(sqlro::run(&w.pool, sql.to_owned(), vec![], DEADLINE, 100)));
         let took = start.elapsed();
         assert!(took <= DEADLINE + SLACK, "{took:?} for {sql:?}");
         assert!(

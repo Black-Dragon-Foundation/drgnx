@@ -9,7 +9,7 @@ struct C;
 
 impl ability::Guest for C {
     fn call(tool: String, _args_json: String) -> Result<String, String> {
-        plugin_fixtures::no_ability(&tool)
+        Err(plugin_fixtures::no_ability(&tool))
     }
 }
 
