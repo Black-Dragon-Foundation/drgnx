@@ -1,6 +1,6 @@
 {"scenario": "adapters/kimi-rebase", "requires": ["v1", "test-hooks"], "doc": "[C] The check of a rebase of the org's kimi-code fork: against the personality that mirrors it, the fork advertises context, compact-preview and before-tool (drop and pin arrive with its second wave and are refused as not offered until then), its permission request carries the tool's kind through the folded call, and its `_drgnx/before_tool` is answered by the hooks and vetoes the step: a refused read never reaches the confirmation. A feature that drops out or a method the fork stops answering fails here by name."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { fork = { command = [\"$MOCK\", \"acp\", \"--as\", \"kimi\", \"--panel\", \"before-tool,context,compact-preview\", \"--log\", \"$ROOT/acp.log\"], provider = \"kimi\" } }\n"}
 {"do": "start", "hub": "h"}

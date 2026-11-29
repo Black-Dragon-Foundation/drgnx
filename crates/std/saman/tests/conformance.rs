@@ -137,12 +137,9 @@ fn watchdog_reports_slow_handler() {
     let _on = clock.on_this_thread();
     let out = Capture::default();
     let writer = out.clone();
-    let sub = tracing_subscriber::fmt()
-        .json()
-        .with_writer(move || writer.clone())
-        .finish();
+    let sub = annall::daily::subscriber_to(move || writer.clone(), true);
     let dog = Watchdog::default();
-    tracing::subscriber::with_default(sub, || {
+    tracing::dispatcher::with_default(&sub, || {
         dog.run("quick", || clock.advance(Duration::from_millis(1)));
         dog.run("sluggish", || clock.advance(Duration::from_millis(10)));
         dog.run("slow-handler", || clock.advance(Duration::from_millis(120)));

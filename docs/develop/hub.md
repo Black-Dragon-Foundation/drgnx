@@ -35,15 +35,8 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
 
 ## Processes
 
-- **The client** (`core/drgnx-hub-client.el`, feature `drgnx-hub-client`): everything an editor, the CLI or the
-  sandbox needs to talk to a hub, and nothing of the hub's runtime — the socket path and its trust check, the line
-  protocol, `drgnx-hub-call` / `-call-sync`, the event subscription, `drgnx-hub-ensure` (which starts Ratatoskr),
-  `drgnx-hub-restart-now` and the write queue (`drgnx hub start|stop|status` is `bin/drgnx` calling the binary: no Emacs).
-  It requires `cl-lib`, `subr-x`, `seq`, `drgnx-paths`, `drgnx-guard`, `drgnx-timer`, `drgnx-file`, `drgnx-notice`,
-  `drgnx-agents-matrix` and `drgnx-work-db` (the AI provider list comes from `drgnx-ai`, which the caller has loaded).
-  There is no server half in Emacs: the hub is the Rust binary. A `declare-function` of a client function names
-  `"drgnx-hub-client"`. The editor's jobs go through `core/drgnx-exec.el`, a cache fed by `exec/list` and the hub's
-  `exec-done` events ([Jobs](#jobs-exec)).
+- **The clients** (the editor, the `ratatoskr` CLI, the MCP bridge): everything they need to talk to a hub is the
+  wire's types and proofs in `runstav` ([The client](#the-client)). The hub is the Rust binary; nothing runs in Emacs.
 - **The hub's environment.** One hub runs per drgnx data directory, started as
   [below](#starting-stopping-and-restarting-ratatoskr) (a user unit, a launchd job or a self-detached process), and
   it outlives the Emacs that started it. It gets the starting Emacs's drgnx and XDG directories as its environment
@@ -97,8 +90,8 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   lock is still held. It then closes every connection, after what is queued for each is written (at most 1 s for all
   of them), and the outside bridges' connections `mcp/attach` handed to MCP, so its clients see the end before the hub
   waits on anything that can hang. Last, it stops its store
-  threads (runtime.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped,
-  and that wait has no limit. Every 5 s while a thread is still stopping, the log names it as an error, with how many
+  threads (runtime.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped
+  unless the user ends the wait (a second signal, below), and the wait has no time limit. Every 5 s while a thread is still stopping, the log names it as an error, with how many
   requests it still has queued, and for runtime.db's the request it runs now (where it was asked from, how long it has
   run). A second SIGTERM or SIGINT during that wait ends the hub at once, and the log says
   which thread's queued writes were abandoned at the user's request; one that came before the wait began (while the
@@ -247,7 +240,7 @@ ran, which it does again whenever a source file of the crate changes, so a rebui
 no `build_id` is from before it and counts as another build too), and a missing, half-written or failing file is logged
 and looked at again at the next tick (the same commit and build id under a new stamp, a touch or a re-install of the same
 build, becomes the baseline). Once another build is confirmed, the `notice` event
-`{source: "hub", severity: "warn", id: "restart-when-idle", life: "condition", text: "drgnx was updated; the hub
+`{source: "hub", level: "warning", key: "restart-when-idle", life: "condition", text: "drgnx was updated; the hub
 restarts when its N running turns finish", command: "hub-restart-now"}` is sent (again when N changes), and the hub
 exits 75 the first time nothing is busy: **idle** is none of the hub's own sessions running a turn (an idle chat does
 not count) and none with a closed step still to be written (`Session::steps_pending`: handed to the step writer, its
@@ -491,8 +484,7 @@ Snapshots and transcript entries travel as **JSON objects** ("Records 2" below).
 (agent, from, to, why), `budget` (job, spent, budget); from jobs `card` (id, job, task, kind, title), `job` (id: its status, tasks or open cards changed) and `fallback` (job, task,
 agent, from, to, why); from sessions `agent` (id, seq, session — the snapshot) and
 `agent-entries` (id, seq, entries: [[index, Entry]…], the entries new or changed since the last time — entries change
-in place: chunks appended, tool calls updated), at most one of each per session per 50 ms; `lease-released` (task,
-agent, job); `events` (below).
+in place: chunks appended, tool calls updated), at most one of each per session per 50 ms; `events` (below).
 
 **Who gets what.** `agent` goes to every subscribed connection, and carries no tool call's `rawInput` (a permission
 request's tool call included). A connection gets a session's snapshots at once (at most one per 50 ms) only while it
@@ -627,7 +619,7 @@ worth nothing on another connection, because each connection's challenge differs
    - no proof leaves the class as it is (`service` on the main socket).
 4. The reply is `{proto: 1, proto_min: 1, drgnx_version, schema, records: 2, class, methods, runtime: {version,
    commit}, proof?}`. `drgnx_version` is the build commit, `schema` is work.db's `meta.schema` (Ratatoskr makes
-   or migrates the file before it serves, so 7 unless the file is newer, or older and its migration failed), and `methods` names every method of the registry. `proof` is the hub's own, `HMAC-SHA256(cap,
+   the file, or makes it again when it has another schema, before it serves: always 20), and `methods` names every method of the registry. `proof` is the hub's own, `HMAC-SHA256(cap,
    "drgnx-hub hub " + nonce + " " + HUB_NONCE)`. It is sent only after a valid client proof.
 
 A connection answers one `hello`: a second one is `proto` "hello was already answered on this connection", whatever
@@ -644,23 +636,17 @@ is given `s/SID` alone. The per-session sockets of later phases (`mcp.sock`, `se
 the same directory.
 
 **The store at start.** Before it serves anything the hub opens `<data>/work.db` with the graph writer and
-`norn::migrate7`'s opening rule ([store.md](store.md#migration-from-schema-6-task-11)), and waits for its answer: a
-missing file is made at the current schema (`norn::store::SCHEMA`, 19), a schema-6 one is copied to
-`<data>/backup/work-pre7-<unix>.db`, checked, and migrated in one transaction, so the first request sees the current
-schema. A newer file (above it) makes the hub read-only; a
-file below 6, or a migration that failed, leaves the writer not ready (writes answer its text) and the hub serves
-the rest. A failed migration is not tried again until the hub restarts. The coordination writer
+`norn::schema::open_rule` ([store.md](store.md#one-schema-no-migrations-before-launch)), and waits for its answer: a
+missing file is made at the one schema (`norn::schema::SCHEMA`, 20), and a file of any other schema is deleted and made
+again (no copy; a new `instance` and a `reset` note in `kv`, which `status.store` and the doctor say), so the first
+request sees the current schema. The records are imported again from the docs. The coordination writer
 (`norn::store::CoordDb`) and the coordination tools' graph store run on the same file.
 
-**`work.db` read-only.** The front reads work.db through `urdr::open_readonly` on a thread of its own (`store.rs`).
-It reads `meta.schema` (schema 7's `meta` view over `kv`) at the start and every 2 s. While it is above this hub's 12,
-the hub is read-only: a method that writes is `schema`, and `status.read_only` is the schema.
+**`work.db` reads.** The front reads work.db through `urdr::open_readonly` on a thread of its own (`store.rs`), at the
+start and on each 2 s tick, and the hub knows no read-only mode: the file has the schema or it is made again.
 
-**Rolling back.** The way back from schema 7 is `drgnx hub stop`, then `ratatoskr store restore-pre7 --yes`: the
-newest pre-migration copy that checks is put back as `work.db`, and the schema-7 file is kept aside with its `-wal`
-and `-shm` as `work.db.schema7-<unix>`. Then install the drgnx from before the move to schema 7: its hub opens
-schema 6. `ratatoskr store migrate-check --db FILE --scratch DIR [--json]` migrates a copy and prints only counts
-(the dry run before a rollout).
+**No way back.** There is no pre-migration copy and no `store restore-pre7` or `store migrate-check`: before launch a
+store is disposable, and `graph/backup` (the daily copies) is the only copy.
 
 **`ratatoskr methods --json|--markdown`** prints the registry: `crates/hub/protocol/methods.json`'s content, or the table
 in [The registry](#the-registry-protocol-v1).
@@ -727,15 +713,15 @@ is no claim of zeroisation.
 **The front's writes.** The front writes work.db's coordination and job tables itself, through norn's writer
 (`crates/hub/ratatoskr/src/coord.rs`; [coordination.md](coordination.md#who-writes-what)): the editor's
 `cards/settle`, `messages/send`, `messages/mark`, `events/add` and `review/mark`. Each is
-decoded by the registry, written in one transaction and answered typed. A work.db that is not ready (below schema 6, or a migration that failed) is `internal` with the
-opening rule's text (the writer looks at the file once more first); a newer one is `schema`; a busy one `internal` "work.db is busy; retry" (a
+decoded by the registry, written in one transaction and answered typed. A work.db that is not ready (the opening rule failed) is `internal` with the
+opening rule's text (the writer looks at the file once more first); a busy one `internal` "work.db is busy; retry" (a
 `best_effort` event answers `{}`); a writer's refusal (a `seen` from the future, a review
 state) `invalid-params` with its text. `coord/notify`, from any
-class, wakes the `events` broadcast. `status` says `store: {schema, writer: ready | not-ready |
-read-only, writes, migrated_at?, failed?, wal_bytes?, last_backup?, backup_ok?, history_backup?, denied_in?}`: the
-writer's state from its opening rule's last answer, the transactions the front's methods committed since start, when the
-move from schema 6 committed, why a migration failed, the WAL's size, and the copies that still hold what the deny-list
-kept out of the migration (`last_backup` and `backup_ok` come with the daily backups; `history_backup` says whether the
+class, wakes the `events` broadcast. `status` says `store: {schema, writer: ready | not-ready,
+writes, instance?, reset?, failed?, wal_bytes?, last_backup?, backup_ok?, history_backup?}`: the
+writer's state from its opening rule's last answer, the transactions the front's methods committed since start, the
+file's instance, the note of the last reset ("schema A to B"), why the opening rule failed, the WAL's size
+(`last_backup` and `backup_ok` come with the daily backups; `history_backup` says whether the
 last night's copies of the edit histories were all good). `graph/backup` and the nightly timer also copy each
 project's `history.db` to `<data>/backup/history-<project>.db` (one copy each, replaced, never rotated) and answer
 `history: [{project, path, ok, bytes}]`; a failed one never fails the `work.db` copy.
@@ -773,130 +759,32 @@ pid went to another process's group before the next start.
 
 ## The client
 
-`core/drgnx-hub-client.el` is what the editor and the CLI load to talk to the hub; it speaks protocol v1 to Ratatoskr
-([hello and versions](#hello-and-versions)) and protocol 0 to a Lisp hub that outlived an update (`legacy`).
-
-**`(drgnx-hub-call METHOD PARAMS CALLBACK &key DEADLINE FULL)`** returns the call's id. CALLBACK gets `(RESULT
-ERROR)` **exactly once**: the answer, or `(nil "…")` when DEADLINE passes (`drgnx-hub-call-deadline`, 30 s; a layer
-timer `(hub-call . ID)`) or the connection goes first. ERROR is the hub's message; with FULL it is the error object
-`(:code :message :path)`. A call answered after its deadline, or one failed by a closed connection, is never called
-back again. `drgnx-hub-call-sync` (commands and the CLI only) waits for the same callback, its TIMEOUT the deadline.
+The clients are Rust: the editor, the `ratatoskr` CLI and the MCP bridge. They share the wire's types and the proofs
+(`runstav::proof`, `runstav::methods::hub`). The Elisp client (`core/drgnx-hub-client.el`) and the Lisp hub that spoke
+protocol 0 are gone with the Emacs framework; nothing in drgnx runs in Emacs, and there is no `legacy` hub.
 
 **A new connection** proves itself before any call goes:
-1. It **waits for the hub's challenge**, at most 2 s (a layer timer `(hub-challenge . CONNECTION)`), and
-   sends a `ping` at once. Ratatoskr's challenge is always its first line, so a ping answered first means a hub of
-   before protocol 1: that one is `legacy` at once, without the 2 s wait. Only that makes a hub `legacy`. When the
-   2 s pass, what already arrived is read first (an Emacs busy past the wait runs the timer before it reads a
-   challenge waiting in the socket); still no line, and the connection is closed and its calls fail (the next call
-   connects again). A challenge that comes on a connection taken for `legacy` closes it the same way.
-2. On the challenge it sends **`hello`**: `proto` 1, a fresh `nonce`, `drgnx_version` (the commit of the binary on
-   disk, `drgnx-hub-client-binary-version`, when it is known), `schema` (`drgnx-work-db-schema-version`), `records` 2,
-   `client` (`"cli"` in a batch Emacs, else `"editor"`) and `proof`: `HMAC-SHA256(cap, "drgnx-hub client " +
-   HUB_NONCE + " " + nonce)`, the cap read from `hub-HASH.cap` beside the socket with `drgnx-file-read-bounded` (256
-   bytes). Calls made meanwhile wait in the connection's queue, in order.
-3. **The answer:** the hub's `proof` must be `HMAC-SHA256(cap, "drgnx-hub hub " + nonce + " " + HUB_NONCE)`
-   (compared as SHA-256 digests). Then the connection is **proven** and the queued calls go out. A missing or wrong
-   proof closes the connection, fails the queued calls once with "the hub at SOCKET did not prove it read CAP-FILE",
-   and tells the user (a `fail` notice of source `hub`, id `unproven`). A refused hello, or a cap this Emacs cannot
-   read, closes it the same way (without the notice). A hello answered `no method hello` is `legacy`.
+1. The hub sends its challenge (a nonce, `challenge` event) as the first line on accept.
+2. The client sends **`hello`** (`HelloParams`): `proto`, a fresh `nonce`, `drgnx_version` (the commit of its binary,
+   when known), `schema` (the work.db schema its code knows), `records`, `client` (`editor`, `cli`, `mcp-bridge`, …) and
+   `proof`: `HMAC-SHA256(cap, "drgnx-hub client " + HUB_NONCE + " " + nonce)`, the cap read from `hub-HASH.cap` beside
+   the socket (`Cap::read`: at most 256 bytes, exactly 64 lowercase hex). A client without the proof stays `service`
+   class. Calls made meanwhile wait in the client's queue, in order.
+3. **The answer** (`HelloReply`): the hub's `proof` is `HMAC-SHA256(cap, "drgnx-hub hub " + nonce + " " + HUB_NONCE)`,
+   given only after a valid client proof. The client compares it in constant time; a missing or wrong proof closes the
+   connection, and no key is ever sent over it.
 
-**The subscription is redialled (HUB-RESUBSCRIBE-1).** When the subscribed connection closes and the editor did not
-ask for it, the sentinel forgets the editor token (`drgnx-hub--editor` nil) and the held keys (`drgnx-hub--keys-held`
-`:unknown`), says so to `drgnx-hub-disconnect-functions`, and `drgnx-hub--resubscribe-schedule` arms the layer timer
-`hub-resubscribe`: `drgnx-hub-connect` after 1 s, then 2, 4 … up to 30 s between tries (a dial that fails at once, a
-socket that is gone, arms the next one). The hand-over (settings, keys, token) runs on the new subscription as on
-any other. An answer to the hand-over's `gateway/editor-token` or `gateway/keys-held` read after the subscription it
-was asked under ended is dropped (`drgnx-hub-core--answered-under`): Ratatoskr ends its connections in any order, so the call
-connection's answers can come after the subscription's end, and they would undo the forget. After `drgnx-hub-resubscribe-give-up` (600 s) from the first loss it stops and posts one notice (id
-`resubscribe-gave-up`) naming Hub: Restart Now. It **never runs `ensure`**: a hub the user stopped stays stopped.
-Asked ends do not redial: `drgnx-hub-disconnect` and a `shutdown` call this editor sent set
-`drgnx-hub--asked-disconnect` (cleared by the next `drgnx-hub-connect`) and cancel the timer.
+**Keys go only to a hub that proved itself**: on a connection whose hub did not prove itself, `gateway/keys` is never
+written and `gateway/register` goes without its `keys`.
 
-**Keys go only to a hub that proved itself**: on any other connection, a `legacy` one or a
-service one, `gateway/keys` is never written (its callback gets "keys go only to a hub that proved itself") and
-`gateway/register` goes without its `keys`. A legacy hub otherwise gets every call as before.
+**Skew.** The reply carries `proto`, `proto_min`, `drgnx_version`, `schema`, `records` and the method list. A client
+whose `proto` is below the hub's `proto_min`, or above the hub's `proto`, is incompatible (the connection is closed and
+the user is told). A different `drgnx_version`, `records` or an older work.db `schema` is a skew the hub's caller
+answers with `restart-when-idle` ("Starting the hub, and Hub: Restart Now" below); a client restarts nothing by itself.
 
-**`drgnx-hub-client-proves`** (default t): nil sends the hello without a proof and never reads the cap, so the
-connection stays `service`: a client that must never become `user` class by reading the cap file binds it to nil.
-The coordination tools no longer run in Emacs, so nothing in drgnx does.
-
-**Skew.** `drgnx-hub--last-hello` keeps the last answer (a plist, or `:legacy`); `(drgnx-hub-has-method-p NAME)`
-reads its `methods`. `(drgnx-hub-skew REPLY)` is:
-
-| Reply | Skew |
-|---|---|
-| `:legacy` (no challenge, or `no method hello`) | `restart-when-idle` |
-| `proto` missing or below `drgnx-hub-proto-min`, or `proto_min` above `drgnx-hub-proto` | `incompatible`: the connection is closed, its calls fail, an editor tells the user |
-| `records` other than 2; `drgnx_version` other than the binary on disk's commit (when that is known); `schema` below `drgnx-work-db-schema-version` or above `drgnx-hub-schema-readable-max` (10: schemas 8 to 10 keep schema 7's compatibility views; 0, no work.db yet, counts as readable) | `restart-when-idle` |
-| anything else | `ok` |
-
-`drgnx-hub-skew-functions` gets `(SKEW REPLY)` after each hello, inside the guard. The agents mirror pauses while
-`records` differs (`drgnx-agents-mirror--paused`): it reads no session or entry it could misread. What an editor does
-about `restart-when-idle` is in "Starting the hub, and Hub: Restart Now" below; the client restarts nothing by itself.
-
-**`(drgnx-hub-client-binary)`**: `DRGNX_RATATOSKR_BIN` when it is an absolute name of an executable file, else
-`<data>/bin/ratatoskr` when it is one, else nil. **`(drgnx-hub-client-binary-version &optional CACHED-ONLY)`**: its
-`version --json` `commit`, read by an asynchronous process bounded at 2 s and cached by the file's name and
-modification time. CACHED-ONLY (the skew runs in a filter: a daemon path) never waits: the cached value,
-or nil while a read started then runs. The hello does not send without it: on the challenge the connection is in
-state `version` (queueing calls) until the read ends (`drgnx-hub--with-binary-version`; a timer ends a read at 2 s and
-the hello goes without a version), so the first hello of an Emacs carries `drgnx_version` too.
-
-### The client's core
-
-Every ordering decision above is made by a pure core, `core/drgnx-hub-core.el`: which connection a call waits on and
-when it goes, the challenge, the probe, the hello and its proof, deadlines, the one subscription, its end, its redial,
-and which answers still count. `(drgnx-hub-core-step STATE EVENT)` returns `(STATE . EFFECTS)` and calls no process,
-timer, file or hook. `test/unit/hub-core-test.el` runs it in every order of its inputs (`drgnx-test-every-order`,
-[harness.md](harness.md#every-order)).
-
-**The shell** (`core/drgnx-hub-client.el`) is the rest. `drgnx-hub--step` snapshots the globals
-(`drgnx-hub--client`, `--events`, `--subscribing`, `--pending`, `--next-id`, `--editor`, `--keys-held`,
-`--asked-disconnect`, `--resubscribe-since`, `--resubscribe-delay`, `--last-hello`) and the connections' properties
-(`:drgnx-state`, `-queue`, `-proven`, `-asked`, `-events`, `:since`, and whether each is live) into a state. It calls
-the core, writes the new state back, and only then runs the effects, so an effect that comes back (a sentinel
-`delete-process` runs at once, a callback that calls the hub) steps from the new state. The globals stay the truth
-between steps: a test may let-bind them or set a connection's property. An event line is the exception
-(`drgnx-hub--step-event`): it changes nothing in the client, so the core gets only the connection's subscription mark,
-no snapshot, and its step hands back the same state with the one effect that runs `drgnx-hub-event-functions`.
-Its two I/O points stay `drgnx-hub--open` (returns the process) and `drgnx-hub--send-line`.
-
-**Events** (`drgnx-hub-core-event-kinds`), each fed by one shell entry point:
-
-| Kind | Fed by |
-|---|---|
-| `open` | `drgnx-hub--open`, once it connected: the challenge timer and the probe |
-| `connect` | `drgnx-hub-connect`; its dial (`:opened`); a redial that failed at once (`drgnx-hub--resubscribe-schedule`, `:redial-failed`) |
-| `call` | `drgnx-hub--call-on` (`drgnx-hub-call`, the hello, the subscribe, the hand-over's questions) |
-| `challenge`, `answer`, `event` | the filter, one line at a time (`drgnx-hub--client-line`); `drgnx-hub--settle` is an `answer` |
-| `closed` | the sentinel, once per connection |
-| `timer` | the layer timers `(hub-call . ID)`, `(hub-challenge . CONN)` (and its read of what had arrived), `hub-resubscribe` |
-| `disconnect` | `drgnx-hub-disconnect` |
-| `version-known` | the binary's version read ending, which the hello waits for |
-
-**Effects** (`drgnx-hub-core-effect-kinds`): `send`, `delete`, `timer-start`, `timer-cancel`, `callback` (a caller's
-callback, inside the guard), `notify` and `hook`. A hook is what only the shell does: read the version, compute the
-hello (the cap is read there; the core gets the proof the hub must give back, never the cap), read what arrived
-before giving up on a challenge, run the event, skew, disconnect and connected hooks, the hand-over, presence, the
-jobs' cache, and dial.
-
-**Who splits the lines.** Nidhogg's reader, for every connection (G1 of the Lisp offload: there is no filter that reads
-a line, and no switch). `drgnx-hub--open` hands the connection to the reader (`drgnx-hub--frame`: `lines` framing,
-parsed there, no line limit, as the client has none), and the main thread gets batches (`drgnx-hub--client-batch`) of
-parsed messages; a line that is not JSON, or is `null`, is dropped, and a last line with no newline before the end of the
-stream is a message. The connection is `(binary . utf-8-unix)`: bytes in, which framing needs, UTF-8 out. A framing the
-reader refuses is an error: a connection nothing reads is of no use. The probe (`drgnx-hub--ping-socket`) is no client
-connection: it sends one `ping` and a filter of its own parses the two lines it reads. `test/unit/hub-client-frame-test.el` checks the batch over Nidhogg's own framer.
-
-**Probes.** `drgnx-hub--ping-socket` (`drgnx-hub-running-p`) sends a raw `ping` and reads lines until one is not an
-event, so Ratatoskr's challenge is skipped. It sends no hello: a probe is `service` class, which `ping` allows.
-
-**Tests:** `test/unit/hub-client-test.el` (prefix `drgnx-hub-client/`). Fake hubs that lie (a wrong proof, no proof,
-protocol 0, a held hello) are in `test/fixtures/fake-hub.el`. The tests marked "binary" run against Ratatoskr:
-`DRGNX_RATATOSKR_BIN` names it (`bin/drgnx test --container` passes it into the container), they skip without it,
-and `test/no-skip.eld` makes CI fail when they skip. Among them, `editor-traffic-over-ratatoskr` replays what the
-agents mirror and `drgnx job` send, with the params their own code builds, over a populated
-store, and fails on any `invalid-params` or `internal`.
+**Probes.** A probe sends a raw `ping` and reads lines until one is not an event, so the challenge is skipped. It sends
+no hello: a probe is `service` class, which `ping` allows. The conformance harness (`crates/hub/conformance`) plays
+both sides of this handshake, including a hub that lies (a wrong proof, no proof).
 
 ## Events
 
@@ -1872,7 +1760,7 @@ result is (`event(NAME).check`):
 | `agent-entries` | sessions | `{id, seq, entries: [[index, Entry]]}` |
 | `agents-attention` | sessions (derived from their snapshots: `agents::attention`) | `{at_work, items: [{kind: "permission", session, id, text, job}]}`: how many sessions run a turn or wait on a permission, and one item per pending permission with the text the editor shows; sent to every subscriber when either changes (not per chunk), and to a connection that subscribes while one is non-empty |
 | `events` | the event log (the front's writer: [Events](#events)) | `{since, last, events: [{id, at, agent, job, task, kind, summary, data?}]}` |
-| `lease-released` | the hub's housekeeping | `{task, agent, job}` |
+| `lease-released` | no one now (in the registry for clients that read it) | `{task, agent, job}` |
 | `fallback` | the gateway (the front), jobs (the backend) | `{agent, from, to, why}`, from a job with `job` and `task` too |
 | `card` | jobs | `{id, job, task, kind, title}` |
 | `job` | jobs | `{id, status}`: its status, tasks or open cards changed; `status` is the job's status then |
@@ -1881,7 +1769,7 @@ result is (`event(NAME).check`):
 | `gateway/need-keys` | the gateway | `{providers: [Id]}`: a request needed these providers' keys, which the hub does not hold (at most once a minute each; a subscriber that connects later gets the pending ones after its `subscribe` answer) |
 | `gateway/keys-changed` | the gateway | `{providers: [Id]}`: the ids whose key the hub holds, sent when that set changes (`gateway/keys`, a registration's `keys`); never a key ([The editor's token](#the-editors-token)) |
 | `challenge` | the front, on accept | `{nonce}` |
-| `notice` | the front | `{source, severity, id, life, text, command?}` |
+| `notice` | the front | tidindi's `Notice`: `{source, level, key?, life, title?, text, command?, actions?: [{id, label?}], clear?}` |
 | `settings/proposed` | the front (`settings_change`) | `{tx, scope, name, value, root?, agent, reason}`: the editor checks it, writes the file, answers `settings/confirm` ([Agents change settings](#agents-change-settings)) |
 | `settings/explain` | the front (`settings_get`) | `{req, scope, names?, root?}`: the editor answers `settings/explained` with the same `req` |
 | `agent-step` | sessions (the front) | `{session, step: Step}`: a step opened or closed, with its class, the hub's stamps and its anchors; a tool step names its tool call (`call`, the transcript tool entry's `id`), which the editor files the step's hook rows under |
@@ -1902,8 +1790,8 @@ result is (`event(NAME).check`):
 | `pair-reconcile` | the pair door | `{write, file}`: no answer in `ttl_ms` plus a margin; the editor answers `pair/answer` from what it applied |
 | `pair-drop` | the pair door (to each editor holding the session's writes) | `{session, reason: pair-off \| held \| never}`: drop the session's queued writes, each answered `dropped` with the reason |
 
-The hub sends every event it lists; `card` and `lease-released` are in the registry for the clients that read them,
-and nothing sends them now (`runstav/src/events.rs`).
+The hub sends every event it lists but one: `lease-released` is in the registry for the clients that read it, and
+nothing sends it now (`runstav/src/events.rs`). `card` is sent (`ratatoskr/src/coord.rs`, `stjorn/src/matrix_gate.rs`).
 
 ## Pair mode
 
@@ -3314,8 +3202,8 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   cancelled now (a request in flight is dropped) and what it wrote stays; the watcher stays on, and the next change
   (tier 1 with files changed) or `search/index` goes on. A root that is not open gets the state written to its store.
 - `search/extra-gpus {answer: "use"|"dismiss"}` → `{gpus, changed}`: the answer to the one-time **extra-GPU notice**. When the engine
-  is resolved and usable GPUs exist beyond the fastest, the hub sends one `notice` event (`id: "search-extra-gpus"`, `life: "condition"`,
-  `severity: "info"`, `command: "search-use-extra-gpus"`, `actions: ["search-dismiss-extra-gpus"]`, the text naming the GPUs) once per run per set of
+  is resolved and usable GPUs exist beyond the fastest, the hub sends one `notice` event (`key: "search-extra-gpus"`, `life: "condition"`,
+  `level: "info"`, `command: "search-use-extra-gpus"`, `actions: [{"id": "search-dismiss-extra-gpus"}]`, the text naming the GPUs) once per run per set of
   GPUs, unless `drgnx-search-gpus-noticed` already holds that set's key. The two editor commands call this method. Either answer writes
   `drgnx-search-gpus-noticed` (the set's key) into the global overrides, "use" also writes `drgnx-search-gpus` `"all"`, and the notice is cleared (`clear: true`).
   A different set of GPUs shows it once more. It is a notice, never a prompt: nothing waits on it. With no extra GPUs known the answer is `{gpus: [], changed: false}` and nothing is written.

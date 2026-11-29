@@ -164,7 +164,7 @@ impl UserConfig {
             Path::new("/run/.containerenv").exists() && fleet_home.contains("/fleet/"),
             "the drills run only in a fleet's harness container (fleet.sh test)"
         );
-        let base = ratatoskr::fsio::read_to_string(home.join(".ssh/config")).unwrap();
+        let base = eitri::fs::read_to_string(home.join(".ssh/config")).unwrap();
         std::fs::copy(home.join(".ssh/known_hosts"), known_hosts).unwrap();
         let ssh = dir.join("home/.ssh");
         std::fs::create_dir_all(&ssh).unwrap();
@@ -175,7 +175,7 @@ impl UserConfig {
                 known_hosts.display()
             ));
         }
-        ratatoskr::fsio::write(ssh.join("config"), format!("{text}{base}")).unwrap();
+        eitri::fs::write(ssh.join("config"), format!("{text}{base}")).unwrap();
         // SAFETY: the rows run one at a time (--test-threads=1) and set HOME before any task or child reads it
         unsafe { std::env::set_var(stig::HOME_VAR, dir.join("home")) };
         UserConfig { fleet_home }
@@ -1338,7 +1338,7 @@ mod drill {
             d.parked("xhost").await;
             d.sessions();
             let known = d.dir.path().join("known_hosts");
-            let good = ratatoskr::fsio::read_to_string(&known).unwrap();
+            let good = eitri::fs::read_to_string(&known).unwrap();
             let other = d.dir.path().join("other");
             let made = ratatoskr::proc::Command::new("ssh-keygen")
                 .args(["-q", "-t", "ed25519", "-N", ""])
@@ -1347,7 +1347,7 @@ mod drill {
                 .status()
                 .unwrap();
             assert!(made.success());
-            let key = ratatoskr::fsio::read_to_string(other.with_extension("pub")).unwrap();
+            let key = eitri::fs::read_to_string(other.with_extension("pub")).unwrap();
             let key: Vec<&str> = key.split_whitespace().take(2).collect();
             let changed: String = good
                 .lines()
@@ -1369,7 +1369,7 @@ mod drill {
             }
             // the runner comes back with another host key (here: the hub's known key no longer matches it; this row's own
             // ssh, which shares the known hosts, waits until the key is accepted again)
-            ratatoskr::fsio::write(&known, &changed).unwrap();
+            eitri::fs::write(&known, &changed).unwrap();
             // the hub's dial, as the registry's: refused, and the runner waits for the user
             match d.q.dial(&*d.t, &d.cfg(), d.remote()).await {
                 Err(LinkError::HostKeyChanged) => {}
@@ -1377,7 +1377,7 @@ mod drill {
                 Ok(()) => panic!("a changed host key was accepted"),
             }
             assert_eq!(
-                ratatoskr::fsio::read_to_string(&known).unwrap(),
+                eitri::fs::read_to_string(&known).unwrap(),
                 changed,
                 "never accepted"
             );
@@ -1389,7 +1389,7 @@ mod drill {
             let k = d.kept("xhost").await;
             assert_eq!((k.len(), k[0].state.as_str()), (1, "detached"), "{k:?}");
             // the user logs in and accepts the runner's key
-            ratatoskr::fsio::write(&known, &good).unwrap();
+            eitri::fs::write(&known, &good).unwrap();
             d.relink().await;
             let k = d.kept_as("xhost", "running").await;
             assert_eq!(
@@ -1418,7 +1418,7 @@ mod drill {
             );
         }
         let file = share.join(format!("{word}-linger"));
-        ratatoskr::fsio::write(&file, b"").unwrap();
+        eitri::fs::write(&file, b"").unwrap();
         let want = if word == "enable" { "yes" } else { "no" };
         skuld::wait_until_async(&format!("linger {want} on r1"), WAIT, || {
             let said = sh(
@@ -1445,8 +1445,8 @@ mod drill {
                 "std::fs::remove_file",
             );
             annall::done(
-                ratatoskr::fsio::write(share.join("enable-linger"), b""),
-                "ratatoskr::fsio::write",
+                eitri::fs::write(share.join("enable-linger"), b""),
+                "eitri::fs::write",
             );
         }
     }
@@ -1826,7 +1826,7 @@ mod artifact_rows {
             git(&["remote", "add", "origin", origin.to_str().unwrap()]);
         }
         for (f, text) in files {
-            ratatoskr::fsio::write(dir.join("work").join(f), text).unwrap();
+            eitri::fs::write(dir.join("work").join(f), text).unwrap();
         }
         git(&["add", "-A"]);
         git(&["commit", "-qm", "c"]);

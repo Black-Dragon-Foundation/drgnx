@@ -302,7 +302,7 @@ fn procs_under(pid: i32, name: &str) -> Vec<i32> {
         let Some(p) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
             continue;
         };
-        let Ok(stat) = ratatoskr::fsio::read_to_string(format!("/proc/{p}/stat")) else {
+        let Ok(stat) = eitri::fs::read_to_string(format!("/proc/{p}/stat")) else {
             continue;
         };
         // the field after the command's closing parenthesis: state, then the parent's pid
@@ -441,13 +441,13 @@ fn there_is_no_listening_cdp_port_inside() {
         };
         hub.send(KIND_CONTROL, &json!({"op": "start"}).to_string());
         hub.event("started");
-        ratatoskr::fsio::write(wt.join("go"), "").unwrap();
+        eitri::fs::write(wt.join("go"), "").unwrap();
         until(
             "the agent's look at its listeners",
             Duration::from_secs(10),
             || wt.join("tcp").exists(),
         );
-        let text = ratatoskr::fsio::read_to_string(wt.join("tcp")).unwrap();
+        let text = eitri::fs::read_to_string(wt.join("tcp")).unwrap();
         let mut listening: Vec<u16> = text
             .lines()
             .filter_map(|line| {
@@ -527,16 +527,15 @@ fn the_check_takes_a_screenshot() {
     )
     .expect("the browser program setting");
     let r = c.call("browser/check", json!({}), Duration::from_secs(60));
-    let kept = ratatoskr::fsio::read_to_string(
-        runstav::paths::state_dir(&env).join("hub/browser-check.json"),
-    );
+    let kept =
+        eitri::fs::read_to_string(runstav::paths::state_dir(&env).join("hub/browser-check.json"));
     drop(c);
     annall::done(hub.kill(), "browser_sandboxed");
     annall::done(hub.wait(), "browser_sandboxed");
     let r = r.unwrap_or_else(|e| {
         panic!(
             "browser/check: {e}: {}",
-            ratatoskr::fsio::read_to_string(b.join("hub.err")).unwrap_or_default()
+            eitri::fs::read_to_string(b.join("hub.err")).unwrap_or_default()
         )
     });
     assert_eq!(r["ok"], true, "{r}");
@@ -617,7 +616,7 @@ fn a_browser_session_starts_and_reaches_its_dev_server() {
         until("the dev server's report", Duration::from_secs(10), || {
             wt.join("served").exists()
         });
-        let served = ratatoskr::fsio::read_to_string(wt.join("served")).unwrap();
+        let served = eitri::fs::read_to_string(wt.join("served")).unwrap();
         assert!(
             served.contains("\"result\":\"reached\"") && served.contains("served 1"),
             "{served}"
@@ -647,7 +646,7 @@ fn everything_is_gone_after_the_session() {
             "the sandbox, the browser host, Chromium: {ran:?}"
         );
         // the agent ends: so does its session
-        ratatoskr::fsio::write(wt.join("go"), "").unwrap();
+        eitri::fs::write(wt.join("go"), "").unwrap();
         let status = tokio::time::timeout(Duration::from_secs(20), child.wait())
             .await
             .unwrap_or_else(|_| {
@@ -658,16 +657,16 @@ fn everything_is_gone_after_the_session() {
             "no process of the session left",
             Duration::from_secs(10),
             || {
-                ran.iter().all(|p| {
-                    match ratatoskr::fsio::read_to_string(format!("/proc/{p}/stat")) {
+                ran.iter().all(
+                    |p| match eitri::fs::read_to_string(format!("/proc/{p}/stat")) {
                         Err(_) => true,
                         Ok(s) => {
                             s.rsplit_once(')')
                                 .and_then(|(_, rest)| rest.split_whitespace().next())
                                 == Some("Z")
                         }
-                    }
-                })
+                    },
+                )
             },
         );
         assert!(chromiums_under(1).is_empty(), "a stand-in Chromium is left");

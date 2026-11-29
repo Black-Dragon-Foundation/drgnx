@@ -1,6 +1,6 @@
 {"scenario": "huddle/agreement-is-a-card", "requires": ["v1", "test-hooks"], "doc": "Gated (B). The user opens a huddle between two sessions; each gets a brief and replies with huddle_reply, both proposing the same decision (case aside). The huddle is agreed: a huddle card for the user with the proposal, and no decision is recorded. The user accepts the card: the huddle is decided with that outcome, and still nothing is in the decision log (the user records decisions; the huddle never does). Pattern B: agents/huddle/get polled for each state, the card's event awaited."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

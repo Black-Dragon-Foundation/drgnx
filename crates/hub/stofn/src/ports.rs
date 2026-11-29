@@ -340,7 +340,7 @@ fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
 fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
     let mut inodes = vec![];
     for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(t) = crate::fsio::read_to_string(f) else {
+        let Ok(t) = eitri::fs::read_to_string(f) else {
             continue;
         };
         for line in t.lines().skip(1) {

@@ -1,6 +1,6 @@
 {"scenario": "perf/ability-20-sessions", "requires": ["v1", "test-hooks", "perf"], "doc": "Tick lag with 20 sessions that each started with a plugin ability (each holds a `drgnx-plugins` server open): the round trip of a `ping` to the hub, 200 times, while all 20 sit idle (`ping-20-ability-sessions`), after the same 200 with none started (`ping-no-sessions`). The bound on the first is 100 ms (--perf records every sample; the gate judges it, pinned with DRGNX_PERF_CPUS=4)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$ROOT/src/plugin.json", "json": {"name": "echo-ability", "version": "0.1.0", "abilities": [{"name": "echo", "description": "Returns its arguments.", "input_schema": {"type": "object"}}]}}
 {"do": "write_file", "path": "$ROOT/src/plugin.wasm", "text": "wasm-one"}

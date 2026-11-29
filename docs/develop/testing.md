@@ -1,5 +1,8 @@
 # Testing a change: only what it can affect
 
+> **Retired (the Emacs framework).** `bin/drgnx test --affected` is gone. The same idea is `tooling/drgnx-check.sh`,
+> which picks the changed crates and skips a package with a pass record at its content hash (`AGENTS.md`, "Tests").
+
 A merge, a base branch or a pull request changes some files; most test groups cannot see most files.
 `bin/drgnx test --affected` reads a git range, picks the groups its diff can affect, and (with `--run`) runs
 them, skipping a group whose inputs have not changed since its last green run. The full runs stay what they are:

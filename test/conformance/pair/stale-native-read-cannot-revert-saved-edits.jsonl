@@ -1,6 +1,6 @@
 {"scenario": "pair/stale-native-read-cannot-revert-saved-edits", "requires": ["v1", "test-hooks"], "doc": "Gated (B). The agent read README natively (Claude's Read stays allowed), the user then edited and saved it, and the agent writes the whole file from its stale text: the hub refuses it, naming read_file, and the editor gets nothing (the hub never diffs against the disk, whose text the user's save changed). After read_file the same write travels as hunks against the editor's text."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && printf 'saved by the user\\n' > $ROOT/project/README"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

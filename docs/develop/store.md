@@ -1,5 +1,8 @@
 # The store (Urdr): `work.db`
 
+> Every store of the hub, with its owner, tables and writer modules, is the generated [store map](store-map.md) (from
+> `standards.toml`; [standards/state.md](standards/state.md)). This page is `work.db`'s graph.
+
 `work.db` holds one knowledge graph across projects: entities and immutable links with transaction-time history,
 written by Ratatoskr only. The graph layer is the generic `urdr::graph` (kinds, link names and policy are the
 caller's); drgnx's policy, the migration and the tracker are in `norn`.
@@ -36,12 +39,10 @@ nothing else in the process writes it, and no request runs SQLite on its caller'
   (`WriterOpts::synchronous_full`), a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed rather
   than left in free pages.
 - **Opening is the caller's.** The generic writer knows no schema: the caller's `OpenRule` (norn's
-  `migrate7::open_rule`) runs on the writer thread with the connection before the first request, and answers
-  `Ready { schema }`, `NotReady(text)`, `ReadOnly { schema }` or `Failed(reason)`.
+  `schema::open_rule`) runs on the writer thread with the connection before the first request, and answers
+  `Ready { schema }`, `NotReady(text)` or `Failed(reason)`.
   - `NotReady` is tried again at each `WriterHandle::tick()` (the hub's schema tick).
-  - `Failed` is never tried again in this process (a failed migration is not re-run every tick); writes answer its
-    reason until the hub restarts.
-  - `ReadOnly` (a newer schema) refuses every write.
+  - `Failed` is never tried again in this process; writes answer its reason until the hub restarts.
   - A tick also re-opens when the file at the path is another file (its `(dev, inode)` changed).
   - `status()` shows the rule's last answer (`last_open`), whether the store is open, its schema, and counts of
     batches, writes and replays, with the last `COMMIT`'s time in milliseconds. `texts` counts the writes that put
@@ -460,7 +461,7 @@ the store; `core/drgnx-store-privacy.el` holds the user's commands that write th
   path. `PrivacyReport.notice` carries the text; nothing is written and it is `None` when nothing changed.
 - **`tick(watch, writer, deny, home, config_dir)`**, from the hub's 2 s schema tick: at the first tick, and when
   either file's `(mtime, size)` moved, it reloads the list into `deny`, then applies. The hub broadcasts a changed
-  report as a `notice` event (`id` `privacy-opt-ins`, severity `warn`) to every editor and wakes `coord/notify`. A
+  report as a `notice` event (`key` `privacy-opt-ins`, level `warning`) to every editor and wakes `coord/notify`. A
   failure (a store not ready) is said once and tried again at the next tick.
 - **`graph/privacy {reload, delete_copies?}`** does the same at once for the commands: load, swap, apply, then
   delete the named copies; the answer is the report plus `backups_removed`.
@@ -657,80 +658,23 @@ stays the truth for a setting; the store records its history as entities of kind
   `project_n(dir)` is what callers get, `forget(dir)` drops one. The hub fills it when a session starts; the
   migration fills it before its transaction.
 
-## Migration from schema 6 (Task 11)
+## One schema, no migrations (before launch)
 
-`norn::migrate7` moves a schema-6 `work.db` to schema 7. The hub runs it as the graph writer's opening rule
-(`open_rule(MigrateOpts{backup_dir, home, config_dir})`), before it serves anything, so the first request sees the
-result. What the rule answers for the file it finds:
+`work.db` has one schema, `norn::schema` (`SCHEMA` = `runstav::registry::SCHEMA`, 20 now): the tables, the views and
+`GRAPH_DDL` as one batch. The graph writer's opening rule (`norn::schema::open_rule(path)`) looks at the file first
+(`urdr::reset_unless_schema`, the one decision for every store):
 
 | The file | The answer |
 |---|---|
-| missing (or empty) | made at schema 7 and moved to `norn::store::SCHEMA` (the last step's, `S` below; 19 now): schema 6's tables, then shaped as a migrated file is, so both have the same schema |
-| schema 6 | migrated (below), then moved to 8 and on to `S`, then `Ready { S }` |
-| schema 7 to `S` − 1 | moved one schema at a time to `S` (next sections), then `Ready { S }` |
-| schema `S` | `Ready { S }` |
-| above `S` | `ReadOnly { schema }`: writes answer `schema`; nothing is changed or copied |
-| below 6 | `NotReady`: "work.db is schema N; open it once with drgnx 6 first, or remove it (installs are disposable)" |
-| a migration that failed | `Failed { reason }`, never tried again in this process (call 18) |
+| missing or empty | made at the schema, with a new `instance` in `kv` |
+| the schema | kept: `Ready { schema }` |
+| any other schema, older or newer | deleted with its `-wal` and `-shm` (no copy, never opened for writing) and made again, with a new `instance` and `reset = "schema A to B"` in `kv` (the doctor says "made again") |
 
-Another process holding the write lock, or changing the file between the look and the lock, is `NotReady` and is
-looked at again at the next tick; nothing was done.
-
-**The steps.**
-
-0. Outside any transaction: the deny-list loaded from `HOME` and the config dir, and every project folder the old
-   rows name (`data.repo`, a commit's or branch's path, a file's folder, the jobs' repositories; denied folders
-   left out) resolved through `ProjectCache::fill`. All git runs here, never under the lock.
-1. The copy: `VACUUM INTO <data>/backup/work-pre7-<unix>.db` (the dir 0700, the file 0600, written at a `.tmp` name and
-   renamed once `urdr::graph::backup::check` passed). A copy that fails its check is deleted and the migration
-   fails. Within one process an unchanged file reuses its copy (one copy per hub process at most); an older copy is
-   never removed.
-2. One `BEGIN IMMEDIATE` transaction holds every step below; a crash or an error rolls all of it back, so the file is
-   schema 6 or schema 7, never between (`interrupted_migration_leaves_schema_6` kills a child mid-way).
-3. The schema-6 rows are read again under the lock. **3a, the door:** a node whose source, id, `data.path`,
-   `data.repo` or `data.worktree` the deny-list denies (everything under `~/org` but the board; `Source::parse`
-   failing is denied too), a job task whose data's `path`, `repo` or `worktree` it denies, a decision whose task or `paths` name a
-   denied path (`~/…` and absolute words), an edge with a denied end or source, and a denied `file` row are not
-   migrated; they are counted (`denied_nodes`).
-4. Schema 7's tables (`GRAPH_DDL`); `node`, `edge`, `jtask`, `jdep` and `decision` renamed `old_*`, `file` to
-   `parsed_file` and `meta` to `kv`, with read-only views `file` and `meta` over them.
-5. History in time order: one imported transaction (`tx.imported = 1`, tool `import`, class `system` or `agent`,
-   never `user`) per (time, actor) group, the earliest first; the project registrations go first.
-   - Nodes become entities of their kind (an unknown kind becomes `note` with `data.was_kind`); time `updated`, a
-     commit's the earlier of that and its date. `path`, `line`, `parent` and `ord` go to `data`; origin `recorded`
-     when the source said so, else `parsed`.
-   - Job tasks become `task:<job>#<n>` entities (assignee the agent, a held lease kept with epoch 1), timed by
-     their job's creation or first event; `jdep` rows become `blocks` links.
-   - Decisions become `decision:<n>` entities (subject the title, reason the body; author `user` is actor `user`
-     with class `system`); `replaces` becomes a `supersedes` link.
-   - Edges keep their kind where `kinds::LINKS` allows it (`on-branch` becomes `on_branch`); any other kind or pair
-     becomes `relates` with `data.was`. `ledger-of` has no kind of its own: its ledger file becomes a `file:<path>`
-     entity and the edge `relates` file → plan, `{"was": "ledger-of"}`. Parents become `parent_of` links.
-   - An edge whose end is no node is dropped. Every edge is counted by old kind → new kind (`->dropped`,
-     `->denied`, `->merged` included).
-   - History before the move is approximate: `hist::entity_as_of` says so for a time before the migration.
-6. The kept tables (`job`, `card`, `message`, `spend`, `event`, `agent`, `review_mark`) gain a `tx` column, `message`
-   and `card` an `entity` column; their rows stay.
-7. Compat views `node`, `edge`, `jtask`, `jdep` and `decision` with schema 6's columns, so the Lisp readers' selects
-   run unchanged (`every_old_select_runs_on_the_views` extracts every one from `core/` and `modules/`); writes to
-   them fail (`every_schema_6_lisp_write_fails_on_7`).
-8. `kv`: `schema` 7, `compat-read` 6, and `migrate-7`, the report. The `old_*` tables are dropped.
-9. Commit. When step 3a denied anything, `VACUUM` and a WAL checkpoint follow, so what was denied leaves the file
-   and its WAL; the report names the copies that still hold it (the pre-migration copy, `work.db.schema5` if any).
-
-**The report** (`kv.migrate-7`, the hub log, `status.store.migrated_at` and `denied_in`, the doctor): rows in and out
-per table, links per old → new kind, denied counts, entities without a project, retyped and duplicate rows, the
-transactions and the time. Never a path of the user's content, a title or a body.
-
-**Commands** (`ratatoskr store`, `ratatoskr/src/store_cli.rs`):
-
-- `store migrate-check --db FILE --scratch DIR [--json]` migrates FILE, a copy, in place with the same code, its
-  pre-migration copy in DIR, and prints the report. It refuses the configured live `work.db` (by path or inode)
-  and a file in the data dir of a running hub.
-- `store restore-pre7 [--yes]` refuses while a hub holds the lock; it copies the newest `work-pre7-*.db` that checks
-  to a temporary name first (a copy that fails is skipped; the backups are never changed), then moves `work.db`,
-  `work.db-wal` and `work.db-shm` aside together to `work.db.schema7-<unix>` (`-wal`, `-shm`), and renames the copy
-  into place. A schema-7 WAL beside the restored file would corrupt it. Without `--yes` it says what it would do.
+There is no step chain, no pre-migration copy and no read-only "newer" mode: a store of another schema is disposable
+and its records are imported again from the docs (`stjorn::records::adopt::readopt`: the plans, specs and decision
+records under the org folder, then the ledgers, each a mirror again; the deny-list still applies; it runs when its
+caller names the store, and its test uses a sandbox's). Migrations return once the system is stable, before v1. The sections
+below say what each table holds; the schema numbers in their titles are where the table first appeared.
 
 ## Schema 8: exec, report, proposal and the step table (agent system part 1, Task 4)
 

@@ -102,7 +102,7 @@ impl Fx {
     }
 
     fn calls(&self) -> Vec<String> {
-        crate::fsio::read_to_string(self.dir.path().join("browser/calls"))
+        eitri::fs::read_to_string(self.dir.path().join("browser/calls"))
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)
@@ -486,7 +486,7 @@ fn after_a_restart_the_endpoint_is_503() {
 fn the_secret_is_never_logged() {
     saman::block_on_current(async move {
         // this thread's log lines; the test's runtime is this one thread, so every task of the broker logs here
-        let logs = vitni::log::capture();
+        let logs = annall::daily::capture();
         let fx = Fx::new(Duration::from_secs(600));
         let zeros = format!("{PATH_PREFIX}{}", "0".repeat(64));
         assert_eq!(status_of(&fx.sock, &zeros, true).await.0, 404);

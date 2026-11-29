@@ -208,7 +208,7 @@ pub(crate) fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
         skip: &mut Vec<std::path::PathBuf>,
         out: &mut Vec<std::path::PathBuf>,
     ) -> std::io::Result<()> {
-        if let Ok(text) = stofn::fsio::read_to_string(dir.join("REPLACED.md")) {
+        if let Ok(text) = eitri::fs::read_to_string(dir.join("REPLACED.md")) {
             match text.lines().find_map(|l| l.strip_prefix("files:")) {
                 None => return Ok(()),
                 Some(list) => skip.extend(
@@ -239,8 +239,7 @@ pub(crate) fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
     files
         .iter()
         .map(|f| {
-            let text =
-                stofn::fsio::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            let text = eitri::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
             parse(&text).map_err(|e| format!("{}:{}: {}", f.display(), e.line, e.msg))
         })
         .collect()
@@ -369,7 +368,7 @@ pub fn gate(s: &Scenario, h: &Host) -> Gate {
 /// Has this process `CAP_SYS_PTRACE` (bit 19 of `CapEff` in `/proc/self/status`)?  Linux only; on macOS (and Android,
 /// where the harness does not run) nothing to drop: false.
 pub fn ptrace_effective() -> bool {
-    stofn::fsio::read_sys_to_string("/proc", "self/status")
+    eitri::fs::read_sys_to_string("/proc", "self/status")
         .ok()
         .and_then(|s| {
             s.lines()
@@ -382,7 +381,7 @@ pub fn ptrace_effective() -> bool {
 /// Does this process run in SELinux's `user_t` (the type, third field of `/proc/self/attr/current`)?  False without
 /// SELinux.
 pub fn selinux_user_t() -> bool {
-    stofn::fsio::read_sys_to_string("/proc", "self/attr/current")
+    eitri::fs::read_sys_to_string("/proc", "self/attr/current")
         .is_ok_and(|c| c.trim_end_matches(['\0', '\n']).split(':').nth(2) == Some("user_t"))
 }
 
@@ -477,19 +476,19 @@ mod tests {
     fn load_dir_skips_replaced_folders() {
         let dir = tempfile::tempdir().unwrap();
         let ok = "{\"scenario\": \"t/ok\"}\n";
-        stofn::fsio::write(dir.path().join("ok.jsonl"), ok).unwrap();
+        eitri::fs::write(dir.path().join("ok.jsonl"), ok).unwrap();
         let gone = dir.path().join("gone");
         std::fs::create_dir(&gone).unwrap();
-        stofn::fsio::write(gone.join("a.jsonl"), "not json\n").unwrap();
-        stofn::fsio::write(gone.join("b.jsonl"), "not json\n").unwrap();
+        eitri::fs::write(gone.join("a.jsonl"), "not json\n").unwrap();
+        eitri::fs::write(gone.join("b.jsonl"), "not json\n").unwrap();
         assert!(
             load_dir(dir.path()).is_err(),
             "the bad cases are loaded without a REPLACED.md"
         );
-        stofn::fsio::write(gone.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
+        eitri::fs::write(gone.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
         let loaded = load_dir(dir.path()).unwrap();
         assert_eq!(loaded.len(), 1);
-        stofn::fsio::write(
+        eitri::fs::write(
             gone.join("REPLACED.md"),
             "# Replaced: not compiled\nfiles: a.jsonl   # b.jsonl stays\n",
         )

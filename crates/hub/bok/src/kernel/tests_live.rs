@@ -141,7 +141,7 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
         .unwrap_or_else(|e| panic!("the kernel did not start: {e}"));
     let pid = k.pid();
     let file = folder.join("kernel-live.json");
-    let body: Value = serde_json::from_str(&crate::fsio::read_to_string(&file).unwrap()).unwrap();
+    let body: Value = serde_json::from_str(&eitri::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(
         body["transport"],
         if transport == Transport::Tcp {

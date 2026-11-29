@@ -1,6 +1,6 @@
 {"scenario": "huddle/against-decision-opens-none", "requires": ["v1", "test-hooks"], "doc": "Gated (B). A clash against a decision never opens a huddle: agents/huddle/start on such a clash's key is refused with its reason, and a key no card has is refused too; the one huddle there is the one the user opened on two sessions. Pattern D on the answers, then the store read."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

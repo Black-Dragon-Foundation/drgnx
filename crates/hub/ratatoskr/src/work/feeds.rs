@@ -38,7 +38,7 @@ fn repo(dir: &Path) -> PathBuf {
     let r = dir.join("repo");
     std::fs::create_dir_all(&r).unwrap();
     git(&r, &["init", "-q", "-b", "main"]);
-    crate::fsio::write(r.join("README"), "r").unwrap();
+    eitri::fs::write(r.join("README"), "r").unwrap();
     git(&r, &["add", "."]);
     git(&r, &["commit", "-q", "-m", "first"]);
     git(&r, &["branch", "task/a"]);
@@ -50,7 +50,7 @@ fn on_branch(r: &Path, file: &str) -> String {
     git(r, &["switch", "-q", "task/a"]);
     let p = r.join(file);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    crate::fsio::write(&p, "changed").unwrap();
+    eitri::fs::write(&p, "changed").unwrap();
     git(r, &["add", "."]);
     git(r, &["commit", "-q", "-m", "a change"]);
     let sha = git(r, &["rev-parse", "HEAD"]);
@@ -247,7 +247,7 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
         std::fs::create_dir_all(org.join("docs/plans/drgnx")).unwrap();
         let org = std::fs::canonicalize(org).unwrap();
         let plan = org.join("docs/plans/drgnx/w.md");
-        crate::fsio::write(
+        eitri::fs::write(
             &plan,
             "# W\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n",
         )
@@ -290,7 +290,7 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
         .await
         .unwrap();
         stjorn::records::pass(&*w.f).await;
-        let text = crate::fsio::read_to_string(&plan).unwrap();
+        let text = eitri::fs::read_to_string(&plan).unwrap();
         assert!(text.contains("**Status:** blocked"), "{text}");
         let decision = org.join("docs/decisions/org/0001-warm-targets.md");
         assert!(decision.is_file(), "{}", decision.display());

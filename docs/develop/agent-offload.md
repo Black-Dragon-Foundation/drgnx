@@ -1,5 +1,8 @@
 # The agent system and the hub client: what the hub computes
 
+> **Retired (the Emacs framework).** The Lisp side this page contrasts the hub with is gone: the clients are Rust and
+> the hub computes everything it describes ([hub.md](hub.md)). The page stays only until it is moved or deleted.
+
 Lisp keeps commands, keymaps, settings and the final insert or draw call. These parts of the agent system and the hub
 client used to compute per streamed event and no longer do.
 

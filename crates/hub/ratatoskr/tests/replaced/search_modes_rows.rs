@@ -34,8 +34,8 @@ fn a_symbol_search_s_first_patch_is_a_reset_with_its_first_rows() {
     let proj = root.dir.path().join("h/proj");
     std::fs::create_dir_all(&proj).unwrap();
     git(&proj, &["init", "-q"]);
-    ratatoskr::fsio::write(proj.join("a.rs"), "fn needle() -> u32 {\n    1\n}\n").unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(proj.join("a.rs"), "fn needle() -> u32 {\n    1\n}\n").unwrap();
+    eitri::fs::write(
         proj.join("b.rs"),
         "fn other() -> u32 {\n    needle() + 1\n}\n",
     )

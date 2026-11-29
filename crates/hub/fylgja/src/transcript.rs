@@ -117,7 +117,7 @@ impl Store {
     /// changed after it was written is appended again as its revision; a line that does not parse, a torn one or a
     /// blank one, is skipped).
     pub fn load(&self, sid: &str) -> Vec<Entry> {
-        let Ok(text) = crate::fsio::read_to_string(self.file(sid, "jsonl")) else {
+        let Ok(text) = eitri::fs::read_to_string(self.file(sid, "jsonl")) else {
             return Vec::new();
         };
         let mut by: std::collections::BTreeMap<u64, Entry> = std::collections::BTreeMap::new();
@@ -206,7 +206,7 @@ mod tests {
         let path = dir.path().join("transcripts/a1.jsonl");
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        let raw = crate::fsio::read_to_string(&path).unwrap();
+        let raw = eitri::fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("Zk3Qw9"), "{raw}");
         let back = s.load("a1");
         assert_eq!(back.len(), 2);
@@ -250,7 +250,7 @@ mod tests {
         s.append("a1", &[(0, entry(EntryType::User, "first"))])
             .unwrap();
         for ext in ["queue.json", "wheel.json"] {
-            crate::fsio::write(dir.path().join(format!("transcripts/a1.{ext}")), b"{}").unwrap();
+            eitri::fs::write(dir.path().join(format!("transcripts/a1.{ext}")), b"{}").unwrap();
         }
         s.remove_old_files("a1").unwrap();
         for ext in ["queue.json", "wheel.json", "meta.json"] {

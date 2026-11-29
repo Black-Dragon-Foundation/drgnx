@@ -12,9 +12,11 @@ use hrafn::KeyKind;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// The schema, one step (no migrations: a file of another schema is deleted and the history is read again from git). Its
+/// number is above the two steps it replaced.
 pub(super) const MIGRATIONS: &[(u32, &str)] = &[
     (
-    1,
+    3,
     "create table tip(name text primary key, sha text not null) without rowid;
      create table commits(sha text primary key, parents text not null, time integer not null,
                           author text not null, subject text not null, body text not null,
@@ -33,13 +35,6 @@ pub(super) const MIGRATIONS: &[(u32, &str)] = &[
                        primary key(sha, path, name)) without rowid;
      create index syms_name on syms(name);
      create virtual table fts using fts5(text, sha unindexed, hunk unindexed);",
-    ),
-    (
-        // the hunk rows and the message keys go through the chunker's one splitter (a row over the budget stopped the
-        // backfill): the history is read again from nothing. The vector caches keep every key that did not change.
-        2,
-        "delete from tip; delete from commits; delete from files; delete from hunks; delete from syms;
-         delete from fts;",
     ),
 ];
 

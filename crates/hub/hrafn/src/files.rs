@@ -234,7 +234,11 @@ pub(crate) mod cli {
     pub struct GitCli;
 
     fn failed(args: &[&str], out: &draugr::Output) -> io::Error {
-        io::Error::other(format!("git {}: {}", args.join(" "), out.stderr.trim()))
+        io::Error::other(format!(
+            "git {}: {}",
+            args.join(" "),
+            out.stderr_text().trim()
+        ))
     }
 
     /// `git` with no input whose exit 1 means "no answer" (`symbolic-ref -q`, `rev-parse -q --verify`, `config`).

@@ -665,20 +665,6 @@ fn range_words(variant: RangeVariant, state: RangeState) -> String {
     )
 }
 
-/// The civil date of DAYS since 1970-01-01: (year, month 1-12, day 1-31).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d)
-}
-
 /// A tick's label at T (seconds since the epoch) in ZONE at LEVEL: `HH:MM` for the hour levels, the weekday for a day,
 /// the month and day for a week.
 fn axis_label(t: f64, zone: Zone, level: AxisLevel) -> String {
@@ -693,7 +679,7 @@ fn axis_label(t: f64, zone: Zone, level: AxisLevel) -> String {
             [days.rem_euclid(7) as usize]
             .to_owned(),
         AxisLevel::Week => {
-            let (_, m, d) = civil_from_days(days);
+            let (_, m, d) = stund::civil_from_days(days);
             let name = [
                 "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
             ][m as usize - 1];

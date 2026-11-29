@@ -23,7 +23,7 @@ fn age(path: &Path, secs: u64) {
 
 fn put(path: &Path, bytes: usize) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    crate::fsio::write(path, vec![b'x'; bytes]).unwrap();
+    eitri::fs::write(path, vec![b'x'; bytes]).unwrap();
 }
 
 /// A disk below the evict floor: everything past its age is planned.
@@ -330,7 +330,7 @@ impl Rx {
              \"provenance\":\"live\",\"started\":\"2026-11-01T10:00:00Z\"}}\n"
         );
         std::fs::create_dir_all(&d).unwrap();
-        crate::fsio::write(d.join("manifest.json"), manifest).unwrap();
+        eitri::fs::write(d.join("manifest.json"), manifest).unwrap();
         put(&d.join("llm.jsonl"), 30_000);
         sh(
             &self.repo,
@@ -423,8 +423,8 @@ fn a_recording_with_uncommitted_files_is_live() {
     let changed = rx.recording("2026-10-03-changed", "complete", 40 * DAY);
     let staged = rx.recording("2026-10-04-staged", "complete", 40 * DAY);
     put(&added.join("effects/1-1/new.txt"), 100); // untracked
-    crate::fsio::write(changed.join("llm.jsonl"), "different bytes entirely\n").unwrap(); // modified
-    crate::fsio::write(staged.join("llm.jsonl"), "staged bytes\n").unwrap();
+    eitri::fs::write(changed.join("llm.jsonl"), "different bytes entirely\n").unwrap(); // modified
+    eitri::fs::write(staged.join("llm.jsonl"), "staged bytes\n").unwrap();
     sh(&rx.repo, "git add recordings/drgnx/2026-10-04-staged"); // staged, not committed
     let src = rx.source(None);
     assert!(

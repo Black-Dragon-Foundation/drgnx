@@ -1287,7 +1287,7 @@ mod tests {
             new_session: false,
         };
         let out = crate::run::run(spec, Duration::from_secs(60)).unwrap();
-        assert_eq!(out.status.code(), Some(7), "{}", out.stderr);
+        assert_eq!(out.status.code(), Some(7), "{}", out.stderr_text());
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(
             !said.contains("test result"),

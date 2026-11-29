@@ -71,10 +71,10 @@ impl Hub {
         let report = serde_json::json!({"size": g.h.size()?, "cap": cap, "at": now, "pins": pins});
         // a copy of the report that cannot be written is no reason to fail the sweep: the doctor says it is missing
         let tmp = self.dir.join(format!("{REPORT}.tmp"));
-        if crate::fsio::write(&tmp, report.to_string()).is_ok() {
+        if eitri::fs::write(&tmp, report.to_string()).is_ok() {
             annall::done(
-                crate::fsio::rename(&tmp, self.dir.join(REPORT)),
-                "crate::fsio::rename",
+                eitri::fs::rename(&tmp, self.dir.join(REPORT)),
+                "eitri::fs::rename",
             );
         }
         Ok(Swept { expired, compacted })
@@ -164,7 +164,7 @@ mod tests {
             )
         };
         git(&["init", "-q", "-b", "main"]);
-        crate::fsio::write(repo.path().join("a.txt"), "one\n").unwrap();
+        eitri::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
         let hist = tempfile::tempdir().unwrap();

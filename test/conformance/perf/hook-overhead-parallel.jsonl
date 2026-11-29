@@ -1,6 +1,6 @@
 {"scenario": "perf/hook-overhead-parallel", "requires": ["v1", "test-hooks", "perf"], "doc": "Eight permission requests at once, as Claude issues parallel tool calls (the mock sends all eight before it reads an answer), first with no rule (`burst-bare`), then with one annotating rule on edits (`burst-hooked`), 50 bursts each. Every request is answered allow: none is refused as busy, the turn says `burst: 8/8 allowed`. The added cost is the difference of the two p95s, bound 5 ms as for one request (--perf records every sample; the gate judges it, pinned with DRGNX_PERF_CPUS=4)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"chat\" }, verdict = \"allow\" }] }\n"}
 {"do": "start", "hub": "h"}

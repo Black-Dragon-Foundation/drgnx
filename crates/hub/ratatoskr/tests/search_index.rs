@@ -320,8 +320,8 @@ fn power(on_ac: bool) -> TempDir {
         ("BAT0", "Battery", "1"),
     ] {
         std::fs::create_dir_all(ps.join(name)).unwrap();
-        ratatoskr::fsio::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
-        ratatoskr::fsio::write(ps.join(name).join("online"), format!("{online}\n")).unwrap();
+        eitri::fs::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
+        eitri::fs::write(ps.join(name).join("online"), format!("{online}\n")).unwrap();
     }
     d
 }
@@ -388,7 +388,7 @@ fn repo_at(dir: &Path, files: &[(&str, &str)]) {
     for (p, c) in files {
         let f = dir.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        ratatoskr::fsio::write(f, c).unwrap();
+        eitri::fs::write(f, c).unwrap();
     }
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", "one"]);
@@ -604,7 +604,7 @@ fn denied_root_refused_and_canary_never_embedded() {
 
         // HOME as a repository holding ~/org
         std::fs::remove_dir_all(home.path().join("org/proj/.git")).unwrap();
-        ratatoskr::fsio::write(home.path().join("org/notes.org"), format!("* {canary}\n")).unwrap();
+        eitri::fs::write(home.path().join("org/notes.org"), format!("* {canary}\n")).unwrap();
         repo_at(home.path(), &[("src/a.el", "(defun a-home () 1)\n")]);
         let p = Project::open(spec_for(home.path().to_path_buf()))
             .await
@@ -710,7 +710,7 @@ fn battery_holds_tier2_and_tier1_goes_on() {
         assert_eq!(held.embedded, 0);
         assert_eq!(embedder.facts().spawns, 0, "no worker on battery");
 
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             f.root.join("core/f1.el"),
             ";;; f1.el\n(defun f1-run () \"Changed.\" 10)\n",
         )
@@ -875,7 +875,7 @@ async fn seeded(p: &Project, root: &Path) -> String {
 }
 
 fn edit(root: &Path, rel: &str, name: &str) {
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         root.join(rel),
         format!(";;; edited\n(defun {name} () \"Edited here.\" 1)\n"),
     )
@@ -1105,7 +1105,7 @@ fn removed_worktree_drops_its_overlay() {
         edit(&trees[1], "core/f0.el", "locked-fn");
         let (a, b) = (seeded(&p, &trees[0]).await, seeded(&p, &trees[1]).await);
         git(&f.root, &["worktree", "lock", trees[1].to_str().unwrap()]);
-        ratatoskr::fsio::rename(&trees[1], f.home.path().join("src/moved-away")).unwrap();
+        eitri::fs::rename(&trees[1], f.home.path().join("src/moved-away")).unwrap();
         git(
             &f.root,
             &["worktree", "remove", "--force", trees[0].to_str().unwrap()],
@@ -1183,14 +1183,14 @@ fn editing_search_toml_takes_effect_at_the_next_refresh() {
         assert!(base_names(&p).await.contains(&"f1-run".to_string()));
         let toml = f.root.join(".drgnx/search.toml");
         std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
-        ratatoskr::fsio::write(&toml, "ignore = [\"core/f1.el\"]\n").unwrap();
+        eitri::fs::write(&toml, "ignore = [\"core/f1.el\"]\n").unwrap();
         // f1 goes, and the dot path itself comes in as an unparsed row
         assert_eq!(p.refresh_now().await.unwrap().files_changed, 2);
         let n = base_names(&p).await;
         assert!(!n.contains(&"f1-run".to_string()), "{n:?}");
         assert!(n.contains(&"f0-run".to_string()) && n.contains(&"f2-run".to_string()));
         // a file that cannot be read is an error the listing reports, not the defaults
-        ratatoskr::fsio::write(&toml, "ignore = [\n").unwrap();
+        eitri::fs::write(&toml, "ignore = [\n").unwrap();
         let e = p.refresh_now().await.unwrap_err();
         assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
         std::fs::remove_file(&toml).unwrap();

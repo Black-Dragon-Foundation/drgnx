@@ -892,10 +892,10 @@ pub fn install(root: &Path, src: &Path, replace: bool) -> villa::Result<Installa
                 .map_err(|e| villa::Error::io(format!("{file}: {e}")))?;
         }
         if dest.symlink_metadata().is_ok() {
-            crate::fsio::rename(&dest, &old)
+            eitri::fs::rename(&dest, &old)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
         }
-        crate::fsio::rename(&stage, &dest)
+        eitri::fs::rename(&stage, &dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))
     })();
     annall::done(std::fs::remove_dir_all(&old), "std::fs::remove_dir_all");

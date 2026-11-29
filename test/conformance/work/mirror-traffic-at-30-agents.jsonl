@@ -1,6 +1,6 @@
 {"scenario": "work/mirror-traffic-at-30-agents", "requires": ["v1", "test-hooks"], "doc": "Budget row work-mirror-traffic (design 13), on the hub clock. 30 agents each finish two turns that write 1 MB within one hub second, while an editor is subscribed to the hub's events and a second also to the entries of one session. The first gets at most 30 agent snapshots in that second, no agent-entries, and when the next window opens only the latest state of each session (two turns done); the second gets its session's entries only. No line to either holds rawInput."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}

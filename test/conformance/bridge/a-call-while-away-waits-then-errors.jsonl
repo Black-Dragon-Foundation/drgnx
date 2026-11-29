@@ -1,6 +1,6 @@
 {"scenario": "bridge/a-call-while-away-waits-then-errors", "requires": ["v1"], "doc": "With no hub, a tools/call waits 10 s for the socket, then gets the tool error 'drgnx hub restarting; retry'; the bridge itself stays."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
 {"do": "connect", "conn": "c", "hub": "h"}

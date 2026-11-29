@@ -1,6 +1,6 @@
 {"scenario": "hooks/an-agent-kind-drgnx-is-other-at-the-seam", "requires": ["v1", "test-hooks"], "doc": "[C] The agent sends `\"kind\": \"drgnx\"` for a Bash step. Only the hub's own servers say `drgnx`: at the seam the step is `other`, so a rule on `drgnx` does not see it (no hook row) and one on `other` does."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"allow\" }] }\n"}
 {"do": "start", "hub": "h"}

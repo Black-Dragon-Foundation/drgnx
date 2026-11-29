@@ -261,7 +261,7 @@ fn doc_file(doc: &PathBuf, from: Option<&str>) -> Result<(ScreenFile, String), E
     };
     let old = git(&main, &["cat-file", "blob", &base])
         .ok_or_else(|| invalid("from", "no such blob in the document's repository"))?;
-    let new = crate::fsio::read_to_string(doc).unwrap_or_default();
+    let new = eitri::fs::read_to_string(doc).unwrap_or_default();
     let diff = similar::TextDiff::from_lines(&old, &new)
         .unified_diff()
         .context_radius(2)

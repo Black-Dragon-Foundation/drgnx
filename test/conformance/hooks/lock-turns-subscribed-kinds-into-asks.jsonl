@@ -1,6 +1,6 @@
 {"scenario": "hooks/lock-turns-subscribed-kinds-into-asks", "requires": ["v1", "test-hooks"], "doc": "[C] With a before-tool rule on `execute`, a Claude session's lock carries the managed ask rule for Bash (so even a step Claude would allow itself reaches the seam), never an allow rule, and the session's snapshot says which kinds are hooked. Whether Claude Code's ask rule makes read-only commands ask is expected, unverified: this mock row is its only proof until the combined live run."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

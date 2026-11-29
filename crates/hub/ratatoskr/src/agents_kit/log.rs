@@ -56,7 +56,7 @@ pub fn append(path: &Path, entry: &Entry) -> villa::Result<()> {
     let mut line = serde_json::to_string(&entry)
         .map_err(|e| villa::Error::internal("the hook's log line does not write").with_source(e))?;
     line.push('\n');
-    let mut f = crate::fsio::append(path, true)?;
+    let mut f = eitri::fs::append(path, true)?;
     f.write_all(line.as_bytes())?;
     Ok(())
 }
@@ -158,16 +158,5 @@ pub fn since(text: &str, now_ms: i64) -> villa::Result<i64> {
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return Err(bad());
     }
-    Ok(days_from_civil(y, m, d) * 24 * hour)
-}
-
-/// The days from 1970-01-01 to Y-M-D (proleptic Gregorian; H. Hinnant's `days_from_civil`).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    Ok(stund::days_from_civil(y, m, d) * 24 * hour)
 }

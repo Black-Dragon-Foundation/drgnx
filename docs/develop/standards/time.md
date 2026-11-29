@@ -35,9 +35,16 @@ match stund::timeout(Duration::from_secs(5), reply).await {
   `stund::format_duration(d)` prints it largest unit first, skipping zeros (`1m30s`, `0s` for none), to the
   millisecond. The two are inverses on whole milliseconds (a proptest holds them to it).
 
-**Enforced by:** clippy's `disallowed-methods` on the calls above. Owner: `stund` (in `crates/hub/stund`;
-its move into `crates/std` and its approved name, `stund`, come with the crate renames). Conformance:
-`crates/hub/stund/tests/conformance.rs`.
+**The calendar** (`stund::calendar`, always built; the clock behind it is the default feature `runtime`, so a crate that
+must not link tokio takes `stund` with `default-features = false`). Days and civil dates are `stund::civil_from_days(days)`
+and `stund::days_from_civil(y, m, d)` (proleptic Gregorian, days since 1970-01-01), and the text forms are above. A leap
+year, a month's length or a weekday is worked out from those two, never written again in another crate.
+
+**Enforced by:** clippy's `disallowed-methods` on the calls above, and the scan rule `no-calendar-math` (a function
+named `civil_from_days`, `days_from_civil`, `is_leap`, `is_leap_year`, `leap_year`, `days_in_month`, `rfc3339`,
+`parse_rfc3339` or `format_rfc3339` outside `stund`; xtask's test `calendar_arithmetic_is_stunds` shows it rejected).
+Owner: `stund` (in `crates/hub/stund`; its move into `crates/std` and its approved name, `stund`, come with the crate
+renames). Conformance: `crates/hub/stund/tests/conformance.rs`.
 
 **Why.** A timer on real time makes a test slow and flaky and lets it pass on a fast machine only. One time source
 lets tests run timers to the instant.

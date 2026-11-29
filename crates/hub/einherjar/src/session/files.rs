@@ -634,7 +634,7 @@ mod write_tests {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let f = dir.path().join("b.txt");
-            crate::fsio::write(&f, "one\n").unwrap();
+            eitri::fs::write(&f, "one\n").unwrap();
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
             let mut reader = std::fs::File::open(&f).unwrap();
             write_whole(f.clone(), "one\ntwo\n".to_owned())
@@ -646,7 +646,7 @@ mod write_tests {
                 old, "one\n",
                 "the open reader still sees the whole old file"
             );
-            assert_eq!(crate::fsio::read_to_string(&f).unwrap(), "one\ntwo\n");
+            assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "one\ntwo\n");
             assert_eq!(
                 std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
                 0o640
@@ -663,7 +663,7 @@ mod write_tests {
             let dir = tempfile::tempdir().unwrap();
             let f = dir.path().join("new.txt");
             write_whole(f.clone(), "x\n".to_owned()).await.unwrap();
-            assert_eq!(crate::fsio::read_to_string(&f).unwrap(), "x\n");
+            assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "x\n");
         })
     }
 }

@@ -137,8 +137,7 @@ pub(super) async fn spawn_spec(
         if let Some(d) = path.parent() {
             annall::done(std::fs::create_dir_all(d), "std::fs::create_dir_all");
         }
-        crate::fsio::write(path, bytes)
-            .map_err(|e| internal(format!("{}: {e}", path.display())))?;
+        eitri::fs::write(path, bytes).map_err(|e| internal(format!("{}: {e}", path.display())))?;
     }
     let mut pairs: Vec<(String, std::ffi::OsString)> = p
         .env

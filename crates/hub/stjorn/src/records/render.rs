@@ -40,11 +40,7 @@ pub async fn render_decision(db: &CoordDb, root: &Path, n: i64) -> villa::Result
         .join("docs/decisions")
         .join(repo)
         .join(format!("{n:04}-{}.md", saga::spec::slug(&title)));
-    let digest = |p: &Path| {
-        crate::fsio::read_to_string(p)
-            .ok()
-            .map(|t| view::digest(&t))
-    };
+    let digest = |p: &Path| eitri::fs::read_to_string(p).ok().map(|t| view::digest(&t));
     let was = digest(&path);
     let head = format!("decision:{n}");
     match super::mirror::head(db, &path).await? {

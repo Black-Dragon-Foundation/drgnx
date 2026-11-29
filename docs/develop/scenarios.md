@@ -1,5 +1,8 @@
 # Scenarios
 
+> **Retired (the Emacs framework).** The scenarios ran in the GUI-Emacs harness, which is no longer in the repository.
+> The page stays only until its behaviours are restated as Rust-side tests or deleted.
+
 Behaviour scenarios state how drgnx's UI must behave — VS Code is the reference — and run inside a harness
 session of a configuration: `bin/drgnx test --scenario [--config drgnx|DIR]` (see
 [harness.md](harness.md#scenario-tier)). They were first run against a **reference configuration** — an earlier

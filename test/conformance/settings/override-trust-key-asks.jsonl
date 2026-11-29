@@ -1,6 +1,6 @@
 {"scenario": "settings/override-trust-key-asks", "requires": ["v1", "test-hooks"], "doc": "An override of a trust key (agents.profiles) is held for the user: config/settings answers pending and the profiles do not change, while the other key in the call applies. The user's connection allows it with config/settings-confirm and it applies. A second change is denied: the value stays and one notice says so. An agent connection cannot answer, and an id nothing waits on is invalid-params."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
@@ -21,7 +21,7 @@
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "config/settings", "params": {"overrides": [{"name": "agents.profiles", "source": "editor", "value": {"p1": {"command": ["agent"]}, "p2": {"command": ["other"]}}}, {"name": "search.off", "source": "editor", "value": true}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": {"applied": 2, "pending": [{"id": "pending-2", "key": "agents.profiles"}]}}}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "config/settings-confirm", "params": {"id": "pending-2", "allow": false}}}
-{"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"source": "hub", "severity": "warn", "id": "settings-override-agents.profiles", "life": "event", "text": "$string"}}, "within_ms": 5000}
+{"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"source": "hub", "level": "warning", "key": "settings-override-agents.profiles", "life": "event", "text": "$string"}}, "within_ms": 5000}
 {"do": "expect", "conn": "c", "json": {"id": 9, "result": {"applied": false}}}
 {"do": "send", "conn": "c", "json": {"id": 10, "method": "status"}}
 {"do": "expect", "conn": "c", "json": {"id": 10, "result": {"settings": {"profiles": 8}}}}

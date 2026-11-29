@@ -25,7 +25,7 @@ impl Fx {
             fs::create_dir_all(b.join(d)).unwrap();
         }
         symlink(b.join("config"), b.join("config-link")).unwrap();
-        crate::fsio::write(b.join("bin/ratatoskr"), "x").unwrap();
+        eitri::fs::write(b.join("bin/ratatoskr"), "x").unwrap();
         Fx { _dir: dir, b }
     }
 
@@ -36,7 +36,7 @@ impl Fx {
     fn file(&self, rel: &str) {
         let p = self.p(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        crate::fsio::write(&p, "x").unwrap();
+        eitri::fs::write(&p, "x").unwrap();
     }
 
     fn link(&self, rel: &str, target: &str) {

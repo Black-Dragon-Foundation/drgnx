@@ -54,7 +54,7 @@ impl Fx {
             "layers": {"landlock_min_abi": 9},
         });
         let f = self.p("spec.json");
-        ratatoskr::fsio::write(&f, spec.to_string()).unwrap();
+        eitri::fs::write(&f, spec.to_string()).unwrap();
         f
     }
 
@@ -75,7 +75,7 @@ impl Fx {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        let text = ratatoskr::fsio::read_to_string(&result).unwrap_or_else(|e| {
+        let text = eitri::fs::read_to_string(&result).unwrap_or_else(|e| {
             panic!(
                 "no result file ({e}); stderr: {}",
                 String::from_utf8_lossy(&out.stderr)
@@ -117,10 +117,7 @@ fn a_reduced_run_through_sandbox_run() {
     assert_eq!(lines[..3], ["hi", "out-refused", "udp-refused"], "{stdout}");
     // The program (the helper, exec'd) leads its own session: draugr started it with setsid (GL-T8-1).
     assert_eq!(lines[3], lines[4], "session id = pid: {stdout}");
-    assert_eq!(
-        ratatoskr::fsio::read_to_string(fx.p("w/f")).unwrap(),
-        "in\n"
-    );
+    assert_eq!(eitri::fs::read_to_string(fx.p("w/f")).unwrap(), "in\n");
     assert!(!fx.p("outside/f").exists());
 }
 
@@ -183,7 +180,7 @@ fn the_relay_carries_the_program_to_the_session_socket() {
         "layers": {"landlock_min_abi": 9},
     });
     let spec_file = fx.p("spec.json");
-    ratatoskr::fsio::write(&spec_file, spec.to_string()).unwrap();
+    eitri::fs::write(&spec_file, spec.to_string()).unwrap();
     // A live listener outside: unconfined, a connect to it would complete.
     let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let script = format!(
@@ -246,7 +243,7 @@ fn the_full_tier_without_bwrap_is_refused() {
         .unwrap();
     assert_eq!(out.status.code(), Some(3));
     let r: serde_json::Value =
-        serde_json::from_str(&ratatoskr::fsio::read_to_string(&result).unwrap()).unwrap();
+        serde_json::from_str(&eitri::fs::read_to_string(&result).unwrap()).unwrap();
     assert_eq!(r["refused"]["rule"], "Malformed", "{r}");
     assert!(
         r["refused"]["message"]
@@ -301,7 +298,7 @@ fn pause_before_spawn_waits_for_a_line() {
         "the program touches its marker before the line came back",
     );
     assert!(!marker.exists(), "ran before the line came back");
-    ratatoskr::fsio::write_pipe(&fifo, "go\n").unwrap();
+    eitri::fs::write_pipe(&fifo, "go\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert!(marker.exists());

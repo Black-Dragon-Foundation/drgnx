@@ -1,6 +1,6 @@
 {"scenario": "forecast/the-card-shows-the-range", "requires": ["v1", "test-hooks"], "doc": "Five finished implement tasks on the built-in claude profile are in the store (forecast_sample rows); a two-task plan is proposed. The proposal card's title shows a range in tokens and time and never 0.00, the estimate keeps its keys and carries the forecast, forecast/get says the tasks come from five tasks on claude, and the job's forecast rows (one per task and one for the plan) were written with the job. Pattern B: a virtual clock, every answer waits on a request."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "write_file", "path": "$ROOT/plan.md", "text": "# Pair\n\n**Repo:** $ROOT/repo\n\n### Task 1: One\n\n**Role:** implement\n\nDo it.\n\n### Task 2: Two\n\n**Role:** implement\n**Depends:** Task 1\n\nDo it too.\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}

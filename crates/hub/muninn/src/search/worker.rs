@@ -177,7 +177,7 @@ fn auto(spec: &'static ModelSpec, args: &WorkerArgs) -> Choice {
         .clone()
         .unwrap_or_else(|| PathBuf::from(power::SYS));
     let battery = power::on_battery(&root);
-    let cached = crate::fsio::read_to_string(&args.device_cache)
+    let cached = eitri::fs::read_to_string(&args.device_cache)
         .ok()
         .and_then(|t| Choice::parse(&t));
     let order = device::order(&adapters());
@@ -197,8 +197,8 @@ fn auto(spec: &'static ModelSpec, args: &WorkerArgs) -> Choice {
             .device_cache
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| crate::fsio::write(&tmp, choice.to_json()))
-            .and_then(|()| crate::fsio::rename(&tmp, &args.device_cache));
+            .and_then(|()| eitri::fs::write(&tmp, choice.to_json()))
+            .and_then(|()| eitri::fs::rename(&tmp, &args.device_cache));
         if let Err(e) = written {
             annall::err_line(&format!(
                 "embed-worker: the device choice was not cached: {e}"
@@ -399,10 +399,7 @@ impl Work<'_> {
         if let Some(marker) = &self.test.crash_once
             && !marker.exists()
         {
-            annall::done(
-                crate::fsio::write(marker, b"crashed\n"),
-                "crate::fsio::write",
-            );
+            annall::done(eitri::fs::write(marker, b"crashed\n"), "eitri::fs::write");
             std::process::abort();
         }
     }

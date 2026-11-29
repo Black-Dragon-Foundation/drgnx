@@ -1,6 +1,6 @@
 {"scenario": "locks/kimi-plan-mode-is-refused", "requires": ["v1", "test-hooks"], "doc": "[C] Kimi Code's plan mode writes its plan file without the hooks seeing it, so under Kimi's lock a session that opens in plan mode is refused (the start answers an error, nothing is listed), and one that switches to it (a `current_mode_update` to `plan`) is ended."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { kimi-in-plan = { command = [\"$MOCK\", \"acp\", \"--as\", \"kimi\", \"--start-mode\", \"plan\"], provider = \"kimi\" }, mock-kimi = { command = [\"$MOCK\", \"acp\", \"--as\", \"kimi\"], provider = \"kimi\" } }\n"}
 {"do": "start", "hub": "h"}

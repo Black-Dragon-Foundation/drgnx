@@ -43,11 +43,11 @@ fn load(root: &Path) -> Option<(f64, u32)> {
         return sysctl_load(&String::from_utf8_lossy(&o.stdout));
     }
     let avg = if root == Path::new(super::power::SYS) {
-        crate::fsio::read_to_string("/proc/loadavg").ok()?
+        eitri::fs::read_to_string("/proc/loadavg").ok()?
     } else {
-        crate::fsio::read_to_string(root.join("loadavg")).ok()?
+        eitri::fs::read_to_string(root.join("loadavg")).ok()?
     };
-    let online = crate::fsio::read_to_string(root.join("devices/system/cpu/online")).ok()?;
+    let online = eitri::fs::read_to_string(root.join("devices/system/cpu/online")).ok()?;
     Some((first_load(&avg)?, cpu_count(&online)?))
 }
 
@@ -79,7 +79,7 @@ fn sysctl_load(text: &str) -> Option<(f64, u32)> {
 /// Free (to this user) and total bytes of STATE's filesystem; a stand-in ROOT's `statvfs` file holds `AVAIL TOTAL`.
 fn space(root: &Path, state: &Path) -> Option<(u64, u64)> {
     if root != Path::new(super::power::SYS) {
-        let text = crate::fsio::read_to_string(root.join("statvfs")).ok()?;
+        let text = eitri::fs::read_to_string(root.join("statvfs")).ok()?;
         let mut f = text.split_whitespace().map(str::parse::<u64>);
         return Some((f.next()?.ok()?, f.next()?.ok()?));
     }

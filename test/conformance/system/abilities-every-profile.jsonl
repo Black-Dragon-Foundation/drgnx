@@ -1,6 +1,6 @@
 {"scenario": "system/abilities-every-profile", "requires": ["v1", "test-hooks"], "doc": "[C] A plugin with an ability, approved and on the project list, reaches every profile alike: the session's `mcpServers` gain the `drgnx-plugins` server at `session/new` for Claude, Claude through the gateway (the OpenRouter-like profile), Codex (the stock adapter), and Gemini, Kimi and DeepSeek, each stock and as the org fork that advertises its features. The ability's tools are the hub's own (kind `drgnx`), hooked at the hub's server whatever the agent, so with a rule on that kind no profile has anything unhooked and the fork's `before-tool` adds nothing to the snapshot. (The call itself, the cells and the cards are the `abilities::tests` rows against the real host; this row needs only the manifest.)"}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$ROOT/src/plugin.json", "json": {"name": "echo-ability", "version": "0.1.0", "abilities": [{"name": "echo", "description": "Returns its arguments.", "input_schema": {"type": "object"}}]}}
 {"do": "write_file", "path": "$ROOT/src/plugin.wasm", "text": "wasm-one"}

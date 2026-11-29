@@ -60,7 +60,6 @@ pub enum ErrorCode {
     NotAllowed,
     Proto,
     InvalidParams,
-    Schema,
     Internal,
 }
 
@@ -124,7 +123,6 @@ mod tests {
             ErrorCode::NotAllowed,
             ErrorCode::Proto,
             ErrorCode::InvalidParams,
-            ErrorCode::Schema,
             ErrorCode::Internal,
         ]
         .iter()
@@ -137,7 +135,6 @@ mod tests {
                 json!("not-allowed"),
                 json!("proto"),
                 json!("invalid-params"),
-                json!("schema"),
                 json!("internal")
             ]
         );

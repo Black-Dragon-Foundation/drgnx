@@ -1,6 +1,6 @@
 {"scenario": "restart/restart-mid-wake-wakes-once", "requires": ["v1", "test-hooks"], "doc": "Task 24, sessions batch 1: a wake row the hub went down with, whose prompt the session holds already (in its transcript), is not delivered again at the next start, and a wake row of a job that is gone is dropped. A wake row goes in the transaction that writes the session's row holding its prompt, so nothing is left on file and the session was woken once."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_PLAIN_JOBS": "1"}}

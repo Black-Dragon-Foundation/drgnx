@@ -645,13 +645,13 @@ fn the_model_stream_is_the_fixture_sja_loads() {
         "/tests/fixtures/grep-append.json"
     );
     if std::env::var_os("UPDATE_SJA_FIXTURES").is_some() {
-        crate::fsio::write(
+        eitri::fs::write(
             path,
             format!("{}\n", serde_json::to_string_pretty(&now).unwrap()),
         )
         .unwrap();
     }
-    let have: Value = serde_json::from_str(&crate::fsio::read_to_string(path).unwrap()).unwrap();
+    let have: Value = serde_json::from_str(&eitri::fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(
         have, now,
         "the fixture is stale: UPDATE_SJA_FIXTURES=1 rewrites it"
@@ -1198,7 +1198,7 @@ fn a_stopped_run_hands_its_unticks_to_the_next() {
 fn the_run_records_each_files_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let small = dir.path().join("a.txt");
-    crate::fsio::write(&small, "a needle\n").unwrap();
+    eitri::fs::write(&small, "a needle\n").unwrap();
     let snap = snapshot(&small).expect("a file it can read");
     let meta = std::fs::metadata(&small).unwrap();
     assert_eq!(snap.size, 9);
@@ -1432,7 +1432,7 @@ fn ctx_matches(file: &str) -> Vec<Match> {
 fn a_label_row_goes_above_each_definitions_first_match() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.rs");
-    crate::fsio::write(&path, CTX_RS).unwrap();
+    eitri::fs::write(&path, CTX_RS).unwrap();
     let file = path.to_string_lossy().into_owned();
     let ms = ctx_matches(&file);
     let read = run::read(&path, &ms, true).expect("readable");
@@ -1493,9 +1493,9 @@ fn a_label_row_goes_above_each_definitions_first_match() {
 fn context_off_or_a_text_file_gives_no_labels() {
     let dir = tempfile::tempdir().unwrap();
     let rs = dir.path().join("a.rs");
-    crate::fsio::write(&rs, CTX_RS).unwrap();
+    eitri::fs::write(&rs, CTX_RS).unwrap();
     let txt = dir.path().join("a.txt");
-    crate::fsio::write(&txt, CTX_RS).unwrap();
+    eitri::fs::write(&txt, CTX_RS).unwrap();
     let off = run::read(&rs, &ctx_matches(&rs.to_string_lossy()), false).unwrap();
     assert!(off.ctx.iter().all(Option::is_none));
     assert_eq!(Some(off.snap), snapshot(&rs));
@@ -1536,7 +1536,7 @@ fn repo_of(branch: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     git_in(d.path(), &["init", "-q", "-b", branch]);
     for (f, text) in files {
-        crate::fsio::write(d.path().join(f), text).unwrap();
+        eitri::fs::write(d.path().join(f), text).unwrap();
     }
     git_in(d.path(), &["add", "-A"]);
     git_in(d.path(), &["commit", "-q", "-m", "base"]);
@@ -1567,14 +1567,14 @@ fn git_scope_lists_at_a_checkouts_size() {
     for i in 0..5000 {
         let f = root.join(file(i));
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        crate::fsio::write(f, &body).unwrap();
+        eitri::fs::write(f, &body).unwrap();
     }
     git_in(root, &["add", "-A"]);
     git_in(root, &["commit", "-q", "-m", "base"]);
     git_in(root, &["switch", "-q", "-c", "work"]);
     let touch = |from: usize| {
         for i in (from..from + 50).map(|k| k * 7 % 5000) {
-            crate::fsio::write(root.join(file(i)), format!("{body}changed\n")).unwrap();
+            eitri::fs::write(root.join(file(i)), format!("{body}changed\n")).unwrap();
         }
     };
     touch(0);
@@ -1613,9 +1613,9 @@ fn a_changed_scope_lists_its_files_under_the_root_and_counts_the_rest() {
     let body = "one\ntwo\nthree\n";
     let d = repo_of("main", &[("a.txt", body), ("b.txt", body), ("c.txt", body)]);
     let root = d.path();
-    crate::fsio::write(root.join("a.txt"), "one\nneedle\nthree\n").unwrap();
+    eitri::fs::write(root.join("a.txt"), "one\nneedle\nthree\n").unwrap();
     std::fs::remove_file(root.join("c.txt")).unwrap();
-    crate::fsio::write(root.join("new.txt"), "needle\n").unwrap();
+    eitri::fs::write(root.join("new.txt"), "needle\n").unwrap();
     let s = scoped::find(root, &git_scope(ScopeKind::Changed, false)).unwrap();
     assert_eq!(s.files, [root.join("a.txt"), root.join("new.txt")]);
     assert_eq!(
@@ -1633,7 +1633,7 @@ fn a_changed_scope_lists_its_files_under_the_root_and_counts_the_rest() {
 fn changed_lines_keep_only_a_match_on_an_added_line() {
     let d = repo_of("main", &[("a.txt", "needle one\ntwo\nthree\n")]);
     let root = d.path();
-    crate::fsio::write(root.join("a.txt"), "needle one\nneedle two\nthree\n").unwrap();
+    eitri::fs::write(root.join("a.txt"), "needle one\nneedle two\nthree\n").unwrap();
     let s = scoped::find(root, &git_scope(ScopeKind::Changed, true)).unwrap();
     let a = root.join("a.txt").to_string_lossy().into_owned();
     let mut ms = vec![

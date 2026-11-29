@@ -1,6 +1,6 @@
 {"scenario": "exec/an-agent-cannot-read-another-callers-job", "requires": ["v1"], "doc": "An agent session's job_result, job_log and job_stop of a job it did not start (here the user's) are refused, so its argv, folder and log stay the starter's; the user still reads it with exec/get and exec/log."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

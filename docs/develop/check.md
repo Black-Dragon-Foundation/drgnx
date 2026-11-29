@@ -1,5 +1,9 @@
 # bin/drgnx check
 
+> **Retired (the Emacs framework).** `bin/drgnx check` and its tiers are gone. The checks are
+> `tooling/drgnx-check.sh <worktree> STAGE...` (`fmt`, `clippy`, `build`, `nextest`, `conformance`, ...) and
+> `tooling/drgnx-green.sh`, described in `AGENTS.md`. The page stays only until its remaining parts are moved or deleted.
+
 Build, then every test tier, in one command — in parallel wherever that is safe — with one summary at the end.
 
 ```sh

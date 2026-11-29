@@ -231,7 +231,7 @@ pub fn same_process(pid: i32, start_time: u64) -> bool {
 
 /// The exit code the wrapper wrote, if it got that far.
 pub fn read_exit(dir: &Path) -> Option<i32> {
-    crate::fsio::read_to_string(dir.join("exit"))
+    eitri::fs::read_to_string(dir.join("exit"))
         .ok()?
         .trim()
         .parse()
@@ -333,7 +333,7 @@ mod tests {
     fn no_exit_file_is_no_exit() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(read_exit(d.path()), None);
-        crate::fsio::write(d.path().join("exit"), "3\n").unwrap();
+        eitri::fs::write(d.path().join("exit"), "3\n").unwrap();
         assert_eq!(read_exit(d.path()), Some(3));
     }
 }

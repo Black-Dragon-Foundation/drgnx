@@ -287,7 +287,7 @@ impl Session {
             tracing::warn!("{problem}");
             front.broadcast(
                 "notice",
-                json!({"source": "hub", "severity": "warn", "id": "trusted-folders", "life": "event",
+                json!({"source": "hub", "level": "warning", "key": "trusted-folders", "life": "event",
                        "text": format!("no folder you trusted counts for git reads: {problem}")}),
             );
         }

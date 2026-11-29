@@ -96,13 +96,17 @@ mod tests {
     fn git_runs_with_input_and_reports_its_failure_text() {
         let dir = tempfile::tempdir().unwrap();
         let out = git(dir.path(), &["hash-object", "--stdin"], b"abc".to_vec()).unwrap();
-        assert!(out.status.success(), "{}", out.stderr);
+        assert!(out.status.success(), "{}", out.stderr_text());
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim(),
             "f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f"
         );
         let bad = git(dir.path(), &["no-such-command"], Vec::new()).unwrap();
         assert!(!bad.status.success());
-        assert!(bad.stderr.contains("no-such-command"), "{}", bad.stderr);
+        assert!(
+            bad.stderr_text().contains("no-such-command"),
+            "{}",
+            bad.stderr_text()
+        );
     }
 }

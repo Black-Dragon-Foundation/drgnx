@@ -1,6 +1,6 @@
 {"scenario": "adapters/dsh-rebase", "requires": ["v1", "test-hooks"], "doc": "[C] The part of the DeepSeek Harness fork's rebase check (the plan's list of nine) that the personality can answer: (1) the fork boots with drgnx's overlay (`--profile acp --patch FILE`), which the personality refuses to do on anything but the top-level patch list dsh 0.2.2 reads; (2) the approval policy is `ask` under the full-access sandbox mode; (4) the fork's permission request, and its `_drgnx/before_tool`, carry the tool call's kind, so a refused read is vetoed before the confirmation. It also pins the advertised features (context, drop, before-tool; no pin) and the methods behind them. Checks 3 and 5 to 9 (typechecks, the tool-to-kind table, `contextBreakdown`, the session format, `DEEPSEEK_BASE_URL`, the keyless snapshot run) read the fork's own source and runner, so they run in the fork's checkout, not here (DEFERRED P9-DSH-REBASE-LIVE-1); this row names which of its own checks broke."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { fork = { command = [\"$MOCK\", \"acp\", \"--as\", \"dsh\", \"--panel\", \"before-tool,context,drop\", \"--log\", \"$ROOT/acp.log\"], provider = \"deepseek\" } }\n"}
 {"do": "start", "hub": "h"}

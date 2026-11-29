@@ -1,6 +1,6 @@
 {"scenario": "matrix/private-card-offers-widths-for-a-lan-literal", "requires": ["v1", "test-hooks"], "doc": "A browser.private card for a LAN literal names the target, the pinned address and its class in its title, says that any page could then send requests to it, and offers the target's /24 on its port and all private as well as the one target (for the session; the plan's widths only with a plan). What makes it fail: a private card that offers only one target for a literal, or widths without saying what they open."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

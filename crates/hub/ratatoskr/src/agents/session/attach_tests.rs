@@ -124,7 +124,7 @@ impl Fx {
             })
             .collect();
         let file = p("config").join("settings.toml");
-        crate::fsio::write(&file, format!("{}\n", list.join("\n"))).unwrap();
+        eitri::fs::write(&file, format!("{}\n", list.join("\n"))).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
@@ -159,7 +159,7 @@ impl Fx {
 
     /// The values of KEY in the mock's LOG, in order.
     pub fn logged(&self, log: &str, key: &str) -> Vec<Value> {
-        crate::fsio::read_to_string(self.dir.path().join(log))
+        eitri::fs::read_to_string(self.dir.path().join(log))
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())

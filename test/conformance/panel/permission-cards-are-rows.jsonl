@@ -1,6 +1,6 @@
 {"scenario": "panel/permission-cards-are-rows", "requires": ["v1", "test-hooks"], "doc": "A request the agent waits on is a card of hub rows under the transcript (c:perm:ID:0 the ringed line, c:perm:ID:1 Allow, Always and Deny, whose buttons carry card:allow:ID, card:always:ID and card:deny:ID); answering it takes the card away."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
 {"do": "start", "hub": "h"}

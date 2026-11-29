@@ -196,7 +196,7 @@ pub fn run(args: &[String]) -> ! {
     }
     let script = flag(args, "--script")
         .map(|p| {
-            stofn::fsio::read_to_string(&p)
+            eitri::fs::read_to_string(&p)
                 .unwrap_or_else(|e| crate::die(&format!("cannot read the script {p}: {e}")))
                 .lines()
                 .map(str::trim)
@@ -430,7 +430,7 @@ impl Agent {
     /// Session SID as its state file kept it (with `--state`), with the tools PARAMS give it now.
     fn load(&self, sid: &str, params: &Value) -> Option<Session> {
         let v: Value =
-            serde_json::from_str(&stofn::fsio::read_to_string(self.state_file(sid)?).ok()?).ok()?;
+            serde_json::from_str(&eitri::fs::read_to_string(self.state_file(sid)?).ok()?).ok()?;
         let history = v["history"]
             .as_array()?
             .iter()
@@ -530,7 +530,7 @@ impl Agent {
             // `--exit-on-init FILE`: exits at every initialize, one `{"attempt":N}` line in FILE per start
             "initialize" if self.argv.iter().any(|a| a == "--exit-on-init") => {
                 if let Some(path) = flag(&self.argv, "--exit-on-init") {
-                    let n = stofn::fsio::read_to_string(&path).map_or(0, |t| t.lines().count()) + 1;
+                    let n = eitri::fs::read_to_string(&path).map_or(0, |t| t.lines().count()) + 1;
                     if let Ok(mut f) = crate::append_to(&path) {
                         annall::done(writeln!(f, "{{\"attempt\":{n}}}"), "an attempt line");
                     }
@@ -879,7 +879,7 @@ impl Agent {
         match head {
             "tool:read" => {
                 let path = cwd.join(rest);
-                let body = stofn::fsio::read_to_string(&path)
+                let body = eitri::fs::read_to_string(&path)
                     .unwrap_or_else(|e| format!("cannot read: {e}"));
                 self.tool(
                     sid,
@@ -1057,7 +1057,7 @@ impl Agent {
                 let old = self
                     .response(rid)
                     .and_then(|r| r["result"]["content"].as_str().map(String::from))
-                    .or_else(|| stofn::fsio::read_to_string(cwd.join(&path)).ok())
+                    .or_else(|| eitri::fs::read_to_string(cwd.join(&path)).ok())
                     .unwrap_or_default();
                 let new = format!("{old}edited by ratatoskr-mock\n");
                 let tid = self.tool_id(turn);

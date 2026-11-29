@@ -6,7 +6,7 @@ use stofn::proc::Command;
 
 /// TEXT as the whole file at PATH, through the files standard's owner.
 fn put(path: impl AsRef<Path>, text: impl AsRef<[u8]>) -> std::io::Result<()> {
-    stofn::fsio::write(path, text)
+    eitri::fs::write(path, text)
 }
 
 const V1: &str = "package acme:api@0.1.0;\ninterface i {\n  f: func();\n}\nworld w { import i; }\n";

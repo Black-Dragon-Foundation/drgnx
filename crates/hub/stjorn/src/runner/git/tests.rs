@@ -39,7 +39,7 @@ fn env() -> Env {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
     sh(&home, &repo, &["init", "-q", "-b", "main"]);
-    crate::fsio::write(repo.join("x.txt"), "one\ntwo\nthree\n").unwrap();
+    eitri::fs::write(repo.join("x.txt"), "one\ntwo\nthree\n").unwrap();
     sh(&home, &repo, &["add", "-A"]);
     sh(&home, &repo, &["commit", "-q", "-m", "base"]);
     Env {
@@ -53,7 +53,7 @@ fn env() -> Env {
 fn commit(e: &Env, tree: &TaskTree, file: &str, body: &str) {
     let p = tree.path.join(file);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    crate::fsio::write(p, body).unwrap();
+    eitri::fs::write(p, body).unwrap();
     sh(&e.home, &tree.path, &["add", "-A"]);
     sh(&e.home, &tree.path, &["commit", "-q", "-m", file]);
 }
@@ -535,7 +535,7 @@ fn snapshot_bundle_fsck() {
         let mut bytes = std::fs::read(&bundle).unwrap();
         let n = bytes.len();
         bytes[n - 5] ^= 0xff;
-        crate::fsio::write(&bundle, bytes).unwrap();
+        eitri::fs::write(&bundle, bytes).unwrap();
         assert!(h.inspect(&e.repo, &t2).await.is_err());
         let missing = crate::proc::Command::new("git")
             .args([

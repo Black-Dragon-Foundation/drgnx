@@ -1,6 +1,6 @@
 {"scenario": "hooks/allow-verdict-on-an-ask-cell-still-asks", "requires": ["v1", "test-hooks"], "doc": "[C] Hooks only narrow: the deny-rm-hook fixture says allow to `touch notes.txt`, a change (a plain `ls` is a code.read now), on a step the matrix asks about. The hooks run before the card, the matrix still asks (one matrix card, the row's outcome `ask`), and only the user's yes lets the agent go on."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
 {"do": "start", "hub": "h"}

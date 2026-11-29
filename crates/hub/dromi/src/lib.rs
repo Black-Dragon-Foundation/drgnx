@@ -5,7 +5,6 @@
 
 // the standards crates under the names this code has always used them by
 use eykt::clock;
-use stofn::fsio;
 
 use draugr::PassFd;
 use gleipnir::check::{Check, Ran};
@@ -445,7 +444,7 @@ mod run {
             "layers": outcome.layers,
             "exit": outcome.exit,
         });
-        if let Err(e) = crate::fsio::write(&args.result, format!("{result}\n")) {
+        if let Err(e) = eitri::fs::write(&args.result, format!("{result}\n")) {
             annall::err_line(&format!(
                 "ratatoskr sandbox run: {}: {e}",
                 args.result.display()
@@ -570,7 +569,7 @@ mod run {
         let sandbox = Sandbox::detect(a.tier, helper, a.bwrap.clone())?;
         #[cfg(target_os = "macos")]
         let sandbox = sandbox.with_mac(mac_context());
-        let text = crate::fsio::read_to_string(&a.spec).map_err(|e| Refusal {
+        let text = eitri::fs::read_to_string(&a.spec).map_err(|e| Refusal {
             rule: Rule::Malformed,
             path: Some(a.spec.clone()),
             message: format!("{}: {e}", a.spec.display()),
@@ -673,7 +672,7 @@ fn pin_protected(
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| las::PROTECTED_FILES.contains(&n));
             let made = if is_file {
-                crate::fsio::write(&p, b"")
+                eitri::fs::write(&p, b"")
             } else {
                 std::fs::create_dir(&p)
             };
@@ -699,7 +698,7 @@ fn stubs_file(scratch: &Path) -> PathBuf {
 /// the session ends, so an empty `.envrc` or `mise.toml` never lingers in a checkout.
 pub fn remove_stubs(scratch: &Path, worktree: &Path) {
     let list = stubs_file(scratch);
-    let Ok(text) = crate::fsio::read_to_string(&list) else {
+    let Ok(text) = eitri::fs::read_to_string(&list) else {
         return;
     };
     remove_listed(text.lines(), worktree);
@@ -709,7 +708,7 @@ pub fn remove_stubs(scratch: &Path, worktree: &Path) {
 /// How many stubs SCRATCH's list names now: a one-shot run in the session's tree (a commit) takes this mark before its
 /// launch and removes what it added after it ([`remove_stubs_since`]).
 pub fn stubs_mark(scratch: &Path) -> usize {
-    crate::fsio::read_to_string(stubs_file(scratch)).map_or(0, |t| t.lines().count())
+    eitri::fs::read_to_string(stubs_file(scratch)).map_or(0, |t| t.lines().count())
 }
 
 /// Remove the stubs SCRATCH's list names after its first MARK lines (those one run made), as [`remove_stubs`] does,
@@ -717,7 +716,7 @@ pub fn stubs_mark(scratch: &Path) -> usize {
 /// session's own stubs, made at its launch, stay: its sandbox may still have them bound.
 pub fn remove_stubs_since(scratch: &Path, worktree: &Path, mark: usize) {
     let list = stubs_file(scratch);
-    let Ok(text) = crate::fsio::read_to_string(&list) else {
+    let Ok(text) = eitri::fs::read_to_string(&list) else {
         return;
     };
     let lines: Vec<&str> = text.lines().collect();
@@ -730,7 +729,7 @@ pub fn remove_stubs_since(scratch: &Path, worktree: &Path, mark: usize) {
         if kept.is_empty() {
             std::fs::remove_file(&list)
         } else {
-            crate::fsio::write(&list, kept)
+            eitri::fs::write(&list, kept)
         },
         "sandbox",
     );
@@ -748,7 +747,7 @@ pub fn note_missing(list: &Path, worktree: &Path, protected: &[PathBuf]) -> std:
     if missing.is_empty() {
         return Ok(());
     }
-    crate::fsio::write(
+    eitri::fs::write(
         list,
         format!("{}\n{}", worktree.display(), missing.concat()),
     )
@@ -756,7 +755,7 @@ pub fn note_missing(list: &Path, worktree: &Path, protected: &[PathBuf]) -> std:
 
 /// Remove what LIST ([`note_missing`]) names, as [`remove_stubs`] does (still empty, not in the git index), and LIST.
 pub fn remove_made(list: &Path) {
-    let Ok(text) = crate::fsio::read_to_string(list) else {
+    let Ok(text) = eitri::fs::read_to_string(list) else {
         return;
     };
     let mut lines = text.lines();
@@ -819,10 +818,10 @@ pub fn git_dirs(worktree: &Path) -> Option<GitDirs> {
             common: d,
         });
     }
-    let text = crate::fsio::read_to_string(&dot).ok()?;
+    let text = eitri::fs::read_to_string(&dot).ok()?;
     let path = text.lines().next()?.strip_prefix("gitdir:")?.trim();
     let gitdir = std::fs::canonicalize(worktree.join(path)).ok()?;
-    let common = match crate::fsio::read_to_string(gitdir.join("commondir")) {
+    let common = match eitri::fs::read_to_string(gitdir.join("commondir")) {
         Ok(c) => std::fs::canonicalize(gitdir.join(c.trim())).ok()?,
         Err(_) => gitdir.clone(),
     };
@@ -1304,7 +1303,7 @@ fn resume_grant(
             if bwrap {
                 let stand_in = own.join(&rel);
                 made(&stand_in).map_err(|e| villa::Error::invalid(e.to_string()))?;
-                crate::fsio::append(&stand_in, true)
+                eitri::fs::append(&stand_in, true)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", stand_in.display())))?;
                 g.binds.push(gleipnir::Bind {
                     mode: gleipnir::Mode::Rw,
@@ -1475,8 +1474,8 @@ fn lock_files(
                 .map_err(|e| setup(parent, format!("{}: {e}", parent.display())))?;
         }
         let tmp = path.with_extension("tmp");
-        crate::fsio::write(&tmp, bytes)
-            .and_then(|()| crate::fsio::rename(&tmp, path))
+        eitri::fs::write(&tmp, bytes)
+            .and_then(|()| eitri::fs::rename(&tmp, path))
             .map_err(|e| setup(path, format!("{}: {e}", path.display())))
     };
     let mut binds = Vec::new();
@@ -1576,7 +1575,7 @@ pub fn session_spec(
     let (pinned, made_here) = pin_protected(&shape.cwd, &plan.protected_ro)?;
     if !made_here.is_empty() {
         use std::io::Write;
-        let record = crate::fsio::append(stubs_file(scratch), true).and_then(|mut f| {
+        let record = eitri::fs::append(stubs_file(scratch), true).and_then(|mut f| {
             made_here
                 .iter()
                 .try_for_each(|p| writeln!(f, "{}", p.display()))

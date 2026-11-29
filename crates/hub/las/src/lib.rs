@@ -27,7 +27,6 @@ use runstav::methods::matrix::Role;
 use serde_json::{Value, json};
 
 use hattr::profiles::{AgentProfile, Provider};
-use stofn::fsio;
 
 /// Paths in the worktree that stay read-only through Gleipnir whatever the provider (relative: `launch` joins them).
 pub const PROTECTED_RO: [&str; 6] = [
@@ -794,7 +793,7 @@ impl LaunchPlan {
         runstav::paths::private_dir(home)?;
         for (path, _) in self.ro_files.iter().filter(|(p, _)| p.starts_with(home)) {
             if path.symlink_metadata().is_err() {
-                crate::fsio::write(path, b"")?;
+                eitri::fs::write(path, b"")?;
             }
         }
         Ok(())

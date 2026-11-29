@@ -22,8 +22,6 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr browser-host --hub-fd 3 --ready-fd 4 --program P --dir D --web-port N [--max-message B]\n\
     \x20          [--headless-shell|--full]   (Chromium over a pipe for the hub; run by the sandbox only)\n\
     \x20      ratatoskr sandbox check [--json] [--tier full|reduced]   (does the job sandbox start here?)\n\
-    \x20      ratatoskr store migrate-check --db FILE --scratch DIR [--json]   (migrate a copy of work.db; counts only)\n\
-    \x20      ratatoskr store restore-pre7 [--yes]   (the hub stopped: work.db back from before schema 7)\n\
     \x20      ratatoskr graph export|import|backup|revert|excise|scrub|grants|sql|compact|proposed ...   (the store, from a terminal)\n\
     \x20      ratatoskr job propose PLAN [--repo DIR] [--budget USD] [--auto] [--json]   (plan runs, from a terminal)\n\
     \x20      ratatoskr job approve ID [--budget USD] | status [ID] | stop ID | resume ID [--budget USD]   [--json]\n\
@@ -141,8 +139,6 @@ pub enum Command {
     },
     /// `mcp-bridge`: an agent's stdio MCP server, copied to the hub (`crate::bridge`).
     McpBridge(BridgeArgs),
-    /// `store migrate-check` and `store restore-pre7` (`crate::store_cli`).
-    Store(StoreCommand),
     /// `graph …`: the store's commands, a client of the running hub (`crate::graph_cli`).
     Graph(crate::graph_cli::GraphCommand),
     /// `outside bind|unbind|list`: the user's bindings of outside agents, a client of the running hub
@@ -187,19 +183,6 @@ pub enum Command {
     },
     /// `recording lint DIR…`: the secret lint over recorded runs (`crate::recording_cli`).
     Recording(crate::recording_cli::RecordingCommand),
-}
-
-/// `store`'s subcommands.
-#[derive(Debug, PartialEq, Eq)]
-pub enum StoreCommand {
-    /// `migrate-check --db FILE --scratch DIR [--json]`: migrate a copy, print the counts.
-    MigrateCheck {
-        db: PathBuf,
-        scratch: PathBuf,
-        json: bool,
-    },
-    /// `restore-pre7 [--yes]`: the newest pre-migration copy back as work.db.
-    RestorePre7 { yes: bool },
 }
 
 /// `mcp-bridge`'s arguments.
@@ -470,7 +453,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
             }
         }
         "mcp-bridge" => mcp_bridge(&mut p).map(Command::McpBridge),
-        "store" => store(&mut p).map(Command::Store),
         "graph" => crate::graph_cli::parse(p.raw_args().map_err(e)?).map(Command::Graph),
         "outside" => crate::outside_cli::parse(p.raw_args().map_err(e)?).map(Command::Outside),
         "agents" => crate::agents_cli::parse(p.raw_args().map_err(e)?).map(Command::Agents),
@@ -619,55 +601,6 @@ fn embed_worker(p: &mut lexopt::Parser) -> villa::Result<crate::search::worker::
         idle_ms,
         test,
     })
-}
-
-/// `store migrate-check --db FILE --scratch DIR [--json]`, or `store restore-pre7 [--yes]`.
-fn store(p: &mut lexopt::Parser) -> villa::Result<StoreCommand> {
-    use lexopt::prelude::*;
-    let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
-    let sub = match p.next().map_err(e)? {
-        Some(Value(v)) => v.string().map_err(e)?,
-        Some(other) => return Err(villa::Error::invalid(other.unexpected().to_string())),
-        None => {
-            return Err(villa::Error::invalid(
-                "store needs a subcommand: migrate-check or restore-pre7",
-            ));
-        }
-    };
-    match sub.as_str() {
-        "migrate-check" => {
-            let (mut db, mut scratch, mut json) = (None, None, false);
-            while let Some(arg) = p.next().map_err(e)? {
-                match arg {
-                    Long("db") => db = Some(PathBuf::from(p.value().map_err(e)?)),
-                    Long("scratch") => scratch = Some(PathBuf::from(p.value().map_err(e)?)),
-                    Long("json") => json = true,
-                    other => return Err(villa::Error::invalid(other.unexpected().to_string())),
-                }
-            }
-            Ok(StoreCommand::MigrateCheck {
-                db: db
-                    .ok_or_else(|| villa::Error::invalid("store migrate-check needs --db FILE"))?,
-                scratch: scratch.ok_or_else(|| {
-                    villa::Error::invalid("store migrate-check needs --scratch DIR")
-                })?,
-                json,
-            })
-        }
-        "restore-pre7" => {
-            let mut yes = false;
-            while let Some(arg) = p.next().map_err(e)? {
-                match arg {
-                    Long("yes") => yes = true,
-                    other => return Err(villa::Error::invalid(other.unexpected().to_string())),
-                }
-            }
-            Ok(StoreCommand::RestorePre7 { yes })
-        }
-        other => Err(villa::Error::invalid(format!(
-            "unknown store subcommand {other:?}"
-        ))),
-    }
 }
 
 /// `sandbox check [--json] [--tier full|reduced]`, and with test-hooks `[--bwrap PATH]`.
@@ -883,43 +816,6 @@ mod tests {
 
     fn p(args: &[&str]) -> villa::Result<Command> {
         parse(args.iter().map(OsString::from))
-    }
-
-    #[test]
-    fn store_parses() {
-        assert_eq!(
-            p(&[
-                "store",
-                "migrate-check",
-                "--db",
-                "c/work.db",
-                "--scratch",
-                "c/s",
-                "--json"
-            ]),
-            Ok(Command::Store(StoreCommand::MigrateCheck {
-                db: PathBuf::from("c/work.db"),
-                scratch: PathBuf::from("c/s"),
-                json: true,
-            }))
-        );
-        assert_eq!(
-            p(&["store", "restore-pre7"]),
-            Ok(Command::Store(StoreCommand::RestorePre7 { yes: false }))
-        );
-        assert_eq!(
-            p(&["store", "restore-pre7", "--yes"]),
-            Ok(Command::Store(StoreCommand::RestorePre7 { yes: true }))
-        );
-        for bad in [
-            &["store"][..],
-            &["store", "migrate-check", "--db", "x"],
-            &["store", "migrate-check", "--scratch", "x"],
-            &["store", "restore-pre7", "--force"],
-            &["store", "vacuum"],
-        ] {
-            assert!(p(bad).is_err(), "{bad:?}");
-        }
     }
 
     #[test]

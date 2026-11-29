@@ -1,6 +1,6 @@
 {"scenario": "budget/raise-under-a-still-reached-ancestor", "requires": ["v1", "test-hooks"], "doc": "Spec G5: a worker in a job, idle once its task's first turn and the hub's one reminder turn (the nudge, which comes by itself within a tick) are over, reaches its own limit and the job pauses with one card (on the job, about the worker's scope). The plan's limit is then reached too (the job is paused already: no second card). Raising the worker's card with resume sets the worker's limit but resumes nothing: the job and the worker are named in held, by the plan. Then the worker's own limit is lowered again, the plan's raised, and job/resume runs the job while the worker, still over its own limit, stays paused."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--script\", \"$ROOT/w.txt\", \"--log\", \"$ROOT/w.log\"], provider = \"claude\" } }\nagents.routes = { implement = \"mock-claude\" }\n"}
 {"do": "write_file", "path": "$ROOT/p.md", "text": "# Plan\n\n**Repo:** $ROOT/repo\n\n### Task 1: Add the note\n\n**Role:** implement\n\nAdd note.txt.\n"}

@@ -198,7 +198,7 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
-            let err = &out.stderr;
+            let err = out.stderr_text();
             let last = err
                 .lines()
                 .rev()
@@ -477,19 +477,27 @@ mod tests {
             .unwrap()
         };
         let run = in_job(&["cargo", "--version"]);
-        let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), run.stderr);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            run.stderr_text()
+        );
         assert!(run.status.success(), "{said}");
         assert!(said.starts_with(&format!("cargo {ver}")), "{said}");
 
         // a configure asks brew where a package is: brew runs in the job, read-only (mise is installed, from Homebrew)
         let brew = in_job(&["brew", "--prefix", "--installed", "mise"]);
-        let said = format!("{}{}", String::from_utf8_lossy(&brew.stdout), brew.stderr);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&brew.stdout),
+            brew.stderr_text()
+        );
         assert!(brew.status.success(), "{said}");
         assert!(said.trim().ends_with("/opt/mise"), "{said}");
 
         // what needs the network or writes Homebrew fails loudly, naming the shim
         let install = in_job(&["brew", "install", "gmp"]);
-        let said = install.stderr;
+        let said = install.stderr_text();
         assert!(
             !install.status.success() && said.contains("brew shim"),
             "{said}"
@@ -498,7 +506,11 @@ mod tests {
         // the account's real home is out of reach: listing it fails (read only; nothing is written there)
         let real_home = std::env::var(stig::HOME_VAR).expect("the home variable");
         let ls = in_job(&["/bin/ls", &real_home]);
-        let said = format!("{}{}", String::from_utf8_lossy(&ls.stdout), ls.stderr);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&ls.stdout),
+            ls.stderr_text()
+        );
         assert!(
             !ls.status.success() && said.contains("Operation not permitted"),
             "{said}"
@@ -511,7 +523,7 @@ mod tests {
             let o = in_job(&["/bin/sh", "-c", script]);
             (
                 o.status.success(),
-                format!("{}{}", String::from_utf8_lossy(&o.stdout), o.stderr),
+                format!("{}{}", String::from_utf8_lossy(&o.stdout), o.stderr_text()),
             )
         };
         // from `/`, which nobody writes: this row's root is in the account's per-user folder, which a build writes, so

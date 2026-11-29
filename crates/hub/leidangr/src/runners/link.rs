@@ -341,7 +341,7 @@ pub(crate) async fn read_frame(rx: &mut BufReader<Reader>) -> std::io::Result<Op
 /// length after it.
 pub fn append_at(path: &Path, offset: u64, bytes: &[u8]) -> std::io::Result<u64> {
     use std::io::Write;
-    let mut f = crate::fsio::append(path, true)?;
+    let mut f = eitri::fs::append(path, true)?;
     let len = f.metadata()?.len();
     if offset > len {
         return Err(std::io::Error::new(

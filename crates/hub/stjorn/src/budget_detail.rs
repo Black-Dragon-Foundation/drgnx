@@ -311,19 +311,7 @@ pub struct ScheduleFacts {
     pub basis: Option<String>,
 }
 
-/// SECS as hours or minutes: `3 h`, `1.5 h`, `40 min`.
-fn span_text(secs: f64) -> String {
-    if secs >= 3600.0 {
-        let h = secs / 3600.0;
-        if (h - h.round()).abs() < 0.05 {
-            format!("{:.0} h", h.round())
-        } else {
-            format!("{h:.1} h")
-        }
-    } else {
-        format!("{:.0} min", (secs / 60.0).round())
-    }
-}
+use stund::span_hours as span_text;
 
 /// The Schedule section's lines for an item of KIND (`spec`, `plan`, `task`, …), the times in the zone OFFSET seconds
 /// east of UTC.

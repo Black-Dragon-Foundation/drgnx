@@ -33,7 +33,7 @@ impl Fx {
         std::os::unix::fs::symlink(b.join("realbin"), b.join("linkbin")).unwrap();
         std::os::unix::fs::symlink(b.join("real-data"), b.join("data-link")).unwrap();
         for f in ["agent.sock", "bin/ratatoskr"] {
-            crate::fsio::write(b.join(f), "x").unwrap();
+            eitri::fs::write(b.join(f), "x").unwrap();
         }
         Fx { _dir: dir, b }
     }
@@ -166,7 +166,7 @@ fn an_agent_cannot_write_the_trusted_folders_file() {
     let ctx = context_for(&fx.env(), Some(&fx.p("bin/ratatoskr")));
     let file = fx.p("home/.local/state/drgnx/trusted-folders.eld");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    crate::fsio::write(&file, "(:version 2 :folders ())\n").unwrap();
+    eitri::fs::write(&file, "(:version 2 :folders ())\n").unwrap();
     let spec = |write: PathBuf, chdir: PathBuf| Spec {
         read: vec![],
         write: vec![write],
@@ -209,12 +209,12 @@ fn an_agent_session_dir_reaches_nothing_else_beside_the_socket() {
     let ctx = context_for(&env, Some(&fx.p("bin/ratatoskr")));
     let socket = paths::socket_path(&env);
     let session = paths::make_session_dir(&env, &socket, "0123456789ab").unwrap();
-    crate::fsio::write(session.join(paths::SESSION_HUB_SOCKET), "").unwrap();
+    eitri::fs::write(session.join(paths::SESSION_HUB_SOCKET), "").unwrap();
     let stem = socket.file_stem().unwrap().to_string_lossy().into_owned();
     let backend_dir = socket.parent().unwrap().join(format!("{stem}.d"));
     let backend = backend_dir.join("backend.sock");
     paths::private_dir(&backend_dir).unwrap();
-    crate::fsio::write(&backend, "").unwrap();
+    eitri::fs::write(&backend, "").unwrap();
     assert!(!session.join("backend.sock").exists());
     assert!(!backend.starts_with(&session) && !session.starts_with(&backend_dir));
     let spec = |run: Option<Bind>, read: Vec<PathBuf>, sockets: Vec<PathBuf>| Spec {
@@ -353,7 +353,7 @@ fn to_draugr_maps_every_field() {
 fn browser(fx: &Fx) -> BrowserShape {
     let program = fx.p("chrome/headless_shell");
     fs::create_dir_all(program.parent().unwrap()).unwrap();
-    crate::fsio::write(&program, "#!/bin/sh\n").unwrap();
+    eitri::fs::write(&program, "#!/bin/sh\n").unwrap();
     let found = kanna::resolve::Found {
         path: program,
         kind: kanna::resolve::Kind::HeadlessShell,
@@ -425,7 +425,7 @@ fn lock_files_are_written_bound_or_refused() {
     )
     .unwrap_or_else(|r| panic!("refused: {r}"));
     assert_eq!(
-        crate::fsio::read_to_string(run.join("lock/policy.toml")).unwrap(),
+        eitri::fs::read_to_string(run.join("lock/policy.toml")).unwrap(),
         "a = 1\n"
     );
     let bind = built
@@ -436,10 +436,7 @@ fn lock_files_are_written_bound_or_refused() {
         .expect("bound at its path");
     assert_eq!(bind.mode, Mode::Ro);
     assert!(bind.source.starts_with(&scratch), "{bind:?}");
-    assert_eq!(
-        crate::fsio::read_to_string(&bind.source).unwrap(),
-        "b = 2\n"
-    );
+    assert_eq!(eitri::fs::read_to_string(&bind.source).unwrap(), "b = 2\n");
     let refused = session_spec(
         &env,
         &ctx,
@@ -465,7 +462,7 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
     fs::create_dir_all(fx.p("wt")).unwrap();
     let bin = fx.p("hub/drgnx-key");
     fs::create_dir_all(bin.parent().unwrap()).unwrap();
-    crate::fsio::write(&bin, "x").unwrap();
+    eitri::fs::write(&bin, "x").unwrap();
     let env = fx.env();
     let ctx = context_for(&env, None);
     let run = paths::session_dir(&env, &paths::socket_path(&env), "S4").unwrap();
@@ -604,7 +601,7 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
         .expect("bound at its path");
     assert_eq!(bind.mode, Mode::Ro);
     assert_eq!(
-        crate::fsio::read_to_string(&bind.source).unwrap(),
+        eitri::fs::read_to_string(&bind.source).unwrap(),
         "default_yolo = false\n"
     );
     // no write grant covers it, and the home's own state folders are the only writes there
@@ -779,8 +776,8 @@ fn a_one_shot_run_removes_only_the_stubs_it_made() {
     fs::create_dir_all(&scratch).unwrap();
     fs::create_dir_all(&wt).unwrap();
     // the session's launch pinned `.envrc`
-    crate::fsio::write(wt.join(".envrc"), "").unwrap();
-    crate::fsio::write(
+    eitri::fs::write(wt.join(".envrc"), "").unwrap();
+    eitri::fs::write(
         stubs_file(&scratch),
         format!("{}\n", wt.join(".envrc").display()),
     )
@@ -797,16 +794,16 @@ fn a_one_shot_run_removes_only_the_stubs_it_made() {
     )
     .unwrap();
     assert_eq!(made, [wt.join("mise.toml"), wt.join(".claude")]);
-    let mut list = crate::fsio::read_to_string(stubs_file(&scratch)).unwrap();
+    let mut list = eitri::fs::read_to_string(stubs_file(&scratch)).unwrap();
     for p in &made {
         list.push_str(&format!("{}\n", p.display()));
     }
-    crate::fsio::write(stubs_file(&scratch), list).unwrap();
+    eitri::fs::write(stubs_file(&scratch), list).unwrap();
     remove_stubs_since(&scratch, &wt, mark);
     assert!(!wt.join("mise.toml").exists() && !wt.join(".claude").exists());
     assert!(wt.join(".envrc").is_file(), "the session's own stub stays");
     assert_eq!(
-        crate::fsio::read_to_string(stubs_file(&scratch)).unwrap(),
+        eitri::fs::read_to_string(stubs_file(&scratch)).unwrap(),
         format!("{}\n", wt.join(".envrc").display())
     );
     // the session's end removes its own as before
@@ -822,7 +819,7 @@ fn a_job_removes_the_stubs_its_launch_made() {
     let fx = Fx::new();
     let wt = fx.p("wt");
     fs::create_dir_all(&wt).unwrap();
-    crate::fsio::write(wt.join(".envrc"), "export A=1\n").unwrap();
+    eitri::fs::write(wt.join(".envrc"), "export A=1\n").unwrap();
     let protected: Vec<PathBuf> = [".envrc", "mise.toml", ".claude", ".codex"]
         .iter()
         .map(|p| wt.join(p))
@@ -834,7 +831,7 @@ fn a_job_removes_the_stubs_its_launch_made() {
         made,
         [wt.join("mise.toml"), wt.join(".claude"), wt.join(".codex")]
     );
-    crate::fsio::write(wt.join(".codex").join("x"), "").unwrap();
+    eitri::fs::write(wt.join(".codex").join("x"), "").unwrap();
     remove_made(&list);
     assert!(!wt.join("mise.toml").exists() && !wt.join(".claude").exists());
     assert!(
@@ -842,7 +839,7 @@ fn a_job_removes_the_stubs_its_launch_made() {
         "a folder written meanwhile stays"
     );
     assert_eq!(
-        crate::fsio::read_to_string(wt.join(".envrc")).unwrap(),
+        eitri::fs::read_to_string(wt.join(".envrc")).unwrap(),
         "export A=1\n"
     );
     assert!(!list.exists());
@@ -921,11 +918,11 @@ fn past_fixture(fx: &Fx, sid: &str) -> (PathBuf, PathBuf, SessionShape, PathBuf)
     let dir = fx.p("home/.claude");
     let project = las::claude_project(&dir, &fx.p("home/proj")).unwrap();
     fs::create_dir_all(project.join("A/subagents")).unwrap();
-    crate::fsio::write(project.join("A.jsonl"), "{\"a\":1}\n").unwrap();
-    crate::fsio::write(project.join("B.jsonl"), "{\"b\":1}\n").unwrap();
-    crate::fsio::write(project.join("A/subagents/agent-1.jsonl"), "{\"s\":1}\n").unwrap();
+    eitri::fs::write(project.join("A.jsonl"), "{\"a\":1}\n").unwrap();
+    eitri::fs::write(project.join("B.jsonl"), "{\"b\":1}\n").unwrap();
+    eitri::fs::write(project.join("A/subagents/agent-1.jsonl"), "{\"s\":1}\n").unwrap();
     fs::create_dir_all(dir.join("projects/-other")).unwrap();
-    crate::fsio::write(dir.join("projects/-other/C.jsonl"), "{\"c\":1}\n").unwrap();
+    eitri::fs::write(dir.join("projects/-other/C.jsonl"), "{\"c\":1}\n").unwrap();
     let shape = SessionShape {
         sid: sid.into(),
         cwd: fx.p("home/proj"),
@@ -998,11 +995,11 @@ fn a_resume_on_a_copy_writes_only_the_jails_own_folder() {
         login_grants(&dir, &shape, &scratch, Target::LinuxBwrap).unwrap_or_else(|r| panic!("{r}"));
     let own = scratch.join("claude-project");
     assert_eq!(
-        crate::fsio::read_to_string(own.join("A.jsonl")).unwrap(),
+        eitri::fs::read_to_string(own.join("A.jsonl")).unwrap(),
         "{\"a\":1}\n"
     );
     assert_eq!(
-        crate::fsio::read_to_string(own.join("A/subagents/agent-1.jsonl")).unwrap(),
+        eitri::fs::read_to_string(own.join("A/subagents/agent-1.jsonl")).unwrap(),
         "{\"s\":1}\n"
     );
     assert!(!own.join("B.jsonl").exists());
@@ -1062,7 +1059,7 @@ fn a_link_or_a_file_outside_the_clis_folder_is_never_granted() {
         runstav::methods::past::PastRoute::Original,
     );
     assert!(login_grants(&dir, &shape, &scratch, Target::LinuxBwrap).is_err());
-    crate::fsio::write(fx.p("home/proj/x.jsonl"), "{}\n").unwrap();
+    eitri::fs::write(fx.p("home/proj/x.jsonl"), "{}\n").unwrap();
     grant_past(
         "P3",
         &dir,
@@ -1162,15 +1159,15 @@ exit $fail"#,
     );
     // outside: the one file changed, nothing else of the real folder
     assert_eq!(
-        crate::fsio::read_to_string(project.join("A.jsonl")).unwrap(),
+        eitri::fs::read_to_string(project.join("A.jsonl")).unwrap(),
         "{\"a\":1}\n{\"more\":1}\n"
     );
     assert_eq!(
-        crate::fsio::read_to_string(project.join("B.jsonl")).unwrap(),
+        eitri::fs::read_to_string(project.join("B.jsonl")).unwrap(),
         "{\"b\":1}\n"
     );
     assert_eq!(
-        crate::fsio::read_to_string(project.join("A/subagents/agent-1.jsonl")).unwrap(),
+        eitri::fs::read_to_string(project.join("A/subagents/agent-1.jsonl")).unwrap(),
         "{\"s\":1}\n"
     );
     let mut names: Vec<_> = fs::read_dir(&project)

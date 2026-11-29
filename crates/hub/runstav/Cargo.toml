@@ -23,6 +23,7 @@ rustix.workspace = true
 secrecy.workspace = true
 zeroize.workspace = true
 villa.workspace = true
+tidindi = { path = "../../std/tidindi", version = "0.1.0" }
 stig.workspace = true
 eitri.workspace = true
 hulda.workspace = true

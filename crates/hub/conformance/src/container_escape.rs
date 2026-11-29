@@ -64,7 +64,7 @@ mod tests {
         sorted.sort();
         assert_eq!(have, sorted);
         for name in want {
-            let text = stofn::fsio::read_to_string(dir.join(format!("{name}.jsonl"))).unwrap();
+            let text = eitri::fs::read_to_string(dir.join(format!("{name}.jsonl"))).unwrap();
             let s = parse(&text).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert_eq!(s.name, format!("container-escape/{name}"));
             assert!(s.requires.iter().any(|r| r == "podman"), "{name}");

@@ -1,6 +1,6 @@
 {"scenario": "panel/tool-output-pages", "requires": ["v1", "test-hooks"], "doc": "A tool call prints 600000 bytes. The editor that subscribed to the session's entries gets the tool entry with the head and tail of the output and its whole size (outputBytes), and pages the output with agents/tool-output: an answer is at most 256 KiB and says truncated when it holds less than was asked, the last page does not, a range past the end is empty, and a call that does not exist is refused."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h"}

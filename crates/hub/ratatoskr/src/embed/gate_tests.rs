@@ -30,7 +30,7 @@ impl Mock {
     /// `ratatoskr-mock llm` with SCRIPT (the answers), logging to a file in DIR.
     fn start(dir: &Path, script: &Value) -> Mock {
         let file = dir.join("script.json");
-        crate::fsio::write(&file, script.to_string()).unwrap();
+        eitri::fs::write(&file, script.to_string()).unwrap();
         let log = dir.join("mock.log");
         let mut child =
             crate::proc::Command::new(skuld::workspace_bin_built("domr", "ratatoskr-mock", None))
@@ -61,7 +61,7 @@ impl Mock {
 
     /// The texts of each request that reached `/embed`, in order.
     fn requests(&self) -> Vec<Vec<String>> {
-        let text = crate::fsio::read_to_string(&self.log).unwrap_or_default();
+        let text = eitri::fs::read_to_string(&self.log).unwrap_or_default();
         text.lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter_map(|v| v.get("request").cloned())
@@ -233,7 +233,7 @@ fn a_denied_source_is_never_sent() {
         let sent = mock.requests();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0], ["fine one", "fine two"]);
-        let log = crate::fsio::read_to_string(&mock.log).unwrap();
+        let log = eitri::fs::read_to_string(&mock.log).unwrap();
         assert!(!log.contains(&canary), "a denied text reached the provider");
         assert_eq!(vectors(&db).await, 2);
     })

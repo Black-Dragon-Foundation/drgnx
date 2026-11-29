@@ -183,7 +183,7 @@ fn block_sigterm() -> libc::sigset_t {
 }
 
 fn read_jsonl(path: &Path) -> Vec<Value> {
-    stofn::fsio::read_to_string(path)
+    eitri::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -563,7 +563,7 @@ impl Replay {
                 }
             }
         }
-        for gone in stofn::fsio::read_to_string(from.join("deleted.txt"))
+        for gone in eitri::fs::read_to_string(from.join("deleted.txt"))
             .unwrap_or_default()
             .lines()
             .filter(|l| !l.is_empty())

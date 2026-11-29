@@ -387,7 +387,7 @@ fn with_runner_logs(r: &serde_json::Value) -> String {
 
 /// The hub's copy of job ID's log.
 fn hub_log(dir: &Path, id: &str) -> String {
-    ratatoskr::fsio::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
+    eitri::fs::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
 }
 
 /// The sha256 of V as `sha256sum` prints it.

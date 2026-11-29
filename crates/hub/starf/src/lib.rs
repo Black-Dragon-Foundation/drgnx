@@ -12,7 +12,7 @@
 use eykt::clock;
 use leidangr::runners;
 use stjorn::{graph, hook_points, runner};
-use stofn::{fsio, proc};
+use stofn::proc;
 use vitni::coord;
 
 mod dispatch {

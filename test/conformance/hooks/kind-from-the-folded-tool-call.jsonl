@@ -1,6 +1,6 @@
 {"scenario": "hooks/kind-from-the-folded-tool-call", "requires": ["v1", "test-hooks"], "doc": "[C] Kimi Code and DeepSeek Harness send a permission request with no `kind`. The seam takes it from the session's folded `tool_call` of the same id, so a rule on `read` sees the step and refuses it; and DeepSeek Harness's snake-case `grep`, reported as `other`, reaches a rule on `search` by its name."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"allow\" }, { action = \"code.read\", column = { role = \"worker\" }, verdict = \"allow\" }] }\n"}
 {"do": "start", "hub": "h"}

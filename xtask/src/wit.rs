@@ -376,7 +376,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
             }
         }
     }
-    let new_src = stofn::fsio::read_to_string(root.join(WIT_PATH))
+    let new_src = eitri::fs::read_to_string(root.join(WIT_PATH))
         .map_err(|e| villa::Error::from(e).with_detail(WIT_PATH))?;
     surface(&new_src).map_err(villa::Error::invalid)?;
     let base = match base {

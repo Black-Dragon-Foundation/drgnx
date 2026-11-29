@@ -25,14 +25,14 @@ fn git(dir: &Path, args: &[&str]) {
 fn repo(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
-    stofn::fsio::write(dir.join("a.txt"), "a").unwrap();
+    eitri::fs::write(dir.join("a.txt"), "a").unwrap();
     git(dir, &["add", "."]);
     git(dir, &["commit", "-q", "-m", "one"]);
 }
 
 fn project_file(worktree: &Path, text: &str) {
     std::fs::create_dir_all(worktree.join(".drgnx")).unwrap();
-    stofn::fsio::write(worktree.join(".drgnx/settings.toml"), text).unwrap();
+    eitri::fs::write(worktree.join(".drgnx/settings.toml"), text).unwrap();
 }
 
 /// A hub config folder with its `runtime.db`, and the settings opened over it.
@@ -170,7 +170,7 @@ fn every_denied_key_is_on_norns_agent_deny_list() {
 fn a_repository_file_cannot_set_a_trust_key() {
     let h = hub();
     let user = h.dir.path().join("settings.toml");
-    stofn::fsio::write(&user, "agents.default = \"mine\"\n").unwrap();
+    eitri::fs::write(&user, "agents.default = \"mine\"\n").unwrap();
     std::fs::set_permissions(&user, std::fs::Permissions::from_mode(0o600)).unwrap();
     saman::block_on_current(h.s.refresh());
     let work = tempfile::tempdir().unwrap();

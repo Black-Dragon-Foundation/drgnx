@@ -1,6 +1,6 @@
 {"scenario": "view-model/resync-after-gap", "requires": ["v1", "test-hooks"], "doc": "An editor whose replica cannot take a model (a gap) asks view/resync with model: the answer is a view-model reset of what the hub last sent, the next version (base the one before), the same model as the subscribe's reset; a resync of a view with no model sends nothing. Pattern B: each answer and event is the gate."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

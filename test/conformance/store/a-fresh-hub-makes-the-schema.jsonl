@@ -1,0 +1,11 @@
+{"scenario": "store/a-fresh-hub-makes-the-schema", "requires": ["v1"], "doc": "No work.db: the hub makes one whole (0600, with an instance of its own and no reset note), and a write goes through at once."}
+{"do": "start", "hub": "h"}
+{"do": "file", "path": "$DATA/work.db", "mode": "600"}
+{"do": "sql_expect", "sql": "select key from kv where key in ('schema', 'instance', 'reset') order by key", "rows": [["instance"], ["schema"]]}
+{"do": "sql_expect", "sql": "select count(*) from entity", "rows": [[0]]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "events/add", "params": {"kind": "comment", "summary": "first"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"schema": "$capture:schema", "store": {"schema": "$schema", "writer": "ready", "instance": "$string", "reset": "$absent", "failed": "$absent"}}}}
+{"do": "sql_expect", "sql": "select cast(value as integer) from kv where key = 'schema'", "rows": [["$schema"]]}

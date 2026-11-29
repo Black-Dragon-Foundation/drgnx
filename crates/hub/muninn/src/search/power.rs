@@ -47,7 +47,7 @@ pub fn sysfs_on_battery(root: &Path) -> bool {
         return false;
     };
     // `class/power_supply/NAME` is a link into the device tree
-    let read = |p: &Path| crate::fsio::read_sys_to_string(root, p).unwrap_or_default();
+    let read = |p: &Path| eitri::fs::read_sys_to_string(root, p).unwrap_or_default();
     let (mut mains, mut online) = (false, false);
     for e in entries.flatten() {
         let dir = e.path();
@@ -73,9 +73,9 @@ mod tests {
     fn supply(root: &Path, name: &str, ty: &str, online: Option<&str>) {
         let d = root.join("class/power_supply").join(name);
         std::fs::create_dir_all(&d).unwrap();
-        crate::fsio::write(d.join("type"), format!("{ty}\n")).unwrap();
+        eitri::fs::write(d.join("type"), format!("{ty}\n")).unwrap();
         if let Some(o) = online {
-            crate::fsio::write(d.join("online"), format!("{o}\n")).unwrap();
+            eitri::fs::write(d.join("online"), format!("{o}\n")).unwrap();
         }
     }
 
@@ -100,8 +100,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let real = root.path().join("devices/ACPI:00/AC");
         std::fs::create_dir_all(&real).unwrap();
-        crate::fsio::write(real.join("type"), "Mains\n").unwrap();
-        crate::fsio::write(real.join("online"), "0\n").unwrap();
+        eitri::fs::write(real.join("type"), "Mains\n").unwrap();
+        eitri::fs::write(real.join("online"), "0\n").unwrap();
         std::fs::create_dir_all(root.path().join("class/power_supply")).unwrap();
         std::os::unix::fs::symlink(&real, root.path().join("class/power_supply/AC")).unwrap();
         assert!(sysfs_on_battery(root.path()));

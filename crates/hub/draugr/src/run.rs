@@ -14,8 +14,15 @@ use crate::spawn::{Spec, spawn};
 pub struct Output {
     pub status: ExitStatus,
     pub stdout: Vec<u8>,
-    /// The tail of its stderr ([`crate::spawn::STDERR_TAIL_CHARS`] characters).
-    pub stderr: String,
+    /// The tail of its stderr ([`crate::spawn::STDERR_TAIL_CHARS`] characters), as bytes.
+    pub stderr: Vec<u8>,
+}
+
+impl Output {
+    /// The stderr tail as text (invalid UTF-8 replaced).
+    pub fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).into_owned()
+    }
 }
 
 /// Start SPEC and wait for it on this thread: its stdout is read to the end, and once DEADLINE has passed on the
@@ -81,7 +88,7 @@ fn run_here(spec: Spec, input: Vec<u8>, deadline: Duration) -> io::Result<Output
         Ok(Output {
             status,
             stdout: bytes?,
-            stderr: child.stderr_tail(),
+            stderr: child.stderr_tail().into_bytes(),
         })
     })
 }
@@ -110,7 +117,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.stdout, b"out\n");
-        assert_eq!(out.stderr.trim(), "err");
+        assert_eq!(out.stderr_text().trim(), "err");
         assert_eq!(out.status.code(), Some(3));
     }
 

@@ -294,7 +294,7 @@ fn has_tasks(text: &str) -> bool {
 fn classify(file: &Path, root: &Path) -> Option<RecordKind> {
     match candidate(file, root)? {
         RecordKind::Plans => {
-            let text = crate::fsio::read_to_string(file).ok()?;
+            let text = eitri::fs::read_to_string(file).ok()?;
             has_tasks(&text).then_some(RecordKind::Plans)
         }
         kind => Some(kind),
@@ -382,20 +382,8 @@ fn walk_scan(
     }
 }
 
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
 fn today(at: f64) -> String {
-    let (y, m, d) = civil((at / 86_400.0).floor() as i64);
+    let (y, m, d) = stund::civil_from_days((at / 86_400.0).floor() as i64);
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -546,7 +534,7 @@ async fn import_one(
     back: bool,
     meta: TxMeta,
 ) -> Result<ImportedFile, Error> {
-    let text = crate::fsio::read_to_string(&f.path)
+    let text = eitri::fs::read_to_string(&f.path)
         .map_err(|e| err(format!("{}: {e}", f.path.display())))?;
     let doc: AnyDoc = import::parse(f.parse, view::strip_header(&text))
         .ok_or_else(|| err("unknown record kind"))?;
@@ -669,7 +657,7 @@ fn kind_in(ps: &[Piece]) -> Option<RecordKind> {
         .find_map(|p| p.data["records"]["kind"].as_str().and_then(kind_of))
 }
 
-pub use stofn::fsio::write_atomic;
+pub use eitri::fs::write_atomic;
 
 /// What the records tell the editors (a mirror's moves are `mirror-state`, the worker's).
 #[derive(Debug, Clone, PartialEq)]
@@ -934,7 +922,7 @@ impl Mirrors {
             return Ok(0);
         };
         // a missing file retires nothing: its records stay until the project forgets them
-        let Ok(raw) = crate::fsio::read_to_string(path) else {
+        let Ok(raw) = eitri::fs::read_to_string(path) else {
             return Ok(0);
         };
         let a = structure::apply_text_as(db, path, kind, &raw, meta())
@@ -970,7 +958,7 @@ fn is_sdd_progress(path: &Path) -> bool {
 /// its ancestors (the repository, or the nearest folder holding `docs/`: the first that exists), never to the scanning
 /// process's folder.  None when it names none that exists.
 fn sdd_plan_named_by(ledger: &Path) -> Option<PathBuf> {
-    let text = crate::fsio::read_to_string(ledger).ok()?;
+    let text = eitri::fs::read_to_string(ledger).ok()?;
     let name = text.lines().next()?.strip_prefix(SDD_FIRST)?.trim();
     if name.is_empty() {
         return None;
@@ -1070,7 +1058,7 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
         // a plan with no ledger now: what a ledger that went said of its tasks goes with it
         return clear_ledger_marks(db, path).await;
     };
-    let marks = crate::fsio::read_to_string(&ledger)
+    let marks = eitri::fs::read_to_string(&ledger)
         .map(|t| saga::ledger::done_marks(&t))
         .unwrap_or_default();
     let file = ledger.to_string_lossy().into_owned();
@@ -1124,7 +1112,7 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
     ledger_rulings(db, &plan, &ledger, &tasks).await?;
     // git is asked again only when the ledger or the plan's task numbers changed since the last time
     let stamp = {
-        let text = crate::fsio::read_to_string(&ledger).unwrap_or_default();
+        let text = eitri::fs::read_to_string(&ledger).unwrap_or_default();
         let ids: Vec<String> = tasks
             .iter()
             .map(|t| format!("{}:{}", t.n, t.data["number"].as_str().unwrap_or("")))
@@ -1160,7 +1148,7 @@ async fn ledger_commit_links(
     // a link has one source: when this ledger stopped naming a commit another ledger of the plan still names, that
     // ledger's link is made again (a commit two ledgers name stays when either goes)
     for other in other_ledgers(plan, ledger) {
-        let text = crate::fsio::read_to_string(&other).unwrap_or_default();
+        let text = eitri::fs::read_to_string(&other).unwrap_or_default();
         ledger_commits(db, plan, &other, &saga::ledger::done_marks(&text), tasks).await?;
     }
     kv_put(db, vec![(key, Some(stamp))]).await
@@ -1182,7 +1170,7 @@ fn other_ledgers(plan: &Path, ledger: &Path) -> Vec<PathBuf> {
 /// The spec a plan's `**Spec:** \`path\`` line names: the file `path` is, seen from the plan's folder or one of its
 /// ancestors (the root, a repository, the folder holding `docs/`): the first that exists (`drgnx-work--resolve`).
 fn plan_spec_of(plan: &Path) -> Option<PathBuf> {
-    let text = crate::fsio::read_to_string(plan).ok()?;
+    let text = eitri::fs::read_to_string(plan).ok()?;
     let line = text
         .lines()
         .find(|l| l.trim_start().starts_with("**Spec:**"))?;
@@ -1271,7 +1259,7 @@ async fn board_plan_links(db: &CoordDb, path: &Path) -> Result<(), Error> {
     if path.extension().and_then(|e| e.to_str()) != Some("org") {
         return Ok(());
     }
-    let Ok(text) = crate::fsio::read_to_string(path) else {
+    let Ok(text) = eitri::fs::read_to_string(path) else {
         return Ok(());
     };
     let doc = saga::org::parse(&text);
@@ -1542,7 +1530,7 @@ async fn ledger_rulings(
     tasks: &[Piece],
 ) -> Result<(), Error> {
     let file = ledger.to_string_lossy().into_owned();
-    let text = crate::fsio::read_to_string(ledger).unwrap_or_default();
+    let text = eitri::fs::read_to_string(ledger).unwrap_or_default();
     let re =
         regex::Regex::new(r"^(?:Task ([0-9]+)[^:]*: )?Ruling: (.*)$").expect("a fixed pattern");
     let wanted: Vec<(usize, Option<String>, String)> = text
@@ -2284,7 +2272,7 @@ pub async fn import_core(
 fn status_warnings(found: &[Found]) -> Vec<String> {
     let mut out = Vec::new();
     for f in found.iter().filter(|f| f.kind == RecordKind::Plans) {
-        let Ok(text) = crate::fsio::read_to_string(&f.path) else {
+        let Ok(text) = eitri::fs::read_to_string(&f.path) else {
             continue;
         };
         for (task, word) in status::unknown_status_words(&text) {
@@ -2333,7 +2321,7 @@ pub async fn status_core(
     }
     let mut out = Vec::new();
     for (path, kind, entity) in by_file {
-        let now = crate::fsio::read_to_string(&path)
+        let now = eitri::fs::read_to_string(&path)
             .ok()
             .map(|t| view::digest(&t));
         let (hash, changed, conflicts) =
@@ -2922,7 +2910,7 @@ pub mod fixture {
         for (rel, text) in FILES {
             let p = root.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            crate::fsio::write(p, text).unwrap();
+            eitri::fs::write(p, text).unwrap();
         }
         let db = CoordDb::spawn(dir.path().join("work.db"));
         let config = dir.path().join("config");

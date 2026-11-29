@@ -1,6 +1,6 @@
 {"scenario": "work/effects-of-a-plan-edit", "requires": ["v1", "test-hooks"], "doc": "review/effects on a plan edit: a run of the plan has Task 1 running (its mock agent stays silent) and Task 2 queued behind it. The plan file is edited against its committed text: Task 1's brief changes and Task 2 is removed. The answer, task by task: Task 1 is running and its brief changes; Task 2 is queued and would not start. A from that is no git blob id is refused."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "write_file", "path": "$ROOT/w.txt", "text": "silent 120\n"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--script\", \"$ROOT/w.txt\", \"--log\", \"$ROOT/w.log\"], provider = \"claude\" } }\nagents.routes = { implement = \"mock-claude\" }\n"}
 {"do": "write_file", "path": "$ROOT/repo/p.md", "text": "# Plan\n\n**Repo:** $ROOT/repo\n\n### Task 1: Add the note\n\n**Role:** implement\n\nAdd note.txt.\n\n### Task 2: Test the note\n\n**Role:** implement\n\n**Depends:** Task 1\n\nTest note.txt.\n"}

@@ -16,7 +16,7 @@
 {"do": "sql_expect", "sql": "select count(*) from entity where title = 'CANARY9bReadingQx71'", "rows": [[1]]}
 {"do": "write_file", "path": "$DATA/backup/work-pre7-19990101.db", "text": "an old copy: CANARY9bReadingQx71"}
 {"do": "write_file", "path": "$CONFIG/personal-notes-allow.json", "json": {"version": 1, "paths": []}, "mode": "0600"}
-{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"id": "privacy-opt-ins", "text": "personal-file opt-ins changed: +0 / −1; 1 excised"}}, "within_ms": 10000}
+{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"key": "privacy-opt-ins", "text": "personal-file opt-ins changed: +0 / −1; 1 excised"}}, "within_ms": 10000}
 {"do": "sql_expect", "sql": "select (select count(*) from entity where coalesce(title, '') || coalesce(data, '') like '%CANARY9b%') + (select count(*) from entity_hist where coalesce(title, '') || coalesce(data, '') like '%CANARY9b%')", "rows": [[0]]}
 {"do": "sql_expect", "sql": "select count(*) from entity where kind = 'todo' and retired_tx is null", "rows": [[1]]}
 {"do": "sql_expect", "sql": "select count(*) from event where kind = 'status' and summary = 'personal-file opt-ins changed: +0 / −1; 1 excised' and data not like '%reading%'", "rows": [[1]]}
@@ -27,7 +27,7 @@
 {"do": "file", "path": "$DATA/backup/work-pre7-19990101.db", "exists": false}
 {"do": "file", "path": "$DATA/work.db", "exists": true}
 {"do": "write_file", "path": "$CONFIG/personal-notes-allow.json", "json": {"version": 1, "paths": ["$HOME/org/notes.org"]}, "mode": "0600"}
-{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"id": "privacy-opt-ins", "text": "personal-file opt-ins changed: +0 / −0; 1 ignored"}}, "within_ms": 10000}
+{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"key": "privacy-opt-ins", "text": "personal-file opt-ins changed: +0 / −0; 1 ignored"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "graph/put-parsed", "params": {"sources": [{"source": {"kind": "spec", "path": "$HOME/org/notes.org"}, "mtime": 3.0, "entities": [{"id": "spec:$HOME/org/notes.org", "kind": "spec", "title": "CANARY9bNotesZz4k", "data": {"path": "$HOME/org/notes.org", "line": 1}}]}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"changed": 0, "refused": [{"source": {"kind": "spec", "path": "$HOME/org/notes.org"}, "why": "personal notes are never stored"}]}}}
 {"do": "sql_expect", "sql": "select count(*) from entity where id like '%notes.org%' or title like '%CANARY9bNotes%'", "rows": [[0]]}

@@ -32,7 +32,7 @@ fn put(path: &Path, text: &str) -> villa::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
-    ratatoskr::fsio::write(path, text).map_err(io)
+    eitri::fs::write(path, text).map_err(io)
 }
 
 /// TEXT padded with prose to about BYTES.
@@ -140,7 +140,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 
 /// The process's peak resident set, KiB (`VmHWM`).
 fn peak_rss_kib() -> f64 {
-    ratatoskr::fsio::read_to_string("/proc/self/status")
+    eitri::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {
             s.lines()

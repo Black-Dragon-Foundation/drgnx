@@ -756,11 +756,11 @@ fn write_ended_logs(
         {
             continue;
         }
-        let Some(bytes) = st.log.as_ref().and_then(|l| crate::fsio::read(l).ok()) else {
+        let Some(bytes) = st.log.as_ref().and_then(|l| eitri::fs::read(l).ok()) else {
             continue;
         };
         std::fs::create_dir_all(out)?;
-        crate::fsio::write(out.join(format!("{}.log", st.stage)), bytes)?;
+        eitri::fs::write(out.join(format!("{}.log", st.stage)), bytes)?;
         written.push(st.stage.clone());
     }
     Ok(())
@@ -1045,11 +1045,11 @@ fn follow_check(
         if let Some(log) = &st.log
             && let Ok(bytes) = std::fs::read(log)
         {
-            crate::fsio::write(out.join(format!("{}.log", st.stage)), bytes)?;
+            eitri::fs::write(out.join(format!("{}.log", st.stage)), bytes)?;
         }
     }
     let (summary, code) = summary_of(&state);
-    crate::fsio::write(out.join("summary.txt"), &summary)?;
+    eitri::fs::write(out.join("summary.txt"), &summary)?;
     annall::out_text(&summary);
     say(&format!("check {tag}: {}", out.display()));
     Ok(code)
@@ -1090,7 +1090,7 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
     match &cmd.sub {
         Sub::PackLint { file } => {
             let path = cwd.join(file);
-            let text = match crate::fsio::read_to_string(&path) {
+            let text = match eitri::fs::read_to_string(&path) {
                 Ok(t) => t,
                 Err(e) => return fail(&path.display().to_string(), e),
             };
@@ -1396,7 +1396,7 @@ fn pack_show_cmd(cwd: &Path, worktree: Option<&Path>, overlay: Option<&Path>, js
         }
     }
     fn read_opt(p: &Path) -> villa::Result<Option<String>> {
-        match crate::fsio::read_to_string(p) {
+        match eitri::fs::read_to_string(p) {
             Ok(t) => Ok(Some(t)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
@@ -1625,7 +1625,7 @@ mod tests {
     fn a_red_stages_log_is_in_out_while_the_check_goes_on() {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("build-log");
-        crate::fsio::write(&log, "error: failed to write /work/Cargo.lock\n").unwrap();
+        eitri::fs::write(&log, "error: failed to write /work/Cargo.lock\n").unwrap();
         let mut s = state(&[("build", "fail", Some("101")), ("lint", "queued", None)]);
         s.done = false;
         s.stages[0].log = Some(log.display().to_string());
@@ -1633,7 +1633,7 @@ mod tests {
         let out = d.path().join("out");
         let mut written = vec![];
         write_ended_logs(&s, &out, &mut written).unwrap();
-        let got = crate::fsio::read_to_string(out.join("build.log")).unwrap_or_default();
+        let got = eitri::fs::read_to_string(out.join("build.log")).unwrap_or_default();
         assert!(got.contains("Cargo.lock"), "the red stage's log: {got:?}");
         assert!(
             !out.join("lint.log").exists(),
@@ -2140,7 +2140,7 @@ lane = "timing"
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
-        crate::fsio::write(repo.join("a.txt"), "a").unwrap();
+        eitri::fs::write(repo.join("a.txt"), "a").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "one"]);
         let clean = dir.path().join("clean");
@@ -2153,7 +2153,7 @@ lane = "timing"
             &repo,
             &["worktree", "add", "-q", "-b", "d", dirty.to_str().unwrap()],
         );
-        crate::fsio::write(dirty.join("new.txt"), "unsaved").unwrap();
+        eitri::fs::write(dirty.join("new.txt"), "unsaved").unwrap();
         let e = remove_worktree(&dirty).unwrap_err().to_string();
         assert!(
             dirty.join("new.txt").exists(),

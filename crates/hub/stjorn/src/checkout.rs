@@ -31,9 +31,9 @@ fn top_and_main(file: &Path) -> Option<(PathBuf, PathBuf)> {
                 dotgit
             } else {
                 // a linked worktree (or a submodule): `gitdir: DIR`, whose `commondir` names the shared one
-                let text = crate::fsio::read_to_string(&dotgit).ok()?;
+                let text = eitri::fs::read_to_string(&dotgit).ok()?;
                 let gitdir = dir.join(text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim());
-                match crate::fsio::read_to_string(gitdir.join("commondir")) {
+                match eitri::fs::read_to_string(gitdir.join("commondir")) {
                     Ok(c) => gitdir.join(c.trim()),
                     Err(_) => gitdir,
                 }

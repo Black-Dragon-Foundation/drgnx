@@ -36,13 +36,13 @@ fn repo(dir: &Path) -> (PathBuf, String) {
     let r = dir.join("repo");
     std::fs::create_dir_all(&r).unwrap();
     git(&r, &["init", "-q", "-b", "main"]);
-    crate::fsio::write(r.join("a.txt"), "a\n").unwrap();
+    eitri::fs::write(r.join("a.txt"), "a\n").unwrap();
     git(&r, &["add", "-A"]);
     git(&r, &["commit", "-q", "-m", "one"]);
     git(&r, &["branch", "rel/0.1.0"]);
     git(&r, &["branch", "next"]);
     git(&r, &["checkout", "-q", "-b", "task/a"]);
-    crate::fsio::write(r.join("b.txt"), "b\n").unwrap();
+    eitri::fs::write(r.join("b.txt"), "b\n").unwrap();
     git(&r, &["add", "-A"]);
     git(&r, &["commit", "-q", "-m", "two"]);
     let head = git(&r, &["rev-parse", "HEAD"]);
@@ -226,11 +226,11 @@ fn the_ref_watcher_refreshes_lane_head() {
             })
             .await
             .unwrap();
-        crate::fsio::write(r.join("c.txt"), "c\n").unwrap();
+        eitri::fs::write(r.join("c.txt"), "c\n").unwrap();
         git(&r, &["add", "-A"]);
         git(&r, &["commit", "-q", "-m", "three"]);
         let new = git(&r, &["rev-parse", "HEAD"]);
-        crate::fsio::write(r.join("d.txt"), "left\n").unwrap();
+        eitri::fs::write(r.join("d.txt"), "left\n").unwrap();
         on_git_event(&f.db, &r, &branches()).await.unwrap();
         let l =
             f.db.read(move |c| Ok(norn::write::lanes::get(c, &lane)?))

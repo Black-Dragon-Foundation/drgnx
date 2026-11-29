@@ -1,7 +1,7 @@
 {"scenario": "settings/the-hub-reads-settings-el", "requires": ["v1"], "doc": "With no editor connected, the hub reads <config>/settings.toml itself (data only, through skipan): a profile of the user's joins the 7 built-in ones, a provider of the user's joins the 16 presets, and status.settings says so. A comment, a :mode section and a package's entry change nothing."}
 {"do": "root"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "# my review agent\nagents.profiles = { review = { command = [\"claude-agent-acp\"], mode = \"queue\", model = \"opus\", doc = \"Reviews\" } }\nai.providers = { work = { kind = \"openai\", url = \"https://llm.example/v1\", key_env = \"WORK_KEY\", caps = [\"chat\"] } }\nfill-column = 100\n\n[python-ts-mode]\nfill-column = 88\n"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}

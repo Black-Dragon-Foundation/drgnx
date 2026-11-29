@@ -487,8 +487,8 @@ mod tests {
     fn globs_and_grep_find_bytes() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("a/b")).unwrap();
-        stofn::fsio::write(d.path().join("a/x.log"), b"hello secret!").unwrap();
-        stofn::fsio::write(d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
+        eitri::fs::write(d.path().join("a/x.log"), b"hello secret!").unwrap();
+        eitri::fs::write(d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
         let root = d.path().display();
         assert_eq!(expand(&format!("{root}/a/*.log")).len(), 1);
         assert_eq!(expand(&format!("{root}/**")).len(), 2);

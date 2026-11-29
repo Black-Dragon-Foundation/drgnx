@@ -31,6 +31,18 @@ pub struct Rules {
 }
 
 const SECRET_SUFFIXES: &[&str] = &["Token", "Secret", "Key", "Password", "Credential"];
+/// The names calendar arithmetic is written under (days and civil dates, leap years, RFC 3339): stund's, by these names.
+const CALENDAR_FNS: &[&str] = &[
+    "civil_from_days",
+    "days_from_civil",
+    "is_leap",
+    "is_leap_year",
+    "leap_year",
+    "days_in_month",
+    "rfc3339",
+    "parse_rfc3339",
+    "format_rfc3339",
+];
 const PRINTS: &[&str] = &["println", "print", "eprintln", "eprint", "dbg"];
 /// skel's raw input types: its key event, the keyboard's own state and what a key press resolves to.
 const KEY_TYPES: &[&str] = &["KeyEv", "KeyEvent", "Keyed", "KeyboardState"];
@@ -269,14 +281,14 @@ fn line(span: Span) -> usize {
 /// The file's names for paths: `use a::b::C as D` → D = a::b::C, `type T = a::B` → T = a::B, plus the glob
 /// prefixes; `type R<T> = Result<T, String>`'s own type, for the string-error rule.
 #[derive(Default)]
-struct Aliases {
+pub(super) struct Aliases {
     names: BTreeMap<String, Vec<String>>,
     globs: Vec<Vec<String>>,
     types: BTreeMap<String, syn::Type>,
 }
 
 impl Aliases {
-    fn collect(&mut self, file: &syn::File) {
+    pub(super) fn collect(&mut self, file: &syn::File) {
         // twice, so a `use` through an earlier alias (`use std::process; use process::Command as C;`) resolves
         for _ in 0..2 {
             let mut c = Collect { a: self };
@@ -284,7 +296,7 @@ impl Aliases {
         }
     }
 
-    fn resolve(&self, segs: &[String]) -> Vec<Vec<String>> {
+    pub(super) fn resolve(&self, segs: &[String]) -> Vec<Vec<String>> {
         let Some(first) = segs.first() else {
             return Vec::new();
         };
@@ -383,7 +395,7 @@ impl<'ast> Visit<'ast> for Collect<'_> {
     }
 }
 
-fn segments(p: &syn::Path) -> Vec<String> {
+pub(super) fn segments(p: &syn::Path) -> Vec<String> {
     p.segments.iter().map(|s| s.ident.to_string()).collect()
 }
 
@@ -548,6 +560,20 @@ impl Scanner<'_> {
         for full in self.aliases.resolve(&segs) {
             self.check_key(path.span(), &full);
             let joined = full.join("::");
+            // `no-subscriber-init`: a subscriber is built and installed only by annall (tests take one from
+            // `annall::daily::subscriber_to`)
+            if (full.first().map(String::as_str) == Some("tracing_subscriber")
+                || joined == "tracing::subscriber::set_global_default")
+                && let Some(id) = self.rule("no-subscriber-init")
+            {
+                self.hit(
+                    path.span(),
+                    &id,
+                    "no-subscriber-init",
+                    format!("`{joined}` sets up logging: the one subscriber is annall's"),
+                );
+                return;
+            }
             if let Some((id, owner)) = self.rules.methods.get(&joined) {
                 let (id, owner) = (id.clone(), owner.clone());
                 self.hit(
@@ -662,6 +688,18 @@ impl Scanner<'_> {
     }
 
     fn check_fn(&mut self, vis: &syn::Visibility, sig: &syn::Signature) {
+        // `no-calendar-math`: the calendar (days and civil dates, leap years, RFC 3339) is stund's
+        let name = sig.ident.to_string();
+        if CALENDAR_FNS.contains(&name.as_str())
+            && let Some(id) = self.rule("no-calendar-math")
+        {
+            self.hit(
+                sig.ident.span(),
+                &id,
+                "no-calendar-math",
+                format!("`{name}` is calendar arithmetic: it is stund's (`stund::calendar`)"),
+            );
+        }
         let Some(id) = self.rule("no-string-error") else {
             return;
         };

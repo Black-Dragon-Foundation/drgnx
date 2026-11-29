@@ -1,6 +1,6 @@
 {"scenario": "exec/an-agent-job-cannot-write-package-state", "requires": ["v1", "test-hooks"], "doc": "Under the real sandbox, a job of an agent session the hub holds runs a disguised script (no package command or name in its argv; every path built at run time from the root) that tries to write drgnx's package dir, a generation, the lock, pending.eld, trusted.eld, staged.eld and settings.el.  Inside the sandbox those dirs are not the real ones (drgnx's data, config and state dirs, and the package cache, are closed to every job, whatever its argv), so the script may think it wrote; on disk only its own worktree changed (ok) and nothing of the package state did."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

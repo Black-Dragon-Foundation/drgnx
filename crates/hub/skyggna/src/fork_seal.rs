@@ -59,7 +59,7 @@ pub fn sweep(root: &Path) {
         return;
     }
     let aside = root.with_extension(format!("swept-{}", std::process::id()));
-    if let Err(e) = crate::fsio::rename(root, &aside) {
+    if let Err(e) = eitri::fs::rename(root, &aside) {
         tracing::warn!(target: "drgnx::debug", "the forks' folder {} stays: {e}", root.display());
         return;
     }
@@ -452,7 +452,7 @@ impl Sealer for Sealed {
         let argv: Vec<String> = match (adapter, &found) {
             ("debugpy", Found::Python(py)) => {
                 let shim = tmp.join("drgnx-debug-fork-shim.py");
-                crate::fsio::write(&shim, SHIM_PY)
+                eitri::fs::write(&shim, SHIM_PY)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", shim.display())))?;
                 read.extend(prefix_of(py));
                 // the venv itself (its site-packages), besides the Python it links to
@@ -469,7 +469,7 @@ impl Sealer for Sealed {
                     .find(|p| p.is_file())
                     .ok_or_else(|| villa::Error::invalid("node is not on PATH"))?;
                 let shim = tmp.join("drgnx-debug-fork-shim.js");
-                crate::fsio::write(&shim, SHIM_JS)
+                eitri::fs::write(&shim, SHIM_JS)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", shim.display())))?;
                 read.extend(prefix_of(&node));
                 // js-debug's whole release (src/ and its dependencies)
@@ -523,7 +523,7 @@ impl Sealer for Sealed {
         // empty files for the binds to land on (the tree never holds their text)
         for (_, dst) in &env_files {
             if !dst.exists() {
-                crate::fsio::write(dst, b"")
+                eitri::fs::write(dst, b"")
                     .map_err(|e| villa::Error::io(format!("{}: {e}", dst.display())))?;
             }
         }
@@ -561,7 +561,7 @@ impl Sealed {
         let block = super::ports::machine().claim()?;
         let ports = block.ports();
         let preload = shape.tmp.join(super::blocked::PRELOAD_NAME);
-        crate::fsio::write(&preload, super::blocked::PRELOAD)
+        eitri::fs::write(&preload, super::blocked::PRELOAD)
             .map_err(|e| villa::Error::io(format!("{}: {e}", preload.display())))?;
         let env = adapters::Env {
             path: self.path.clone(),

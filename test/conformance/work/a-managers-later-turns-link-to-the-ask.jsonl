@@ -1,6 +1,6 @@
 {"scenario": "work/a-managers-later-turns-link-to-the-ask", "requires": ["v1", "test-hooks"], "doc": "A manager's graph writes link to the user's message behind them in any turn, not only the turn that answers it: a task written after the turn ended (as in a turn the hub woke on a job) links to the ask, a second message becomes the current ask for the writes after it, and each ask is made once, with the user's words and the manager's channel. Pattern B: the agent's answer in the user's turn is the gate for its delivery (the hub starts with a delay between the turn's first step and its ask, so a wait for a step fails), and the tool call's answer for its links (the hub links a session's writes before the call answers)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "env": {"RATATOSKR_TEST_ASK_DELAY_MS": "1500"}}

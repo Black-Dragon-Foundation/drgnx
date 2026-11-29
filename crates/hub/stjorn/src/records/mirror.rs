@@ -425,7 +425,7 @@ fn now() -> f64 {
 
 /// The bytes at PATH now (none: no file, or not text).
 fn disk(path: &Path) -> Option<String> {
-    crate::fsio::read_to_string(path).ok()
+    eitri::fs::read_to_string(path).ok()
 }
 
 fn json_err(e: serde_json::Error) -> CoordError {
@@ -876,7 +876,7 @@ fn remove_swap(path: &Path) -> villa::Result<()> {
 }
 
 fn disk_bytes(path: &Path) -> Option<Vec<u8>> {
-    crate::fsio::read(path).ok()
+    eitri::fs::read(path).ok()
 }
 
 fn io(path: &Path, e: impl std::fmt::Display) -> villa::Error {
@@ -891,13 +891,13 @@ async fn write_render(db: &CoordDb, path: &Path, text: String) -> villa::Result<
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     }
-    crate::fsio::write(&swap, &text).map_err(|e| io(&swap, e))?;
+    eitri::fs::write(&swap, &text).map_err(|e| io(&swap, e))?;
     reached(path, Step::BeforeSwap).await?;
     let exchanged = if disk_bytes(path).is_some() {
         eitri::exchange(&swap, path)?;
         true
     } else {
-        crate::fsio::rename(&swap, path).map_err(|e| io(path, e))?;
+        eitri::fs::rename(&swap, path).map_err(|e| io(path, e))?;
         false
     };
     reached(path, Step::Swapped).await?;

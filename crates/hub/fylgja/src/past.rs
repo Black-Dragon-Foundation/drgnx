@@ -303,8 +303,15 @@ pub fn open_db(path: &Path) -> villa::Result<Connection> {
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     f.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
-    let c =
-        Connection::open(path).map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
+    let c = urdr::open_store(&urdr::StoreSpec {
+        path: path.to_path_buf(),
+        mode: urdr::Mode::ReadWrite {
+            file_mode: 0o600,
+            synchronous_full: false,
+        },
+        migrations: &[(1, SCHEMA)],
+    })
+    .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     // the index is a cache: one from before the format-drift columns is dropped and read again
     let old: bool = c
         .query_row(

@@ -7,9 +7,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
-};
+use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 /// The largest message the mux passes on.
@@ -19,34 +17,10 @@ pub const MAX_BODY: usize = 64 << 20;
 pub async fn read_frame<R: AsyncBufRead + Unpin>(
     r: &mut R,
 ) -> io::Result<Option<(HashMap<String, String>, Vec<u8>)>> {
-    let mut head = HashMap::new();
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if r.read_line(&mut line).await? == 0 {
-            return Ok(None);
-        }
-        let l = line.trim_end_matches(['\r', '\n']);
-        if l.is_empty() {
-            if head.is_empty() {
-                continue;
-            }
-            break;
-        }
-        if let Some((k, v)) = l.split_once(':') {
-            head.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
-        }
-    }
-    let len: usize = head
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| io::Error::other("a frame with no Content-Length"))?;
-    if len > MAX_BODY {
-        return Err(io::Error::other(format!("a frame of {len} bytes")));
-    }
-    let mut body = vec![0; len];
-    r.read_exact(&mut body).await?;
-    Ok(Some((head, body)))
+    let frame = vor::frame::read(r, MAX_BODY)
+        .await
+        .map_err(io::Error::other)?;
+    Ok(frame.map(|f| (f.headers, f.body)))
 }
 
 type Writer = tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>;
@@ -119,10 +93,7 @@ impl Mux {
         // the adapter's messages to the client
         crate::clock::spawn("debug:fork-mux-in", async move {
             while let Some(Some(body)) = rx.recv().await {
-                let head = format!("Content-Length: {}\r\n\r\n", body.len());
-                if mw.write_all(head.as_bytes()).await.is_err()
-                    || mw.write_all(&body).await.is_err()
-                {
+                if vor::frame::write(&mut mw, &[], &body).await.is_err() {
                     return;
                 }
             }
@@ -133,11 +104,10 @@ impl Mux {
         crate::clock::spawn("debug:fork-mux-out", async move {
             let mut r = BufReader::new(&mut mr);
             while let Ok(Some((_, body))) = read_frame(&mut r).await {
-                let head = format!("Drgnx-Conn: {id}\r\nContent-Length: {}\r\n\r\n", body.len());
                 let mut w = write.lock().await;
-                if w.write_all(head.as_bytes()).await.is_err()
-                    || w.write_all(&body).await.is_err()
-                    || w.flush().await.is_err()
+                if vor::frame::write(&mut *w, &[("Drgnx-Conn", id.as_str())], &body)
+                    .await
+                    .is_err()
                 {
                     return;
                 }
@@ -150,6 +120,7 @@ impl Mux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
 
     async fn frame_of<R: AsyncBufRead + Unpin>(r: &mut R) -> (HashMap<String, String>, String) {
         let (h, b) = read_frame(r).await.unwrap().unwrap();

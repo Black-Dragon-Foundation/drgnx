@@ -1,6 +1,6 @@
 {"scenario": "locks/codex-managed-hook-reaches-before-tool", "requires": ["v1", "test-hooks"], "doc": "[C] Codex's lock is its environment (`CODEX_CONFIG`, `INITIAL_AGENT_MODE=read-only`), never argv. With a before-tool rule subscribed, the session's `drgnx` server offers `before_tool`, which Codex's managed PreToolUse hook calls: the Codex personality calls it for `rm -rf x`, the rule refuses it in the hook's `permissionDecision` shape, the refusal is recorded at the adapter's site, and the snapshot lists the shell's kinds as hooked by the adapter."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-codex = { command = [\"$MOCK\", \"acp\", \"--as\", \"codex\", \"--log\", \"$ROOT/acp.log\"], provider = \"codex\" } }\n"}
 {"do": "start", "hub": "h"}

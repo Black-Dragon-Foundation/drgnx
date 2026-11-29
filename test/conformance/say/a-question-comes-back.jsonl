@@ -1,6 +1,6 @@
 {"scenario": "say/a-question-comes-back", "requires": ["v1", "test-hooks"], "doc": "The planning chat needs to know more and asks, with no block: say-message carries its words to the editor, the hub prompts nothing more, and no job is made. Pattern B: a virtual clock; the absence of a job is read after say-message, which the hub sends once it has read the turn."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$ROOT/s.txt", "text": "say Which settings do you mean: the hub's or the editor's?\n"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--script\", \"$ROOT/s.txt\", \"--log\", \"$ROOT/s.log\"], provider = \"claude\" } }\nagents.routes = { implement = \"mock-claude\" }\n"}

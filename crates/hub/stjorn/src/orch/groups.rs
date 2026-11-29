@@ -171,7 +171,7 @@ async fn listing(
             )));
         };
         saman::lock(&front.groups().running).remove(tree);
-        let text = crate::fsio::read_to_string(wt.join(LISTING_OUT)).ok();
+        let text = eitri::fs::read_to_string(wt.join(LISTING_OUT)).ok();
         let end = listing_end(done.status, done.exit, text.as_deref());
         let (d, w) = (dir.to_owned(), wt.clone());
         annall::done(
@@ -595,7 +595,7 @@ mod tests {
     }
 
     fn commit(dir: &Path, file: &str, text: &str) -> String {
-        crate::fsio::write(dir.join(file), text).unwrap();
+        eitri::fs::write(dir.join(file), text).unwrap();
         sh(dir, &["add", "-A"]);
         sh(dir, &["commit", "-q", "-m", file]);
         sh(dir, &["rev-parse", "HEAD"])

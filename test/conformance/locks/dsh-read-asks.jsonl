@@ -1,6 +1,6 @@
 {"scenario": "locks/dsh-read-asks", "requires": ["v1", "test-hooks"], "doc": "[C] DeepSeek Harness runs reads without asking in its shipped profile; its lock (`--patch` with an overlay: `approval.policy: ask` beside the full-access sandbox mode, and the drgnx ask plugin for the subscribed kinds) makes its `read` ask. The `dsh` personality obeys the overlay as the plugin would: every tool call is kind `other` and its permission request carries the tool call's id only, so the seam takes the folded call and its name, and a rule on `read` refuses it. Until the plugin ships with the fork the lock is not enforced, so the session is a chat."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-dsh = { command = [\"$MOCK\", \"acp\", \"--as\", \"dsh\", \"--log\", \"$ROOT/acp.log\"], provider = \"deepseek\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"chat\" }, verdict = \"allow\" }, { action = \"code.read\", column = { role = \"chat\" }, verdict = \"allow\" }] }\n"}
 {"do": "start", "hub": "h"}

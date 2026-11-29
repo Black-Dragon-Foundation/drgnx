@@ -40,7 +40,7 @@ fn list(expanded: &[&str], compact: bool, reads: &mut Vec<String>) -> Option<Vec
 fn explorer_lists_folders_first_in_natural_order() {
     let dir = tempfile::tempdir().unwrap();
     for f in ["file10", "File2", ".#lock", ".DS_Store", "b.txt"] {
-        crate::fsio::write(dir.path().join(f), "x").unwrap();
+        eitri::fs::write(dir.path().join(f), "x").unwrap();
     }
     for d in ["Zed", "alpha", ".git", "__pycache__"] {
         std::fs::create_dir(dir.path().join(d)).unwrap();
@@ -502,7 +502,7 @@ fn a_watched_folder_under_a_link_relists() {
     next_listing(&got, 10.0).expect("the first listing");
     let new = open.join("new.txt");
     // made by its real path (eitri follows no link); the watch sees it under the link
-    crate::fsio::write(real.join("open").join("new.txt"), "x").unwrap();
+    eitri::fs::write(real.join("open").join("new.txt"), "x").unwrap();
     let after = next_listing(&got, 5.0).expect("a relisting after the file was made");
     assert!(
         after.contains(&new.to_string_lossy().into_owned()),
@@ -550,7 +550,7 @@ fn explorer_watch_relists_open_folders_only() {
     );
 
     let new = root.join("open").join("new.txt");
-    crate::fsio::write(&new, "x").unwrap();
+    eitri::fs::write(&new, "x").unwrap();
     let after = next_listing(&got, 5.0).expect("a relisting after the file was made");
     assert!(after.contains(&id(&new)), "{after:?}");
 
@@ -558,7 +558,7 @@ fn explorer_watch_relists_open_folders_only() {
     let gone = next_listing(&got, 5.0).expect("a relisting after the file went");
     assert!(!gone.contains(&id(&new)), "{gone:?}");
 
-    crate::fsio::write(root.join("shut").join("hidden.txt"), "x").unwrap();
+    eitri::fs::write(root.join("shut").join("hidden.txt"), "x").unwrap();
     assert_eq!(
         next_listing(&got, 0.5),
         None,
@@ -576,7 +576,7 @@ fn explorer_watch_relists_open_folders_only() {
     );
     assert_eq!(ids.try_iter().last(), Some(2), "sent as listing 2");
     let more = root.join("shut").join("more.txt");
-    crate::fsio::write(&more, "x").unwrap();
+    eitri::fs::write(&more, "x").unwrap();
     let seen = next_listing(&got, 5.0).expect("a change in the folder the relisting opened");
     assert!(seen.contains(&id(&more)), "{seen:?}");
 
@@ -608,7 +608,7 @@ fn exclude_takes_names_and_globs() {
     assert!(!e.matches("main.oo") && !e.matches("ab.tmp") && !e.matches(".git"));
     let dir = tempfile::tempdir().unwrap();
     for f in ["main.o", "main.c", ".DS_Store"] {
-        crate::fsio::write(dir.path().join(f), "x").unwrap();
+        eitri::fs::write(dir.path().join(f), "x").unwrap();
     }
     let names = |e: &Exclude| -> Vec<String> {
         read_folder(dir.path(), e)

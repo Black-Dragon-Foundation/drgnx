@@ -31,7 +31,7 @@ impl Hub for CountingHub {
     }
 }
 
-/// A schema-6 `work.db` in a temporary directory, the tools' `Coord` on it, and its clock.
+/// A `work.db` in a temporary directory, the tools' `Coord` on it, and its clock.
 struct World {
     dir: tempfile::TempDir,
     file: PathBuf,
@@ -45,14 +45,7 @@ impl World {
     fn new(setup: &[&str]) -> World {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("work.db");
-        {
-            let c = Connection::open(&file).unwrap();
-            c.execute_batch(&crate::read_file(fixtures().join("work-db-6.sql")))
-                .unwrap();
-            for sql in setup {
-                c.execute_batch(sql).unwrap();
-            }
-        }
+        crate::seeded_work_db(&file, setup);
         let db = CoordDb::spawn(&file);
         let hub = Arc::new(CountingHub::default());
         let time = Arc::new(AtomicU64::new(1_000.5f64.to_bits()));
@@ -104,7 +97,7 @@ impl World {
             "select (select count(*) from event) + (select count(*) from message) + (select count(*) from card)
                   + (select count(*) from decision)
                   + (select count(*) from agent where seen > 1.0)
-                  + (select count(*) from meta where key not in ('schema', 'compat-read', 'migrate-6-dropped', 'migrate-7'))",
+                  + (select count(*) from meta where key not in ('schema', 'compat-read', 'instance'))",
         )
     }
 }
@@ -215,7 +208,7 @@ fn none_identity_reads_but_never_writes() {
 fn outside_is_refused_the_job_tools() {
     saman::block_on_current(async {
         let w = World::new(&[
-            "insert into job values ('j1', 'Job', null, null, 'running', 1.0, null)",
+            "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
             "insert into jtask (id, job, n, title, role, status) values ('j1#1', 'j1', 1, 'One', 'implement', 'ready')",
         ]);
         let out = Identity::outside(
@@ -728,8 +721,13 @@ impl Scanned {
     /// The rows the statements insert, read back from a scratch schema-6 database.
     fn of(statements: &[&str]) -> Scanned {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(&crate::read_file(fixtures().join("work-db-6.sql")))
-            .unwrap();
+        // schema 6's two tables, only to hold the statements' rows
+        c.execute_batch(
+            "create table node (id text primary key, kind text, title text, path text, line integer, status text,
+               parent text, ord integer, source text, data text check (data is null or json_valid(data)), updated real);
+             create table edge (src text, dst text, kind text, origin text, source text, primary key (src, dst, kind));",
+        )
+        .unwrap();
         for sql in statements {
             c.execute_batch(sql).unwrap();
         }
@@ -891,8 +889,7 @@ fn tidy(table: &str, mut rows: Value) -> Value {
     let list = rows.as_array_mut().unwrap();
     match table {
         "meta" => list.retain(|r| {
-            !["schema", "compat-read", "migrate-6-dropped", "migrate-7"]
-                .contains(&r["key"].as_str().unwrap_or(""))
+            !["schema", "compat-read", "instance"].contains(&r["key"].as_str().unwrap_or(""))
         }),
         "jtask" | "jdep" => list.sort_by_key(|r| r.to_string()),
         _ => {}
@@ -1108,8 +1105,9 @@ fn read_decisions_sets_seen_only_when_it_changed() {
 #[test]
 fn a_held_write_is_counted_and_a_good_one_clears_it() {
     saman::block_on_current(async {
-        let w =
-            World::new(&["insert into job values ('j1', 'Job', null, null, 'running', 1.0, null)"]);
+        let w = World::new(&[
+            "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
+        ]);
         let who = session("s-1", Some("j1"), w.dir.path());
         let (error, text) = w
             .call(
@@ -1152,40 +1150,23 @@ fn a_held_write_is_counted_and_a_good_one_clears_it() {
     })
 }
 
-/// A hub that started on a file it cannot open yet (a schema 5): the first tool call after a schema-6 file replaced it
-/// is answered, with no schema tick between (the store asks the writer to look at the file once more itself, and the
-/// opening rule migrates it).
+/// A hub that started where it cannot open the file yet (its folder is not there): the first tool call after the
+/// folder and a `work.db` are there is answered, with no schema tick between (the store asks the writer to look at the
+/// file once more itself).
 #[test]
 fn a_work_db_made_after_the_start_is_used_by_the_next_tool_call() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("work.db");
-        Connection::open(&file)
-        .unwrap()
-        .execute_batch(
-            "create table meta (key text primary key, value text); insert into meta values ('schema', '5');",
-        )
-        .unwrap();
+        let folder = dir.path().join("later");
+        let file = folder.join("work.db");
         let db = CoordDb::spawn(&file);
         let hub = Arc::new(CountingHub::default());
         let coord = Arc::new(Coord::new(db, hub));
         let who = session("s-1", None, dir.path());
         let (error, text) = call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
-        assert!(
-            error && text.contains("work.db is schema 5; open it once with drgnx 6 first"),
-            "{text}"
-        );
-        let next = dir.path().join("next.db");
-        Connection::open(&next)
-            .unwrap()
-            .execute_batch(&crate::read_file(fixtures().join("work-db-6.sql")))
-            .unwrap();
-        for ext in ["-wal", "-shm"] {
-            if let Err(e) = std::fs::remove_file(dir.path().join(format!("work.db{ext}"))) {
-                assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{ext}: {e}");
-            }
-        }
-        eitri::rename_file(&next, &file).unwrap();
+        assert!(error && text.contains("cannot open"), "{text}");
+        std::fs::create_dir_all(&folder).unwrap();
+        crate::seeded_work_db(&file, &[]);
         let (error, text) = call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
         assert!(!error, "{text}");
         let events: i64 = Connection::open(&file)
@@ -1779,7 +1760,7 @@ fn a_worker_cannot_record_needs_user() {
 fn the_job_tools_still_refuse_a_bound_outside_agent() {
     saman::block_on_current(async {
         let w = World::new(&[
-            "insert into job values ('j1', 'Job', null, null, 'running', 1.0, null)",
+            "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
             "insert into jtask (id, job, n, title, role, status) values ('j1#1', 'j1', 1, 'One', 'implement', 'ready')",
         ]);
         let hub = GateHub::new(Ok(()));

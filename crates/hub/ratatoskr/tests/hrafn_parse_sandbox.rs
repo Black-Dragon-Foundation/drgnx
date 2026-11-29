@@ -92,8 +92,8 @@ fn csharp_init() -> Init {
     let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp/queries");
     Init::from_manifest(
         m,
-        ratatoskr::fsio::read_to_string(pack.join("chunks.scm")).unwrap(),
-        Some(ratatoskr::fsio::read_to_string(pack.join("tags.scm")).unwrap()),
+        eitri::fs::read_to_string(pack.join("chunks.scm")).unwrap(),
+        Some(eitri::fs::read_to_string(pack.join("tags.scm")).unwrap()),
     )
 }
 
@@ -111,7 +111,7 @@ fn spec(pack: &str, grammar: &str, name: &str) -> WorkerSpec {
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does() {
     let fx = Fx::new();
-    let text = ratatoskr::fsio::read_to_string(
+    let text = eitri::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrafn/tests/fixtures/langs/Cache.cs"),
     )
     .unwrap();
@@ -154,7 +154,7 @@ struct Bait {
 
 fn bait(fx: &Fx) -> Bait {
     let secret = fx.p("home/secret.txt");
-    ratatoskr::fsio::write(&secret, "do not read me").unwrap();
+    eitri::fs::write(&secret, "do not read me").unwrap();
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let sock = fx.p("run/bait.sock");
     let unix = std::os::unix::net::UnixListener::bind(&sock).unwrap();

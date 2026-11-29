@@ -95,7 +95,7 @@ mod tests {
         saman::block_on_current(async move {
             let f = fix();
             let r = created(&f).await;
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             let want = saga::spec::new_text(
                 "Menus",
                 "proposed",
@@ -157,7 +157,7 @@ mod tests {
             let r2 = write_core(&f.db, &f.mirrors, &user(&f), edit)
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             assert!(text.contains("New rows."), "{text}");
             assert!(text.contains("Small."), "{text}");
             assert_eq!(key_id(&r, "section goals"), key_id(&r2, "section goals"));
@@ -172,8 +172,8 @@ mod tests {
         saman::block_on_current(async move {
             let f = fix();
             let r = created(&f).await;
-            let before = crate::fsio::read_to_string(file_of(&f)).unwrap();
-            crate::fsio::write(f.root.join(".gitignore"), format!("{SPEC_PATH}\n")).unwrap();
+            let before = eitri::fs::read_to_string(file_of(&f)).unwrap();
+            eitri::fs::write(f.root.join(".gitignore"), format!("{SPEC_PATH}\n")).unwrap();
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
             "base_version": r.version}));
@@ -181,7 +181,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                crate::fsio::read_to_string(file_of(&f)).unwrap(),
+                eitri::fs::read_to_string(file_of(&f)).unwrap(),
                 before,
                 "never rewritten"
             );
@@ -194,17 +194,17 @@ mod tests {
             let f = fix();
             let r = created(&f).await;
             let p = file_of(&f);
-            let hand = crate::fsio::read_to_string(&p)
+            let hand = eitri::fs::read_to_string(&p)
                 .unwrap()
                 .replace("Rows.", "Hand rows.");
-            crate::fsio::write(&p, hand).unwrap();
+            eitri::fs::write(&p, hand).unwrap();
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section goals", "heading": "Goals", "body": "Graph goals.\n\n"}],
             "base_version": r.version}));
             write_core(&f.db, &f.mirrors, &user(&f), edit)
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(&p).unwrap();
+            let text = eitri::fs::read_to_string(&p).unwrap();
             assert!(text.contains("Hand rows."), "{text}");
             assert!(text.contains("Graph goals."), "{text}");
         })
@@ -216,17 +216,17 @@ mod tests {
             let f = fix();
             let r = created(&f).await;
             let p = file_of(&f);
-            let hand = crate::fsio::read_to_string(&p)
+            let hand = eitri::fs::read_to_string(&p)
                 .unwrap()
                 .replace("Small.", "Hand small.");
-            crate::fsio::write(&p, hand).unwrap();
+            eitri::fs::write(&p, hand).unwrap();
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section goals", "heading": "Goals", "body": "Graph goals.\n\n"}],
             "base_version": r.version}));
             write_core(&f.db, &f.mirrors, &user(&f), edit)
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(&p).unwrap();
+            let text = eitri::fs::read_to_string(&p).unwrap();
             assert!(
                 text.contains("Hand small."),
                 "the file keeps its text: {text}"
@@ -249,7 +249,7 @@ mod tests {
             write_core(&f.db, &f.mirrors, &user(&f), edit)
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             assert!(!text.contains("## Data"), "{text}");
             let id = key_id(&r, "section data");
             let live: i64 =
@@ -292,7 +292,7 @@ mod tests {
             write_core(&f.db, &f.mirrors, &user(&f), edit)
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             assert!(text.contains("**Status:** approved"), "{text}");
         })
     }
@@ -308,7 +308,7 @@ mod tests {
             "base_version": r.version}));
             let e = write_core(&f.db, &f.mirrors, &me, edit).await.unwrap_err();
             assert!(e.message.contains("only the user"), "{}", e.message);
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             assert!(!text.contains("matrix:"), "{text}");
         })
     }
@@ -321,7 +321,7 @@ mod tests {
             write_core(&f.db, &f.mirrors, &me, new_spec(SPEC_PATH))
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             assert!(text.contains("**Status:** proposed"), "{text}");
             let st: Option<String> =
                 f.db.read(|c| {
@@ -424,7 +424,7 @@ mod tests {
             let r = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!(rest)))
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
             assert!(text.contains("**Status:** proposed"), "{text}");
             assert!(!r.sections.is_empty());
         })
@@ -440,13 +440,13 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(e.message.contains("review"), "{}", e.message);
-            let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
             assert!(text.contains("**Status:** draft"), "{text}");
             reviewed(&f, &r.record).await;
             write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
             assert!(text.contains("**Status:** proposed"), "{text}");
         })
     }
@@ -469,13 +469,13 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(e.message.contains("state-ownership"), "{}", e.message);
-            let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
             assert!(text.contains("**Status:** draft"), "{text}");
             let owned = json!([{"heading": "State ownership", "body": "A menu: the view's store, one writer.\n"}]);
             write_core(&f.db, &f.mirrors, &user(&f), propose(&r, owned))
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
             assert!(text.contains("**Status:** proposed"), "{text}");
         })
     }
@@ -649,7 +649,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let text = crate::fsio::read_to_string(f.root.join("docs/plans/r/p2.md")).unwrap();
+            let text = eitri::fs::read_to_string(f.root.join("docs/plans/r/p2.md")).unwrap();
             let d = saga::plan::parse(&text);
             assert_eq!(d.title, "A plan");
             let nums: Vec<&str> = d.tasks.iter().map(|t| t.number.as_str()).collect();
@@ -734,10 +734,10 @@ mod tests {
             .unwrap();
             let p = f.root.join("docs/plans/r/p3.md");
             // a hand edit of task 2, in the file
-            let hand = crate::fsio::read_to_string(&p)
+            let hand = eitri::fs::read_to_string(&p)
                 .unwrap()
                 .replace("### Task 2: second", "### Task 2: second (hand)");
-            crate::fsio::write(&p, hand).unwrap();
+            eitri::fs::write(&p, hand).unwrap();
             // plan_write changes task 1's title, body and steps
             let change: WriteParams = serde_json::from_value(json!({"plan": got.plan, "tasks": [
             {"number": "1", "title": "first, renamed", "body": "Do it differently.\n",
@@ -750,7 +750,7 @@ mod tests {
             crate::records::mirror::records_changed(&f.db, &p)
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(&p).unwrap();
+            let text = eitri::fs::read_to_string(&p).unwrap();
             assert!(text.contains("### Task 1: first, renamed"), "{text}");
             assert!(text.contains("Do it differently."), "{text}");
             assert!(text.contains("- [ ] think"), "{text}");
@@ -769,7 +769,7 @@ mod tests {
             let user = user(&f);
             let rel = "docs/plans/drgnx/doors.md";
             let p = f.root.join(rel);
-            crate::fsio::write(
+            eitri::fs::write(
             &p,
             "# Doors plan\n\n### Task 1: first\n\n- [ ] a\n- [ ] b\n\n### Task 2: second\n\n- [ ] c\n",
         )
@@ -789,14 +789,14 @@ mod tests {
             {"number": "1", "status": "done",
              "steps": [{"done": true, "text": "a"}, {"done": true, "text": "b"}]}]}))
             .unwrap();
-            let before = crate::fsio::read_to_string(&p).unwrap();
+            let before = eitri::fs::read_to_string(&p).unwrap();
             let r = crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
                 .await;
             assert!(
                 matches!(&r, Err(e) if e.message.contains("records adopt")),
                 "an imported, unadopted plan is its file's: {r:?}"
             );
-            assert_eq!(crate::fsio::read_to_string(&p).unwrap(), before);
+            assert_eq!(eitri::fs::read_to_string(&p).unwrap(), before);
             let status = |n: &'static str| {
                 let db = f.db.clone();
                 async move {
@@ -827,7 +827,7 @@ mod tests {
                 ..agent(&f, "s-plan", false)
             };
             let p = f.root.join("docs/plans/drgnx/doors.md");
-            crate::fsio::write(&p, "# Doors plan\n\n### Task 1: first\n\n- [ ] a\n").unwrap();
+            eitri::fs::write(&p, "# Doors plan\n\n### Task 1: first\n\n- [ ] a\n").unwrap();
             f.import(None, false).await;
             let plan: String = f
                 .db

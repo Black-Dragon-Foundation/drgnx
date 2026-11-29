@@ -627,11 +627,11 @@ mod tests {
             "{pair} --parent-pid {}",
             std::os::unix::process::parent_id()
         ));
-        assert_eq!(out.status.code(), Some(1), "{}", out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{}", out.stderr_text());
         // "it has gone" is `adopt_parent`'s refusal, which `main` returns before it binds anything. (No connect to the
         // port here: the child has exited, so nothing it bound could still listen, and another test of this process
         // may hold that free port: ci/ci-gate, 1 of 60 local runs.)
-        assert!(out.stderr.contains("it has gone"));
+        assert!(out.stderr_text().contains("it has gone"));
         let out = run(pair);
         assert_eq!(out.status.code(), Some(2), "no --parent-pid: usage");
         let parse = |a: &[&str]| parse_args(a.iter().map(OsString::from)).map(|a| a.pairs.len());

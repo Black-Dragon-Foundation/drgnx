@@ -10,6 +10,7 @@ autotests = false  # tests/main.rs is the one binary of every tests/*.rs
 
 [dependencies]
 saman.workspace = true
+stund.workspace = true  # the civil date of an axis label (`stund::civil_from_days`)
 villa.workspace = true
 serde.workspace = true
 serde_json.workspace = true

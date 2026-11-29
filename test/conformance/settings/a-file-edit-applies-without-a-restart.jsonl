@@ -1,7 +1,7 @@
 {"scenario": "settings/a-file-edit-applies-without-a-restart", "requires": ["v1"], "doc": "The hub applies an edit of <config>/settings.toml while it runs, with no restart, no session start and no config/changed: the user's profile joins the built-in ones, a second profile written to the file joins them within seconds, and a file that no longer parses keeps what it last held (both profiles) and tells the problem as a notice."}
 {"do": "root"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { review = { command = [\"claude-agent-acp\"] } }\nai.providers = { work = { kind = \"openai\", url = \"https://llm.example/v1\" } }\n"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}
@@ -11,5 +11,5 @@
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { review = { command = [\"claude-agent-acp\"] }, second = { command = [\"claude-agent-acp\"] } }\nai.providers = { work = { kind = \"openai\", url = \"https://llm.example/v1\" } }\n"}
 {"do": "poll", "conn": "c", "json": {"id": 3, "method": "status"}, "expect": {"id": 3, "result": {"settings": {"file": "ok", "problems": 0, "presets": 17, "profiles": 9}}}, "within_ms": 10000, "every_ms": 250}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { review = { command = [\"claude-agent-acp\"] } }\nai.providers = { other = { kind = \"openai\", url = \"https://other.example/v1\" }\n"}
-{"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"source": "hub", "severity": "warn", "id": "settings-file", "life": "event", "text": "$string"}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"event": "notice", "data": {"source": "hub", "level": "warning", "key": "settings-file", "life": "event", "text": "$string"}}, "within_ms": 10000}
 {"do": "poll", "conn": "c", "json": {"id": 4, "method": "status"}, "expect": {"id": 4, "result": {"settings": {"file": "failed", "problems": 1, "presets": 17, "profiles": 9}}}, "within_ms": 10000, "every_ms": 250}

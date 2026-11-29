@@ -810,7 +810,7 @@ fn dump_chunks(
     let all = texts.len();
     let texts = spread(texts, n);
     let json = serde_json::json!({ "texts": texts }).to_string();
-    crate::fsio::write(&out, json)
+    eitri::fs::write(&out, json)
         .map_err(|e| villa::Error::io(format!("{}: {e}", out.display())))?;
     Ok(format!(
         "{} of {all} chunk texts written to {}",
@@ -962,7 +962,7 @@ fn run_set(
         let Ok(v) = asked else {
             return none();
         };
-        let now = |p: &str| crate::fsio::read_to_string(base.join(p)).ok();
+        let now = |p: &str| eitri::fs::read_to_string(base.join(p)).ok();
         rt.block_on(hrafn::search(
             &store,
             q,
@@ -1035,7 +1035,7 @@ fn run_set(
     let map_yield = match map {
         Some(budget) => {
             annall::err_line(&format!("map yield at {budget} tokens"));
-            let file = |p: &str| crate::fsio::read_to_string(base.join(p)).ok();
+            let file = |p: &str| eitri::fs::read_to_string(base.join(p)).ok();
             let y = map_yields(&rt, &store, &questions, budget, &ask, &file)?;
             text.push_str(&yield_table(&y));
             Some(y)
@@ -1061,7 +1061,7 @@ fn run_set(
     if let Some(out) = out {
         let json = serde_json::to_string_pretty(&file)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        crate::fsio::write(&out, json)
+        eitri::fs::write(&out, json)
             .map_err(|e| villa::Error::io(format!("{}: {e}", out.display())))?;
     }
     Ok(text)
@@ -1102,7 +1102,7 @@ fn summary(model: &str, set: &str, r: &Report, chunks: u64, secs: f64) -> String
 
 fn compare_files(a: &Path, b: &Path, by: eval::Gate) -> villa::Result<(String, bool)> {
     let load = |p: &Path| -> villa::Result<RunFile> {
-        let text = crate::fsio::read_to_string(p)
+        let text = eitri::fs::read_to_string(p)
             .map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))?;
         serde_json::from_str(&text).map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))
     };

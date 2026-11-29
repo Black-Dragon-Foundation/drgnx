@@ -115,11 +115,8 @@ pub struct Front {
     refusals: Mutex<Refusals>,
     /// work.db's `meta.schema` at the last look (0: none).
     schema: AtomicU32,
-    /// work.db's schema while it is newer than this hub's, else 0.
-    read_only: AtomicU32,
-    /// From work.db's `migrate-7` report: when the move from schema 6 committed, and the copies that still hold what
-    /// its deny-list kept out.
-    migration: Mutex<(Option<f64>, Vec<String>)>,
+    /// work.db's `kv.instance` and `kv.reset` at the last look (`status.store`).
+    store_marks: Mutex<(Option<String>, Option<String>)>,
     stop: Notify,
     /// The stop asked for is a restart.
     restart: AtomicBool,
@@ -203,7 +200,7 @@ impl Front {
             pid: std::process::id(),
             uid,
             socket,
-            started: crate::log::rfc3339(now()),
+            started: stund::rfc3339(now()),
             work_db,
             writer: Writer {
                 db: coord_db,
@@ -238,8 +235,7 @@ impl Front {
             tool_list,
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
-            read_only: AtomicU32::new(0),
-            migration: Mutex::new((None, Vec::new())),
+            store_marks: Mutex::new((None, None)),
             stop: Notify::new(),
             restart: AtomicBool::new(false),
             next_conn: AtomicU64::new(1),
@@ -277,52 +273,22 @@ impl Front {
         self.mcp.end_outside();
     }
 
-    /// work.db's schema is SCHEMA now (0: no file): read-only while it is newer than this hub's.  Logged when that
-    /// changes.
+    /// work.db's schema is SCHEMA now (0: no file).  A file of another schema than this hub's is not opened: the writer
+    /// answers not-ready, and the file is deleted and made again at the next start.
     pub fn set_schema(&self, schema: u32) {
-        self.schema.store(schema, Ordering::Relaxed);
-        let ro = if schema > registry::SCHEMA { schema } else { 0 };
-        let was = self.read_only.swap(ro, Ordering::Relaxed);
-        if was != ro {
-            if ro > 0 {
-                tracing::warn!(
-                    schema,
-                    "work.db is schema {schema}, newer than this hub's {}: read-only (methods that write are refused)",
-                    registry::SCHEMA
-                );
-            } else {
-                tracing::info!(
-                    schema,
-                    "work.db is of this hub's schema again: writes allowed"
-                );
-            }
+        let was = self.schema.swap(schema, Ordering::Relaxed);
+        if was != schema && schema != 0 && schema != registry::SCHEMA {
+            tracing::warn!(
+                schema,
+                "work.db is schema {schema}, not this hub's {}: it is deleted and made again at the next start",
+                registry::SCHEMA
+            );
         }
     }
 
-    /// work.db's `migrate-7` report REPORT (its JSON text; none for a file made at schema 7): `status.store`'s
-    /// `migrated_at` and `denied_in`.
-    pub fn note_migration(&self, report: Option<&str>) {
-        let v: Value = report
-            .and_then(|r| serde_json::from_str(r).ok())
-            .unwrap_or(Value::Null);
-        let at = v["at"].as_f64().filter(|a| *a > 0.0);
-        let copies: Vec<String> = v["denied_in"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        *saman::lock(&self.migration) = (at, copies);
-    }
-
-    pub fn read_only(&self) -> Option<u32> {
-        match self.read_only.load(Ordering::Relaxed) {
-            0 => None,
-            n => Some(n),
-        }
+    /// work.db's `kv.instance` and `kv.reset` (none: the file has none yet): `status.store`'s `instance` and `reset`.
+    pub fn note_store_marks(&self, instance: Option<String>, reset: Option<String>) {
+        *saman::lock(&self.store_marks) = (instance, reset);
     }
 
     /// Wait until `shutdown` or `restart` (or restart-when-idle) asks the hub to stop: how it should end.
@@ -386,7 +352,6 @@ impl Front {
             records: Some(u64::from(registry::RECORDS)),
             drgnx_version: Some(COMMIT.into()),
             schema: Some(u64::from(schema)),
-            read_only: self.read_only().map(u64::from),
             store: Some(self.store_status(schema)),
             mcp: Some(self.mcp.status()),
             runtime: Some(Runtime {
@@ -563,25 +528,24 @@ impl Front {
         self.writer.signals.answers_changed();
     }
 
-    /// `status.store`: with the hub's graph writer, its opening rule's last answer (a failed migration's reason in
+    /// `status.store`: with the hub's graph writer, its opening rule's last answer (why the file could not be made, in
     /// `failed`) and the WAL's size; without one (the tests' fronts), from the schema at the last tick.
     fn store_status(&self, schema: u32) -> StoreStatus {
-        let (migrated_at, denied_in) = saman::lock(&self.migration).clone();
+        let (instance, reset) = saman::lock(&self.store_marks).clone();
         let mut st = StoreStatus {
             schema: u64::from(schema),
             writer: match schema {
-                s if s == norn::store::SCHEMA => WriterState::Ready,
-                s if s > norn::store::SCHEMA => WriterState::ReadOnly,
+                s if s == registry::SCHEMA => WriterState::Ready,
                 _ => WriterState::NotReady,
             },
             writes: self.writer.signals.writes(),
-            migrated_at,
+            instance,
+            reset,
             failed: None,
             wal_bytes: None,
             last_backup: None,
             backup_ok: None,
             history_backup: crate::backup_timer::last_history().map(|(_, ok)| ok),
-            denied_in,
             batches: None,
             replays: None,
             readers: None,
@@ -589,7 +553,7 @@ impl Front {
         if let Some(g) = self.tools.graph() {
             st.readers = Some(g.pool.in_use() as u64);
             if let Some((at, ok)) = crate::backup_timer::last().attempt {
-                st.last_backup = Some(crate::log::rfc3339(at));
+                st.last_backup = Some(stund::rfc3339(at));
                 st.backup_ok = Some(ok);
             }
         }
@@ -600,7 +564,6 @@ impl Front {
             let open = ws.last_open;
             st.writer = match &open {
                 Some(OpenOutcome::Ready { .. }) => WriterState::Ready,
-                Some(OpenOutcome::ReadOnly { .. }) => WriterState::ReadOnly,
                 _ => WriterState::NotReady,
             };
             if let Some(OpenOutcome::Failed(why)) = open {
@@ -615,14 +578,14 @@ impl Front {
 
     /// Count and log a refusal on connection CONN of CLASS.
     fn refused(&self, conn: u64, class: Class, method: Option<&str>, error: &Error) {
-        saman::lock(&self.refusals).note(crate::log::rfc3339(now()), conn, class, method, error);
+        saman::lock(&self.refusals).note(stund::rfc3339(now()), conn, class, method, error);
     }
 
     /// One line of the connection S, whose answers go to OUT: the dispatcher's checks, then the handler (a failure
     /// is `internal`; a refusal of its own, such as a wrong proof, is counted like the dispatcher's).  A
     /// notification is dispatched and never answered.
     pub async fn line(&self, s: &mut Session, out: &Arc<Outbox>, text: &str) {
-        let call = match dispatch::prelude(s.class, s.proto, self.read_only(), text) {
+        let call = match dispatch::prelude(s.class, s.proto, text) {
             Ok(c) => c,
             Err(ErrorAnswerOrDrop::Drop(why)) => {
                 tracing::info!(conn = s.conn, "dropped {why}");
@@ -1451,10 +1414,13 @@ mod tests {
         assert_eq!(v["runtime"]["commit"], COMMIT);
         assert_eq!(v["refusals"], json!({"count": 0, "last": []}));
         assert_eq!(v["job_agents"], JOB_AGENTS);
+        // the store's writer made the file (the schema's tables) when it was spawned: its WAL is there
+        let mut store = v["store"].clone();
+        assert!(store["wal_bytes"].is_u64(), "{store}");
+        store.as_object_mut().unwrap().remove("wal_bytes");
         assert_eq!(
-            v["store"],
-            // the store's writer made the file (schema 7) when it was spawned: its WAL is there, empty
-            json!({"schema": 0, "writer": "not-ready", "wal_bytes": 0, "writes": 0, "batches": 0, "replays": 0})
+            store,
+            json!({"schema": 0, "writer": "not-ready", "writes": 0, "batches": 0, "replays": 0})
         );
         assert_eq!(v["mcp"], json!({"sessions": 0, "outside": 0}));
         assert!(v.get("read_only").is_none(), "{v}");
@@ -1465,22 +1431,16 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_schema_is_read_only_until_it_is_not() {
+    fn a_file_of_another_schema_is_not_ready_and_never_read_only() {
         let dir = tempfile::tempdir().unwrap();
         let f = front(dir.path());
-        f.set_schema(6);
-        assert_eq!(f.read_only(), None);
-        f.set_schema(99);
-        assert_eq!(f.read_only(), Some(99));
-        let v = serde_json::to_value(f.status()).unwrap();
-        assert_eq!(
-            (v["read_only"].clone(), v["schema"].clone()),
-            (json!(99), json!(99))
-        );
-        f.set_schema(6);
-        assert_eq!(f.read_only(), None);
-        f.set_schema(0);
-        assert_eq!(f.read_only(), None);
+        for schema in [6, 99] {
+            f.set_schema(schema);
+            let v = serde_json::to_value(f.status()).unwrap();
+            assert_eq!(v["schema"], json!(schema));
+            assert_eq!(v["store"]["writer"], json!("not-ready"));
+            assert!(v.get("read_only").is_none(), "{v}");
+        }
     }
 
     #[test]

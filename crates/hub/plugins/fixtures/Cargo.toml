@@ -30,6 +30,8 @@ unused_result_ok = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
 dbg_macro = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
 
 [lints]
 workspace = true

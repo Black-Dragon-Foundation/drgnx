@@ -86,7 +86,7 @@ impl Worker {
         let body = json!({
             "mirrors": live.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
         });
-        crate::fsio::write(&file, format!("{body}\n"))
+        eitri::fs::write(&file, format!("{body}\n"))
             .map_err(|e| villa::Error::internal(format!("{}: {e}", file.display())))
     }
 }

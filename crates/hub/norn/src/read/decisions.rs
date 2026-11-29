@@ -67,12 +67,11 @@ pub fn decisions_since(conn: &Tx, v: u64, job: Option<&str>) -> Result<Vec<Decis
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::DDL;
+    use crate::store::tests::legacy_db;
 
     #[test]
     fn decisions_since_a_version_newest_first() {
-        let c = urdr::Connection::open_in_memory().unwrap();
-        c.execute_batch(DDL).unwrap();
+        let c = legacy_db();
         c.execute_batch(
             "insert into decision (n, kind, subject, status, at, ver, job) values (1, 'build', 'a', 'current', 1.0, 1, 'j');
              insert into decision (n, kind, subject, status, at, ver, job) values (2, 'wait', 'b', 'current', 2.0, 2, 'k');",

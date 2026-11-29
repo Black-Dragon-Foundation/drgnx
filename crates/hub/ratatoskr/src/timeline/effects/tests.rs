@@ -47,7 +47,7 @@ fn repo() -> tempfile::TempDir {
 
 /// Commit TEXT as FILE in DIR; its sha.
 fn commit(dir: &Path, file: &str, text: &str, subject: &str) -> String {
-    crate::fsio::write(dir.join(file), text).unwrap();
+    eitri::fs::write(dir.join(file), text).unwrap();
     sh(dir, &["add", file]);
     sh(dir, &["commit", "-q", "-m", subject]);
     sh(dir, &["rev-parse", "HEAD"])

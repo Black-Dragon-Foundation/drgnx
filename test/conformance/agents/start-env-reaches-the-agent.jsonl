@@ -1,6 +1,6 @@
 {"scenario": "agents/start-env-reaches-the-agent", "requires": ["v1", "test-hooks"], "doc": "An editor module's variable (agents/start env, a name the settings put on agents.start-env-names, which is empty by default) is in the started agent's environment: the profile's command is a shell that writes the variable to a file before it runs the mock ACP agent."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.start-env-names = [\"DRGNX_MODULE_ENDPOINT\"]\nagents.profiles = { mock-env = { command = [\"/bin/sh\", \"-c\", \"printenv DRGNX_MODULE_ENDPOINT > $ROOT/env.txt; exec $MOCK acp --as claude --log $ROOT/acp.log\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}

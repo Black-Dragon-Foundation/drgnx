@@ -115,11 +115,10 @@ pub fn message_answers(conn: &Tx, id: i64) -> Result<Option<Message>, CoordError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::DDL;
+    use crate::store::tests::legacy_db;
 
     fn db() -> urdr::Connection {
-        let c = urdr::Connection::open_in_memory().unwrap();
-        c.execute_batch(DDL).unwrap();
+        let c = legacy_db();
         c.execute_batch(
             "insert into message (id, sender, recipient, text, state, at) values
                (1, 'a', 'user', 'q?', 'queued', 1), (2, null, 'a', 'yes', 'queued', 2),

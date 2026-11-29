@@ -246,7 +246,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
-        Err(out.stderr.trim().to_string())
+        Err(out.stderr_text().trim().to_string())
     }
 }
 
