@@ -24,6 +24,17 @@ match stund::timeout(Duration::from_secs(5), reply).await {
   for what must not follow a virtual clock, such as a virtual clock's own starting point or a wait on a process outside.
   `tokio_instant()` is tokio's own monotonic clock, which a test that pauses tokio's time moves by hand.
 
+**Dates and spans as text.** `stund` also owns the conversions, so no crate writes its own:
+- `stund::rfc3339(secs)` is epoch seconds as `2026-11-06T00:00:00Z` (UTC, whole seconds), and
+  `stund::parse_rfc3339(s)` reads it back: a fraction is dropped, a `+hh:mm`/`-hh:mm` offset is applied, no zone is UTC.
+  A date with no time, a field out of range and a time before the epoch are `None`. A day file's name is the first ten
+  characters of `rfc3339(day * 86_400)`.
+- **One duration syntax:** one or more `NUMBER UNIT` pairs written together, with the units `ms`, `s`, `m`, `h` and `d`:
+  `250ms`, `45s`, `5m`, `2h`, `3d`, `1h30m`, `1d2h3m4s5ms`. A number is whole digits; no space, sign or fraction.
+  `stund::parse_duration(s)` reads it (`None` for anything else, or more than a `Duration` holds), and
+  `stund::format_duration(d)` prints it largest unit first, skipping zeros (`1m30s`, `0s` for none), to the
+  millisecond. The two are inverses on whole milliseconds (a proptest holds them to it).
+
 **Enforced by:** clippy's `disallowed-methods` on the calls above. Owner: `stund` (in `crates/hub/stund`;
 its move into `crates/std` and its approved name, `stund`, come with the crate renames). Conformance:
 `crates/hub/stund/tests/conformance.rs`.

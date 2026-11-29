@@ -149,37 +149,13 @@ pub fn day_of(t_ms: u64) -> u64 {
 
 /// `YYYY-MM-DD` for day number DAY (proleptic Gregorian, civil-from-days).
 pub fn day_name(day: u64) -> String {
-    let z = day as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
+    stund::rfc3339(day * 86_400)[..10].to_string()
 }
 
 /// The day number of a file named `YYYY-MM-DD.bin`.
 pub fn day_from_name(name: &str) -> Option<u64> {
     let stem = name.strip_suffix(".bin")?;
-    let mut p = stem.split('-');
-    let (y, m, d): (i64, i64, i64) = (
-        p.next()?.parse().ok()?,
-        p.next()?.parse().ok()?,
-        p.next()?.parse().ok()?,
-    );
-    if p.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let y = y - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    u64::try_from(era * 146_097 + doe - 719_468).ok()
+    stund::parse_rfc3339(&format!("{stem}T00:00:00Z")).map(|secs| secs / 86_400)
 }
 
 /// The runner's telemetry folder.

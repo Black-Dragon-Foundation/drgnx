@@ -170,45 +170,11 @@ impl Watch {
     }
 }
 
-/// `2026-11-06T00:02:00Z` (fractions and `+hh:mm` taken) as Unix seconds.
-pub fn parse_iso(s: &str) -> Option<u64> {
-    let (date, rest) = s.trim().split_once('T')?;
-    let mut d = date.split('-');
-    let (y, m, day): (i64, i64, i64) = (
-        d.next()?.parse().ok()?,
-        d.next()?.parse().ok()?,
-        d.next()?.parse().ok()?,
-    );
-    let (clock, offset) = match rest.find(['Z', '+', '-']) {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "Z"),
-    };
-    let mut t = clock.split(':');
-    let h: i64 = t.next()?.parse().ok()?;
-    let mi: i64 = t.next()?.parse().ok()?;
-    let sec: i64 = t.next()?.split('.').next()?.parse().ok()?;
-    let off = match offset {
-        "Z" => 0,
-        o => {
-            let sign = if o.starts_with('-') { -1 } else { 1 };
-            let (oh, om) = o[1..].split_once(':').unwrap_or((&o[1..], "0"));
-            sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60)
-        }
-    };
-    // days from the civil date (Howard Hinnant's algorithm)
-    let yy = if m <= 2 { y - 1 } else { y };
-    let era = yy.div_euclid(400);
-    let yoe = yy - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
-    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + sec - off).ok()
-}
-
 /// IMDSv2 `spot/instance-action`'s answer (`{"action": "terminate"|"stop"|"hibernate", "time": …}`): when.
 pub fn aws_notice(body: &str) -> Option<u64> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     v["action"].as_str()?;
-    parse_iso(v["time"].as_str()?)
+    stund::parse_rfc3339(v["time"].as_str()?)
 }
 
 /// GCE's `instance/preempted`: `TRUE` once the machine is being preempted.
@@ -703,8 +669,6 @@ mod tests {
             Some(1_793_923_320)
         );
         assert_eq!(aws_notice("not json"), None);
-        assert_eq!(parse_iso("2026-11-06T00:00:00.250Z"), Some(1_793_923_200));
-        assert_eq!(parse_iso("2026-11-06"), None);
         // GCE's `instance/preempted`
         assert!(gcp_preempted("TRUE\n"));
         assert!(!gcp_preempted("FALSE"));
