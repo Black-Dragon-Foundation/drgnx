@@ -135,6 +135,12 @@ impl CoordDb {
     /// A store with a graph writer of its own on `path` (the hub uses [`with_graph`](Self::with_graph)): the file is
     /// made whole by the writer's opening rule, which has run when the first request is served.  For tests.
     pub fn spawn(path: impl Into<PathBuf>) -> CoordDb {
+        CoordDb::spawn_with(path, WriterOpts::default())
+    }
+
+    /// [`CoordDb::spawn`] with OPTS for the writer (a test's front gives it the hub's bus, so that the writes are
+    /// published as the hub's are); the guard and `synchronous` are this store's.
+    pub fn spawn_with(path: impl Into<PathBuf>, opts: WriterOpts) -> CoordDb {
         let path = path.into();
         let mut guard = urdr::graph::guard::Guard::default();
         crate::grants::register(&mut guard);
@@ -143,7 +149,7 @@ impl CoordDb {
             WriterOpts {
                 guard: Arc::new(guard),
                 synchronous_full: false,
-                ..WriterOpts::default()
+                ..opts
             },
             crate::schema::open_rule(&path),
         )

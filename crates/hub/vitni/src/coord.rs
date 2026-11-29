@@ -92,12 +92,14 @@ impl Signals {
             // no bus: a bus of its own that nothing publishes on, so the subscription waits for ever
             return straumr::Bus::new(straumr::Limits::default()).subscribe([]);
         };
-        let wanted = ["records", "settings", "presence"];
-        // from the heads as they are: no resync to read an answer that was read already
-        let cursors = bus
-            .heads()
-            .into_iter()
-            .filter(|c| wanted.contains(&c.store.as_str()));
+        // from the heads as they are: no resync to read an answer that was read already.  A store whose owner has not
+        // registered yet (work.db's writer opens on its own thread; presence publishes at its first change) is followed
+        // from its start: its first delivery is a resync, which reads again, and no later change is missed.
+        let cursors = ["records", "settings", "presence"].map(|name| {
+            let store = straumr::StoreId::from(name);
+            bus.head(&store)
+                .unwrap_or_else(|| straumr::Cursor::start(store))
+        });
         bus.subscribe(cursors)
     }
 

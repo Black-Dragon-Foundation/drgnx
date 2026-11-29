@@ -18,13 +18,29 @@ use tokio::net::UnixStream;
 /// A failure guard only: each wait ends as soon as what it waits for happened.
 const WAIT: Duration = Duration::from_secs(10);
 
-fn front(dir: &Path) -> Front {
-    Front::new(
+/// A front whose work.db writer publishes on the front's bus, as the hub's does, and is open (its store registered).
+async fn front(dir: &Path) -> Front {
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    let coord = CoordDb::spawn_with(
+        dir.join("work.db"),
+        urdr::graph::WriterOpts {
+            bus: Some(bus.clone()),
+            ..urdr::graph::WriterOpts::default()
+        },
+    );
+    let f = Front::with_graph(
         runstav::proof::Cap::generate().unwrap(),
         dir.join("hub-x.sock"),
         crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-        CoordDb::spawn(dir.join("work.db")),
-    )
+        coord,
+        None,
+        bus,
+    );
+    f.writer
+        .write(&user(), "coord/open", |_| Ok(()))
+        .await
+        .unwrap();
+    f
 }
 
 async fn preset(f: &Front, name: &str) {
@@ -195,7 +211,7 @@ async fn settle(f: &Front, card: i64, choice: &'static str, grant: Option<Grant>
 fn thirty_hosts_make_one_card() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "balanced").await;
         let mut w = web(&f, dir.path(), "s1", None).await;
         // a page with thirty hosts, the web not granted: each refused, one card, its facts the first host:port
@@ -223,7 +239,7 @@ fn thirty_hosts_make_one_card() {
 fn refuse_stops_further_cards() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "balanced").await;
         let mut w = web(&f, dir.path(), "s1", None).await;
 
@@ -260,7 +276,7 @@ fn refuse_stops_further_cards() {
 fn web_allow_at_launch_needs_no_card() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "autonomous").await;
         let up = echo().await;
         let mut w = web(&f, dir.path(), "s1", Some(up)).await;
@@ -296,7 +312,7 @@ fn web_allow_at_launch_needs_no_card() {
 fn a_once_yes_opens_its_host_and_the_next_host_asks_again() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "balanced").await;
         let up = echo().await;
         let mut w = web(&f, dir.path(), "s1", Some(up)).await;
@@ -333,7 +349,7 @@ fn a_once_yes_opens_its_host_and_the_next_host_asks_again() {
 fn private_card_then_grant_reaches_the_target() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "autonomous").await;
         let up = echo().await;
         let port = up.port();
@@ -412,7 +428,7 @@ async fn net_events(f: &Front, sid: &'static str) -> Vec<(bool, Value, Value)> {
 fn a_narrowed_cell_refuses_the_next_request() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "autonomous").await;
         let mut w = web(&f, dir.path(), "s1", None).await;
         // Autonomous allows the web: on from the start, and said
@@ -449,7 +465,7 @@ fn a_narrowed_cell_refuses_the_next_request() {
 fn one_sessions_flood_does_not_block_another() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "balanced").await;
         let one = web(&f, dir.path(), "s1", None).await;
         let two = web(&f, dir.path(), "s2", None).await;
@@ -473,7 +489,7 @@ fn the_socket_is_0600_and_goes_with_the_proxy() {
     saman::block_on_current(async move {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let w = web(&f, dir.path(), "s1", None).await;
         let path = w.socket().to_path_buf();
         assert_eq!(path, dir.path().join("s1").join("web.sock"));

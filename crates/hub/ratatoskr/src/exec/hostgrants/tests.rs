@@ -139,13 +139,35 @@ fn a_job_without_a_session_asks_nothing() {
     assert!(core.step(Ev::Private { target: port(8080) }).is_empty());
 }
 
-fn front(dir: &Path) -> Front {
-    Front::new(
+/// A front whose work.db writer publishes on the front's bus, as the hub's does, and is open (its store registered).
+async fn front(dir: &Path) -> Front {
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    let coord = CoordDb::spawn_with(
+        dir.join("work.db"),
+        urdr::graph::WriterOpts {
+            bus: Some(bus.clone()),
+            ..urdr::graph::WriterOpts::default()
+        },
+    );
+    let f = Front::with_graph(
         runstav::proof::Cap::generate().unwrap(),
         dir.join("hub-x.sock"),
         crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-        CoordDb::spawn(dir.join("work.db")),
-    )
+        coord,
+        None,
+        bus,
+    );
+    let user = Caller {
+        class: runstav::registry::Class::User,
+        sid: None,
+        job: None,
+        conn_id: 1,
+    };
+    f.writer
+        .write(&user, "coord/open", |_| Ok(()))
+        .await
+        .unwrap();
+    f
 }
 
 fn hub(f: &Front, held: bool) -> Hub {
@@ -223,7 +245,7 @@ async fn job_loop(f: &Front, held: bool) -> (mpsc::Sender<ProxyEvent>, watch::Re
 fn the_card_says_the_grant_is_the_sessions() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let (tx, mut s) = job_loop(&f, true).await;
         tx.send(private("host.drgnx.internal:8080")).await.unwrap();
         steps(&mut s, 1).await;
@@ -271,7 +293,7 @@ fn the_card_says_the_grant_is_the_sessions() {
 fn the_card_offers_only_the_reserved_host_port() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let (tx, mut s) = job_loop(&f, true).await;
         // a LAN literal is the allow-list's: no card
         tx.send(private("192.168.1.5:80")).await.unwrap();
@@ -300,7 +322,7 @@ fn the_card_offers_only_the_reserved_host_port() {
 fn a_session_that_cannot_be_read_asks_nothing() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let (tx, _s) = job_loop(&f, false).await;
         tx.send(private("host.drgnx.internal:8080")).await.unwrap();
         // the drain took it (a full channel would not take 16 more)
@@ -366,7 +388,7 @@ async fn connect_to(path: &Path, target: &str) -> (UnixStream, u16) {
 fn a_settled_card_opens_the_port_for_the_next_request() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let up = echo().await;
         let target = format!("host.drgnx.internal:{}", up.port());
         // the job's proxy under the job policy, on a socket in place of the relay's streams
