@@ -273,7 +273,7 @@ fn a_worktree_branch_remembers_its_folder_and_is_listed_until_frozen() {
 #[test]
 fn doctor_names_what_pins_size() {
     let mut f = fx();
-    let (rev, ub) = f.rolled_back(10.0);
+    let (rev, _undo_of_rev) = f.rolled_back(10.0);
     let fork_at = f.step(Kind::Edits, f.user, "x\n");
     let fb = f.h.fork(fork_at, f.br, "fork/x", f.user, 11.0).unwrap();
     f.h.pin(fb, true).unwrap();
@@ -296,7 +296,6 @@ fn doctor_names_what_pins_size() {
         "{pins:?}"
     );
     assert!(f.h.size().unwrap() > pins.iter().map(|p| p.bytes).max().unwrap());
-    let _ = ub;
 }
 
 #[test]

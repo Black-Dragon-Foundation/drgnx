@@ -142,22 +142,35 @@ fn blame_names_step_per_char() {
 /// The hunks `git diff --unified=0` gives for OLD to NEW, as (old start, old count, new start, new count).
 fn git_hunks(old: &str, new: &str) -> Vec<(usize, usize, usize, usize)> {
     let d = tempfile::tempdir().unwrap();
-    std::fs::write(d.path().join("old"), old).unwrap();
-    std::fs::write(d.path().join("new"), new).unwrap();
-    let out = std::process::Command::new("git")
-        .args([
+    eitri::replace_file(&d.path().join("old"), old.as_bytes()).unwrap();
+    eitri::replace_file(&d.path().join("new"), new.as_bytes()).unwrap();
+    let spec = draugr::Spec {
+        program: "git".into(),
+        args: [
             "diff",
             "--no-index",
             "--no-color",
             "--unified=0",
             "old",
             "new",
-        ])
-        .current_dir(d.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output()
-        .unwrap();
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+        env: draugr::env::build(
+            &["PATH"],
+            &[],
+            &[
+                ("GIT_CONFIG_GLOBAL", "/dev/null".as_ref()),
+                ("GIT_CONFIG_SYSTEM", "/dev/null".as_ref()),
+            ],
+        ),
+        cwd: Some(d.path().to_path_buf()),
+        stdin_null: true,
+        pass_fds: Vec::new(),
+        new_session: false,
+    };
+    let out = draugr::run(spec, std::time::Duration::from_secs(120)).unwrap();
     let num = |s: &str| -> (usize, usize) {
         let s = s.trim_start_matches(['-', '+']);
         match s.split_once(',') {

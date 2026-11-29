@@ -3,31 +3,58 @@
 //! repository config is read).
 
 use crate::{Error, Result};
-use std::process::{Command, Stdio};
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+use std::time::Duration;
+
+/// How long a `git` over three small temporary files may take.
+const GIT_DEADLINE: Duration = Duration::from_secs(120);
+
+/// `git ARGS` in DIR with no config of the user's or the system's and no repository (`GIT_DIR` is not passed on).
+fn git(dir: &Path, args: &[&str]) -> Result<draugr::Output> {
+    let spec = draugr::Spec {
+        program: "git".into(),
+        args: args.iter().map(OsString::from).collect(),
+        env: draugr::env::build(
+            &["PATH"],
+            &[],
+            &[
+                ("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
+                ("GIT_CONFIG_SYSTEM", OsStr::new("/dev/null")),
+            ],
+        ),
+        cwd: Some(dir.to_path_buf()),
+        stdin_null: true,
+        pass_fds: Vec::new(),
+        new_session: false,
+    };
+    Ok(draugr::run(spec, GIT_DEADLINE)?)
+}
+
+/// Write each of FILES (name, text) in DIR.
+fn write_files(dir: &Path, files: &[(&str, &str)]) -> Result<()> {
+    for (name, text) in files {
+        eitri::replace_file(&dir.join(name), text.as_bytes()).map_err(std::io::Error::from)?;
+    }
+    Ok(())
+}
 
 /// The hunks `git diff --no-index --unified=0` gives for OLD to NEW (git's numbers): (old start, old count, new start,
 /// new count).
 pub fn diff_hunks(old: &str, new: &str) -> Result<Vec<(usize, usize, usize, usize)>> {
     let dir = tempfile::Builder::new().prefix("verdandi-diff").tempdir()?;
-    for (name, text) in [("old", old), ("new", new)] {
-        std::fs::write(dir.path().join(name), text)?;
-    }
-    let out = Command::new("git")
-        .args([
+    write_files(dir.path(), &[("old", old), ("new", new)])?;
+    let out = git(
+        dir.path(),
+        &[
             "diff",
             "--no-index",
             "--no-color",
             "--unified=0",
             "old",
             "new",
-        ])
-        .current_dir(dir.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env_remove("GIT_DIR")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()?;
+        ],
+    )?;
     // 0: no difference, 1: a difference
     if !matches!(out.status.code(), Some(0 | 1)) {
         return Err(Error::Refused("git diff failed".into()));
@@ -72,18 +99,11 @@ pub fn conflicts(base: &str, ours: &str, theirs: &str) -> Result<usize> {
 /// `git merge-file -p` over OURS, BASE and THEIRS: its conflict count and its output.
 fn merge_file(base: &str, ours: &str, theirs: &str) -> Result<(usize, Vec<u8>)> {
     let dir = tempfile::Builder::new().prefix("verdandi-3way").tempdir()?;
-    for (name, text) in [("ours", ours), ("base", base), ("theirs", theirs)] {
-        std::fs::write(dir.path().join(name), text)?;
-    }
-    let out = Command::new("git")
-        .args(["merge-file", "-p", "ours", "base", "theirs"])
-        .current_dir(dir.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env_remove("GIT_DIR")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()?;
+    write_files(
+        dir.path(),
+        &[("ours", ours), ("base", base), ("theirs", theirs)],
+    )?;
+    let out = git(dir.path(), &["merge-file", "-p", "ours", "base", "theirs"])?;
     // the exit status is the number of conflicts (at most 127); above that, an error
     match out.status.code() {
         Some(n @ 0..=127) => Ok((n as usize, out.stdout)),
