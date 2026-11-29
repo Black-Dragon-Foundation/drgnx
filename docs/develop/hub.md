@@ -1034,6 +1034,22 @@ identity, delegation, budget scope, pair hold, the session's rows, the MCP socke
 process's own list (`ProcessGone`) runs before it when there is one; there is no second copy of the end list on the
 process.
 
+**One launch path.** Every `life::Effect::Launch` (a door's, a restart's, a retry's, an exit's relaunch, a swap's) is run
+by `SessionCell::run_launch(epoch)`; its callers only apply an event. How the launch gets its conversation, `life::How`
+(`Resume` the recorded one, `Fresh(first)` a new one told `first`, `Fork` a rewind's), is kept in `Life::Resuming`, so a
+retry keeps it (a restart resumes the recorded conversation: it is not stored). A resume whose conversation cannot be
+restored is not a second launch inside the first: the attempt fails with `LaunchFail::Unrestorable`, a `LaunchFailed`
+step turns the row's `how` into `Fresh(notice)` under a new epoch, and the next attempt launches at once. An attempt
+touches only what it made; the MCP socket is the session's. The user sees the same: a failed resume keeps the socket and
+the queued messages, and starts a new conversation told what happened.
+
+**The core changes only through the step.** A process reads the core (`State::core()` has no write access) and changes
+it only by an event through `life::transition`: its own doings stamped with its epoch (`Event::Proc`: answers, tool
+calls, permission requests, the emit timer, a Stop's deadline), the user's by `Event::Turn` and `Event::Wheel` (take,
+give, the held wheel's base). So a late answer of an old process, a stale Stop deadline or a stale permission request
+changes nothing, and a hold set by the user stays across a rewind while a revert's or a move's goes with the
+conversation it was about (`Reattach`).
+
 **Everything kept across a restart (Task 24).** The hub starts in this order: the jobs a hub before this one left running
 are watched again (`exec::ensure_open`; a session's wake would otherwise wait for its first `exec/*` call), the plan
 runner's tick pauses (`Runs::set_recovering`: a task whose worker is not back yet is not a dead one), the sessions
@@ -1095,7 +1111,7 @@ else (Gemini, an agent without the capability) `summary`.
   runs at start-up too; a session with no row (a finished one) is `session-gone`. It forks the conversation the
   step ran in (`step.acp`), so a second rewind to a point before the first forks the older conversation. A live
   session gets the turn core's `Detach` (below), then is closed as a rotation closes it (`close_for_swap`: transcript
-  and queue kept on disk); `relaunch` launches it again with `Attach::Fork` and writes the row's `acp` only once that
+  and queue kept on disk); the row's `how` is a fork (`life::Event::Launching`) and `SessionCell::run_launch` launches it with `Attach::Fork` and writes the row's `acp` only once that
   launch has landed, so a failed launch leaves the row resumable. The new conversation then gets `Reattach` with what
   it is told first. Steps go on with the session's `seq` and name their conversation; the budget counts the new
   conversation's spend from its first reading (`spend_total_in` names `self.acp`).
