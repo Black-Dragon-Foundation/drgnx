@@ -10,8 +10,7 @@
 //! No copy runs while an excise runs ([`excising`]) or the store is not open and ready.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// 03:00, in minutes after local midnight.
 pub const AT_MINUTE: u32 = 3 * 60;
@@ -65,37 +64,49 @@ pub struct Last {
     pub ok_at: Option<u64>,
 }
 
-static LAST: Mutex<Last> = Mutex::new(Last {
-    attempt: None,
-    ok_at: None,
-});
+/// A try as one word, so a reader never sees half of it: 0 is none, else `(at << 1 | ok) + 1`.
+fn pack(at: u64, ok: bool) -> u64 {
+    ((at << 1) | u64::from(ok)) + 1
+}
+
+/// The try a word holds ([`pack`]).
+fn unpack(word: u64) -> Option<(u64, bool)> {
+    let w = word.checked_sub(1)?;
+    Some((w >> 1, w & 1 == 1))
+}
+
+/// The last copy tried, and the last good one's time (unix seconds): plain words, each written whole.
+static ATTEMPT: AtomicU64 = AtomicU64::new(0);
+static OK_AT: AtomicU64 = AtomicU64::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static EXCISING: AtomicUsize = AtomicUsize::new(0);
 
 /// The record, as it is now.
 pub fn last() -> Last {
-    *saman::lock(&LAST)
+    Last {
+        attempt: unpack(ATTEMPT.load(Ordering::SeqCst)),
+        ok_at: unpack(OK_AT.load(Ordering::SeqCst)).map(|(at, _)| at),
+    }
 }
 
 /// The last night's copies of the edit histories: when, and whether every project's copy was good.
-static HISTORY: Mutex<Option<(u64, bool)>> = Mutex::new(None);
+static HISTORY: AtomicU64 = AtomicU64::new(0);
 
 /// The edit histories were copied (or failed to be) at AT.
 pub fn record_history(at: u64, ok: bool) {
-    *saman::lock(&HISTORY) = Some((at, ok));
+    HISTORY.store(pack(at, ok), Ordering::SeqCst);
 }
 
 /// The last copy of the edit histories, as it is now.
 pub fn last_history() -> Option<(u64, bool)> {
-    *saman::lock(&HISTORY)
+    unpack(HISTORY.load(Ordering::SeqCst))
 }
 
 /// A copy made (or failed) at AT.
 pub fn record(at: u64, ok: bool) {
-    let mut l = saman::lock(&LAST);
-    l.attempt = Some((at, ok));
+    ATTEMPT.store(pack(at, ok), Ordering::SeqCst);
     if ok {
-        l.ok_at = Some(at);
+        OK_AT.store(pack(at, true), Ordering::SeqCst);
     }
 }
 
@@ -132,12 +143,12 @@ static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::n
 
 pub fn seed(dir: &Path) {
     STARTED.get_or_init(crate::clock::real_now);
-    if let Some(at) = newest_copy(dir) {
-        let mut l = saman::lock(&LAST);
-        if l.attempt.is_none() {
-            l.attempt = Some((at, true));
-            l.ok_at = Some(at);
-        }
+    if let Some(at) = newest_copy(dir)
+        && ATTEMPT
+            .compare_exchange(0, pack(at, true), Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    {
+        OK_AT.store(pack(at, true), Ordering::SeqCst);
     }
 }
 

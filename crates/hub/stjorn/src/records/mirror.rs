@@ -889,7 +889,9 @@ async fn write_render(db: &CoordDb, path: &Path, text: String) -> villa::Result<
     reached(path, Step::RenderingCommitted).await?;
     let swap = swap_of(path);
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+        let at = dir.to_path_buf();
+        crate::clock::blocking(move || std::fs::create_dir_all(&at).map_err(|e| io(&at, e)))
+            .await??;
     }
     eitri::fs::write(&swap, &text).map_err(|e| io(&swap, e))?;
     reached(path, Step::BeforeSwap).await?;

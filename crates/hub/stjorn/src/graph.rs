@@ -904,11 +904,13 @@ async fn excise_of(
     let holding = excise::holding(&excise::kept_copies(writer.path()), &rep.needles);
     for f in holding {
         if p.rotate_backups == Some(true) {
-            match std::fs::remove_file(&f) {
-                Ok(()) => {
+            let gone = f.clone();
+            match crate::clock::blocking(move || std::fs::remove_file(&gone)).await {
+                Ok(Ok(())) => {
                     a.backups_removed.push(show(&f));
                     continue;
                 }
+                Ok(Err(e)) => tracing::warn!("cannot remove {}: {e}", f.display()),
                 Err(e) => tracing::warn!("cannot remove {}: {e}", f.display()),
             }
         }

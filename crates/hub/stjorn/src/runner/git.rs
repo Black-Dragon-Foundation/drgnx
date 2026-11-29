@@ -685,7 +685,8 @@ impl HubGit {
         if have && path.exists() {
             return Ok(tree);
         }
-        std::fs::create_dir_all(path.parent().unwrap_or(&self.root))
+        make_dir(path.parent().unwrap_or(&self.root))
+            .await
             .map_err(|e| err("task_worktree", e.to_string()))?;
         let p = path.to_string_lossy().into_owned();
         match self.mode {
@@ -700,7 +701,8 @@ impl HubGit {
                     let store = self.fresh_store(repo, run).await?;
                     self.git_in(&store, &["cat-file", "-e", &format!("{base}^{{commit}}")])
                         .await?;
-                    std::fs::create_dir_all(&path)
+                    make_dir(&path)
+                        .await
                         .map_err(|e| err("task_worktree", e.to_string()))?;
                     reflink_copy(&store.to_string_lossy(), &dot_git).await?;
                 }
@@ -743,7 +745,9 @@ impl HubGit {
     async fn trial(&self, repo: &Path, branches: &[String]) -> Result<TrialResult, GitError> {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        std::fs::create_dir_all(&self.root).map_err(|e| err("trial_merge", e.to_string()))?;
+        make_dir(&self.root)
+            .await
+            .map_err(|e| err("trial_merge", e.to_string()))?;
         let scratch = self.root.join(format!(".trial-{}-{n}", std::process::id()));
         let s = scratch.to_string_lossy().into_owned();
         self.git_in(repo, &["worktree", "add", "-q", "--detach", &s, "HEAD"])
@@ -797,9 +801,26 @@ impl HubGit {
                 .await,
             "git",
         );
-        annall::done(std::fs::remove_dir_all(&scratch), "std::fs::remove_dir_all");
+        remove_tree(&scratch).await;
         result
     }
+}
+
+/// DIR and its parents made, on the blocking pool.
+async fn make_dir(dir: &Path) -> std::io::Result<()> {
+    let dir = dir.to_path_buf();
+    crate::clock::blocking(move || std::fs::create_dir_all(&dir))
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+}
+
+/// The folder at PATH removed, on the blocking pool; a failure is logged, never the caller's.
+async fn remove_tree(path: &Path) {
+    let path = path.to_path_buf();
+    annall::done(
+        crate::clock::blocking(move || std::fs::remove_dir_all(&path)).await,
+        "std::fs::remove_dir_all",
+    );
 }
 
 /// The most of a ref file [`agent_text`] reads.
@@ -840,7 +861,7 @@ fn snapshot_tip(path: &Path, branch: &str) -> Option<String> {
 /// Copy a bare store to a task's `.git`, sharing blocks where the filesystem can (APFS, btrfs, XFS).
 async fn reflink_copy(from: &str, to: &str) -> Result<(), GitError> {
     for flags in [["-a", "--reflink=auto"], ["-a", "-c"], ["-a", "-a"]] {
-        annall::done(std::fs::remove_dir_all(to), "std::fs::remove_dir_all");
+        remove_tree(Path::new(to)).await;
         let ok = crate::proc::Command::new("cp")
             .args(flags)
             .arg(from)

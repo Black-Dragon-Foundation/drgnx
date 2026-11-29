@@ -73,6 +73,8 @@ pub struct Mirrors {
     reanchor: Arc<std::sync::OnceLock<Reanchor>>,
     /// The hub's settings, for `records.adopt` (the hub binds them once; unbound, every folder is adopted).
     settings: Arc<std::sync::OnceLock<Arc<hattr::Settings>>>,
+    /// One imported file read at a time (tokio's mutex is fair): two reads of one file never land out of order.
+    read_queue: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn now() -> f64 {
@@ -868,9 +870,6 @@ async fn ignored_now(db: &CoordDb, path: &Path) -> Result<bool, Error> {
     Ok(ignore::git_ignored(root.as_deref(), path))
 }
 
-/// One imported file read at a time: two reads of one file never land out of order.
-static READ_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 impl Mirrors {
     /// After each sync, the file's paragraph comments find their paragraphs again through R (set once).
     pub fn set_reanchor(&self, r: Reanchor) {
@@ -908,8 +907,14 @@ impl Mirrors {
 
     /// [`Mirrors::sync`]'s read of the file into its records, one read at a time.
     async fn read_one(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
-        let _q = READ_QUEUE.lock().await;
-        if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
+        let _q = self.read_queue.lock().await;
+        let at = path.to_path_buf();
+        let too_big = crate::clock::blocking(move || {
+            std::fs::metadata(&at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
+        })
+        .await
+        .map_err(err)?;
+        if too_big
             || ignored_now(db, path).await?
             || mirror::head(db, path)
                 .await
@@ -2088,7 +2093,11 @@ pub async fn pass(front: &dyn Host) {
 
 /// A copy of the graph store (`work.db`) beside the backed-up files.
 async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
-    std::fs::create_dir_all(dir).map_err(|e| err(format!("backup: {e}")))?;
+    let at = dir.to_path_buf();
+    crate::clock::blocking(move || std::fs::create_dir_all(&at))
+        .await
+        .map_err(err)?
+        .map_err(|e| err(format!("backup: {e}")))?;
     let to = dir.join("work.db").to_string_lossy().into_owned();
     db.read(move |c| {
         c.execute("vacuum into ?1", [&to])?;
