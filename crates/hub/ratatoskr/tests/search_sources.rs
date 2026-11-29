@@ -13,12 +13,15 @@ use hrafn::{CodeStore, KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::embed::is_loopback;
 use ratatoskr::search::caches::Caches;
+#[path = "support/shared_caches.rs"]
+mod shared_caches;
 use ratatoskr::search::project::{Project, ProjectSpec};
 use ratatoskr::search::sources::{
     DocSource, FillOutcome, Item, Slot, Source, SourceChain, SourceKind, run_pass,
 };
 use ratatoskr::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
 use serde_json::json;
+use shared_caches::Shared as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -567,6 +570,7 @@ async fn project(n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     git(&root, &["commit", "-q", "-m", "one"]);
     let p = Project::open(ProjectSpec {
         root,
+        caches: Caches::shared(state.path()),
         state: state.path().to_path_buf(),
         home: home.path().to_path_buf(),
         config_dir: home.path().join(".config/drgnx"),

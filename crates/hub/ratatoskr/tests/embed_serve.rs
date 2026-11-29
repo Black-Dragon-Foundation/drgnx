@@ -15,9 +15,12 @@ use hrafn_embed::fingerprint::Identity;
 use ratatoskr::embed_serve::{self, CacheServe, Running, ServeSpec, key_hex};
 use ratatoskr::search::DocEmbedder;
 use ratatoskr::search::caches::Caches;
+#[path = "support/shared_caches.rs"]
+mod shared_caches;
 use ratatoskr::search::remote::{CHANGED_CERT, MemPins, RemoteSpec, RemoteVectors};
 use ratatoskr::search::sources::{FillOutcome, Item, Source, SourceChain, SourceKind};
 use serde_json::{Value, json};
+use shared_caches::Shared as _;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;

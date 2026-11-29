@@ -554,7 +554,9 @@ pub async fn run(args: ServeArgs) -> Exit {
         tracing::info!(ms = began.elapsed().as_millis() as u64, "stopping: {what}");
     };
     // a nightly copy running (or checked) is interrupted, its partial file removed: the stop never waits for one
-    urdr::graph::backup::interrupt_all();
+    if let Some(g) = front.tools.graph() {
+        g.pool.copies().interrupt_all();
+    }
     // the hub's own sessions end with it (their rows, transcripts and queues stay for the next start)
     front.core.agents.shutdown().await;
     stage("the sessions ended");

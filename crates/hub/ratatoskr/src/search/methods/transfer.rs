@@ -95,7 +95,7 @@ impl Hub {
         p: w::ImportParams,
     ) -> Result<w::ImportAnswer, Error> {
         let dirs = self.dirs()?;
-        let caches = s::caches::Caches::shared(&paths::state_dir(&dirs.env));
+        let caches = dirs.caches.clone();
         if let Some(root) = &p.root {
             let project = self.project(front, Path::new(root.as_str())).await?;
             project.fresh_for_query().await.map_err(project_error)?;

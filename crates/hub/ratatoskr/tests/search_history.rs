@@ -13,6 +13,8 @@
 use hrafn::{KeyKind, QuantRow};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::search::caches::Caches;
+#[path = "support/shared_caches.rs"]
+mod shared_caches;
 use ratatoskr::search::history::{
     CommitsQuery, Filter, GRACE_SECS, History, Target, Treat, WIDE_KEEP,
 };
@@ -20,6 +22,7 @@ use ratatoskr::search::manage::{PauseWhy, RootState};
 use ratatoskr::search::project::{Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
+use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -850,6 +853,7 @@ async fn project(
     }
     let p = Project::open(ProjectSpec {
         root,
+        caches: Caches::shared(state),
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),

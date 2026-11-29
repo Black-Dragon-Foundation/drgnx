@@ -742,6 +742,7 @@ fn usages_steps_at_50k_chunks() {
         std::fs::create_dir_all(&home).unwrap();
         let p = Project::open(ProjectSpec {
             root: root.clone(),
+            caches: ratatoskr::search::caches::Caches::new(&state),
             state,
             home: home.clone(),
             config_dir: home.join(".config/drgnx"),

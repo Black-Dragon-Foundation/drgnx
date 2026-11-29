@@ -153,7 +153,7 @@ impl Hub {
             .clone();
         // one install of a model at a time: a second download while one runs joins it
         if installs
-            .transition(spec.id, Event::Start(By::Download))
+            .apply(spec.id, Event::Start(By::Download))
             .await
             .is_err()
         {
@@ -177,7 +177,7 @@ impl Hub {
             saman::lock(&progress_state).remove(spec.id);
             annall::done(
                 installs
-                    .transition(spec.id, install_end(spec.revision, Vec::new(), failed))
+                    .apply(spec.id, install_end(spec.revision, Vec::new(), failed))
                     .await,
                 "search: install",
             );
@@ -265,7 +265,7 @@ impl Hub {
         .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
         // one install of a model at a time: a second download while one runs joins it
         if installs
-            .transition(gguf.id, Event::Start(By::Download))
+            .apply(gguf.id, Event::Start(By::Download))
             .await
             .is_err()
         {
@@ -324,7 +324,7 @@ impl Hub {
             let ids = assets.iter().map(|a| a.id()).collect();
             annall::done(
                 installs
-                    .transition(gguf.id, install_end(gguf.sha256, ids, failed))
+                    .apply(gguf.id, install_end(gguf.sha256, ids, failed))
                     .await,
                 "search: install",
             );
@@ -399,7 +399,7 @@ impl Hub {
             (Some(spec), Vec::new())
         };
         installs
-            .transition(&model, Event::Start(By::Import))
+            .apply(&model, Event::Start(By::Import))
             .await
             .map_err(|r| install_refused(&model, r))?;
         let models = super::super::models_root(&dirs.env);
@@ -444,7 +444,7 @@ impl Hub {
             Err(e) => {
                 annall::done(
                     installs
-                        .transition(
+                        .apply(
                             &model,
                             Event::Fail {
                                 detail: e.to_string(),
@@ -471,7 +471,7 @@ impl Hub {
             super::super::store_engine_consent(&dirs.runtime, &consent).await;
         }
         installs
-            .transition(
+            .apply(
                 &model,
                 Event::Done {
                     sha: sha.clone(),

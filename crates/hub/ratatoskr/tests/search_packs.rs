@@ -8,8 +8,11 @@
 use hrafn::{Class, CodeStore, ExportScope, KeyKind, Lang, Listed, View, missing, refresh};
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use ratatoskr::search::caches::Caches;
+#[path = "support/shared_caches.rs"]
+mod shared_caches;
 use ratatoskr::search::packs::{self, HeldStore, PackError};
 use ratatoskr::search::{TEST_TINY, builtin_identity};
+use shared_caches::Shared as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

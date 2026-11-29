@@ -55,6 +55,8 @@ struct Dirs {
     home: PathBuf,
     config: PathBuf,
     runtime: urdr::Handle,
+    /// The state's vector caches, shared by every project and the embed server.
+    caches: Arc<super::caches::Caches>,
 }
 
 /// A running download's progress: bytes held and bytes in all. Whether it runs, and how it ended, is the install row's.
@@ -426,6 +428,7 @@ impl Hub {
         );
         annall::done(
             self.dirs.set(Dirs {
+                caches: super::caches::Caches::new(&paths::state_dir(env)),
                 env: env.clone(),
                 home,
                 config,
@@ -751,7 +754,7 @@ impl Hub {
         let dirs = self.dirs()?;
         // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
         // so a project opened below shares these caches
-        let caches = super::caches::Caches::shared(&paths::state_dir(&dirs.env));
+        let caches = dirs.caches.clone();
         caches.set_cap(front.settings.current().loaded.values.search_cache_cap);
         let given = root.to_path_buf();
         let (real, id) = crate::clock::blocking(move || project_id(&given))
@@ -836,6 +839,7 @@ impl Hub {
             Project::open(ProjectSpec {
                 root: real.clone(),
                 state: paths::state_dir(&dirs.env),
+                caches: dirs.caches.clone(),
                 home: dirs.home.clone(),
                 config_dir: dirs.config.clone(),
                 config,
@@ -2033,7 +2037,7 @@ impl Hub {
     pub(crate) async fn list(&self) -> Result<w::ListAnswer, Error> {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
-        let ids = super::caches::Caches::shared(&state).stores();
+        let ids = dirs.caches.stores();
         let mut roots = Vec::new();
         for id in ids {
             if let Some(r) = self.root_info(&state, &id).await {
@@ -2113,7 +2117,7 @@ impl Hub {
                     .id()
                     .to_owned(),
             ],
-            None => super::caches::Caches::shared(&state).stores(),
+            None => dirs.caches.stores(),
         };
         let user = match verb {
             "pause" => super::manage::UserState::Paused,
@@ -2193,7 +2197,7 @@ impl Hub {
             }
             None => real.clone(),
         };
-        let caches = super::caches::Caches::shared(&state);
+        let caches = self.dirs()?.caches.clone();
         let gone = super::manage::delete_root(&caches, &id, Some(&base))
             .await
             .map_err(internal)?;

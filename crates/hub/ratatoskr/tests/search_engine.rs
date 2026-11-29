@@ -111,6 +111,7 @@ impl Rig {
             systemd: None,
             hold: None,
             free: None,
+            devices: Default::default(),
             keep_warm: KeepWarm::OnDemand,
         }
     }
@@ -732,6 +733,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
         git(&["commit", "-q", "-m", "a small file"]);
         let p = Project::open(ProjectSpec {
             root: root.clone(),
+            caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
@@ -1614,30 +1616,32 @@ fn f7_every_document_request_looks_at_the_device() {
 /// Pattern C. N reads of one device's free memory at once start one probe, and each has its answer.
 #[test]
 fn n_concurrent_reads_of_a_device_start_at_most_one_probe() {
-    use ratatoskr::search::engine_hold::{reading, readings_waiting};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     const N: usize = 8;
     on_hub_runtime(async {
+        let devices = Arc::new(ratatoskr::search::engine_hold::Devices::default());
         let probes = Arc::new(AtomicUsize::new(0));
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let wait = Arc::new(Mutex::new(wait));
         let readers: Vec<_> = (0..N)
             .map(|_| {
-                let (probes, wait) = (probes.clone(), wait.clone());
+                let (probes, wait, devices) = (probes.clone(), wait.clone(), devices.clone());
                 clock::spawn_untracked("test:read", async move {
-                    reading("CUDA7", move || {
-                        probes.fetch_add(1, Ordering::SeqCst);
-                        // the probe runs until the test lets it end (a real one takes up to 20 s)
-                        soft_recv(&wait);
-                        Some(1234)
-                    })
-                    .await
+                    devices
+                        .reading("CUDA7", move || {
+                            probes.fetch_add(1, Ordering::SeqCst);
+                            // the probe runs until the test lets it end (a real one takes up to 20 s)
+                            soft_recv(&wait);
+                            Some(1234)
+                        })
+                        .await
                 })
             })
             .collect();
         skuld::wait_until("every read is asked", 30, || {
-            (probes.load(Ordering::SeqCst) == N || readings_waiting("CUDA7") == N).then_some(())
+            (probes.load(Ordering::SeqCst) == N || devices.readings_waiting("CUDA7") == N)
+                .then_some(())
         });
         for _ in 0..N {
             go.send(()).unwrap();

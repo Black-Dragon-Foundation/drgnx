@@ -7,7 +7,10 @@
 
 use hrafn::{CodeStore, KeyKind};
 use ratatoskr::search::caches::{CACHE_SWEEP, Caches};
+#[path = "support/shared_caches.rs"]
+mod shared_caches;
 use ratatoskr::search::{TEST_TINY, builtin_identity};
+use shared_caches::Shared as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;

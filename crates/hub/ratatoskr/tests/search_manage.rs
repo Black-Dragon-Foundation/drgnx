@@ -12,10 +12,13 @@ use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::clock;
 use ratatoskr::search::caches::Caches;
+#[path = "support/shared_caches.rs"]
+mod shared_caches;
 use ratatoskr::search::manage::{self, PauseWhy, RootState};
 use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, Wait, store_path};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
+use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -166,6 +169,7 @@ async fn open(
 ) -> Project {
     let p = Project::open(ProjectSpec {
         root: root.to_path_buf(),
+        caches: Caches::shared(state),
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
