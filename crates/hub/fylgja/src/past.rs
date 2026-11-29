@@ -123,17 +123,15 @@ impl Roots {
         out
     }
 
-    /// The walk W remembers: a folder of files none of which changed within the last hour is read again only when its
-    /// own change time moved or on every 30th walk (a file appended to in an old folder is then seen within a minute at
-    /// 2 s polling); a folder with a recent file is read every walk.  Only the folders read are in `fresh`.
+    /// The walk W remembers: a leaf folder W has read is taken as it was unless the OS named it (`Walk::touch`), and
+    /// every folder is read by a walk that follows `Walk::default()` (the start, or events lost).  The folders'
+    /// listing is always read, so a new folder is found.  Only the folders read are in `fresh`.
     pub fn walk(&self, w: &mut Walk) -> Walked {
-        w.round += 1;
         let now = crate::clock::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as i64);
         let ctx = Ctx {
-            recheck: w.round % COLD_ROUNDS == 1,
-            hot_after: now - HOT_NS,
+            read_all: !w.settled,
             cutoff: (self.days > 0).then(|| now - i64::from(self.days) * 86_400 * 1_000_000_000),
         };
         let mut out = Walked::default();
@@ -163,25 +161,29 @@ impl Roots {
             }
             leaf(&r.join("archived_sessions"), Provider::Codex, &rollout);
         }
+        w.settled = true;
+        w.touched.clear();
         out
     }
 }
 
-/// A folder is "hot" while a file in it changed within this long.
-const HOT_NS: i64 = 3_600 * 1_000_000_000;
-/// Every this many walks the cold folders are read again whatever their change time says.
-const COLD_ROUNDS: u64 = 30;
-
-/// What `Roots::walk` remembers between walks: each leaf folder's change time and whether it held a recent file.
+/// What `Roots::walk` remembers between walks: the leaf folders it has read, and the ones the OS named since. A
+/// default walk has read nothing, so its first walk reads every folder.
 #[derive(Default)]
 pub struct Walk {
-    dirs: HashMap<PathBuf, Seen>,
-    round: u64,
+    dirs: HashSet<PathBuf>,
+    touched: HashSet<PathBuf>,
+    settled: bool,
 }
 
-struct Seen {
-    mtime: i64,
-    hot: bool,
+impl Walk {
+    /// The OS named PATH (a session file, or a folder): its folder is read at the next walk.
+    pub fn touch(&mut self, path: &Path) {
+        self.touched.insert(path.to_path_buf());
+        if let Some(parent) = path.parent() {
+            self.touched.insert(parent.to_path_buf());
+        }
+    }
 }
 
 /// The files of the folders read this walk, and the folders (with their file counts) taken as they were.
@@ -194,8 +196,7 @@ pub struct Walked {
 }
 
 struct Ctx {
-    recheck: bool,
-    hot_after: i64,
+    read_all: bool,
     cutoff: Option<i64>,
 }
 
@@ -207,16 +208,11 @@ fn leaf_in(
     ctx: &Ctx,
     out: &mut Walked,
 ) {
-    let Ok(m) = std::fs::metadata(dir) else {
+    if std::fs::metadata(dir).is_err() {
         w.dirs.remove(dir);
         return;
-    };
-    let dm = mtime_of(&m);
-    if let Some(s) = w.dirs.get(dir)
-        && s.mtime == dm
-        && !s.hot
-        && !ctx.recheck
-    {
+    }
+    if !ctx.read_all && w.dirs.contains(dir) && !w.touched.contains(dir) {
         out.cached.insert(dir.to_path_buf());
         return;
     }
@@ -233,8 +229,7 @@ fn leaf_in(
             }
         }
     }
-    let hot = out.fresh[before..].iter().any(|f| f.mtime > ctx.hot_after);
-    w.dirs.insert(dir.to_path_buf(), Seen { mtime: dm, hot });
+    w.dirs.insert(dir.to_path_buf());
 }
 
 fn parent_of(path: &str) -> PathBuf {
@@ -462,9 +457,20 @@ impl History {
         self.reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// `scan`, and whether the index changed.  The walk is stat-only: the files' size and change time are compared with
-    /// the known ones held in memory; when nothing is new, changed or gone nothing is opened, written or listed.
+    /// `scan`, and whether the index changed: every folder is read again (the start, or the OS lost events).  The walk
+    /// is stat-only: the files' size and change time are compared with the known ones held in memory; when nothing is
+    /// new, changed or gone nothing is opened, written or listed.
     pub fn scan_changed(&self) -> villa::Result<(u64, bool)> {
+        self.scan_with(None)
+    }
+
+    /// The same, for what the OS named: only the folders of PATHS are read again, the others are taken as they were.
+    /// The first scan after the index is opened (or `configure`d) reads every folder.
+    pub fn scan_touched(&self, paths: &[PathBuf]) -> villa::Result<(u64, bool)> {
+        self.scan_with(Some(paths))
+    }
+
+    fn scan_with(&self, touched: Option<&[PathBuf]>) -> villa::Result<(u64, bool)> {
         let mut i = lock(&self.inner);
         let Some(roots) = i.roots.clone() else {
             return Ok((0, false));
@@ -477,6 +483,14 @@ impl History {
             i.known = None;
             i.walk = Walk::default();
             i.listed = false;
+        }
+        match touched {
+            Some(paths) if i.listed => {
+                for p in paths {
+                    i.walk.touch(p);
+                }
+            }
+            _ => i.walk = Walk::default(),
         }
         let Inner {
             db,

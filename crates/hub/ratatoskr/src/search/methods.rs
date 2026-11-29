@@ -46,9 +46,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-/// How often a project's driver looks at its watcher.
-pub const DRIVER_TICK: Duration = Duration::from_millis(500);
-
 /// What the hub needs to open a project.
 struct Dirs {
     env: Env,
@@ -923,19 +920,31 @@ impl Hub {
         project.set_battery_engine(battery_engine);
         project.start_tier2();
         let weak = Arc::downgrade(&project);
+        let mut arrivals = project.arrivals();
         clock::spawn("search:driver", async move {
-            // tier 1 takes what the file watch noted, one step a tick
-            let mut due = stund::Schedule::every(
-                "search tier 1 takes what the file watch noted",
-                DRIVER_TICK,
-            );
+            // tier 1 takes what the file watch noted when the watcher says so (an event), and when the quiet period
+            // of a save or a git change that was taken is over (a deadline each new event moves), never by looking again
             loop {
                 let Some(p) = weak.upgrade() else { return };
                 if let Err(e) = p.tick().await {
                     tracing::warn!("search: tier 1 of {}: {e}", p.root().display());
                 }
+                let wait = p.tick_in().await.ok().flatten();
                 drop(p);
-                due.next().await;
+                tokio::select! {
+                    changed = arrivals.changed() => {
+                        // the project is gone
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    () = async {
+                        match wait {
+                            Some(d) => clock::sleep(d).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {}
+                }
             }
         });
         open.insert(

@@ -404,6 +404,8 @@ impl Drop for Attached {
                 g.flights.remove(&self.tree);
             }
         }
+        drop(g);
+        self.hub.idle.notify_one();
     }
 }
 

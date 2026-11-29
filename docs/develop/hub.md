@@ -1781,7 +1781,6 @@ result is (`event(NAME).check`):
 | `agent-step` | sessions (the front) | `{session, step: Step}`: a step opened or closed, with its class, the hub's stamps and its anchors; a tool step names its tool call (`call`, the transcript tool entry's `id`), which the editor files the step's hook rows under |
 | `exec-done` | jobs (the front) | `{id, session?, status, exit?, summary: {exit?, failing, lines, log}}` |
 | `exec-progress` | jobs (the front) | `{id, file, plan}` or `{id, file, step}`: a `--progress` job's plan or step file changed ([Jobs](#jobs-exec), "Progress") |
-| `plugin` | plugins (the front) | `{name, state}`: a plugin's state changed (`unapproved`, `approved`, `changed`, `disabled`, `broken`, or `removed` when its folder is gone) |
 | `agent-presence` | the presence model (to the connections that asked) | `{file, rel?, repo?, entries: [{session, file, mode, line?, line_end?, col?, source, step, at, live?, tool_call?}]}`: who is in the file now (running tool calls included), at most once per file per 100 ms ("The presence model") |
 | `agent-buffer` | the buffer views (to the view's connection only) | `{view, version, base, doc_version?, approximate?, agents: [{session, ordinal?, handle?, mode, line?, line_end?, col?, source, live?, projected?, step_title?, plan_entry?}], gutter: [{session, kind, start, end, projected?, help}]}`: a watched buffer's frame, at most once per view per 50 ms ("The buffer view") |
 | `agent-follow` | the follow feed (to the view's connection only) | `{view, session, file?, worktree, line?, col?, mode: listed \| read \| pending \| write \| edit, step_title?, plan_entry?, why_source: plan_entry \| step_title, changed?}`: where the followed session is now, at most once per 200 ms ("The follow feed") |
@@ -1847,7 +1846,7 @@ checkout read-only for it.
   `Door::hold` closes the door the same way while the user holds the wheel ("the user holds the wheel"), and
   `Door::recheck` when the matrix makes the session's `chat.project-edit` never (a preset or a cell changed, reason
   `never`): the task `pair::door::follow_matrix` decides every paired session again at each change that may change an
-  answer (`coord::Signals::answers_changed`), so the writes queued in the editor are dropped then, not at the next
+  answer (`coord::Signals::follow_answers`, the bus), so the writes queued in the editor are dropped then, not at the next
   write.
 - **Presence**: the door shares the hub's presence model (`work::presence::Live`). A write it sends is the session's
   live entry `pair:WRITE` in `pending` mode on the lines it will change (`edit_lines::of_diff` over the session's served
@@ -2126,14 +2125,19 @@ size, mtime and the offset read to) and an FTS5 table `turn` of each entry's tex
 - **Roots** (`Roots::of`): `$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`, `$GEMINI_CLI_HOME/.gemini`
   or `~/.gemini`, narrowed by `drgnx-agents-history-providers`; the walk never follows a link. The same folders are
   on norn's deny list (`cli_session_dirs`), hard tier.
-- **Scan**: `follow` scans every 2 s on a blocking thread. The walk is stat-only and hot/cold: a leaf folder (a Claude project folder, a Codex day, a Gemini `chats`) none of whose files changed within the hour is read again only when its own mtime moved or on every 30th walk (an append to an old file is seen within about a minute), a folder with a recent file every walk (`Roots::walk`, `Walk`). The known files (path, size, mtime,
+- **Scan**: `follow` watches the CLIs' session folders (`notify`: Claude's `projects`, Gemini's `tmp`, Codex's
+  `sessions` and `archived_sessions`; a folder not made yet is covered by its nearest one that exists) and scans on a
+  blocking thread: everything at the start, when the settings change, and when the OS lost events (`Seen::Lost`: an
+  overflow or a watch error); else, after the quiet of a burst of writes, only the leaf folders (a Claude project folder,
+  a Codex day, a Gemini `chats`) of the files the OS named (`History::scan_touched`, `Roots::walk`, `Walk::touch`), the
+  others taken as they were. The walk is stat-only. The known files (path, size, mtime,
   offset) are kept in memory, loaded from the index once, and a scan compares the walk with them. When nothing is new,
   changed or gone it opens no file, starts no transaction, reads no list and builds no view (`scan_changed` answers
   `changed: false`; `History::reads` counts the files opened, for the test). Files whose mtime is older than
   `drgnx-agents-history-days` (180; 0 = no cap) are not read and leave the index. A file whose size and mtime are
   unchanged is skipped, a grown one is read on from its offset with the kept `minni::Reader` (32 kept), a shrunk or unknown one is read whole,
-  a gone one dropped. Polling, not a watch: Hrafn's inotify watch reports no in-place modify, and Codex appends to a
-  file it keeps open. A scan writes nothing in the roots (a test holds bytes, mtimes and modes equal).
+  a gone one dropped. The hub's own `notify` watch is used, not Hrafn's (whose inotify mask has no in-place modify:
+  Codex appends to a file it keeps open). A scan writes nothing in the roots (a test holds bytes, mtimes and modes equal).
 - **Views**: `agents/history/subscribe {view, workspace?, query?}` makes VIEW the list (rows keyed `h:PROVIDER:ID`
   with a `drgnx-past` prop `{provider, id}`; the workspace's sessions under "This workspace" first); every scan builds
   the shown lists again. With `limit` the rows are a section of another list: a "Past sessions" header (`h:past`), at
@@ -3832,9 +3836,9 @@ own.
   - **`Refused`** (a hard never, a port, a rebinding, a malformed request) is logged only; **`Reached`** is a store
     event, once per host per session: kind `status`, the session as `agent`, data
     `{"browser-host": true, "session": SID, "host": HOST}`.
-- **Changes reach it at once.** `coord::Signals::answers_changed` is called for every write of the user's (a settled
+- **Changes reach it at once.** `coord::Signals::follow_answers` follows the bus: every write to the records (a settled
   card, `graph/grants`, a plan's or a project's matrix override), every `config/settings`, every settings refresh that
-  changed what is in effect, and `presence/set`. Every web proxy then reads its cells, grants and cards again, so a
+  changed what is in effect (the store `settings`), and `presence/set` (the store `presence`). Every web proxy then reads its cells, grants and cards again, so a
   narrowed `browser.web` cell refuses the very next request. The proxy also reads again when the earliest grant in
   force expires and, while the matrix setting has time presets, at each minute's turn.
   - When what the session's browser may reach changed (the start included, when it is not nothing), a store event
@@ -3844,7 +3848,8 @@ own.
   - When the state changed or a card it asked settled, the proxy may ask its questions anew
     (`ProxyHandle::forget_questions`), so the target refused while another card was open asks on its retry.
 - **What no grant opens** (`browser/nevers.rs`, shared by every session's proxy, started with the hub):
-  - `HostAddrsWatch`: every interface address of the host (`getifaddrs`, every 5 s), which the policy treats as
+  - `HostAddrsWatch`: every interface address of the host (`getifaddrs`, at the start and at each address change the
+    kernel announces on a netlink route socket; every 5 s only where it announces none), which the policy treats as
     loopback;
   - `NeverSetWatch`: the hub's own TCP ports on the host's loopback: the gateway's (registered once it listens), every
     listener the hub registers (`hold`, `release`), and an Emacs TCP server's port, read every 30 s from the first line
@@ -3883,8 +3888,9 @@ At `prepare`, the session's `browser` cell decides (`einherjar/src/session.rs`, 
 - **Before the spawn** `agents::net::start_browser` starts the web proxy (above) and the CDP broker on `cdp.sock`
   (0600): its gate is the `browser` cell, its limits `agents-browser-max-message` and `agents-browser-idle`.
 - **The memory watch** (a scope only): it reads the scope's cgroup once (`systemctl --user show -P ControlGroup`),
-  then `memory.current` every second, and stops the browser (`stop("memory")`) each time it rises above
-  `agents-browser-memory-high` percent of `agents-session-memory`.
+  sets the scope's `MemoryHigh` to `agents-browser-memory-high` percent of `agents-session-memory`
+  (`systemctl --user set-property`), and stops the browser (`stop("memory")`) each time the cgroup's `memory.events`
+  `high` count rises (the kernel announces the change of that file; nothing reads the use on a timer).
 - **At the end** of the agent's process the broker, the web proxy, the provider proxy and the socketpair close (the
   browser host stops Chromium and exits), their sockets go, and the scope ends with its process. A resumed session
   is launched again, with a fresh browser.

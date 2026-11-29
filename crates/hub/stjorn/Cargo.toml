@@ -27,6 +27,7 @@ dromi = { path = "../dromi", version = "0.1.0" }  # a plugin's sandbox and the s
 leidangr = { path = "../leidangr", version = "0.1.0" }  # the jobs a plan run starts and the evidence they leave
 runstav = { path = "../runstav", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }  # the plugins' changes on the bus (`Plugins::publish_to`)
 saga = { path = "../saga", version = "0.1.0" }
 gleipnir = { path = "../gleipnir", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }

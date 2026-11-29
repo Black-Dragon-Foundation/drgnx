@@ -11,6 +11,8 @@ use runstav::methods::past::{
 };
 use runstav::wire::Error;
 use serde_json::json;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use stofn::errors::{internal, invalid as err};
 
@@ -62,18 +64,183 @@ pub async fn scan_now(f: &Front) -> Result<u64, Error> {
     Ok(n)
 }
 
-/// The hub keeps the index current: a scan now, then one every few seconds (a scan reads only what changed).
+/// Scan the folders of PATHS (what the OS named) on a blocking thread.
+async fn scan_named(f: &Front, paths: Vec<PathBuf>) -> Result<u64, Error> {
+    if !ready(f)? {
+        return Ok(0);
+    }
+    let me = f.core.past.clone();
+    let (n, _changed) = crate::clock::blocking(move || me.scan_touched(&paths))
+        .await
+        .map_err(|e| internal(format!("the scan: {e}")))?
+        .map_err(internal)?;
+    Ok(n)
+}
+
+/// What the OS said about the CLIs' session folders.
+enum Seen {
+    /// These files or folders changed.
+    Files(Vec<PathBuf>),
+    /// Events were lost (an overflow, a watch error): any session may have changed.
+    Lost,
+}
+
+/// The OS watch on the CLIs' session folders (`~/.claude/projects`, Gemini's `tmp`, Codex's `sessions` and
+/// `archived_sessions`). A folder that does not exist yet is covered by its nearest folder that does, so its making is
+/// seen; [`Watch::set`] is called again after every word from the OS.
+struct Watch {
+    os: notify::RecommendedWatcher,
+    /// What the OS watches now: the folder, and whether the whole tree under it.
+    on: HashSet<(PathBuf, bool)>,
+}
+
+impl Watch {
+    fn start(tx: tokio::sync::mpsc::UnboundedSender<Seen>) -> villa::Result<Watch> {
+        let os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let seen = match res {
+                Ok(ev) if ev.need_rescan() => Seen::Lost,
+                Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) => return,
+                Ok(ev) => Seen::Files(ev.paths),
+                Err(_) => Seen::Lost,
+            };
+            if tx.send(seen).is_err() {
+                tracing::debug!("past sessions: the watch ended");
+            }
+        })
+        .map_err(|e| villa::Error::internal(format!("the past sessions' OS watch: {e}")))?;
+        Ok(Watch {
+            os,
+            on: HashSet::new(),
+        })
+    }
+
+    /// The OS watches the folders ROOTS keep sessions in, and only those. Whether that changed what is watched.
+    fn set(&mut self, roots: &Roots) -> bool {
+        use notify::Watcher as _;
+        let mut want: HashSet<(PathBuf, bool)> = HashSet::new();
+        let mut each = |dir: PathBuf| {
+            let mut at = dir.as_path();
+            if at.is_dir() {
+                want.insert((dir.clone(), true));
+                return;
+            }
+            while let Some(p) = at.parent() {
+                at = p;
+                if at.is_dir() {
+                    want.insert((at.to_path_buf(), false));
+                    return;
+                }
+            }
+        };
+        if let Some(r) = &roots.claude {
+            each(r.join("projects"));
+        }
+        if let Some(r) = &roots.gemini {
+            each(r.join("tmp"));
+        }
+        if let Some(r) = &roots.codex {
+            each(r.join("sessions"));
+            each(r.join("archived_sessions"));
+        }
+        let mode = |deep: bool| {
+            if deep {
+                notify::RecursiveMode::Recursive
+            } else {
+                notify::RecursiveMode::NonRecursive
+            }
+        };
+        let mut moved = false;
+        for (dir, deep) in self.on.difference(&want).cloned().collect::<Vec<_>>() {
+            if let Err(e) = self.os.unwatch(&dir) {
+                tracing::debug!(dir = %dir.display(), "past sessions: unwatch: {e}");
+            }
+            self.on.remove(&(dir, deep));
+            moved = true;
+        }
+        for (dir, deep) in want {
+            if self.on.contains(&(dir.clone(), deep)) {
+                continue;
+            }
+            match self.os.watch(&dir, mode(deep)) {
+                Ok(()) => {
+                    self.on.insert((dir, deep));
+                    moved = true;
+                }
+                Err(e) => {
+                    tracing::info!(dir = %dir.display(), "past sessions: a folder is not watched: {e}")
+                }
+            }
+        }
+        moved
+    }
+}
+
+/// The hub keeps the index current: a full scan at the start and when the OS lost events (or the settings changed),
+/// and for each session file the OS names a scan of its folder, after the quiet of a burst of writes. Nothing looks on
+/// a timer.
 pub async fn follow(f: Arc<Front>) {
-    // the other agents' session files change under their own programs: nothing announces it here
-    let mut due = stund::Schedule::every(
-        "past sessions are files other programs write",
-        std::time::Duration::from_secs(2),
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let mut watch = match Watch::start(tx) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            tracing::warn!("past sessions: {}", e.message());
+            None
+        }
+    };
+    // the settings decide whether sessions are read, and from which CLIs: a change is a full scan
+    let bus = f.bus.bus();
+    let mut settings = bus.subscribe(
+        bus.heads()
+            .into_iter()
+            .filter(|c| c.store.as_str() == hattr::BUS_STORE),
     );
+    // what is owed: every folder (the start, events lost, the watch moved), or the folders of these paths
+    let mut all = true;
+    let mut named: Vec<PathBuf> = Vec::new();
     loop {
         if f.dirs.get().is_some() {
-            annall::done(scan_now(&f).await, "scan_now");
+            match ready(&f) {
+                Ok(true) => {
+                    if let (Some(w), Some(roots)) = (watch.as_mut(), f.core.past.roots())
+                        && w.set(&roots)
+                    {
+                        all = true;
+                    }
+                    let done = if all {
+                        scan_now(&f).await
+                    } else {
+                        scan_named(&f, std::mem::take(&mut named)).await
+                    };
+                    annall::done(done, "past scan");
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!("past sessions: {}", e.message),
+            }
+            all = false;
+            named.clear();
         }
-        due.next().await;
+        // the OS's word or a settings change ends the wait
+        tokio::select! {
+            word = seen.recv() => match word {
+                Some(Seen::Files(paths)) => named.extend(paths),
+                Some(Seen::Lost) => all = true,
+                None => return,
+            },
+            _ = settings.next() => all = true,
+        }
+        // a burst of writes (a session's transcript grows by the line) is one scan
+        stund::Schedule::every(
+            "a burst of session writes is one scan",
+            std::time::Duration::from_millis(500),
+        )
+        .next()
+        .await;
+        while let Ok(word) = seen.try_recv() {
+            match word {
+                Seen::Files(paths) => named.extend(paths),
+                Seen::Lost => all = true,
+            }
+        }
     }
 }
 
