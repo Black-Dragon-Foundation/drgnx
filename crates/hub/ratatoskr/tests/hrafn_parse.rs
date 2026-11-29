@@ -45,7 +45,7 @@ impl Launch for Plain {
         let t2 = tail.clone();
         saman::spawn_thread("hrafn-parse-stderr", move || {
             let mut s = String::new();
-            ratatoskr::soft::done(
+            annall::done(
                 std::io::Read::read_to_string(&mut stderr, &mut s),
                 "std::io::Read::read_to_string",
             );
@@ -59,8 +59,8 @@ impl Launch for Plain {
             kill: Box::new(move || {
                 // SAFETY: killpg(2) of a process group this launcher made.
                 unsafe { libc::killpg(pid, libc::SIGKILL) };
-                ratatoskr::soft::done(c.kill(), "hrafn_parse");
-                ratatoskr::soft::done(c.wait(), "hrafn_parse");
+                annall::done(c.kill(), "hrafn_parse");
+                annall::done(c.wait(), "hrafn_parse");
             }),
             stderr: Box::new(move || saman::lock(&tail).clone()),
         })

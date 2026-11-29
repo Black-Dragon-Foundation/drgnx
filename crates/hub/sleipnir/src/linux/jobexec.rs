@@ -287,7 +287,7 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
         OFFSETS,
         &serde_json::to_vec(&offsets).unwrap_or_default(),
     ) {
-        eline!("sleipnir job-exec: the log offsets: {e}");
+        annall::eline!("sleipnir job-exec: the log offsets: {e}");
     }
     let mut seen = Seen::default();
     let slice = job_slice_dir(&spec.slice);
@@ -449,17 +449,17 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
     let mut result = judge_run(dir, spec, &seen, &before, &after, t0.elapsed());
     result.peaks = end_peaks(peaks);
     if let Err(e) = result.write(dir) {
-        eline!("sleipnir job-exec: result.json: {e}");
+        annall::eline!("sleipnir job-exec: result.json: {e}");
     }
     // the limits set on the job's slice at launch go with the job (one runtime drop-in per job otherwise)
     if let Err(e) = slices::revert(&spec.slice) {
-        eline!("sleipnir job-exec: reverting the slice: {e}");
+        annall::eline!("sleipnir job-exec: reverting the slice: {e}");
     }
     if stop_slice {
         // the job is one OOM group: the rest of it (its other containers, the podman client) goes with it, and
         // job-exec with them, now that the verdict is written
         if let Err(e) = slices::stop(&spec.slice) {
-            eline!("sleipnir job-exec: stopping the slice: {e}");
+            annall::eline!("sleipnir job-exec: stopping the slice: {e}");
         }
     }
     // what the stage wrote in its tree goes with the attempt, now that its report is read
@@ -485,7 +485,7 @@ fn note_in_log(log: &Path, line: &str) {
     if let Ok(mut f) = crate::fsio::append(log, false)
         && let Err(e) = writeln!(f, "sleipnir job-exec: {line}")
     {
-        eline!("sleipnir job-exec: {line}: {e}");
+        annall::eline!("sleipnir job-exec: {line}: {e}");
     }
 }
 
@@ -494,15 +494,15 @@ fn note_in_log(log: &Path, line: &str) {
 fn stuck(dir: &Path, spec: &JobExec, stop: &progress::Stop, slice: Option<&Path>) {
     use std::io::Write;
     if let Err(e) = progress::stuck_report(dir, stop, slice, &spec.log) {
-        eline!("sleipnir job-exec: the stuck report: {e}");
+        annall::eline!("sleipnir job-exec: the stuck report: {e}");
     }
     if let Ok(mut f) = crate::fsio::append(&spec.log, false)
         && let Err(e) = writeln!(f, "{}", progress::log_line(stop))
     {
-        eline!("sleipnir job-exec: the stuck line: {e}");
+        annall::eline!("sleipnir job-exec: the stuck line: {e}");
     }
     if let Err(e) = kill_reason(dir, &format!("infra: {}", progress::verdict_text(stop))) {
-        eline!("sleipnir job-exec: the kill reason: {e}");
+        annall::eline!("sleipnir job-exec: the kill reason: {e}");
     }
 }
 
@@ -587,7 +587,7 @@ fn judge_run(
         _ => None,
     };
     if let Some(why) = &seen.setup {
-        eline!("sleipnir job-exec: {why}");
+        annall::eline!("sleipnir job-exec: {why}");
     }
     let rows: Vec<RowResult> = parsed
         .rows

@@ -174,7 +174,7 @@ async fn listing(
         let text = crate::fsio::read_to_string(wt.join(LISTING_OUT)).ok();
         let end = listing_end(done.status, done.exit, text.as_deref());
         let (d, w) = (dir.to_owned(), wt.clone());
-        crate::soft::done(
+        annall::done(
             crate::clock::blocking(move || remove_tree(&d, &w)).await,
             "crate::clock::blocking",
         );
@@ -230,7 +230,7 @@ async fn listing(
         }
         Err(e) => {
             let d = dir.to_owned();
-            crate::soft::done(
+            annall::done(
                 crate::clock::blocking(move || remove_tree(&d, &wt)).await,
                 "crate::clock::blocking",
             );
@@ -241,7 +241,7 @@ async fn listing(
 
 /// Remove the listing's detached tree WT of the line's tree DIR.  Blocking.
 fn remove_tree(dir: &Path, wt: &Path) {
-    crate::soft::done(
+    annall::done(
         git(
             dir,
             &["worktree", "remove", "--force", &wt.to_string_lossy()],

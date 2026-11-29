@@ -24,6 +24,7 @@ draugr = { path = "../draugr", version = "0.1.0" }
 stund = { path = "../stund", version = "0.1.0" }
 http = "1"
 villa.workspace = true
+annall.workspace = true
 saman.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

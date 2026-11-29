@@ -65,14 +65,14 @@ impl Proc for draugr::Child {
             Sig::Kill => libc::SIGKILL,
         };
         // the adapter's process group (its pid is the group's id)
-        crate::soft::done(
+        annall::done(
             draugr::Signaller::kill(&draugr::RealSignaller, -self.id(), s),
             "draugr::Signaller::kill",
         );
     }
     fn wait(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
-            crate::soft::done(draugr::Child::wait(self).await, "draugr::Child::wait");
+            annall::done(draugr::Child::wait(self).await, "draugr::Child::wait");
         })
     }
     fn stderr_tail(&self) -> String {
@@ -406,7 +406,7 @@ impl Session {
     }
 
     fn send(&self, u: Update) {
-        crate::soft::done(self.up.send(u), "up send");
+        annall::done(self.up.send(u), "up send");
     }
 
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
@@ -889,7 +889,7 @@ impl Session {
                         "stop {epoch} is over; its variables are gone"
                     )))
                 };
-                crate::soft::done(reply.send(r), "reply send");
+                annall::done(reply.send(r), "reply send");
                 None
             }
             Cmd::MoreFrames {
@@ -919,7 +919,7 @@ impl Session {
                     }
                     _ => Err(villa::Error::conflict(format!("stop {epoch} is over"))),
                 };
-                crate::soft::done(reply.send(r), "reply send");
+                annall::done(reply.send(r), "reply send");
                 None
             }
             Cmd::Request {
@@ -927,7 +927,7 @@ impl Session {
                 arguments,
                 reply,
             } => {
-                crate::soft::done(
+                annall::done(
                     reply.send(
                         self.client
                             .request(&command, arguments)
@@ -971,22 +971,22 @@ impl Session {
                         .request("restart", json!({"arguments": self.start.arguments}))
                         .await;
                     self.stop = None;
-                    crate::soft::done(reply.send(r.map(|_| ()).map_err(msg_err)), "reply send");
+                    annall::done(reply.send(r.map(|_| ()).map_err(msg_err)), "reply send");
                     return None;
                 }
                 let mut e = self.stopping("restarting".into(), None);
                 if let Ending::Stop { restart, .. } = &mut e {
                     *restart = Some(Value::Null);
                 }
-                crate::soft::done(reply.send(Ok(())), "reply send");
+                annall::done(reply.send(Ok(())), "reply send");
                 return Some(e);
             }
             Op::Stop { kill_debuggee } => {
-                crate::soft::done(reply.send(Ok(())), "reply send");
+                annall::done(reply.send(Ok(())), "reply send");
                 return Some(self.stopping("stopped".into(), kill_debuggee));
             }
             Op::Disconnect => {
-                crate::soft::done(reply.send(Ok(())), "reply send");
+                annall::done(reply.send(Ok(())), "reply send");
                 return Some(Ending::Stop {
                     reason: "disconnected".into(),
                     terminate: false,
@@ -1001,7 +1001,7 @@ impl Session {
                     .as_ref()
                     .is_some_and(|s| t.is_none_or(|t| t == s.thread));
                 if !ok {
-                    crate::soft::done(
+                    annall::done(
                         reply.send(Err(villa::Error::invalid("not stopped there"))),
                         "reply send",
                     );
@@ -1013,7 +1013,7 @@ impl Session {
                     s.scopes = scopes;
                 }
                 self.publish();
-                crate::soft::done(reply.send(Ok(())), "reply send");
+                annall::done(reply.send(Ok(())), "reply send");
                 return None;
             }
         };
@@ -1028,10 +1028,10 @@ impl Session {
                             .unwrap_or(true);
                     self.running(t, all);
                 }
-                crate::soft::done(reply.send(Ok(())), "reply send");
+                annall::done(reply.send(Ok(())), "reply send");
             }
             Err(e) => {
-                crate::soft::done(reply.send(Err(msg_err(e))), "reply send");
+                annall::done(reply.send(Err(msg_err(e))), "reply send");
             }
         }
         None
@@ -1056,7 +1056,7 @@ impl Session {
                     }
                 }
             };
-            crate::soft::done(clock::timeout(POLITE, wait).await, "clock::timeout");
+            annall::done(clock::timeout(POLITE, wait).await, "clock::timeout");
             drop(t);
         }
         // a JavaScript program that runs on: the heap graph's hidden map goes first (the user's ruling, 2026-11-13)
@@ -1068,7 +1068,7 @@ impl Session {
                 "evaluate",
                 json!({"expression": super::heap::JS_FORGET, "context": "repl"}),
             );
-            crate::soft::done(clock::timeout(POLITE, forget).await, "clock::timeout");
+            annall::done(clock::timeout(POLITE, forget).await, "clock::timeout");
         }
         // disconnect, and 2 s for its answer and the process's exit; then SIGTERM, 1 s, SIGKILL
         let d = (!self.client.is_closed()).then(|| {

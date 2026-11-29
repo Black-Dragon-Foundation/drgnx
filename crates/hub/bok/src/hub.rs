@@ -652,7 +652,7 @@ impl Notebooks {
     /// Forget notebook ID (its kernel ends first).
     pub async fn close(&self, conn: u64, id: &str) {
         if let Ok(open) = self.get(conn, id) {
-            crate::soft::done(end_kernel(&open).await, "end_kernel");
+            annall::done(end_kernel(&open).await, "end_kernel");
             saman::lock(&self.books).remove(id);
         }
     }
@@ -669,7 +669,7 @@ impl Notebooks {
             ids.iter().filter_map(|k| books.remove(k)).collect()
         };
         for open in opens {
-            crate::soft::done(end_kernel(&open).await, "end_kernel");
+            annall::done(end_kernel(&open).await, "end_kernel");
         }
     }
 
@@ -1140,7 +1140,7 @@ impl Pump {
                         self.start_next().await;
                     }
                     Some(Cmd::Interrupt) => {
-                        crate::soft::done(self.kernel.interrupt(), "hub");
+                        annall::done(self.kernel.interrupt(), "hub");
                         self.drop_queue(RunStatus::Cancelled).await;
                         self.status(if self.current.is_some() { "busy" } else { "idle" });
                     }
@@ -1149,7 +1149,7 @@ impl Pump {
                         if let Some((_, parent)) = self.inputs.remove(&request) {
                             let mut reply = Message::request("hub", "input_reply", json!({"value": value, "status": "ok"}));
                             reply.parent = parent;
-                            crate::soft::done(self.kernel.send(Channel::Stdin, &reply), "kernel send");
+                            annall::done(self.kernel.send(Channel::Stdin, &reply), "kernel send");
                         }
                     }
                 },
@@ -1195,7 +1195,7 @@ impl Pump {
         let exit = self.kernel.shutdown().await;
         send_status(&*sink, &open, "dead", None, 0);
         if let Some(tx) = shutdown {
-            crate::soft::done(tx.send(exit), "tx send");
+            annall::done(tx.send(exit), "tx send");
         }
     }
 }

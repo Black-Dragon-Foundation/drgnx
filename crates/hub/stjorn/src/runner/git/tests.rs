@@ -296,18 +296,18 @@ fn a_fifo_at_a_ref_file_never_blocks_the_hub() {
             .unwrap();
         let dot = a.path.join(".git");
         let loose = dot.join("refs/heads").join(&a.branch);
-        crate::soft::done(std::fs::remove_file(&loose), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&loose), "std::fs::remove_file");
         mkfifo(&loose);
         let tip = snapshot_tip(&a.path, &a.branch);
         std::fs::remove_file(&loose).unwrap();
-        crate::soft::done(
+        annall::done(
             std::fs::remove_file(dot.join("packed-refs")),
             "std::fs::remove_file",
         );
         mkfifo(&dot.join("packed-refs"));
         let packed = snapshot_tip(&a.path, &a.branch);
         // whatever it answers (the branch is gone, so the tree is made again), it answers
-        crate::soft::done(
+        annall::done(
             rt.block_on(h.task_worktree(&e.repo, "r1", "a", &base(&e))),
             "tests",
         );

@@ -622,7 +622,7 @@ async fn start_compound(
             }) => ids.push(id),
             other => {
                 for id in &ids {
-                    crate::soft::done(
+                    annall::done(
                         d.control(
                             id,
                             Op::Stop {
@@ -653,14 +653,14 @@ async fn start_compound(
                 let (d, id, tx) = (d.clone(), id.clone(), tx.clone());
                 crate::clock::spawn("debug:compound-member", async move {
                     d.wait_end(&id).await;
-                    crate::soft::done(tx.send(()).await, "tx send");
+                    annall::done(tx.send(()).await, "tx send");
                 });
             }
             drop(tx);
             // the first to end stops the rest
             if rx.recv().await.is_some() {
                 for id in &ids {
-                    crate::soft::done(
+                    annall::done(
                         d.control(
                             id,
                             Op::Stop {
@@ -745,7 +745,7 @@ async fn trust(front: &Front, p: DebugTrust) -> Result<bool, Error> {
     saman::lock(&front.debug.trusted).remove(&p.root);
     let d = front.debug.debug(front);
     for id in d.in_root(&p.root) {
-        crate::soft::done(
+        annall::done(
             d.control(
                 &id,
                 Op::Stop {

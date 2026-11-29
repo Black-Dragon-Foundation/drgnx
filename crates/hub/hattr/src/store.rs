@@ -237,7 +237,7 @@ impl Settings {
     /// Read from CONFIG_DIR, keeping the last good values in RUNTIME (`runtime.db`).
     pub fn open(&self, config_dir: PathBuf, runtime: urdr::Handle) {
         load::attach_config(&self.stack, &config_dir);
-        stofn::soft::done(self.store.set((config_dir, runtime)), "mod");
+        annall::done(self.store.set((config_dir, runtime)), "mod");
     }
 
     pub fn current(&self) -> Arc<Current> {
@@ -946,7 +946,7 @@ impl Settings {
             let kv = Kv::from_text(vitni::kv::kv_get(db, load::KV_LAST_GOOD).await.as_deref());
             for (name, text) in &kv.last_good {
                 if let Ok(v) = serde_json::from_str::<Value>(text) {
-                    stofn::soft::done(
+                    annall::done(
                         self.stack.seed(name, v, skipan::Level::User, ""),
                         "seeding a last good value",
                     );

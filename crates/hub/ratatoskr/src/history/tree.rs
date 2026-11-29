@@ -248,7 +248,7 @@ pub(crate) async fn commit_with(
     // the commit's own index goes (never through a link: `eitri`); a linked worktree's lies outside, and stays
     if let Ok(dir) = std::fs::File::open(cwd) {
         use std::os::fd::AsFd;
-        crate::soft::done(
+        annall::done(
             eitri::remove_beneath(dir.as_fd(), &Path::new(".git").join(COMMIT_INDEX)),
             "eitri::remove_beneath",
         );

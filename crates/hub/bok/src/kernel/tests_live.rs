@@ -223,7 +223,7 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
     // sometimes aborts (SIGABRT) in its interpreter teardown, about one run in five, after it has done everything asked;
     // the status is printed whenever it is not a plain 0, so a pattern shows in the logs.)
     if exit.code != Some(0) {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "the kernel's exit status after an orderly shutdown over {transport:?}: {exit:?}"
         ));
     }

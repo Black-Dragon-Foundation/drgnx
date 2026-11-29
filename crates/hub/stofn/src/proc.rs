@@ -287,7 +287,7 @@ impl Drop for Piped {
     fn drop(&mut self) {
         // SAFETY: as in `kill`.
         unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
-        crate::soft::done(self.child.wait(), "a piped child");
+        annall::done(self.child.wait(), "a piped child");
     }
 }
 

@@ -58,8 +58,8 @@ struct Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        ratatoskr::soft::done(self.mock.kill(), "search_download");
-        ratatoskr::soft::done(self.mock.wait(), "search_download");
+        annall::done(self.mock.kill(), "search_download");
+        annall::done(self.mock.wait(), "search_download");
     }
 }
 
@@ -368,7 +368,7 @@ fn offline_is_reported_once() {
         saman::spawn("hang-up-host", async move {
             while let Ok((mut s, _)) = l.accept().await {
                 SEEN.fetch_add(1, Ordering::SeqCst);
-                ratatoskr::soft::done(s.shutdown().await, "search_download");
+                annall::done(s.shutdown().await, "search_download");
             }
         })
         .detach("the host lives as long as the test");
@@ -913,7 +913,7 @@ fn run_installs(evs: Vec<InstallEv>) {
                         }
                     }
                     InstallEv::Delete => {
-                        ratatoskr::soft::done(std::fs::remove_file(&file), "remove");
+                        annall::done(std::fs::remove_file(&file), "remove");
                         assert_eq!(i.ready("m", files).await, None, "a gone file is no install");
                         if let Some(Install::Installed { .. }) = model {
                             let Some(Install::NotInstalled { .. }) = i.row("m").await else {
@@ -964,7 +964,7 @@ struct Kill(Child);
 
 impl Drop for Kill {
     fn drop(&mut self) {
-        ratatoskr::soft::done(self.0.kill(), "kill the mock");
-        ratatoskr::soft::done(self.0.wait(), "reap the mock");
+        annall::done(self.0.kill(), "kill the mock");
+        annall::done(self.0.wait(), "reap the mock");
     }
 }

@@ -77,12 +77,12 @@ pub fn remove(o: &Overlay) {
         ];
         match crate::tool::limited(Path::new("podman"), &args, &[], UNSHARE_LIMIT) {
             Ok(out) if out.status.success() => {}
-            Ok(out) => crate::eline!(
+            Ok(out) => annall::eline!(
                 "sleipnir: the layer {}: {}",
                 d.display(),
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
-            Err(e) => crate::eline!("sleipnir: the layer {}: {e}", d.display()),
+            Err(e) => annall::eline!("sleipnir: the layer {}: {e}", d.display()),
         }
     }
 }

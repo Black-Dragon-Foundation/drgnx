@@ -418,7 +418,7 @@ pub async fn run(f: Arc<dyn Host>) {
             }
             let text = digest_now(&f, s.id(), None).await;
             if !text.is_empty() {
-                crate::soft::done(
+                annall::done(
                     s.prompt(
                         format!("[graph changes since your last turn]\n{text}"),
                         Origin::Hub,
@@ -1110,7 +1110,7 @@ async fn agent_start(
         let hits = f.budgets().set(&wscope, a.budget.0.clone());
         f.budgets().notify(hits);
     }
-    crate::soft::done(f.runs().git().touched(&tree.path).await, "manager");
+    annall::done(f.runs().git().touched(&tree.path).await, "manager");
     f.manager().st().trees.insert(wsid.clone(), tree.clone());
     // the worker's record: the merge gate finds the user's acceptances through its worktree
     let cwd = tree.path.to_string_lossy().into_owned();
@@ -1141,7 +1141,7 @@ async fn agent_start(
             "[task {t} from your manager {sid}]\n\n{body}\n\nWork only in this directory (a git worktree of your \
              own). Commit your work and report when done."
         );
-        crate::soft::done(f.agents().prompt(&wsid, prompt, Origin::Hub), "manager");
+        annall::done(f.agents().prompt(&wsid, prompt, Origin::Hub), "manager");
     }
     Ok(json!({"id": wsid, "branch": tree.branch, "cwd": tree.path}).to_string())
 }

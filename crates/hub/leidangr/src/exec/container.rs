@@ -227,7 +227,7 @@ pub fn remove_leftovers(
     {
         for tag in podman::old_px_tags(&images, current) {
             // an image a sibling hub's sidecar still runs from stays: `rmi` without force refuses it
-            crate::soft::done(
+            annall::done(
                 run_limited(shell, podman, &["rmi", &tag], limit),
                 "run_limited",
             );
@@ -427,7 +427,7 @@ mod name_and_pull_tests {
             let stop = stop.clone();
             saman::spawn_thread("ratatoskr:container", move || {
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    crate::soft::done(
+                    annall::done(
                         crate::proc::Command::new("true").status(),
                         "std::process::Command::new",
                     );

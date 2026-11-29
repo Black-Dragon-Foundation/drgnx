@@ -242,7 +242,7 @@ impl Link {
 
     /// Cuts the channel: ssh killed, so `serve` sees an EOF without `bye`.
     async fn cut(mut self) {
-        ratatoskr::soft::done(self.child.kill().await, "fleet_runners");
+        annall::done(self.child.kill().await, "fleet_runners");
     }
 }
 
@@ -694,7 +694,7 @@ mod drill {
                 Session::start("r2", channels, q.route(), q.link_events()),
             );
             // the cut: r1's link is lost, and with no grace attempt 1 ends at once
-            ratatoskr::soft::done(child1.kill().await, "fleet_runners");
+            annall::done(child1.kill().await, "fleet_runners");
             let (attempt, result) =
                 drive_through_losses(&q, &mut events, &mut outcomes, "attempt 2's result", |o| {
                     o.iter().find_map(|o| match o {

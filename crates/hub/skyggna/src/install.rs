@@ -180,8 +180,8 @@ struct Gone(PathBuf);
 
 impl Drop for Gone {
     fn drop(&mut self) {
-        crate::soft::done(fs::remove_dir_all(&self.0), "fs::remove_dir_all");
-        crate::soft::done(fs::remove_file(&self.0), "fs::remove_file");
+        annall::done(fs::remove_dir_all(&self.0), "fs::remove_dir_all");
+        annall::done(fs::remove_file(&self.0), "fs::remove_file");
     }
 }
 
@@ -411,7 +411,7 @@ fn commit(s: &Staged) -> villa::Result<()> {
         crate::fsio::rename(&s.dest, &s.old).map_err(|e| io_err(&s.dest, e))?;
     }
     if let Err(e) = crate::fsio::rename(&s.made, &s.dest) {
-        crate::soft::done(crate::fsio::rename(&s.old, &s.dest), "crate::fsio::rename");
+        annall::done(crate::fsio::rename(&s.old, &s.dest), "crate::fsio::rename");
         return Err(io_err(&s.dest, e));
     }
     Ok(())
@@ -419,9 +419,9 @@ fn commit(s: &Staged) -> villa::Result<()> {
 
 /// Takes a committed folder out again and brings back the one it replaced.
 fn rollback(s: &Staged) {
-    crate::soft::done(fs::remove_dir_all(&s.dest), "fs::remove_dir_all");
+    annall::done(fs::remove_dir_all(&s.dest), "fs::remove_dir_all");
     if s.old.exists() {
-        crate::soft::done(crate::fsio::rename(&s.old, &s.dest), "crate::fsio::rename");
+        annall::done(crate::fsio::rename(&s.old, &s.dest), "crate::fsio::rename");
     }
 }
 

@@ -99,7 +99,7 @@ impl Ordered {
     /// Every write queued until now has landed (or failed).
     pub async fn written(&self) {
         let target = lock(&self.pending).queued;
-        crate::soft::done(
+        annall::done(
             self.done.subscribe().wait_for(|d| *d >= target).await,
             "disk",
         );

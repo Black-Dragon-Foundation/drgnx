@@ -1412,7 +1412,7 @@ mod drill {
     async fn set_linger(word: &str) {
         let share = PathBuf::from(std::env::var("DRGNX_FLEET_SHARE").unwrap());
         for w in ["enable", "disable"] {
-            ratatoskr::soft::done(
+            annall::done(
                 std::fs::remove_file(share.join(format!("{w}-linger"))),
                 "std::fs::remove_file",
             );
@@ -1440,11 +1440,11 @@ mod drill {
                 return;
             }
             let share = PathBuf::from(std::env::var("DRGNX_FLEET_SHARE").unwrap());
-            ratatoskr::soft::done(
+            annall::done(
                 std::fs::remove_file(share.join("disable-linger")),
                 "std::fs::remove_file",
             );
-            ratatoskr::soft::done(
+            annall::done(
                 ratatoskr::fsio::write(share.join("enable-linger"), b""),
                 "ratatoskr::fsio::write",
             );
@@ -1585,7 +1585,7 @@ mod drill {
             let clock = stund::real::instant;
             let one = set_wall("set1", &["r1"], SET, &clock).await;
             let two = set_wall("set2", &["r1", "r2"], SET, &clock).await;
-            ratatoskr::soft::out_line(&format!(
+            annall::out_line(&format!(
                 "the set of {SET}: one runner {one:?}, two {two:?}"
             ));
             assert!(

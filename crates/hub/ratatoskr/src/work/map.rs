@@ -2476,7 +2476,7 @@ async fn refs_of(f: &Front, ws: &Workspace) -> Vec<RefFact> {
 
 /// The map's background: the store's records read again after each write while a map is open, and the clock's minute.
 pub async fn run(front: Arc<Front>) {
-    crate::soft::done(front.core.map.front.set(Arc::downgrade(&front)), "map");
+    annall::done(front.core.map.front.set(Arc::downgrade(&front)), "map");
     let ticks = front.clone();
     crate::clock::spawn("map:ticks", async move {
         loop {

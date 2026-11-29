@@ -532,7 +532,7 @@ async fn watch(s: &Step, bg: &Background, env: &[(OsString, OsString)]) -> villa
         }
         let group = rustix::process::Pid::from_raw(child.id());
         if let Some(g) = group {
-            crate::soft::done(
+            annall::done(
                 rustix::process::kill_process_group(g, rustix::process::Signal::TERM),
                 "rustix::process::kill_process_group",
             );
@@ -542,12 +542,12 @@ async fn watch(s: &Step, bg: &Background, env: &[(OsString, OsString)]) -> villa
             .is_err()
         {
             if let Some(g) = group {
-                crate::soft::done(
+                annall::done(
                     rustix::process::kill_process_group(g, rustix::process::Signal::KILL),
                     "rustix::process::kill_process_group",
                 );
             }
-            crate::soft::done(child.wait().await, "tasks");
+            annall::done(child.wait().await, "tasks");
         }
     });
     Ok(Watch {

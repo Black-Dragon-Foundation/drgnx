@@ -115,7 +115,7 @@ impl Session {
         // dropped, and a runner that then writes to it (its log lines) ends
         if let Some(mut err) = err {
             tasks.push(crate::clock::spawn("runners:link-err", async move {
-                crate::soft::done(
+                annall::done(
                     tokio::io::copy(&mut err, &mut tokio::io::sink()).await,
                     "tokio::io::copy",
                 );
@@ -150,7 +150,7 @@ impl Session {
         let tasks = std::mem::take(&mut *self.0.tasks());
         // `stop`, not `abort`: an aborted task's future is dropped later, and the next dial was refused meanwhile
         for t in &tasks {
-            crate::soft::done(t.stop().await, "link");
+            annall::done(t.stop().await, "link");
         }
     }
 }
@@ -199,7 +199,7 @@ async fn write_loop(
             break;
         }
     }
-    crate::soft::done(tx.shutdown().await, "link");
+    annall::done(tx.shutdown().await, "link");
 }
 
 /// Reads frames until the channel ends: pings answered, logs appended, the rest passed on; the link lost after
@@ -224,7 +224,7 @@ async fn read_loop(
         match f {
             // the runner's ping only keeps the link alive; its clock is read from its pong to the hub's
             Frame::Ping { at, ms } => {
-                crate::soft::done(
+                annall::done(
                     out.send(Frame::Pong {
                         at,
                         ms,
@@ -235,7 +235,7 @@ async fn read_loop(
             }
             Frame::Pong { ms, now_ms, .. } => {
                 if ms > 0 && now_ms > 0 {
-                    crate::soft::done(
+                    annall::done(
                         events.send(LinkEvent::Clock {
                             runner: runner.clone(),
                             skew: super::health::skew_of(ms, now_ms, got_ms),
@@ -246,7 +246,7 @@ async fn read_loop(
             }
             Frame::Unknown => {}
             Frame::Bye { .. } => {
-                crate::soft::done(events.send(LinkEvent::Bye { runner }), "events send");
+                annall::done(events.send(LinkEvent::Bye { runner }), "events send");
                 return;
             }
             Frame::Log { r, offset, bytes } => match route.write_log(&runner, &r, offset, &bytes) {
@@ -257,7 +257,7 @@ async fn read_loop(
                     r.nonce
                 ),
                 Some(Ok(upto)) => {
-                    crate::soft::done(
+                    annall::done(
                         events.send(LinkEvent::Logged {
                             runner: runner.clone(),
                             r,
@@ -269,7 +269,7 @@ async fn read_loop(
                 Some(Err(e)) => tracing::warn!("runners: {runner}: {} log: {e}", r.job),
             },
             frame => {
-                crate::soft::done(
+                annall::done(
                     events.send(LinkEvent::Frame {
                         runner: runner.clone(),
                         frame,
@@ -279,7 +279,7 @@ async fn read_loop(
             }
         }
     };
-    crate::soft::done(events.send(LinkEvent::Lost { runner, why }), "events send");
+    annall::done(events.send(LinkEvent::Lost { runner, why }), "events send");
 }
 
 /// One frame from RX, through the protocol's codec: its line, then the chunk its `len` announces.

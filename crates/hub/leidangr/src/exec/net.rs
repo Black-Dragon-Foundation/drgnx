@@ -183,7 +183,7 @@ impl JobNetwork {
         if let Some(a) = &self.asker {
             a.abort();
         }
-        crate::soft::done(
+        annall::done(
             crate::proc::Command::new(&self.podman)
                 .args(["rm", "-f", "-t", "0", &self.job])
                 .envs(self.env.iter().map(|(k, v)| (k, v)))
@@ -198,7 +198,7 @@ impl JobNetwork {
         // channel that ended already ([`JobNetwork::ended`]) dropped it then
         if !self.channel.is_finished() {
             self.channel.abort();
-            crate::soft::done((&mut self.channel).await, "net");
+            annall::done((&mut self.channel).await, "net");
         }
         let code = match self.sidecar {
             Some(s) => s.stop(&self.podman, &self.names.sidecar, &self.env).await,

@@ -212,7 +212,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
     }
     front.gone(id);
     let Some(a) = attached else {
-        crate::soft::done(writer.await, "conn");
+        annall::done(writer.await, "conn");
         return;
     };
     // the answer written first, then the connection is MCP's from its next byte
@@ -253,7 +253,7 @@ async fn sequenced(
                     ended |= d.end.is_some();
                     attaching |= d.lines.last().is_some_and(|l| l.attach);
                     let closed = d.end == Some(End::Closed);
-                    crate::soft::done(reply.send(d), "reply send");
+                    annall::done(reply.send(d), "reply send");
                     if closed {
                         return None;
                     }
@@ -274,7 +274,7 @@ async fn sequenced(
                         attaching = false;
                     }
                     let who = session.attach.take();
-                    crate::soft::done(done.send(()), "done send");
+                    annall::done(done.send(()), "done send");
                     if who.is_some() {
                         return who;
                     }
@@ -621,7 +621,7 @@ mod real_wait {
         clock::spawn("test:real-wait", async move {
             match ms {
                 Some(ms) => {
-                    crate::soft::done(
+                    annall::done(
                         clock::blocking(move || {
                             stund::real::sleep_blocking(Duration::from_millis(ms))
                         })

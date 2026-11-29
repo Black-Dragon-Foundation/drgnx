@@ -625,18 +625,18 @@ impl Registry {
         let (mut tx, mut rx, err) = (control.tx, control.rx, control.err);
         let run = async {
             let write = async {
-                crate::soft::done(tx.write_all(stdin).await, "registry");
-                crate::soft::done(tx.shutdown().await, "registry");
+                annall::done(tx.write_all(stdin).await, "registry");
+                annall::done(tx.shutdown().await, "registry");
             };
             let read = async {
                 let mut out = Vec::new();
-                crate::soft::done(rx.read_to_end(&mut out).await, "registry");
+                annall::done(rx.read_to_end(&mut out).await, "registry");
                 out
             };
             let read_err = async {
                 let mut out = Vec::new();
                 if let Some(mut e) = err {
-                    crate::soft::done(e.read_to_end(&mut out).await, "registry");
+                    annall::done(e.read_to_end(&mut out).await, "registry");
                 }
                 out
             };
@@ -1166,7 +1166,7 @@ impl Registry {
         // its bundle has passed no health check: no job goes there until its canary, due at its link, passes
         self.cfg.queue.set_unproven(&rec.name);
         if let Err(e) = self.connect(rec).await {
-            crate::soft::done(self.cfg.store.remove(&rec.name).await, "registry");
+            annall::done(self.cfg.store.remove(&rec.name).await, "registry");
             self.cfg.queue.forget_health(&rec.name);
             return Err(e);
         }
@@ -1918,13 +1918,13 @@ mod tests {
                     let fail = self.sh_fail.clone();
                     drop(crate::clock::spawn("test:sh", async move {
                         let mut input = vec![];
-                        crate::soft::done(serve_rx.read_to_end(&mut input).await, "test sh");
+                        annall::done(serve_rx.read_to_end(&mut input).await, "test sh");
                         let text = match fail {
                             Some(why) => format!("{why}\n{EXIT}1\n"),
                             None => format!("\n{EXIT}0\n"),
                         };
-                        crate::soft::done(serve_tx.write_all(text.as_bytes()).await, "test sh");
-                        crate::soft::done(serve_tx.shutdown().await, "test sh");
+                        annall::done(serve_tx.write_all(text.as_bytes()).await, "test sh");
+                        annall::done(serve_tx.shutdown().await, "test sh");
                     }));
                 } else {
                     drop(crate::clock::spawn(

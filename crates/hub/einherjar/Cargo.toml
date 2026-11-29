@@ -48,6 +48,7 @@ serde_json.workspace = true
 tokio.workspace = true
 saman.workspace = true
 villa.workspace = true
+annall.workspace = true
 stig.workspace = true
 tracing.workspace = true
 

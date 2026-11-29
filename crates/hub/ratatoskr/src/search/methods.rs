@@ -98,7 +98,7 @@ async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
     };
     for root in roots {
         // a root that cannot be opened now is opened (and its error told) by the call that names it
-        crate::soft::done(
+        annall::done(
             front.search.project(&front, &root).await,
             "search: reopen a project",
         );
@@ -390,7 +390,7 @@ pub fn config_file(root: &Path) -> villa::Result<hrafn::rules::RuleSet> {
 impl Hub {
     /// The front, once it is in its `Arc` (the MCP tool reaches the hub through it).
     pub fn bind(&self, front: &Arc<Front>) {
-        crate::soft::done(self.front.set(Arc::downgrade(front)), "methods");
+        annall::done(self.front.set(Arc::downgrade(front)), "methods");
     }
 
     /// The front the hub was bound to, while it lives.
@@ -401,7 +401,7 @@ impl Hub {
     /// Where things are, once the server knows: ENV for the state and cache folders, HOME and CONFIG for the deny-list,
     /// RUNTIME for the model consent.
     pub fn configure(&self, env: &Env, home: PathBuf, config: PathBuf, runtime: urdr::Handle) {
-        crate::soft::done(
+        annall::done(
             self.search.set(Search::new(env, runtime.clone())),
             "methods",
         );
@@ -415,13 +415,13 @@ impl Hub {
                     .await;
             });
         }
-        crate::soft::done(
+        annall::done(
             self.saved.set(Arc::new(Saved::new(
                 paths::state_dir(env).join("hub").join("search"),
             ))),
             "methods",
         );
-        crate::soft::done(
+        annall::done(
             self.dirs.set(Dirs {
                 env: env.clone(),
                 home,
@@ -569,9 +569,9 @@ impl Hub {
         let Some(s) = self.saved.get() else { return };
         if s.offer(root, view, spec, crate::clock::now()) {
             let (s, root) = (Arc::clone(s), root.to_path_buf());
-            crate::soft::done(
+            annall::done(
                 saman::spawn_thread("search-recent", move || {
-                    crate::soft::done(s.flush(&root), "methods");
+                    annall::done(s.flush(&root), "methods");
                 }),
                 "search-recent",
             );
@@ -2082,7 +2082,7 @@ impl Hub {
             let result = download(spec, &root, &base, &consent, &progress).await;
             let failed = result.as_ref().err().map(|e| format!("{e:?}"));
             saman::lock(&progress_state).remove(spec.id);
-            crate::soft::done(
+            annall::done(
                 installs
                     .transition(spec.id, install_end(spec.revision, Vec::new(), failed))
                     .await,
@@ -2213,7 +2213,7 @@ impl Hub {
             let failed = result.as_ref().err().map(|e| format!("{e:?}"));
             saman::lock(&state).remove(gguf.id);
             let ids = assets.iter().map(|a| a.id()).collect();
-            crate::soft::done(
+            annall::done(
                 installs
                     .transition(gguf.id, install_end(gguf.sha256, ids, failed))
                     .await,
@@ -2333,7 +2333,7 @@ impl Hub {
         let (sha, ids) = match placed {
             Ok(done) => done,
             Err(e) => {
-                crate::soft::done(
+                annall::done(
                     installs
                         .transition(
                             &model,

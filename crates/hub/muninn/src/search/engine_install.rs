@@ -153,12 +153,12 @@ fn unpack(asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
         unpacked = unpack_one(rt.file_name());
     }
     if let Err(e) = unpacked {
-        crate::soft::done(std::fs::remove_dir_all(&staging), "std::fs::remove_dir_all");
+        annall::done(std::fs::remove_dir_all(&staging), "std::fs::remove_dir_all");
         return Err(DownloadError::Archive(e));
     }
     let exe = staging.join(asset.binary);
     if !std::fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file()) {
-        crate::soft::done(std::fs::remove_dir_all(&staging), "std::fs::remove_dir_all");
+        annall::done(std::fs::remove_dir_all(&staging), "std::fs::remove_dir_all");
         return Err(DownloadError::Archive(format!(
             "{} holds no {}",
             asset.file_name(),
@@ -166,7 +166,7 @@ fn unpack(asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
         )));
     }
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).map_err(disk)?;
-    crate::soft::done(
+    annall::done(
         std::fs::remove_file(dir.join(MARKER)),
         "std::fs::remove_file",
     );

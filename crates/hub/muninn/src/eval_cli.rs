@@ -465,7 +465,7 @@ fn map_yields(
                 .push((r.stratum.clone(), eval::map_yield(&r.targets, got)));
         }
         if let Some(line) = tally.note(started.elapsed().as_secs_f64()) {
-            crate::soft::err_line(&line.to_string());
+            annall::err_line(&line.to_string());
         }
     }
     Ok(MapYields {
@@ -570,7 +570,7 @@ fn gen_sets(root: &Path, out: Option<PathBuf>) -> villa::Result<String> {
             .map_err(|e| villa::Error::invalid(e.to_string()))
     });
     store.shutdown();
-    crate::soft::done(std::fs::remove_dir_all(&state), "std::fs::remove_dir_all");
+    annall::done(std::fs::remove_dir_all(&state), "std::fs::remove_dir_all");
     let rows = rows?;
     let dir =
         out.unwrap_or_else(|| PathBuf::from("crates/hub/hrafn/eval").join(project_name(root)));
@@ -885,14 +885,14 @@ fn run_set(
     let (fp, record) = eval_fingerprint(&model_id, dims);
     let cache = VectorCache::open_writer(&state_dir.join("vectors"), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "indexing {} into {}",
         root.display(),
         state_dir.display()
     ));
     let began = clock::real_now();
     let listed = rt.block_on(index(&store, root, &[&cache]))?;
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "indexed {} files in {:.0}s",
         listed.len(),
         began.elapsed().as_secs_f64()
@@ -931,11 +931,11 @@ fn run_set(
             .iter()
             .filter(|(kind, _, _)| *kind == hrafn::KeyKind::Chunk)
             .count() as u64;
-        crate::soft::err_line(&embed_progress(embedded, begun.elapsed().as_secs_f64()));
+        annall::err_line(&embed_progress(embedded, begun.elapsed().as_secs_f64()));
     }
     let embed_seconds = begun.elapsed().as_secs_f64();
 
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "embedded {embedded} chunks in {embed_seconds:.0}s; sampling names"
     ));
     let names = rt.block_on(sample_names(&store, 300))?;
@@ -976,7 +976,7 @@ fn run_set(
         let started = clock::real_now();
         let a = ask(q);
         if let Some(line) = phase.borrow_mut().note(started.elapsed().as_secs_f64()) {
-            crate::soft::err_line(&line.to_string());
+            annall::err_line(&line.to_string());
         }
         a
     };
@@ -986,10 +986,10 @@ fn run_set(
         .stats();
     let (floor, misses) = eval::exact_symbol_floor(&names, &answer);
     for m in &misses {
-        crate::soft::err_line(&format!("exact-symbol miss: {m}"));
+        annall::err_line(&format!("exact-symbol miss: {m}"));
     }
     report.exact_symbol_r1 = Some(floor);
-    crate::soft::err_line("coverage check");
+    annall::err_line("coverage check");
     let per_file: HashMap<String, u32> = rt
         .block_on(store.handle().read(|c| {
             let mut q = c.prepare(
@@ -1034,7 +1034,7 @@ fn run_set(
     ));
     let map_yield = match map {
         Some(budget) => {
-            crate::soft::err_line(&format!("map yield at {budget} tokens"));
+            annall::err_line(&format!("map yield at {budget} tokens"));
             let file = |p: &str| crate::fsio::read_to_string(base.join(p)).ok();
             let y = map_yields(&rt, &store, &questions, budget, &ask, &file)?;
             text.push_str(&yield_table(&y));
@@ -1133,14 +1133,14 @@ fn compare_files(a: &Path, b: &Path, by: eval::Gate) -> villa::Result<(String, b
 pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
     let done = |r: villa::Result<String>| match r {
         Ok(text) => {
-            crate::soft::out_text(&text);
+            annall::out_text(&text);
             if !text.ends_with('\n') {
-                crate::soft::out_line("");
+                annall::out_line("");
             }
             0
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr search eval: {}", e.message()));
+            annall::err_line(&format!("ratatoskr search eval: {}", e.message()));
             1
         }
     };
@@ -1184,11 +1184,11 @@ pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
         }
         EvalCommand::Compare { a, b, by } => match compare_files(&a, &b, by) {
             Ok((text, pass)) => {
-                crate::soft::out_text(&text);
+                annall::out_text(&text);
                 i32::from(!pass)
             }
             Err(e) => {
-                crate::soft::err_line(&format!("ratatoskr search eval: {e}"));
+                annall::err_line(&format!("ratatoskr search eval: {e}"));
                 1
             }
         },

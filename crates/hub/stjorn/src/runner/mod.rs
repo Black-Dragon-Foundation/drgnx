@@ -382,11 +382,11 @@ impl Runs {
 
     /// The git of the runner (Task 17 gives `HubGit`); until then [`tick::BasicGit`] makes worktrees only.
     pub fn set_git(&self, git: Arc<dyn RunGit>) {
-        crate::soft::done(self.git.set(git), "mod");
+        annall::done(self.git.set(git), "mod");
     }
 
     pub fn set_hooks(&self, hooks: Arc<dyn Hooks>) {
-        crate::soft::done(self.hooks.set(hooks), "mod");
+        annall::done(self.hooks.set(hooks), "mod");
     }
 
     pub fn git(&self) -> Arc<dyn RunGit> {
@@ -1927,7 +1927,7 @@ pub async fn end_sessions(front: &dyn Host, id: &str) {
         if s.job.as_deref() == Some(id)
             && s.status != Some(runstav::methods::agents::SessionStatus::Exited)
         {
-            crate::soft::done(front.agents().kill(&s.id).await, "mod");
+            annall::done(front.agents().kill(&s.id).await, "mod");
         }
     }
 }

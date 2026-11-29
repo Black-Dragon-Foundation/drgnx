@@ -33,7 +33,7 @@ pub struct Remotes {
 impl Remotes {
     /// Keep the front, for the threads that report a remote command's end.
     pub fn bind(&self, front: &Arc<Front>) {
-        crate::soft::done(self.front.set(Arc::downgrade(front)), "git remotes");
+        annall::done(self.front.set(Arc::downgrade(front)), "git remotes");
     }
 }
 

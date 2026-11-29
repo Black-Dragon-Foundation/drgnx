@@ -34,8 +34,8 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        ratatoskr::soft::done(self.child.kill(), "search_eval_sources");
-        ratatoskr::soft::done(self.child.wait(), "search_eval_sources");
+        annall::done(self.child.kill(), "search_eval_sources");
+        annall::done(self.child.wait(), "search_eval_sources");
     }
 }
 

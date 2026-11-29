@@ -18,9 +18,8 @@ pub use outbox::{Hold, set_hold};
 pub use outbox::{MAX_QUEUED, Outbox, STUCK_AFTER};
 pub use sink::{Delivery, Sink};
 
-// the standards crates under the names this code has always used them by (`crate::clock::now`, `crate::soft::done`)
+// the standards crates under the names this code has always used them by (`crate::clock::now`, `annall::done`)
 use eykt::clock;
-use stofn::soft;
 
 use runstav::line::MAX_HUB_LINE;
 use runstav::wire::Event;

@@ -1495,7 +1495,7 @@ mod tests {
         f.hub.git_blame(&f.tree, "a.txt").unwrap();
         let cached = t3.elapsed();
         assert_eq!(b.lines.len(), lines);
-        crate::soft::out_line(&format!(
+        annall::out_line(&format!(
             "BLAME-TIMES per-line child (old, each uncached line): {per_line:?}; whole file raw git: {whole_git:?}; hub cold: {cold:?}; hub cached: {cached:?}"
         ));
     }

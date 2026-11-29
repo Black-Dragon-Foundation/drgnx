@@ -522,9 +522,9 @@ fn write_infra(dir: &Path, reason: &str) {
     use std::io::Write;
     let line = format!("{}: {reason}", net::INFRA);
     if let Ok(mut f) = crate::fsio::append(dir.join("log"), true) {
-        crate::soft::done(writeln!(f, "drgnx: {line}"), "writeln");
+        annall::done(writeln!(f, "drgnx: {line}"), "writeln");
     }
-    crate::soft::done(
+    annall::done(
         crate::fsio::write(dir.join("why"), line),
         "crate::fsio::write",
     );
@@ -978,7 +978,7 @@ impl Runner {
                 }
             }));
             fresh = Some(links);
-            crate::soft::done(
+            annall::done(
                 self.live
                     .jobs
                     .set(Arc::downgrade(&inner))
@@ -1089,7 +1089,7 @@ impl Runner {
     pub async fn restored(&self) {
         if let Some(i) = self.inner.get() {
             let mut rx = i.restored.subscribe();
-            crate::soft::done(rx.wait_for(|done| *done).await.map(|_| ()), "restored");
+            annall::done(rx.wait_for(|done| *done).await.map(|_| ()), "restored");
         }
     }
 
@@ -1181,7 +1181,7 @@ impl Runner {
             }
         }
         for a in acks {
-            crate::soft::done(a.await, "mod");
+            annall::done(a.await, "mod");
         }
     }
 
@@ -1389,7 +1389,7 @@ async fn wait_gone(pid: i32, start_time: u64) {
             tokio::io::unix::AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE)
         };
         if let Ok(a) = registered {
-            crate::soft::done(a.readable().await, "mod");
+            annall::done(a.readable().await, "mod");
             return;
         }
     }

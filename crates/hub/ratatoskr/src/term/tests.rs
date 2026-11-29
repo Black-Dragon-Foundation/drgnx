@@ -33,7 +33,7 @@ fn fake_worker(socket: &Path, proto: (u32, u32)) -> mpsc::UnboundedReceiver<In> 
         let mut line = String::new();
         while r.read_line(&mut line).await.unwrap_or(0) > 0 {
             if let Ok(m) = serde_json::from_str::<In>(&line) {
-                crate::soft::done(tx.send(m), "tx send");
+                annall::done(tx.send(m), "tx send");
             }
             line.clear();
         }
@@ -416,7 +416,7 @@ fn a_clipboard_read_reaches_the_owner_and_its_answer_the_worker() {
             let mut line = String::new();
             while r.read_line(&mut line).await.unwrap_or(0) > 0 {
                 if let Ok(m @ In::ClipboardReply { .. }) = serde_json::from_str::<In>(&line) {
-                    crate::soft::done(heard_tx.send(m), "heard_tx send");
+                    annall::done(heard_tx.send(m), "heard_tx send");
                 }
                 line.clear();
             }
@@ -586,7 +586,7 @@ fn wait_exit_gives_a_command_end_s_status_or_the_program_s_exit() {
         let got = crate::clock::timeout(Duration::from_secs(5), t.wait_exit("aa")).await;
         assert_eq!(got, Ok(None));
         drop(go);
-        crate::soft::done(
+        annall::done(
             crate::clock::timeout(Duration::from_secs(5), worker).await,
             "crate::clock::timeout",
         );
@@ -629,7 +629,7 @@ fn a_worker_that_ends_unanswered_releases_the_list() {
         let (t, _ev) = open(tmp.path()).await;
         let st = t.list(Duration::from_secs(24 * 3600), None).await;
         assert!(st.iter().all(|s| s.id != "aa") || st[0].running, "{st:?}");
-        crate::soft::done(worker.await, "tests");
+        annall::done(worker.await, "tests");
     })
 }
 
@@ -658,7 +658,7 @@ fn worker_reading_clipboard(socket: &Path, req: u64) -> mpsc::UnboundedReceiver<
         let mut line = String::new();
         while r.read_line(&mut line).await.unwrap_or(0) > 0 {
             if let Ok(m) = serde_json::from_str::<In>(&line) {
-                crate::soft::done(tx.send(m), "tx send");
+                annall::done(tx.send(m), "tx send");
             }
             line.clear();
         }

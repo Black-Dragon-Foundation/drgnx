@@ -318,7 +318,7 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
             let Some(hub) = weak.upgrade() else { return };
             let (t, r, k) = (tree.clone(), rx.clone(), key.clone());
             let now = crate::clock::wall_secs();
-            crate::soft::done(
+            annall::done(
                 crate::clock::blocking(move || {
                     let rx = lock(&r);
                     watch::pump(&hub, &t, &k, &rx, now);

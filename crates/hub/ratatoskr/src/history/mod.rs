@@ -351,7 +351,7 @@ impl Hub {
 
     pub(crate) fn publish(&self, v: &[FileVersion]) {
         for e in v {
-            crate::soft::done(self.events.send(e.clone()), "events send");
+            annall::done(self.events.send(e.clone()), "events send");
         }
     }
 

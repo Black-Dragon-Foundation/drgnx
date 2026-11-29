@@ -241,7 +241,7 @@ fn leftovers(lib: &Path) -> Vec<PathBuf> {
 
 fn clean(lib: &Path) {
     for p in leftovers(lib) {
-        ratatoskr::soft::done(std::fs::remove_file(p), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(p), "std::fs::remove_file");
     }
 }
 
@@ -278,7 +278,7 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
     let fx = Fx::new();
     let bin = PathBuf::from(BIN);
     let Ok(sb) = Sandbox::detect(Tier::Reduced, ratatoskr::sandbox::helper_at(&bin), None) else {
-        ratatoskr::soft::err_line("SKIP: no reduced tier here");
+        annall::err_line("SKIP: no reduced tier here");
         return;
     };
     let l = Sandboxed::new(sb, ratatoskr::sandbox::context(&fx.env()), bin);

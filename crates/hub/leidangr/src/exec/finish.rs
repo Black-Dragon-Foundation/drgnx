@@ -73,20 +73,20 @@ impl Inner {
                         // the report and the log line, then the reason; the job's group goes, and its slice at the end
                         let slice = self.guard_slice_dir(id);
                         let (d, s) = (dir.clone(), stop);
-                        crate::soft::done(crate::clock::blocking(move || {
+                        annall::done(crate::clock::blocking(move || {
                             if let Err(e) = pguard::stuck_report(&d, &s, slice.as_deref(), &d.join("log")) {
                                 tracing::warn!("the stuck report: {e}");
                             }
                             use std::io::Write;
                             if let Ok(mut f) = crate::fsio::append(d.join("log"), false) {
-                                crate::soft::done(writeln!(f, "{}", pguard::log_line(&s)), "writeln");
+                                annall::done(writeln!(f, "{}", pguard::log_line(&s)), "writeln");
                             }
-                            crate::soft::done(crate::fsio::write(d.join("why"), format!("infra: {}", pguard::verdict_text(&s))), "the why of an infra stop");
+                            annall::done(crate::fsio::write(d.join("why"), format!("infra: {}", pguard::verdict_text(&s))), "the why of an infra stop");
                         })
                         .await, "crate::clock::blocking");
                         crate::clock::real(async {
                             draugr::kill_group(c.id(), Duration::from_secs(2), &draugr::RealSignaller).await;
-                            crate::soft::done(c.wait().await, "mod");
+                            annall::done(c.wait().await, "mod");
                         })
                         .await;
                     }
@@ -105,16 +105,16 @@ impl Inner {
                         write_infra(&dir, &reason);
                         crate::clock::real(async {
                             draugr::kill_group(c.id(), Duration::from_secs(2), &draugr::RealSignaller).await;
-                            crate::soft::done(c.wait().await, "mod");
+                            annall::done(c.wait().await, "mod");
                         })
                         .await;
                     }
                     () = time_up => {
-                        crate::soft::done(crate::fsio::write(dir.join("why"), "timed-out"), "the why of a time box");
+                        annall::done(crate::fsio::write(dir.join("why"), "timed-out"), "the why of a time box");
                         // the kill ends by itself, within its grace: an advance past the time box waits for it
                         crate::clock::real(async {
                             draugr::kill_group(c.id(), Duration::from_secs(2), &draugr::RealSignaller).await;
-                            crate::soft::done(c.wait().await, "mod");
+                            annall::done(c.wait().await, "mod");
                         })
                         .await;
                     }
@@ -129,7 +129,7 @@ impl Inner {
                 tokio::select! {
                     () = gone => {}
                     () = time_up => {
-                        crate::soft::done(crate::fsio::write(dir.join("why"), "timed-out"), "the why of a time box");
+                        annall::done(crate::fsio::write(dir.join("why"), "timed-out"), "the why of a time box");
                         if let Some(p) = meta.pid {
                             crate::clock::real(draugr::kill_group(
                                 p,
@@ -155,7 +155,7 @@ impl Inner {
         saman::lock(&self.nets).remove(id);
         self.finish(id).await;
         for ack in acks {
-            crate::soft::done(ack.send(()), "ack send");
+            annall::done(ack.send(()), "ack send");
         }
     }
 
@@ -188,7 +188,7 @@ impl Inner {
         #[cfg(target_os = "linux")]
         if self.hooks.systemd && here {
             let slice = unit::job_slice_name(id);
-            crate::soft::done(
+            annall::done(
                 crate::clock::blocking(move || sleipnir::linux::slices::forget(&slice)).await,
                 "crate::clock::blocking",
             );
@@ -214,11 +214,11 @@ impl Inner {
                     "job {id}: its tree moved while it ran ({}): no facts kept",
                     some_paths(&files)
                 );
-                crate::soft::done(
+                annall::done(
                     crate::fsio::rename(dir.join(FACTS), dir.join(FACTS_MOVED)),
                     "crate::fsio::rename",
                 );
-                crate::soft::done(
+                annall::done(
                     crate::fsio::write(dir.join(MOVED), files.join("\n")),
                     "crate::fsio::write",
                 );
@@ -372,7 +372,7 @@ impl Inner {
             ed.broadcast("exec-done", json!(done));
         }
         self.queue.release(id);
-        crate::soft::done(self.events.send(JobEvent::Done(done)), "events send");
+        annall::done(self.events.send(JobEvent::Done(done)), "events send");
         self.prune();
     }
 
@@ -400,10 +400,7 @@ impl Inner {
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map_or(0.0, |t| now - t.as_secs_f64());
                     if age > KEEP_GRACE_S {
-                        crate::soft::done(
-                            std::fs::remove_dir_all(e.path()),
-                            "std::fs::remove_dir_all",
-                        );
+                        annall::done(std::fs::remove_dir_all(e.path()), "std::fs::remove_dir_all");
                     }
                 }
             }
@@ -412,7 +409,7 @@ impl Inner {
         for (rank, (t, dir)) in done.iter().enumerate() {
             let age = now - t;
             if age > KEEP_GRACE_S && (rank >= KEEP_JOBS || age > KEEP_DAYS * 86400.0) {
-                crate::soft::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
+                annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
             }
         }
     }
@@ -442,7 +439,7 @@ impl Inner {
                 // told)
                 Some(p) if !p.here() => {
                     self.pump();
-                    crate::soft::done(
+                    annall::done(
                         crate::clock::timeout(STOP_WAIT, async {
                             while self.end(id).is_none() {
                                 if let Err(tokio::sync::broadcast::error::RecvError::Closed) =
@@ -494,7 +491,7 @@ impl Inner {
                 }
                 return self.row(id).ok_or_else(|| no_job(id));
             }
-            crate::soft::done(ended.await, "mod");
+            annall::done(ended.await, "mod");
         }
         self.row(id).ok_or_else(|| no_job(id))
     }
@@ -533,7 +530,7 @@ impl Inner {
                             (me.hooks.podman.clone(), container::name_of(&id))
                         {
                             let shell = me.hooks.shell_env.clone();
-                            crate::soft::done(
+                            annall::done(
                                 crate::clock::blocking(move || {
                                     sleipnir::linux::podman::run_limited(
                                         &podman,
@@ -568,7 +565,7 @@ impl Inner {
                             .await;
                         }
                         let dir = me.dir(&id);
-                        crate::soft::done(
+                        annall::done(
                             crate::fsio::write(dir.join("why"), KEYED_RESTART),
                             "crate::fsio::write",
                         );

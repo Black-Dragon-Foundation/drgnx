@@ -886,12 +886,12 @@ static READ_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 impl Mirrors {
     /// After each sync, the file's paragraph comments find their paragraphs again through R (set once).
     pub fn set_reanchor(&self, r: Reanchor) {
-        crate::soft::done(self.reanchor.set(r).map_err(|_| "set twice"), "records");
+        annall::done(self.reanchor.set(r).map_err(|_| "set twice"), "records");
     }
 
     /// The settings `records.adopt` is read from and written to (set once).
     pub fn bind_settings(&self, s: Arc<hattr::Settings>) {
-        crate::soft::done(self.settings.set(s).map_err(|_| "set twice"), "records");
+        annall::done(self.settings.set(s).map_err(|_| "set twice"), "records");
     }
 
     /// The imported file at PATH read into its records, one way (`docs/develop/records.md`, "Imported files"): the
@@ -1516,8 +1516,8 @@ fn git_batch_missing(repo: &Path, shas: &[&str]) -> Vec<String> {
         return Vec::new();
     };
     if let Some(mut si) = child.stdin.take() {
-        crate::soft::done(si.write_all(shas.join("\n").as_bytes()), "records");
-        crate::soft::done(si.write_all(b"\n"), "records");
+        annall::done(si.write_all(shas.join("\n").as_bytes()), "records");
+        annall::done(si.write_all(b"\n"), "records");
     }
     let Ok(out) = child.wait_with_output() else {
         return Vec::new();
@@ -2794,7 +2794,7 @@ pub fn install_tool(front: &Arc<dyn Host>) {
                 .map_err(|e| e.message)
         })
     });
-    crate::soft::done(front.writer().signals.records_tool.set(door), "records");
+    annall::done(front.writer().signals.records_tool.set(door), "records");
 }
 
 /// `record_conflict_read` (KEEP_FILE none) and `record_conflict_resolve` of an agent: resolving needs the matrix's

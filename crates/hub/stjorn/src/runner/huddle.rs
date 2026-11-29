@@ -563,7 +563,7 @@ impl Huddles {
         for o in opens {
             let (me, f) = (self.clone(), front.clone());
             crate::clock::spawn("huddle:open", async move {
-                crate::soft::done(me.open(&f, o, By::Hub).await, "huddle");
+                annall::done(me.open(&f, o, By::Hub).await, "huddle");
             });
         }
     }
@@ -591,7 +591,7 @@ impl Huddles {
         };
         let (me, f) = (self.clone(), front.clone());
         crate::clock::spawn("huddle:escalated", async move {
-            crate::soft::done(me.open(&f, o, By::Hub).await, "huddle");
+            annall::done(me.open(&f, o, By::Hub).await, "huddle");
         });
     }
 }
@@ -711,7 +711,7 @@ async fn verdict(front: &dyn Host, sid: &str) -> runstav::methods::matrix::Verdi
 /// TEXT to session TO, queued under the huddle's key (it never cancels a turn).
 fn tell(front: &dyn Host, id: &str, to: &str, text: String) {
     if let Ok(s) = front.agents().find(to) {
-        crate::soft::done(
+        annall::done(
             s.prompt_keyed(
                 text,
                 stofn::origin::Origin::Hub,
@@ -729,7 +729,7 @@ pub async fn save(front: &dyn Host, h: &Huddle) {
     };
     let (id, d) = (h.id.clone(), data.clone());
     let meta = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "agents/huddle");
-    crate::soft::done(
+    annall::done(
         front
             .writer()
             .db

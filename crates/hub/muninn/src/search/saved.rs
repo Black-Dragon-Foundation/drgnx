@@ -346,7 +346,7 @@ fn write_atomic(path: &Path, body: &[u8], mode: u32) -> std::io::Result<()> {
         crate::fsio::rename(&tmp, path)
     })();
     if result.is_err() {
-        crate::soft::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     }
     result
 }

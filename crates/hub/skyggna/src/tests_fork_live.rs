@@ -936,7 +936,7 @@ fn debug_fork_start() {
         }
         took.sort();
         let p95 = took[(took.len() * 95).div_ceil(100) - 1];
-        crate::soft::out_line(&format!(
+        annall::out_line(&format!(
             "debug-fork-start: 10 forks to the point, p50 {:.0} ms, p95 {:.0} ms, max {:.0} ms (budget p95 2000)",
             took[took.len() / 2].as_secs_f64() * 1000.0,
             p95.as_secs_f64() * 1000.0,
@@ -971,7 +971,7 @@ async fn a_late_pass(
         json!({"matched": 199, "of": 199, "first": null}),
         "{v}"
     );
-    crate::soft::out_line(&format!(
+    annall::out_line(&format!(
         "{file}: a fork to pass 200 in {} ms (budget 6000)",
         took.as_millis()
     ));
@@ -1012,7 +1012,7 @@ fn sockets_of(groups: &[i32]) -> Vec<(u16, Option<u16>)> {
     let out = match super::ports::output_within(cmd, super::ports::LSOF_WITHIN) {
         Ok(o) => o,
         Err(e) => {
-            crate::soft::out_line(&format!("lsof sweep: {e}"));
+            annall::out_line(&format!("lsof sweep: {e}"));
             return vec![];
         }
     };
@@ -1036,18 +1036,18 @@ const FORK_WITHIN: Duration = Duration::from_secs(90);
 /// command), their sockets (lsof, bounded) and a short stack sample of each.
 #[cfg(target_os = "macos")]
 fn stuck(groups: &[i32]) {
-    crate::soft::out_line(&format!("stuck fork: process groups {groups:?}"));
+    annall::out_line(&format!("stuck fork: process groups {groups:?}"));
     let run = |name: &str, args: &[&str]| {
         let mut cmd = crate::proc::Command::new(name);
         cmd.args(args);
         match super::ports::output_within(cmd, Duration::from_secs(10)) {
             Ok(o) => {
-                crate::soft::out_line(&format!("$ {name} {}", args.join(" ")));
+                annall::out_line(&format!("$ {name} {}", args.join(" ")));
                 for l in String::from_utf8_lossy(&o.stdout).lines().take(80) {
-                    crate::soft::out_line(&format!("  {l}"));
+                    annall::out_line(&format!("  {l}"));
                 }
             }
-            Err(e) => crate::soft::out_line(&format!("{name}: {e}")),
+            Err(e) => annall::out_line(&format!("{name}: {e}")),
         }
     };
     let list = groups
@@ -1090,15 +1090,15 @@ fn sandbox_denials() {
         Ok(o) => {
             let text = String::from_utf8_lossy(&o.stdout);
             let lines: Vec<&str> = text.lines().collect();
-            crate::soft::out_line(&format!(
+            annall::out_line(&format!(
                 "Seatbelt refusals (last 3 min, {} lines):",
                 lines.len()
             ));
             for l in &lines[lines.len().saturating_sub(60)..] {
-                crate::soft::out_line(&format!("  {l}"));
+                annall::out_line(&format!("  {l}"));
             }
         }
-        Err(e) => crate::soft::out_line(&format!("log show: {e}")),
+        Err(e) => annall::out_line(&format!("log show: {e}")),
     }
 }
 

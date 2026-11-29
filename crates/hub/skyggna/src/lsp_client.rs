@@ -205,9 +205,9 @@ impl Client {
                     Err(f) => break f,
                 }
             };
-            crate::soft::done(closed_tx.send(Some(end.clone())), "closed_tx send");
+            annall::done(closed_tx.send(Some(end.clone())), "closed_tx send");
             for (_, tx) in lock(&pending).drain() {
-                crate::soft::done(tx.send(Err(end.clone())), "tx send");
+                annall::done(tx.send(Err(end.clone())), "tx send");
             }
         });
         client
@@ -235,13 +235,13 @@ impl Client {
                         }),
                         None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
                     };
-                    crate::soft::done(tx.send(r), "tx send");
+                    annall::done(tx.send(r), "tx send");
                 }
             }
             // a request of the server's (`workspace/configuration`, `client/registerCapability`, progress): answered null,
             // so it never waits on us
             (Some(id), Some(_)) => {
-                crate::soft::done(
+                annall::done(
                     self.send(&json!({"jsonrpc": "2.0", "id": id, "result": Value::Null}))
                         .await,
                     "self send",
@@ -261,7 +261,7 @@ impl Client {
                         }
                         if matches!(t, Some("ServiceReady" | "Started")) {
                             lock(&self.side).ready = true;
-                            crate::soft::done(ready.send(true), "ready send");
+                            annall::done(ready.send(true), "ready send");
                         }
                     }
                     "window/logMessage" | "window/showMessage" => {

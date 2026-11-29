@@ -3,7 +3,7 @@
 //! "Crates of the hub").  It sits on `stofn` and under every crate that waits, so the one process-wide virtual clock
 //! lives here, and every crate reaches it as `eykt::clock`.
 
-pub use stofn::{fsio, proc, soft};
+pub use stofn::{fsio, proc};
 
 pub mod clock;
 pub mod disk;

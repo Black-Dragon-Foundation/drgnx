@@ -148,9 +148,9 @@ fn holder_of_a_block_for_another_test() {
     };
     let blocks = Blocks::with(46600..46616, 8, |_| true, Path::new(&dir));
     let b = blocks.claim().unwrap();
-    crate::soft::out_line(&format!("drgnx-held {}", b.ports()[0]));
+    annall::out_line(&format!("drgnx-held {}", b.ports()[0]));
     let mut rest = String::new();
-    crate::soft::done(
+    annall::done(
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut rest),
         "std::io::Read::read_to_string",
     );

@@ -415,7 +415,7 @@ impl History {
         for suffix in ["", "-journal", "-wal", "-shm"] {
             let mut p = db_path.as_os_str().to_owned();
             p.push(suffix);
-            crate::soft::done(
+            annall::done(
                 std::fs::remove_file(PathBuf::from(p)),
                 "std::fs::remove_file",
             );

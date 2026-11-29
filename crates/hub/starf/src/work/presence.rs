@@ -581,7 +581,7 @@ impl Live {
 
     /// L is told the files each change touches from now on (one listener; a second is ignored).
     pub fn on_change(&self, l: Listener) {
-        crate::soft::done(self.listener.set(l), "presence");
+        annall::done(self.listener.set(l), "presence");
     }
 
     /// Who is in each of FILES now (at the hub's time), file by file.
@@ -808,7 +808,7 @@ pub async fn subscribe(
     p: PresenceSubscribe,
 ) -> Result<PresenceFiles, runstav::wire::Error> {
     let live = &f.presence();
-    crate::soft::done(live.editors.set(f.editors().clone()), "presence");
+    annall::done(live.editors.set(f.editors().clone()), "presence");
     let at = crate::clock::wall_secs();
     // the names asked, by their true names (the model's keys): a root's files are named as the model has them, a
     // single file as it was asked

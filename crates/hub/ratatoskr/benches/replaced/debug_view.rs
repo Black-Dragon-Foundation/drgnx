@@ -158,7 +158,7 @@ fn debug_step_variables() {
     }
     assert!(!old_lines.is_empty());
     let runs: Vec<Duration> = runs.into_iter().skip(20).collect();
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "debug-step-variables (hub): 300 variables, 10 changed, lines+model+diff+rows p95 {:.2} ms (with the editor's half: 30)",
         ms(p95(runs))
     ));
@@ -237,13 +237,13 @@ fn held(pages: usize) -> (f64, [f64; 4], usize) {
 fn debug_hub_memory() {
     // the spec's fixture (§12): two chunk levels open, one page of elements fetched
     let (total, parts, n) = held(1);
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "debug-hub-memory: 100000-element list at two chunk levels, {n} lines: +{total:.1} MB heap (budget 64); values {:.1}, lines {:.1}, model {:.1}, rows {:.1}",
         parts[0], parts[1], parts[2], parts[3]
     ));
     // every page of the list opened in turn: the view keeps the last PAGE_CAP open and lets the rest go
     let (total, parts, n) = held(1000);
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "debug-hub-memory-pages: the same with all 1000 pages opened in turn ({PAGE_CAP} kept), {n} lines: +{total:.1} MB heap (budget 64); values {:.1}, lines {:.1}, model {:.1}, rows {:.1}",
         parts[0], parts[1], parts[2], parts[3]
     ));

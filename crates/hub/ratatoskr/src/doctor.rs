@@ -673,9 +673,9 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
     let socket = paths::socket_path(env);
     if let Some(why) = client::refused(&socket) {
         if json_out {
-            crate::soft::out_line(&(json!({"running": false, "error": why})).to_string());
+            annall::out_line(&(json!({"running": false, "error": why})).to_string());
         }
-        crate::soft::err_line(&format!("ratatoskr status: {why}"));
+        annall::err_line(&format!("ratatoskr status: {why}"));
         return 1;
     }
     let asked = Client::user(env, ASK).and_then(|mut c| c.call("status", json!({}), ASK));
@@ -683,9 +683,9 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
         Ok(mut v) => {
             if json_out {
                 v["running"] = json!(true);
-                crate::soft::out_line(&v.to_string());
+                annall::out_line(&v.to_string());
             } else {
-                crate::soft::out_line(&(summary(&v)).to_string());
+                annall::out_line(&(summary(&v)).to_string());
             }
             0
         }
@@ -693,19 +693,19 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
             // a hub answers but would not tell: say so rather than "not running"
             Some(pid) => {
                 if json_out {
-                    crate::soft::out_line(
+                    annall::out_line(
                         &(json!({"running": true, "pid": pid, "error": e.message()})).to_string(),
                     );
                 } else {
-                    crate::soft::out_line(&format!("running (pid {pid}), but status failed: {e}"));
+                    annall::out_line(&format!("running (pid {pid}), but status failed: {e}"));
                 }
                 1
             }
             None => {
                 if json_out {
-                    crate::soft::out_line(&(json!({"running": false})).to_string());
+                    annall::out_line(&(json!({"running": false})).to_string());
                 } else {
-                    crate::soft::out_line("not running");
+                    annall::out_line("not running");
                 }
                 1
             }
@@ -748,9 +748,9 @@ struct BoundedCheck {
 fn bounded(limit: Duration, f: impl FnOnce() -> Check + Send + 'static) -> BoundedCheck {
     let (tx, rx) = std::sync::mpsc::channel();
     let started = crate::clock::real_now();
-    crate::soft::done(
+    annall::done(
         saman::spawn_thread("ratatoskr:doctor", move || {
-            crate::soft::done(tx.send(f()), "tx send");
+            annall::done(tx.send(f()), "tx send");
         }),
         "thread",
     );
@@ -809,9 +809,9 @@ pub fn doctor(env: &Env, json_out: bool) -> i32 {
     let sandbox = check.wait();
     let v = report(env, &binary, running, &sandbox);
     if json_out {
-        crate::soft::out_line(&v.to_string());
+        annall::out_line(&v.to_string());
     } else {
-        crate::soft::out_line(&(text(&v, &sandbox)).to_string());
+        annall::out_line(&(text(&v, &sandbox)).to_string());
     }
     0
 }
@@ -1023,11 +1023,11 @@ fn keys_refused_line(gateway: &Value) -> String {
 pub fn restart(env: &Env) -> i32 {
     match Client::user(env, ASK).and_then(|mut c| c.call("restart", json!({}), ASK)) {
         Ok(_) => {
-            crate::soft::out_line("restarting");
+            annall::out_line("restarting");
             0
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr restart: {e}"));
+            annall::err_line(&format!("ratatoskr restart: {e}"));
             1
         }
     }
@@ -1044,7 +1044,7 @@ mod tests {
     fn a_slow_check_is_a_failed_one_at_the_bound() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let slow = bounded(Duration::from_millis(20), move || {
-            crate::soft::done(held.recv(), "doctor");
+            annall::done(held.recv(), "doctor");
             Check::failed("late".into(), None)
         })
         .wait();

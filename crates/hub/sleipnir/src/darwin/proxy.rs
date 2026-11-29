@@ -123,7 +123,7 @@ pub fn serve(l: TcpListener, allow: Vec<Target>) -> villa::Result<Proxy> {
         h.listen(Listener::Tcp(l), 0);
         saman::spawn("job-proxy-events", async move {
             while let Some(e) = rx.recv().await {
-                crate::eline!("sleipnir job-exec: the proxy refused {e:?}");
+                annall::eline!("sleipnir job-exec: the proxy refused {e:?}");
             }
         })
         .detach("it ends with the proxy's event channel");
@@ -240,7 +240,7 @@ mod tests {
         let b = bind().unwrap();
         let port = b.port;
         if taken(port).is_none() {
-            crate::eline!("no IPv6 loopback here: nothing on ::1 to hold");
+            annall::eline!("no IPv6 loopback here: nothing on ::1 to hold");
         }
         assert_ne!(taken(port), Some(false), "[::1]:{port} let go after bind");
         // SAFETY: the child only pauses (async-signal-safe) until it is killed
@@ -274,7 +274,7 @@ mod tests {
         // a port taken on ::1 and free on 127.0.0.1
         let (_other, busy) = loop {
             let Ok(o) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) else {
-                crate::eline!("no IPv6 loopback here: no port to skip");
+                annall::eline!("no IPv6 loopback here: no port to skip");
                 return;
             };
             let port = o.local_addr().unwrap().port();

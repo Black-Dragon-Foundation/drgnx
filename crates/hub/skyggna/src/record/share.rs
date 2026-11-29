@@ -216,7 +216,7 @@ fn export(meta: &RunMeta, frames: &[Frame], to: &Path) -> villa::Result<Exported
     let cipher = runkey::FileKey::new(&key, &salt);
     let tmp = to.with_extension("drgnx-tmp");
     // one a failed run left is gone first: the new one is made exclusively
-    crate::soft::done(std::fs::remove_file(&tmp), "remove_file");
+    annall::done(std::fs::remove_file(&tmp), "remove_file");
     let mut out = eitri::create_exclusive(&tmp, 0o666)
         .map_err(std::io::Error::from)
         .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
@@ -384,13 +384,13 @@ fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> villa::Result<Vec<u8
     let stdin = child.stdin.take();
     let writer = saman::spawn_thread("ratatoskr:share", move || {
         if let (Some(mut s), Some(b)) = (stdin, feed) {
-            crate::soft::done(s.write_all(&b), "share");
+            annall::done(s.write_all(&b), "share");
         }
     })?;
     let out = child
         .wait_with_output()
         .map_err(|e| villa::Error::io(format!("git: {e}")))?;
-    crate::soft::done(writer.join(), "share");
+    annall::done(writer.join(), "share");
     if !out.status.success() {
         return Err(villa::Error::invalid(format!(
             "git {}: {}",

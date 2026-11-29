@@ -41,7 +41,7 @@ pub fn start_proxy(
     h.listen(Listener::Streams(streams), 0);
     saman::spawn("job-helper-proxy-events", async move {
         while let Some(e) = rx.recv().await {
-            crate::eline!("sleipnir job-helper: the proxy refused {e:?}");
+            annall::eline!("sleipnir job-helper: the proxy refused {e:?}");
         }
     })
     .detach("it ends with the proxy's event channel");
@@ -100,10 +100,10 @@ async fn take_down(
         match draugr::spawn(spec).await {
             Ok(mut rm) => {
                 if let Err(e) = rm.wait_deadline(crate::linux::run::SYSTEMCTL_LIMIT).await {
-                    crate::eline!("sleipnir job-helper: removing the job's container: {e}");
+                    annall::eline!("sleipnir job-helper: removing the job's container: {e}");
                 }
             }
-            Err(e) => crate::eline!("sleipnir job-helper: removing the job's container: {e}"),
+            Err(e) => annall::eline!("sleipnir job-helper: removing the job's container: {e}"),
         }
     }
     sidecar.stop(Path::new("podman"), name, &[]).await
@@ -147,7 +147,7 @@ impl Relay {
             let proxy = start_proxy(allow, None, streams_rx);
             saman::spawn("job-helper-relay-events", async move {
                 while let Some(e) = events_rx.recv().await {
-                    crate::eline!("sleipnir job-helper: the relay reports {e:?}");
+                    annall::eline!("sleipnir job-helper: the relay reports {e:?}");
                 }
             })
             .detach("it ends with the relay's event channel");
@@ -193,14 +193,14 @@ impl Relay {
                         let stderr = sidecar.stderr();
                         let first = format!("infra: proxy: {}", owner::end_reason(&end, None, &stderr));
                         if let Err(e) = crate::linux::jobexec::kill_reason(&dir, &first) {
-                            crate::eline!("sleipnir job-helper: the kill reason: {e}");
+                            annall::eline!("sleipnir job-helper: the kill reason: {e}");
                         }
                         let code = take_down(container.as_deref(), sidecar, &name).await;
                         let full = format!("infra: proxy: {}", owner::end_reason(&end, code, &stderr));
                         if let Err(e) = crate::linux::jobexec::kill_reason(&dir, &full) {
-                            crate::eline!("sleipnir job-helper: the kill reason: {e}");
+                            annall::eline!("sleipnir job-helper: the kill reason: {e}");
                         }
-                        crate::eline!("sleipnir job-helper: {full}");
+                        annall::eline!("sleipnir job-helper: {full}");
                     }
                     _ = ended => {
                         take_down(container.as_deref(), sidecar, &name).await;
@@ -224,7 +224,7 @@ impl Relay {
         }
         let watch = self.watch;
         if let Err(e) = self.runtime.block_on(watch) {
-            crate::eline!("sleipnir job-helper: the relay's end: {e}");
+            annall::eline!("sleipnir job-helper: the relay's end: {e}");
         }
         self.runtime.shutdown_background();
     }

@@ -53,7 +53,7 @@ impl DiskState {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         if let Some(at) = pins.learned_at {
-            crate::eline!(
+            annall::eline!(
                 "sleipnir serve: the disk guard keeps the hub's pins of {at} until it hears again"
             );
         }
@@ -194,7 +194,7 @@ impl<W: Write> Serve<W> {
         self.disk.last_pass = Instant::now();
         if let Ok(mut reg) = Register::open(&self.cfg.root) {
             for rel in reg.reconcile() {
-                crate::eline!(
+                annall::eline!(
                     "sleipnir serve: the disk register doesn't know {}: reported, kept",
                     rel.display()
                 );
@@ -233,7 +233,7 @@ impl<W: Write> Serve<W> {
                 trim_below = Some(df.below_evict(&rules));
                 // what slots left under `slots-target/` from before is registered idle and goes at the next pass
                 if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
-                    crate::eline!("sleipnir serve: the legacy build dirs: {e}");
+                    annall::eline!("sleipnir serve: the legacy build dirs: {e}");
                 }
                 let items = reg.items();
                 let ours = items.iter().map(|i| i.bytes).sum();
@@ -297,7 +297,7 @@ impl<W: Write> Serve<W> {
             });
             match started {
                 Ok(_) => self.disk.guarding = true,
-                Err(e) => crate::eline!("sleipnir serve: the disk guard did not start: {e}"),
+                Err(e) => annall::eline!("sleipnir serve: the disk guard did not start: {e}"),
             }
             return Next::Go;
         }
@@ -358,7 +358,7 @@ impl<W: Write> Serve<W> {
         let reg = match Register::open(&self.cfg.root) {
             Ok(r) => r,
             Err(e) => {
-                crate::eline!("sleipnir serve: the disk register: {e}: no inventory");
+                annall::eline!("sleipnir serve: the disk register: {e}: no inventory");
                 return Next::Go;
             }
         };
@@ -390,7 +390,7 @@ impl<W: Write> Serve<W> {
         let reg = match Register::open(&root) {
             Ok(r) => r,
             Err(e) => {
-                crate::eline!("sleipnir serve: the disk register: {e}: no disk report");
+                annall::eline!("sleipnir serve: the disk register: {e}: no disk report");
                 return None;
             }
         };
@@ -531,13 +531,13 @@ fn run_pass(
         io,
         rules,
         &mut |e| match &e.refused {
-            None => crate::eline!(
+            None => annall::eline!(
                 "sleipnir serve: the disk guard removed {} ({} bytes, {})",
                 e.id,
                 e.bytes,
                 e.why.text()
             ),
-            Some(why) => crate::eline!(
+            Some(why) => annall::eline!(
                 "sleipnir serve: the disk guard kept {} ({}): {why}",
                 e.id,
                 e.why.text()
@@ -549,14 +549,14 @@ fn run_pass(
         match pool.trim_pass(below_floor, epoch_s()) {
             Ok(trimmed) => {
                 for t in trimmed {
-                    crate::eline!(
+                    annall::eline!(
                         "sleipnir serve: the disk guard trimmed {} ({} bytes)",
                         t.id,
                         t.freed
                     );
                 }
             }
-            Err(e) => crate::eline!("sleipnir serve: the disk guard's pool trim: {e}"),
+            Err(e) => annall::eline!("sleipnir serve: the disk guard's pool trim: {e}"),
         }
     }
     done

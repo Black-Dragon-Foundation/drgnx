@@ -194,7 +194,7 @@ impl Hub {
         };
         g.h.activate(doc, branch, || Ok(String::new()))?;
         // the line authors, in step before the operations (each one keeps them in step)
-        crate::soft::done(g.kept_ranges(doc, branch), "methods");
+        annall::done(g.kept_ranges(doc, branch), "methods");
         let mut spans = Vec::new();
         // the editor applying a hunk's revert (`history/revert/hunk`): the user's operations, in one `revert` record
         let mut reverts: Vec<HunkRevert> = Vec::new();
@@ -291,7 +291,7 @@ impl Hub {
         };
         let (key, author, _) = author_of("user")?;
         let peer = g.peer(branch, &key, &author)?;
-        crate::soft::done(g.kept_ranges(doc, branch), "methods");
+        annall::done(g.kept_ranges(doc, branch), "methods");
         let inner = &mut *g;
         let mut ad = inner.h.activate(doc, branch, || Ok(String::new()))?;
         let old = ad.text();

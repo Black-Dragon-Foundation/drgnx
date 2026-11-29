@@ -21,6 +21,7 @@ stund = { path = "../stund", version = "0.1.0" }  # the other crates' timers wai
 gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the secret files a snapshot leaves out
 eitri = { path = "../eitri", version = "0.1.0" }  # a restore writes through it
 villa.workspace = true
+annall.workspace = true
 saman.workspace = true
 tokio.workspace = true
 tracing.workspace = true

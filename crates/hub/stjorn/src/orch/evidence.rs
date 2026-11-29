@@ -124,7 +124,7 @@ pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) {
             no_evidence(front.exec(), id)
         ),
     }
-    crate::soft::done(
+    annall::done(
         crate::clock::blocking(move || crate::orch::gates::cleanup(&run)).await,
         "crate::clock::blocking",
     );

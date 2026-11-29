@@ -254,7 +254,7 @@ mod tests {
                 saman::spawn_thread("ratatoskr:client", move || {
                     let mut w = s.try_clone().unwrap();
                     let hub_nonce = "c".repeat(32);
-                    crate::soft::done(
+                    annall::done(
                         writeln!(
                             w,
                             "{}",
@@ -276,7 +276,7 @@ mod tests {
                             }
                             _ => json!({"id": v["id"], "result": {"pid": 7}}),
                         };
-                        crate::soft::done(writeln!(w, "{answer}"), "writeln");
+                        annall::done(writeln!(w, "{answer}"), "writeln");
                     }
                 })
                 .unwrap();

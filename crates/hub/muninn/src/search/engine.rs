@@ -255,7 +255,7 @@ async fn end(mut r: Running) {
     // SAFETY: kill(2) on the engine's own process group (draugr made the engine the leader of a new one)
     unsafe { libc::kill(-r.pid, libc::SIGKILL) };
     r.armed = false;
-    crate::soft::done(
+    annall::done(
         crate::clock::real(r.reaped.wait_for(|done| *done)).await,
         "crate::clock::real",
     );
@@ -702,7 +702,7 @@ async fn start(
         let status = child.wait().await;
         gone.store(true, Ordering::SeqCst);
         tracing::debug!("search: the engine (pid {pid}) exited: {status:?}");
-        crate::soft::done(reaped_tx.send(true), "reaped_tx send");
+        annall::done(reaped_tx.send(true), "reaped_tx send");
     });
     // from here the process is this value's: a start dropped midway kills it
     let mut r = Running {
@@ -715,7 +715,7 @@ async fn start(
         _ours: None,
         armed: true,
     };
-    crate::soft::done(
+    annall::done(
         progress.send(Progress::Spawned(n, pid, reaped)),
         "progress send",
     );
@@ -774,7 +774,7 @@ async fn start(
     }
     let mut checked = None;
     if let Some(check) = &s.selfcheck {
-        crate::soft::done(progress.send(Progress::Checking(n, pid)), "progress send");
+        annall::done(progress.send(Progress::Checking(n, pid)), "progress send");
         let refused = match post_embeddings(r.port, std::slice::from_ref(&check.text)).await {
             Ok(mut v) => {
                 let c = cosine(&v.remove(0), &check.vector);
@@ -971,7 +971,7 @@ impl Owner {
                         self.progressed(p, &w);
                     }
                     self.close(&mut w).await;
-                    crate::soft::done(reply.send(()), "close reply");
+                    annall::done(reply.send(()), "close reply");
                 }
                 Woke::Started(s) => {
                     w.start = None;
@@ -1059,7 +1059,7 @@ impl Owner {
         if let Some(mut reaped) = self.starting.take() {
             // the start's process was killed as its future dropped
             self.transition(EngineState::Draining);
-            crate::soft::done(
+            annall::done(
                 crate::clock::real(reaped.wait_for(|d| *d)).await.map(drop),
                 "reaped wait",
             );
@@ -1458,7 +1458,7 @@ impl LocalEngine {
             tx
         });
         // the owner ends only when this handle drops
-        crate::soft::done(tx.send(cmd).map_err(|_| "the owner ended"), "engine send");
+        annall::done(tx.send(cmd).map_err(|_| "the owner ended"), "engine send");
     }
 
     /// Why the engine waits now: another program uses the GPU, or the video memory is short. None while it works.
@@ -1572,7 +1572,7 @@ impl LocalEngine {
         };
         let (reply, rx) = oneshot::channel();
         if tx.send(Cmd::Close { reply }).is_ok() {
-            crate::soft::done(rx.await, "engine close");
+            annall::done(rx.await, "engine close");
         }
     }
 }

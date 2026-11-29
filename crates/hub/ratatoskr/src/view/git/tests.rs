@@ -145,7 +145,7 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 #[test]
 fn a_repository_s_watch_reads_again_after_git_changes_it() {
     let dir = std::env::temp_dir().join(format!("letters-watch-{}", std::process::id()));
-    crate::soft::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+    annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
     std::fs::create_dir_all(&dir).unwrap();
     git(&dir, &["init", "-q"]);
     crate::fsio::write(dir.join("a"), "1").unwrap();
@@ -157,7 +157,7 @@ fn a_repository_s_watch_reads_again_after_git_changes_it() {
     let watch = saman::spawn_thread("ratatoskr:tests", move || {
         watch_repo(&root, tx, rx, &mut || {
             // what the hub's read does: a status read, which must not count as a change
-            crate::soft::done(read_status(&root), "read_status");
+            annall::done(read_status(&root), "read_status");
             reads_tx.send(()).is_ok()
         });
     })
@@ -210,7 +210,7 @@ fn a_repository_s_watch_reads_again_after_git_changes_it() {
         common.canonicalize().unwrap(),
         dir.join(".git").canonicalize().unwrap()
     );
-    crate::soft::done(reads.recv_timeout(Duration::from_secs(2)), "tests"); // the worktree add moved refs: one read
+    annall::done(reads.recv_timeout(Duration::from_secs(2)), "tests"); // the worktree add moved refs: one read
     poke.send(Heard::Stop).unwrap();
     watch.join().unwrap();
     assert!(git_dirs(&dir.join("a")).is_none());

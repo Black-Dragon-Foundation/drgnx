@@ -213,7 +213,7 @@ pub async fn worker(
     };
     let note = handover(front, job, task, tr).await;
     runs.set_busy(tid, Some("starting"));
-    crate::soft::done(front.agents().kill(&snap.id).await, "fallback");
+    annall::done(front.agents().kill(&snap.id).await, "fallback");
     runs.session_finished(front, &snap.id);
     let started = match set_status(front, tid, "ready", None).await {
         Ok(()) => tick::start(front, job, task, Some(&note), Some(&to)).await,
@@ -318,7 +318,7 @@ pub async fn resume(front: &dyn Host, caller: &Caller, p: WithLimits) -> Result<
             && front.budgets().holder_of_session(&s.id).is_none()
             && let Ok(sid) = Id::new(s.id.clone())
         {
-            crate::soft::done(
+            annall::done(
                 front
                     .agents()
                     .do_op(

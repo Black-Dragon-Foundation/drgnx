@@ -414,7 +414,7 @@ fn a_background_task_lets_the_start_go_at_its_end_pattern_and_ends_with_its_watc
         );
         assert_eq!(watches.len(), 1);
         watches[0].listen(Box::new(move |line: &str| {
-            crate::soft::done(tx.send(line.to_owned()), "tx send");
+            annall::done(tx.send(line.to_owned()), "tx send");
         }));
         let line = crate::clock::timeout(std::time::Duration::from_secs(20), rx.recv())
             .await

@@ -238,7 +238,7 @@ impl Installs {
     /// The restart story for MODELS: an install cut off by the hub's end has failed.
     pub async fn at_start(&self, models: &[&str]) {
         for m in models {
-            crate::soft::done(self.transition(m, Event::HubStart).await, "search: install");
+            annall::done(self.transition(m, Event::HubStart).await, "search: install");
         }
     }
 
@@ -259,7 +259,7 @@ impl Installs {
             (!there).then(|| p.display().to_string())
         }) {
             tracing::warn!("search: {model}: {file} is gone");
-            crate::soft::done(
+            annall::done(
                 self.transition(model, Event::FileGone { file }).await,
                 "search: install",
             );
@@ -328,7 +328,7 @@ pub fn place(from: &Path, dir: &Path, file: &ModelFile) -> Result<PathBuf, Impor
     if std::fs::hard_link(&source, &part).is_err() {
         std::fs::copy(&source, &part).map_err(io)?;
         if sum(&part)? != file.sha256 {
-            crate::soft::done(std::fs::remove_file(&part), "std::fs::remove_file");
+            annall::done(std::fs::remove_file(&part), "std::fs::remove_file");
             return Err(corrupt());
         }
     }

@@ -46,7 +46,7 @@ fn debug_launch_snapshot() {
             t.elapsed()
         })
         .collect();
-    stofn::soft::out_line(&format!(
+    annall::out_line(&format!(
         "debug-launch-snapshot: 5000 files, first {:.1} ms, unchanged p95 {:.1} ms (budget 150)",
         ms(cold),
         ms(p95(runs))
@@ -114,7 +114,7 @@ fn debug_capture() {
             t.elapsed()
         })
         .collect();
-    stofn::soft::out_line(&format!(
+    annall::out_line(&format!(
         "debug-capture: 200 stops (8 threads, 20 frames, 240 variables), p95 {:.3} ms (budget 1), file {} kB",
         ms(p95(runs)),
         file.size() / 1024

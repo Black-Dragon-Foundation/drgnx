@@ -42,7 +42,7 @@ async fn forward(tcp: TcpStream, socket: PathBuf) {
     match UnixStream::connect(&socket).await {
         // Errors mid-stream (a peer reset) end this connection only; there is nothing to report.
         Ok(unix) => splice(tcp, unix).await,
-        Err(e) => crate::say(&format!(
+        Err(e) => annall::err_line(&format!(
             "gleipnir relay: cannot reach {}: {e}",
             socket.display()
         )),
@@ -93,7 +93,7 @@ async fn accept_loop(listener: TcpListener, socket: PathBuf) {
             }
             Err(e) => {
                 // EMFILE and friends: back off instead of spinning.
-                crate::say(&format!("gleipnir relay: accept: {e}"));
+                annall::err_line(&format!("gleipnir relay: accept: {e}"));
                 stund::sleep(Duration::from_millis(100)).await;
             }
         }
@@ -208,32 +208,32 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     } = match parse_args(args) {
         Ok(v) => v,
         Err(e) => {
-            crate::say(&format!("gleipnir relay: {e}"));
+            annall::err_line(&format!("gleipnir relay: {e}"));
             return 2;
         }
     };
     if let Err(e) = adopt_parent(parent) {
-        crate::say(&format!("gleipnir relay: {e}"));
+        annall::err_line(&format!("gleipnir relay: {e}"));
         return 1;
     }
     let initial = Some(parent);
     let pool = match saman::Executor::new(1) {
         Ok(pool) => pool,
         Err(e) => {
-            crate::say(&format!("gleipnir relay: runtime: {e}"));
+            annall::err_line(&format!("gleipnir relay: runtime: {e}"));
             return 1;
         }
     };
     pool.block_on(async {
         let Ok(mut term) = signal(SignalKind::terminate()) else {
-            crate::say("gleipnir relay: cannot watch SIGTERM");
+            annall::err_line("gleipnir relay: cannot watch SIGTERM");
             return 1;
         };
         tokio::select! {
             r = run(pairs, ready) => match r {
                 Ok(()) => 0,
                 Err(e) => {
-                    crate::say(&format!("gleipnir relay: {e}"));
+                    annall::err_line(&format!("gleipnir relay: {e}"));
                     1
                 }
             },

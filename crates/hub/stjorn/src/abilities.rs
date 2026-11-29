@@ -229,7 +229,7 @@ async fn gate(
             Gate::Allow => return Ok(()),
             Gate::Never(why) => return Err(villa::Error::refused(why)),
             Gate::Ask(_) => {
-                crate::soft::done((&mut wait.settled).await, "abilities");
+                annall::done((&mut wait.settled).await, "abilities");
             }
         }
     }

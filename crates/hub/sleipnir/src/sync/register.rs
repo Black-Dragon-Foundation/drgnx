@@ -617,7 +617,7 @@ mod tests {
         let start = stund::Instant::now();
         let sized = r.measure(Duration::from_secs(3600));
         let took = start.elapsed();
-        crate::eline!("measure: {sized} items, 100000 files in {took:?}");
+        annall::eline!("measure: {sized} items, 100000 files in {took:?}");
         assert_eq!(sized, 100);
         assert!(took < Duration::from_secs(60), "{took:?}");
     }

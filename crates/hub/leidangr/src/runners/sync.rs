@@ -684,7 +684,7 @@ pub struct BundleFile {
 
 impl Drop for BundleFile {
     fn drop(&mut self) {
-        crate::soft::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
     }
 }
 
@@ -751,7 +751,7 @@ pub fn make_bundle(
         git_out(&bare, "make the bundle", &args)?;
         Ok::<PathBuf, villa::Error>(file)
     })();
-    crate::soft::done(std::fs::remove_dir_all(&work), "std::fs::remove_dir_all");
+    annall::done(std::fs::remove_dir_all(&work), "std::fs::remove_dir_all");
     let path = made?;
     let mut f = std::fs::File::open(&path)
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;

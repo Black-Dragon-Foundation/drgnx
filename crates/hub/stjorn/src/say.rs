@@ -740,7 +740,7 @@ impl SayTx {
     /// Session SID's turn ended with MESSAGE (its last agent message; empty when the turn failed).
     pub fn turn_ended(&self, sid: &str, message: &str) {
         if lock(&self.live).contains(sid) {
-            crate::soft::done(
+            annall::done(
                 self.tx.send(Input::Turn {
                     sid: sid.to_owned(),
                     message: message.to_owned(),
@@ -767,7 +767,7 @@ impl Say {
     /// The user stopped session SID (`agents/stop`, `agents/kill`): a planning session's planning stops.
     pub fn stopped(&self, sid: &str) {
         if self.has(sid) {
-            crate::soft::done(
+            annall::done(
                 self.tx.send(Input::Stop {
                     sid: sid.to_owned(),
                 }),
@@ -780,11 +780,11 @@ impl Say {
         if let Input::Start { sid, .. } = &input {
             lock(&self.live).insert(sid.clone());
         }
-        crate::soft::done(self.tx.send(input), "tx send");
+        annall::done(self.tx.send(input), "tx send");
     }
 
     fn send(&self, input: Input) {
-        crate::soft::done(self.tx.send(input), "tx send");
+        annall::done(self.tx.send(input), "tx send");
     }
 
     fn forget(&self, sid: &str) {
@@ -946,7 +946,7 @@ pub async fn perform(
                 front.say().forget(sid);
                 let by_id: ById =
                     serde_json::from_value(json!({ "id": sid })).expect("a session id is an id");
-                crate::soft::done(
+                annall::done(
                     front.agents().stop(&crate::runner::user(), by_id).await,
                     "agents/stop",
                 );
@@ -1014,7 +1014,7 @@ async fn propose(front: &dyn Host, sid: &str, p: &Planning) -> villa::Result<(St
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let s_id = sid.to_owned();
     if let Ok(line) = front.writer().db.read(move |c| planning_of(c, &s_id)).await {
-        crate::soft::done(
+        annall::done(
             crate::runner::update_data(front, &user, &s.id, move |data| {
                 data.insert("planning".into(), line);
             })

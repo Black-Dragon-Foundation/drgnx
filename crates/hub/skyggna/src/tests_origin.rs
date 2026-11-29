@@ -43,7 +43,7 @@ impl Replay for Direct {
 
 fn run_traced(dir: &Path, script: &str, watch: &[String]) -> Vec<origin::Rec> {
     let tracer = origin::write_tracer(&dir.join(origin::DIR)).unwrap();
-    crate::soft::done(
+    annall::done(
         std::fs::remove_file(tracer.join(origin::OUT)),
         "std::fs::remove_file",
     );

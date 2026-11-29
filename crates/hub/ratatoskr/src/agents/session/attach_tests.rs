@@ -41,7 +41,7 @@ impl Fx {
         );
         let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
         front.settings.open(p("config"), runtime.clone());
-        crate::soft::done(
+        annall::done(
             front.dirs.set(crate::graph::StoreDirs {
                 home: p("home"),
                 config: p("config"),

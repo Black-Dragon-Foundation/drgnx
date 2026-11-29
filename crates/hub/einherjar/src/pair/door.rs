@@ -398,7 +398,7 @@ impl Door {
             file: file.to_path_buf(),
             id,
         };
-        crate::soft::done(rx.await, "door");
+        annall::done(rx.await, "door");
         turn
     }
 
@@ -755,7 +755,7 @@ impl Door {
                             }
                         }
                         if let Some(tx) = p.reply.take() {
-                            crate::soft::done(tx.send((outcome, p.answer.take())), "tx send");
+                            annall::done(tx.send((outcome, p.answer.take())), "tx send");
                         }
                     }
                     Vec::new()
@@ -1197,7 +1197,7 @@ mod tests {
                 );
             tokio::task::yield_now().await;
             gave_up.abort();
-            crate::soft::done(gave_up.await, "door");
+            annall::done(gave_up.await, "door");
             drop(a);
             let d6 = door.clone();
             let next =
@@ -1434,7 +1434,7 @@ mod tests {
             let user =
                 rustix::fs::setxattr(&f, "user.drgnx", b"kept", rustix::fs::XattrFlags::empty());
             if let Err(e) = &user {
-                crate::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "user attributes are not supported here ({e}): the mode and the context are checked"
                 ));
             }

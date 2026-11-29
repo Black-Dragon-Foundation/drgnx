@@ -627,7 +627,7 @@ impl Engine {
     fn write_out(&mut self) {
         let recs = std::mem::take(&mut self.to_write);
         if let Err(e) = self.store.append(&recs) {
-            crate::eline!("sleipnir serve: telemetry: {e}");
+            annall::eline!("sleipnir serve: telemetry: {e}");
         }
     }
 

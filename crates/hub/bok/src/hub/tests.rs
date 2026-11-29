@@ -742,7 +742,7 @@ fn only_regular_notebook_files_ending_in_ipynb_are_opened() {
         );
         // one connection holds at most MAX_OPEN
         for _ in 0..MAX_OPEN {
-            crate::soft::done(w.hub.open(9, &w.path, None).await, "tests");
+            annall::done(w.hub.open(9, &w.path, None).await, "tests");
         }
         assert!(
             w.hub

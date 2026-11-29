@@ -112,7 +112,7 @@ impl Partial {
 impl Drop for Partial {
     fn drop(&mut self) {
         if self.armed {
-            crate::soft::done(fs::remove_dir_all(&self.dir), "fs::remove_dir_all");
+            annall::done(fs::remove_dir_all(&self.dir), "fs::remove_dir_all");
         }
     }
 }
@@ -930,7 +930,7 @@ mod tests {
                     "/ftp" => "HTTP/1.1 302 Found\r\nlocation: ftp://x/y\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned(),
                     _ => "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned(),
                 };
-                    crate::soft::done(s.write_all(reply.as_bytes()).await, "install");
+                    annall::done(s.write_all(reply.as_bytes()).await, "install");
                 }
             });
             let get = |path: &'static str| async move {
@@ -1000,13 +1000,13 @@ mod tests {
             crate::clock::spawn_untracked(module_path!(), async move {
                 while let Ok((mut s, _)) = listener.accept().await {
                     let mut buf = [0u8; 2048];
-                    crate::soft::done(s.read(&mut buf).await, "install");
+                    annall::done(s.read(&mut buf).await, "install");
                     let head = format!(
                         "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                         body.len()
                     );
-                    crate::soft::done(s.write_all(head.as_bytes()).await, "install");
-                    crate::soft::done(s.write_all(&body).await, "install");
+                    annall::done(s.write_all(head.as_bytes()).await, "install");
+                    annall::done(s.write_all(&body).await, "install");
                 }
             });
             for (digest, ok) in [(sha(&zip), true), ("cd".repeat(32), false)] {

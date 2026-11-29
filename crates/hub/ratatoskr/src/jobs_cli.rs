@@ -935,11 +935,11 @@ fn project_line(p: &Value) -> String {
 }
 
 fn say(line: &str) {
-    crate::soft::out_line(line);
+    annall::out_line(line);
 }
 
 fn fail(what: &str, e: impl std::fmt::Display) -> i32 {
-    crate::soft::err_line(&format!("ratatoskr jobs: {what}: {e}"));
+    annall::err_line(&format!("ratatoskr jobs: {what}: {e}"));
     1
 }
 
@@ -1050,7 +1050,7 @@ fn follow_check(
     }
     let (summary, code) = summary_of(&state);
     crate::fsio::write(out.join("summary.txt"), &summary)?;
-    crate::soft::out_text(&summary);
+    annall::out_text(&summary);
     say(&format!("check {tag}: {}", out.display()));
     Ok(code)
 }
@@ -1125,7 +1125,7 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
     {
         loop {
             match call(&mut client, method, params.clone()).and_then(decode::<JobsStatus>) {
-                Ok(s) => crate::soft::out_text(&format!("\x1b[2J\x1b[H{}", render_status(&s))),
+                Ok(s) => annall::out_text(&format!("\x1b[2J\x1b[H{}", render_status(&s))),
                 Err(e) => return fail("the hub", e),
             }
             saman::block_on_current(crate::clock::sleep(POLL));
@@ -1175,14 +1175,14 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
         }
         Sub::Status { .. } => match decode::<JobsStatus>(answer) {
             Ok(s) => {
-                crate::soft::out_text(&render_status(&s));
+                annall::out_text(&render_status(&s));
                 0
             }
             Err(e) => fail("the hub", e),
         },
         Sub::Why { .. } => match decode::<Why>(answer) {
             Ok(w) => {
-                crate::soft::out_text(&render_why(&w));
+                annall::out_text(&render_why(&w));
                 0
             }
             Err(e) => fail("the hub", e),
@@ -1266,7 +1266,7 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
                 let green = Green {
                     missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
                 };
-                crate::soft::out_text(&green::lines(&green));
+                annall::out_text(&green::lines(&green));
                 green::exit_code(&Ok(green))
             }
             Err(e) => {
@@ -1421,7 +1421,7 @@ fn pack_show_cmd(cwd: &Path, worktree: Option<&Path>, overlay: Option<&Path>, js
             0
         }
         Ok(Some(found)) => {
-            crate::soft::out_text(&pack_show(&found));
+            annall::out_text(&pack_show(&found));
             0
         }
         Ok(None) => fail("pack show", "the folder has no .drgnx/jobs.toml"),

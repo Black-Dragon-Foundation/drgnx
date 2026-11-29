@@ -49,7 +49,7 @@ impl Fx {
         for s in ["home", "config", "hub"] {
             std::fs::create_dir_all(d.path().join(s)).unwrap();
         }
-        crate::soft::done(
+        annall::done(
             f.dirs.set(crate::graph::StoreDirs {
                 home: d.path().join("home"),
                 config: d.path().join("config"),
@@ -216,7 +216,7 @@ impl Fx {
     fn again(&self) -> Front {
         let d = self._d.path();
         let f = crate::runner::graph_plan_tests::front(d);
-        crate::soft::done(
+        annall::done(
             f.dirs.set(crate::graph::StoreDirs {
                 home: d.join("home"),
                 config: d.join("config"),

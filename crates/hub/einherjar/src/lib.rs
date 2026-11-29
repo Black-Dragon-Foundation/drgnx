@@ -28,7 +28,7 @@ use las as lock;
 use leidangr::exec;
 use spegill as recording;
 use stjorn::{brief, budget, hook_points, manager, matrix_gate, orch, runner, say, supervisor};
-use stofn::{fsio, proc, soft};
+use stofn::{fsio, proc};
 use vitni::coord;
 
 mod browser {
@@ -112,7 +112,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hub {
     /// `runtime.db`, where the sessions are recorded (the server gives it once, after it opened).
     pub fn open_store(&self, db: urdr::Handle) {
-        crate::soft::done(self.db.set(db), "mod");
+        annall::done(self.db.set(db), "mod");
     }
 
     pub fn db(&self) -> Option<&urdr::Handle> {
@@ -285,7 +285,7 @@ impl Hub {
             })
             .collect();
         for e in ends {
-            crate::soft::done(e.await, "mod");
+            annall::done(e.await, "mod");
         }
     }
 

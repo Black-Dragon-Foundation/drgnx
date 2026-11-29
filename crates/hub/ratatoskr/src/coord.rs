@@ -242,7 +242,7 @@ pub struct ToolHub {
 impl ToolHub {
     /// The front the job tools reach `exec/*` through, and the sessions their hub.
     pub fn bind(&self, front: &Arc<Front>) {
-        crate::soft::done(self.front.set(Arc::downgrade(front)), "coord");
+        annall::done(self.front.set(Arc::downgrade(front)), "coord");
         let host: Arc<dyn einherjar::host::Host> = front.clone();
         self.cell.bind(Arc::downgrade(&host));
     }
@@ -754,7 +754,7 @@ mod tests {
                 .execute_batch(DDL)
                 .unwrap();
             for ext in ["-wal", "-shm"] {
-                crate::soft::done(
+                annall::done(
                     std::fs::remove_file(dir.path().join(format!("work.db{ext}"))),
                     "std::fs::remove_file",
                 );
@@ -975,7 +975,7 @@ mod tests {
                 rows.iter().map(|r| &r.id).collect::<Vec<_>>()
             );
             let kill = params("agents/kill", json!({"id": id}));
-            crate::soft::done(
+            annall::done(
                 crate::agent_core::serve(&front, &user, kill).await,
                 "crate::agent_core::serve",
             );

@@ -589,7 +589,7 @@ impl PlanHooks {
             if !is_free(w) {
                 return self.review_wait(front, job, tid).await;
             }
-            crate::soft::done(front.agents().kill(&w.id).await, "review");
+            annall::done(front.agents().kill(&w.id).await, "review");
             front.runs().session_finished(front, &w.id);
         }
         self.st().since.remove(tid);
@@ -888,7 +888,7 @@ impl PlanHooks {
             return Ok(());
         }
         self.st().seen.insert(s.id.clone(), n);
-        crate::soft::done(front.agents().kill(&s.id).await, "review");
+        annall::done(front.agents().kill(&s.id).await, "review");
         self.st().reviewers.remove(tid);
         match end {
             Ended::Limit(why) => {
@@ -1741,7 +1741,7 @@ fn actions_of(kind: &str, data: &Value) -> Vec<String> {
 async fn end_task_sessions(front: &dyn Host, job: &str, task: &str) {
     for s in front.agents().snapshots() {
         if s.job.as_deref() == Some(job) && s.task.as_deref() == Some(task) && is_alive(&s) {
-            crate::soft::done(front.agents().kill(&s.id).await, "review");
+            annall::done(front.agents().kill(&s.id).await, "review");
             front.runs().session_finished(front, &s.id);
         }
     }
@@ -1828,7 +1828,7 @@ async fn manager_hook_card(
         _ => String::new(),
     };
     if !text.is_empty() {
-        crate::soft::done(front.agents().prompt(manager, text, Origin::Hub), "review");
+        annall::done(front.agents().prompt(manager, text, Origin::Hub), "review");
     }
     serde_json::from_value(json!({"id": manager})).map_err(|e| invalid(e.to_string()))
 }
@@ -1911,7 +1911,7 @@ pub async fn card_act(
                 .map_err(|e| invalid(e.to_string()))?,
         ),
     };
-    crate::soft::done(
+    annall::done(
         front
             .writer()
             .write(caller, "cards/settle", move |tx| {
@@ -1922,7 +1922,7 @@ pub async fn card_act(
     );
     acted?;
     if let Some(m) = data.get("message").and_then(Value::as_i64) {
-        crate::soft::done(
+        annall::done(
             front
                 .writer()
                 .write(caller, "messages/mark", move |tx| {
@@ -2202,7 +2202,7 @@ async fn settle_clash(front: &dyn Host, l: &Loaded, card: &Card, side: &str) -> 
             .map_err(fail)?;
     }
     if let Some(sid) = d.get("reviewer").and_then(Value::as_str) {
-        crate::soft::done(front.agents().kill(sid).await, "review");
+        annall::done(front.agents().kill(sid).await, "review");
     }
     Ok(())
 }

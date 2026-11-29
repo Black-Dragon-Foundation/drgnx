@@ -900,7 +900,7 @@ fn stdio_serves_the_same_tools() {
             "{text}"
         );
         client.cancel().await.unwrap();
-        ratatoskr::soft::done(child.kill(), "search_tools");
-        ratatoskr::soft::done(child.wait(), "search_tools");
+        annall::done(child.kill(), "search_tools");
+        annall::done(child.wait(), "search_tools");
     })
 }

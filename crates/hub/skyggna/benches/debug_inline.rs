@@ -65,7 +65,7 @@ fn debug_inline() {
         std::hint::black_box(s);
     }
     assert_eq!(inline.parses(), 1);
-    stofn::soft::out_line(&format!(
+    annall::out_line(&format!(
         "debug-inline first_ms {:.3} p95_ms {:.3} (budget 8)",
         ms(first),
         ms(p95(times))

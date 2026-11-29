@@ -132,7 +132,7 @@ fn a_task_idle_on_a_channel_after_its_wake_is_parked() {
         spawn("t", async move {
             sleep(ms(10)).await;
             saman::lock(&mine).push("woke");
-            crate::soft::done(rx.await, "tests");
+            annall::done(rx.await, "tests");
         });
         let a = advance(ms(10)).await;
         assert_eq!((a.now_ms, a.woken, a.busy.len()), (10, 1, 0), "{a:?}");
@@ -191,7 +191,7 @@ fn a_real_wait_is_waited_for_and_one_that_lasts_is_named() {
         let mine = l.clone();
         // a job's watcher: the child's end, under the clock's time box
         spawn("job:watch", async move {
-            crate::soft::done(timeout(ms(5000), real_long(rx)).await, "timeout");
+            annall::done(timeout(ms(5000), real_long(rx)).await, "timeout");
             saman::lock(&mine).push("after");
         });
         // an advance counts it parked: the advance may be what ends it
@@ -226,7 +226,7 @@ fn a_blocking_call_is_a_real_wait() {
         let l = log();
         let mine = l.clone();
         spawn("work:edits", async move {
-            crate::soft::done(blocking(move || held.recv()).await, "blocking");
+            annall::done(blocking(move || held.recv()).await, "blocking");
             saman::lock(&mine).push("done");
         });
         advance(Duration::ZERO).await;
@@ -245,11 +245,11 @@ fn a_real_wait_left_at_the_settle_names_its_line_and_its_time() {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let (go, rx) = tokio::sync::oneshot::channel::<()>();
         spawn("work:edits", async move {
-            crate::soft::done(blocking(move || held.recv()).await, "blocking");
+            annall::done(blocking(move || held.recv()).await, "blocking");
         });
         let at_blocking = line!() - 2;
         spawn("job:watch", async move {
-            crate::soft::done(real(rx).await, "real");
+            annall::done(real(rx).await, "real");
         });
         let at_real = line!() - 2;
         advance(Duration::ZERO).await;
@@ -354,12 +354,12 @@ fn a_task_woken_by_another_tasks_real_wait_is_waited_for() {
             let (go, rx) = tokio::sync::oneshot::channel::<()>();
             let (tell, heard) = tokio::sync::oneshot::channel::<()>();
             spawn("job:watch", async move {
-                crate::soft::done(real(rx).await, "real");
-                crate::soft::done(tell.send(()), "tell send");
+                annall::done(real(rx).await, "real");
+                annall::done(tell.send(()), "tell send");
             });
             let mine = l.clone();
             spawn("wake:run", async move {
-                crate::soft::done(heard.await, "tests");
+                annall::done(heard.await, "tests");
                 for _ in 0..20 {
                     tokio::task::yield_now().await;
                 }
@@ -398,9 +398,9 @@ fn a_store_threads_answer_is_a_real_wait() {
         let l = log();
         let mine = l.clone();
         spawn("records:follow", async move {
-            crate::soft::done(
+            annall::done(
                 db.read(move |_| {
-                    crate::soft::done(held.recv(), "tests");
+                    annall::done(held.recv(), "tests");
                     Ok(())
                 })
                 .await,
@@ -428,7 +428,7 @@ fn an_advance_waits_for_a_real_wait_inside_a_clock_timeout() {
             let (go, rx) = tokio::sync::oneshot::channel::<()>();
             spawn("search:download", async move {
                 sleep(ms(10)).await;
-                crate::soft::done(timeout(ms(5000), real(rx)).await, "timeout");
+                annall::done(timeout(ms(5000), real(rx)).await, "timeout");
                 saman::lock(&mine).push("after");
             });
             advance(Duration::ZERO).await;
@@ -436,7 +436,7 @@ fn an_advance_waits_for_a_real_wait_inside_a_clock_timeout() {
                 for _ in 0..20 {
                     tokio::task::yield_now().await;
                 }
-                crate::soft::done(go.send(()), "go send");
+                annall::done(go.send(()), "go send");
             });
             let a = advance(ms(10)).await;
             assert!(a.busy.is_empty(), "{a:?}");
@@ -470,7 +470,7 @@ fn a_barrier_waits_for_a_store_answer_that_takes_longer_than_busy_after() {
         let l = log();
         let mine = l.clone();
         spawn("session:steps", async move {
-            crate::soft::done(
+            annall::done(
                 db.read(|_| {
                     stund::real::sleep_blocking(BUSY_AFTER + Duration::from_secs(1));
                     Ok(())

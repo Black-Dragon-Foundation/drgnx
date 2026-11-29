@@ -1539,7 +1539,7 @@ impl Queue {
                             }
                         }
                         Db::Flush(done) => {
-                            crate::soft::done(done.send(()), "done send");
+                            annall::done(done.send(()), "done send");
                         }
                     }
                 }
@@ -1560,7 +1560,7 @@ impl Queue {
         // the disk register writes its rows through the queue's store thread
         if let Some(tx) = db.clone() {
             st.disk = super::disk::DiskRegister::new().with_persist(move |op| {
-                crate::soft::done(tx.send(Db::Op(op)), "db send");
+                annall::done(tx.send(Db::Op(op)), "db send");
             });
         }
         let q = Queue {
@@ -1743,7 +1743,7 @@ impl Queue {
 
     fn persist(&self, op: DbOp) {
         if let Some(db) = &self.db {
-            crate::soft::done(db.send(Db::Op(op)), "db send");
+            annall::done(db.send(Db::Op(op)), "db send");
         }
     }
 
@@ -1752,7 +1752,7 @@ impl Queue {
         if let Some(db) = &self.db {
             let (tx, rx) = tokio::sync::oneshot::channel();
             if db.send(Db::Flush(tx)).is_ok() {
-                crate::soft::done(rx.await, "queue");
+                annall::done(rx.await, "queue");
             }
         }
     }
@@ -1853,7 +1853,7 @@ impl Queue {
                 })
             }
             None => {
-                crate::soft::done(tx.send(Ok(())).map_err(|_| "gone"), "upgrade");
+                annall::done(tx.send(Ok(())).map_err(|_| "gone"), "upgrade");
             }
         }
         drop(st);

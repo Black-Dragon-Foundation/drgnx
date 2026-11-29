@@ -217,7 +217,7 @@ pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
     for (name, text) in &kv.last_good {
         if let Ok(v) = serde_json::from_str::<Value>(text) {
             // a name that is no longer a setting, or a value that no longer fits, is simply not kept
-            stofn::soft::done(
+            annall::done(
                 stack.seed(name, v, Level::User, ""),
                 "seeding a last good value",
             );

@@ -109,8 +109,8 @@ fn the_path_is_statted_not_proc_self_exe() {
     // a missing file has not changed (it is looked at again later)
     std::fs::remove_file(&live).unwrap();
     assert!(!by_path.changed());
-    ratatoskr::soft::done(child.kill(), "server");
-    ratatoskr::soft::done(child.wait(), "server");
+    annall::done(child.kill(), "server");
+    annall::done(child.wait(), "server");
 }
 
 #[test]
@@ -166,8 +166,8 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
         sleeper.try_wait().unwrap().is_none(),
         "stop signalled a stale lock's pid"
     );
-    ratatoskr::soft::done(sleeper.kill(), "server");
-    ratatoskr::soft::done(sleeper.wait(), "server");
+    annall::done(sleeper.kill(), "server");
+    annall::done(sleeper.wait(), "server");
     // a running hub: stopped by name and pid (`stop` answers at the hub's mark: its budget only bounds a failure)
     let mut hub = Hub::start(&root, 1);
     hub.wait_ready(&socket);
@@ -813,8 +813,8 @@ fn a_child_is_its_image_once_the_exec_handshake_ends() {
                     exec.wait();
                     let exe = image_of(child.id());
                     early += usize::from(exe.file_name().unwrap() != "sleep");
-                    ratatoskr::soft::done(child.kill(), "server");
-                    ratatoskr::soft::done(child.wait(), "server");
+                    annall::done(child.kill(), "server");
+                    annall::done(child.wait(), "server");
                 }
                 early
             })

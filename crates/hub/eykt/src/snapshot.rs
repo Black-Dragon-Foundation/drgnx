@@ -361,7 +361,7 @@ fn made(repo: &Path) -> villa::Result<()> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let tmp = parent.join(name);
-    crate::soft::done(std::fs::remove_dir_all(&tmp), "std::fs::remove_dir_all");
+    annall::done(std::fs::remove_dir_all(&tmp), "std::fs::remove_dir_all");
     let done = std::fs::create_dir(&tmp)
         .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))
         .and_then(|()| git(&tmp, None, None, &["init", "--bare", "-q", "."]))
@@ -370,7 +370,7 @@ fn made(repo: &Path) -> villa::Result<()> {
             Err(_) if repo.join("HEAD").exists() => Ok(()),
             Err(e) => Err(villa::Error::io(format!("{}: {e}", repo.display()))),
         });
-    crate::soft::done(std::fs::remove_dir_all(&tmp), "std::fs::remove_dir_all");
+    annall::done(std::fs::remove_dir_all(&tmp), "std::fs::remove_dir_all");
     done
 }
 
@@ -741,7 +741,7 @@ pub fn prune(repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
             for r in refs.lines().filter(|l| !l.is_empty()) {
                 any |= git(repo, None, None, &["update-ref", "-d", r]).is_ok();
             }
-            crate::soft::done(
+            annall::done(
                 git(repo, None, None, &["update-ref", "-d", &turn_ref(sid)]),
                 "git",
             );
@@ -752,10 +752,10 @@ pub fn prune(repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
                 &["for-each-ref", "--format=%(refname)", &write_refs(sid)],
             ) {
                 for r in held.lines().filter(|l| !l.is_empty()) {
-                    crate::soft::done(git(repo, None, None, &["update-ref", "-d", r]), "git");
+                    annall::done(git(repo, None, None, &["update-ref", "-d", r]), "git");
                 }
             }
-            crate::soft::done(
+            annall::done(
                 std::fs::remove_file(repo.join(format!("index-{}", safe(sid)))),
                 "std::fs::remove_file",
             );
@@ -765,7 +765,7 @@ pub fn prune(repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
                 format!("wheel-{sid}"),
                 format!("diff-{sid}"),
             ] {
-                crate::soft::done(
+                annall::done(
                     std::fs::remove_file(repo.join(format!("index-{}", safe(&key)))),
                     "std::fs::remove_file",
                 );
@@ -776,7 +776,7 @@ pub fn prune(repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
         }
         gone.push(sid.clone());
         for repo in repos {
-            crate::soft::done(git(repo, None, None, &["gc", "-q", "--prune=now"]), "git");
+            annall::done(git(repo, None, None, &["gc", "-q", "--prune=now"]), "git");
         }
         if size(repos) <= cap {
             return Pruned::Freed(gone);
@@ -1042,7 +1042,7 @@ mod tests {
     fn head_of_in_a_child_without_path() {
         if let Some(wt) = std::env::var_os(CHILD) {
             assert_eq!(std::env::var_os("PATH").unwrap_or_default(), "");
-            crate::soft::out_line(&format!(
+            annall::out_line(&format!(
                 "head={}",
                 head_of(Path::new(&wt)).unwrap_or_default()
             ));
@@ -1248,7 +1248,7 @@ mod tests {
                 write_tree_before(&root, &wt, "s1").unwrap();
             }
             let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
-            crate::soft::out_line(&format!(
+            annall::out_line(&format!(
                 "COST tree before a write, {n} files: {ms:.2} ms per write"
             ));
         }

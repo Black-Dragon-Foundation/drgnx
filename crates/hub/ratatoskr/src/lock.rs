@@ -50,7 +50,7 @@ impl Lock {
 /// open file releases it for all.
 impl Drop for Lock {
     fn drop(&mut self) {
-        crate::soft::done(
+        annall::done(
             rustix::fs::flock(&self._file, rustix::fs::FlockOperation::Unlock),
             "rustix::fs::flock",
         );
@@ -239,7 +239,7 @@ pub fn holder(path: &Path, procs: &impl Procs) -> io::Result<Holder> {
     match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => {
             // released by name, not by the close: a child forked meanwhile shares this open file (see `Lock`'s drop)
-            crate::soft::done(
+            annall::done(
                 rustix::fs::flock(&file, rustix::fs::FlockOperation::Unlock),
                 "rustix::fs::flock",
             );
@@ -249,7 +249,7 @@ pub fn holder(path: &Path, procs: &impl Procs) -> io::Result<Holder> {
         Err(e) => return Err(e.into()),
     }
     let mut text = String::new();
-    crate::soft::done((&mut file).take(64).read_to_string(&mut text), "lock");
+    annall::done((&mut file).take(64).read_to_string(&mut text), "lock");
     let mut fields = text.split_whitespace();
     let pid = fields
         .next()

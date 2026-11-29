@@ -51,8 +51,8 @@ pub(crate) struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        ratatoskr::soft::done(self.child.kill(), "search_prefer");
-        ratatoskr::soft::done(self.child.wait(), "search_prefer");
+        annall::done(self.child.kill(), "search_prefer");
+        annall::done(self.child.wait(), "search_prefer");
     }
 }
 

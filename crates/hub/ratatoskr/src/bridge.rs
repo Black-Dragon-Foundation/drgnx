@@ -182,7 +182,7 @@ pub fn main(args: BridgeArgs) -> u8 {
         ..defaults
     };
     // warnings (the hub went away, came back) on stderr, which MCP stdio leaves to the server's log
-    crate::soft::done(
+    annall::done(
         tracing_subscriber::fmt()
             .with_ansi(false)
             .without_time()
@@ -195,7 +195,7 @@ pub fn main(args: BridgeArgs) -> u8 {
     let runtime = match saman::Executor::new(1) {
         Ok(r) => r,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr mcp-bridge: no async runtime: {e}"));
+            annall::err_line(&format!("ratatoskr mcp-bridge: no async runtime: {e}"));
             return 1;
         }
     };
@@ -203,7 +203,7 @@ pub fn main(args: BridgeArgs) -> u8 {
     let end = match args.target {
         BridgeTarget::Socket(socket) => {
             if let Err(why) = is_socket(&socket) {
-                crate::soft::err_line(&format!("ratatoskr mcp-bridge: {why}"));
+                annall::err_line(&format!("ratatoskr mcp-bridge: {why}"));
                 return 1;
             }
             runtime.block_on(mimir::bridge::run(Inside { socket }, stdin, stdout, opts))
@@ -221,7 +221,7 @@ pub fn main(args: BridgeArgs) -> u8 {
     // stdin's read runs on a blocking thread that cannot be cancelled: never wait for it
     runtime.shutdown_background();
     if let BridgeEnd::GaveUp(why) | BridgeEnd::Fatal(why) = &end {
-        crate::soft::err_line(&format!("ratatoskr mcp-bridge: {why}"));
+        annall::err_line(&format!("ratatoskr mcp-bridge: {why}"));
     }
     end.code()
 }

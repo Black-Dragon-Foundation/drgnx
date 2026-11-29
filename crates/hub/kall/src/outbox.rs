@@ -198,7 +198,7 @@ impl Outbox {
     /// Wait until everything queued so far is written (or the connection closed), at most WITHIN on the hub's clock.
     /// Woken by each write, never by polling: on the virtual clock a poll's sleep would wait for an advance.
     pub async fn flushed(&self, within: Duration) {
-        stofn::soft::done(
+        annall::done(
             eykt::clock::timeout(within, async {
                 loop {
                     let note = self.drained.notified();
@@ -235,7 +235,7 @@ impl Outbox {
     /// Resolves once the connection is closed.
     pub async fn closed(&self) {
         let mut rx = self.closed.subscribe();
-        stofn::soft::done(rx.wait_for(|c| *c).await, "conn");
+        annall::done(rx.wait_for(|c| *c).await, "conn");
     }
 
     /// The line to write next (left queued until written); none when the writer is to end.

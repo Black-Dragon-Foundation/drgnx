@@ -14,7 +14,7 @@ const RATATOSKR: &str = env!("CARGO_BIN_EXE_ratatoskr");
 fn abi_9(test: &str) -> bool {
     let abi = gleipnir::landlock::kernel_abi();
     if abi < 9 {
-        ratatoskr::soft::err_line(&format!(
+        annall::err_line(&format!(
             "SKIP {test}: the kernel's Landlock ABI is {abi}, the reduced tier needs 9"
         ));
     }
@@ -60,7 +60,7 @@ impl Fx {
 
     fn run(&self, spec: &Path, extra: &[&str], cmd: &[&str]) -> (Output, serde_json::Value) {
         let result = self.p("result.json");
-        ratatoskr::soft::done(std::fs::remove_file(&result), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&result), "std::fs::remove_file");
         let out = ratatoskr::proc::Command::new(RATATOSKR)
             .args(["sandbox", "run", "--tier", "reduced", "--spec"])
             .arg(spec)

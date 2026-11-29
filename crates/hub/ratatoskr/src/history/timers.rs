@@ -72,7 +72,7 @@ impl Hub {
         // a copy of the report that cannot be written is no reason to fail the sweep: the doctor says it is missing
         let tmp = self.dir.join(format!("{REPORT}.tmp"));
         if crate::fsio::write(&tmp, report.to_string()).is_ok() {
-            crate::soft::done(
+            annall::done(
                 crate::fsio::rename(&tmp, self.dir.join(REPORT)),
                 "crate::fsio::rename",
             );
@@ -103,7 +103,7 @@ impl Hub {
                     let Some(hub) = weak.upgrade() else { return };
                     // read here: a blocking thread does not carry the virtual clock
                     let now = crate::clock::wall_secs();
-                    crate::soft::done(
+                    annall::done(
                         crate::clock::blocking(move || hub.settle_due(now)).await,
                         "crate::clock::blocking",
                     );
@@ -117,7 +117,7 @@ impl Hub {
                     crate::clock::sleep(PARK_EVERY).await;
                     let Some(hub) = weak.upgrade() else { return };
                     let now = crate::clock::wall_secs();
-                    crate::soft::done(
+                    annall::done(
                         crate::clock::blocking(move || hub.park_idle(now)).await,
                         "crate::clock::blocking",
                     );
@@ -131,7 +131,7 @@ impl Hub {
                 wait = SWEEP_EVERY;
                 let Some(hub) = weak.upgrade() else { return };
                 let now = crate::clock::wall_secs();
-                crate::soft::done(
+                annall::done(
                     crate::clock::blocking(move || hub.sweep(now, verdandi::compact::DEFAULT_CAP))
                         .await,
                     "history sweep",

@@ -221,7 +221,7 @@ fn also_to(line: &str) {
     };
     let at = crate::clock::wall_secs();
     if let Ok(mut f) = crate::fsio::append(path, true) {
-        crate::soft::done(
+        annall::done(
             writeln!(f, "{at:.3} pid {} {line}", std::process::id()),
             "writeln",
         );
@@ -259,7 +259,7 @@ impl Drop for Watchdog {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
-            crate::soft::done(t.join(), "stall");
+            annall::done(t.join(), "stall");
         }
     }
 }

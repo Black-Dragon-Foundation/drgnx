@@ -104,9 +104,9 @@ pub fn run(
     let pid = child.id();
     if let (Some(text), Some(mut w)) = (stdin, child.stdin.take()) {
         let text = text.to_vec();
-        crate::soft::done(
+        annall::done(
             saman::spawn_thread("ratatoskr:run", move || {
-                crate::soft::done(w.write_all(&text), "run");
+                annall::done(w.write_all(&text), "run");
             }),
             "thread",
         );
@@ -115,7 +115,7 @@ pub fn run(
         saman::spawn_thread("ratatoskr:run", move || {
             let mut buf = Vec::new();
             if let Some(mut r) = r {
-                crate::soft::done(r.read_to_end(&mut buf), "run");
+                annall::done(r.read_to_end(&mut buf), "run");
             }
             buf
         })
@@ -143,12 +143,12 @@ pub fn run(
         }
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             stop(pid);
-            crate::soft::done(child.wait(), "run");
+            annall::done(child.wait(), "run");
             return Err(villa::Error::cancelled(STOPPED));
         }
         if end.is_some_and(|e| crate::clock::real_now() >= e) {
             stop(pid);
-            crate::soft::done(child.wait(), "run");
+            annall::done(child.wait(), "run");
             let secs = deadline.unwrap_or_default().as_secs();
             return Err(villa::Error::new(
                 villa::Kind::Timeout,

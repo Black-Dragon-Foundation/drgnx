@@ -439,13 +439,13 @@ fn booted(args: &Args, now: u64) -> u64 {
 /// Runs the watchdog with ARGS until it is stopped (it never exits on its own once it has started).
 pub fn run(args: Args) -> i32 {
     if let Err(e) = fs::create_dir_all(&args.dir) {
-        crate::eline!("sleipnir watchdog: {}: {e}", args.dir.display());
+        annall::eline!("sleipnir watchdog: {}: {e}", args.dir.display());
         return 1;
     }
     let mut now = clock(&args, 0);
     let mut w = Watch::new(args.provider, args.limits, booted(&args, now), now);
     let (mut noticed, mut idle, mut off) = (false, None, false);
-    crate::eline!(
+    annall::eline!(
         "sleipnir watchdog: {:?}, idle {} s, lifetime {} s, unattended {} s",
         args.provider,
         args.limits.idle_s,
@@ -458,20 +458,20 @@ pub fn run(args: Args) -> i32 {
             match put(&args.dir, PREEMPTING, &at.to_string()) {
                 Ok(()) => {
                     noticed = true;
-                    crate::eline!(
+                    annall::eline!(
                         "sleipnir watchdog: the provider's notice: the machine goes at {at}"
                     );
                 }
-                Err(e) => crate::eline!("sleipnir watchdog: writing the notice: {e}"),
+                Err(e) => annall::eline!("sleipnir watchdog: writing the notice: {e}"),
             }
         }
         let hb = read_small(&args.root.join(HEARTBEAT)).and_then(|s| serde_json::from_str(&s).ok());
         match w.step(now, jobs(&args.root), hb) {
             Some(Act::Poweroff(why)) if !off => {
                 if let Err(e) = put(&args.dir, POWEROFF, why.as_str()) {
-                    crate::eline!("sleipnir watchdog: writing the power-off mark: {e}");
+                    annall::eline!("sleipnir watchdog: writing the power-off mark: {e}");
                 }
-                crate::eline!("sleipnir watchdog: powering off ({})", why.as_str());
+                annall::eline!("sleipnir watchdog: powering off ({})", why.as_str());
                 match crate::tool::limited(
                     Path::new(&args.poweroff[0]),
                     &args.poweroff[1..],
@@ -480,8 +480,10 @@ pub fn run(args: Args) -> i32 {
                 ) {
                     Ok(o) if o.status.success() => off = true,
                     // tried again at the next look
-                    Ok(o) => crate::eline!("sleipnir watchdog: the power-off failed: {}", o.status),
-                    Err(e) => crate::eline!("sleipnir watchdog: the power-off: {e}"),
+                    Ok(o) => {
+                        annall::eline!("sleipnir watchdog: the power-off failed: {}", o.status)
+                    }
+                    Err(e) => annall::eline!("sleipnir watchdog: the power-off: {e}"),
                 }
             }
             Some(Act::Idle { since }) if idle != Some(since) => {
@@ -494,7 +496,7 @@ pub fn run(args: Args) -> i32 {
                 if let Err(e) = fs::remove_file(args.dir.join(IDLE))
                     && e.kind() != io::ErrorKind::NotFound
                 {
-                    crate::eline!("sleipnir watchdog: removing the idle mark: {e}");
+                    annall::eline!("sleipnir watchdog: removing the idle mark: {e}");
                 }
                 idle = None;
             }

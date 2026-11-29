@@ -142,7 +142,7 @@ fn paths_are_given_by_their_true_names() {
         .parent()
         .unwrap()
         .join(format!("link-{}", std::process::id()));
-    crate::soft::done(std::fs::remove_file(&link), "std::fs::remove_file");
+    annall::done(std::fs::remove_file(&link), "std::fs::remove_file");
     std::os::unix::fs::symlink(d.path(), &link).unwrap();
     let mut v = vars(&link);
     v.file = Some(link.join("src/main.py"));

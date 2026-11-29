@@ -119,7 +119,7 @@ async fn goes_on(f: &Front, at: RevertStep) -> bool {
         }
     };
     let Some(p) = park else { return true };
-    crate::soft::done(p.reached.send(()), "reached send");
+    annall::done(p.reached.send(()), "reached send");
     p.go.await.unwrap_or(false)
 }
 
@@ -923,7 +923,7 @@ async fn expect(f: &Front, s: &Saved, path: &Path) {
         return;
     }
     let (p, rel) = (s.plan.clone(), path.to_string_lossy().into_owned());
-    crate::soft::done(
+    annall::done(
         crate::clock::blocking(move || {
             let hash = match what {
                 Goes::Text(t) => {
@@ -1054,7 +1054,7 @@ async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> 
             E::Detach => {
                 if let Ok(sess) = f.core.agents.find(&p.sid) {
                     sess.detach();
-                    crate::soft::done(
+                    annall::done(
                         f.core.agents.cancel_after_tool(&p.sid, HoldSource::Revert),
                         "revert",
                     );

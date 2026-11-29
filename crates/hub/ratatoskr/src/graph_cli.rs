@@ -847,7 +847,7 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     let (_, listing) = match cmd.request(&cwd, 0.0) {
         Ok(r) => r,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("ratatoskr graph: {e}"));
             return 2;
         }
     };
@@ -858,14 +858,14 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     let mut client = match Client::user(env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("ratatoskr graph: {e}"));
             return 1;
         }
     };
     let rows = match client.call("graph/sql", listing, LONG) {
         Ok(a) => a,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("ratatoskr graph: {e}"));
             return 1;
         }
     };
@@ -878,20 +878,18 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     let named: Vec<String> = paths.iter().map(|p| absolute(p, &cwd)).collect();
     let (picked, unknown) = forget_pick(&known, &named, *missing, &|p| Path::new(p).exists());
     for u in &unknown {
-        crate::soft::err_line(&format!("not in the store: {u}"));
+        annall::err_line(&format!("not in the store: {u}"));
     }
     if cmd.json && *dry_run {
-        crate::soft::out_line(
-            &json!({"dry_run": true, "gone": picked, "unknown": unknown}).to_string(),
-        );
+        annall::out_line(&json!({"dry_run": true, "gone": picked, "unknown": unknown}).to_string());
         return 0;
     }
     if picked.is_empty() {
-        crate::soft::out_line("nothing to forget");
+        annall::out_line("nothing to forget");
         return 0;
     }
     for p in &picked {
-        crate::soft::out_line(&format!(
+        annall::out_line(&format!(
             "{} {p}",
             if *dry_run { "would forget" } else { "forget" }
         ));
@@ -903,7 +901,7 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     match confirm(*yes, stdin.is_terminal()) {
         Confirm::Go => {}
         Confirm::Refuse => {
-            crate::soft::err_line(
+            annall::err_line(
                 "ratatoskr graph forget: it retires what these files held; run it in a terminal to confirm, or pass --yes",
             );
             return 2;
@@ -914,7 +912,7 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
                 picked.len()
             );
             if !ask(&q, &mut stdin.lock(), &mut annall::raw_err()) {
-                crate::soft::err_line("nothing changed");
+                annall::err_line("nothing changed");
                 return 1;
             }
         }
@@ -922,14 +920,14 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     let mut code = 0;
     for call in forget_call(&picked) {
         match client.call("graph/put-parsed", call, LONG) {
-            Ok(a) if cmd.json => crate::soft::out_line(&a.to_string()),
+            Ok(a) if cmd.json => annall::out_line(&a.to_string()),
             Ok(a) => {
                 let (text, ok) = render(&cmd.sub, &a);
-                crate::soft::out_text(&text);
+                annall::out_text(&text);
                 code |= i32::from(!ok);
             }
             Err(e) => {
-                crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+                annall::err_line(&format!("ratatoskr graph: {e}"));
                 return 1;
             }
         }
@@ -956,8 +954,8 @@ pub fn confirm(yes: bool, terminal: bool) -> Confirm {
 
 /// Ask QUESTION on OUT and read one line from INPUT: only `y` or `yes` goes ahead.
 pub fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write) -> bool {
-    crate::soft::done(write!(out, "{question} [y/N] "), "write");
-    crate::soft::done(out.flush(), "graph_cli");
+    annall::done(write!(out, "{question} [y/N] "), "write");
+    annall::done(out.flush(), "graph_cli");
     let mut line = String::new();
     if input.read_line(&mut line).is_err() {
         return false;
@@ -1226,7 +1224,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: no working directory: {e}"));
+            annall::err_line(&format!("ratatoskr graph: no working directory: {e}"));
             return 1;
         }
     };
@@ -1237,7 +1235,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
     let (method, params) = match cmd.request(&cwd, now) {
         Ok(r) => r,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("ratatoskr graph: {e}"));
             return 2;
         }
     };
@@ -1252,7 +1250,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
         match confirm(*yes, stdin.is_terminal()) {
             Confirm::Go => {}
             Confirm::Refuse => {
-                crate::soft::err_line(
+                annall::err_line(
                     "ratatoskr graph excise: it cannot be undone; run it in a terminal to confirm, or pass --yes",
                 );
                 return 2;
@@ -1262,7 +1260,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
                     "Excise {target} for good (reason: {reason}); the text is blanked in every version and copy?"
                 );
                 if !ask(&q, &mut stdin.lock(), &mut annall::raw_err()) {
-                    crate::soft::err_line("nothing changed");
+                    annall::err_line("nothing changed");
                     return 1;
                 }
             }
@@ -1277,15 +1275,15 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
     match answer {
         Ok(a) => {
             if cmd.json {
-                crate::soft::out_line(&a.to_string());
+                annall::out_line(&a.to_string());
                 return 0;
             }
             let (text, ok) = render(&cmd.sub, &a);
-            crate::soft::out_text(&text);
+            annall::out_text(&text);
             i32::from(!ok)
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("ratatoskr graph: {e}"));
             1
         }
     }

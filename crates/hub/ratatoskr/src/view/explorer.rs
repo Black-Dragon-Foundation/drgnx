@@ -754,7 +754,7 @@ fn watcher(tx: Sender<Heard>) -> Option<notify::RecommendedWatcher> {
             },
             Err(_) => Heard::Rescan,
         };
-        crate::soft::done(tx.send(heard), "tx send");
+        annall::done(tx.send(heard), "tx send");
     })
     .ok()
 }
@@ -771,7 +771,7 @@ fn rewatch(
     use notify::{RecursiveMode, Watcher};
     let Some(w) = watcher.as_mut() else { return };
     for gone in watching.difference(&want) {
-        crate::soft::done(w.unwatch(gone), "explorer");
+        annall::done(w.unwatch(gone), "explorer");
     }
     watching.retain(|d| want.contains(d));
     aliases.retain(|_, d| want.contains(d));
@@ -954,7 +954,7 @@ struct Run {
 impl Run {
     fn end(&self) {
         self.cancel.store(true, Ordering::Relaxed);
-        crate::soft::done(self.stop.send(Heard::Stop), "stop send");
+        annall::done(self.stop.send(Heard::Stop), "stop send");
     }
 }
 

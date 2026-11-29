@@ -255,7 +255,7 @@ impl Client {
             .write_frame(Frame::close(1000, b"bye"))
             .await
             .unwrap();
-        crate::soft::done(
+        annall::done(
             tokio::time::timeout(Duration::from_secs(5), self.ws.read_frame()).await,
             "tokio::time::timeout",
         );

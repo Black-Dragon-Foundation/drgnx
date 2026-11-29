@@ -383,7 +383,7 @@ struct Work(PathBuf);
 
 impl Drop for Work {
     fn drop(&mut self) {
-        crate::soft::done(std::fs::remove_dir_all(&self.0), "std::fs::remove_dir_all");
+        annall::done(std::fs::remove_dir_all(&self.0), "std::fs::remove_dir_all");
     }
 }
 

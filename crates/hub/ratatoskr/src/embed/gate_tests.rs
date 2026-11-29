@@ -21,8 +21,8 @@ struct Mock {
 
 impl Drop for Mock {
     fn drop(&mut self) {
-        crate::soft::done(self.child.kill(), "embed");
-        crate::soft::done(self.child.wait(), "embed");
+        annall::done(self.child.kill(), "embed");
+        annall::done(self.child.wait(), "embed");
     }
 }
 

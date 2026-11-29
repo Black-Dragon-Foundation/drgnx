@@ -264,7 +264,7 @@ impl Config {
 /// A write or removal of a mark that failed: said, never fatal to the attempt it belongs to.
 fn note<T, E: std::fmt::Display>(what: &str, done: Result<T, E>) {
     if let Err(e) = done {
-        crate::eline!("sleipnir serve: {what}: {e}");
+        annall::eline!("sleipnir serve: {what}: {e}");
     }
 }
 
@@ -530,13 +530,13 @@ pub fn run_on<R: Read + Send + 'static, W: Write>(
         }
     });
     if let Err(e) = reading {
-        crate::eline!("sleipnir serve: {e}");
+        annall::eline!("sleipnir serve: {e}");
         return 2;
     }
     let mut s = match make(&cfg).and_then(|p| Serve::with_platform(cfg, output, p)) {
         Ok(s) => s,
         Err(e) => {
-            crate::eline!("sleipnir serve: {e}");
+            annall::eline!("sleipnir serve: {e}");
             return 2;
         }
     };
@@ -570,7 +570,7 @@ pub fn run_on<R: Read + Send + 'static, W: Write>(
             // an end without `bye` is the hub's link-lost; the attempts run on in their units
             Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
             Ok(Event::Broken(e)) => {
-                crate::eline!("sleipnir serve: the channel: {e}");
+                annall::eline!("sleipnir serve: the channel: {e}");
                 return 1;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -742,7 +742,7 @@ impl<W: Write> Serve<W> {
         }
         match self.platform.island(want.then_some(island.as_str())) {
             Ok(()) => self.island_held = Some(want),
-            Err(e) => crate::eline!("sleipnir serve: the timing island {island}: {e}"),
+            Err(e) => annall::eline!("sleipnir serve: the timing island {island}: {e}"),
         }
     }
 
@@ -750,7 +750,7 @@ impl<W: Write> Serve<W> {
         match self.w.write(f) {
             Ok(()) => Next::Go,
             Err(e) => {
-                crate::eline!("sleipnir serve: the channel: {e}");
+                annall::eline!("sleipnir serve: the channel: {e}");
                 Next::Stop
             }
         }
@@ -848,7 +848,7 @@ impl<W: Write> Serve<W> {
             Frame::Evict { order, ids, why } => self.evict(order, ids, why),
             other => {
                 if let Some(line) = other.loggable() {
-                    crate::eline!("sleipnir serve: not handled here: {line}");
+                    annall::eline!("sleipnir serve: not handled here: {line}");
                 }
                 Next::Go
             }
@@ -864,7 +864,7 @@ impl<W: Write> Serve<W> {
         max_job_mib: Option<u64>,
     ) -> Next {
         if !self.cfg.light {
-            crate::eline!("sleipnir serve: rules are a light runner's: ignored here");
+            annall::eline!("sleipnir serve: rules are a light runner's: ignored here");
             return Next::Go;
         }
         let next = self
@@ -874,7 +874,7 @@ impl<W: Write> Serve<W> {
             .with_max_job_mib(max_job_mib);
         match next {
             Ok(l) => self.limits = l,
-            Err(e) => crate::eline!("sleipnir serve: rules refused: {e}"),
+            Err(e) => annall::eline!("sleipnir serve: rules refused: {e}"),
         }
         Next::Go
     }
@@ -887,7 +887,7 @@ impl<W: Write> Serve<W> {
             return Next::Stop;
         }
         if version != PROTO_VERSION {
-            crate::eline!(
+            annall::eline!(
                 "sleipnir serve: the hub speaks version {version}, this runner {PROTO_VERSION}"
             );
         }
@@ -967,7 +967,7 @@ impl<W: Write> Serve<W> {
         let mut m = match self.platform.machine(now_s(), &self.limits) {
             Ok(m) => m,
             Err(e) => {
-                crate::eline!("sleipnir serve: the machine can't be read: {e}");
+                annall::eline!("sleipnir serve: the machine can't be read: {e}");
                 return self.send(&Frame::Ready {
                     free_mib: 0,
                     mem_available_mib: 0,
@@ -1050,7 +1050,7 @@ impl<W: Write> Serve<W> {
                 Action::Pause(_) | Action::StopAdmitting => continue,
             };
             if let Some(l) = self.live.values().find(|l| l.meta.r.job == id.0) {
-                crate::eline!("sleipnir serve: the ladder at {level:?}: {reason} {}", id.0);
+                annall::eline!("sleipnir serve: the ladder at {level:?}: {reason} {}", id.0);
                 if matches!(a, Action::Evict(_)) {
                     note("evicted mark", jobexec::disturbed(&l.dir, "evicted"));
                 }
@@ -1064,7 +1064,7 @@ impl<W: Write> Serve<W> {
     fn unpause(&mut self, id: &str) {
         match self.platform.unpause(id) {
             Ok(()) => self.mark(id, "resumed", ""),
-            Err(e) => crate::eline!("sleipnir serve: {e}"),
+            Err(e) => annall::eline!("sleipnir serve: {e}"),
         }
     }
 
@@ -1101,11 +1101,11 @@ impl<W: Write> Serve<W> {
         note("paused mark", jobexec::disturbed(&l.dir, "paused"));
         match self.platform.pause(id) {
             Ok(()) => {
-                crate::eline!("sleipnir serve: the ladder pauses {id}");
+                annall::eline!("sleipnir serve: the ladder pauses {id}");
                 self.paused.push(id.to_string());
                 self.mark(id, "paused", "memory pressure");
             }
-            Err(e) => crate::eline!("sleipnir serve: {e}"),
+            Err(e) => annall::eline!("sleipnir serve: {e}"),
         }
     }
 
@@ -1148,7 +1148,7 @@ impl<W: Write> Serve<W> {
                 |r| self.platform.resize(r),
             ) {
                 Ok(Some(r)) => {
-                    crate::eline!(
+                    annall::eline!(
                         "sleipnir serve: {id} grows from {} to {} MiB",
                         r.from_mib,
                         r.to_mib
@@ -1157,12 +1157,12 @@ impl<W: Write> Serve<W> {
                         l.meta.grant.mem_cap_mib = r.to_mib;
                         l.meta.grant.reserve_mib += r.delta_mib();
                         if let Err(e) = attempts::write_meta(&l.dir, &l.meta) {
-                            crate::eline!("sleipnir serve: {id}'s grown grant: {e}");
+                            annall::eline!("sleipnir serve: {id}'s grown grant: {e}");
                         }
                     }
                 }
                 Ok(None) => {}
-                Err(e) => crate::eline!("sleipnir serve: {id} can't grow: {}", e.why),
+                Err(e) => annall::eline!("sleipnir serve: {id} can't grow: {}", e.why),
             }
         }
     }
@@ -1190,7 +1190,7 @@ impl<W: Write> Serve<W> {
                 Ok(()) => {
                     self.weights.insert(unit, w);
                 }
-                Err(e) => crate::eline!("sleipnir serve: {e}"),
+                Err(e) => annall::eline!("sleipnir serve: {e}"),
             }
         }
     }
@@ -1210,7 +1210,7 @@ impl<W: Write> Serve<W> {
             match crate::linux::jobserver::Pool::open(&self.cfg.root.join("jobserver"), alive) {
                 Ok(pool) => self.jobserver = Some(pool),
                 Err(e) => {
-                    crate::eline!("sleipnir serve: {e}");
+                    annall::eline!("sleipnir serve: {e}");
                     return None;
                 }
             }
@@ -1264,7 +1264,7 @@ impl<W: Write> Serve<W> {
         if let Some(pool) = self.jobserver.as_mut()
             && let Err(e) = pool.set_target(n)
         {
-            crate::eline!("sleipnir serve: {e}");
+            annall::eline!("sleipnir serve: {e}");
         }
     }
 
@@ -1285,7 +1285,7 @@ impl<W: Write> Serve<W> {
                 continue;
             }
             if let Err(e) = self.platform.set_io_weight(&unit, w) {
-                crate::eline!("sleipnir serve: {e}");
+                annall::eline!("sleipnir serve: {e}");
             }
             // tried: a platform without weights is said once, not at every `ready`
             self.io_weights.insert(unit, w);
@@ -1317,14 +1317,14 @@ impl<W: Write> Serve<W> {
                     .io_cap(&job.0, Some(mbps))
                 {
                     Ok(()) => {
-                        crate::eline!("sleipnir serve: IO pressure caps {job} at {mbps:.0} MiB/s");
+                        annall::eline!("sleipnir serve: IO pressure caps {job} at {mbps:.0} MiB/s");
                         self.io_capped.push(job);
                     }
-                    Err(e) => crate::eline!("sleipnir serve: {e}"),
+                    Err(e) => annall::eline!("sleipnir serve: {e}"),
                 },
                 forseti::io::IoStep::Lift(job) => {
                     if let Err(e) = self.platform.io_cap(&job.0, None) {
-                        crate::eline!("sleipnir serve: {e}");
+                        annall::eline!("sleipnir serve: {e}");
                     }
                     self.io_capped.retain(|j| *j != job);
                 }
@@ -1336,10 +1336,10 @@ impl<W: Write> Serve<W> {
     /// names.
     fn kill(&self, dir: &Path, id: &str, reason: &str) {
         if let Err(e) = jobexec::kill_reason(dir, reason) {
-            crate::eline!("sleipnir serve: the kill reason of {id}: {e}");
+            annall::eline!("sleipnir serve: the kill reason of {id}: {e}");
         }
         if let Err(e) = self.platform.kill(id) {
-            crate::eline!("sleipnir serve: {e}");
+            annall::eline!("sleipnir serve: {e}");
         }
         self.mark(id, "killed", reason);
     }
@@ -1521,7 +1521,7 @@ impl<W: Write> Serve<W> {
         parser: &str,
     ) -> Next {
         let Some(l) = self.find(r) else {
-            crate::eline!("sleipnir serve: start for an attempt not admitted here: {r:?}");
+            annall::eline!("sleipnir serve: start for an attempt not admitted here: {r:?}");
             return Next::Go;
         };
         if l.meta.started.is_some() || l.fetching {
@@ -1670,7 +1670,7 @@ impl<W: Write> Serve<W> {
         for key in late {
             if let Some((prep, _)) = self.parked.remove(&key) {
                 let r = prep.meta.r.clone();
-                crate::eline!(
+                annall::eline!(
                     "sleipnir serve: {}: no units plan from the hub: running it whole",
                     r.job
                 );
@@ -1719,7 +1719,7 @@ impl<W: Write> Serve<W> {
                 meta.unit = Some(unit.clone());
                 meta.started = Some(at);
                 if let Err(e) = attempts::write_meta(&dir, &meta) {
-                    crate::eline!("sleipnir serve: the attempt's record: {e}");
+                    annall::eline!("sleipnir serve: the attempt's record: {e}");
                 }
                 self.hand_reservation(&meta, pid);
                 self.last_start = forseti::LastStart {
@@ -1833,7 +1833,7 @@ impl<W: Write> Serve<W> {
         match outputs::Pool::open(&self.cfg.root, platform::outputs_max(&conf), cap) {
             Ok(p) => Some(p),
             Err(e) => {
-                crate::eline!("sleipnir serve: the output pool: {e}");
+                annall::eline!("sleipnir serve: the output pool: {e}");
                 None
             }
         }
@@ -1882,7 +1882,7 @@ impl<W: Write> Serve<W> {
                 })
             }
             Err(e) => {
-                crate::eline!(
+                annall::eline!(
                     "sleipnir serve: {}: no pool folder ({e:?}): its outputs are folders of its own",
                     meta.r.job
                 );
@@ -1922,7 +1922,7 @@ impl<W: Write> Serve<W> {
     /// The attempt's reservation passes to its job-exec (PID), which outlives this `serve`.
     fn hand_reservation(&self, meta: &Meta, pid: u32) {
         let Ok(start_time) = self.platform.start_time(pid) else {
-            crate::eline!(
+            annall::eline!(
                 "sleipnir serve: {}'s job-exec pid {pid}: its reservation stays with this serve",
                 meta.r.job
             );
@@ -1939,13 +1939,13 @@ impl<W: Write> Serve<W> {
             expires: now_s() + meta.spec.timeout_s + admit::RESERVATION_SLACK_S,
         };
         if let Err(e) = self.platform.reservations().put(&r) {
-            crate::eline!("sleipnir serve: the reservation of {}: {e}", meta.r.job);
+            annall::eline!("sleipnir serve: the reservation of {}: {e}", meta.r.job);
         }
     }
 
     /// Ends an attempt that couldn't start: `infra: setup`, the reason in its log.
     fn setup_failed(&self, dir: &Path, meta: &Meta, why: &str) {
-        crate::eline!("sleipnir serve: {}: {why}", meta.r.job);
+        annall::eline!("sleipnir serve: {}: {why}", meta.r.job);
         note(
             "attempt log",
             crate::fsio::append(dir.join(LOG), true)
@@ -1977,7 +1977,7 @@ impl<W: Write> Serve<W> {
             log: dir.join(LOG).display().to_string(),
         };
         if let Err(e) = r.write(dir) {
-            crate::eline!("sleipnir serve: {}'s result: {e}", meta.r.job);
+            annall::eline!("sleipnir serve: {}'s result: {e}", meta.r.job);
         }
     }
 
@@ -1991,7 +1991,7 @@ impl<W: Write> Serve<W> {
                     self.live.insert(key.clone(), Live::new(dir, meta));
                 }
                 _ => {
-                    crate::eline!(
+                    annall::eline!(
                         "sleipnir serve: attach for an attempt this runner doesn't hold: {r:?}"
                     );
                     return Next::Go;
@@ -2000,7 +2000,7 @@ impl<W: Write> Serve<W> {
         }
         match self.live.get_mut(&key) {
             Some(l) if l.meta.r == *r => l.pump = Some(offset),
-            _ => crate::eline!("sleipnir serve: attach with another nonce: {r:?}"),
+            _ => annall::eline!("sleipnir serve: attach with another nonce: {r:?}"),
         }
         Next::Go
     }
@@ -2040,7 +2040,9 @@ impl<W: Write> Serve<W> {
                 self.cleanup();
             }
             _ => {
-                crate::eline!("sleipnir serve: done for an attempt this runner doesn't hold: {r:?}")
+                annall::eline!(
+                    "sleipnir serve: done for an attempt this runner doesn't hold: {r:?}"
+                )
             }
         }
         Next::Go
@@ -2059,7 +2061,7 @@ impl<W: Write> Serve<W> {
             Some(l) if l.meta.r == k.r && l.sync.is_some() && !l.fetching => {
                 l.origin_cred = Some(k);
             }
-            _ => crate::eline!(
+            _ => annall::eline!(
                 "sleipnir serve: key {} for {:?}: not a started attempt of this hub's",
                 k.name,
                 k.r
@@ -2088,7 +2090,7 @@ impl<W: Write> Serve<W> {
                     true
                 }
                 Err(e) => {
-                    crate::eline!("sleipnir serve: key {} for {}: {e}", k.name, k.r.job);
+                    annall::eline!("sleipnir serve: key {} for {}: {e}", k.name, k.r.job);
                     false
                 }
             },
@@ -2142,7 +2144,7 @@ impl<W: Write> Serve<W> {
         manifest: Vec<ManifestEntry>,
     ) -> Next {
         let Some(key) = self.syncing(&r) else {
-            crate::eline!("sleipnir serve: sync-have for an attempt not waiting here: {r:?}");
+            annall::eline!("sleipnir serve: sync-have for an attempt not waiting here: {r:?}");
             return Next::Go;
         };
         if let Err(e) = mirror::check_id(&repo) {
@@ -2198,7 +2200,7 @@ impl<W: Write> Serve<W> {
     /// `sync-need` asks for the blob again.
     fn blob(&mut self, r: &JobRef, sha: Sha256, offset: u64, total: u64, bytes: &[u8]) -> Next {
         if self.syncing(r).is_none() {
-            crate::eline!("sleipnir serve: a blob for an attempt not waiting here: {r:?}");
+            annall::eline!("sleipnir serve: a blob for an attempt not waiting here: {r:?}");
             return Next::Go;
         }
         let root = &self.cfg.root;
@@ -2231,7 +2233,7 @@ impl<W: Write> Serve<W> {
             Ok(())
         })();
         if let Err(e) = kept {
-            crate::eline!("sleipnir serve: {}'s blob: {e}", r.job);
+            annall::eline!("sleipnir serve: {}'s blob: {e}", r.job);
         }
         Next::Go
     }
@@ -2248,7 +2250,7 @@ impl<W: Write> Serve<W> {
         bytes: &[u8],
     ) -> Next {
         let Some(key) = self.syncing(r) else {
-            crate::eline!("sleipnir serve: a bundle for an attempt not waiting here: {r:?}");
+            annall::eline!("sleipnir serve: a bundle for an attempt not waiting here: {r:?}");
             return Next::Go;
         };
         let root = self.cfg.root.clone();
@@ -2256,7 +2258,7 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         };
         let (Some(sha), Some(repo)) = (sha, l.sync.as_ref().map(|s| s.repo.clone())) else {
-            crate::eline!("sleipnir serve: a bundle chunk without its hash or its inputs: {r:?}");
+            annall::eline!("sleipnir serve: a bundle chunk without its hash or its inputs: {r:?}");
             return Next::Go;
         };
         if l.bundle.as_ref().is_none_or(|(s, _)| *s != sha) {
@@ -2275,7 +2277,9 @@ impl<W: Write> Serve<W> {
         let held = rx.offset();
         if offset > held {
             // a gap: this chunk is dropped; the hub sends the bundle again from its start, and what is held is skipped
-            crate::eline!("sleipnir serve: a bundle chunk at {offset}, past the {held} bytes held");
+            annall::eline!(
+                "sleipnir serve: a bundle chunk at {offset}, past the {held} bytes held"
+            );
             return Next::Go;
         }
         let skip = (held - offset) as usize;
@@ -2301,7 +2305,7 @@ impl<W: Write> Serve<W> {
     /// meanwhile); its end comes back to the loop ([`Serve::fetched`]).
     fn origin_fetch(&mut self, r: JobRef, repo: String, url: String, cred: Option<String>) -> Next {
         let Some(key) = self.syncing(&r) else {
-            crate::eline!("sleipnir serve: origin-fetch for an attempt not waiting here: {r:?}");
+            annall::eline!("sleipnir serve: origin-fetch for an attempt not waiting here: {r:?}");
             return Next::Go;
         };
         let Some(l) = self.live.get_mut(&key) else {
@@ -2339,7 +2343,7 @@ impl<W: Write> Serve<W> {
                     saman::delivered(tx.send(Event::Fetched(r, fetch())), "origin fetch result");
                 });
                 if let Err(e) = started {
-                    crate::eline!("sleipnir serve: origin-fetch: {e}");
+                    annall::eline!("sleipnir serve: origin-fetch: {e}");
                     return Next::Stop;
                 }
                 Next::Go
@@ -2402,7 +2406,7 @@ impl<W: Write> Serve<W> {
                 });
                 match started {
                     Ok(_) => self.cleaning = true,
-                    Err(e) => crate::eline!("sleipnir serve: serve-cleanup: {e}"),
+                    Err(e) => annall::eline!("sleipnir serve: serve-cleanup: {e}"),
                 }
             }
             None => pass(),
@@ -2439,7 +2443,7 @@ impl<W: Write> Serve<W> {
         let body = serde_json::to_vec(&self.heartbeat).unwrap_or_default();
         match crate::fsio::write(&path, body) {
             Ok(()) => self.heartbeat_written = Some(Instant::now()),
-            Err(e) => crate::eline!("sleipnir serve: the heartbeat {}: {e}", path.display()),
+            Err(e) => annall::eline!("sleipnir serve: the heartbeat {}: {e}", path.display()),
         }
     }
 
@@ -2475,7 +2479,7 @@ impl<W: Write> Serve<W> {
 
     fn tick(&mut self) -> Next {
         if self.last_frame.elapsed() >= LINK_LOST_AFTER {
-            crate::eline!(
+            annall::eline!(
                 "sleipnir serve: no frame for {} s: the link is lost",
                 LINK_LOST_AFTER.as_secs()
             );
@@ -2745,7 +2749,7 @@ impl<W: Write> Serve<W> {
         parts.push(("outputs", "returned.tar", OUTPUTS_MAX, o));
         for (what, file, max, (bytes, left)) in parts {
             if let Err(e) = crate::fsio::write(dir.join(file), &bytes) {
-                crate::eline!("sleipnir serve: {}: {e}", dir.join(file).display());
+                annall::eline!("sleipnir serve: {}: {e}", dir.join(file).display());
             }
             let total = bytes.len() as u64;
             let kept = total > max;

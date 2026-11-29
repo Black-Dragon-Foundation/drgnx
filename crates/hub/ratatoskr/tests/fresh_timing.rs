@@ -34,7 +34,7 @@ fn var(name: &str) -> String {
 }
 
 fn out(line: &str) {
-    ratatoskr::soft::out_line(line);
+    annall::out_line(line);
 }
 
 fn git(dir: &Path, args: &[&str]) {

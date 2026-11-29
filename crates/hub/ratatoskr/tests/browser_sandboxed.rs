@@ -188,7 +188,7 @@ fn the_host_starts_under_its_layer() {
         let exited = talk.await;
         // SAFETY: the sandbox's own process group, which draugr made.
         unsafe { libc::kill(-child.id(), libc::SIGKILL) };
-        ratatoskr::soft::done(child.wait().await, "browser_sandboxed");
+        annall::done(child.wait().await, "browser_sandboxed");
         let exited = exited.unwrap_or_else(|e| panic!("{e}\n{}", child.stderr_tail()));
         assert!(
             exited["code"].is_number() || exited["signal"].is_number(),
@@ -397,7 +397,7 @@ fn a_hub_restart_leaves_no_chromium() {
         );
         // SAFETY: the sandbox's own process group, which draugr made.
         unsafe { libc::kill(-pid, libc::SIGKILL) };
-        ratatoskr::soft::done(child.wait().await, "browser_sandboxed");
+        annall::done(child.wait().await, "browser_sandboxed");
     });
     drop(l);
 }
@@ -464,7 +464,7 @@ fn there_is_no_listening_cdp_port_inside() {
         assert_eq!(listening, [3128, 3130, 9222], "{text}");
         // SAFETY: the sandbox's own process group, which draugr made.
         unsafe { libc::kill(-child.id(), libc::SIGKILL) };
-        ratatoskr::soft::done(child.wait().await, "browser_sandboxed");
+        annall::done(child.wait().await, "browser_sandboxed");
     });
 }
 
@@ -531,8 +531,8 @@ fn the_check_takes_a_screenshot() {
         runstav::paths::state_dir(&env).join("hub/browser-check.json"),
     );
     drop(c);
-    ratatoskr::soft::done(hub.kill(), "browser_sandboxed");
-    ratatoskr::soft::done(hub.wait(), "browser_sandboxed");
+    annall::done(hub.kill(), "browser_sandboxed");
+    annall::done(hub.wait(), "browser_sandboxed");
     let r = r.unwrap_or_else(|e| {
         panic!(
             "browser/check: {e}: {}",
@@ -624,7 +624,7 @@ fn a_browser_session_starts_and_reaches_its_dev_server() {
         );
         // SAFETY: the sandbox's own process group, which draugr made.
         unsafe { libc::kill(-child.id(), libc::SIGKILL) };
-        ratatoskr::soft::done(child.wait().await, "browser_sandboxed");
+        annall::done(child.wait().await, "browser_sandboxed");
     });
 }
 

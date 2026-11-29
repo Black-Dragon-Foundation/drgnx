@@ -599,7 +599,7 @@ impl Platform for LinuxPlatform {
                     &[],
                     run::SYSTEMCTL_LIMIT,
                 ) {
-                    crate::eline!("sleipnir serve: the units container {name}: {e}");
+                    annall::eline!("sleipnir serve: the units container {name}: {e}");
                 }
                 crate::linux::overlay::remove(&units_layer);
                 out?

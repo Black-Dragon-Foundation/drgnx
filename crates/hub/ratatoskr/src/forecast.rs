@@ -712,7 +712,7 @@ mod tests {
             }
             hits.sort();
             let hit = hits[(hits.len() * 95).div_ceil(100) - 1];
-            crate::soft::out_line(&format!("forecast-plan: miss {miss:?}, hit p95 {hit:?}"));
+            annall::out_line(&format!("forecast-plan: miss {miss:?}, hit p95 {hit:?}"));
             assert!(
                 miss < std::time::Duration::from_millis(300),
                 "miss {miss:?}"
@@ -847,7 +847,7 @@ mod tests {
             let t = crate::clock::real_now();
             remaining_forecast(&f, "J", now).await.unwrap();
             let took = t.elapsed();
-            crate::soft::out_line(&format!("forecast-remaining: {took:?}"));
+            annall::out_line(&format!("forecast-remaining: {took:?}"));
             assert!(took < std::time::Duration::from_millis(300), "{took:?}");
         })
     }

@@ -371,8 +371,8 @@ impl Agent {
         let mut r = io::BufReader::new(out);
         r.read_line(&mut first)?;
         if !first.starts_with("SSH_AUTH_SOCK=") {
-            crate::soft::done(child.kill(), "ca");
-            crate::soft::done(child.wait(), "ca");
+            annall::done(child.kill(), "ca");
+            annall::done(child.wait(), "ca");
             return Err(io::Error::other("ssh-agent did not start"));
         }
         Ok(Agent {
@@ -416,9 +416,9 @@ impl Agent {
 
 impl Drop for Agent {
     fn drop(&mut self) {
-        crate::soft::done(self.child.kill(), "ca");
-        crate::soft::done(self.child.wait(), "ca");
-        crate::soft::done(std::fs::remove_file(&self.sock), "std::fs::remove_file");
+        annall::done(self.child.kill(), "ca");
+        annall::done(self.child.wait(), "ca");
+        annall::done(std::fs::remove_file(&self.sock), "std::fs::remove_file");
     }
 }
 

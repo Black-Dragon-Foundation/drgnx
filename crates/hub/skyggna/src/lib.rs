@@ -16,7 +16,7 @@
 // The hub's old paths, kept inside the crate so the moved files read as before.
 use dromi as sandbox;
 use eykt::{clock, disk};
-use stofn::{fsio, proc, soft};
+use stofn::{fsio, proc};
 mod timeline {
     pub use eykt::snapshot;
 }
@@ -131,14 +131,14 @@ pub fn mock_main(script: &std::ffi::OsStr) -> std::process::ExitCode {
     {
         Ok(s) => s,
         Err(e) => {
-            crate::soft::err_line(&format!("debug-mock: {shown}: {e}"));
+            annall::err_line(&format!("debug-mock: {shown}: {e}"));
             return ExitCode::from(2);
         }
     };
     let rt = match saman::Executor::new(1) {
         Ok(r) => r,
         Err(e) => {
-            crate::soft::err_line(&format!("debug-mock: no runtime: {e}"));
+            annall::err_line(&format!("debug-mock: no runtime: {e}"));
             return ExitCode::from(2);
         }
     };
@@ -151,7 +151,7 @@ pub fn mock_main(script: &std::ffi::OsStr) -> std::process::ExitCode {
     match r {
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
-            crate::soft::err_line(&format!("debug-mock: {e}"));
+            annall::err_line(&format!("debug-mock: {e}"));
             ExitCode::from(1)
         }
     }
@@ -361,12 +361,12 @@ impl Debug {
 
     /// Call HOOK with the live sessions' roots whenever they change (once; a later hook is ignored).
     pub fn on_state(&self, hook: StateHook) {
-        crate::soft::done(self.inner.on_state.set(hook), "mod");
+        annall::done(self.inner.on_state.set(hook), "mod");
     }
 
     /// Use HOOK to put the editor's buffer positions on the breakpoints sent for a file (once; a later hook is ignored).
     pub fn on_lines(&self, hook: LinesHook) {
-        crate::soft::done(self.inner.lines.set(hook), "mod");
+        annall::done(self.inner.lines.set(hook), "mod");
     }
 
     /// Give each breakpoint of V (PATH's view) the buffer positions of its line when the editor holds PATH's text.
@@ -1128,7 +1128,7 @@ impl Debug {
         let sid = id.clone();
         crate::clock::spawn("debug:updates", async move {
             me.updates(sid, rx).await;
-            crate::soft::done(ended_tx.send(true), "ended_tx send");
+            annall::done(ended_tx.send(true), "ended_tx send");
         });
         Ok(id)
     }
@@ -1292,7 +1292,7 @@ impl Debug {
         }
         if matches!(op, Op::Stop { .. } | Op::Disconnect) {
             for child in self.children(id) {
-                crate::soft::done(
+                annall::done(
                     Box::pin(self.control(&child, op.clone())).await,
                     "debug control",
                 );
@@ -1324,7 +1324,7 @@ impl Debug {
             .get(id)
             .map(|e| e.ended.clone());
         if let Some(mut rx) = rx {
-            crate::soft::done(rx.wait_for(|e| *e).await, "mod");
+            annall::done(rx.wait_for(|e| *e).await, "mod");
         }
     }
 
@@ -1340,7 +1340,7 @@ impl Debug {
                 .collect()
         };
         for id in roots {
-            crate::soft::done(
+            annall::done(
                 self.control(
                     &id,
                     Op::Stop {
@@ -1471,7 +1471,7 @@ impl Debug {
                 Update::RunInTerminal { arguments, reply } => {
                     let conn = lock(&self.inner.state).sessions.get(&id).map(|e| e.conn);
                     let Some(conn) = conn else {
-                        crate::soft::done(
+                        annall::done(
                             reply.send(Err(villa::Error::invalid("the session has ended"))),
                             "reply send",
                         );
@@ -1489,10 +1489,10 @@ impl Debug {
                                     conn,
                                     json!({"session": sid, "term": o.term, "view": o.view, "editor": o.editor}),
                                 );
-                                crate::soft::done(reply.send(Ok(o.pid)), "reply send");
+                                annall::done(reply.send(Ok(o.pid)), "reply send");
                             }
                             Err(e) => {
-                                crate::soft::done(reply.send(Err(e)), "reply send");
+                                annall::done(reply.send(Err(e)), "reply send");
                             }
                         }
                     });
@@ -1503,7 +1503,7 @@ impl Debug {
                         .get(&id)
                         .map(|e| (e.conn, e.root.clone(), e.start.clone(), e.launcher.clone()));
                     let Some((conn, root, mut start, launcher)) = parent else {
-                        crate::soft::done(
+                        annall::done(
                             reply.send(Err(villa::Error::invalid("the session has ended"))),
                             "reply send",
                         );
@@ -1541,7 +1541,7 @@ impl Debug {
                                 record::Launch::default(),
                             )
                             .await;
-                        crate::soft::done(reply.send(r.map(|_| ())), "reply send");
+                        annall::done(reply.send(r.map(|_| ())), "reply send");
                     });
                 }
                 Update::Breakpoints { path, breakpoints } => {
@@ -1577,7 +1577,7 @@ impl Debug {
                     if let Some((root, mut start)) = entry {
                         self.fill(&root, &id, &mut start);
                         self.add_probes(&root, &mut start);
-                        crate::soft::done(reply.send(start), "reply send");
+                        annall::done(reply.send(start), "reply send");
                     }
                 }
                 Update::Ended(end) => {
@@ -1622,7 +1622,7 @@ impl Debug {
             start.restart_with(value);
             let me = self.clone();
             crate::clock::spawn("debug:restart", async move {
-                crate::soft::done(me.start(e.conn, &e.root, start, e.launcher).await, "mod");
+                annall::done(me.start(e.conn, &e.root, start, e.launcher).await, "mod");
             });
         }
     }

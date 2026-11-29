@@ -138,7 +138,7 @@ fn cap_address_space() {
     };
     // SAFETY: setrlimit reads the struct it is given and changes only this process's limit.
     if unsafe { libc::setrlimit(libc::RLIMIT_AS, &lim) } != 0 {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "embed-worker: the address-space cap was refused: {}",
             std::io::Error::last_os_error()
         ));
@@ -200,7 +200,7 @@ fn auto(spec: &'static ModelSpec, args: &WorkerArgs) -> Choice {
             .and_then(|()| crate::fsio::write(&tmp, choice.to_json()))
             .and_then(|()| crate::fsio::rename(&tmp, &args.device_cache));
         if let Err(e) = written {
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "embed-worker: the device choice was not cached: {e}"
             ));
         }
@@ -219,7 +219,7 @@ fn device_name(d: &Device) -> (&'static str, String) {
 pub fn run(args: WorkerArgs) -> i32 {
     lower_priority();
     let Some(spec) = super::model(&args.model) else {
-        crate::soft::err_line(&format!("embed-worker: no model {:?}", args.model));
+        annall::err_line(&format!("embed-worker: no model {:?}", args.model));
         return 2;
     };
     let out = Out(std::sync::Mutex::new(Box::new(annall::raw_out())));
@@ -284,7 +284,7 @@ pub fn run(args: WorkerArgs) -> i32 {
     }
 
     let (tx, rx) = channel();
-    crate::soft::done(
+    annall::done(
         saman::spawn_thread("ratatoskr:worker", move || {
             for line in BufReader::new(std::io::stdin()).lines() {
                 let Ok(line) = line else { break };
@@ -296,7 +296,7 @@ pub fn run(args: WorkerArgs) -> i32 {
                     return;
                 }
             }
-            crate::soft::done(tx.send(Msg::End), "tx send");
+            annall::done(tx.send(Msg::End), "tx send");
         }),
         "thread",
     );
@@ -399,7 +399,7 @@ impl Work<'_> {
         if let Some(marker) = &self.test.crash_once
             && !marker.exists()
         {
-            crate::soft::done(
+            annall::done(
                 crate::fsio::write(marker, b"crashed\n"),
                 "crate::fsio::write",
             );
@@ -679,7 +679,7 @@ impl WorkerEmbedder {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let (theirs, facts) = (pending.clone(), self.facts.clone());
         // A thread, not a task: it waits on the child's pipe, outside the hub's clock, and ends with the child.
-        crate::soft::done(
+        annall::done(
             saman::spawn_thread("ratatoskr:worker", move || {
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
@@ -692,10 +692,10 @@ impl WorkerEmbedder {
                     let mut p = saman::lock(&theirs);
                     p.dead = true;
                     for (_, w) in p.waiting.drain() {
-                        crate::soft::done(w.send(Reply::Crashed), "w send");
+                        annall::done(w.send(Reply::Crashed), "w send");
                     }
                 }
-                crate::soft::done(child.wait(), "worker");
+                annall::done(child.wait(), "worker");
             }),
             "thread",
         );
@@ -746,7 +746,7 @@ impl WorkerEmbedder {
                     let mut p = saman::lock(&l.pending);
                     p.dead = true;
                     if let Some(w) = p.waiting.remove(&id) {
-                        crate::soft::done(w.send(Reply::Crashed), "w send");
+                        annall::done(w.send(Reply::Crashed), "w send");
                     }
                 }
                 rx
@@ -837,7 +837,7 @@ fn answer(pending: &Mutex<Pending>, facts: &Mutex<WorkerFacts>, v: Value) {
         (None, None) => Reply::Error("an answer with neither vectors nor error".into()),
     };
     if let Some(w) = saman::lock(pending).waiting.remove(&id) {
-        crate::soft::done(w.send(reply), "w send");
+        annall::done(w.send(reply), "w send");
     }
 }
 

@@ -66,7 +66,7 @@ pub async fn scan_now(f: &Front) -> Result<u64, Error> {
 pub async fn follow(f: Arc<Front>) {
     loop {
         if f.dirs.get().is_some() {
-            crate::soft::done(scan_now(&f).await, "scan_now");
+            annall::done(scan_now(&f).await, "scan_now");
         }
         crate::clock::sleep(std::time::Duration::from_secs(2)).await;
     }

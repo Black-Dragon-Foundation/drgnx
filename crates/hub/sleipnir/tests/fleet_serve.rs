@@ -46,7 +46,7 @@ fn ssh(runner: &str, args: &[&str]) -> draugr::Spec {
 fn sh_status(runner: &str, script: &str) -> (bool, Vec<u8>) {
     let out = support::run(ssh(runner, &[script]));
     if !out.status.success() {
-        sleipnir::eline!("{runner}: {script}: {}", out.stderr.trim());
+        annall::eline!("{runner}: {script}: {}", out.stderr.trim());
     }
     (out.status.success(), out.stdout)
 }

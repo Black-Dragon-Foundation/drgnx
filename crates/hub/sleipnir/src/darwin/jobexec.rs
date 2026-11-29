@@ -187,7 +187,7 @@ fn run_unchecked(dir: &Path, spec: &JobExec, refused: Option<String>) -> (Result
     let stop = seen.timed_out || seen.stopped;
     let result = judge(dir, spec, &seen, mono_s() - t0);
     if let Err(e) = result.write(dir) {
-        crate::eline!("sleipnir job-exec: result.json: {e}");
+        annall::eline!("sleipnir job-exec: result.json: {e}");
     }
     (result, stop)
 }
@@ -207,7 +207,7 @@ fn copy_into(mut r: std::io::PipeReader, mut log: fs::File) -> std::sync::mpsc::
         saman::delivered(tx.send(()), "the log copy's end");
     });
     if let Err(e) = started {
-        crate::eline!("sleipnir job-exec: the log copy: {e}");
+        annall::eline!("sleipnir job-exec: the log copy: {e}");
     }
     rx
 }
@@ -232,7 +232,7 @@ impl Awake {
     /// Stops it: its group is killed at once, and it is reaped.
     fn end(mut self) {
         if let Err(e) = self.pool.block_on(self.child.wait_deadline(Duration::ZERO)) {
-            crate::eline!("sleipnir job-exec: stopping caffeinate: {e}");
+            annall::eline!("sleipnir job-exec: stopping caffeinate: {e}");
         }
     }
 }
@@ -249,7 +249,7 @@ fn watch(
     let me = unsafe { libc::getpid() };
     // what the disk watch counts this job's growth from
     if let Err(e) = crate::fsio::write(dir.join(disk::DISK_START), disk::size(dir).to_string()) {
-        crate::eline!("sleipnir job-exec: the disk start record: {e}");
+        annall::eline!("sleipnir job-exec: the disk start record: {e}");
     }
     let started = draugr::spawn_std(&job, &opts);
     // our ends of the log's pipe closed: only the job holds them now
@@ -378,7 +378,7 @@ fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
         _ => None,
     };
     if let Some(why) = &seen.setup {
-        crate::eline!("sleipnir job-exec: {why}");
+        annall::eline!("sleipnir job-exec: {why}");
     }
     // the children's CPU and peak memory (ru_maxrss: bytes on macOS, KiB on Linux)
     // SAFETY: a valid rusage to fill

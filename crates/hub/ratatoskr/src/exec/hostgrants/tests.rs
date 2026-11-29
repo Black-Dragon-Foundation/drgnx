@@ -333,7 +333,7 @@ async fn echo() -> std::net::SocketAddr {
         while let Ok((mut c, _)) = l.accept().await {
             crate::clock::spawn_untracked(module_path!(), async move {
                 let (mut r, mut w) = c.split();
-                crate::soft::done(tokio::io::copy(&mut r, &mut w).await, "tokio::io::copy");
+                annall::done(tokio::io::copy(&mut r, &mut w).await, "tokio::io::copy");
             });
         }
     });

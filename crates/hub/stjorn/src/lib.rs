@@ -18,7 +18,7 @@
 // the hub's paths the moved files use
 use eykt::clock;
 use leidangr::{exec, runners};
-use stofn::{fsio, proc, shell_env, soft};
+use stofn::{fsio, proc, shell_env};
 use vitni::coord;
 #[cfg(test)]
 use vitni::runtime_db;

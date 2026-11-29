@@ -28,6 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 saman.workspace = true
 villa.workspace = true
+annall.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

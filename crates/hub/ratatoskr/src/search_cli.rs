@@ -189,7 +189,7 @@ pub fn confirm_delete(
         return true;
     }
     if !tty {
-        crate::soft::done(
+        annall::done(
             writeln!(
                 out,
                 "search delete {root}: not a terminal to ask; run it with --yes to delete"
@@ -198,14 +198,14 @@ pub fn confirm_delete(
         );
         return false;
     }
-    crate::soft::done(
+    annall::done(
         write!(
             out,
             "Delete the index of {root} (its store, packs and the vectors no other root holds)? [y/N] "
         ),
         "write",
     );
-    crate::soft::done(out.flush(), "search_cli");
+    annall::done(out.flush(), "search_cli");
     let mut answer = String::new();
     if input.read_line(&mut answer).is_err() {
         return false;
@@ -657,7 +657,7 @@ fn serve_mcp(env: &Env, root: PathBuf) -> i32 {
     let rt = match saman::Executor::new(1) {
         Ok(r) => r,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr search: no runtime: {e}"));
+            annall::err_line(&format!("ratatoskr search: no runtime: {e}"));
             return 1;
         }
     };
@@ -883,7 +883,7 @@ pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr search: no working directory: {e}"));
+            annall::err_line(&format!("ratatoskr search: no working directory: {e}"));
             return 1;
         }
     };
@@ -1116,21 +1116,21 @@ pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
         .and_then(|mut c| c.call(method, params.clone(), CALL));
     match answer {
         Ok(a) if json => {
-            crate::soft::out_line(&a.to_string());
+            annall::out_line(&a.to_string());
             0
         }
         Ok(a) => match text(method, &params, a) {
             Ok(t) => {
-                crate::soft::out_text(&t);
+                annall::out_text(&t);
                 0
             }
             Err(e) => {
-                crate::soft::err_line(&format!("ratatoskr search: {e}"));
+                annall::err_line(&format!("ratatoskr search: {e}"));
                 1
             }
         },
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr search: {e}"));
+            annall::err_line(&format!("ratatoskr search: {e}"));
             1
         }
     }

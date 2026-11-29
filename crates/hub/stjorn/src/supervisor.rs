@@ -384,7 +384,7 @@ async fn act(f: &dyn Host, o: &Obs, rule: Rule, text: &str) {
         };
         text = format!("{text}; {said}");
     } else {
-        crate::soft::done(
+        annall::done(
             f.agents().cancel_after_tool(&o.sid, HoldSource::Supervisor),
             "supervisor",
         );

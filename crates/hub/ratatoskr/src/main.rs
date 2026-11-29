@@ -17,7 +17,7 @@ fn code(c: i32) -> ExitCode {
 /// text; the first miss of each pack is logged. `DRGNX_PACK_LOCK` (a test run's libraries) is left as it is.
 fn install_grammars(env: &Env) {
     if std::env::var_os("DRGNX_PACK_LOCK").is_none() {
-        ratatoskr::soft::done(
+        annall::done(
             skald::registry::install_from(
                 &runstav::paths::config_dir(env).join("drgnx.lock.eld"),
                 &runstav::paths::data_dir(env).join("grammars"),
@@ -41,23 +41,19 @@ fn main() -> ExitCode {
     let command = match cli::parse(std::env::args_os().skip(1)) {
         Ok(c) => c,
         Err(e) => {
-            ratatoskr::soft::err_line(&format!("ratatoskr: {e}\n{}", cli::USAGE));
+            annall::err_line(&format!("ratatoskr: {e}\n{}", cli::USAGE));
             return ExitCode::from(Exit::Usage as u8);
         }
     };
     install_grammars(&Env::process());
     match command {
-        Command::Version { json: true } => {
-            ratatoskr::soft::out_line(&(version::json()).to_string())
-        }
-        Command::Version { json: false } => {
-            ratatoskr::soft::out_line(&(version::text()).to_string())
-        }
+        Command::Version { json: true } => annall::out_line(&(version::json()).to_string()),
+        Command::Version { json: false } => annall::out_line(&(version::text()).to_string()),
         Command::Methods { markdown: false } => {
-            ratatoskr::soft::out_text(&runstav::registry::methods_json_text())
+            annall::out_text(&runstav::registry::methods_json_text())
         }
         Command::Methods { markdown: true } => {
-            ratatoskr::soft::out_text(&runstav::registry::markdown_table())
+            annall::out_text(&runstav::registry::markdown_table())
         }
         Command::Ensure { timeout } => return code(supervise::ensure(&Env::process(), timeout)),
         Command::Stop { timeout } => return code(supervise::stop(&Env::process(), timeout)),
@@ -154,9 +150,7 @@ fn main() -> ExitCode {
             }) {
                 Ok(r) => r,
                 Err(e) => {
-                    ratatoskr::soft::err_line(&format!(
-                        "ratatoskr: cannot start: no async runtime: {e}"
-                    ));
+                    annall::err_line(&format!("ratatoskr: cannot start: no async runtime: {e}"));
                     return ExitCode::from(Exit::CannotStart as u8);
                 }
             };
@@ -167,7 +161,7 @@ fn main() -> ExitCode {
                 (Exit::Restart, Supervisor::SelfDetached) => reexec(),
                 // launchd restarts on every non-zero exit, so only 75 and a crash may reach it
                 (Exit::CannotStart | Exit::Usage | Exit::AnotherHub, Supervisor::Launchd) => {
-                    ratatoskr::soft::err_line(&format!(
+                    annall::err_line(&format!(
                         "ratatoskr: exit {} mapped to 0 for launchd (the reason is in the hub's log)",
                         exit as u8
                     ));
@@ -184,7 +178,7 @@ fn main() -> ExitCode {
 /// across this call and goes with the exec (every descriptor is close-on-exec); only a failed exec returns.
 fn reexec() -> ExitCode {
     let Some(exe) = idle::start_exe() else {
-        ratatoskr::soft::err_line("ratatoskr: cannot restart: no resolved executable path");
+        annall::err_line("ratatoskr: cannot restart: no resolved executable path");
         return ExitCode::from(Exit::CannotStart as u8);
     };
     let mut env: Vec<_> = std::env::vars_os()
@@ -200,7 +194,7 @@ fn reexec() -> ExitCode {
         pass_fds: Vec::new(),
         new_session: false,
     });
-    ratatoskr::soft::err_line(&format!(
+    annall::err_line(&format!(
         "ratatoskr: cannot execute {} again: {err}",
         exe.display()
     ));

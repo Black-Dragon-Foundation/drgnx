@@ -26,35 +26,35 @@ pub fn run(env: &runstav::paths::Env, cmd: EmbedCommand) -> i32 {
     let a = match answer {
         Ok(a) => a,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr embed serve: {e}"));
+            annall::err_line(&format!("ratatoskr embed serve: {e}"));
             return 1;
         }
     };
     let text = |k: &str| a.get(k).and_then(serde_json::Value::as_str);
     match cmd {
         EmbedCommand::Start { .. } => {
-            crate::soft::out_line(&format!("serving on {}", text("url").unwrap_or_default()));
+            annall::out_line(&format!("serving on {}", text("url").unwrap_or_default()));
             if let Some(c) = text("cert_sha256") {
-                crate::soft::out_line(&format!(
+                annall::out_line(&format!(
                     "certificate sha256 {c} (the client pins it on first use)"
                 ));
             }
             match text("token") {
-                Some(t) => crate::soft::out_line(&format!(
+                Some(t) => annall::out_line(&format!(
                     "token {t}\n(shown once: put it in the client's key_env)"
                 )),
-                None => crate::soft::out_line(
+                None => annall::out_line(
                     "the token is the one shown before (embed serve --new-token makes another)",
                 ),
             }
         }
-        EmbedCommand::Stop => crate::soft::out_line(if a.as_bool() == Some(true) {
+        EmbedCommand::Stop => annall::out_line(if a.as_bool() == Some(true) {
             "stopped"
         } else {
             "no vector server was running"
         }),
         EmbedCommand::NewToken => {
-            crate::soft::out_line(&format!(
+            annall::out_line(&format!(
                 "token {}\n(shown once; the old one is refused from now)",
                 text("token").unwrap_or_default()
             ));

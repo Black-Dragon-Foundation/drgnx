@@ -300,7 +300,7 @@ pub fn profile(bytes: &[u8], file: &str) -> Vec<Span> {
     let w = if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut out = Vec::new();
         use std::io::Read;
-        crate::soft::done(
+        annall::done(
             flate2::read::GzDecoder::new(bytes)
                 .take(REPORT_MAX)
                 .read_to_end(&mut out),

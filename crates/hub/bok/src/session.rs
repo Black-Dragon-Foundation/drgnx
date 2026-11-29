@@ -164,7 +164,7 @@ impl Session {
                             Ok(Err(e)) => e.to_string(),
                             Err(_) => "a send took too long".to_string(),
                         };
-                        crate::soft::done(
+                        annall::done(
                             events_tx2.send(Event::Closed { channel, why }),
                             "events_tx2 send",
                         );
@@ -360,7 +360,7 @@ fn reader<R: Recv>(
             let frames = match socket.next().await {
                 Ok(f) => f,
                 Err(why) => {
-                    crate::soft::done(events.send(Event::Closed { channel, why }), "events send");
+                    annall::done(events.send(Event::Closed { channel, why }), "events send");
                     return;
                 }
             };
@@ -383,7 +383,7 @@ fn reader<R: Recv>(
                         message
                     };
                     if queued.fetch_add(bytes, Ordering::SeqCst) + bytes > limits.flood_bytes {
-                        crate::soft::done(events.send(Event::Flood), "events send");
+                        annall::done(events.send(Event::Flood), "events send");
                         return;
                     }
                     if events
@@ -407,7 +407,7 @@ fn reader<R: Recv>(
                     bad.1 += 1;
                     bad.2 += bytes;
                     if bad.1 > limits.bad_count || bad.2 > limits.flood_bytes {
-                        crate::soft::done(events.send(Event::Flood), "events send");
+                        annall::done(events.send(Event::Flood), "events send");
                         return;
                     }
                 }

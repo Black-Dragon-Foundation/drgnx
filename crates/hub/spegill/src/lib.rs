@@ -39,7 +39,7 @@ use serde_json::{Map, Value, json};
 // the hub's modules this file was written against, from the crates they moved to
 use eykt::clock;
 use hattr as settings;
-use stofn::{fsio, proc, soft};
+use stofn::{fsio, proc};
 use vitni::log;
 
 /// What this hub does with its run.
@@ -98,7 +98,7 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
                 r.manifest(|m| m["caps"] = caps);
             }
             tracing::info!(dir, provenance, "recording this run (DRGNX_RECORD)");
-            crate::soft::done(MODE.set(Mode::Record(r)), "recording");
+            annall::done(MODE.set(Mode::Record(r)), "recording");
             Ok(())
         }
         (None, Some(dir)) => {
@@ -110,7 +110,7 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
                 .map_err(|e| villa::Error::invalid(format!("the replayer did not start: {e}")))?
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             tracing::info!(dir = %dir.display(), port, "replaying a recorded run (DRGNX_REPLAY)");
-            crate::soft::done(
+            annall::done(
                 MODE.set(Mode::Replay(Replay {
                     dir,
                     port,
@@ -264,7 +264,7 @@ fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf), String> {
     .join("replay");
     std::fs::create_dir_all(&scratch)
         .map_err(|e| format!("cannot make {}: {e}", scratch.display()))?;
-    crate::soft::done(
+    annall::done(
         std::fs::remove_dir_all(scratch.join("claims")),
         "std::fs::remove_dir_all",
     );
@@ -297,17 +297,17 @@ fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf), String> {
     match port {
         Some(p) => {
             // it ends with this hub (`--parent`); its status is read when it does, so it leaves no zombie
-            crate::soft::done(
+            annall::done(
                 saman::spawn_thread("ratatoskr:recording", move || {
-                    crate::soft::done(child.wait(), "recording");
+                    annall::done(child.wait(), "recording");
                 }),
                 "thread",
             );
             Ok((p, mock, scratch))
         }
         None => {
-            crate::soft::done(child.kill(), "recording");
-            crate::soft::done(child.wait(), "recording");
+            annall::done(child.kill(), "recording");
+            annall::done(child.wait(), "recording");
             Err(format!("the replayer said {:?}, not its port", line.trim()))
         }
     }
@@ -411,7 +411,7 @@ impl Recorder {
     fn write(&self, stream: &str, seq: u64, at: Instant, dir: &str, msg: Value) {
         let line = json!({"seq": seq, "t_ms": self.t_ms(at), "dir": dir, "msg": msg}).to_string();
         // the receiver gone means the hub is stopping: nothing more is written
-        crate::soft::done(
+        annall::done(
             lock(&self.lines).send((stream.to_owned(), line)),
             "lines send",
         );
@@ -447,7 +447,7 @@ fn write_lines(dir: &Path, rx: &mpsc::Receiver<(String, String)>) {
         if !files.contains_key(&stream) {
             let path = dir.join(&stream);
             if let Some(parent) = path.parent() {
-                crate::soft::done(std::fs::create_dir_all(parent), "std::fs::create_dir_all");
+                annall::done(std::fs::create_dir_all(parent), "std::fs::create_dir_all");
             }
             match crate::fsio::append(&path, true) {
                 Ok(f) => {
@@ -557,7 +557,7 @@ impl Line {
         self.line.insert("response".into(), Value::Object(response));
         let text = Value::Object(std::mem::take(&mut self.line)).to_string();
         // the receiver gone means the hub is stopping: nothing more is written
-        crate::soft::done(self.lines.send(("llm.jsonl".into(), text)), "lines send");
+        annall::done(self.lines.send(("llm.jsonl".into(), text)), "lines send");
     }
 }
 
@@ -774,7 +774,7 @@ impl AcpTap {
             };
             let to = out.join("files").join(f);
             if let Some(p) = to.parent() {
-                crate::soft::done(std::fs::create_dir_all(p), "std::fs::create_dir_all");
+                annall::done(std::fs::create_dir_all(p), "std::fs::create_dir_all");
             }
             if let Err(e) = crate::fsio::write(&to, bytes) {
                 tracing::error!("the recording cannot write {}: {e}", to.display());
@@ -783,7 +783,7 @@ impl AcpTap {
         if !deleted.is_empty() {
             deleted.sort();
             let list: String = deleted.iter().map(|d| format!("{d}\n")).collect();
-            crate::soft::done(
+            annall::done(
                 crate::fsio::write(out.join("deleted.txt"), list),
                 "crate::fsio::write",
             );

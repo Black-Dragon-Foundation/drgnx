@@ -28,14 +28,14 @@ pub fn migrate_check(env: &Env, db: &Path, scratch: &Path, json: bool) -> i32 {
     match check(env, db, scratch) {
         Ok(report) => {
             if json {
-                crate::soft::out_line(&report.to_string());
+                annall::out_line(&report.to_string());
             } else {
-                crate::soft::out_text(&text(&report));
+                annall::out_text(&text(&report));
             }
             0
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr store migrate-check: {e}"));
+            annall::err_line(&format!("ratatoskr store migrate-check: {e}"));
             1
         }
     }
@@ -110,11 +110,11 @@ fn text(report: &Value) -> String {
 pub fn restore_pre7(env: &Env, yes: bool) -> i32 {
     match restore(env, yes) {
         Ok(said) => {
-            crate::soft::out_text(&said);
+            annall::out_text(&said);
             0
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr store restore-pre7: {e}"));
+            annall::err_line(&format!("ratatoskr store restore-pre7: {e}"));
             1
         }
     }
@@ -229,7 +229,7 @@ fn copy_checked(from: &Path, to: &Path) -> Result<(), String> {
     let copied = io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all());
     drop(dst);
     if let Err(e) = copied {
-        crate::soft::done(fs::remove_file(to), "fs::remove_file");
+        annall::done(fs::remove_file(to), "fs::remove_file");
         return Err(e.to_string());
     }
     let report = urdr::graph::backup::check(to);

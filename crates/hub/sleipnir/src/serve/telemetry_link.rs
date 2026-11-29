@@ -34,7 +34,7 @@ impl<W: Write> Serve<W> {
                 self.telemetry = Some(tx);
                 self.telemetry_rates = rates;
             }
-            Err(e) => crate::eline!("sleipnir serve: telemetry: {e}"),
+            Err(e) => annall::eline!("sleipnir serve: telemetry: {e}"),
         }
     }
 

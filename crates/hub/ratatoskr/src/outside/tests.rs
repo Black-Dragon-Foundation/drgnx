@@ -65,7 +65,7 @@ impl Drop for World {
     fn drop(&mut self) {
         for k in self.kids.get_mut().unwrap_or_else(|e| e.into_inner()) {
             if let Err(e) = k.kill().and_then(|()| k.wait().map(drop)) {
-                crate::soft::err_line(&format!("a bridge process: {e}"));
+                annall::err_line(&format!("a bridge process: {e}"));
             }
         }
     }

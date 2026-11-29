@@ -62,7 +62,7 @@ fn canonical(v: &Value, out: &mut Vec<u8>) {
                 if i > 0 {
                     out.push(b',');
                 }
-                crate::soft::done(serde_json::to_writer(&mut *out, k), "serde_json::to_writer");
+                annall::done(serde_json::to_writer(&mut *out, k), "serde_json::to_writer");
                 out.push(b':');
                 canonical(&m[k], out);
             }
@@ -79,7 +79,7 @@ fn canonical(v: &Value, out: &mut Vec<u8>) {
             out.push(b']');
         }
         _ => {
-            crate::soft::done(serde_json::to_writer(&mut *out, v), "serde_json::to_writer");
+            annall::done(serde_json::to_writer(&mut *out, v), "serde_json::to_writer");
         }
     }
 }
@@ -827,7 +827,7 @@ impl Records {
 
     /// META to its record on disk; false: no key to seal it with.
     fn write_meta(&self, meta: &RunMeta) -> bool {
-        crate::soft::done(
+        annall::done(
             std::fs::create_dir_all(&self.opts.runs),
             "std::fs::create_dir_all",
         );
@@ -1085,13 +1085,13 @@ impl Records {
         for id in &gone {
             let meta = all.iter().find(|m| &m.id == id);
             for ext in ["drun", "drun.idx", "json"] {
-                crate::soft::done(
+                annall::done(
                     std::fs::remove_file(self.file(id, ext)),
                     "std::fs::remove_file",
                 );
             }
             if let Some(s) = meta.and_then(|m| m.snapshot.as_ref()) {
-                crate::soft::done(
+                annall::done(
                     crate::timeline::snapshot::drop_kept(
                         &s.checkpoints,
                         &s.source,

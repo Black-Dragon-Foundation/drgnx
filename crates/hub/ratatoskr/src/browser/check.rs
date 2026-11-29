@@ -152,9 +152,9 @@ async fn attempt(
     let dir = paths::make_session_dir(&env, &paths::socket_path(&env), &sid)
         .map_err(|e| format!("the check's session directory: {e}"))?;
     let result = session(front, &env, &sid, &dir, shape, secret, pid).await;
-    crate::soft::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+    annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
     if let Ok(scratch) = launch::scratch_dir(&env, &sid) {
-        crate::soft::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
+        annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
     }
     result.map(|mut r| {
         r.browser = browser.clone();
@@ -355,7 +355,7 @@ async fn screenshot(
     )
     .await?;
     let bytes = decoded_len(shot["data"].as_str().unwrap_or(""));
-    crate::soft::done(ws.write_frame(Frame::close(1000, b"done")).await, "check");
+    annall::done(ws.write_frame(Frame::close(1000, b"done")).await, "check");
     Ok((start_ms, bytes))
 }
 

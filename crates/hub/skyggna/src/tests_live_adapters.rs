@@ -176,8 +176,8 @@ impl Terminals for Procs {
 impl Drop for Procs {
     fn drop(&mut self) {
         for c in saman::lock(&self.0).iter_mut() {
-            crate::soft::done(c.kill(), "tests_live_adapters");
-            crate::soft::done(c.wait(), "tests_live_adapters");
+            annall::done(c.kill(), "tests_live_adapters");
+            annall::done(c.wait(), "tests_live_adapters");
         }
     }
 }
@@ -235,7 +235,7 @@ fn js_debug() -> Found {
 
 fn live_dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("drgnx-live-adapters-{name}-{}", std::process::id()));
-    crate::soft::done(std::fs::remove_dir_all(&d), "std::fs::remove_dir_all");
+    annall::done(std::fs::remove_dir_all(&d), "std::fs::remove_dir_all");
     std::fs::create_dir_all(&d).unwrap();
     std::fs::canonicalize(&d).unwrap()
 }
@@ -642,7 +642,7 @@ async fn scenario(s: Scn) -> Value {
             .iter()
             .any(|(n, _)| n == "debug-terminal")
     );
-    crate::soft::done(
+    annall::done(
         d.control(
             &root_sid,
             Op::Stop {
@@ -669,7 +669,7 @@ async fn scenario(s: Scn) -> Value {
         }
         assert!(!running(pid), "the debuggee {pid} runs on after Stop");
     }
-    crate::soft::err_line(&format!("T10-REPORT {report}"));
+    annall::err_line(&format!("T10-REPORT {report}"));
     report
 }
 
@@ -718,13 +718,13 @@ async fn attach(
     // it runs on, untraced, for a while
     crate::clock::sleep(Duration::from_millis(500)).await;
     let alive = prog.try_wait().unwrap().is_none() && running(pid);
-    crate::soft::done(prog.kill(), "tests_live_adapters");
-    crate::soft::done(prog.wait(), "tests_live_adapters");
+    annall::done(prog.kill(), "tests_live_adapters");
+    annall::done(prog.wait(), "tests_live_adapters");
     assert!(
         alive,
         "the attached program {pid} did not run on after Stop"
     );
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "T10-REPORT {}",
         json!({"adapter": id, "attach": true, "caps": caps})
     ));
@@ -1092,7 +1092,7 @@ async fn probes(
     }
     assert!(hits > 0, "{id}: no probe output");
     let per_hit_ms = (times[0].as_secs_f64() - times[1].as_secs_f64()) * 1000.0 / hits as f64;
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "T10-PROBES {}",
         json!({"adapter": id, "iterations": PROBES, "hits": hits, "with_ms": times[0].as_millis(),
                "without_ms": times[1].as_millis(), "per_hit_ms": (per_hit_ms * 1000.0).round() / 1000.0,
@@ -1269,7 +1269,7 @@ async fn breaks_on_value_change(id: &'static str, found: Found, ty: &str) {
     let stop = d.stop_of(&sid).unwrap();
     let (count, _, _) = local(&stop, "count");
     assert_eq!(int_of(&count), 1, "the stop after the change: {f}");
-    crate::soft::out_line(&format!(
+    annall::out_line(&format!(
         "T10-REPORT {}",
         json!({"adapter": id, "data_breakpoint": {"reason": stop.reason, "line": line_of(&f),
                                                   "description": list[0]["description"]}})
@@ -1352,7 +1352,7 @@ fn debugpy_hot_reloads_a_saved_function() {
     let (_, f) = ev.stop(c).await;
     let x = local(&d.stop_of(&sid).unwrap(), "x").0;
     assert_eq!(int_of(&x), 2, "the call after the reload: {f}");
-    crate::soft::out_line(&format!("T-HOT-RELOAD-REPORT {out}"));
+    annall::out_line(&format!("T-HOT-RELOAD-REPORT {out}"));
     d.control(
         &sid,
         Op::Stop {
@@ -1417,7 +1417,7 @@ async fn heap_graph(
     let ident = super::heap::Ident::of(&ty);
     let t0 = crate::clock::now();
     let g = super::heap::walk(&probe, ident, roots, super::heap::Limits::default()).await;
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "HEAP-GRAPH {}",
         json!({"adapter": id, "ident": format!("{ident:?}"), "nodes": g.nodes.len(), "cut": g.cut,
                "ms": t0.elapsed().as_millis(), "roots": g.roots})
@@ -1639,8 +1639,8 @@ fn js_debug_detach_leaves_no_hidden_map() {
     d.shutdown().await;
     crate::clock::sleep(Duration::from_millis(600)).await;
     let after = crate::fsio::read_to_string(&out).unwrap_or_default();
-    crate::soft::done(prog.kill(), "tests_live_adapters");
-    crate::soft::done(prog.wait(), "tests_live_adapters");
+    annall::done(prog.kill(), "tests_live_adapters");
+    annall::done(prog.wait(), "tests_live_adapters");
     let n = |s: &str| {
         s.split(' ')
             .next()
@@ -1874,7 +1874,7 @@ async fn java_tools() -> PathBuf {
         let said = super::install::install(&plan, &tools, &super::install::Source::Https, &env)
             .await
             .unwrap_or_else(|e| panic!("the Java adapter's install: {e}"));
-        crate::soft::err_line(&format!("T10-JAVA {said}"));
+        annall::err_line(&format!("T10-JAVA {said}"));
     }
     tools
 }
@@ -1927,7 +1927,7 @@ fn java_breaks_steps_and_inspects_through_jdtls() {
         .unwrap_or_else(|e| panic!("the start: {e}"));
     // break at `total = add(total, i)` the first time round the loop
     let (c, f) = ev.stop(0).await;
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "T10-JAVA first stop after {} ms",
         t0.elapsed().as_millis()
     ));
@@ -1975,7 +1975,7 @@ fn java_breaks_steps_and_inspects_through_jdtls() {
         }
         crate::clock::sleep(Duration::from_millis(20)).await;
     }
-    crate::soft::done(
+    annall::done(
         d.control(
             &sid_root,
             Op::Stop {
@@ -2042,7 +2042,7 @@ async fn csharp_tools() -> PathBuf {
         let said = super::install::install(&plan, &tools, &super::install::Source::Https, &env)
             .await
             .unwrap_or_else(|e| panic!("the C# adapter's install: {e}"));
-        crate::soft::err_line(&format!("T10-CSHARP {said}"));
+        annall::err_line(&format!("T10-CSHARP {said}"));
     }
     tools
 }
@@ -2099,7 +2099,7 @@ fn csharp_breaks_steps_and_inspects_through_netcoredbg() {
         .unwrap_or_else(|e| panic!("the start: {e}"));
     // break at `total = Add(total, i)` the first time round the loop
     let (c, f) = ev.stop(0).await;
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "T10-CSHARP first stop after {} ms",
         t0.elapsed().as_millis()
     ));
@@ -2153,7 +2153,7 @@ fn csharp_breaks_steps_and_inspects_through_netcoredbg() {
         "the session did not end when the program did: {:?}",
         d.list()
     );
-    crate::soft::done(
+    annall::done(
         d.control(
             &sid_root,
             Op::Stop {

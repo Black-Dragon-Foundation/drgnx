@@ -119,14 +119,14 @@ impl JobKeys {
     fn not_delivered(&self, name: &str) {
         let why = self.dir.join("why");
         if !why.exists() {
-            crate::soft::done(
+            annall::done(
                 crate::fsio::write(&why, not_delivered()),
                 "crate::fsio::write",
             );
         }
         use std::io::Write;
         if let Ok(mut f) = crate::fsio::append(self.dir.join("log"), true) {
-            crate::soft::done(
+            annall::done(
                 writeln!(
                     f,
                     "drgnx: {}: {name} (the hub didn't hold it within {} s)",
@@ -185,7 +185,7 @@ impl Socket {
 impl Drop for Socket {
     fn drop(&mut self) {
         self.task.abort();
-        crate::soft::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
     }
 }
 
@@ -198,7 +198,7 @@ pub fn serve(path: &Path, keys: Arc<JobKeys>) -> io::Result<Socket> {
     tmp_name.push(path.file_name().unwrap_or_default());
     tmp_name.push(".tmp");
     let tmp = dir.join(tmp_name);
-    crate::soft::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     let l = std::os::unix::net::UnixListener::bind(&tmp)?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     crate::fsio::rename(&tmp, path)?;
@@ -234,8 +234,8 @@ async fn one(s: tokio::net::UnixStream, keys: &JobKeys) {
         return;
     }
     let answer = keys.answer(line.trim_end_matches('\n')).await;
-    crate::soft::done(w.write_all(&answer).await, "keys");
-    crate::soft::done(w.shutdown().await, "keys");
+    annall::done(w.write_all(&answer).await, "keys");
+    annall::done(w.shutdown().await, "keys");
 }
 
 /// Copies a keyed job's output OUT into its LOG (appended: a relay's lines may be there already), each chunk through
@@ -262,8 +262,8 @@ pub async fn pump(
         }
     }
     let rest = lock(&redact).finish();
-    crate::soft::done(f.write_all(&rest).await, "keys");
-    crate::soft::done(f.flush().await, "keys");
+    annall::done(f.write_all(&rest).await, "keys");
+    annall::done(f.flush().await, "keys");
 }
 
 /// The argv that runs ARGV with each of KEYS in the variable of its name, through `drgnx-key` at BIN.
@@ -384,7 +384,7 @@ mod tests {
             let keys = Arc::new(Keys::default());
             let (tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
             keys.set_tell(move |ev, data| {
-                crate::soft::done(tx.send(format!("{ev} {data}")), "tx send");
+                annall::done(tx.send(format!("{ev} {data}")), "tx send");
             });
             let jk = JobKeys::new(
                 "x2",

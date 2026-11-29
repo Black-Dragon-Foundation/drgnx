@@ -184,9 +184,9 @@ impl Queue {
         }
         let since = *d.since.get_or_insert(now);
         if open.is_empty() {
-            crate::soft::done(tx.send(Ok(())).map_err(|_| "gone"), "upgrade");
+            annall::done(tx.send(Ok(())).map_err(|_| "gone"), "upgrade");
         } else if now >= since + forseti::drain::DRAIN_ABANDON_S {
-            crate::soft::done(tx.send(Err(open)).map_err(|_| "gone"), "upgrade");
+            annall::done(tx.send(Err(open)).map_err(|_| "gone"), "upgrade");
             r.upgrade = None;
         } else {
             d.told = Some(tx);
@@ -953,7 +953,7 @@ impl Queue {
             // the job's folder holds its log once a line came; a job that printed nothing has none yet
             std::fs::create_dir_all(&dir)?;
             for ext in ["", ".part", ".left", ".kept"] {
-                crate::soft::done(std::fs::remove_file(file(ext)), "std::fs::remove_file");
+                annall::done(std::fs::remove_file(file(ext)), "std::fs::remove_file");
             }
             if !p.left.is_empty() {
                 let lines: String = p
@@ -984,7 +984,7 @@ impl Queue {
         }
         let whole = std::fs::read(&part)?;
         if whole.len() as u64 != p.total || sha2::Sha256::digest(&whole)[..] != p.sha256.0[..] {
-            crate::soft::done(std::fs::remove_file(&part), "std::fs::remove_file");
+            annall::done(std::fs::remove_file(&part), "std::fs::remove_file");
             return Err(Error::new(
                 ErrorKind::InvalidData,
                 "its size or sha256 isn't what the runner announced",
@@ -1018,7 +1018,7 @@ impl Queue {
             r.attempt,
             runner.to_string(),
         );
-        crate::soft::done(
+        annall::done(
             saman::spawn_thread("ratatoskr:queue", move || {
                 let log = std::fs::read(&path).unwrap_or_default();
                 let found = redact::notices(&log);
@@ -1584,7 +1584,7 @@ impl Queue {
                     // the next attempt's log starts afresh; this one's is kept as its own
                     let (dir, n) = (self.exec_root.join(&job), j.attempt);
                     let kept = dir.join(format!("log.{n}"));
-                    crate::soft::done(
+                    annall::done(
                         crate::fsio::rename(dir.join("log"), &kept),
                         "crate::fsio::rename",
                     );

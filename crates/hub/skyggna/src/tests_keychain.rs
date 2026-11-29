@@ -14,7 +14,7 @@ async fn timed(create: bool) -> Result<super::runkey::Key, Unavailable> {
 #[ignore = "macOS CI: a throwaway keychain, unlocked (runtime.yml)"]
 fn the_key_is_made_in_an_unlocked_keychain_and_reads_back() {
     saman::block_on_current(async move {
-        crate::soft::done(
+        annall::done(
             security_framework::passwords::delete_generic_password(SERVICE, ACCOUNT),
             "security_framework::passwords::delete_generic_password",
         );

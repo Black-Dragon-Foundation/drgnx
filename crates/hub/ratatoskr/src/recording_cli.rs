@@ -158,14 +158,14 @@ fn lint(dirs: &[PathBuf]) -> i32 {
         match runstav::recording::lint_run(dir) {
             Ok(findings) => {
                 for f in &findings {
-                    crate::soft::out_line(&format!("{}: {f}", dir.display()));
+                    annall::out_line(&format!("{}: {f}", dir.display()));
                 }
                 if !findings.is_empty() {
                     status = 1;
                 }
             }
             Err(e) => {
-                crate::soft::err_line(&format!("ratatoskr recording lint: {e}"));
+                annall::err_line(&format!("ratatoskr recording lint: {e}"));
                 status = 1;
             }
         }
@@ -199,16 +199,16 @@ fn list(root: &std::path::Path, sizes: bool, json: bool) -> i32 {
                         })
                     })
                     .collect();
-                crate::soft::out_line(&serde_json::Value::Array(v).to_string());
+                annall::out_line(&serde_json::Value::Array(v).to_string());
             } else {
                 for line in render(&rows, sizes).lines() {
-                    crate::soft::out_line(line);
+                    annall::out_line(line);
                 }
             }
             0
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr recording list: {e}"));
+            annall::err_line(&format!("ratatoskr recording list: {e}"));
             1
         }
     }
@@ -218,7 +218,7 @@ fn pin(name: &str, on: bool) -> i32 {
     match crate::records::disk::set_pin(&pins_file(), name, on) {
         Ok(()) => 0,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr recording pin: {e}"));
+            annall::err_line(&format!("ratatoskr recording pin: {e}"));
             1
         }
     }

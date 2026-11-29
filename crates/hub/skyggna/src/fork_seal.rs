@@ -64,7 +64,7 @@ pub fn sweep(root: &Path) {
         return;
     }
     crate::clock::spawn("debug:fork-sweep", async move {
-        crate::soft::done(
+        annall::done(
             crate::clock::blocking(move || std::fs::remove_dir_all(aside)).await,
             "crate::clock::blocking",
         );
@@ -195,7 +195,7 @@ impl Trees for DirTrees {
                 .filter(|d| d.starts_with(&self.root) && *d != self.root)
             {
                 let dir = dir.to_path_buf();
-                crate::soft::done(
+                annall::done(
                     crate::clock::blocking(move || std::fs::remove_dir_all(dir)).await,
                     "crate::clock::blocking",
                 );
@@ -638,7 +638,7 @@ impl Launcher for SealedLauncher {
                 if let Err(r) = r {
                     let tail = child.stderr_tail();
                     super::session::Proc::signal(&mut child, super::session::Sig::Kill);
-                    crate::soft::done(child.wait().await, "fork_seal");
+                    annall::done(child.wait().await, "fork_seal");
                     return Err(villa::Error::unavailable(format!(
                         "the fork's sandbox did not start: {} {tail}",
                         r.message

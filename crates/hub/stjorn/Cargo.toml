@@ -50,6 +50,7 @@ rustix.workspace = true
 libc.workspace = true
 saman.workspace = true
 villa.workspace = true
+annall.workspace = true
 stig.workspace = true
 tracing.workspace = true
 sha2.workspace = true  # the merge gate's diff hashes, a checkout's project id

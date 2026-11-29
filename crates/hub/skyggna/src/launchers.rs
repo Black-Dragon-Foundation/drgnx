@@ -85,7 +85,7 @@ impl Launcher for Spawned {
                     Ok(s) => Ok(over_tcp(s, Box::new(child))),
                     Err(e) => {
                         super::session::Proc::signal(&mut child, super::session::Sig::Kill);
-                        crate::soft::done(child.wait().await, "wire");
+                        annall::done(child.wait().await, "wire");
                         Err(e)
                     }
                 };

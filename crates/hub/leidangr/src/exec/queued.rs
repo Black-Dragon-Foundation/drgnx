@@ -220,7 +220,7 @@ impl Inner {
         // the store's restart story first: a job that enters before it would be ended as one the last hub left
         // (the restart's alive set was read at open, without it)
         let mut restored = self.restored.subscribe();
-        crate::soft::done(
+        annall::done(
             restored.wait_for(|done| *done).await.map(|_| ()),
             "restored",
         );
@@ -229,11 +229,11 @@ impl Inner {
         let dir = self.dir(&id);
         std::fs::create_dir_all(&dir).map_err(|e| setup(format!("{}: {e}", dir.display())))?;
         if let Some((f, snap)) = &facts {
-            crate::soft::done(
+            annall::done(
                 crate::fsio::write(dir.join(FACTS), serde_json::to_vec(f).unwrap_or_default()),
                 "crate::fsio::write",
             );
-            crate::soft::done(
+            annall::done(
                 crate::fsio::write(dir.join(SNAP), serde_json::to_vec(snap).unwrap_or_default()),
                 "crate::fsio::write",
             );
@@ -263,7 +263,7 @@ impl Inner {
             }
             if r.is_err() {
                 self.queue.release(&id);
-                crate::soft::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+                annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
             }
             return r.map(|()| id);
         }
@@ -273,7 +273,7 @@ impl Inner {
         let who = self.who(&spec).await;
         if let Err(e) = self.enqueue(&id, &spec, &who) {
             saman::lock(&self.admit).owned.remove(&id);
-            crate::soft::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+            annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
             return Err(e);
         }
         gap(&self);
@@ -308,7 +308,7 @@ impl Inner {
             return Ok(id);
         }
         if r.is_err() {
-            crate::soft::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+            annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
             self.pump();
         }
         r.map(|()| id)
@@ -559,7 +559,7 @@ impl Inner {
         let session = self.meta(id).and_then(|m| m.session);
         let history = self.hooks.history.clone();
         let (runner, id) = (back.runner.clone(), id.to_owned());
-        crate::soft::done(
+        annall::done(
             crate::clock::blocking(move || {
                 let record = |tree: &Path, writes: &crate::runners::returned::Writes| {
                     let Some(history) = &history else {
@@ -633,7 +633,7 @@ impl Inner {
     /// Job ID could not start (WHY): the log says so, and its end (infra, naming WHY: the launch recorded it, or its
     /// slot's drop ended it cancelled) is taken in.
     async fn end_unstarted(self: &Arc<Self>, id: &str, dir: &Path, why: &str) {
-        crate::soft::done(
+        annall::done(
             crate::fsio::write(dir.join("log"), format!("could not start: {why}\n")),
             "crate::fsio::write",
         );

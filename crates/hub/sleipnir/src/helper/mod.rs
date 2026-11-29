@@ -104,7 +104,7 @@ pub(crate) fn say(dir: &Path, what: &str) {
         .and_then(|mut f| writeln!(f, "sleipnir job-helper: {what}"));
     if wrote.is_err() {
         // no log to write to: stderr is the unit's journal
-        crate::eline!("sleipnir job-helper: {what}");
+        annall::eline!("sleipnir job-helper: {what}");
     }
 }
 
@@ -114,7 +114,7 @@ pub fn run(a: &Args) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             say(&a.dir, &e);
-            crate::eline!("sleipnir job-helper: {e}");
+            annall::eline!("sleipnir job-helper: {e}");
             2
         }
     }

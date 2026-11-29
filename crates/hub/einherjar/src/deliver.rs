@@ -171,7 +171,7 @@ pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
         )
         .is_err()
         {
-            crate::soft::done(
+            annall::done(
                 front
                     .writer()
                     .write(&hub_caller(), "coord/deliver", move |tx| {
@@ -211,7 +211,7 @@ pub async fn pass(front: &dyn Host, told: &mut HashMap<String, u64>) {
         }
         if let Some((v, seen, changes)) = behind(s, job).await {
             told.insert(s.id.clone(), v);
-            crate::soft::done(
+            annall::done(
                 s.prompt(messages::notice(v, job, &changes, seen), Origin::Hub),
                 "deliver",
             );

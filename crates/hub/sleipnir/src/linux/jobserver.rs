@@ -78,7 +78,7 @@ impl Pool {
     fn record(&self) {
         let at = self.path.with_file_name(TOTAL);
         if let Err(e) = crate::fsio::write(&at, self.total.to_string()) {
-            crate::eline!("sleipnir serve: the jobserver: {}: {e}", at.display());
+            annall::eline!("sleipnir serve: the jobserver: {}: {e}", at.display());
         }
     }
 

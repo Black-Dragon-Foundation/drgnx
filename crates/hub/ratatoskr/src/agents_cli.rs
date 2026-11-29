@@ -289,7 +289,7 @@ fn hook_call(env: &Env, event: HookEvent, kind: &str, project: Option<&Path>) ->
             entry.rule = d.rule;
             entry.fired = d.fired;
             if let Some(out) = d.out {
-                crate::soft::out_line(&out);
+                annall::out_line(&out);
             }
         }
         Err(e) => {
@@ -297,7 +297,7 @@ fn hook_call(env: &Env, event: HookEvent, kind: &str, project: Option<&Path>) ->
             entry.error = Some(e.to_string());
         }
     }
-    crate::soft::done(
+    annall::done(
         log::append(&log::path(&runstav::paths::state_dir(env)), &entry),
         "the hook's log line",
     );
@@ -420,7 +420,7 @@ fn handle(
                         Err(_) => "report-dropped".into(),
                     });
             }
-            crate::soft::done(events::touch(&stamp), "the hook's edit stamp");
+            annall::done(events::touch(&stamp), "the hook's edit stamp");
             Ok(done)
         }
         HookEvent::PreEdit => {
@@ -452,7 +452,7 @@ fn handle(
                         Err(_) => "report-dropped".into(),
                     });
             }
-            crate::soft::done(events::touch(&stamp), "the hook's edit stamp");
+            annall::done(events::touch(&stamp), "the hook's edit stamp");
             Ok(done)
         }
         HookEvent::PreMonitor => {
@@ -555,7 +555,7 @@ fn stats(env: &Env, since: Option<&str>, as_json: bool) -> i32 {
     let since_ms = match since.map(|s| log::since(s, now_ms())).transpose() {
         Ok(t) => t,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr agents: {e}"));
+            annall::err_line(&format!("ratatoskr agents: {e}"));
             return 2;
         }
     };
@@ -564,15 +564,15 @@ fn stats(env: &Env, since: Option<&str>, as_json: bool) -> i32 {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr agents: {}: {e}", path.display()));
+            annall::err_line(&format!("ratatoskr agents: {}: {e}", path.display()));
             return 1;
         }
     };
     let s = log::stats(&text, since_ms);
     if as_json {
-        crate::soft::out_line(&json!(s).to_string());
+        annall::out_line(&json!(s).to_string());
     } else {
-        crate::soft::out_text(&log::render(&s));
+        annall::out_text(&log::render(&s));
     }
     0
 }
@@ -587,7 +587,7 @@ fn run_setup(
     yes: bool,
 ) -> i32 {
     let fail = |e: &dyn std::fmt::Display| {
-        crate::soft::err_line(&format!("ratatoskr agents setup: {e}"));
+        annall::err_line(&format!("ratatoskr agents setup: {e}"));
         1
     };
     let Some(home) = env.home().filter(|h| h.starts_with('/')) else {
@@ -626,23 +626,23 @@ fn run_setup(
         Err(e) => return fail(&e),
     };
     if changes.is_empty() {
-        crate::soft::out_line(&format!(
+        annall::out_line(&format!(
             "the {} kit is {}",
             kind.name(),
             if remove { "not set up here" } else { "current" }
         ));
         return 0;
     }
-    crate::soft::out_text(&setup::render(&changes));
+    annall::out_text(&setup::render(&changes));
     if check {
-        crate::soft::out_line("out of date: run `ratatoskr agents setup` to write it");
+        annall::out_line("out of date: run `ratatoskr agents setup` to write it");
         return 1;
     }
     let stdin = std::io::stdin();
     match crate::graph_cli::confirm(yes, stdin.is_terminal()) {
         crate::graph_cli::Confirm::Go => {}
         crate::graph_cli::Confirm::Refuse => {
-            crate::soft::err_line(
+            annall::err_line(
                 "ratatoskr agents setup: run it in a terminal to confirm, or pass --yes",
             );
             return 2;
@@ -653,14 +653,14 @@ fn run_setup(
                 &mut stdin.lock(),
                 &mut annall::raw_err(),
             ) {
-                crate::soft::err_line("nothing changed");
+                annall::err_line("nothing changed");
                 return 1;
             }
         }
     }
     match setup::apply(&changes) {
         Ok(()) => {
-            crate::soft::out_line("done");
+            annall::out_line("done");
             0
         }
         Err(e) => fail(&e),
@@ -680,7 +680,7 @@ fn code_roots(env: &Env, project: &Path) -> Vec<Served> {
             .filter(|s| s.server != "drgnx-search")
             .collect(),
         Err(e) => {
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr agents setup: no code servers: the hub's roots are not known ({e})"
             ));
             Vec::new()

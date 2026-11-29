@@ -327,14 +327,14 @@ async fn server(
             }
             head.extend_from_slice(&b[..n]);
         }
-        crate::soft::done(
+        annall::done(
             tx.send(String::from_utf8_lossy(&head).into_owned()),
             "tx send",
         );
         tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
             .await
             .unwrap();
-        crate::soft::done(tls.shutdown().await, "tests");
+        annall::done(tls.shutdown().await, "tests");
     });
     (port, rx)
 }

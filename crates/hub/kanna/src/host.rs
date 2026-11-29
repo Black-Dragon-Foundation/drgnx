@@ -171,7 +171,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
     let a = match parse(args) {
         Ok(a) => a,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr browser-host: {e}"));
+            annall::err_line(&format!("ratatoskr browser-host: {e}"));
             return EXIT_USAGE;
         }
     };
@@ -179,7 +179,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
     if !a.unconfined
         && let Err(why) = check_layered()
     {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "ratatoskr browser-host: refusing to run outside the browser layer: {why}"
         ));
         return EXIT_FAILED;
@@ -187,7 +187,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
     let (hub, ready) = match (take_fd(a.hub_fd), take_fd(a.ready_fd)) {
         (Ok(h), Ok(r)) => (h, r),
         (Err(e), _) | (_, Err(e)) => {
-            crate::soft::err_line(&format!("ratatoskr browser-host: {e}"));
+            annall::err_line(&format!("ratatoskr browser-host: {e}"));
             return EXIT_FAILED;
         }
     };
@@ -278,7 +278,7 @@ pub fn chromium_env(cfg: &HostCfg) -> Vec<(String, String)> {
 /// closes. Its exit code: [`EXIT_OK`] after the hub's EOF, [`EXIT_FAILED`] when the stream broke.
 pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
     let fail = |what: String| {
-        crate::soft::err_line(&format!("ratatoskr browser-host: {what}"));
+        annall::err_line(&format!("ratatoskr browser-host: {what}"));
         EXIT_FAILED
     };
     // off fd 3, where the inherited end is not close-on-exec
@@ -315,7 +315,7 @@ pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
     // in a stop's grace period (SIGTERM, then SIGKILL after it): the hub's writes never wait on a stopping browser,
     // and its closing is seen at once; the frames are acted on here, in order, once the stop is done.
     let (to_main, from_hub) = mpsc::channel::<FromHub>();
-    crate::soft::done(
+    annall::done(
         saman::spawn_thread("ratatoskr:host", move || {
             let mut buf = vec![0u8; 64 * 1024];
             let end = loop {
@@ -327,9 +327,7 @@ pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
                     // as with EOF
                     Err(e) if e.kind() == io::ErrorKind::ConnectionReset => break EXIT_OK,
                     Err(e) => {
-                        crate::soft::err_line(&format!(
-                            "ratatoskr browser-host: reading the hub: {e}"
-                        ));
+                        annall::err_line(&format!("ratatoskr browser-host: reading the hub: {e}"));
                         break EXIT_FAILED;
                     }
                 };
@@ -340,14 +338,12 @@ pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
                         }
                     }
                     Err(e) => {
-                        crate::soft::err_line(&format!(
-                            "ratatoskr browser-host: the hub's stream: {e}"
-                        ));
+                        annall::err_line(&format!("ratatoskr browser-host: the hub's stream: {e}"));
                         break EXIT_FAILED;
                     }
                 }
             };
-            crate::soft::done(to_main.send(FromHub::End(end)), "to_main send");
+            annall::done(to_main.send(FromHub::End(end)), "to_main send");
         }),
         "thread",
     );
@@ -365,12 +361,12 @@ pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
             match f.kind {
                 KIND_CDP => match &browser {
                     Some(b) => b.send(f.payload),
-                    None => crate::soft::err_line(
+                    None => annall::err_line(
                         "ratatoskr browser-host: a CDP message while no browser runs: dropped",
                     ),
                 },
                 KIND_CONTROL => control(cfg, &f.payload, &mut browser, &out, &sink),
-                k => crate::soft::err_line(&format!(
+                k => annall::err_line(&format!(
                     "ratatoskr browser-host: a frame of unknown kind {k}: dropped"
                 )),
             }
@@ -408,7 +404,7 @@ fn control(
                 b.stop(v["why"].as_str().unwrap_or("unknown"));
             }
         }
-        _ => crate::soft::err_line(&format!(
+        _ => annall::err_line(&format!(
             "ratatoskr browser-host: an unknown control frame: {}",
             String::from_utf8_lossy(&payload[..payload.len().min(200)])
         )),
@@ -427,14 +423,14 @@ impl Out {
 
     /// A control event; a hub that is gone is the reading side's to notice.
     fn control(&self, v: Value) {
-        crate::soft::done(self.frame(KIND_CONTROL, v.to_string().as_bytes()), "host");
+        annall::done(self.frame(KIND_CONTROL, v.to_string().as_bytes()), "host");
     }
 
     /// [`Self::control`], then THEN while no other frame can be written: whoever takes the stream after sees THEN's
     /// effect along with the event.
     fn control_then(&self, v: Value, then: impl FnOnce()) {
         let mut w = saman::lock(&self.0);
-        crate::soft::done(
+        annall::done(
             write_frame(&mut w, KIND_CONTROL, v.to_string().as_bytes()),
             "write_frame",
         );
@@ -501,7 +497,7 @@ impl StderrSink {
 
 fn write_tail(path: &Path, tail: &mut VecDeque<u8>) {
     if let Err(e) = crate::fsio::write(path, tail.make_contiguous()) {
-        crate::soft::err_line(&format!("ratatoskr browser-host: {}: {e}", path.display()));
+        annall::err_line(&format!("ratatoskr browser-host: {}: {e}", path.display()));
     }
 }
 
@@ -529,7 +525,7 @@ impl Browser {
         match spawn(cfg) {
             Ok(s) => Some(Browser::run(cfg, s, out, sink)),
             Err((code, e)) => {
-                crate::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "ratatoskr browser-host: cannot start the browser: {e}"
                 ));
                 out.control(json!({
@@ -550,11 +546,11 @@ impl Browser {
         let live = Arc::new(AtomicBool::new(true));
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let mut to = File::from(s.to_chrome);
-        crate::soft::done(
+        annall::done(
             saman::spawn_thread("ratatoskr:host", move || {
                 for msg in rx {
                     if let Err(e) = to.write_all(&msg) {
-                        crate::soft::err_line(&format!(
+                        annall::err_line(&format!(
                             "ratatoskr browser-host: writing to the browser: {e}"
                         ));
                         break;
@@ -572,24 +568,24 @@ impl Browser {
         let (mut gone_r, gone_w) = match pipe() {
             Ok((r, w)) => (Some(File::from(r)), Some(File::from(w))),
             Err(e) => {
-                crate::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "ratatoskr browser-host: the reader's stop pipe: {e}"
                 ));
                 (None, None)
             }
         };
         let (o, l) = (out.clone(), live.clone());
-        crate::soft::done(
+        annall::done(
             saman::spawn_thread("ratatoskr:host", move || {
                 let mut nul = Nul::new(max);
                 let mut take = |bytes: &[u8]| {
                     for m in nul.push(bytes) {
                         match m {
                             Ok(m) if l.load(Ordering::Acquire) => {
-                                crate::soft::done(o.frame(KIND_CDP, &m), "host");
+                                annall::done(o.frame(KIND_CDP, &m), "host");
                             }
                             Ok(_) => {}
-                            Err(e) => crate::soft::err_line(&format!(
+                            Err(e) => annall::err_line(&format!(
                                 "ratatoskr browser-host: from the browser: {e}: dropped"
                             )),
                         }
@@ -632,13 +628,13 @@ impl Browser {
                     };
                     take(&buf[..n]);
                 }
-                crate::soft::done(drained_tx.send(()), "drained_tx send");
+                annall::done(drained_tx.send(()), "drained_tx send");
             }),
             "thread",
         );
         let err = File::from(s.stderr);
         let sk = sink.clone();
-        crate::soft::done(
+        annall::done(
             saman::spawn_thread("ratatoskr:host", move || {
                 let mut r = BufReader::new(err);
                 let mut line = Vec::new();
@@ -667,7 +663,7 @@ impl Browser {
         let (o, s) = (out.clone(), sent.clone());
         #[cfg(test)]
         let bdir = cfg.dir.clone();
-        crate::soft::done(
+        annall::done(
             saman::spawn_thread("ratatoskr:host", move || {
                 let (code, signal) = wait_and_clear(pid, group, || {
                     let Some(mut g) = gone_w else { return };
@@ -676,12 +672,12 @@ impl Browser {
                     // fd open until it has read what this says (a reader gone already never reads the word)
                     if unsafe { libc::ioctl(from_fd, libc::FIONREAD, &mut held) } == 0 {
                         let held = u64::try_from(held).unwrap_or(0);
-                        crate::soft::done(g.write_all(&held.to_ne_bytes()), "host");
+                        annall::done(g.write_all(&held.to_ne_bytes()), "host");
                     }
                 });
-                crate::soft::done(drained.recv_timeout(DRAIN), "host");
+                annall::done(drained.recv_timeout(DRAIN), "host");
                 live.store(false, Ordering::Release);
-                crate::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "ratatoskr browser-host: the browser exited (code {code:?}, signal {signal:?})"
                 ));
                 o.control_then(
@@ -692,7 +688,7 @@ impl Browser {
                 );
                 #[cfg(test)]
                 tests::exited_delay(&bdir);
-                crate::soft::done(done_tx.send(()), "done_tx send");
+                annall::done(done_tx.send(()), "done_tx send");
             }),
             "thread",
         );
@@ -715,15 +711,13 @@ impl Browser {
 
     fn send(&self, msg: Vec<u8>) {
         if msg.contains(&0) {
-            crate::soft::err_line(
-                "ratatoskr browser-host: a CDP message with a NUL in it: dropped",
-            );
+            annall::err_line("ratatoskr browser-host: a CDP message with a NUL in it: dropped");
             return;
         }
         let mut msg = msg;
         msg.push(0);
         if let Some(tx) = &self.to_chrome {
-            crate::soft::done(tx.send(msg), "tx send");
+            annall::done(tx.send(msg), "tx send");
         }
     }
 
@@ -731,14 +725,14 @@ impl Browser {
     /// with the pipe closed first, a browser that ends at the pipe's end (as Chromium does) could exit 0 before the
     /// signal came, and a stop read as the browser leaving by itself.
     fn stop(mut self, why: &str) {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "ratatoskr browser-host: stopping the browser ({why})"
         ));
         self.signal(libc::SIGTERM);
         drop(self.to_chrome.take());
         if let Err(RecvTimeoutError::Timeout) = self.done.recv_timeout(self.grace) {
             self.signal(libc::SIGKILL);
-            crate::soft::done(self.done.recv_timeout(Duration::from_secs(5)), "host");
+            annall::done(self.done.recv_timeout(Duration::from_secs(5)), "host");
         }
     }
 
@@ -1259,7 +1253,7 @@ mod tests {
         struct Release(PathBuf);
         impl Drop for Release {
             fn drop(&mut self) {
-                crate::soft::done(std::fs::remove_file(&self.0), "std::fs::remove_file");
+                annall::done(std::fs::remove_file(&self.0), "std::fs::remove_file");
             }
         }
         let release = Release(hold);

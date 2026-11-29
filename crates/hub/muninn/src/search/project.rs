@@ -937,7 +937,7 @@ impl Project {
         };
         if let Some(h) = running {
             h.abort();
-            crate::soft::done(h.await, "project");
+            annall::done(h.await, "project");
         }
         Ok(())
     }
@@ -1120,7 +1120,7 @@ impl Project {
                 return;
             }
             for j in jobs {
-                crate::soft::done(j.await, "project");
+                annall::done(j.await, "project");
             }
         }
     }
@@ -1481,7 +1481,7 @@ impl Inner {
         };
         if let Some(w) = self.watcher() {
             let (w2, k) = (w.clone(), lru.key.clone());
-            crate::soft::done(
+            annall::done(
                 clock::blocking(move || w2.remove_tree(&k)).await,
                 "clock::blocking",
             );
@@ -1497,7 +1497,7 @@ impl Inner {
         }
         self.live(lru.id, |l| l.watched = false);
         if !lru.state.seeding() {
-            crate::soft::done(
+            annall::done(
                 self.store
                     .tree_mark(
                         lru.id,
@@ -1516,7 +1516,7 @@ impl Inner {
         let _one = self.tier1.lock().await;
         if let Some(w) = self.watcher() {
             let (w2, k) = (w.clone(), r.key.clone());
-            crate::soft::done(
+            annall::done(
                 clock::blocking(move || w2.remove_tree(&k)).await,
                 "clock::blocking",
             );

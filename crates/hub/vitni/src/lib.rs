@@ -3,7 +3,7 @@
 //! a write wakes and the `tx` row it gets).  It sits on `eykt` and `stofn`.
 
 pub use eykt::clock;
-pub use stofn::{fsio, soft};
+pub use stofn::fsio;
 
 pub mod coord;
 pub mod kv;

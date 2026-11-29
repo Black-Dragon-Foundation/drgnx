@@ -31,13 +31,13 @@ struct Graph(mpsc::UnboundedSender<(String, Option<RunMeta>)>);
 
 impl RunSink for Graph {
     fn put(&self, meta: &RunMeta) {
-        crate::soft::done(
+        annall::done(
             self.0.send((meta.id.clone(), Some(meta.clone()))),
             "self send",
         );
     }
     fn gone(&self, id: &str) {
-        crate::soft::done(self.0.send((id.to_owned(), None)), "self send");
+        annall::done(self.0.send((id.to_owned(), None)), "self send");
     }
 }
 
@@ -261,7 +261,7 @@ pub async fn serve(
     ) && let Ok(r) = records(front)
     {
         // a keyring unlocked since the hub started: the runs read from now on
-        crate::soft::done(r.unlock().await, "runs_wire");
+        annall::done(r.unlock().await, "runs_wire");
         // what the sessions recorded so far is in the files read
         r.written().await;
     }

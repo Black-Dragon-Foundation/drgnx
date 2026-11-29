@@ -123,7 +123,7 @@ impl Hub {
         let pid = child.id();
         let (tx, ended) = std::sync::mpsc::channel();
         saman::spawn_thread("hub-wait", move || {
-            ratatoskr::soft::done(tx.send(child.wait().unwrap()), "tx send");
+            annall::done(tx.send(child.wait().unwrap()), "tx send");
         })
         .unwrap();
         Hub {
@@ -192,7 +192,7 @@ impl Drop for Hub {
         if self.status.is_none() && self.ended.recv_timeout(FAILED_AFTER).is_err() {
             // it ignored SIGTERM: a failure of its own, and no process is left behind
             unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
-            ratatoskr::soft::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
+            annall::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
         }
     }
 }
@@ -292,7 +292,7 @@ pub fn ping(socket: &Path) -> bool {
     let Ok(stream) = UnixStream::connect(socket) else {
         return false;
     };
-    ratatoskr::soft::done(
+    annall::done(
         stream.set_read_timeout(Some(Duration::from_millis(500))),
         "mod",
     );

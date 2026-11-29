@@ -386,7 +386,7 @@ async fn start_debuggee(spec: Spec) -> villa::Result<draugr::Child> {
     started(child.id());
     if let Some(mut out) = child.take_stdout() {
         crate::clock::spawn("debug:debuggee-stdout", async move {
-            crate::soft::done(
+            annall::done(
                 tokio::io::copy(&mut out, &mut tokio::io::sink()).await,
                 "tokio::io::copy",
             );
@@ -571,7 +571,7 @@ impl Launcher for Blocked {
                         Err(e) => {
                             tracing::debug!(target: "drgnx::debug", "the program was not started: {e}");
                             note(&notes, format!("the program was not started: {e}"));
-                            crate::soft::done(
+                            annall::done(
                                 draugr::Signaller::kill(
                                     &draugr::RealSignaller,
                                     -adapter_pid,
@@ -587,7 +587,7 @@ impl Launcher for Blocked {
                         Err(e) => {
                             tracing::debug!(target: "drgnx::debug", "the program did not start: {e}");
                             note(&notes, format!("the program did not start: {e}"));
-                            crate::soft::done(
+                            annall::done(
                                 draugr::Signaller::kill(
                                     &draugr::RealSignaller,
                                     -adapter_pid,

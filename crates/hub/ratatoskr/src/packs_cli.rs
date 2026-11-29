@@ -201,7 +201,7 @@ pub fn run(cmd: PacksCommand) -> i32 {
         PacksCommand::Pin { repo, commit, src } => {
             return match skald::job::pin(&repo, &commit, &src) {
                 Ok((tree, abi)) => {
-                    crate::soft::out_line(&format!(
+                    annall::out_line(&format!(
                         "(:repo {} :commit {} :tree-sha256 {} :src {})  ; ABI {}",
                         lisp_string(&repo),
                         lisp_string(&commit),
@@ -212,7 +212,7 @@ pub fn run(cmd: PacksCommand) -> i32 {
                     0
                 }
                 Err(e) => {
-                    crate::soft::err_line(&e.to_string());
+                    annall::err_line(&e.to_string());
                     1
                 }
             };
@@ -235,18 +235,18 @@ pub fn run(cmd: PacksCommand) -> i32 {
         match r.manifest {
             Some(m) => claims.add_pack(&m),
             None => {
-                crate::soft::err_line(&format!("{}: not a readable pack", o.display()));
+                annall::err_line(&format!("{}: not a readable pack", o.display()));
                 return 1;
             }
         }
     }
     let report = check_dir(&dir, source, &claims);
     for q in &report.problems {
-        crate::soft::err_line(&format!("{}: {:?}: {}", q.path, q.kind, q.message));
+        annall::err_line(&format!("{}: {:?}: {}", q.path, q.kind, q.message));
     }
     if report.problems.is_empty() {
         let name = report.manifest.map(|m| m.pack).unwrap_or_default();
-        crate::soft::out_line(&format!("{name}: ok"));
+        annall::out_line(&format!("{name}: ok"));
         0
     } else {
         1
@@ -260,13 +260,13 @@ fn load_check(lib: &Path, name: &str, min_abi: u32, queries: &[(String, PathBuf)
         match crate::fsio::read_to_string(path) {
             Ok(t) => texts.push((file.clone(), t)),
             Err(e) => {
-                crate::soft::out_line(&format!("load {file}: {e}"));
+                annall::out_line(&format!("load {file}: {e}"));
                 return 4;
             }
         }
     }
     let r = skald::job::check_library(lib, name, min_abi, &texts);
-    crate::soft::out_line(&(skald::job::check_answer(&r)).to_string());
+    annall::out_line(&(skald::job::check_answer(&r)).to_string());
     match r {
         Ok(_) => 0,
         Err(skald::job::JobError::Abi { .. }) => 2,
@@ -395,11 +395,11 @@ fn sync(plan_path: &Path, out: Option<&Path>) -> i32 {
     match out {
         Some(p) => {
             if let Err(e) = crate::fsio::write(p, &text) {
-                crate::soft::err_line(&format!("{}: {e}", p.display()));
+                annall::err_line(&format!("{}: {e}", p.display()));
                 return 1;
             }
         }
-        None => crate::soft::out_text(&text),
+        None => annall::out_text(&text),
     }
     code
 }
@@ -445,7 +445,7 @@ fn sync_builtin(out: &Path, packs: &[String]) -> i32 {
     match run() {
         Ok(()) => 0,
         Err(e) => {
-            crate::soft::err_line(&format!("packs sync --builtin: {e}"));
+            annall::err_line(&format!("packs sync --builtin: {e}"));
             1
         }
     }
@@ -505,7 +505,7 @@ fn build_builtin(
             ),
         ));
     }
-    crate::soft::done(std::fs::remove_dir_all(staging), "remove_dir_all");
+    annall::done(std::fs::remove_dir_all(staging), "remove_dir_all");
     Ok(rows)
 }
 
@@ -546,14 +546,14 @@ fn install(env: &runstav::paths::Env, packs: &[String]) -> i32 {
     };
     match run() {
         Ok((n, lock)) => {
-            crate::soft::out_line(&format!(
+            annall::out_line(&format!(
                 "installed {n} grammars ({}); the hub parses with them from its next start: ratatoskr stop, then ratatoskr ensure",
                 lock.display()
             ));
             0
         }
         Err(e) => {
-            crate::soft::err_line(&format!("packs install: {e}"));
+            annall::err_line(&format!("packs install: {e}"));
             1
         }
     }

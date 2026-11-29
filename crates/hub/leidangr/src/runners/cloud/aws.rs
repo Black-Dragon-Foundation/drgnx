@@ -1289,8 +1289,8 @@ pub(super) mod tests {
 
     impl Drop for Mock {
         fn drop(&mut self) {
-            crate::soft::done(self.child.kill(), "aws");
-            crate::soft::done(self.child.wait(), "aws");
+            annall::done(self.child.kill(), "aws");
+            annall::done(self.child.wait(), "aws");
         }
     }
 

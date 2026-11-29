@@ -127,15 +127,15 @@ fn check_ignore(root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
     let stdin = child.stdin.take();
     let writer = saman::spawn_thread("ratatoskr:shell", move || {
         if let Some(mut s) = stdin {
-            crate::soft::done(s.write_all(&input), "shell");
+            annall::done(s.write_all(&input), "shell");
         }
     });
     let mut out = Vec::new();
     if let Some(mut s) = child.stdout.take() {
-        crate::soft::done(s.read_to_end(&mut out), "shell");
+        annall::done(s.read_to_end(&mut out), "shell");
     }
-    crate::soft::done(writer.map(|w| w.join()), "shell");
-    crate::soft::done(child.wait(), "shell");
+    annall::done(writer.map(|w| w.join()), "shell");
+    annall::done(child.wait(), "shell");
     out.split(|b| *b == 0)
         .filter(|s| !s.is_empty())
         .map(|s| PathBuf::from(std::ffi::OsStr::from_bytes(s)))
@@ -221,7 +221,7 @@ impl Traces {
                 h.abort();
             }
             if let Some(s) = &st.socket {
-                crate::soft::done(std::fs::remove_file(s), "std::fs::remove_file");
+                annall::done(std::fs::remove_file(s), "std::fs::remove_file");
             }
         }
     }
@@ -238,7 +238,7 @@ impl Traces {
             }
             return;
         }
-        crate::soft::done(
+        annall::done(
             crate::clock::blocking(move || st.apply(TraceEv::StepClosed { step, command, at }))
                 .await,
             "crate::clock::blocking",
@@ -347,7 +347,7 @@ impl SessionTrace {
             (Scope::Step, TraceMode::PerStep) => self.per_step(offer, open),
             (Scope::Tree, TraceMode::Tree) => self.tree(offer),
             _ => {
-                crate::soft::done(offer.skip(), "shell");
+                annall::done(offer.skip(), "shell");
             }
         }
     }
@@ -359,7 +359,7 @@ impl SessionTrace {
         let command = match open {
             Some(c) if command_matches(&offer.hello.command, &c) => c,
             Some(_) => {
-                crate::soft::done(offer.skip(), "shell");
+                annall::done(offer.skip(), "shell");
                 return;
             }
             None => offer.hello.command.clone(),
@@ -372,7 +372,7 @@ impl SessionTrace {
                 tree: false,
                 label: Some(LABEL_BUILD.into()),
             });
-            crate::soft::done(offer.skip(), "shell");
+            annall::done(offer.skip(), "shell");
             return;
         }
         self.apply(TraceEv::Started {

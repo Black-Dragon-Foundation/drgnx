@@ -11,7 +11,7 @@ const RATATOSKR: &str = env!("CARGO_BIN_EXE_ratatoskr");
 fn abi_9(test: &str) -> bool {
     let abi = gleipnir::landlock::kernel_abi();
     if abi < 9 {
-        ratatoskr::soft::err_line(&format!(
+        annall::err_line(&format!(
             "SKIP {test}: the kernel's Landlock ABI is {abi}, the reduced tier needs 9"
         ));
     }

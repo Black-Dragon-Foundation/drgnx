@@ -366,7 +366,7 @@ impl Stages {
         let place = Arc::new(StagePlace::default());
         let p = place.clone();
         crate::clock::spawn("sessions:slow-open", async move {
-            crate::soft::done(
+            annall::done(
                 crate::clock::real_timeout(SLOW_OPEN, std::future::pending::<()>()).await,
                 "crate::clock::real_timeout",
             );
@@ -748,7 +748,7 @@ impl Sessions {
     /// The front, once it is in its `Arc`: a session gets a `search.sock` when `agents.mcp` holds `search`, and
     /// the socket's questions go to the front's search.
     pub fn bind_search(&self, front: &Arc<Front>) {
-        crate::soft::done(self.front.set(Arc::downgrade(front)), "sessions");
+        annall::done(self.front.set(Arc::downgrade(front)), "sessions");
     }
 
     /// Whether a session started now with working folder CWD gets a `search.sock`: the setting holds `search` and the
@@ -1246,7 +1246,7 @@ impl Sessions {
             .chain(live.plugins.clone())
             .collect();
         let dir = live.dir.clone();
-        crate::soft::done(
+        annall::done(
             crate::clock::blocking(move || {
                 socks.iter().for_each(|s| remove_socket(s));
                 remove_dir(&dir);

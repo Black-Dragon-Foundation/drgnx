@@ -48,7 +48,7 @@ impl WorkDb {
     ) -> villa::Result<R> {
         let (reply, answer) = oneshot::channel();
         let job: Job = Box::new(move |c| {
-            crate::soft::done(reply.send(f(c)), "reply send");
+            annall::done(reply.send(f(c)), "reply send");
         });
         self.tx
             .send(job)

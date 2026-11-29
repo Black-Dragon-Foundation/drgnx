@@ -165,7 +165,7 @@ impl Projects {
 
     fn persist(&self, op: DbOp) {
         if let Some(db) = &self.db {
-            crate::soft::done(db.send(op), "project db send");
+            annall::done(db.send(op), "project db send");
         }
     }
 
@@ -180,7 +180,7 @@ impl Projects {
             Ok(())
         });
         if db.send(op).is_ok() {
-            crate::soft::done(rx.await, "project db flush");
+            annall::done(rx.await, "project db flush");
         }
     }
 

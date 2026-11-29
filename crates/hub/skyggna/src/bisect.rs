@@ -258,7 +258,7 @@ impl Stage {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with("slot-") || name == "narrow" {
-                crate::soft::done(std::fs::remove_dir_all(e.path()), "std::fs::remove_dir_all");
+                annall::done(std::fs::remove_dir_all(e.path()), "std::fs::remove_dir_all");
             }
         }
     }
@@ -307,7 +307,7 @@ impl Stage {
         std::fs::create_dir_all(&tmp)
             .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
         let (index, patch) = (tmp.join("index"), tmp.join("patch"));
-        crate::soft::done(std::fs::remove_file(&index), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&index), "std::fs::remove_file");
         let mut text = String::new();
         let mut last: Option<&str> = None;
         for h in hunks {
@@ -330,7 +330,7 @@ impl Stage {
             &p,
         ])?;
         let tree = git(&["write-tree"]);
-        crate::soft::done(std::fs::remove_dir_all(&tmp), "std::fs::remove_dir_all");
+        annall::done(std::fs::remove_dir_all(&tmp), "std::fs::remove_dir_all");
         tree
     }
 }

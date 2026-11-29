@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(spans, st.len, "the buckets tile the file");
         assert_eq!(b.iter().map(|x| x.1).sum::<u32>(), grep_c(&p, &error));
         assert_eq!(b.iter().map(|x| x.2).sum::<u32>(), grep_c(&p, &warning));
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "density-200mb: first part {first:?}, {parts} parts, whole scan {whole:?}"
         ));
         if let Some(first) = first {

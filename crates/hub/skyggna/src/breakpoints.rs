@@ -341,7 +341,7 @@ impl Store {
                     tracing::warn!(target: "drgnx::debug", "breakpoints {}: {e}; kept aside", f.display());
                     let mut aside = f.as_os_str().to_owned();
                     aside.push(".damaged");
-                    crate::soft::done(crate::fsio::rename(f, PathBuf::from(aside)), "crate::fsio::rename");
+                    annall::done(crate::fsio::rename(f, PathBuf::from(aside)), "crate::fsio::rename");
                     Data::default()
                 }),
                 Err(_) => Data::default(),

@@ -201,7 +201,7 @@ impl ToStderr {
         if line.is_empty() {
             return;
         }
-        crate::soft::done(self.to.clone().write_all(&line), "log");
+        annall::done(self.to.clone().write_all(&line), "log");
         if telling && self.dropped.dropped_lines() > dropped {
             self.told.fetch_sub(dropped - told, SeqCst);
         }
@@ -298,7 +298,7 @@ fn prune(dir: &Path) {
     logs.sort();
     let extra = logs.len().saturating_sub(KEEP);
     for old in &logs[..extra] {
-        crate::soft::done(std::fs::remove_file(old), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(old), "std::fs::remove_file");
     }
 }
 

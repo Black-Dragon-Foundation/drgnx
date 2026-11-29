@@ -97,11 +97,11 @@ async fn source_repo(f: &Front, sid: &str) -> Option<PathBuf> {
 /// follows no link).
 async fn remove_tree(repo: Option<PathBuf>, path: &Path) {
     let p = path.to_path_buf();
-    crate::soft::done(
+    annall::done(
         crate::clock::blocking(move || {
             let git = |args: &[&std::ffi::OsStr]| {
                 if let Some(r) = &repo {
-                    crate::soft::done(
+                    annall::done(
                         crate::proc::Command::new("git")
                             .arg("-C")
                             .arg(r)

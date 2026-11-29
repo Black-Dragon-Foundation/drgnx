@@ -20,6 +20,7 @@ sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, 
 huginn = { path = "../../core/huginn", version = "0.1.0" }  # the install migration reads the retired settings.el (`migrate`)
 skipan = { path = "../../std/skipan", version = "0.1.0" }  # the levels, the TOML files and the provenance
 villa.workspace = true
+annall.workspace = true
 saman.workspace = true
 serde.workspace = true
 serde_json.workspace = true

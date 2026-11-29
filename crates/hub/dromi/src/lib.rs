@@ -5,7 +5,7 @@
 
 // the standards crates under the names this code has always used them by
 use eykt::clock;
-use stofn::{fsio, soft};
+use stofn::fsio;
 
 use draugr::PassFd;
 use gleipnir::check::{Check, Ran};
@@ -343,7 +343,7 @@ pub async fn run_probe(prepared: Prepared, timeout: Duration) -> Ran {
             draugr::kill_group(child.id(), draugr::reap::GRACE, &draugr::RealSignaller),
             crate::clock::timeout(Duration::from_secs(7), child.wait())
         );
-        crate::soft::done(waited, "the zombie's wait");
+        annall::done(waited, "the zombie's wait");
     }
     Ran {
         layers: report,
@@ -374,9 +374,9 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 pub fn check_command(args: SandboxCheckArgs) -> i32 {
     let check = check_blocking(args.tier, args.bwrap, CHECK_TIMEOUT);
     if args.json {
-        crate::soft::out_line(&(check_json(&check)).to_string());
+        annall::out_line(&(check_json(&check)).to_string());
     } else {
-        crate::soft::out_line(&(check_text(&check)).to_string());
+        annall::out_line(&(check_text(&check)).to_string());
     }
     i32::from(!check.ok)
 }
@@ -446,14 +446,14 @@ mod run {
             "exit": outcome.exit,
         });
         if let Err(e) = crate::fsio::write(&args.result, format!("{result}\n")) {
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr sandbox run: {}: {e}",
                 args.result.display()
             ));
             return REFUSED;
         }
         if let Some(r) = &outcome.refused {
-            crate::soft::err_line(&format!("ratatoskr sandbox run: refused: {r}"));
+            annall::err_line(&format!("ratatoskr sandbox run: refused: {r}"));
             return REFUSED;
         }
         outcome.exit.unwrap_or(REFUSED)
@@ -551,12 +551,12 @@ mod run {
         if out.refused.is_some() {
             out.exit = refused_start_exit(out.exit);
         }
-        crate::soft::done(
+        annall::done(
             crate::clock::timeout(Duration::from_secs(2), pump).await,
             "crate::clock::timeout",
         );
         let tail = child.stderr_tail();
-        crate::soft::done(annall::raw_err().write_all(tail.as_bytes()), "io::stderr");
+        annall::done(annall::raw_err().write_all(tail.as_bytes()), "io::stderr");
         out
     }
 
@@ -703,7 +703,7 @@ pub fn remove_stubs(scratch: &Path, worktree: &Path) {
         return;
     };
     remove_listed(text.lines(), worktree);
-    crate::soft::done(std::fs::remove_file(list), "std::fs::remove_file");
+    annall::done(std::fs::remove_file(list), "std::fs::remove_file");
 }
 
 /// How many stubs SCRATCH's list names now: a one-shot run in the session's tree (a commit) takes this mark before its
@@ -726,7 +726,7 @@ pub fn remove_stubs_since(scratch: &Path, worktree: &Path, mark: usize) {
     }
     remove_listed(lines[mark..].iter().copied(), worktree);
     let kept: String = lines[..mark].iter().map(|l| format!("{l}\n")).collect();
-    crate::soft::done(
+    annall::done(
         if kept.is_empty() {
             std::fs::remove_file(&list)
         } else {
@@ -763,7 +763,7 @@ pub fn remove_made(list: &Path) {
     if let Some(worktree) = lines.next() {
         remove_listed(lines, Path::new(worktree));
     }
-    crate::soft::done(std::fs::remove_file(list), "std::fs::remove_file");
+    annall::done(std::fs::remove_file(list), "std::fs::remove_file");
 }
 
 /// The stubs LINES name in WORKTREE removed, when still empty and not in the git index.
@@ -786,7 +786,7 @@ fn remove_listed<'a>(lines: impl Iterator<Item = &'a str>, worktree: &Path) {
         if tracked {
             continue;
         }
-        crate::soft::done(
+        annall::done(
             if m.is_file() && m.len() == 0 {
                 std::fs::remove_file(p)
             } else if m.is_dir() {
@@ -851,7 +851,7 @@ pub fn git_access(worktree: &Path) -> Vec<PathBuf> {
     // a repository always has a hooks folder; make it if it is gone, so a hook cannot be added later
     let hooks = g.common.join("hooks");
     if !hooks.exists() {
-        crate::soft::done(std::fs::create_dir(&hooks), "std::fs::create_dir");
+        annall::done(std::fs::create_dir(&hooks), "std::fs::create_dir");
     }
     for dir in [&g.common, &g.gitdir] {
         for n in ["hooks", "config", "config.worktree"] {

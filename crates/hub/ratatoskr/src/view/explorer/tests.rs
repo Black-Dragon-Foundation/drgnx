@@ -585,7 +585,7 @@ fn explorer_watch_relists_open_folders_only() {
     let (joined_tx, joined) = std::sync::mpsc::channel();
     saman::spawn_thread("ratatoskr:tests", move || {
         thread.join().unwrap();
-        crate::soft::done(joined_tx.send(()), "joined_tx send");
+        annall::done(joined_tx.send(()), "joined_tx send");
     })
     .unwrap();
     joined

@@ -448,7 +448,7 @@ impl Budgets {
     /// Tell the consumer of HITS.
     pub fn notify(&self, hits: Vec<Hit>) {
         for h in hits {
-            crate::soft::done(self.0.tx.send(Note::Hit(h)), "tx send");
+            annall::done(self.0.tx.send(Note::Hit(h)), "tx send");
         }
     }
 
@@ -462,7 +462,7 @@ impl Budgets {
                 Err(e) => tracing::warn!("the saved budgets do not read: {e}"),
             }
         }
-        crate::soft::done(self.0.db.set(db), "budget");
+        annall::done(self.0.db.set(db), "budget");
     }
 
     /// Read S back; the number of entries migrated (an old state's per-job `plan` scopes, now `run`).
@@ -992,7 +992,7 @@ impl Budgets {
             return Vec::new();
         };
         let hits = self.spend(&scope, Unit::Usd, amount);
-        crate::soft::done(self.0.tx.send(Note::Usd(job.to_string())), "tx send");
+        annall::done(self.0.tx.send(Note::Usd(job.to_string())), "tx send");
         hits
     }
 
@@ -1382,7 +1382,7 @@ pub async fn raise(f: &dyn Host, c: &Caller, p: BudgetRaiseParams) -> Result<Bud
         Some(by) => held.push(BudgetHeld { id: sid, by }),
         None => {
             // the raise lifts the budget's own hold on a turn running (not the supervisor's, a manager's, ...)
-            crate::soft::done(f.agents().clear_hold(&sid, HoldSource::Budget), "budget");
+            annall::done(f.agents().clear_hold(&sid, HoldSource::Budget), "budget");
             if resume && f.agents().resume_paused(&sid).unwrap_or(false) {
                 resumed.push(sid);
             }
@@ -1491,7 +1491,7 @@ async fn reached_limit(f: &dyn Host, h: &Hit) {
         .collect();
     for sid in &sessions {
         // a session that has exited or is unknown is not paused
-        crate::soft::done(
+        annall::done(
             f.agents().cancel_after_tool(sid, HoldSource::Budget),
             "budget",
         );

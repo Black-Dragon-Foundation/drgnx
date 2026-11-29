@@ -17,8 +17,8 @@ pub struct Mock {
 
 impl Drop for Mock {
     fn drop(&mut self) {
-        crate::soft::done(self.child.kill(), "testmock");
-        crate::soft::done(self.child.wait(), "testmock");
+        annall::done(self.child.kill(), "testmock");
+        annall::done(self.child.wait(), "testmock");
     }
 }
 

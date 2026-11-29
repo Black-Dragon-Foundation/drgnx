@@ -21,7 +21,7 @@ pub mod resolve;
 // the hub's modules these files were written against, from the crates they moved to
 use eykt::clock;
 use hattr as settings;
-use stofn::{fsio, proc, soft};
+use stofn::{fsio, proc};
 
 /// The two names a session's CDP endpoint is given under. The hub sets both; an editor's value for either is dropped.
 pub const ENDPOINT_ENV: [&str; 2] = ["PLAYWRIGHT_MCP_CDP_ENDPOINT", "DRGNX_BROWSER_CDP"];
@@ -150,7 +150,7 @@ pub fn host_main(args: Vec<OsString>) -> i32 {
     #[cfg(not(target_os = "linux"))]
     {
         let _only_when_used_elsewhere = &args;
-        crate::soft::err_line("ratatoskr browser-host: the browser host is Linux only");
+        annall::err_line("ratatoskr browser-host: the browser host is Linux only");
         1
     }
 }
@@ -219,18 +219,18 @@ pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
             let runtime = match saman::Executor::new(1) {
                 Ok(r) => r,
                 Err(e) => {
-                    crate::soft::err_line(&format!("drgnx browser install: no async runtime: {e}"));
+                    annall::err_line(&format!("drgnx browser install: no async runtime: {e}"));
                     return 1;
                 }
             };
             let log = |line: &str| {
                 if !cmd.json {
-                    crate::soft::err_line(line);
+                    annall::err_line(line);
                 }
             };
             match runtime.block_on(install::install(&data, version.as_deref(), &log)) {
                 Ok(done) if cmd.json => {
-                    crate::soft::out_line(&(json!({"ok": true, "installed": done})).to_string());
+                    annall::out_line(&(json!({"ok": true, "installed": done})).to_string());
                     0
                 }
                 Ok(done) => {
@@ -239,7 +239,7 @@ pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
                     } else {
                         "installed"
                     };
-                    crate::soft::out_line(&format!(
+                    annall::out_line(&format!(
                         "{how}: chrome-headless-shell {} (released {}) at {}",
                         done.version,
                         done.released,
@@ -249,11 +249,11 @@ pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
                 }
                 Err(e) => {
                     if cmd.json {
-                        crate::soft::out_line(
+                        annall::out_line(
                             &(json!({"ok": false, "error": e.to_string()})).to_string(),
                         );
                     } else {
-                        crate::soft::err_line(&format!("drgnx browser install: {e}"));
+                        annall::err_line(&format!("drgnx browser install: {e}"));
                     }
                     1
                 }
@@ -283,21 +283,19 @@ pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
                     Ok(f) => (json!(f), json!(null)),
                     Err(n) => (json!(null), json!(n.fix)),
                 };
-                crate::soft::out_line(&(json!({"browser": browser, "fix": fix, "installed": installed, "pinned": pinned})).to_string());
+                annall::out_line(&(json!({"browser": browser, "fix": fix, "installed": installed, "pinned": pinned})).to_string());
             } else {
                 match &found {
-                    Ok(f) => crate::soft::out_line(&format!(
+                    Ok(f) => annall::out_line(&format!(
                         "sessions get: {} ({:?}, {})",
                         f.path.display(),
                         f.kind,
                         f.version.as_deref().unwrap_or("version unknown")
                     )),
-                    Err(n) => {
-                        crate::soft::out_line(&format!("sessions get: no browser; {}", n.fix))
-                    }
+                    Err(n) => annall::out_line(&format!("sessions get: no browser; {}", n.fix)),
                 }
                 for (dir, f) in &downloads {
-                    crate::soft::out_line(&format!(
+                    annall::out_line(&format!(
                         "downloaded: {} (released {}) in {}",
                         f.version,
                         f.released,
@@ -308,7 +306,7 @@ pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
                     let ready = platform
                         .and_then(|k| p.platforms.get(k))
                         .is_some_and(|x| x.sha256.is_some());
-                    crate::soft::out_line(&format!(
+                    annall::out_line(&format!(
                         "pinned: {} (released {}){}",
                         p.version,
                         p.released,

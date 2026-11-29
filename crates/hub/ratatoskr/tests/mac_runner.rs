@@ -76,21 +76,21 @@ impl Drop for Report {
         if !std::thread::panicking() {
             return;
         }
-        ratatoskr::soft::err_line("==== the report of a failed wait");
-        ratatoskr::soft::err_line(&format!("-- the runner: {:?}", self.q.runner("mac")));
+        annall::err_line("==== the report of a failed wait");
+        annall::err_line(&format!("-- the runner: {:?}", self.q.runner("mac")));
         for id in &self.ids {
-            ratatoskr::soft::err_line(&format!("-- {id}: {:?}", self.q.row(id)));
-            ratatoskr::soft::err_line(&format!("-- {id}'s hub log: {}", log(&self.dir, id)));
+            annall::err_line(&format!("-- {id}: {:?}", self.q.row(id)));
+            annall::err_line(&format!("-- {id}'s hub log: {}", log(&self.dir, id)));
         }
         {
             let said = saman::lock(&self.said);
-            ratatoskr::soft::err_line("-- the last of what the links and the queue said:");
+            annall::err_line("-- the last of what the links and the queue said:");
             for s in said.iter().rev().take(60).rev() {
-                ratatoskr::soft::err_line(&format!("   {s}"));
+                annall::err_line(&format!("   {s}"));
             }
         }
         if let Some(root) = &self.root {
-            ratatoskr::soft::err_line(&sh_lossy(&format!(
+            annall::err_line(&sh_lossy(&format!(
                 "cd '{root}' || exit 0; echo '-- the root'; ls -la . run jobs 2>&1; \
                      for d in $(find jobs -mindepth 1 -maxdepth 1 -type d 2>/dev/null); do d=\"$d/\"; \
                        echo \"== $d\"; ls -la \"$d\"; \
@@ -101,7 +101,7 @@ impl Drop for Report {
                      echo '-- processes'; ps -axo pid,ppid,pgid,etime,command | grep -E 'sleipnir|sandbox-exec' | grep -v grep"
             )));
         }
-        ratatoskr::soft::err_line("==== end of the report");
+        annall::err_line("==== end of the report");
     }
 }
 

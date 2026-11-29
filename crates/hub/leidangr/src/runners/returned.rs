@@ -771,7 +771,7 @@ fn apply(
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| kept(format!("git apply: {e}")))?;
-    crate::soft::done(std::fs::remove_file(&file), "std::fs::remove_file");
+    annall::done(std::fs::remove_file(&file), "std::fs::remove_file");
     if !out.status.success() {
         return Err(kept(format!(
             "it doesn't apply: {}",
@@ -791,7 +791,7 @@ fn apply(
             writes.push((rel.to_string_lossy().into_owned(), None, 0));
         }
     }
-    crate::soft::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
+    annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
     let told: Vec<(String, Option<Vec<u8>>)> = writes
         .iter()
         .map(|(p, b, _)| (p.clone(), b.clone()))

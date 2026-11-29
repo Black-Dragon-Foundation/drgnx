@@ -95,15 +95,15 @@ impl Mux {
                 let mut routes = saman::lock(&routes);
                 if head.contains_key("drgnx-close") {
                     if let Some(tx) = routes.remove(&id) {
-                        crate::soft::done(tx.send(None), "tx send");
+                        annall::done(tx.send(None), "tx send");
                     }
                 } else if let Some(tx) = routes.get(&id) {
-                    crate::soft::done(tx.send(Some(body)), "tx send");
+                    annall::done(tx.send(Some(body)), "tx send");
                 }
             }
             // the shim is gone: every connection ends
             for (_, tx) in saman::lock(&routes).drain() {
-                crate::soft::done(tx.send(None), "tx send");
+                annall::done(tx.send(None), "tx send");
             }
         });
         m
@@ -126,7 +126,7 @@ impl Mux {
                     return;
                 }
             }
-            crate::soft::done(mw.shutdown().await, "fork_mux");
+            annall::done(mw.shutdown().await, "fork_mux");
         });
         // the client's messages to the adapter, with the connection's id
         let write = self.write.clone();

@@ -594,6 +594,7 @@ dependencies = [
 name = "bok"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "base64 0.23.1",
  "bytes",
  "draugr",
@@ -1669,6 +1670,7 @@ checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
 name = "einherjar"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "draugr",
  "dromi",
  "eitri",
@@ -1870,6 +1872,7 @@ dependencies = [
 name = "eykt"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "eitri",
  "gleipnir",
  "libc",
@@ -2196,6 +2199,7 @@ dependencies = [
 name = "fylgja"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "dromi",
  "eitri",
  "eykt",
@@ -3443,6 +3447,7 @@ dependencies = [
 name = "hattr"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "eitri",
  "eykt",
  "hrafn",
@@ -4244,6 +4249,7 @@ dependencies = [
 name = "kall"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "eykt",
  "norn",
  "pulldown-cmark",
@@ -4262,6 +4268,7 @@ dependencies = [
 name = "kanna"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "bifrost",
  "bytes",
  "eitri",
@@ -4389,6 +4396,7 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 name = "leidangr"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "aws-credential-types",
  "aws-sigv4",
  "bifrost",
@@ -7547,6 +7555,7 @@ dependencies = [
 name = "spegill"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "bifrost",
  "draugr",
  "eykt",
@@ -7649,6 +7658,7 @@ dependencies = [
 name = "starf"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "eykt",
  "gleipnir",
  "hattr",
@@ -7697,6 +7707,7 @@ dependencies = [
 name = "stjorn"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "brokkr",
  "bytes",
  "dromi",

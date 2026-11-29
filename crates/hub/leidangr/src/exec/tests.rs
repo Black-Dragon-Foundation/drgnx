@@ -1919,10 +1919,10 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
         assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
         assert_eq!(r.get("xalive").unwrap().status, ExecStatus::Running);
     });
-    crate::soft::done(alive.kill(), "tests");
-    crate::soft::done(alive.wait(), "tests");
-    crate::soft::done(keyed.kill(), "tests");
-    crate::soft::done(keyed.wait(), "tests");
+    annall::done(alive.kill(), "tests");
+    annall::done(alive.wait(), "tests");
+    annall::done(keyed.kill(), "tests");
+    annall::done(keyed.wait(), "tests");
 }
 
 /// B3 (Review Focus 4): of two unended jobs, the one with a relay is ended `infra: proxy` with the restart reason and
@@ -1965,8 +1965,8 @@ fn reattach_ends_a_networked_job() {
         );
         assert_eq!(r.get("xplain").unwrap().status, ExecStatus::Running);
     });
-    crate::soft::done(adopted.kill(), "tests");
-    crate::soft::done(adopted.wait(), "tests");
+    annall::done(adopted.kill(), "tests");
+    annall::done(adopted.wait(), "tests");
 }
 
 /// After a restart the queue is put back in the background ([`Runner::restored`]); a job queued under the last hub is
@@ -2775,7 +2775,7 @@ fn paced_guard(root: &Path, more_output: bool) -> Runner {
                     let at = len(&log);
                     // on a blocking thread: the wait is a poll on the log's size, and the runtime keeps running; a job
                     // that exited prints no more (the reading after its last dot would otherwise wait out the 60 s)
-                    crate::soft::done(
+                    annall::done(
                         crate::clock::blocking(move || {
                             skuld::wait_until("the job's next output", 60, || {
                                 (len(&log) > at || exit.exists()).then_some(())
@@ -2900,9 +2900,9 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
                         }
                         let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                         let at = len(&log);
-                        crate::soft::done(
+                        annall::done(
                             crate::clock::blocking(move || {
-                                crate::soft::done(
+                                annall::done(
                                     crate::fsio::write_pipe(&go, "go\n"),
                                     "the job reads the pipe",
                                 );

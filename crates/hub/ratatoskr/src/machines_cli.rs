@@ -115,12 +115,12 @@ pub fn run(env: &Env, cmd: &MachinesCommand) -> i32 {
         Ok(text) => match cmd.params(text.as_deref()) {
             Ok(p) => p,
             Err(e) => {
-                crate::soft::err_line(&format!("ratatoskr machines: {e}"));
+                annall::err_line(&format!("ratatoskr machines: {e}"));
                 return 2;
             }
         },
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr machines: {e}"));
+            annall::err_line(&format!("ratatoskr machines: {e}"));
             return 2;
         }
     };
@@ -132,11 +132,11 @@ pub fn run(env: &Env, cmd: &MachinesCommand) -> i32 {
         .and_then(|mut c| c.call("machines/report", params, CALL))
     {
         Ok(a) => {
-            crate::soft::out_line(&a.to_string());
+            annall::out_line(&a.to_string());
             0
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr machines: {e}"));
+            annall::err_line(&format!("ratatoskr machines: {e}"));
             1
         }
     }

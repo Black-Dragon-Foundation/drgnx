@@ -104,7 +104,7 @@ pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
     let (cfg, platform) = (cfg.clone(), platform.clone());
     saman::spawn_thread("local-runner", move || {
         let rc = serve::run_on(cfg, input, there, |c| platform(c));
-        crate::soft::done(done.send(rc).map_err(|_| "ended"), "the local runner");
+        annall::done(done.send(rc).map_err(|_| "ended"), "the local runner");
     })?;
     let (r, w) = hub.into_split();
     let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));

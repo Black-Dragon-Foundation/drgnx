@@ -539,15 +539,15 @@ async fn next_of(
                 match launcher.child().await {
                     Ok(c) => {
                         t.add(start, c);
-                        crate::soft::done(reply.send(Ok(())), "reply send");
+                        annall::done(reply.send(Ok(())), "reply send");
                     }
                     Err(e) => {
-                        crate::soft::done(reply.send(Err(e)), "reply send");
+                        annall::done(reply.send(Err(e)), "reply send");
                     }
                 }
             }
             Update::RunInTerminal { reply, .. } => {
-                crate::soft::done(
+                annall::done(
                     reply.send(Err(villa::Error::invalid("a fork has no terminal"))),
                     "reply send",
                 );
@@ -747,7 +747,7 @@ impl Drive {
     /// Ends the fork's sessions, children before their root (the program goes with them).
     async fn finish(t: &mut Tree) {
         for s in t.sessions.iter().rev().filter(|s| !s.ended) {
-            crate::soft::done(
+            annall::done(
                 s.handle
                     .op(Op::Stop {
                         kill_debuggee: Some(true),

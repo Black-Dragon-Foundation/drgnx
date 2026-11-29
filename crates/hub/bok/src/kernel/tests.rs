@@ -491,7 +491,7 @@ fn a_start_that_is_dropped_part_way_kills_the_kernel_it_began() {
                 .ok()
         });
         start.abort();
-        crate::soft::done(start.await, "tests");
+        annall::done(start.await, "tests");
         skuld::wait_until("the group to go", 30, || (!group_alive(pid)).then_some(()));
     })
 }

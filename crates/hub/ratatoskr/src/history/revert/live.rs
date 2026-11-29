@@ -221,7 +221,7 @@ impl Live {
             norn::store::CoordDb::spawn(p("work.db")),
         );
         f.settings.open(p("config"), self.fx.runtime.clone());
-        crate::soft::done(
+        annall::done(
             f.dirs.set(crate::graph::StoreDirs {
                 home: p("home"),
                 config: p("config"),

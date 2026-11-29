@@ -1099,7 +1099,7 @@ fn the_cdp_secret_is_never_in_argv_or_logs() {
     // the prepared launch's argv (bwrap's, the helper's): where this host has a full tier to prepare it on
     let helper = crate::helper_at(&std::env::current_exe().unwrap());
     let Ok(sb) = Sandbox::detect(Tier::Full, helper, None) else {
-        crate::soft::err_line("no bubblewrap here: the argv half is the sandbox lane's");
+        annall::err_line("no bubblewrap here: the argv half is the sandbox lane's");
         return;
     };
     // macOS's one backend is Seatbelt, whatever the tier, and the browser is bubblewrap's alone: the launch is

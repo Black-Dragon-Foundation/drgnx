@@ -485,8 +485,8 @@ mod hooks {
                 .map(|i| armed.remove(i))
         };
         if let Some((_, reached, wait)) = armed {
-            crate::soft::done(reached.send(()), "reached send");
-            crate::soft::done(wait.await, "graph");
+            annall::done(reached.send(()), "reached send");
+            annall::done(wait.await, "graph");
         }
     }
 }

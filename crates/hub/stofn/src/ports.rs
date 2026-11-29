@@ -99,7 +99,7 @@ fn lock_dir(dir: &Path) -> villa::Result<()> {
 fn lock(path: &Path) -> Option<File> {
     let f = eitri::open_lock(path, 0o666).ok()?;
     // the umask narrowed the mode: widen it (only ours can be changed, and only ours needs it)
-    crate::soft::done(
+    annall::done(
         f.set_permissions(std::fs::Permissions::from_mode(0o666)),
         "ports",
     );

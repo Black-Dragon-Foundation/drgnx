@@ -259,7 +259,7 @@ struct Other {
 impl Live {
     /// From now on the predictor runs its checks in FRONT.
     pub fn bind(&self, front: &Arc<dyn Host>) {
-        crate::soft::done(self.front.set(Arc::downgrade(front)), "predict");
+        annall::done(self.front.set(Arc::downgrade(front)), "predict");
     }
 
     /// The predictions SESSION is in (an escalation's huddle).
@@ -386,7 +386,7 @@ impl Live {
             match (&job, &o.job) {
                 // both in one plan run: the run's own clash pass cards it, keyed in the job's data
                 (Some(j), Some(k)) if j == k => {
-                    crate::soft::done(
+                    annall::done(
                         crate::runner::tick::clashes(front, j).await,
                         "crate::runner::tick::clashes",
                     );
@@ -416,7 +416,7 @@ impl Live {
             found
         };
         for c in &found {
-            crate::soft::done(card(front, c).await, "card");
+            annall::done(card(front, c).await, "card");
         }
         front.huddles().clashed(front, None, &found);
     }

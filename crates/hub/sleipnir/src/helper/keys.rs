@@ -267,12 +267,12 @@ pub fn serve_hub(l: UnixListener, store: Arc<KeyStore>) {
         for s in l.incoming().flatten() {
             let store = store.clone();
             if let Err(e) = saman::spawn_thread("job-helper-key", move || take_key(s, &store)) {
-                crate::eline!("sleipnir job-helper: a key connection: {e}");
+                annall::eline!("sleipnir job-helper: a key connection: {e}");
             }
         }
     });
     if let Err(e) = accept {
-        crate::eline!("sleipnir job-helper: the key socket: {e}");
+        annall::eline!("sleipnir job-helper: the key socket: {e}");
     }
 }
 
@@ -344,7 +344,7 @@ pub fn answer(store: &KeyStore, dir: &Path, wait: Duration, req: &str) -> Answer
                 &dir.join(KEY_USE),
                 &format!("{}\n", serde_json::json!({"name": name, "at": now_s()})),
             ) {
-                crate::eline!("sleipnir job-helper: the key-use record: {e}");
+                annall::eline!("sleipnir job-helper: the key-use record: {e}");
             }
             Answer::Key(l)
         }
@@ -355,7 +355,7 @@ pub fn answer(store: &KeyStore, dir: &Path, wait: Duration, req: &str) -> Answer
         Err(Miss::TimedOut) => {
             // recorded first: by the time drgnx-key exits 75, the record that classifies it is there
             if let Err(e) = append(&dir.join(KEY_TIMEOUT), &format!("{name}\n")) {
-                crate::eline!("sleipnir job-helper: the key-timeout record: {e}");
+                annall::eline!("sleipnir job-helper: the key-timeout record: {e}");
             }
             Answer::Text(keyline::TIMEOUT.to_vec())
         }

@@ -208,7 +208,7 @@ pub fn set_partition(manager: &Path, slice: &str, said: &AtomicBool) -> Partitio
         Partition::Member
     };
     if p != Partition::Isolated && !said.swap(true, Ordering::Relaxed) {
-        crate::eline!(
+        annall::eline!(
             "sleipnir: the timing slice {slice} is a {} partition, not isolated: the island has its CPUs, and the 
              scheduler may still balance across it",
             if p == Partition::Root { "root" } else { "plain member (AllowedCPUs only)" }

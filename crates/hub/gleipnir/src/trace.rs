@@ -338,13 +338,13 @@ fn unsupported() -> io::Error {
 /// listener installed but not handed over: 125).
 pub fn wrapper_main(args: Vec<OsString>) -> i32 {
     let [_, cmd] = args.as_slice() else {
-        crate::say(&format!("usage: {WRAPPER_NAME} COMMAND"));
+        annall::err_line(&format!("usage: {WRAPPER_NAME} COMMAND"));
         return 2;
     };
     if let (Some(sock), Some(text)) = (std::env::var_os(SOCK_ENV), cmd.to_str())
         && let Offered::Lost(why) = offer(Path::new(&sock), Scope::Step, text)
     {
-        crate::say(&format!("{WRAPPER_NAME}: {why}"));
+        annall::err_line(&format!("{WRAPPER_NAME}: {why}"));
         return 125;
     }
     // the traced command is the process itself, with the environment the step had
@@ -363,7 +363,7 @@ pub fn wrapper_main(args: Vec<OsString>) -> i32 {
     if e.kind() == io::ErrorKind::NotFound {
         e = run("/bin/bash");
     }
-    crate::say(&format!("{WRAPPER_NAME}: cannot run bash: {e}"));
+    annall::err_line(&format!("{WRAPPER_NAME}: cannot run bash: {e}"));
     if e.kind() == io::ErrorKind::NotFound {
         127
     } else {

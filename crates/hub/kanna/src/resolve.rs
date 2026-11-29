@@ -193,8 +193,8 @@ fn version_output(program: &Path) -> Option<String> {
                 stund::real::sleep_blocking(Duration::from_millis(20));
             }
             _ => {
-                crate::soft::done(child.kill(), "resolve");
-                crate::soft::done(child.wait(), "resolve");
+                annall::done(child.kill(), "resolve");
+                annall::done(child.wait(), "resolve");
                 return None;
             }
         }

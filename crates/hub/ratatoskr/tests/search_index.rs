@@ -106,7 +106,7 @@ impl Worker {
                     return;
                 }
             }
-            ratatoskr::soft::done(tx.send(None), "tx send");
+            annall::done(tx.send(None), "tx send");
         })
         .unwrap();
         Worker {
@@ -134,7 +134,7 @@ impl Worker {
         let mut child = self.child.take().unwrap();
         let (tx, rx) = channel();
         saman::spawn_thread("search-index-wait", move || {
-            ratatoskr::soft::done(tx.send(child.wait()), "tx send");
+            annall::done(tx.send(child.wait()), "tx send");
         })
         .unwrap();
         rx.recv_timeout(BOUND)
@@ -146,8 +146,8 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         if let Some(c) = self.child.as_mut() {
-            ratatoskr::soft::done(c.kill(), "search_index");
-            ratatoskr::soft::done(c.wait(), "search_index");
+            annall::done(c.kill(), "search_index");
+            annall::done(c.wait(), "search_index");
         }
     }
 }

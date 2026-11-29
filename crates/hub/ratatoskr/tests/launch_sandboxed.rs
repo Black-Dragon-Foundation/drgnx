@@ -131,7 +131,7 @@ fn reduced() -> Tier {
     if abi >= 9 {
         Tier::Reduced
     } else {
-        ratatoskr::soft::err_line(&format!(
+        annall::err_line(&format!(
             "the kernel's Landlock ABI is {abi}, below the reduced tier's 9: this row runs on the full tier"
         ));
         Tier::Full
@@ -336,10 +336,10 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
         (status.code().unwrap_or(-1), child.stderr_tail())
     });
     drop(c);
-    ratatoskr::soft::done(hub.kill(), "launch_sandboxed");
-    ratatoskr::soft::done(hub.wait(), "launch_sandboxed");
-    ratatoskr::soft::done(llm.kill(), "launch_sandboxed");
-    ratatoskr::soft::done(llm.wait(), "launch_sandboxed");
+    annall::done(hub.kill(), "launch_sandboxed");
+    annall::done(hub.wait(), "launch_sandboxed");
+    annall::done(llm.kill(), "launch_sandboxed");
+    annall::done(llm.wait(), "launch_sandboxed");
     assert_eq!(code, 0, "the gateway was not reached: {tail}");
     assert!(
         ratatoskr::fsio::read_to_string(&log).is_ok_and(|t| t.contains("\"request\"")),
@@ -444,8 +444,8 @@ fn hub_socket_identifies_its_session() {
         (status.code().unwrap_or(-1), child.stderr_tail())
     });
     drop(c);
-    ratatoskr::soft::done(hub.kill(), "launch_sandboxed");
-    ratatoskr::soft::done(hub.wait(), "launch_sandboxed");
+    annall::done(hub.kill(), "launch_sandboxed");
+    annall::done(hub.wait(), "launch_sandboxed");
     let said = ratatoskr::fsio::read_to_string(&out).unwrap_or_default();
     assert_eq!(code, 0, "the child: {said} {tail}");
     let line = |tag: &str| -> serde_json::Value {
@@ -502,8 +502,8 @@ fn a_session_reaches_its_provider_through_the_proxy() {
         drop(net);
         (status.code().unwrap_or(-1), tail)
     });
-    ratatoskr::soft::done(llm.kill(), "launch_sandboxed");
-    ratatoskr::soft::done(llm.wait(), "launch_sandboxed");
+    annall::done(llm.kill(), "launch_sandboxed");
+    annall::done(llm.wait(), "launch_sandboxed");
     assert_eq!(code.0, 0, "the provider was not reached: {}", code.1);
     assert!(
         ratatoskr::fsio::read_to_string(&log).is_ok_and(|t| t.contains("\"request\"")),

@@ -75,7 +75,7 @@ impl Ignore {
         let mut search = Search::default();
         let text = lines.join("\n");
         // an in-memory buffer cannot fail to read
-        crate::soft::done(
+        annall::done(
             search.add_patterns_buffer(text.as_bytes(), RECORDS_TOML, None, Parse::default()),
             "ignore patterns",
         );
@@ -137,7 +137,7 @@ fn read_opt(file: &Path) -> villa::Result<Option<Vec<u8>>> {
 fn search_of(bytes: &[u8], file: PathBuf, base: Option<&Path>) -> Search {
     let mut s = Search::default();
     // an in-memory buffer cannot fail to read
-    crate::soft::done(
+    annall::done(
         s.add_patterns_buffer(bytes, file, base, Parse::default()),
         "git ignore patterns",
     );

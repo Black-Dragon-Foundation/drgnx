@@ -1444,11 +1444,11 @@ fn answer_read(resp: hermod::Responder<ReadTextFileResponse>, got: Result<String
             if let Ok(r) =
                 serde_json::from_value::<ReadTextFileResponse>(json!({"content": content}))
             {
-                crate::soft::done(resp.respond(r), "session");
+                annall::done(resp.respond(r), "session");
             }
         }
         Err(m) => {
-            crate::soft::done(resp.fail(-32602, &m), "session");
+            annall::done(resp.fail(-32602, &m), "session");
         }
     }
 }
@@ -1579,7 +1579,7 @@ async fn spawn_spec(
     // the lock's files where the sandbox would show them; Codex's /etc ones have no place outside a sandbox
     for (path, bytes) in plan.ro_files.iter().filter(|(p, _)| !p.starts_with("/etc")) {
         if let Some(d) = path.parent() {
-            crate::soft::done(std::fs::create_dir_all(d), "std::fs::create_dir_all");
+            annall::done(std::fs::create_dir_all(d), "std::fs::create_dir_all");
         }
         crate::fsio::write(path, bytes)
             .map_err(|e| internal(format!("{}: {e}", path.display())))?;
@@ -1598,7 +1598,7 @@ async fn spawn_spec(
             .map_err(|e| internal(format!("session dir: {e}")))?;
         let link = run.join(gleipnir::trace::WRAPPER_NAME);
         let exe = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
-        crate::soft::done(std::fs::remove_file(&link), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&link), "std::fs::remove_file");
         std::os::unix::fs::symlink(&exe, &link)
             .map_err(|e| internal(format!("{}: {e}", link.display())))?;
         pairs.push(("CLAUDE_CODE_SHELL_PREFIX".into(), link.into()));
@@ -2309,7 +2309,7 @@ async fn launch_once(
     )
     .await;
     if out.is_err() && opened {
-        crate::soft::done(front.mcp().close(sid).await, "session");
+        annall::done(front.mcp().close(sid).await, "session");
     }
     out
 }
@@ -2779,7 +2779,7 @@ async fn restart_manager_from_graph(hub: &super::Hub, front: &dyn Host, row: &Ro
     front.mcp().mark_manager(&row.0);
     let first = crate::manager::restart_prompt(front, &row.0).await;
     // an open socket from before has the plain tool list
-    crate::soft::done(front.mcp().close(&row.0).await, "session");
+    annall::done(front.mcp().close(&row.0).await, "session");
     resume_row_with(hub, front, row.clone(), Some(first)).await
 }
 
@@ -2801,7 +2801,7 @@ pub async fn rotate(hub: &super::Hub, front: &dyn Host, sid: &str, first: String
 pub async fn close_for_swap(front: &dyn Host, old: &Session) {
     old.close_now().await;
     gateway_gone(front, &old.id).await;
-    crate::soft::done(front.mcp().close(&old.id).await, "session");
+    annall::done(front.mcp().close(&old.id).await, "session");
 }
 
 /// Session SID's recorded role is now ROLE (the user made it a manager).
@@ -3630,7 +3630,7 @@ pub async fn write_steps(
                 step,
             };
             sink.editors.broadcast("agent-step", json!(ev));
-            crate::soft::done(sink.bus.send(ev), "bus send");
+            annall::done(sink.bus.send(ev), "bus send");
         }
     }
     // no more rows will come: whoever waits for one stops waiting
@@ -4033,7 +4033,7 @@ impl Session {
             self.flow.sent.fetch_add(1, Ordering::SeqCst);
             // counted before the call is let go, so the hold never lapses between the call's end and the step's claim
             flight.sent.fetch_add(1, Ordering::SeqCst);
-            crate::soft::done(self.steps.send(c), "steps send");
+            annall::done(self.steps.send(c), "steps send");
         }
         flight.call.store(call, Ordering::SeqCst);
     }
@@ -4042,7 +4042,7 @@ impl Session {
     pub async fn steps_written(&self) {
         self.drain_steps();
         let target = self.flow.sent.load(Ordering::SeqCst);
-        crate::soft::done(
+        annall::done(
             self.flow
                 .written
                 .subscribe()
@@ -4123,7 +4123,7 @@ impl Session {
             match e {
                 TurnEffect::StartTurn { turn, item } => self.start_turn(turn, item),
                 TurnEffect::CancelTurn => {
-                    crate::soft::done(self.conn.cancel(&self.acp), "session");
+                    annall::done(self.conn.cancel(&self.acp), "session");
                 }
                 TurnEffect::ArmStopDeadline { turn } => self.stop_deadline(turn),
                 TurnEffect::EndTurn { waiting: true, .. } => self.close_when_idle(),
@@ -4631,11 +4631,11 @@ impl Session {
                             if let Ok(r) = serde_json::from_value::<ReadTextFileResponse>(
                                 json!({"content": content}),
                             ) {
-                                crate::soft::done(resp.respond(r), "session");
+                                annall::done(resp.respond(r), "session");
                             }
                         }
                         Err(m) => {
-                            crate::soft::done(resp.fail(-32602, &m), "session");
+                            annall::done(resp.fail(-32602, &m), "session");
                         }
                     }
                 }
@@ -4660,11 +4660,11 @@ impl Session {
                                     if let Ok(ok) =
                                         serde_json::from_value::<WriteTextFileResponse>(json!({}))
                                     {
-                                        crate::soft::done(resp.respond(ok), "session");
+                                        annall::done(resp.respond(ok), "session");
                                     }
                                 }
                                 Err(m) => {
-                                    crate::soft::done(resp.fail(-32602, &m), "session");
+                                    annall::done(resp.fail(-32602, &m), "session");
                                 }
                             }
                         });
@@ -4679,11 +4679,11 @@ impl Session {
                                 if let Ok(r) =
                                     serde_json::from_value::<WriteTextFileResponse>(json!({}))
                                 {
-                                    crate::soft::done(resp.respond(r), "session");
+                                    annall::done(resp.respond(r), "session");
                                 }
                             }
                             Err((code, m)) => {
-                                crate::soft::done(resp.fail(code, &m), "session");
+                                annall::done(resp.fail(code, &m), "session");
                             }
                         }
                     });
@@ -5042,7 +5042,7 @@ impl Session {
         };
         let name = g.id.strip_prefix("always:").unwrap_or(&g.id).to_owned();
         let meta = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "agents/grants");
-        crate::soft::done(
+        annall::done(
             self.writer
                 .db
                 .write(meta, move |tx| {
@@ -5634,7 +5634,7 @@ impl Session {
                         .map_err(|e| e.to_string())?
                         .map(|r| r.id),
                 };
-                crate::soft::done(self.project.set(p.clone()), "session");
+                annall::done(self.project.set(p.clone()), "session");
                 p
             }
         };
@@ -5919,7 +5919,7 @@ impl Session {
         self.persist_queue();
         // landed before the session that follows (a rewind's, a rotation's) reads them
         self.disk.written().await;
-        crate::soft::done(self.conn.close_session(&self.acp).await, "session");
+        annall::done(self.conn.close_session(&self.acp).await, "session");
         draugr::kill_group(self.conn.pid(), STOP_GRACE, &draugr::RealSignaller).await;
     }
 
@@ -6388,7 +6388,7 @@ impl Session {
         self.withdraw_cards(cards).await;
         // a message the store gave this session and that never ran waits in the store again, for its next session
         super::deliver::put_back(&self.writer, &dropped).await;
-        crate::soft::done(self.conn.cancel(&self.acp), "session");
+        annall::done(self.conn.cancel(&self.acp), "session");
         let grace = if kill { Duration::ZERO } else { STOP_GRACE };
         draugr::kill_group(self.conn.pid(), grace, &draugr::RealSignaller).await;
         // the session is gone for good (its runtime.db rows go next): so is what a manager delegated to it
@@ -6522,7 +6522,7 @@ impl Session {
             Err(e) => Err(e),
         };
         // the reader task ends the turn, after the updates the agent sent before its answer
-        crate::soft::done(self.done.send(TurnEnd(turn, out)), "done send");
+        annall::done(self.done.send(TurnEnd(turn, out)), "done send");
     }
 
     fn finish_turn(self: &Arc<Self>, end: TurnEnd) {
@@ -6846,7 +6846,7 @@ fn reply(resp: hermod::Responder<RequestPermissionResponse>, option: Option<Stri
         None => json!({"outcome": {"outcome": "cancelled"}}),
     };
     if let Ok(r) = serde_json::from_value::<RequestPermissionResponse>(outcome) {
-        crate::soft::done(resp.respond(r), "session");
+        annall::done(resp.respond(r), "session");
     }
 }
 
@@ -6999,7 +6999,7 @@ pub async fn stop(f: &dyn Host, _: &Caller, p: ById) -> Result<bool, Error> {
     let r = f.agent_hub().stop(p.id.as_str()).await;
     if r.is_ok() && ends {
         gateway_gone(f, p.id.as_str()).await;
-        crate::soft::done(f.mcp().close(p.id.as_str()).await, "session");
+        annall::done(f.mcp().close(p.id.as_str()).await, "session");
         asks_gone(f, p.id.as_str());
     }
     r
@@ -7112,7 +7112,7 @@ pub async fn kill(f: &dyn Host, _: &Caller, p: ById) -> Result<bool, Error> {
         gateway_gone(f, p.id.as_str()).await;
         asks_gone(f, p.id.as_str());
     }
-    crate::soft::done(f.mcp().close(p.id.as_str()).await, "session");
+    annall::done(f.mcp().close(p.id.as_str()).await, "session");
     r
 }
 
@@ -7145,7 +7145,7 @@ pub async fn gateway_gone(f: &dyn Host, sid: &str) {
         f.budgets().unbind_job(&j);
     }
     if let Some(t) = f.agent_hub().take_gateway(sid) {
-        crate::soft::done(f.unregister_gateway(&t).await, "session");
+        annall::done(f.unregister_gateway(&t).await, "session");
     }
 }
 

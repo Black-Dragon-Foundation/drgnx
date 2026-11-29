@@ -169,14 +169,14 @@ pub fn containers(prefix: &str, hub: &str) -> serde_json::Value {
     let out = match out {
         Ok(o) if o.status.success() => o,
         Ok(o) => {
-            crate::eline!(
+            annall::eline!(
                 "sleipnir serve: podman ps: {}",
                 String::from_utf8_lossy(&o.stderr).trim()
             );
             return serde_json::Value::Null;
         }
         Err(e) => {
-            crate::eline!("sleipnir serve: podman ps: {e}");
+            annall::eline!("sleipnir serve: podman ps: {e}");
             return serde_json::Value::Null;
         }
     };
@@ -279,7 +279,7 @@ pub fn apply(root: &Path, plan: &[Remove]) {
             }
         };
         if let Err(e) = done {
-            crate::eline!("sleipnir serve: cleanup {r:?}: {e}");
+            annall::eline!("sleipnir serve: cleanup {r:?}: {e}");
         }
     }
 }

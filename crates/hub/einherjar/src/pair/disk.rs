@@ -172,7 +172,7 @@ fn folders(
 /// The folders MADE removed again, deepest first.
 fn unmake(made: Vec<(OwnedFd, Vec<u8>)>) {
     for (parent, name) in made.into_iter().rev() {
-        crate::soft::done(
+        annall::done(
             rustix::fs::unlinkat(parent.as_fd(), OsStr::from_bytes(&name), AtFlags::REMOVEDIR),
             "rustix::fs::unlinkat",
         );
@@ -396,7 +396,7 @@ pub fn replace(
                 .map_err(|e| io(&real.display().to_string(), e))
         })();
         if rest.is_err() {
-            crate::soft::done(
+            annall::done(
                 rustix::fs::unlinkat(parent.as_fd(), tmp.as_str(), AtFlags::empty()),
                 "rustix::fs::unlinkat",
             );

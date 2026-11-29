@@ -181,7 +181,7 @@ impl Launch for Sandboxed {
                         &draugr::RealSignaller,
                     ));
                     let mut c = saman::lock(&ender);
-                    crate::soft::done(
+                    annall::done(
                         runtime().block_on(async {
                             crate::clock::timeout(Duration::from_secs(5), c.wait()).await
                         }),
@@ -308,7 +308,7 @@ pub mod fixture {
             let (req_r, req_w) = std::io::pipe().map_err(|e| e.to_string())?;
             let (rep_r, rep_w) = std::io::pipe().map_err(|e| e.to_string())?;
             let (lib, grammar, sha) = (s.lib.clone(), s.grammar.clone(), s.sha256.clone());
-            crate::soft::done(
+            annall::done(
                 saman::spawn_thread("ratatoskr:parse_worker", move || {
                     let (mut r, mut w) = (req_r, rep_w);
                     serve(&lib, &grammar, &sha, &mut r, &mut w);

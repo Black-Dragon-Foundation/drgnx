@@ -187,14 +187,14 @@ pub fn run(env: &Env, cmd: SettingsCommand) -> i32 {
     match Client::user(env, Duration::from_secs(5)).and_then(|mut c| c.call(method, params, CALL)) {
         Ok(a) => {
             if cmd.json {
-                crate::soft::out_line(&a.to_string());
+                annall::out_line(&a.to_string());
             } else {
-                crate::soft::out_line(&text(&cmd.sub, &a));
+                annall::out_line(&text(&cmd.sub, &a));
             }
             0
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr settings: {e}"));
+            annall::err_line(&format!("ratatoskr settings: {e}"));
             1
         }
     }

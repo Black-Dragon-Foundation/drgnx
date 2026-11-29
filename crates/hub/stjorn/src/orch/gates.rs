@@ -294,7 +294,7 @@ async fn start_claimed(
                 key: (key.to_owned(), rerun.selector.clone()),
                 worktree,
             };
-            crate::soft::done(
+            annall::done(
                 crate::clock::blocking(move || cleanup(&run)).await,
                 "crate::clock::blocking",
             );

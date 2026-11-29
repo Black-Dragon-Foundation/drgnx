@@ -145,14 +145,14 @@ pub fn run(env: &Env, cmd: OutsideCommand) -> i32 {
     match Client::user(env, Duration::from_secs(5)).and_then(|mut c| c.call(method, params, CALL)) {
         Ok(a) => {
             if cmd.json {
-                crate::soft::out_line(&a.to_string());
+                annall::out_line(&a.to_string());
             } else {
-                crate::soft::out_line(&(text(&cmd.sub, &a)).to_string());
+                annall::out_line(&(text(&cmd.sub, &a)).to_string());
             }
             i32::from(matches!(cmd.sub, Sub::Unbind(_)) && a != json!(true))
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr outside: {e}"));
+            annall::err_line(&format!("ratatoskr outside: {e}"));
             1
         }
     }

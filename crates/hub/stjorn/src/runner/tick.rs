@@ -662,7 +662,7 @@ async fn branch_tip(repo: &Path, name: &str) -> String {
     if let Ok(sha) = git(repo, &["rev-parse", "--verify", "-q", name]).await {
         return sha;
     }
-    crate::soft::done(git(repo, &["branch", name, "HEAD"]).await, "git");
+    annall::done(git(repo, &["branch", name, "HEAD"]).await, "git");
     git(repo, &["rev-parse", "--verify", "-q", name])
         .await
         .unwrap_or_else(|_| name.to_owned())

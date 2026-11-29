@@ -1060,7 +1060,7 @@ pub fn run(env: &Env, cmd: DoorCommand) -> i32 {
     let mut client = match Client::user(env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr: {e}"));
+            annall::err_line(&format!("ratatoskr: {e}"));
             return 1;
         }
     };
@@ -1068,14 +1068,14 @@ pub fn run(env: &Env, cmd: DoorCommand) -> i32 {
     match execute(&cmd.sub, &mut call) {
         Ok((text, answer, ok)) => {
             if cmd.json {
-                crate::soft::out_line(&answer.to_string());
+                annall::out_line(&answer.to_string());
             } else {
-                crate::soft::out_text(&text);
+                annall::out_text(&text);
             }
             i32::from(!ok)
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr: {e}"));
+            annall::err_line(&format!("ratatoskr: {e}"));
             1
         }
     }

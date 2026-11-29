@@ -782,7 +782,7 @@ pub fn apply(changes: &[Change]) -> villa::Result<()> {
                         .file_name()
                         .is_some_and(|n| n.to_string_lossy().starts_with("drgnx"))
                 {
-                    crate::soft::done(std::fs::remove_dir(dir), "an emptied drgnx folder");
+                    annall::done(std::fs::remove_dir(dir), "an emptied drgnx folder");
                 }
             }
         }

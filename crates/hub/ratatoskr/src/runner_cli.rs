@@ -1037,7 +1037,7 @@ fn top(env: &Env, name: Option<String>, every_ms: u64) -> i32 {
         return hub;
     }
     let fail = |e: villa::Error| {
-        crate::soft::err_line(&format!("ratatoskr runner: {e}"));
+        annall::err_line(&format!("ratatoskr runner: {e}"));
         1
     };
     let mut c = match Client::user(env, Duration::from_secs(5)) {
@@ -1104,7 +1104,7 @@ fn top(env: &Env, name: Option<String>, every_ms: u64) -> i32 {
             let newest = seen.values().copied().max().unwrap_or(0);
             let keep = (every_ms * 5).max(3000);
             latest.retain(|k, _| newest.saturating_sub(seen.get(k).copied().unwrap_or(0)) <= keep);
-            crate::soft::out_text(&format!("\x1b[2J\x1b[H{}", format_top(&name, &latest)));
+            annall::out_text(&format!("\x1b[2J\x1b[H{}", format_top(&name, &latest)));
         }
     }
 }
@@ -1144,7 +1144,7 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
         ),
         RunnerCommand::Remove { name, yes } => {
             if !yes {
-                crate::soft::out_text(&remove_note(&name));
+                annall::out_text(&remove_note(&name));
                 return 0;
             }
             (
@@ -1156,7 +1156,7 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
         }
         RunnerCommand::CloudOff { yes } => {
             if !yes {
-                crate::soft::out_text(&cloud_off_note());
+                annall::out_text(&cloud_off_note());
                 return 0;
             }
             ("runners/cloud/off", json!({}), ADD, true)
@@ -1166,7 +1166,7 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
             regions,
             sizes,
         } => {
-            crate::soft::out_line(
+            annall::out_line(
                 &(crate::runners::cloud::aws::policy_for(&hub, &regions, &sizes)).to_string(),
             );
             return 0;
@@ -1176,7 +1176,7 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
             project,
             member,
         } => {
-            crate::soft::out_text(&setup_gcp_text(&hub, &project, member.as_deref()));
+            annall::out_text(&setup_gcp_text(&hub, &project, member.as_deref()));
             return 0;
         }
     };
@@ -1202,12 +1202,12 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
                             .collect()
                     })
                     .unwrap_or_default();
-                crate::soft::out_text(&format!("{}\n", rows.join("\n")));
+                annall::out_text(&format!("{}\n", rows.join("\n")));
                 return 0;
             }
             // `add` and `profile` answer the runner: its lack of room is said plainly, not only in the JSON
             if let Some(why) = a["no_room"].as_str() {
-                crate::soft::err_line(&(wrap(why, 0).join("\n")).to_string());
+                annall::err_line(&(wrap(why, 0).join("\n")).to_string());
             }
             if json_out
                 || !matches!(
@@ -1215,18 +1215,18 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
                     "runners/list" | "runners/disk" | "runners/telemetry/range"
                 )
             {
-                crate::soft::out_line(&a.to_string());
+                annall::out_line(&a.to_string());
             } else if method == "runners/telemetry/range" {
-                crate::soft::out_text(&format_history(&a));
+                annall::out_text(&format_history(&a));
             } else if method == "runners/disk" {
-                crate::soft::out_text(&format_disk(&a));
+                annall::out_text(&format_disk(&a));
             } else {
-                crate::soft::out_text(&format_list(&a));
+                annall::out_text(&format_list(&a));
             }
             0
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr runner: {e}"));
+            annall::err_line(&format!("ratatoskr runner: {e}"));
             1
         }
     }

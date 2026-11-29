@@ -177,7 +177,7 @@ pub fn write_private(file: &Path, text: &str) -> io::Result<()> {
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
-    crate::soft::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     let written = (|| {
         let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text.as_bytes())?;
@@ -185,7 +185,7 @@ pub fn write_private(file: &Path, text: &str) -> io::Result<()> {
         crate::fsio::rename(&tmp, file)
     })();
     if written.is_err() {
-        crate::soft::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     }
     written
 }
@@ -379,7 +379,7 @@ fn start(env: &Env, socket: &Path, exe: &Path) -> villa::Result<Option<std::proc
             match launchd_start(&RealLaunchctl(prog), env.uid, &label(&h), &plist, changed)? {
                 Launched::Started => Ok(None),
                 Launched::NoDomain => {
-                    crate::soft::err_line(&format!(
+                    annall::err_line(&format!(
                         "ratatoskr ensure: no gui/{} launchd domain (an SSH session?): the hub detaches itself and is not restarted on a crash",
                         env.uid
                     ));
@@ -391,7 +391,7 @@ fn start(env: &Env, socket: &Path, exe: &Path) -> villa::Result<Option<std::proc
         }
         Mode::SelfDetach(why) => {
             if let Some(why) = why {
-                crate::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "ratatoskr ensure: {why}: the hub detaches itself and is not restarted on a crash"
                 ));
             }
@@ -438,13 +438,13 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
     let socket = paths::socket_path(env);
     // a socket directory that is not this user's private one: nothing there is trusted, and no hub could start there
     if let Some(why) = client::refused(&socket) {
-        crate::soft::err_line(&format!("ratatoskr ensure: {why}"));
+        annall::err_line(&format!("ratatoskr ensure: {why}"));
         return 1;
     }
     // a Lisp hub from before Ratatoskr serves here, answering a ping or not: said as `serve` says it (review M1)
     let lock_path = paths::lock_path(&socket);
     if let Some((pid, lock::LispLock::Respect)) = lock::lisp_dir(&lock_path, &lock::System) {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "ratatoskr ensure: {} (pid {})",
             lock::LISP_HUB_SERVES,
             pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
@@ -453,7 +453,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
     }
     if client::ping(&socket, Duration::from_secs(1)).is_some() {
         if say {
-            crate::soft::out_line(&(socket.display()).to_string());
+            annall::out_line(&(socket.display()).to_string());
         }
         return 0;
     }
@@ -461,7 +461,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
     // a hub that has stopped serving still writes its store's queue under the lock: no second hub starts on that store
     // until it has ended (a killed one releases the lock at once)
     if let Some(pid) = ending(&lock_path, deadline) {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "ratatoskr ensure: a hub is ending here (pid {}): it still writes its store; try again once it has ended",
             pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
         ));
@@ -470,14 +470,14 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
     let exe = match crate::idle::resolve_exe() {
         Ok(e) => e,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr ensure: cannot find its own path: {e}"));
+            annall::err_line(&format!("ratatoskr ensure: cannot find its own path: {e}"));
             return 1;
         }
     };
     let mut child = match start(env, &socket, exe) {
         Ok(c) => c,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr ensure: cannot start a hub: {e}"));
+            annall::err_line(&format!("ratatoskr ensure: cannot start a hub: {e}"));
             return 1;
         }
     };
@@ -485,7 +485,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
     loop {
         if client::ping(&socket, Duration::from_secs(1)).is_some() {
             if say {
-                crate::soft::out_line(&(socket.display()).to_string());
+                annall::out_line(&(socket.display()).to_string());
             }
             return 0;
         }
@@ -513,7 +513,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
             paths::state_dir(env).display()
         ),
     };
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "ratatoskr ensure: the hub did not answer within {} s: {why}",
         timeout.as_secs()
     ));
@@ -589,11 +589,11 @@ pub fn stop(env: &Env, timeout: Duration) -> i32 {
     match lock::holder(&lock_path, &lock::System) {
         // a refused directory says why itself
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            crate::soft::err_line(&format!("ratatoskr stop: {e}"));
+            annall::err_line(&format!("ratatoskr stop: {e}"));
             1
         }
         Err(e) => {
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr stop: cannot look at {}: {e}",
                 lock_path.display()
             ));
@@ -601,7 +601,7 @@ pub fn stop(env: &Env, timeout: Duration) -> i32 {
         }
         // nothing holds it: no signal at all, whatever pid a stale file names
         Ok(Holder::Nobody) => {
-            crate::soft::out_line("not running");
+            annall::out_line("not running");
             0
         }
         Ok(Holder::Lisp { pid }) => stop_lisp(&socket, &lock_path, pid, timeout),
@@ -625,12 +625,12 @@ fn stop_ratatoskr(
     let asked = Client::user_at(socket, Duration::from_secs(5))
         .and_then(|mut c| c.call("shutdown", json!({}), Duration::from_secs(5)));
     if let Err(e) = asked {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "ratatoskr stop: the hub did not take a shutdown ({e})"
         ));
     }
     if wait_stopped(lock_path, timeout) {
-        crate::soft::out_line(&format!("stopped Ratatoskr{}", named(pid)));
+        annall::out_line(&format!("stopped Ratatoskr{}", named(pid)));
         return 0;
     }
     // the target is the process listening on the socket, never what the lock's text or a command line names
@@ -644,10 +644,10 @@ fn stop_ratatoskr(
     match signalled {
         Ok(p) => {
             if wait_stopped(lock_path, timeout) {
-                crate::soft::out_line(&format!("stopped Ratatoskr (pid {p}, by SIGTERM)"));
+                annall::out_line(&format!("stopped Ratatoskr (pid {p}, by SIGTERM)"));
                 0
             } else {
-                crate::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "ratatoskr stop: pid {p} did not stop within {} s",
                     timeout.as_secs()
                 ));
@@ -655,7 +655,7 @@ fn stop_ratatoskr(
             }
         }
         Err(why) => {
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr stop: the hub did not stop and {why}; signal it yourself{}",
                 pid.map_or_else(String::new, |p| format!(": pid {p}"))
             ));
@@ -668,7 +668,7 @@ fn stop_lisp(socket: &Path, lock_dir: &Path, pid: Option<u32>, timeout: Duration
     // a Lisp hub serves a v0 `shutdown` without a hello
     client::v0_call(socket, "shutdown");
     if wait_gone(lock_dir, timeout) {
-        crate::soft::out_line(&format!("stopped the Lisp hub{}", named(pid)));
+        annall::out_line(&format!("stopped the Lisp hub{}", named(pid)));
         return 0;
     }
     // it stays: SIGTERM only a live process whose command line names the hub
@@ -679,10 +679,10 @@ fn stop_lisp(socket: &Path, lock_dir: &Path, pid: Option<u32>, timeout: Duration
         Some(p) if lock::alive(p) && lock::System.is_lisp_hub(p) => {
             term(p);
             if wait_gone(lock_dir, timeout) {
-                crate::soft::out_line(&format!("stopped the Lisp hub (pid {p}, by SIGTERM)"));
+                annall::out_line(&format!("stopped the Lisp hub (pid {p}, by SIGTERM)"));
                 0
             } else {
-                crate::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "ratatoskr stop: the Lisp hub (pid {p}) did not stop within {} s",
                     timeout.as_secs()
                 ));
@@ -695,14 +695,14 @@ fn stop_lisp(socket: &Path, lock_dir: &Path, pid: Option<u32>, timeout: Duration
             } else {
                 "is gone"
             };
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr stop: the lock names pid {p}, which {what}: remove {}",
                 lock_dir.display()
             ));
             1
         }
         None => {
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr stop: the lock names no process: remove {}",
                 lock_dir.display()
             ));

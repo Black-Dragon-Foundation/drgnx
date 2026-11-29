@@ -455,7 +455,7 @@ fn sha256(b: &[u8]) -> [u8; 32] {
 fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let tmp = dir.join(format!(".{name}.new"));
-    crate::soft::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
     f.write_all(bytes)?;
     f.sync_all()?;
@@ -627,7 +627,7 @@ where
     let mut b = hyper::server::conn::http1::Builder::new();
     b.timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT);
-    crate::soft::done(
+    annall::done(
         b.serve_connection(TokioIo::new(s), svc).await,
         "embed_serve",
     );

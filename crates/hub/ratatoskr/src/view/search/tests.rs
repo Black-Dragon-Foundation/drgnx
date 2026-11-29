@@ -1056,7 +1056,7 @@ fn a_window_move_names_each_path_once() {
         .flat_map(|n| n.as_array().unwrap())
         .filter(|n| n["kind"] == "file")
         .count();
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "a window move of 2,000 entries: {} bytes",
         line.len()
     ));
@@ -1601,7 +1601,7 @@ fn git_scope_lists_at_a_checkouts_size() {
             })
             .collect();
         ms.sort_by(f64::total_cmp);
-        crate::soft::out_line(&format!(
+        annall::out_line(&format!(
             "git-scope {name}: {files} files, p50 {:.1} ms, p95 {:.1} ms (budget {budget} ms)",
             ms[10], ms[18]
         ));
@@ -2114,7 +2114,7 @@ fn regroup_ten_thousand_time() {
                 regroup_patches(&mut s, CONN, "s", run, g, None)
             })
             .unwrap();
-        crate::soft::out_line(&format!("regroup to {g:?}: {:?}", t.elapsed()));
+        annall::out_line(&format!("regroup to {g:?}: {:?}", t.elapsed()));
     }
 }
 

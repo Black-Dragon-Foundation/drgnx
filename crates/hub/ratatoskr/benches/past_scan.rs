@@ -62,7 +62,7 @@ fn past_scan() {
     );
     let t0 = thread_cpu();
     let (n, _) = h.scan_changed().unwrap();
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "past_scan: first scan of {n} sessions: {:?} cpu",
         thread_cpu() - t0
     ));
@@ -78,7 +78,7 @@ fn past_scan() {
     assert_eq!(h.reads(), reads, "a warm scan opens no file");
     v.sort();
     let p95 = v[(v.len() * 95).div_ceil(100) - 1];
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "past_scan: warm scans: p95 {p95:?}, max {:?}",
         v[v.len() - 1]
     ));

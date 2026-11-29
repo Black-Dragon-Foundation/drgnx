@@ -39,9 +39,9 @@ fn read_frame(r: &mut impl BufRead) -> Option<Value> {
 
 fn write_frame(w: &mut impl Write, v: &Value) {
     let body = serde_json::to_vec(v).expect("json");
-    crate::soft::done(write!(w, "Content-Length: {}\r\n\r\n", body.len()), "write");
-    crate::soft::done(w.write_all(&body), "lsp_mock");
-    crate::soft::done(w.flush(), "lsp_mock");
+    annall::done(write!(w, "Content-Length: {}\r\n\r\n", body.len()), "write");
+    annall::done(w.write_all(&body), "lsp_mock");
+    annall::done(w.flush(), "lsp_mock");
 }
 
 /// The DAP server on LISTENER: every connection (a child session is a second one) gets a thread that answers each request
@@ -49,7 +49,7 @@ fn write_frame(w: &mut impl Write, v: &Value) {
 fn serve_dap(listener: std::net::TcpListener) {
     for conn in listener.incoming() {
         let Ok(s) = conn else { return };
-        crate::soft::done(
+        annall::done(
             saman::spawn_thread("ratatoskr:lsp_mock", move || {
                 let mut r = std::io::BufReader::new(s.try_clone().expect("clone"));
                 let mut w = s;
@@ -81,12 +81,12 @@ pub fn main(mode: &str, arg: Option<&str>) -> i32 {
         match method.as_str() {
             "initialize" => {
                 if mode == "exit-init" {
-                    crate::soft::err_line("the mock server cannot start");
+                    annall::err_line("the mock server cannot start");
                     return 3;
                 }
                 if mode == "oversized" {
-                    crate::soft::done(write!(out, "Content-Length: {}\r\n\r\n", 20 << 20), "write");
-                    crate::soft::done(out.flush(), "lsp_mock");
+                    annall::done(write!(out, "Content-Length: {}\r\n\r\n", 20 << 20), "write");
+                    annall::done(out.flush(), "lsp_mock");
                     stund::real::sleep_blocking(std::time::Duration::from_secs(120));
                     return 0;
                 }
@@ -114,7 +114,7 @@ pub fn main(mode: &str, arg: Option<&str>) -> i32 {
                         _ => {
                             let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
                             let port = l.local_addr().expect("addr").port();
-                            crate::soft::done(
+                            annall::done(
                                 saman::spawn_thread("ratatoskr:lsp_mock", move || serve_dap(l)),
                                 "thread",
                             );

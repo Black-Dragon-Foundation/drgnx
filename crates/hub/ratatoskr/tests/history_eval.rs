@@ -27,7 +27,7 @@ fn var(name: &str) -> String {
 }
 
 fn out(line: &str) {
-    ratatoskr::soft::out_line(line);
+    annall::out_line(line);
 }
 
 /// The engine as the hub makes it for the default model, from the row's variables.

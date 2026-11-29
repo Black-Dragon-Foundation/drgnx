@@ -301,7 +301,7 @@ impl Connection {
             .map_err(std::io::Error::from)
             .map_err(|e| villa::Error::io(format!("cannot create {}: {e}", path.display())))?;
         if let Err(e) = f.write_all(body.to_string().as_bytes()) {
-            crate::soft::done(std::fs::remove_file(&path), "std::fs::remove_file");
+            annall::done(std::fs::remove_file(&path), "std::fs::remove_file");
             return Err(villa::Error::io(format!(
                 "cannot write {}: {e}",
                 path.display()
@@ -332,12 +332,12 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        crate::soft::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
         // a real kernel (ipykernel) leaves its ipc socket files behind when it ends
         if self.ports.is_none() {
             for ch in CHANNELS {
                 if let Some(s) = self.socket(ch) {
-                    crate::soft::done(std::fs::remove_file(s), "std::fs::remove_file");
+                    annall::done(std::fs::remove_file(s), "std::fs::remove_file");
                 }
             }
         }

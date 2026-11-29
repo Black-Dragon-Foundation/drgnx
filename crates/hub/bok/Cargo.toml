@@ -32,6 +32,7 @@ rustix.workspace = true
 libc.workspace = true
 saman.workspace = true
 villa.workspace = true
+annall.workspace = true
 stig.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -17,6 +17,7 @@ eykt = { path = "../eykt", version = "0.1.0" }
 runstav = { path = "../runstav", version = "0.1.0" }
 norn = { path = "../norn", version = "0.1.0" }  # EditorAnswer, what a settings tool waits for
 villa.workspace = true
+annall.workspace = true
 saman.workspace = true
 serde.workspace = true
 serde_json.workspace = true

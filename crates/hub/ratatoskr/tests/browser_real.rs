@@ -67,7 +67,7 @@ fn mock() -> PathBuf {
 /// Asked for (`DRGNX_TEST_REAL_BROWSER=1`), and everything it needs is here; asked for but missing is a failure.
 fn wanted(kind: &Kind) -> bool {
     if std::env::var("DRGNX_TEST_REAL_BROWSER").as_deref() != Ok("1") {
-        ratatoskr::soft::err_line(&format!(
+        annall::err_line(&format!(
             "browser_real {}: not run (DRGNX_TEST_REAL_BROWSER is not 1)",
             kind.name
         ));
@@ -123,7 +123,7 @@ fn relay(
                 }
             }
         }
-        ratatoskr::soft::done(to.shutdown(std::net::Shutdown::Write), "browser_real");
+        annall::done(to.shutdown(std::net::Shutdown::Write), "browser_real");
     })
     .expect("the relay thread");
 }
@@ -201,7 +201,7 @@ async fn tcp_front(sock: PathBuf) -> u16 {
             let sock = sock.clone();
             saman::spawn("tcp-front-conn", async move {
                 if let Ok(mut unix) = UnixStream::connect(&sock).await {
-                    ratatoskr::soft::done(
+                    annall::done(
                         tokio::io::copy_bidirectional(&mut tcp, &mut unix).await,
                         "tokio::io::copy_bidirectional",
                     );
@@ -384,7 +384,7 @@ fn write_recording(kind: &Kind, product: &str, rec: &Recording) {
     }
     let path = Path::new(&dir).join(format!("real-{}.jsonl", kind.name));
     ratatoskr::fsio::write(&path, out).unwrap();
-    ratatoskr::soft::err_line(&format!(
+    annall::err_line(&format!(
         "browser_real {}: recorded {}",
         kind.name,
         path.display()
@@ -396,7 +396,7 @@ fn run(kind: &Kind) {
         return;
     }
     let _one = saman::lock(&SERIAL);
-    ratatoskr::soft::done(std::fs::remove_dir_all(OWN_DIR), "std::fs::remove_dir_all");
+    annall::done(std::fs::remove_dir_all(OWN_DIR), "std::fs::remove_dir_all");
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("cdp.sock");
     let rec: Recording = Arc::default();
@@ -445,7 +445,7 @@ fn run(kind: &Kind) {
         .expect("cdp-drive ends within 240 s")
         .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
-        ratatoskr::soft::err_line(&format!(
+        annall::err_line(&format!(
             "browser_real {}: cdp-drive said:\n{stdout}{}",
             kind.name,
             String::from_utf8_lossy(&out.stderr)
@@ -501,7 +501,7 @@ fn run(kind: &Kind) {
             loop {
                 match events.recv().await.expect("the broker's events") {
                     BrokerEvent::Download { guid: g, path } if g == guid => return path,
-                    other => ratatoskr::soft::err_line(&format!("browser_real {}: broker event {other:?}", kind.name)),
+                    other => annall::err_line(&format!("browser_real {}: broker event {other:?}", kind.name)),
                 }
             }
         })
@@ -634,7 +634,7 @@ fn run(kind: &Kind) {
         while let Ok(e) = events.try_recv() {
             fallback |= e == BrokerEvent::NoBrowserSession;
         }
-        ratatoskr::soft::err_line(&format!(
+        annall::err_line(&format!(
             "browser_real {}: {product}: Target.attachToBrowserTarget {}",
             kind.name,
             if fallback {
@@ -663,8 +663,8 @@ fn run(kind: &Kind) {
         "Chromium processes are left: {}",
         String::from_utf8_lossy(&left.stdout)
     );
-    ratatoskr::soft::done(site.kill(), "browser_real");
-    ratatoskr::soft::done(site.wait(), "browser_real");
+    annall::done(site.kill(), "browser_real");
+    annall::done(site.wait(), "browser_real");
     write_recording(kind, &product, &rec);
 }
 

@@ -288,7 +288,7 @@ impl Kernel {
         // a kernel's stdout is noise, but an unread pipe would stop it
         if let Some(mut out) = child.take_stdout() {
             crate::clock::spawn("notebook-kernel-stdout", async move {
-                crate::soft::done(
+                annall::done(
                     tokio::io::copy(&mut out, &mut tokio::io::sink()).await,
                     "tokio::io::copy",
                 );
@@ -300,7 +300,7 @@ impl Kernel {
             // the leader is gone: what it forked goes now, before anything can ask for it (the group id is still ours while a
             // member lives, and nothing signals it after the exit is known)
             kill_group_now(pid);
-            crate::soft::done(
+            annall::done(
                 exit_tx.send(Some(Exit {
                     code: status.and_then(|s| s.code()),
                     signal: status.and_then(|s| s.signal()),
@@ -435,7 +435,7 @@ impl Kernel {
         if let Some(e) = exit.borrow().clone() {
             return e;
         }
-        crate::soft::done(
+        annall::done(
             self.request(
                 Channel::Control,
                 "shutdown_request",

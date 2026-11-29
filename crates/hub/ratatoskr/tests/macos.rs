@@ -381,7 +381,7 @@ mod macos {
                     tokio::process::ChildStderr::from_std(stderr).unwrap(),
                 ));
                 saman::spawn_blocking("macos-wait", move || {
-                    ratatoskr::soft::done(child.wait(), "macos");
+                    annall::done(child.wait(), "macos");
                 })
                 .detach("the child's wait ends with the child");
                 let idle =

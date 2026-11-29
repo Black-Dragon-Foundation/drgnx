@@ -48,7 +48,7 @@ pub struct SnapState {
 impl SnapState {
     /// The checkpoints' folder, where the markers are (the first one told stays).
     fn attach(&self, root: &Path) {
-        crate::soft::done(self.root.set(root.to_path_buf()), "timeline");
+        annall::done(self.root.set(root.to_path_buf()), "timeline");
     }
 
     fn marker(&self, sid: &str) -> Option<PathBuf> {

@@ -338,7 +338,7 @@ fn front_with_dirs(d: &Path) -> (Front, PathBuf) {
     for s in ["home", "config", "hub"] {
         std::fs::create_dir_all(d.join(s)).unwrap();
     }
-    crate::soft::done(
+    annall::done(
         f.dirs.set(crate::graph::StoreDirs {
             home: d.join("home"),
             config: d.join("config"),
