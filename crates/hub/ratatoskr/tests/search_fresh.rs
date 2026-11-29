@@ -402,18 +402,24 @@ fn a_dirty_set_over_the_limit_answers_in_time_and_names_the_rest() {
         fx.p.fresh_for_query().await.unwrap();
         let cache = fx.p.cache(&ident()).await.unwrap();
         let begun = clock::now();
-        let p = &fx.p;
-        let step = async {
-            p.embed_dirty(&cache, Duration::from_millis(125))
-                .await
-                .unwrap()
+        // the step is a task of the hub's clock, so a barrier knows when it waits on the clock and not on its store
+        let fx = Arc::new(fx);
+        let step = {
+            let fx = fx.clone();
+            clock::spawn("test:embed_dirty", async move {
+                fx.p.embed_dirty(&cache, Duration::from_millis(125))
+                    .await
+                    .unwrap()
+            })
         };
         let mut step = std::pin::pin!(step);
-        // the clock moves 25 ms at a time while the step runs: each call's 50 ms and the limit pass on it
+        // the clock moves 25 ms at a time, each time the step waits on it: each call's 50 ms and the limit pass on it,
+        // whatever the real time its store reads take
         let mut done = None;
         for _ in 0..40 {
+            clock::barrier().await;
             if let Some(d) = real_bound(Duration::ZERO, step.as_mut()).await {
-                done = Some(d);
+                done = Some(d.expect("the step ran"));
                 break;
             }
             clock::advance(Duration::from_millis(25)).await;
