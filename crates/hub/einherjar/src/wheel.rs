@@ -220,7 +220,7 @@ mod tests {
     impl Shell {
         fn new() -> Shell {
             let mut s = Shell::default();
-            s.core.ready(false);
+            s.core.ready();
             s
         }
 

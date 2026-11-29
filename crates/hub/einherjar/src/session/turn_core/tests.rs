@@ -98,7 +98,7 @@ struct Shell {
 impl Shell {
     fn new() -> Shell {
         let mut core = TurnCore::new();
-        core.ready(false);
+        core.ready();
         Shell {
             core,
             running: None,
@@ -1167,7 +1167,7 @@ impl Core for ExitShell {
                 }
                 let mut c = TurnCore::new();
                 c.resume(q, s.disk.1, None);
-                c.ready(false);
+                c.ready();
                 // each turn's end starts the next
                 let mut fx = c.start_next();
                 while let Some(TurnEffect::StartTurn { turn, item }) = fx
@@ -1888,7 +1888,7 @@ fn every_order_an_exit_cancels_what_is_held() {
 #[test]
 fn only_an_idle_unheld_session_with_nothing_queued_is_free() {
     let mut c = TurnCore::new();
-    c.ready(false);
+    c.ready();
     assert!(c.is_free());
     c.step(send("a"));
     assert!(!c.is_free(), "a turn runs");
@@ -1898,7 +1898,7 @@ fn only_an_idle_unheld_session_with_nothing_queued_is_free() {
         jobs: true,
     });
     assert!(!c.is_free(), "a job's result is awaited");
-    c.ready(false);
+    c.ready();
     c.step(TurnEvent::PauseAfterTool {
         source: HoldSource::User,
     });
@@ -1913,7 +1913,7 @@ fn only_an_idle_unheld_session_with_nothing_queued_is_free() {
 /// ends the turn and holds the queue.
 fn a_tool_call_ends_the_turn(sources: &[HoldSource], cleared: &[HoldSource]) -> bool {
     let mut c = TurnCore::new();
-    c.ready(false);
+    c.ready();
     c.step(send("a"));
     for source in sources {
         c.step(TurnEvent::PauseAfterTool { source: *source });
@@ -1961,7 +1961,7 @@ fn a_budget_raise_leaves_every_other_sources_hold() {
 #[test]
 fn a_send_during_the_users_kill_is_refused_and_the_session_is_not_free() {
     let mut c = TurnCore::new();
-    c.ready(false);
+    c.ready();
     c.step(TurnEvent::Kill { why: KillWhy::User });
     assert!(!c.is_free());
     assert_eq!(c.step(send("a")), [TurnEffect::Exited]);
@@ -1971,7 +1971,7 @@ fn a_send_during_the_users_kill_is_refused_and_the_session_is_not_free() {
 #[test]
 fn a_send_when_not_free_is_nothing() {
     let mut c = TurnCore::new();
-    c.ready(false);
+    c.ready();
     c.step(send("a"));
     let fx = c.step(TurnEvent::Send {
         item: item("b", Origin::User),
@@ -2000,7 +2000,7 @@ fn a_fresh_start_is_told_first_and_keeps_its_queue() {
     disk.push("p1".into(), Origin::Peer("w".into()), false);
     let mut c = TurnCore::new();
     c.resume(disk.clone(), false, Some("told".into()));
-    c.ready(false);
+    c.ready();
     assert_eq!(c.queue().texts(), ["told", "u1", "p1"]);
     let fx = c.start_next();
     assert!(
@@ -2010,7 +2010,7 @@ fn a_fresh_start_is_told_first_and_keeps_its_queue() {
     // a session that resumed its conversation is told nothing, and a held queue stays held
     let mut c = TurnCore::new();
     c.resume(disk, true, None);
-    c.ready(false);
+    c.ready();
     assert_eq!(c.queue().texts(), ["u1", "p1"]);
     assert!(c.start_next().is_empty() && c.paused());
 }
@@ -2061,7 +2061,7 @@ struct SwapShell {
 impl SwapShell {
     fn new(gap: bool) -> SwapShell {
         let mut core = TurnCore::new();
-        core.ready(false);
+        core.ready();
         SwapShell {
             core,
             gap,
@@ -2482,7 +2482,7 @@ fn every_order_a_stale_prompt_done_changes_nothing() {
 #[test]
 fn a_send_while_the_hub_ends_waits_in_the_queue() {
     let mut c = TurnCore::new();
-    c.ready(false);
+    c.ready();
     c.step(TurnEvent::Kill {
         why: KillWhy::HubEnding,
     });

@@ -1110,7 +1110,7 @@ impl Session {
             cwd: Some(self.cwd.to_string_lossy().into_owned()),
             task: self.task.clone(),
             job: self.job.clone(),
-            status: Some(st.core.status()),
+            status: Some(self.status_of(&st)),
             via: Some(self.via),
             mode: self.mode,
             queue: st.core.queue().texts(),
@@ -1139,7 +1139,7 @@ impl Session {
                 Some("machine".to_string())
             } else {
                 Some(self.live.ids(&self.id).join(","))
-                    .filter(|j| st.core.status() == SessionStatus::Waiting && !j.is_empty())
+                    .filter(|j| self.status_of(&st) == SessionStatus::Waiting && !j.is_empty())
             },
             hooked: self.hooked.clone(),
             panel: self.panel.snapshot(),
@@ -1646,7 +1646,18 @@ impl Session {
     }
 
     pub fn status(&self) -> SessionStatus {
-        lock(&self.state).core.status()
+        self.status_of(&lock(&self.state))
+    }
+
+    /// The core's status, where an idle session that is not held and has a job running waits on it: derived from the
+    /// running jobs ([`life::waiting_on`]), never stored.
+    fn status_of(&self, st: &State) -> SessionStatus {
+        let s = st.core.status();
+        if s == SessionStatus::Idle && st.core.holds().is_empty() && self.has_jobs() {
+            SessionStatus::Waiting
+        } else {
+            s
+        }
     }
 
     /// A closed step is still to be written: handed to the step writer (or about to be) with its row not yet in the
@@ -1674,7 +1685,9 @@ impl Session {
     /// Free for a delivery: idle, not held by a Stop, nothing waiting (`drgnx-agents-free-p`).  A delivery is a new
     /// turn, never an interruption.
     pub fn is_free(&self) -> bool {
-        life::process(&self.cell.life()).is_some() && lock(&self.state).core.is_free()
+        life::process(&self.cell.life()).is_some()
+            && lock(&self.state).core.is_free()
+            && !self.has_jobs()
     }
 
     /// Does the prompt the hub keyed KEY (`message:ID`, `wake:JOB`) wait in the queue or stand in the transcript?  (A
@@ -1983,6 +1996,13 @@ impl Session {
     /// agent has it): `Closed` in the row, the queue kept there; a wake or a send resumes it.
     pub async fn close_now(self: &Arc<Self>) {
         let fx = self.apply(life::Event::Close(life::CloseWhy::IdleOnJob));
+        self.clean_up(&fx, Going::Closed).await;
+    }
+
+    /// The close TIMER ([`life::Timer::CloseIdle`]) is due: the process closes if it has been idle on its job since the
+    /// timer was armed ([`life::transition`] decides).
+    pub(super) async fn close_due(self: &Arc<Self>, timer: life::Timer) {
+        let fx = self.apply(life::Event::Due(timer));
         self.clean_up(&fx, Going::Closed).await;
     }
 

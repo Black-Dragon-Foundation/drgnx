@@ -24,11 +24,10 @@ pub type Stamp = u64;
 pub enum Life {
     /// Its first agent process is launching (EPOCH).
     Starting { epoch: u64 },
-    /// Its agent process EPOCH runs: idle, or in a turn ([`Row::turn`]).
+    /// Its agent process EPOCH runs: idle, or in a turn ([`Row::turn`]).  Whether it waits on a job it started is not
+    /// kept here: it is read from the jobs that run ([`waiting_on`]); the process is closed when it has been idle on a
+    /// job for `agents.close-idle-after` ([`Timer::CloseIdle`]).
     Live { epoch: u64 },
-    /// Its agent process EPOCH runs and waits on a job the session started: no model request until the wake.  Its
-    /// process is closed at CLOSE_AT (`agents.close-idle-after`; none: never).
-    Waiting { epoch: u64, close_at: Option<Stamp> },
     /// No process: it was closed on purpose (WHY), and a wake or a send brings it back.
     Closed { why: CloseWhy },
     /// Its agent process EPOCH is launching again, for CAUSE; TRIES failed before, the next at RETRY_AT.
@@ -429,8 +428,9 @@ pub enum Event {
 /// The timers a session arms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Timer {
-    /// `Waiting.close_at`.
-    CloseIdle,
+    /// The process has been idle on a job since turn TURN ended: closed when that still holds at the timer (no turn
+    /// since, a job still running).
+    CloseIdle { turn: u64 },
     /// `Resuming.retry_at`.
     Retry,
     /// `Detached.deadline`.
@@ -476,8 +476,8 @@ pub enum Refusal {
 pub enum WaitsOn {
     /// The user: WHAT they are to do; no deadline.
     User(UserWait),
-    /// A job it started (and its close at CLOSE_AT).
-    Job { close_at: Option<Stamp> },
+    /// A job it started: no model request until its wake.
+    Job,
     /// The hub, until AT (a launch, a retry, a swap).
     Hub { at: Option<Stamp> },
 }
@@ -570,7 +570,7 @@ pub fn ended_of(life: &Life) -> Option<runstav::methods::agents::Ended> {
 /// The epoch of the process a live or waiting session runs (none: no process of the session's runs).
 pub fn process(life: &Life) -> Option<u64> {
     match life {
-        Life::Live { epoch } | Life::Waiting { epoch, .. } => Some(*epoch),
+        Life::Live { epoch } => Some(*epoch),
         _ => None,
     }
 }
@@ -581,7 +581,6 @@ fn next_epoch(row: &Row) -> u64 {
     match &row.life {
         Life::Starting { epoch }
         | Life::Live { epoch }
-        | Life::Waiting { epoch, .. }
         | Life::Resuming { epoch, .. }
         | Life::Detached { epoch, .. } => epoch + 1,
         _ => row.rev + 1,
@@ -641,30 +640,26 @@ fn close(row: &mut Row, core: &mut TurnCore, why: CloseWhy) -> Vec<Effect> {
     vec![Effect::CloseProcess, Effect::ProcessGone]
 }
 
-/// The row as CORE keeps the turn, the queue and the holds, and whether the process waits on a job (entering the wait
-/// arms its close).
+/// The row as CORE keeps the turn, the queue and the holds; a turn that ended with a job running arms the process's close.
 fn sync(row: &mut Row, core: &TurnCore, now: Stamp, policy: &Policy, fx: &mut Vec<Effect>) {
     row.turn = core.mark();
     row.holds = core.holds();
     row.queue = core.kept();
-    let Some(epoch) = process(&row.life) else {
-        return;
-    };
-    match (core.status(), &row.life) {
-        (SessionStatus::Waiting, Life::Live { .. }) => {
-            let close_at = policy.close_idle.map(|c| now + c);
-            row.life = Life::Waiting { epoch, close_at };
-            if let Some(at) = close_at {
-                fx.push(Effect::Arm {
-                    at,
-                    timer: Timer::CloseIdle,
-                });
-            }
-        }
-        (SessionStatus::Idle | SessionStatus::Busy, Life::Waiting { .. }) => {
-            row.life = Life::Live { epoch };
-        }
-        _ => {}
+    let idle_on_job = fx
+        .iter()
+        .any(|e| matches!(e, Effect::Turn(TurnEffect::EndTurn { waiting: true, .. })));
+    if idle_on_job && process(&row.life).is_some() {
+        arm_close(core, now, policy, fx);
+    }
+}
+
+/// The process is idle on a job from NOW: its close is due after `agents.close-idle-after` (none: never).
+fn arm_close(core: &TurnCore, now: Stamp, policy: &Policy, fx: &mut Vec<Effect>) {
+    if let Some(after) = policy.close_idle {
+        fx.push(Effect::Arm {
+            at: now + after,
+            timer: Timer::CloseIdle { turn: core.turn() },
+        });
     }
 }
 
@@ -712,7 +707,7 @@ fn prompt(
         return vec![Effect::Refused(Refusal::NotFree)];
     }
     match &row.life {
-        Life::Live { .. } | Life::Waiting { .. } => {
+        Life::Live { .. } => {
             let steer_mode = item.steer;
             through_core(
                 row,
@@ -766,9 +761,9 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             if process(&row.life).is_none() || core.status() != SessionStatus::Idle {
                 return Vec::new();
             }
-            core.ready(true);
+            // it waits on that job now: the close is due after `agents.close-idle-after`
             let mut fx = Vec::new();
-            sync(row, core, now, policy, &mut fx);
+            arm_close(core, now, policy, &mut fx);
             fx
         }
         Event::Launched { epoch } => {
@@ -782,7 +777,7 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             }
             row.life = Life::Live { epoch };
             *core = core_of(row);
-            core.ready(false);
+            core.ready();
             let mut fx = vec![Effect::Install { epoch }];
             fx.extend(core.start_next().into_iter().map(Effect::Turn));
             sync(row, core, now, policy, &mut fx);
@@ -955,8 +950,18 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             _ => end(row, core, EndReason::UserStop, now),
         },
         // a close timer of a wait that ended since changes nothing
-        Event::Due(Timer::CloseIdle) if !matches!(row.life, Life::Waiting { .. }) => Vec::new(),
-        Event::Due(Timer::CloseIdle) => close(row, core, CloseWhy::IdleOnJob),
+        // a close timer of an idle that ended since (a turn ran) changes nothing; the shell checked that a job still
+        // runs.  A hold on the queue does not stop it: the holds stay in the row
+        Event::Due(Timer::CloseIdle { turn }) => {
+            let idle = matches!(row.life, Life::Live { .. })
+                && core.status() == SessionStatus::Idle
+                && core.turn() == turn;
+            if idle {
+                close(row, core, CloseWhy::IdleOnJob)
+            } else {
+                Vec::new()
+            }
+        }
         Event::Close(why) => close(row, core, why),
         Event::Due(Timer::Retry) => match &row.life {
             Life::Resuming {
@@ -1013,7 +1018,7 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
 /// ROW after a restart at NOW, and what the hub does to bring it back ([`Row`]'s restart story), read from the row
 /// alone.  A second restart changes nothing more.
 ///
-/// - A process that ran is gone: `Starting`, `Live` and `Waiting` resume (a new epoch); a resume waiting on its retry
+/// - A process that ran is gone: `Starting` and `Live` resume (a new epoch); a resume waiting on its retry
 ///   is retried now under a new epoch, its tries kept, and a launch under way is launched again under its own (none
 ///   of it ran); a swap that never got its new conversation is `Closed`; `Closed`, `Exited`, `LaunchFailed` and
 ///   `Ended` stay.
@@ -1040,7 +1045,7 @@ pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
     held_after_turn(&mut r.holds);
     let mut fx = Vec::new();
     match r.life.clone() {
-        Life::Starting { .. } | Life::Live { .. } | Life::Waiting { .. } => {
+        Life::Starting { .. } | Life::Live { .. } => {
             fx = resume(&mut r, ResumeCause::Restart);
         }
         Life::Resuming {
@@ -1084,26 +1089,30 @@ pub fn core_of(row: &Row) -> TurnCore {
     TurnCore::restored(row.queue.clone(), row.holds.clone())
 }
 
-/// What ROW (with CORE) waits on; none while a turn runs and asks nothing.
-pub fn waiting_on(row: &Row, core: &TurnCore) -> Option<WaitsOn> {
+/// What ROW (with CORE) waits on, derived, never stored; none while a turn runs and asks nothing.  JOBS: a job the
+/// session started runs now (the exec registry's, read by the caller).  In this order: a hold on the queue is the
+/// user's to lift (`Held`), else a running job is waited on, else the next message.
+pub fn waiting_on(row: &Row, core: &TurnCore, jobs: bool) -> Option<WaitsOn> {
+    let idle = |holds: &Holds| {
+        if !holds.is_empty() {
+            Some(WaitsOn::User(UserWait::Held))
+        } else if jobs {
+            Some(WaitsOn::Job)
+        } else {
+            Some(WaitsOn::User(UserWait::Message))
+        }
+    };
     match &row.life {
         Life::Live { .. } => {
             if core.status() == SessionStatus::Busy {
                 return core.asking().then_some(WaitsOn::User(UserWait::Permission));
             }
-            let w = if core.wheel().is_some() {
-                UserWait::Wheel
-            } else if !row.holds.is_empty() {
-                UserWait::Held
-            } else {
-                UserWait::Message
-            };
-            Some(WaitsOn::User(w))
+            if core.wheel().is_some() {
+                return Some(WaitsOn::User(UserWait::Wheel));
+            }
+            idle(&row.holds)
         }
-        Life::Waiting { close_at, .. } => Some(WaitsOn::Job {
-            close_at: *close_at,
-        }),
-        Life::Closed { .. } => Some(WaitsOn::User(UserWait::Message)),
+        Life::Closed { .. } => idle(&row.holds),
         Life::Starting { .. } => Some(WaitsOn::Hub { at: None }),
         Life::Resuming { retry_at, .. } => Some(WaitsOn::Hub { at: *retry_at }),
         Life::Detached { deadline, .. } => Some(WaitsOn::Hub {

@@ -143,7 +143,7 @@ fn started(fx: &[TurnEffect]) -> bool {
 /// A core with a turn started and its prompt sent.
 fn busy() -> TurnCore {
     let mut core = TurnCore::new();
-    core.ready(false);
+    core.ready();
     assert!(started(&core.step(send("one"))));
     let turn = core.turn();
     core.step(TurnEvent::Sending { turn });
@@ -307,7 +307,7 @@ fn a_wheel_taken_is_held_however_the_turn_stops() {
         ("exit", TurnEvent::Exited),
     ] {
         let mut core = TurnCore::new();
-        core.ready(false);
+        core.ready();
         assert!(started(&core.step(send("one"))), "{name}");
         assert_eq!(core.mark(), TurnMark::Unsent, "{name}");
         core.take_wheel().expect("taken");
@@ -325,7 +325,7 @@ fn a_wheel_taken_is_held_however_the_turn_stops() {
 #[test]
 fn a_wheel_taken_idle_is_held_and_given_back() {
     let mut core = TurnCore::new();
-    core.ready(false);
+    core.ready();
     core.take_wheel().expect("taken");
     assert!(
         matches!(core.wheel(), Some(WheelHold::Held { .. })),

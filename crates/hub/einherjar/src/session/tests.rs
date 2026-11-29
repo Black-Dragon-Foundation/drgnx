@@ -1046,7 +1046,7 @@ fn a_hold_cancels_when_the_tool_call_completes_and_holds_the_queue() {
         life: life::Life::Live { epoch: 1 },
         ..life::Row::new()
     };
-    st.core.ready(false);
+    st.core.ready();
     st.turn_step(
         &mut row,
         TurnEvent::Send {

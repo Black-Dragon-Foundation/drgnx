@@ -222,7 +222,7 @@ fn comments_never_cancel_a_turn() {
     q.push("then the plan".into(), QOrigin::User, false);
     let mut c = TurnCore::new();
     c.resume(q, false, None);
-    c.ready(false);
+    c.ready();
     let turn = c
         .start_next()
         .into_iter()

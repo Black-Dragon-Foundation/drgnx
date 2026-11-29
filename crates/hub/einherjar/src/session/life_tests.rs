@@ -241,7 +241,7 @@ fn a_resume_whose_profile_is_gone_keeps_the_session_for_the_user() {
         "{fx:?}"
     );
     assert_eq!(
-        waiting_on(&r, &core),
+        waiting_on(&r, &core, false),
         Some(WaitsOn::User(UserWait::LaunchFailed))
     );
     let peer = Event::Prompt {
@@ -294,7 +294,7 @@ fn an_exit_under_wait_is_exited_and_a_send_resumes_it() {
         "{fx:?}"
     );
     assert_eq!(
-        waiting_on(&r, &core),
+        waiting_on(&r, &core, false),
         Some(WaitsOn::User(UserWait::Exited)),
         "the user is waited on, with no deadline"
     );
@@ -421,7 +421,10 @@ fn a_resume_that_keeps_failing_is_launch_failed() {
             panic!("try {n} arms its retry: {fx:?}")
         };
         assert!(at > NOW, "{at}");
-        assert_eq!(waiting_on(&r, &core), Some(WaitsOn::Hub { at: Some(at) }));
+        assert_eq!(
+            waiting_on(&r, &core, false),
+            Some(WaitsOn::Hub { at: Some(at) })
+        );
         let fx = step(&mut r, &mut core, Event::Due(Timer::Retry), &p);
         assert_eq!(launches(&fx), 1, "try {n}: {fx:?}");
     }
@@ -483,27 +486,23 @@ fn waiting_on_a_job_closes_at_its_deadline() {
         }),
         &p,
     );
-    assert_eq!(
-        r.life,
-        Life::Waiting {
-            epoch: 1,
-            close_at: Some(NOW + 5000)
-        }
-    );
+    // the row stays `Live`: what it waits on is derived from the running jobs
+    assert_eq!(r.life, Life::Live { epoch: 1 });
+    let close = Timer::CloseIdle { turn };
     assert!(
         fx.contains(&Effect::Arm {
             at: NOW + 5000,
-            timer: Timer::CloseIdle
+            timer: close
         }),
         "{fx:?}"
     );
+    assert_eq!(waiting_on(&r, &core, true), Some(WaitsOn::Job));
     assert_eq!(
-        waiting_on(&r, &core),
-        Some(WaitsOn::Job {
-            close_at: Some(NOW + 5000)
-        })
+        waiting_on(&r, &core, false),
+        Some(WaitsOn::User(UserWait::Message)),
+        "no job runs: the next message"
     );
-    let fx = step(&mut r, &mut core, Event::Due(Timer::CloseIdle), &p);
+    let fx = step(&mut r, &mut core, Event::Due(close), &p);
     assert!(fx.contains(&Effect::CloseProcess), "{fx:?}");
     assert_eq!(count(&fx, |e| *e == Effect::ProcessGone), 1, "{fx:?}");
     assert_eq!(
@@ -565,13 +564,6 @@ fn a_restart_goes_on_from_each_state() {
                 }
             )
         }),
-        (
-            row(Life::Waiting {
-                epoch: 3,
-                close_at: Some(NOW + 9),
-            }),
-            |l| matches!(l, Life::Resuming { epoch: 4, .. }),
-        ),
         (
             row(Life::Closed {
                 why: CloseWhy::IdleOnJob,
@@ -722,7 +714,7 @@ fn the_core_comes_back_from_the_row() {
     let mut free = row(Life::Live { epoch: 1 });
     free.queue.push("waiting".into(), Origin::User, false);
     let mut core = core_of(&free);
-    core.ready(false);
+    core.ready();
     assert!(
         matches!(
             core.start_next().first(),

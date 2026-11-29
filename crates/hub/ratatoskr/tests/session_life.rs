@@ -508,8 +508,7 @@ impl Model {
                 continue;
             }
             // the jobs it waits on end (a job has its own deadline, the runners'): their wakes come
-            if matches!(waiting_on(&self.row, &self.core), Some(WaitsOn::Job { .. })) {
-                self.jobs = self.jobs.max(1);
+            if self.jobs > 0 {
                 self.step(Op::Wake)?;
                 continue;
             }
@@ -528,7 +527,7 @@ impl Model {
         // 1. every non-terminal state has a reason, and every wait that is not the user's a deadline (a launch under
         // way is bounded by the launch itself; a retry and a swap by their own)
         if !self.ended() && !self.busy() {
-            match waiting_on(&self.row, &self.core) {
+            match waiting_on(&self.row, &self.core, self.jobs > 0) {
                 None => return Err(format!("{life:?} waits on nothing")),
                 Some(WaitsOn::Hub { at: None })
                     if matches!(life, Life::Detached { .. })
@@ -542,8 +541,8 @@ impl Model {
                 {
                     return Err(format!("{life:?} waits on the hub with no deadline"));
                 }
-                Some(WaitsOn::Job { close_at: None }) if self.policy.close_idle.is_some() => {
-                    return Err(format!("{life:?} waits on a job with no close"));
+                Some(WaitsOn::Job) if self.jobs == 0 => {
+                    return Err(format!("{life:?} waits on a job while none runs"));
                 }
                 _ => {}
             }
@@ -594,7 +593,7 @@ fn run(policy: Policy, ops: &[Op]) -> Result<(), String> {
     }
     m.settle()?;
     m.check()?;
-    match (&m.row.life, waiting_on(&m.row, &m.core)) {
+    match (&m.row.life, waiting_on(&m.row, &m.core, m.jobs > 0)) {
         (Life::Ended { .. }, _) | (_, Some(WaitsOn::User(_))) => Ok(()),
         (life, w) => Err(format!("settled at {life:?}, waiting on {w:?}")),
     }

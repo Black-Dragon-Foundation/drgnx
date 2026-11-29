@@ -379,14 +379,13 @@ impl SessionCell {
             crate::clock::sleep(Duration::from_millis(at.saturating_sub(now_ms()))).await;
             let life = me.life();
             match timer {
-                life::Timer::CloseIdle => {
-                    let due =
-                        matches!(life, life::Life::Waiting { close_at: Some(c), .. } if c == at);
-                    if due
+                life::Timer::CloseIdle { .. } => {
+                    // a job still runs; the transition checks the idle (no turn since, nothing held)
+                    if matches!(life, life::Life::Live { .. })
                         && let Some(p) = me.process()
                         && p.has_jobs()
                     {
-                        p.close_now().await;
+                        p.close_due(timer).await;
                     }
                 }
                 life::Timer::DetachDue => {

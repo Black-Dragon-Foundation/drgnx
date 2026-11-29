@@ -104,7 +104,7 @@ struct World {
 impl World {
     fn new(p: Pending) -> World {
         let mut turn = TurnCore::new();
-        turn.ready(false);
+        turn.ready();
         let mut origin = OriginCore::default();
         let mut files = BTreeMap::new();
         for path in PATHS {
@@ -279,7 +279,7 @@ impl World {
     /// was recorded; a revert recorded and cleared is done).
     fn restart(&mut self) -> Vec<Ev> {
         let mut turn = TurnCore::new();
-        turn.ready(false);
+        turn.ready();
         self.turn = turn;
         self.detached = false;
         self.running = None;

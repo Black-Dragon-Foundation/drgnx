@@ -564,13 +564,10 @@ impl TurnCore {
         }
     }
 
-    /// The session is up: idle, or WAITING on a job it started.  Nothing starts here ([`TurnCore::next`] does).
-    pub fn ready(&mut self, waiting: bool) {
-        self.status = if waiting {
-            SessionStatus::Waiting
-        } else {
-            SessionStatus::Idle
-        };
+    /// The session is up and idle.  Nothing starts here ([`TurnCore::start_next`] does); whether it waits on a job it
+    /// started is not the core's to know (it is read from the running jobs).
+    pub fn ready(&mut self) {
+        self.status = SessionStatus::Idle;
     }
 
     /// A session back after a restart, not yet shared: QUEUE and PAUSED as kept on disk (a held queue is the user's to
@@ -612,7 +609,7 @@ impl TurnCore {
         });
     }
 
-    /// The next queued prompt starts when the session is idle (or waiting on a job), not held, and not ending.
+    /// The next queued prompt starts when the session is idle, not held, and not ending.
     pub fn start_next(&mut self) -> Vec<TurnEffect> {
         if !self.idle() || !self.holds.is_empty() || self.killed || self.ending || self.detached {
             return Vec::new();
@@ -641,11 +638,7 @@ impl TurnCore {
         // the turn is over: nobody answers what it still asked
         let mut fx = self.cancel_held();
         if self.status == SessionStatus::Busy {
-            self.status = if jobs {
-                SessionStatus::Waiting
-            } else {
-                SessionStatus::Idle
-            };
+            self.status = SessionStatus::Idle;
             fx.push(TurnEffect::EndTurn {
                 turn: self.turn,
                 waiting: jobs,
@@ -732,11 +725,11 @@ impl TurnCore {
     }
 
     fn idle(&self) -> bool {
-        matches!(self.status, SessionStatus::Idle | SessionStatus::Waiting)
+        self.status == SessionStatus::Idle
     }
 
-    /// Can a new turn start now without joining anything: idle (not busy, not waiting on a job), not held, nothing
-    /// queued, and its process not being ended.
+    /// Can a new turn start now without joining anything: idle (not busy), not held, nothing queued, and its process
+    /// not being ended.  A session waiting on a job is not free: [`super::Session::is_free`] adds that.
     pub fn is_free(&self) -> bool {
         self.status == SessionStatus::Idle
             && self.holds.is_empty()

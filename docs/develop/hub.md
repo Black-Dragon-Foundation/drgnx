@@ -1004,10 +1004,16 @@ session is resumed for it (the user's prompt from closed, exited or `LaunchFaile
 an exited session it is refused).
 
 **A process's events carry its epoch** (`life::Event::Proc {epoch, ev}`: its answer to a prompt, a tool call's end, its
-prompt on its way; its exit is checked the same way). The row takes one only while it runs that epoch (`Live` or
-`Waiting`); any other is dropped before it changes the row or its version. So the cut-off turn's late `cancelled` answer
+prompt on its way; its exit is checked the same way). The row takes one only while it runs that epoch (`Live`); any other is dropped before it changes the row or its version. So the cut-off turn's late `cancelled` answer
 after a rewind, which arrives with the row `Detached` (it keeps the old epoch), changes nothing and holds no queue, and
 the core keeps no list of abandoned turns.
+
+**What a session waits on is derived, never stored** (`life::waiting_on`; there is no `Waiting` state in the row and no
+`Waiting` status in the core). In this order: a hold on the queue is the user's (`Held`); else a job the session
+started that runs now (read from the exec registry, `Session::has_jobs`) is waited on (`Job`: the snapshot's status
+`waiting`, with the job ids in `waiting_on`); else the next message. A turn that ends with a job running arms the close
+(`Timer::CloseIdle {turn}`, `agents.close-idle-after`); when it is due the process closes if no turn has run since and a
+job still runs. A session waiting on a job is not free for a delivery.
 
 **Everything kept across a restart (Task 24).** The hub starts in this order: the jobs a hub before this one left running
 are watched again (`exec::ensure_open`; a session's wake would otherwise wait for its first `exec/*` call), the plan
