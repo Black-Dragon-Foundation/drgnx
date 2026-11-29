@@ -40,5 +40,13 @@ create table doc_cut(
   primary key (doc, branch)) without rowid;
 ";
 
-/// The schema's number: above the five migrations it replaced, so a file they made is of another schema and is deleted.
-pub(crate) const MIGRATIONS: &[(u32, &str)] = &[(6, SCHEMA)];
+/// The schema's number: above the migrations it replaced, so a file they made is of another schema and is deleted. After
+/// the records' tables come urdr's general ones: the outbox (§8.1 of the data-flow design: the effects a record causes),
+/// the version counter (§8.5: `put_op` bumps it in its transaction) and the kept outcomes of `(actor, req)` commands
+/// (§8.2).
+pub(crate) const MIGRATIONS: &[(u32, &str)] = &[
+    (7, SCHEMA),
+    (8, urdr::outbox::SCHEMA),
+    (9, urdr::version::SCHEMA),
+    (10, urdr::req::SCHEMA),
+];

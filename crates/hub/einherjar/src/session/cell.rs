@@ -30,6 +30,10 @@ pub struct SessionCell {
     host: Arc<crate::host::HubCell>,
     /// What `asession` records of the session (name, profile, role, folder …): a processless cell's snapshot.
     rec: Mutex<Option<Row>>,
+    /// The cell itself, for the publish a change arms.
+    me: std::sync::Weak<SessionCell>,
+    /// A publish is armed and not told yet: the changes that come before it are told by it ([`SessionCell::changed`]).
+    armed: AtomicBool,
 }
 
 /// What the door did with a prompt ([`SessionCell::prompt`]).
@@ -73,7 +77,7 @@ impl SessionCell {
     /// Session ID's cell, its row ROW; HOST is the hub.
     pub fn new(id: &str, row: life::Row, host: Arc<crate::host::HubCell>) -> Arc<SessionCell> {
         let core = Arc::new(Mutex::new(life::core_of(&row)));
-        let cell = Arc::new(SessionCell {
+        Arc::new_cyclic(|me| SessionCell {
             id: id.to_owned(),
             row: Mutex::new(row),
             core,
@@ -81,25 +85,9 @@ impl SessionCell {
             process: Mutex::new(None),
             host,
             rec: Mutex::new(None),
-        });
-        cell.publisher();
-        cell
-    }
-
-    /// The cell's publisher: it looks again at every change of the session's life or of what its snapshot shows
-    /// ([`SessionCell::changed`]) and tells the editors what the snapshot says now (changes that come while it is told make one more).  It
-    /// is no transition: it never moves the row's version, and it runs with a process or without one.  It ends with the
-    /// cell.
-    fn publisher(self: &Arc<Self>) {
-        let (cell, mut seen) = (Arc::downgrade(self), self.life_tx.subscribe());
-        crate::clock::spawn("session:publish", async move {
-            while seen.changed().await.is_ok() {
-                // what changes while this one is told is told by the next: the watch holds the latest only
-                seen.borrow_and_update();
-                let Some(cell) = cell.upgrade() else { return };
-                cell.publish();
-            }
-        });
+            me: me.clone(),
+            armed: AtomicBool::new(false),
+        })
     }
 
     /// The pair of events an editor mirrors the session by, as the snapshot says now.  While the hub ends none goes out:
@@ -158,9 +146,34 @@ impl SessionCell {
         row.clone()
     }
 
-    /// Whoever waits on this session's life looks again.
+    /// Nothing is told of this session's changes until [`SessionCell::told`]: a start's own changes (its launch, its
+    /// rows) come before the start's answer, and an update before it would show the editors a state the answer's
+    /// caller has not seen.
+    pub fn quiet(&self) {
+        self.armed.store(true, Ordering::Release);
+    }
+
+    /// The quiet of [`SessionCell::quiet`] ends: the next change is told.
+    pub fn told(&self) {
+        self.armed.store(false, Ordering::Release);
+    }
+
+    /// Whoever waits on this session's life looks again, and the editors are told what the snapshot says after
+    /// [`EMIT_EVERY`] (on the hub's clock): the first change arms one publish, and the changes before it are told by it,
+    /// so a burst makes one pair of events.  The publish is no transition: it never moves the row's version, and it
+    /// runs with a process or without one.
     pub fn changed(&self) {
         self.life_tx.send_modify(|n| *n += 1);
+        if !self.armed.swap(true, Ordering::AcqRel)
+            && let Some(cell) = self.me.upgrade()
+        {
+            crate::clock::spawn("session:publish", async move {
+                crate::clock::sleep(EMIT_EVERY).await;
+                // before the read, so a change during the publish arms the next
+                cell.armed.store(false, Ordering::Release);
+                cell.publish();
+            });
+        }
     }
 
     /// Changes of this session's life: an event applied, its process replaced.

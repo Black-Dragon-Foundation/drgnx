@@ -23,7 +23,9 @@
 //!   per key and role), `job_unit_pass` and `job_listing` (views written in the transaction that ends a job),
 //!   `job_presence`, `job_tests`, `job_meta` (the instance and the version), `job_cmd` (the outcome of each `(actor,
 //!   req)`), `job_check`, `runner_health`, `runner_allow`, `local_feature`; `graph_event` (the resource graph's edges,
-//!   pruned at 14 days) and the general outbox (data-flow design §8.1).
+//!   pruned at 14 days) and the general outbox (data-flow design §8.1), the `version` counters (one row per store of the
+//!   file, §8.5) and `req`, the kept outcomes of `(actor, req)` commands for the stores that have no table of their own
+//!   (§8.2).
 
 use std::path::Path;
 
@@ -108,10 +110,16 @@ create table local_feature(project text primary key, body text not null);";
 
 /// The schema as the one step urdr's store applies to an empty file, followed by the general outbox (data-flow design
 /// §8.1: the effects the job store's changes cause).
-pub const MIGRATIONS: &[(u32, &str)] = &[(SCHEMA_VERSION, SCHEMA), OUTBOX];
+pub const MIGRATIONS: &[(u32, &str)] = &[(SCHEMA_VERSION, SCHEMA), OUTBOX, VERSION, REQ];
 
 /// The outbox's own step (urdr owns its schema).
 const OUTBOX: (u32, &str) = (SCHEMA_VERSION + 1, urdr::outbox::SCHEMA);
+
+/// The version counters' step: one row per store of the file (data-flow design §8.5; `urdr::version`).
+const VERSION: (u32, &str) = (SCHEMA_VERSION + 2, urdr::version::SCHEMA);
+
+/// The kept outcomes of `(actor, req)` commands (data-flow design §8.2; `urdr::req`).
+const REQ: (u32, &str) = (SCHEMA_VERSION + 3, urdr::req::SCHEMA);
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
 pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
@@ -190,7 +198,16 @@ mod tests {
             0o600
         );
         // the proc, msession, registration and kv tables are there
-        for table in ["proc", "msession", "registration", "kv"] {
+        // and the general ones: the outbox, the version counters and the kept commands
+        for table in [
+            "proc",
+            "msession",
+            "registration",
+            "kv",
+            "outbox",
+            "version",
+            "req",
+        ] {
             fresh
                 .query_row(&format!("select count(*) from {table}"), [], |r| {
                     r.get::<_, i64>(0)

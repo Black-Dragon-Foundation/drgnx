@@ -312,6 +312,58 @@ impl History {
         tx.commit()?;
         Ok(id)
     }
+
+    /// [`History::put_op`] as the command CMD (data-flow design §8.2): a duplicate of `(actor, req)` returns the first
+    /// outcome, writes nothing and bumps no version. The outcome is kept in the record's own transaction.
+    pub fn put_op_as(
+        &mut self,
+        cmd: &Cmd,
+        r: &Record,
+        view: &[(DocId, BranchId, Frontier)],
+        updates: &[DocUpdate],
+    ) -> Result<Done> {
+        if let Some(body) = urdr::req::seen(&self.conn, STORE, cmd.actor, cmd.req)? {
+            return serde_json::from_str(&body).map_err(|e| Error::Refused(e.to_string()));
+        }
+        let tx = self.conn.transaction()?;
+        let op = put_op_tx(&tx, r, view, updates)?;
+        let done = Done {
+            op: op.0,
+            version: urdr::version::current(&tx, STORE)?,
+        };
+        let body = serde_json::to_string(&done).map_err(|e| Error::Refused(e.to_string()))?;
+        urdr::req::keep(&tx, STORE, cmd.actor, cmd.req, &body, r.at.max(0.0) as u64)?;
+        tx.commit()?;
+        Ok(done)
+    }
+
+    /// The store's version: one more for every record committed, durable.
+    pub fn version(&self) -> Result<u64> {
+        Ok(urdr::version::current(&self.conn, STORE)?)
+    }
+
+    /// The file's instance: made with the file, new when the file is made again (a cursor of another instance resyncs).
+    pub fn instance_id(&self) -> Result<String> {
+        Ok(urdr::version::instance(&self.conn)?)
+    }
+}
+
+/// The store's name in a change and in the version and command tables.
+pub const STORE: &str = "history";
+
+/// Who asks, and which request: a duplicate of `(actor, req)` returns the first outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cmd<'a> {
+    pub actor: &'a str,
+    pub req: &'a str,
+}
+
+/// What [`History::put_op_as`] did, kept with its `(actor, req)` for a duplicate: the record and the store's version
+/// after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Done {
+    pub op: i64,
+    pub version: u64,
 }
 
 /// [`History::put_op`] inside the caller's transaction TX.
@@ -342,6 +394,8 @@ pub(crate) fn put_op_tx(
         ],
     )?;
     let id = tx.last_insert_rowid();
+    // the store's version goes up with each record, in the record's own transaction (data-flow design §8.5)
+    urdr::version::bump(tx, STORE)?;
     for p in &r.parents {
         tx.execute(
             "insert into op_parent (op, parent) values (?1, ?2)",

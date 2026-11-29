@@ -1,0 +1,172 @@
+//! What the bus carries (data-flow design §3, §8.4 to §8.6): a [`Change`] per commit, the [`Cursor`] a subscriber keeps,
+//! and the [`Resync`] it gets when the cursor can no longer be served.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct StoreId(pub String);
+
+impl StoreId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for StoreId {
+    fn from(s: &str) -> StoreId {
+        StoreId(s.to_string())
+    }
+}
+
+/// What one commit changed, typed per store. A delta names the entities it wrote, never their rows: a subscriber reads
+/// the owner at the change's version (or later) for the rest. Two deltas of one kind join into one, so a large import is
+/// one entry in a ring instead of thousands ([`Delta::join`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Delta {
+    /// work.db: records (entities of the graph) written.
+    Records { ids: BTreeSet<String> },
+    /// runtime.db job store: jobs written.
+    Jobs { ids: BTreeSet<String> },
+    /// runtime.db sessions: sessions written.
+    Sessions { ids: BTreeSet<String> },
+    /// Settings: keys set.
+    Settings { keys: BTreeSet<String> },
+    /// history.db: documents whose history grew.
+    History { docs: BTreeSet<String> },
+    /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
+    Snapshot,
+}
+
+impl Delta {
+    /// The entities this delta names.
+    pub fn entities(&self) -> impl Iterator<Item = &str> {
+        let set = match self {
+            Delta::Records { ids } | Delta::Jobs { ids } | Delta::Sessions { ids } => Some(ids),
+            Delta::Settings { keys } => Some(keys),
+            Delta::History { docs } => Some(docs),
+            Delta::Snapshot => None,
+        };
+        set.into_iter().flatten().map(String::as_str)
+    }
+
+    /// Whether OTHER is of the same kind (so [`Delta::join`] takes it).
+    pub fn same_kind(&self, other: &Delta) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
+    /// Joins OTHER into this delta when it is of the same kind (the union of the entities); false, and nothing changed,
+    /// when it is not.
+    pub fn join(&mut self, other: &Delta) -> bool {
+        match (self, other) {
+            (Delta::Records { ids: a }, Delta::Records { ids: b })
+            | (Delta::Jobs { ids: a }, Delta::Jobs { ids: b })
+            | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
+            | (Delta::Settings { keys: a }, Delta::Settings { keys: b })
+            | (Delta::History { docs: a }, Delta::History { docs: b }) => {
+                a.extend(b.iter().cloned());
+                true
+            }
+            (Delta::Snapshot, Delta::Snapshot) => true,
+            _ => false,
+        }
+    }
+
+    /// About how many bytes this delta takes in a ring.
+    pub fn bytes(&self) -> usize {
+        self.entities().map(|e| e.len() + 32).sum::<usize>() + 16
+    }
+}
+
+/// The change another store's commit caused (data-flow design §8.4): a subscriber applies a change only after it has
+/// applied its cause.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cause {
+    pub store: StoreId,
+    pub version: u64,
+}
+
+/// One commit as the bus carries it: whose, which instance of the store, which version, what caused it and what it
+/// wrote. Built by the owner's `transition`, after its commit, and only there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub store: StoreId,
+    /// The store's instance: made with the file, new when it is made again (a restore, a clone, a reset).
+    pub instance_id: String,
+    /// One more than the commit before it (the store's own counter: work.db's `tx` id, `urdr::version`, Hrafn's epoch).
+    pub version: u64,
+    pub cause: Option<Cause>,
+    pub delta: Delta,
+}
+
+impl Change {
+    /// A change of STORE's instance INSTANCE_ID at VERSION that wrote DELTA, caused by CAUSE.
+    pub fn new(
+        store: StoreId,
+        instance_id: String,
+        version: u64,
+        cause: Option<Cause>,
+        delta: Delta,
+    ) -> Change {
+        Self {
+            store,
+            instance_id,
+            version,
+            cause,
+            delta,
+        }
+    }
+
+    /// About how many bytes this change takes in a ring.
+    pub fn bytes(&self) -> usize {
+        self.store.0.len() + self.instance_id.len() + self.delta.bytes() + 48
+    }
+}
+
+/// A subscriber's place in one store: every change after `version` of `instance_id` is still to come.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub store: StoreId,
+    pub instance_id: String,
+    pub version: u64,
+}
+
+impl Cursor {
+    /// The cursor of a subscriber that has seen nothing of STORE: it names no instance, so its first delivery is a
+    /// [`Resync`] to the head.
+    pub fn start(store: StoreId) -> Cursor {
+        Cursor {
+            store,
+            instance_id: String::new(),
+            version: 0,
+        }
+    }
+}
+
+/// Why a cursor can no longer be served from the ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// The ring no longer holds that far back, or the subscriber waited too long on a cause.
+    Behind,
+    /// The store is another instance than the cursor's (a restore, a clone, a reset), or the cursor is new.
+    InstanceChanged,
+}
+
+/// One typed answer to a cursor the bus cannot serve (data-flow design §3, §8.6). `head` is the snapshot handle: the
+/// subscriber reads the owner's state at that version or later, and continues from `head`. Nothing is pushed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resync {
+    pub store: StoreId,
+    pub reason: Reason,
+    pub head: Cursor,
+}
+
+/// What a subscription yields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Change(Change),
+    Resync(Resync),
+}

@@ -935,6 +935,11 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             }]
         }
         Event::Wake { job, item } => {
+            // a job's result lifts the hub's own hold on the queue whatever the session's life is (the core of a session
+            // with no process takes it too), unless the session has ended
+            if !matches!(row.life, Life::Ended { .. }) {
+                core.lift_for_wake();
+            }
             // a wake brings a closed session back; an exited one waits for the user, its wake queued
             let back = if matches!(row.life, Life::Closed { .. }) {
                 Back::Resume(ResumeCause::Wake(job))

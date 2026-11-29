@@ -38,6 +38,7 @@ mot = { clean = true, state = true }
 hrafn = { clean = true }
 bifrost = { clean = true }
 urdr = { clean = true }
+straumr = { clean = true, state = true }
 brokkr = { clean = true, state = true }
 sleipnir = { clean = true, state = true }
 gleipnir = { clean = true }
@@ -293,12 +294,34 @@ restart = "read from the file; the writer thread starts empty"
 name = "outbox"
 owner = "urdr"
 class = "live"
-db = "work.db and runtime.db"
+db = "runtime.db and history.db"
 tables = ["outbox"]
 writers = ["crates/hub/urdr/src/outbox.rs"]
 migrations = ["crates/hub/urdr/src/outbox.rs"]
 version = "the row id"
 restart = "unsent rows are sent again, in order"
+
+[[store]]
+name = "versions"
+owner = "urdr"
+class = "source"
+db = "runtime.db and history.db"
+tables = ["version"]
+writers = ["crates/hub/urdr/src/version.rs"]
+migrations = ["crates/hub/urdr/src/version.rs"]
+version = "the counter itself: one more for each commit of the store it names"
+restart = "read from the file"
+
+[[store]]
+name = "commands"
+owner = "urdr"
+class = "source"
+db = "runtime.db and history.db"
+tables = ["req"]
+writers = ["crates/hub/urdr/src/req.rs"]
+migrations = ["crates/hub/urdr/src/req.rs"]
+version = "the (store, actor, req) key"
+restart = "read from the file; a duplicate command finds its first outcome"
 
 [[store]]
 name = "cards"
@@ -508,7 +531,7 @@ name = "runners"
 owner = "leidangr"
 class = "source"
 db = "runtime.db"
-schema = 2
+schema = 4
 tables = [
     "job", "job_event", "job_input", "job_units", "job_meta", "job_cmd", "job_check", "job_tests", "job_listing",
     "job_unit_pass", "job_artifact", "job_presence", "attempt", "runner_health", "runner_allow",
@@ -525,7 +548,7 @@ name = "sessions"
 owner = "einherjar"
 class = "live"
 db = "runtime.db"
-schema = 2
+schema = 4
 tables = ["asession", "delegation", "wake"]
 writers = ["crates/hub/einherjar/src/session/store.rs", "crates/hub/einherjar/src/wake.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -537,7 +560,7 @@ name = "hub-sessions"
 owner = "ratatoskr"
 class = "live"
 db = "runtime.db"
-schema = 2
+schema = 4
 tables = ["msession"]
 writers = ["crates/hub/ratatoskr/src/sessions.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -549,7 +572,7 @@ name = "registrations"
 owner = "ratatoskr"
 class = "live"
 db = "runtime.db"
-schema = 2
+schema = 4
 tables = ["registration"]
 writers = ["crates/hub/ratatoskr/src/gateway.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -561,7 +584,7 @@ name = "hub-procs"
 owner = "ratatoskr"
 class = "live"
 db = "runtime.db"
-schema = 2
+schema = 4
 tables = ["proc"]
 writers = ["crates/hub/ratatoskr/src/server.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -573,7 +596,7 @@ name = "runtime-meta"
 owner = "vitni"
 class = "source"
 db = "runtime.db"
-schema = 2
+schema = 4
 tables = ["meta"]
 writers = ["crates/hub/vitni/src/runtime_db.rs", "crates/hub/ratatoskr/src/server.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -585,7 +608,7 @@ name = "runtime-kv"
 owner = "vitni"
 class = "source"
 db = "runtime.db"
-schema = 2
+schema = 4
 tables = ["kv"]
 writers = ["crates/hub/vitni/src/kv.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -597,7 +620,7 @@ name = "plugins"
 owner = "stjorn"
 class = "source"
 db = "runtime.db"
-schema = 2
+schema = 4
 tables = ["plugin", "plugin_kv"]
 writers = ["crates/hub/stjorn/src/plugins.rs", "crates/hub/stjorn/src/plugins/io.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -609,7 +632,7 @@ name = "git-ops"
 owner = "stjorn"
 class = "live"
 db = "runtime.db"
-schema = 2
+schema = 4
 tables = ["op"]
 writers = ["crates/hub/stjorn/src/runner/git.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -622,7 +645,7 @@ name = "edit-history"
 owner = "verdandi"
 class = "source"
 db = "history/<project>/history.db"
-schema = 6
+schema = 10
 tables = ["anchor", "branch", "doc", "doc_cut", "doc_snapshot", "doc_update", "op", "op_parent", "peer", "pending", "preview", "provenance"]
 writers = ["crates/hub/verdandi/src/"]
 migrations = ["crates/hub/verdandi/src/schema.rs"]
@@ -648,8 +671,8 @@ name = "code-index"
 owner = "hrafn"
 class = "derived"
 db = "code.db"
-schema = 13
-tables = ["file", "tree", "chunk", "chunk_fts", "symbol", "symbol_fts", "ref", "path_key", "key_state", "dirty", "ngram_seg", "ngram_blob", "ngram_post", "meta"]
+schema = 14
+tables = ["file", "tree", "chunk", "chunk_fts", "symbol", "symbol_fts", "ref", "path_key", "key_state", "dirty", "gone", "ngram_seg", "ngram_blob", "ngram_post", "meta"]
 writers = ["crates/hub/hrafn/src/snapshot.rs", "crates/hub/hrafn/src/snapshot/ngram.rs"]
 migrations = ["crates/hub/hrafn/src/schema.rs"]
 version = "the snapshot id"

@@ -721,6 +721,8 @@ pub async fn open_with(
     };
     let level = l.level;
     let cell = SessionCell::new(&sid, life::Row::new(), front.hub_cell().clone());
+    // nothing of its start is told to the editors before the start answers
+    cell.quiet();
     let (s, done) = assemble(ident, cell, &profile, l, front, hub.step_bus());
     let first = s.landed(1, None, false).unwrap_or_default();
     // what `asession` records of it, for the cell's snapshot while no process serves it (a close on a job)
@@ -755,6 +757,7 @@ pub async fn open_with(
     record_entities(front, caller, &s).await;
     // its starter's ask is its own: the manager that started it, or the session that made its plan run
     s.asks.started(&s.id, s.parent.as_deref(), s.job.as_deref());
+    s.cell().told();
     s.changed();
     Ok((Started { id: sid, name }, level))
 }

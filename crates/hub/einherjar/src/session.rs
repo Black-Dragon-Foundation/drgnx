@@ -6,8 +6,8 @@
 //! The hub is the session's ACP client ([`hermod`]): one reader task per session turns the agent's updates into
 //! entries, holds its permission requests until the user answers (`agents/permission`), and serves
 //! `fs/read_text_file` and `fs/write_text_file` inside the session's directory only (a brainstorm may write only its
-//! design document).  Changes reach the editors as `agent` and `agent-entries` events, the cell's
-//! publisher sending one pair for the changes that come while one is sent.
+//! design document).  Changes reach the editors as `agent` and `agent-entries` events, at most one pair per
+//! session per 50 ms (the cell's publish, armed by the first change of a burst).
 
 mod background;
 #[cfg(test)]
@@ -84,6 +84,8 @@ use std::time::Duration;
 use tool::ToolState;
 use turn_core::{HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
 
+/// Events about one session come at most this often.
+const EMIT_EVERY: Duration = Duration::from_millis(50);
 /// SIGTERM, then SIGKILL after this.
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// A Stop that the agent has not answered by then ends its process.

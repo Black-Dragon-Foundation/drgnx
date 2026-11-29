@@ -7813,6 +7813,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "straumr"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "saman",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

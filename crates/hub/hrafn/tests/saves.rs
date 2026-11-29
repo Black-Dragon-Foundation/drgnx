@@ -54,6 +54,7 @@ pub(crate) async fn save(r: &Repo, paths: &[(&str, u64)]) -> Saved {
         door: &GitCli,
         config: &config,
         allow: &|_| true,
+        now_ms: 0,
     };
     saved(&r.store, &ctx, &saves).await.unwrap()
 }
@@ -175,6 +176,7 @@ async fn saved_row(store: &CodeStore, blob: &str, seq: u64) {
             grams: Some(hrafn::ngram::build_all(blob.as_bytes())),
             stat: None,
             seq,
+            at: 0,
         }])
         .await
         .unwrap();
@@ -202,6 +204,31 @@ fn two_saves_applied_out_of_order_keep_the_newer() {
         );
         saved_row(&r.store, &older, 6).await;
         assert_eq!(r.snap().await.get("c/needle.md").unwrap().blob, older);
+    });
+}
+
+/// A delete is a save too: an older save of the path that arrives after it does not bring the row back.
+#[test]
+fn an_older_save_after_a_delete_is_refused() {
+    saman::block_on_current(async {
+        let r = Repo::new(&files()).await;
+        let blob = "c".repeat(40);
+        r.store
+            .apply(vec![Change::Gone {
+                view: View::Base,
+                path: "c/needle.md".into(),
+                seq: 5,
+            }])
+            .await
+            .unwrap();
+        assert!(r.snap().await.get("c/needle.md").is_none());
+        saved_row(&r.store, &blob, 3).await;
+        assert!(
+            r.snap().await.get("c/needle.md").is_none(),
+            "a save older than the delete is refused"
+        );
+        saved_row(&r.store, &blob, 6).await;
+        assert!(r.snap().await.get("c/needle.md").is_some());
     });
 }
 

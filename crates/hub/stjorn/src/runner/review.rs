@@ -459,7 +459,8 @@ impl PlanHooks {
             Ended::Limit(why) => {
                 let (f, job2, task, snap) = (front.clone(), job.to_owned(), t.clone(), s.clone());
                 self.spawn(t.row.id.clone(), async move {
-                    if let Err(e) = fallback::worker(&f, &job2, &task, &snap, &tr, &why).await {
+                    if let Err(e) = fallback::worker(&f, &job2, &task, &snap, Some(&tr), &why).await
+                    {
                         tracing::warn!("plan run {job2}: fallback: {}", e.message);
                     }
                 });
@@ -589,8 +590,17 @@ impl PlanHooks {
             if !is_free(w) {
                 return self.review_wait(front, job, tid).await;
             }
-            annall::done(front.agents().kill(&w.id).await, "review");
-            front.runs().session_finished(front, &w.id);
+            // a run of the worker's on its way (its `exec/start`, queued or running) is a run the merge gates wait for
+            // (`orch::gates`): ending the session now would drop the start it is waiting on, so the worker stays until
+            // the job ends its sessions
+            let on_its_way = match w.cwd.as_deref() {
+                Some(cwd) => front.exec().busy_in(Path::new(cwd)),
+                None => false,
+            };
+            if !on_its_way {
+                annall::done(front.agents().kill(&w.id).await, "review");
+                front.runs().session_finished(front, &w.id);
+            }
         }
         self.st().since.remove(tid);
         // a clash about the task holds its review (a card is open)
