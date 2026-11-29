@@ -9,13 +9,7 @@ fn die(code: i32, line: &str) -> ! {
 }
 
 fn main() {
-    match saman::Executor::new(1) {
-        Ok(rt) => rt.block_on(run()),
-        Err(e) => die(1, &format!("vor-mock: {e}")),
-    }
-}
-
-async fn run() {
+    // the script is read before the runtime starts
     let Some(path) = std::env::args().nth(1) else {
         die(2, "usage: vor-mock SCRIPT.json");
     };
@@ -28,6 +22,13 @@ async fn run() {
             die(2, &format!("vor-mock: {path}: {e}"));
         }
     };
+    match saman::Executor::new(1) {
+        Ok(rt) => rt.block_on(run(script)),
+        Err(e) => die(1, &format!("vor-mock: {e}")),
+    }
+}
+
+async fn run(script: Script) {
     if let Err(e) = Mock::start(script, tokio::io::stdin(), tokio::io::stdout())
         .finish()
         .await

@@ -792,6 +792,9 @@ impl Budget {
     }
 }
 
+/// When a cell's tail was last sent, or its output last shown: a pace for the editor's queue, not a cache.
+struct Stamp(tokio::time::Instant);
+
 /// The task of one kernel.
 struct Pump {
     open: Arc<Open>,
@@ -806,9 +809,9 @@ struct Pump {
     queue: VecDeque<String>,
     current: Option<(String, String)>,
     dirty: HashSet<String>,
-    last: HashMap<String, tokio::time::Instant>,
+    last: HashMap<String, Stamp>,
     /// When a running cell's output was last copied into the notebook.
-    shown_at: HashMap<String, tokio::time::Instant>,
+    shown_at: HashMap<String, Stamp>,
     /// The tails sent in this second.
     budget: Budget,
     /// An `input_request` the editor was told of: by the id it was told, the cell and the request's header.
@@ -910,7 +913,7 @@ impl Pump {
     async fn flush(&mut self, cell: &str, finished: bool) {
         self.dirty.remove(cell);
         let now = crate::clock::now();
-        self.last.insert(cell.to_string(), now);
+        self.last.insert(cell.to_string(), Stamp(now));
         let mut book = self.open.book.lock().await;
         let version = book.next_version(cell);
         let event = match self.latest.get(cell).and_then(|m| self.router.run(m)) {
@@ -925,10 +928,10 @@ impl Pump {
                     || self
                         .shown_at
                         .get(cell)
-                        .is_none_or(|t0| now.duration_since(*t0) >= SHOW_EVERY)
+                        .is_none_or(|t0| now.duration_since(t0.0) >= SHOW_EVERY)
                 {
                     book.show(cell, run);
-                    self.shown_at.insert(cell.to_string(), now);
+                    self.shown_at.insert(cell.to_string(), Stamp(now));
                 }
                 let head = tail::head(
                     kind,
@@ -960,7 +963,7 @@ impl Pump {
         let due = self
             .last
             .get(cell)
-            .is_none_or(|t| crate::clock::now().duration_since(*t) >= TAIL_EVERY);
+            .is_none_or(|t| crate::clock::now().duration_since(t.0) >= TAIL_EVERY);
         if due && self.allowed() {
             self.flush(cell, false).await;
         } else {

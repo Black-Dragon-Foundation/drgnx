@@ -115,8 +115,12 @@ pub async fn run(pairs: Vec<RelayPair>, ready: Option<OwnedFd>) -> io::Result<()
         listeners.push((l, p.socket));
     }
     if let Some(fd) = ready {
-        let mut f = std::fs::File::from(fd);
-        f.write_all(b"ready\n")?;
+        saman::spawn_blocking("relay-ready", move || {
+            let mut f = std::fs::File::from(fd);
+            f.write_all(b"ready\n")
+        })
+        .await
+        .map_err(io::Error::other)??;
     }
     let mut set = tokio::task::JoinSet::new();
     for (l, socket) in listeners {
