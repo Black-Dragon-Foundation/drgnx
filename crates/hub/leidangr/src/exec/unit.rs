@@ -8,13 +8,12 @@
 //! so a half-written file is never read), which is what a hub that started later reads.
 
 use draugr::Spec;
-use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// What a job is, saved as `<dir>/meta.json` when it enters (and `pid` / `start_time` once it runs here): the facts
-/// written once. Where it is, its priority and whether it waits are the job store's (`runners::job`), never kept here.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// What a job is, as the job store says (its `pending`, its process): built at each read ([`super::Inner::meta`]), kept
+/// nowhere. Where it is, its priority and whether it waits are the store's too (`runners::job`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Meta {
     pub id: String,
     pub session: Option<String>,
@@ -32,18 +31,14 @@ pub struct Meta {
     /// The graph entity (`exec:…`), once recorded.
     pub entity: Option<String>,
     /// A container job's image name (`agents-container-images`).
-    #[serde(default)]
     pub image: Option<String>,
     /// A user's job's name.
-    #[serde(default)]
     pub name: Option<String>,
     /// A networked job's sidecar (its container name), written before the job starts: a restarted hub ends such a job
     /// rather than adopting it (it can't keep its relay).
-    #[serde(default)]
     pub relay: Option<String>,
     /// A keyed job here: its key socket and its log's redactor are this hub's, so a restarted hub ends it rather than
     /// adopting it.
-    #[serde(default)]
     pub keyed: bool,
 }
 

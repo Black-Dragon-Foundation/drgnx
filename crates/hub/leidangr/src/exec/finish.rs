@@ -1,32 +1,6 @@
+use super::queued::{exit_of, status_of};
 use super::*;
-use crate::runners::job::{End as StoreEnd, How, Phase, Site};
-
-/// The status of a job the job store ended as END: one that ran here is as its process ended (RAN, what its verdict
-/// came from), any other as the store's end says (a stop, a runner's verdict, a wait that ended it, a lost runner).
-fn status_of(end: &StoreEnd, ran: ExecStatus) -> ExecStatus {
-    match &end.how {
-        How::Ran(Site::Local) => ran,
-        How::Cancelled(_) => ExecStatus::Stopped,
-        How::Lost(_) => ExecStatus::Lost,
-        How::Ran(Site::Runner(_)) => match end.verdict {
-            forseti::Verdict::Pass
-            | forseti::Verdict::Red
-            | forseti::Verdict::Crash
-            | forseti::Verdict::Cached(_) => ExecStatus::Done,
-            forseti::Verdict::Timeout => ExecStatus::TimedOut,
-            forseti::Verdict::Cancelled => ExecStatus::Stopped,
-            forseti::Verdict::Oom
-            | forseti::Verdict::Evicted
-            | forseti::Verdict::Suspect(_)
-            | forseti::Verdict::Infra(_) => ExecStatus::Infra,
-        },
-        How::Need { .. }
-        | How::NoMachine(_)
-        | How::WaitedPast { .. }
-        | How::Denied(_)
-        | How::HubRestarted => ExecStatus::Infra,
-    }
-}
+use crate::runners::job::Phase;
 
 impl Inner {
     /// The graph entity of a job that starts (best effort: a store that is not ready loses the record, not the job).
@@ -251,35 +225,46 @@ impl Inner {
                 );
             }
         }
-        let exit = unit::read_exit(&dir);
-        let why = crate::fsio::read_to_string(dir.join("why")).ok();
-        // how its process here ended, as its folder says; the job store's end says how the job did
-        let ran = match why.as_deref() {
-            Some("stopped") => ExecStatus::Stopped,
-            Some("timed-out") => ExecStatus::TimedOut,
-            Some(w) if w.starts_with("infra:") => ExecStatus::Infra,
-            _ if exit.is_some() => ExecStatus::Done,
-            _ => ExecStatus::Lost,
+        // A process that ran here ends its job now, as its folder says it ended (the exit its wrapper wrote, the reason
+        // the hub wrote before it killed it): the job store's end, which the status, the exit and the summary below read.
+        // A job the store ended already (a runner's verdict, a stop while it queued, a wait that ran out) keeps that end.
+        if self
+            .queue
+            .job(id)
+            .is_some_and(|j| j.phase.ended().is_none())
+        {
+            let exit = unit::read_exit(&dir);
+            let why = crate::fsio::read_to_string(dir.join("why")).ok();
+            let verdict = match (why.as_deref(), exit) {
+                (Some("stopped"), _) => forseti::Verdict::Cancelled,
+                (Some("timed-out"), _) => forseti::Verdict::Timeout,
+                (Some(w), _) if w.starts_with("infra:") => forseti::Verdict::Infra(
+                    w.strip_prefix("infra:").unwrap_or("").trim().to_string(),
+                ),
+                (_, Some(0)) => forseti::Verdict::Pass,
+                (_, Some(_)) => forseti::Verdict::Red,
+                _ => forseti::Verdict::Infra(LOST.into()),
+            };
+            let wall_s = (now() - meta.started).max(0.0);
+            let ended = queue::Exited {
+                exit,
+                ..queue::Exited::new(verdict, wall_s)
+            };
+            self.queue.ended(id, ended, now() as u64);
+        }
+        let Some(stored) = self.queue.job(id) else {
+            self.queue.release(id);
+            return;
         };
-        let verdict = match ran {
-            ExecStatus::Done if exit == Some(0) => forseti::Verdict::Pass,
-            ExecStatus::Done => forseti::Verdict::Red,
-            ExecStatus::Stopped => forseti::Verdict::Cancelled,
-            ExecStatus::TimedOut => forseti::Verdict::Timeout,
-            ExecStatus::Infra => forseti::Verdict::Infra(
-                why.as_deref()
-                    .and_then(|w| w.strip_prefix("infra:"))
-                    .unwrap_or("")
-                    .trim()
-                    .to_string(),
-            ),
-            _ => forseti::Verdict::Infra("its process was lost: no exit was written".into()),
+        let Some(store_end) = stored.phase.ended() else {
+            // the store holds it still (its end could not be taken): its slot goes, which ends or stops it, and the
+            // next finish records it
+            saman::lock(&self.finishing).remove(id);
+            self.queue.release(id);
+            return;
         };
-        let wall_s = (now() - meta.started).max(0.0);
-        let status = match self.queue.ended_here(id, verdict, wall_s, now() as u64) {
-            Some(e) => status_of(&e, ran),
-            None => ran,
-        };
+        let status = status_of(store_end);
+        let exit = exit_of(&stored);
         let text = tail_of(&dir.join("log"));
         let mut summary = summary::summarise(
             CheckKind::from_name(&meta.kind),
@@ -329,11 +314,17 @@ impl Inner {
             summary,
             rows,
         };
-        let tmp = dir.join("result.tmp");
-        let written = crate::fsio::write(&tmp, serde_json::to_vec(&end).unwrap_or_default())
-            .and_then(|()| crate::fsio::rename(&tmp, dir.join("result.json")));
+        // what the job layer read of its log: an output beside the log, and the sign that the end is recorded
+        let recorded = Recorded {
+            ended: end.ended,
+            summary: end.summary.clone(),
+            rows: end.rows.clone(),
+        };
+        let tmp = dir.join("summary.tmp");
+        let written = crate::fsio::write(&tmp, serde_json::to_vec(&recorded).unwrap_or_default())
+            .and_then(|()| crate::fsio::rename(&tmp, dir.join(RECORDED)));
         if let Err(e) = written {
-            tracing::warn!("job {id}: result not written: {e}");
+            tracing::warn!("job {id}: summary not written: {e}");
         }
         if let (Some(w), Some(entity)) = (self.hooks.writer.as_ref(), meta.entity.clone()) {
             let e = norn::write::exec::ExecEnd {
@@ -386,25 +377,39 @@ impl Inner {
         self.prune();
     }
 
-    /// Remove the folders of finished jobs past the retention ([`KEEP_JOBS`], [`KEEP_DAYS`]); the graph row stays.
+    /// Remove the folders of jobs the store ended past the retention ([`KEEP_JOBS`], [`KEEP_DAYS`]), and those of jobs it
+    /// no longer holds (its own prune, or never entered) once they are past the grace; the graph row stays.
     pub(super) fn prune(&self) {
         let Ok(rd) = std::fs::read_dir(&self.root) else {
             return;
         };
-        let mut done: Vec<(f64, PathBuf)> = rd
-            .flatten()
-            .filter_map(|e| {
-                let t = std::fs::metadata(e.path().join("result.json"))
-                    .and_then(|m| m.modified())
-                    .ok()?
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_secs_f64();
-                Some((t, e.path()))
-            })
-            .collect();
-        done.sort_by(|a, b| b.0.total_cmp(&a.0));
         let now = now();
+        let mut done: Vec<(f64, PathBuf)> = vec![];
+        for e in rd.flatten() {
+            let id = e.file_name().to_string_lossy().into_owned();
+            match self.queue.job(&id) {
+                Some(j) => {
+                    if let Some(end) = j.phase.ended() {
+                        done.push((end.at as f64, e.path()));
+                    }
+                }
+                // the store no longer holds it: what its folder keeps is nobody's
+                None => {
+                    let age = std::fs::metadata(e.path())
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0.0, |t| now - t.as_secs_f64());
+                    if age > KEEP_GRACE_S {
+                        crate::soft::done(
+                            std::fs::remove_dir_all(e.path()),
+                            "std::fs::remove_dir_all",
+                        );
+                    }
+                }
+            }
+        }
+        done.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (rank, (t, dir)) in done.iter().enumerate() {
             let age = now - t;
             if age > KEEP_GRACE_S && (rank >= KEEP_JOBS || age > KEEP_DAYS * 86400.0) {
@@ -426,12 +431,8 @@ impl Inner {
         if self.end(id).is_none() {
             // subscribed before the first look, so an end after it is an event this receiver holds
             let mut events = self.events.subscribe();
-            // the stop is the job store's (kept, so it survives a restart); a job it doesn't hold (an older hub's) is
-            // stopped here by its process
-            let held = self.queue.job(id).is_some();
-            let phase = held
-                .then(|| self.queue.stop(id, "you", now() as u64).ok())
-                .flatten();
+            // the stop is the job store's (kept, so it survives a restart)
+            let phase = self.queue.stop(id, "you", now() as u64).ok();
             match &phase {
                 // still waiting in the queue: it never starts
                 Some(Phase::Ended(_)) => {
@@ -458,12 +459,6 @@ impl Inner {
                     return self.row(id).ok_or_else(|| no_job(id));
                 }
                 _ => {
-                    if !held {
-                        crate::soft::done(
-                            crate::fsio::write(self.dir(id).join("why"), "stopped"),
-                            "crate::fsio::write",
-                        );
-                    }
                     if let (Some(p), Some(t)) = (meta.pid, meta.start_time)
                         && unit::same_process(p, t)
                     {
@@ -505,10 +500,10 @@ impl Inner {
         self.row(id).ok_or_else(|| no_job(id))
     }
 
-    /// Watch every job a hub before this one left without a result, as the job store says where each is: one queued
-    /// or on a runner is the store's restart's (below); one that runs here is adopted while its process lives (the
-    /// store's restart ends it when not, and its end comes back); one the store ended has its end recorded now; one
-    /// the store never held (an older hub's) is adopted when it lives, else its end is recorded.
+    /// Watch every job a hub before this one left without a record of its end (its folder has no summary), as the job
+    /// store says where each is and what its process is (`Job.proc`): one queued or on a runner is the store's restart's
+    /// (below); one that runs here is adopted while its process lives (the store's restart ends it when not, and its end
+    /// comes back); one the store ended has its end recorded now.
     pub(super) fn reattach(self: &Arc<Self>) {
         let mut running = HashSet::new();
         // ended by this hub itself (a networked or keyed job): the store's restart leaves them to it
@@ -585,10 +580,8 @@ impl Inner {
                 let alive =
                     matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t));
                 let me = self.clone();
-                // the store ended it but its end was not recorded here, or an older hub's job whose process is gone
-                if job.as_ref().is_some_and(|j| j.phase.ended().is_some())
-                    || (job.is_none() && !alive)
-                {
+                // the store ended it but its end was not recorded here
+                if job.as_ref().is_some_and(|j| j.phase.ended().is_some()) {
                     crate::clock::spawn("exec:end-recorded", async move {
                         me.finish(&id).await;
                     });

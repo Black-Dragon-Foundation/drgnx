@@ -572,6 +572,27 @@ impl Store {
         Ok(j)
     }
 
+    /// Job ID's process started here: P is what the hub finds it by after a restart, and stops it by. A job that has
+    /// ended, or that no attempt runs here, takes none.
+    pub fn launched(&mut self, id: &str, p: super::phase::Proc) -> villa::Result<()> {
+        let j = self
+            .get(id)
+            .ok_or_else(|| villa::Error::not_found(format!("no job {id}")))?;
+        if !j.phase.here() {
+            return Err(villa::Error::invalid(format!(
+                "job {id} has no attempt running here to launch a process for"
+            )));
+        }
+        self.edit(id, |j| j.proc = Some(p))?;
+        Ok(())
+    }
+
+    /// The exit code of the process of job ID that ran here, kept before the job's end.
+    pub fn exited(&mut self, id: &str, exit: Option<i32>) -> villa::Result<()> {
+        self.edit(id, |j| j.exit = exit)?;
+        Ok(())
+    }
+
     /// Keeps job JOB's attempts as the attempt protocol has them now (written through, [`super::super::attempts`]).
     pub fn put_attempts(&mut self, job: &str, rows: &[(u32, Attempt)]) -> villa::Result<()> {
         let tx = self.c.unchecked_transaction().map_err(db)?;

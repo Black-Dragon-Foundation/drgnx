@@ -291,8 +291,32 @@ pub struct Job {
     /// none for a job never placed here (a server takes no room).
     #[serde(default)]
     pub room: Option<Room>,
+    /// The process of an attempt that runs here in place (a session's, a user's, a server): what the hub needs to find it
+    /// again after a restart and to stop it. Written by [`super::Store::launched`] when the process starts.
+    #[serde(default)]
+    pub proc: Option<Proc>,
+    /// The exit code of the process that ran here (a runner's verdict has none): written before the job's end.
+    #[serde(default)]
+    pub exit: Option<i32>,
     pub attempt: u32,
     pub phase: Phase,
+}
+
+/// A process that runs on this machine, in place: its pid and start time (a reused pid is never taken for it), its
+/// transient unit, its relay's sidecar and whether its keys are the hub's, and the graph entity that records it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Proc {
+    pub pid: i32,
+    pub start_time: u64,
+    pub unit: Option<String>,
+    /// A networked job's sidecar (its container name): a restarted hub ends such a job rather than adopting it.
+    pub relay: Option<String>,
+    /// A keyed job: its key socket and its log's redactor are this hub's, so a restarted hub ends it rather than adopting it.
+    pub keyed: bool,
+    /// The graph entity (`exec:...`), once recorded.
+    pub entity: Option<String>,
+    /// When the process started (seconds since the epoch).
+    pub at: f64,
 }
 
 impl Phase {

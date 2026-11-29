@@ -341,6 +341,49 @@ pub struct Submit {
     pub inputs: Option<Frozen>,
 }
 
+/// How an attempt that ran here ended: what [`Queue::ended`] takes, the same facts a runner's `finished` frame carries.
+#[derive(Clone, Debug)]
+pub struct Exited {
+    pub verdict: forseti::Verdict,
+    /// The process's exit code; none: it left none (killed, never started).
+    pub exit: Option<i32>,
+    /// How long it ran, seconds.
+    pub wall_s: f64,
+    /// The rows of its log that ran (`vordr::rows`, as a runner's result carries them).
+    pub rows: Vec<Value>,
+}
+
+impl Exited {
+    /// An end with no rows and no exit code, after WALL_S seconds.
+    pub fn new(verdict: forseti::Verdict, wall_s: f64) -> Exited {
+        Exited {
+            verdict,
+            exit: None,
+            wall_s,
+            rows: vec![],
+        }
+    }
+
+    /// The result a runner's `finished` frame would give for it.
+    pub fn result(&self) -> Value {
+        json!({"verdict": self.verdict, "wall_s": self.wall_s, "rows": self.rows})
+    }
+
+    /// A runner's RESULT as the end of an attempt here: its verdict and rows; none when it names no verdict.
+    pub fn of(result: &Value) -> Option<Exited> {
+        Some(Exited {
+            verdict: verdict_of(result)?,
+            exit: None,
+            wall_s: result["wall_s"].as_f64().unwrap_or(0.0),
+            rows: result
+                .get("rows")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        })
+    }
+}
+
 /// A runner the queue may place on, as its registry record says (Task 19 fills these in).
 #[derive(Clone, Debug)]
 pub struct RemoteRunner {
@@ -458,6 +501,8 @@ fn new_job(s: &Submit, now: u64) -> QJob {
         shared_why,
         placed_why: None,
         room: None,
+        proc: None,
+        exit: None,
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
     }

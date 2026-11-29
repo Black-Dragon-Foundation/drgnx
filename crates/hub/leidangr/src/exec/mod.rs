@@ -6,12 +6,12 @@
 //! - [`unit`]: the transient unit or process group, and re-attaching after a restart.
 //! - [`summary`]: cargo test, ERT and domr output read for failing names, at most 20 lines.
 //!
-//! A job's folder holds `meta.json` (what it is: the facts written once), `log`, `exit` (written by the wrapper
-//! shell), `why` (`timed-out` or `infra: …`, written before the hub kills it) and, once it ended, `result.json`.  A
-//! folder without `result.json` is queued or running; the hub's monitor (or, after a restart, the re-attached one)
-//! writes the result once.  Whether a job waits, where it runs, its priority, a stop and how it ended are the job
-//! store's (`runners::job`): a row reads them there, and `result.json`'s status is the store's end.
-
+//! A job's state is the job store's (`runners::job`), nothing else's: what it is (its `pending`), its process
+//! (`Job.proc`: pid, start time, unit, relay, keys), whether it waits, where it runs, its priority, a stop, its exit and
+//! how it ended.  Its folder holds outputs only: `log`, `exit` and `why` (the wrapper's and the hub's words about the
+//! process, read once when it ends and handed to the store as its verdict) and, once the job layer recorded the end,
+//! `summary.json` (what it read of the log: the summary and the rows).  A folder without `summary.json` has no recorded
+//! end; the hub's monitor (or, after a restart, the re-attached one) writes it once.
 //!
 //! The `exec/*` method handlers, `check` (`jobs check`) and `hostgrants` (a session's host-port cards) stay in
 //! `ratatoskr`'s `exec`; they reach this module through its re-export.
@@ -368,17 +368,32 @@ impl Default for Hooks {
     }
 }
 
-/// How a job ended, as `result.json` keeps it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// How a job ended: the job store's end (status, exit, time) with what the job layer read of its log ([`Recorded`]).
+#[derive(Clone, Debug)]
 struct End {
     status: ExecStatus,
     exit: Option<i32>,
     ended: f64,
     summary: ExecSummary,
     /// Every row of the log, with its verdict and a failure's class (`vordr::rows`), plus the job's own row.
+    rows: Vec<vordr::rows::Row>,
+}
+
+/// What [`Inner::finish`] reads of a job's log when it ended, kept as `summary.json` in the job's folder: an output
+/// like the log, never the job's state (that is the job store's). Its existence says the job layer recorded the end.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Recorded {
+    ended: f64,
+    summary: ExecSummary,
     #[serde(default)]
     rows: Vec<vordr::rows::Row>,
 }
+
+/// The job folder's [`Recorded`].
+const RECORDED: &str = "summary.json";
+
+/// The verdict of a job whose process left no exit code and no reason: it was lost.
+const LOST: &str = "its process was lost: no exit was written";
 
 /// The open runner's state ([`Runner::inner`]); `jobs check` (in `ratatoskr`) reads its root, queue and the frozen
 /// trees, and asks it for ids and a job's project.

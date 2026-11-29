@@ -1502,7 +1502,9 @@ fn a_local_gate_run_turns_green() {
         );
         let result = json!({"verdict": "Pass", "wall_s": 1.0, "rows": [
             {"name": "u1::t", "verdict": "pass"}, {"name": "u2::t", "verdict": "pass"}]});
-        let end = q.finish_here("x1", &result, 110).expect("the job ended");
+        let end = q
+            .ended("x1", Exited::of(&result).unwrap(), 110)
+            .expect("the job ended");
         assert_eq!(end.verdict, forseti::Verdict::Pass);
         assert_eq!(missing(&q, forseti::Role::Gate, 120), Some(vec![]));
     })
@@ -1532,7 +1534,7 @@ fn the_same_job_run_here_and_on_a_runner_ends_the_same() {
         assert_eq!(ql.tick(100).starts, vec!["x1".to_string()]);
         ql.units_here("x1", text, 101);
         let result = json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows});
-        ql.finish_here("x1", &result, 110);
+        ql.ended("x1", Exited::of(&result).unwrap(), 110);
         let id = unit_stage(forseti::Role::Gate);
         let keys = id.unit_keys(
             &[
@@ -1885,7 +1887,7 @@ fn a_run_here_is_this_machines_history() {
         let key = forseti::history_key(&j.spec);
         q.submit(j, 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        q.ended_here("x1", forseti::Verdict::Pass, 42.0, 150);
+        q.ended("x1", Exited::new(forseti::Verdict::Pass, 42.0), 150);
         let st = q.lock();
         let rows = st.history_of(&key);
         assert_eq!(rows.len(), 1, "{rows:?}");

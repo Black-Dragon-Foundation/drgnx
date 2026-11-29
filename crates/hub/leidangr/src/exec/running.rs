@@ -591,9 +591,31 @@ impl Inner {
             relay: relay.as_ref().map(|r| r.sidecar_name().to_string()),
             keyed: keyed.is_some(),
         };
-        self.save_meta(&meta)?;
+        // the process is the job store's from here: a hub that restarts finds it there, and stops it by it
+        let mut proc = crate::runners::job::Proc {
+            pid,
+            start_time,
+            unit: meta.unit.clone(),
+            relay: meta.relay.clone(),
+            keyed: meta.keyed,
+            entity: None,
+            at: started,
+        };
+        if let Err(e) = self.queue.launched(id, proc.clone()) {
+            let _group_ended =
+                draugr::kill_group(pid, Duration::from_secs(1), &draugr::RealSignaller).await;
+            return Err(setup(format!(
+                "the job's process is not kept: {}",
+                e.message()
+            )));
+        }
         meta.entity = self.record_start(&meta).await;
-        self.save_meta(&meta)?;
+        if meta.entity.is_some() {
+            proc.entity = meta.entity.clone();
+            if let Err(e) = self.queue.launched(id, proc) {
+                tracing::warn!("job {id}: its graph entity is not kept: {}", e.message());
+            }
+        }
         let me = self.clone();
         let id = id.to_string();
         self.watch_progress(&id, &spec.argv);

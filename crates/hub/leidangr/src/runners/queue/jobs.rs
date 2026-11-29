@@ -229,40 +229,28 @@ impl Queue {
         Ok(())
     }
 
-    /// Job ID ended here with VERDICT at NOW; WALL_S: how long it ran. A pass or a red is this machine's history, as a
-    /// runner's is (call it before [`Queue::release`]). The job's end as the store keeps it, which the job layer's
-    /// row says (a stopped job's verdict is its stop's); none for a job the store doesn't hold.
-    pub fn ended_here(
-        &self,
-        id: &str,
-        verdict: forseti::Verdict,
-        wall_s: f64,
-        now: u64,
-    ) -> Option<End> {
-        let result = json!({"verdict": verdict, "wall_s": wall_s});
-        self.end_here(id, verdict, &result, jb::Evidence::default(), now)
-    }
-
-    /// Job ID ended here with VERDICT as RESULT says, with the units it ran that passed (EV): the store's one end.
-    fn end_here(
-        &self,
-        id: &str,
-        verdict: forseti::Verdict,
-        result: &Value,
-        ev: jb::Evidence,
-        now: u64,
-    ) -> Option<End> {
+    /// Job ID's attempt here ended as E says (its verdict, its exit code and its rows, as a runner's `finished` frame
+    /// gives them): the one end every job takes, here or on a runner. The store's end with the passes of the units that
+    /// passed, its history row (a pass or a red is this machine's history, as a runner's is) and, for the job layer, the
+    /// effect that tells it. Call it before [`Queue::release`]. The job's end as the store keeps it, which the job
+    /// layer's row says (a stopped job's verdict is its stop's); none for a job the store doesn't hold.
+    pub fn ended(&self, id: &str, e: Exited, now: u64) -> Option<End> {
         let mut st = self.lock();
         if let Some(j) = st.job(id).filter(|j| j.phase.here()) {
-            st.keep_counts(id, result);
-            let fx = st.apply_ended(id, verdict.clone(), &ev, now);
+            let result = e.result();
+            st.keep_counts(id, &result);
+            if let Err(err) = st.store.exited(id, e.exit) {
+                tracing::warn!("runners: job {id}: its exit is not kept: {}", err.message());
+            }
+            let ev = Self::evidence_of(&st, id, &result, None);
+            let fx = st.apply_ended(id, e.verdict.clone(), &ev, now);
             let mut out = vec![];
             self.carry(&mut st, fx, Some(id), now, &mut out);
             st.outbox.extend(out);
             if j.kind != jb::Kind::Server
-                && matches!(verdict, forseti::Verdict::Pass | forseti::Verdict::Red)
+                && matches!(e.verdict, forseti::Verdict::Pass | forseti::Verdict::Red)
             {
-                self.record_run(&mut st, &j.spec, LOCAL, result, now);
+                self.record_run(&mut st, &j.spec, LOCAL, &result, now);
             }
         }
         st.store.get(id)?.phase.ended().cloned()
@@ -283,13 +271,35 @@ impl Queue {
         Some((ans.argv, ans.skip))
     }
 
-    /// Job ID's attempt here ended as RESULT says (its verdict and rows, as a runner's `finished` frame gives them): the
-    /// one end every job takes, here or on a runner: the store's end with the passes of the units that passed, its
-    /// history row and what the job layer is told. The job's end as the store keeps it.
-    pub fn finish_here(&self, id: &str, result: &Value, now: u64) -> Option<End> {
-        let verdict = verdict_of(result)?;
-        let ev = Self::evidence_of(&self.lock(), id, result, None);
-        self.end_here(id, verdict, result, ev, now)
+    /// Tests of the job layer: job ID ended on RUNNER with VERDICT at NOW, as the store has it when a runner's `finished`
+    /// frame came (what the job layer is told of it is the test's to say, [`crate::exec::Inner::outcomes`]).
+    #[cfg(test)]
+    pub(crate) fn ended_on_runner(
+        &self,
+        id: &str,
+        runner: &str,
+        verdict: forseti::Verdict,
+        now: u64,
+    ) {
+        let mut st = self.lock();
+        let mut fx = st.apply(
+            id,
+            jb::Event::Placed {
+                site: jb::Site::Runner(runner.into()),
+                attempt: 1,
+                room: None,
+            },
+            now,
+        );
+        fx.extend(st.apply(id, jb::Event::Verdict(verdict), now));
+        let mut out = vec![];
+        self.carry(&mut st, fx, Some(id), now, &mut out);
+    }
+
+    /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by): the store's, beside
+    /// its phase, so no folder keeps it.
+    pub fn launched(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
+        self.lock().store.launched(id, p)
     }
 
     /// Job ID's process here exited, or it never started (its slot dropped): its room goes with the store's end. One
@@ -386,6 +396,16 @@ impl Queue {
             .job(id)
             .map(|j| j.pending)
             .filter(|v| !v.is_null())
+    }
+
+    /// Every job the job store holds, ended or not (LIVE: only those that have not ended, a canary left out), by id.
+    pub fn jobs(&self, live: bool) -> Vec<QJob> {
+        let st = self.lock();
+        if live {
+            st.store.live()
+        } else {
+            st.store.jobs()
+        }
     }
 
     /// Job ID as the job store holds it, ended or not.

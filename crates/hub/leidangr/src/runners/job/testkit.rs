@@ -41,6 +41,8 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         shared_why: None,
         placed_why: None,
         room: None,
+        proc: None,
+        exit: None,
         attempt: 0,
         phase: Phase::Ready {
             why: Why::New(None),

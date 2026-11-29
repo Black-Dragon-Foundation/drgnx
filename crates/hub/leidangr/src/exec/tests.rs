@@ -352,34 +352,28 @@ fn exec_survives_a_hub_restart() {
     });
 }
 
+/// A job whose process vanishes (killed from outside, nothing written) is lost: the store's end says so, its exit has no
+/// code, and a restart of the hub has nothing to adopt.
 #[test]
 fn a_job_whose_process_is_gone_is_lost() {
-    let d = tempfile::tempdir().unwrap();
-    let dir = d.path().join("exec/xdead");
-    std::fs::create_dir_all(&dir).unwrap();
-    let meta = Meta {
-        id: "xdead".into(),
-        session: None,
-        kind: "other".into(),
-        argv: vec!["true".into()],
-        cwd: "/".into(),
-        started: now(),
-        timebox_s: Some(60),
-        deadline: Some(now() + 60.0),
-        unit: None,
-        pid: Some(i32::MAX - 1),
-        start_time: Some(1),
-        entity: None,
-        image: None,
-        name: None,
-        relay: None,
-        keyed: false,
-    };
-    crate::fsio::write(dir.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(async {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
         let r = open(d.path());
-        assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Lost);
+        let id = r
+            .start(spec(
+                Starter::User,
+                d.path(),
+                "sleep 60",
+                Duration::from_secs(60),
+            ))
+            .await
+            .unwrap();
+        let pid = r.inner.get().unwrap().meta(&id).unwrap().pid.unwrap();
+        // SAFETY: kill(2) of the job's own process group, which its unit made.
+        assert_eq!(unsafe { libc::kill(-pid, libc::SIGKILL) }, 0);
+        let row = ended(&r, &id).await;
+        assert_eq!(row.status, ExecStatus::Lost);
+        assert_eq!(row.summary.unwrap().exit, None);
     });
 }
 
@@ -597,10 +591,6 @@ fn a_job_without_a_time_box_has_no_deadline() {
     assert_eq!(meta.time_left(), None);
     meta.deadline = Some(now() - 10.0);
     assert_eq!(meta.time_left(), Some(Duration::ZERO));
-    // an old meta.json (numbers) still reads
-    let old = r#"{"id":"x","session":null,"kind":"other","argv":[],"cwd":"/","started":1.0,"timebox_s":60,"deadline":61.0,"unit":null,"pid":null,"start_time":null,"entity":null}"#;
-    let m: Meta = serde_json::from_str(old).unwrap();
-    assert_eq!((m.timebox_s, m.deadline), (Some(60), Some(61.0)));
 }
 
 #[test]
@@ -1489,6 +1479,10 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
             machine: Some(shared.unwrap_or("desk").into()),
             back: None,
         };
+        // the store ended both on a runner, as its `finished` frame does; the job layer is told next
+        let q = &r.inner.get().unwrap().queue;
+        q.ended_on_runner(&shared, "uni-box", forseti::Verdict::Pass, now() as u64);
+        q.ended_on_runner(&mine, "desk", forseti::Verdict::Pass, now() as u64);
         r.inner
             .get()
             .unwrap()
@@ -1515,28 +1509,36 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
     })
 }
 
+/// A job of CWD the store holds ended AGO seconds ago, on a runner (its folder made at its start).
+async fn ended_ago(r: &Runner, cwd: &Path, ago: u64) -> String {
+    let id = r.start(agents(cwd, "true")).await.unwrap();
+    let q = &r.inner.get().unwrap().queue;
+    q.ended_on_runner(&id, "r1", forseti::Verdict::Pass, now() as u64 - ago);
+    id
+}
+
 /// S7: finished job folders past the retention are removed (the newest kept, a fresh one never), running ones stay.
 #[test]
 fn finished_job_folders_past_the_retention_are_pruned() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
+        // no slot here: every job waits in the store until the test ends it, as a runner's verdict would
+        let r = plain(d.path(), 0);
         let root = d.path().join("exec");
-        let ago = |secs: u64| skuld::host_now() - Duration::from_secs(secs);
-        let make = |name: &str, age: u64| {
-            let dir = root.join(name);
-            std::fs::create_dir_all(&dir).unwrap();
-            let f = eitri::create_exclusive(&dir.join("result.json"), 0o666)
-                .map_err(std::io::Error::from)
-                .unwrap();
-            f.set_modified(ago(age)).unwrap();
-        };
+        let mut old = vec![];
         for i in 0..(KEEP_JOBS + 5) {
-            make(&format!("xold{i:03}"), 7200 + i as u64);
+            old.push(ended_ago(&r, d.path(), 7200 + i as u64).await);
         }
-        make("xancient", (KEEP_DAYS * 86400.0) as u64 + 100);
-        make("xfresh", 5);
-        std::fs::create_dir_all(root.join("xrunning")).unwrap();
+        let ancient = ended_ago(&r, d.path(), (KEEP_DAYS * 86400.0) as u64 + 100).await;
+        let fresh = ended_ago(&r, d.path(), 5).await;
+        // the job store's own prune took this one: its folder is nobody's, and old enough to go
+        let orphan = root.join("xorphan");
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::File::open(&orphan)
+            .unwrap()
+            .set_modified(skuld::host_now() - Duration::from_secs(7200))
+            .unwrap();
+        let running = r.start(agents(d.path(), "true")).await.unwrap();
         r.inner.get().unwrap().prune();
         let left: Vec<String> = std::fs::read_dir(&root)
             .unwrap()
@@ -1544,10 +1546,11 @@ fn finished_job_folders_past_the_retention_are_pruned() {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(left.len(), KEEP_JOBS + 1, "{} left", left.len());
-        assert!(left.contains(&"xfresh".to_string()) && left.contains(&"xrunning".to_string()));
-        assert!(!left.contains(&"xancient".to_string()));
-        assert!(!left.contains(&format!("xold{:03}", KEEP_JOBS + 4)));
-        assert!(left.contains(&"xold000".to_string()));
+        assert!(left.contains(&fresh) && left.contains(&running));
+        assert!(!left.contains(&ancient));
+        assert!(!left.contains(&"xorphan".to_string()));
+        assert!(!left.contains(&old[KEEP_JOBS + 4]));
+        assert!(left.contains(&old[0]));
     })
 }
 
@@ -1773,25 +1776,50 @@ fn a_refused_check_names_the_fix() {
     })
 }
 
-fn running_meta(id: &str, relay: Option<&str>, pid: i32, start_time: Option<u64>) -> Meta {
-    Meta {
-        id: id.into(),
-        session: None,
-        kind: "container".into(),
-        argv: vec!["make".into()],
-        cwd: "/".into(),
-        started: now(),
-        timebox_s: Some(60),
-        deadline: Some(now() + 60.0),
-        unit: None,
-        pid: Some(pid),
-        start_time,
-        entity: None,
-        image: Some("tools".into()),
-        name: None,
-        relay: relay.map(str::to_string),
-        keyed: false,
-    }
+/// A job the last hub left running here: its row in the job store (running here, its process PID started at
+/// START_TIME, its relay's sidecar RELAY) and its folder. The store is ROOT's `runtime.db`, closed again.
+fn left_running(root: &Path, id: &str, relay: Option<&str>, pid: i32, start_time: u64) {
+    let exec = root.join("exec");
+    std::fs::create_dir_all(exec.join(id)).unwrap();
+    let (q, _links) = Queue::new(QueueCfg {
+        hub_id: "hub".into(),
+        exec_root: exec.clone(),
+        local: LocalRunner::new(Admission::Fixed(1), &exec),
+        db: None,
+        store: root.join("runtime.db"),
+    });
+    let s = spec(
+        Starter::User,
+        Path::new("/"),
+        "make",
+        Duration::from_secs(60),
+    );
+    q.serve(
+        Submit {
+            id: id.into(),
+            session: None,
+            own: forseti::Priority::P1,
+            spec: s.forseti_spec(id, "1G", &Default::default()),
+            place: Placement::default(),
+            pending: serde_json::to_value(Pending::of(&s)).unwrap(),
+            inputs: None,
+        },
+        now() as u64,
+    )
+    .unwrap();
+    q.launched(
+        id,
+        crate::runners::job::Proc {
+            pid,
+            start_time,
+            unit: None,
+            relay: relay.map(str::to_string),
+            keyed: false,
+            entity: None,
+            at: now(),
+        },
+    )
+    .unwrap();
 }
 
 /// B3 (Review Focus 4): of two unended jobs, the one with a relay is ended `infra: proxy` with the restart reason and
@@ -1809,17 +1837,11 @@ fn reattach_ends_a_networked_job() {
         )
         .unwrap();
     let pid = adopted.id() as i32;
-    let start = draugr::start_time(pid).ok();
-    for m in [
-        running_meta("xnet", Some("drgnx-px-00000000-xnet"), pid, start),
-        running_meta("xplain", None, pid, start),
-    ] {
-        let dir = d.path().join("exec").join(&m.id);
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::fsio::write(dir.join("meta.json"), serde_json::to_vec(&m).unwrap()).unwrap();
-    }
+    let start = draugr::start_time(pid).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
+        left_running(d.path(), "xnet", Some("drgnx-px-00000000-xnet"), pid, start);
+        left_running(d.path(), "xplain", None, pid, start);
         let r = Runner::default();
         r.open(d.path().join("exec"), hooks);
         let row = ended(&r, "xnet").await;
@@ -1872,18 +1894,9 @@ fn a_hub_with_no_jobs_folder_is_restored_at_once() {
     });
 }
 
-/// A meta written before `relay` existed reads, as a job without one.
-#[test]
-fn meta_without_relay_still_reads() {
-    let mut v = serde_json::to_value(running_meta("xold", None, 1, None)).unwrap();
-    v.as_object_mut().unwrap().remove("relay");
-    let m: Meta = serde_json::from_value(v).unwrap();
-    assert_eq!(m.relay, None);
-}
-
-/// The rows a job's `result.json` keeps, as JSON (`[{name, verdict, class?, symbols?}]`).
+/// The rows a job's `summary.json` keeps, as JSON (`[{name, verdict, class?, symbols?}]`).
 fn result_rows(root: &Path, id: &str) -> Vec<serde_json::Value> {
-    let text = crate::fsio::read_to_string(root.join("exec").join(id).join("result.json")).unwrap();
+    let text = crate::fsio::read_to_string(root.join("exec").join(id).join(RECORDED)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["rows"].as_array().cloned().unwrap_or_default()
 }
@@ -2710,22 +2723,101 @@ fn the_guard_line_shows_while_a_local_job_runs_and_goes_at_its_end() {
     })
 }
 
-/// [I] A job that prints is not stopped, and sees `DRGNX_JOB_DEADLINE` (epoch seconds: its start plus its time box). A
-/// job with no limits named, no container and no test suite is not guarded.  Order forced, not timed: after each
-/// reading the guard waits until the job has printed one more dot, so every reading window holds output however slow
-/// the machine is (stall 2 s, read every second: a loaded host once starved the job through two readings).
+/// How many dots the printing job below prints, each one released by a reading of the guard.
+const DOTS: u32 = 4;
+
+/// [D] A job that prints in every reading window is never stopped: the tracker's rule, over readings whose log grew each
+/// time (stall 2 s, silent 4 s, a reading every second), however long it goes on. An idle one stops at its stall.
 #[test]
-fn progress_local_printing_job_is_not_stopped() {
+fn a_tracker_never_stops_a_job_whose_every_window_grew() {
+    let l = GuardLimits {
+        stall_s: 2,
+        silent_s: 4,
+        ..GuardLimits::defaults(3600)
+    };
+    let at = |s: u64, bytes: u64| pguard::Reading {
+        at: Duration::from_secs(s),
+        log_bytes: bytes,
+        ..Default::default()
+    };
+    let mut t = pguard::Tracker::new(at(0, 0));
+    for s in 1..=600 {
+        assert_eq!(t.see(at(s, s), &l), None, "a reading at {s} s");
+    }
+    let stop = t.see(at(602, 600), &l).expect("two windows without output");
+    assert_eq!(stop.rule, pguard::Rule::Stall);
+}
+
+/// [I] A job that prints is not stopped, ends through the job store's one end, and sees `DRGNX_JOB_DEADLINE` (epoch
+/// seconds: its start plus its time box). A job with no limits named, no container and no test suite is not guarded.
+/// Nothing here waits on a clock of the job's: it blocks on a pipe the guard's hook feeds, one dot for each reading, and
+/// the hook waits until the dot shows in the log (or the job has ended), so every reading window holds output however
+/// slow the machine is.
+#[test]
+fn a_printing_local_job_is_not_stopped_and_ends() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let r = paced_guard(d.path(), true);
+        let go = d.path().join("go");
+        fifo(&go);
+        let slice = idle_slice(d.path());
+        let exec = d.path().join("exec");
+        let released = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let (hook_go, hook_exec) = (go.clone(), exec.clone());
+        let r = Runner::default();
+        r.open(
+            exec.clone(),
+            Hooks {
+                guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
+                guard_read: Some(Arc::new(move |id| {
+                    let (go, log, exit) = (
+                        hook_go.clone(),
+                        hook_exec.join(id).join("log"),
+                        hook_exec.join(id).join("exit"),
+                    );
+                    let n = released.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async move {
+                        if n >= DOTS {
+                            return;
+                        }
+                        let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                        let at = len(&log);
+                        crate::soft::done(
+                            crate::clock::blocking(move || {
+                                crate::soft::done(
+                                    crate::fsio::write_pipe(&go, "go\n"),
+                                    "the job reads the pipe",
+                                );
+                                // the last dot ends the job: its end is what the last reading waits for
+                                skuld::wait_until("the job's next output", 60, || {
+                                    ((n + 1 < DOTS && len(&log) > at) || exit.exists())
+                                        .then_some(())
+                                })
+                            })
+                            .await,
+                            "the guard's wait",
+                        );
+                    })
+                })),
+                ..hooks()
+            },
+        );
         let start = now();
-        let script = "echo deadline=$DRGNX_JOB_DEADLINE; i=0; while [ $i -lt 14 ]; do echo .; sleep 0.5; i=$((i+1)); done";
-        let id = r.start(guarded_spec(d.path(), script)).await.unwrap();
+        let script = format!(
+            "echo deadline=$DRGNX_JOB_DEADLINE; i=0; while [ $i -lt {DOTS} ]; do read x < {}; echo .; i=$((i+1)); done",
+            go.display()
+        );
+        let id = r.start(guarded_spec(d.path(), &script)).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Done, "{row:?}");
         assert_eq!(row.summary.unwrap().exit, Some(0));
-        let dir = d.path().join("exec").join(&id);
+        // its end is the job store's, through the one end
+        let stored = r.inner.get().unwrap().queue.job(&id).unwrap();
+        assert!(matches!(
+            stored.phase.ended().map(|e| &e.verdict),
+            Some(forseti::Verdict::Pass)
+        ));
+        assert_eq!(stored.exit, Some(0));
+        let dir = exec.join(&id);
         assert!(!dir.join("stuck.txt").exists());
         let log = crate::fsio::read_to_string(dir.join("log")).unwrap();
         let deadline: f64 = log
@@ -2737,11 +2829,10 @@ fn progress_local_printing_job_is_not_stopped() {
             (start + 59.0..=start + 62.0).contains(&deadline),
             "{deadline} vs {start}"
         );
-        // unguarded: the same idle job without limits runs to its end
-        let mut plain = spec(Starter::User, d.path(), "sleep 5", Duration::from_secs(60));
+        // a job that names no limits has no guard
+        let mut plain = spec(Starter::User, d.path(), "true", Duration::from_secs(60));
         plain.user.stall_s = None;
-        let id = r.start(plain).await.unwrap();
-        assert_eq!(ended(&r, &id).await.status, ExecStatus::Done);
+        assert!(guard_of(&plain).is_none());
     })
 }
 

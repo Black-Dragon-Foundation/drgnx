@@ -1,4 +1,4 @@
-//! The names of a local job's kind, as `meta.json` keeps them and as the wire says them (`runstav`'s `ExecKind`). The kind
+//! The names of a local job's kind, as the job store's `pending` keeps them and as the wire says them (`runstav`'s `ExecKind`). The kind
 //! chooses how a job's log is read for failing names ([`super::summary`]); one of the names is a tool's. This file is a
 //! named plugin of the agnosticism lint (`vordr/tests/agnostic.rs`), so no other file of the layer names a tool.
 
@@ -28,7 +28,7 @@ impl CheckKind {
     }
 }
 
-/// The wire's kind of the job whose `meta.json` names it NAME.
+/// The wire's kind of the job whose `pending` names it NAME.
 pub(super) fn exec_kind(name: &str) -> ExecKind {
     match name {
         "cargo" => ExecKind::Cargo,
@@ -43,7 +43,7 @@ pub(super) fn exec_kind(name: &str) -> ExecKind {
 mod tests {
     use super::*;
 
-    /// [D] every kind keeps its name through `meta.json`, and the wire's kind is the one its name says.
+    /// [D] every kind keeps its name through the store's `pending`, and the wire's kind is the one its name says.
     #[test]
     fn a_kind_keeps_its_name_and_its_wire_kind() {
         for k in [

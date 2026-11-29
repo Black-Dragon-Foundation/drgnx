@@ -574,11 +574,24 @@ mod tests {
     }
 
     fn meta(id: &str, cwd: &str, argv: &[&str]) -> Meta {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "session": "s", "kind": "cargo", "argv": argv, "cwd": cwd, "started": 1.0,
-            "timebox_s": 600, "deadline": null, "unit": null, "pid": null, "start_time": null, "entity": null,
-        }))
-        .unwrap()
+        Meta {
+            id: id.into(),
+            session: Some("s".into()),
+            kind: "cargo".into(),
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            cwd: cwd.into(),
+            started: 1.0,
+            timebox_s: Some(600),
+            deadline: None,
+            unit: None,
+            pid: None,
+            start_time: None,
+            entity: None,
+            image: None,
+            name: None,
+            relay: None,
+            keyed: false,
+        }
     }
 
     /// Two gates asking for the same run at once (two pushes) start it once: the check and the claim are one step.
