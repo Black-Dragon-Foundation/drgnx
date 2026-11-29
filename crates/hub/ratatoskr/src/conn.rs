@@ -676,9 +676,11 @@ mod flood {
         .expect("an event serializes");
         let event: Arc<str> = format!("{event}\n").into();
         let mut queued = 0u64;
+        // the flood's pace, set by the test that asks for it
+        let mut pace = stund::Schedule::every("the flood's pace", Duration::from_millis(1));
         while queued < lines && out.push(event.clone()) {
             queued += 1;
-            crate::clock::sleep(Duration::from_millis(1)).await;
+            pace.next().await;
         }
         if let Some(id) = req.id {
             let a = serde_json::to_string(&Answer {

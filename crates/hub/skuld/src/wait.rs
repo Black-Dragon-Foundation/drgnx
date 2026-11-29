@@ -24,15 +24,19 @@ pub async fn wait_until_async<T, Fut: Future<Output = Option<T>>>(
     secs: u64,
     mut f: impl FnMut() -> Fut,
 ) -> T {
-    let deadline = stund::real::instant() + Duration::from_secs(secs);
+    // a test's wait on something outside the clock: a lease on real time, ending in the test's own failure
+    let mut lease = stund::Lease::new(
+        "a test's condition",
+        Duration::from_millis(10),
+        Duration::from_secs(secs),
+    );
     loop {
         if let Some(v) = f().await {
             return v;
         }
-        if stund::real::instant() >= deadline {
+        if lease.tick_real().await.is_err() {
             panic!("skuld::wait_until_async: {what}: not within {secs} s");
         }
-        stund::real::sleep(Duration::from_millis(10)).await;
     }
 }
 

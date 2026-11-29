@@ -470,6 +470,16 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "where a Search view's hand-off (search/handoff) is, after its agent's edits and when its agent stops: which handed-off matches are done, still there or not found again; to the handing-off connection only"
         ),
         event!(
+            "bus/change",
+            straumr::Change,
+            "a store committed a change, to the connections that subscribed (bus/subscribe) and follow that store: the store, its instance, the version (one more than the commit before), the cause in another store when one is named, and the entities written; in commit order per store, at most once"
+        ),
+        event!(
+            "bus/resync",
+            straumr::Resync,
+            "a cursor of the connection's bus subscription cannot be served (reason behind: the hub holds no change that far back or the subscriber waited too long on a cause; instance_changed: the store is another instance, or the cursor is new): read the store at head's version or later, and continue from head"
+        ),
+        event!(
             "agent-follow",
             crate::methods::editor::AgentFollow,
             "where the session a follow view follows is now, to that view's connection only (agents/follow): at most one move per 200 ms, a read's file switch after a 500 ms dwell, a search never switches; the line is the agent's own plan entry or step title"
@@ -580,6 +590,9 @@ mod tests {
                     "term/clipboard-write",
                     "term/clipboard-read",
                     "term/prompt",
+                    // the change bus
+                    "bus/change",
+                    "bus/resync",
                     // debugging
                     "debug-breakpoints",
                     "debug-state",

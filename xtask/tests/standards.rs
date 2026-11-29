@@ -731,6 +731,16 @@ fn a_sleep_in_a_loop_is_a_poll_but_a_closure_in_it_is_not() {
 }
 
 #[test]
+fn a_tests_prefixed_file_is_test_code_and_its_sleep_in_a_loop_is_not_a_poll() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "tests_polls.rs", "no-poll").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
 fn an_instant_in_a_map_is_a_ttl_cache() {
     let ws = fixture();
     let (_, out) = run(ws.path(), &[]);
@@ -760,6 +770,11 @@ fn a_transition_is_a_plain_fn_and_a_change_is_built_only_in_it() {
     assert_eq!(
         state_lines(&out, "transition.rs", "publish-in-transition"),
         ["14"],
+        "{out}"
+    );
+    // a type of the same name that is not the bus's `Change` is not a published change
+    assert!(
+        state_lines(&out, "own_change.rs", "publish-in-transition").is_empty(),
         "{out}"
     );
 }

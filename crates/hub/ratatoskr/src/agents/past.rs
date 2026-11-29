@@ -64,11 +64,16 @@ pub async fn scan_now(f: &Front) -> Result<u64, Error> {
 
 /// The hub keeps the index current: a scan now, then one every few seconds (a scan reads only what changed).
 pub async fn follow(f: Arc<Front>) {
+    // the other agents' session files change under their own programs: nothing announces it here
+    let mut due = stund::Schedule::every(
+        "past sessions are files other programs write",
+        std::time::Duration::from_secs(2),
+    );
     loop {
         if f.dirs.get().is_some() {
             annall::done(scan_now(&f).await, "scan_now");
         }
-        crate::clock::sleep(std::time::Duration::from_secs(2)).await;
+        due.next().await;
     }
 }
 

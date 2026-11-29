@@ -193,6 +193,8 @@ pub async fn broadcast_events(front: Arc<Front>) {
         tracing::warn!("cannot read work.db's newest event: {e}");
         0
     });
+    // the pace between batches: set by the batch size, not a wait for a state (the writer's signal wakes each round)
+    let mut pace = stund::Schedule::every("the events feed's batch pace", PACE);
     loop {
         signals.events_wanted().await;
         loop {
@@ -208,7 +210,7 @@ pub async fn broadcast_events(front: Arc<Front>) {
                     if !full {
                         break;
                     }
-                    crate::clock::sleep(PACE).await;
+                    pace.next().await;
                 }
                 Ok(_) => break,
                 Err(e) => {
@@ -217,7 +219,7 @@ pub async fn broadcast_events(front: Arc<Front>) {
                 }
             }
         }
-        crate::clock::sleep(PACE).await;
+        pace.next().await;
     }
 }
 

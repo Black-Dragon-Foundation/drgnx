@@ -131,6 +131,14 @@ impl Bus {
             .map(|r| r.cursor(store))
     }
 
+    /// Every registered store's newest cursor, in store order: where a subscriber that has seen nothing starts.
+    pub fn heads(&self) -> Vec<Cursor> {
+        saman::lock(&self.inner.rings)
+            .iter()
+            .map(|(s, r)| r.cursor(s))
+            .collect()
+    }
+
     /// A subscription from CURSORS (one per store it follows; a [`Cursor::start`] for a store it has seen nothing of).
     pub fn subscribe(&self, cursors: impl IntoIterator<Item = Cursor>) -> Subscription {
         Subscription {

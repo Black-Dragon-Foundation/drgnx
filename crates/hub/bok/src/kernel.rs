@@ -310,7 +310,7 @@ impl Kernel {
             );
         });
         let bring_up = async {
-            wait_endpoints(&conn, pid, &mut exit.clone()).await?;
+            wait_endpoints(&conn, pid, &mut exit.clone(), t.ready).await?;
             let mut session = Session::connect(&conn, &identity, t.limits).await?;
             // asked again once connected: the listeners are still the kernel's alone (a listener that took the port
             // between the first check and the connect is named, and nothing more is sent)
@@ -537,11 +537,15 @@ async fn tcp_listeners_are_the_kernels(ports: [u16; 5], pid: i32) -> villa::Resu
     .map_err(|e| villa::Error::invalid(format!("the port check failed: {e}")))?
 }
 
+/// The kernel's endpoints are its own, or it ended, or WITHIN passed. Nothing announces a listener that is not there
+/// yet, so this is a lease on the kernel's sockets (ending in a typed refusal), not an event wait.
 async fn wait_endpoints(
     conn: &Connection,
     pid: i32,
     exit: &mut watch::Receiver<Option<Exit>>,
+    within: Duration,
 ) -> Result<(), Fail> {
+    let mut lease = stund::Lease::new("the kernel's listeners", Duration::from_millis(25), within);
     loop {
         let all = match conn.ports {
             None => ["shell", "iopub", "stdin", "control"]
@@ -558,7 +562,12 @@ async fn wait_endpoints(
                 refused: true,
             });
         }
-        crate::clock::sleep(Duration::from_millis(25)).await;
+        if let Err(expired) = lease.tick().await {
+            return Err(Fail {
+                why: villa::Error::unavailable(format!("the kernel never became ready: {expired}")),
+                refused: true,
+            });
+        }
     }
 }
 

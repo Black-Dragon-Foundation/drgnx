@@ -850,7 +850,12 @@ impl Project {
                         }
                     };
                     match wait {
-                        Some(d) => clock::sleep(d).await,
+                        // the hold is a deadline that typing moves: waited out, then looked at again
+                        Some(d) => {
+                            stund::Schedule::every("the typing hold's end", d)
+                                .next()
+                                .await
+                        }
                         None => break,
                     }
                 }

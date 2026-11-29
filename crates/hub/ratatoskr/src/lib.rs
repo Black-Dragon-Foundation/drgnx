@@ -94,6 +94,7 @@ pub mod bridge;
 pub mod brief;
 pub mod browser;
 pub mod budget;
+pub mod bus;
 pub use muninn::chain;
 pub mod cli;
 pub mod client;

@@ -240,8 +240,10 @@ pub async fn list(f: &dyn Host, _: &Caller, _: Empty) -> Result<MachinesList, Er
 /// nobody asks. Runs for the life of the hub. It waits on the clock only (an advance waits for a woken task to wait
 /// on the clock again, and a task parked on a channel would be named busy).
 pub async fn run(f: Arc<dyn Host>) {
+    // expiry is by time, and the local slots announce nothing: a schedule by its nature
+    let mut sweep = stund::Schedule::every("expired machine reports and the local slots", SWEEP);
     loop {
-        clock::sleep(SWEEP).await;
+        sweep.next().await;
         refresh(&f);
     }
 }

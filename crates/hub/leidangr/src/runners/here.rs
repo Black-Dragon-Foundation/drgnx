@@ -184,7 +184,13 @@ async fn supervise(
             lost = 0;
         }
         loop {
-            crate::clock::sleep(Redial::delay(lost)).await;
+            // the backoff before dialling again: a schedule by its nature, longer after each end that came soon
+            stund::Schedule::every(
+                "the local runner's serve ended: dial again",
+                Redial::delay(lost),
+            )
+            .next()
+            .await;
             lost = lost.saturating_add(1);
             let Some(q) = queue.upgrade() else {
                 return;

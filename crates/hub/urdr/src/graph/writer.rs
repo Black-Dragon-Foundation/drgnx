@@ -33,6 +33,9 @@ pub struct WriterOpts {
     pub synchronous_full: bool,
     /// The caller's class rules, handed to every [`Tx`] ([`super::guard`]; norn registers drgnx's).
     pub guard: Arc<Guard>,
+    /// The hub's change bus: the writer is the owner of the store `records` on it, registers it when the file is open and
+    /// publishes each committed write as one change ([`super::publish`]). None: nothing is published.
+    pub bus: Option<straumr::Bus>,
 }
 
 impl Default for WriterOpts {
@@ -42,8 +45,15 @@ impl Default for WriterOpts {
             max_wait: Duration::from_millis(10),
             synchronous_full: true,
             guard: Arc::new(Guard::default()),
+            bus: None,
         }
     }
+}
+
+/// The rows the request being run has touched, as the connection's update hook reports them (`table`, `rowid`).
+#[derive(Default)]
+pub(super) struct Touched {
+    pub(super) rows: Vec<(String, i64)>,
 }
 
 /// What the caller's opening rule decided (call 18: `Failed` is never re-tried in this process).
@@ -259,6 +269,7 @@ fn spawn(
         id: None,
         last_at: 0.0,
         status: status.clone(),
+        touched: Arc::default(),
     };
     let thread = saman::spawn_thread("urdr-writer", move || {
         state.open();
@@ -463,6 +474,8 @@ struct Ran {
     replay: bool,
     /// It put an entity's text ([`WriterStatus::texts`]).
     text: bool,
+    /// The rows it touched, for its change on the bus.
+    touched: Touched,
 }
 
 /// The writer thread's state; only the thread touches it.
@@ -478,6 +491,8 @@ struct State {
     /// The last `tx.at` given out (or read from the file at open): `at` never goes back.
     last_at: f64,
     status: Arc<Mutex<WriterStatus>>,
+    /// The rows the running request touches, filled by the connection's update hook and taken after each request.
+    touched: Arc<Mutex<Touched>>,
 }
 
 fn file_id(path: &Path) -> Option<(u64, u64)> {
@@ -631,6 +646,7 @@ impl State {
                     {
                         self.last_at = self.last_at.max(max);
                     }
+                    self.watch_rows(&mut conn);
                     self.conn = Some(conn);
                 }
                 out
@@ -648,6 +664,32 @@ impl State {
             s.last_open = Some(last);
         });
         self.outcome = Some(outcome);
+    }
+
+    /// The file is open: its owner is registered on the bus at the instance and the newest `tx` it holds, and the
+    /// connection reports the rows each write touches ([`super::publish`]).
+    fn watch_rows(&self, conn: &mut Connection) {
+        let Some(bus) = &self.opts.bus else {
+            return;
+        };
+        let touched = self.touched.clone();
+        let hook = conn.update_hook(Some(
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, rowid: i64| {
+                if super::publish::named(table) {
+                    saman::lock(&touched).rows.push((table.to_string(), rowid));
+                }
+            },
+        ));
+        if let Err(e) = hook {
+            tracing::warn!("work.db's writes are not published on the bus: {e}");
+        }
+        if let Some(instance) = super::publish::instance(conn) {
+            bus.register(
+                straumr::StoreId::from(super::publish::STORE),
+                &instance,
+                super::publish::head(conn),
+            );
+        }
     }
 
     /// The schema tick: re-run the rule while not ready (never after `Failed`), re-open a replaced file.
@@ -761,6 +803,7 @@ impl State {
         let mut items = items.into_iter();
         for Item { meta, mut job } in items.by_ref() {
             let mut text = false;
+            saman::lock(&self.touched).rows.clear();
             let (out, replay) = one(
                 conn,
                 &guard,
@@ -770,11 +813,17 @@ impl State {
                 &mut *job,
                 &mut text,
             );
+            // what a failed request touched was rolled back with its savepoint: it publishes nothing
+            let touched = match out {
+                Ok((_, false)) => std::mem::take(&mut *saman::lock(&self.touched)),
+                _ => Touched::default(),
+            };
             ran.push(Ran {
                 job,
                 out,
                 replay,
                 text,
+                touched,
             });
             if conn.is_autocommit() {
                 // SQLite rolled the whole transaction back (a full disk, an I/O error): nothing of the batch stays.
@@ -784,6 +833,7 @@ impl State {
                         out: Err(WriteError::Retryable(String::new())),
                         replay: true,
                         text: false,
+                        touched: Touched::default(),
                     });
                 }
                 fail(ran, "SQLite rolled the batch back");
@@ -823,6 +873,17 @@ impl State {
             s.replays += replays;
             s.last_commit_ms = Some(ms);
         });
+        // the batch is committed: each write that wrote is one change on the bus, before any answer leaves (a subscriber
+        // never waits: `publish` only appends to the ring)
+        if let Some(bus) = &self.opts.bus
+            && let Some(conn) = self.conn.as_ref()
+        {
+            for r in &ran {
+                if let Ok((tx, false)) = r.out {
+                    super::publish::transition(bus, conn, tx, &r.touched);
+                }
+            }
+        }
         for r in ran {
             r.job.finish(r.out);
         }
@@ -893,6 +954,7 @@ pub(crate) mod tests {
             max_wait: Duration::from_millis(max_wait_ms),
             synchronous_full: false,
             guard: Arc::default(),
+            bus: None,
         }
     }
 

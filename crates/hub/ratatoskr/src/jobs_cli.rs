@@ -947,6 +947,23 @@ fn call(client: &mut Client, method: &str, params: Value) -> villa::Result<Value
     client.call(method, params, CALL)
 }
 
+/// This connection follows the job store on the hub's change bus: from now on every commit to a job is an event on it
+/// ([`wait_change`]). The first delivery is a resync to where the store is.
+fn follow_jobs(client: &mut Client) -> villa::Result<()> {
+    call(
+        client,
+        "bus/subscribe",
+        json!({"cursors": [{"store": "jobs", "instance_id": "", "version": 0}]}),
+    )
+    .map(drop)
+}
+
+/// Wait for the next change of the job store (or its resync), or until POLL has passed: the wait is the hub's event, and
+/// POLL only bounds it for what time alone changes (a wait that has gone on for ten minutes).
+fn wait_change(client: &mut Client) -> villa::Result<()> {
+    client.event(POLL).map(drop)
+}
+
 fn decode<T: serde::de::DeserializeOwned>(v: Value) -> villa::Result<T> {
     serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("the hub's answer: {e}")))
 }
@@ -966,6 +983,7 @@ fn follow_check(
     let mut heard: Vec<(String, u64)> = vec![];
     // the stages whose logs are in OUT already
     let mut logs_written: Vec<String> = vec![];
+    follow_jobs(client)?;
     let state: CheckState = loop {
         let s: CheckState = decode(call(
             client,
@@ -1038,7 +1056,7 @@ fn follow_check(
         if s.done {
             break s;
         }
-        saman::block_on_current(crate::clock::sleep(POLL));
+        wait_change(client)?;
     };
     std::fs::create_dir_all(out)?;
     for st in &state.stages {
@@ -1123,12 +1141,17 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
     if let Sub::Status { once: false } = &cmd.sub
         && !cmd.json
     {
+        if let Err(e) = follow_jobs(&mut client) {
+            return fail("the hub", e);
+        }
         loop {
             match call(&mut client, method, params.clone()).and_then(decode::<JobsStatus>) {
                 Ok(s) => annall::out_text(&format!("\x1b[2J\x1b[H{}", render_status(&s))),
                 Err(e) => return fail("the hub", e),
             }
-            saman::block_on_current(crate::clock::sleep(POLL));
+            if let Err(e) = wait_change(&mut client) {
+                return fail("the hub", e);
+            }
         }
     }
     let answer = match call(&mut client, method, params) {
@@ -1344,6 +1367,9 @@ fn log_flow(client: &mut Client, id: &str, follow: bool, tail: &Value) -> i32 {
         return 0;
     }
     let mut from = 0u64;
+    if let Err(e) = follow_jobs(client) {
+        return fail("the hub", e);
+    }
     loop {
         let v = match call(
             client,
@@ -1367,7 +1393,10 @@ fn log_flow(client: &mut Client, id: &str, follow: bool, tail: &Value) -> i32 {
             if ended {
                 return 0;
             }
-            saman::block_on_current(crate::clock::sleep(POLL));
+            // a job's log grows without a commit to the store: the bus wakes it on the job's moves, POLL bounds the rest
+            if let Err(e) = wait_change(client) {
+                return fail("the hub", e);
+            }
         }
     }
 }

@@ -520,11 +520,14 @@ fn spawn_sleep(n: &str, setsid: bool) -> Res {
                 for fd in 0..3 {
                     libc::dup2(null, fd);
                 }
-                let mut left = secs;
-                while left > 0 {
-                    left = libc::sleep(left);
+                // the alarm ends the child after SECS (its default action terminates); pause waits for a signal
+                if secs == 0 {
+                    libc::_exit(0);
                 }
-                libc::_exit(0);
+                libc::alarm(secs);
+                loop {
+                    libc::pause();
+                }
             }
         }
         pid if setsid => {

@@ -111,6 +111,8 @@ pub struct Front {
     pub shell_env: crate::shell_env::ShellEnv,
     /// The agent core's state ([`crate::agent_core`]): sessions, jobs, plan runs, the matrix, …
     pub core: crate::agent_core::Core,
+    /// The change bus and the connections' subscriptions to it ([`crate::bus`]).
+    pub bus: crate::bus::Hub,
     /// What every browser session's web proxy treats as the host itself: the host's addresses and the hub's own
     /// loopback ports ([`crate::browser::nevers`]), kept live once the hub starts its watches.
     pub browser_nevers: crate::browser::nevers::Nevers,
@@ -146,17 +148,20 @@ impl Front {
         work_db: WorkDb,
         coord_db: norn::store::CoordDb,
     ) -> Front {
-        Front::with_graph(cap, socket, work_db, coord_db, None)
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        Front::with_graph(cap, socket, work_db, coord_db, None, bus)
     }
 
     /// [`Front::new`] with the graph store GRAPH the coordination tools read and write through (the hub's, on the
-    /// graph writer that made or migrated work.db).
+    /// graph writer that made or migrated work.db), and the hub's change BUS (the store owners publish on it; work.db's
+    /// writer was given it before the front exists).
     pub fn with_graph(
         cap: Cap,
         socket: PathBuf,
         work_db: WorkDb,
         coord_db: norn::store::CoordDb,
         graph: Option<norn::tools::GraphStore>,
+        bus: straumr::Bus,
     ) -> Front {
         let signals = Arc::new(Signals::default());
         let settings = Arc::new(crate::settings::Settings::new());
@@ -189,6 +194,8 @@ impl Front {
         let mut outside = norn::tools::tools();
         outside.extend(norn::tools::records::outside_tools());
         let outside_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> = outside.into();
+        // the one change bus: the store owners publish on it, the connections subscribe to it
+        let bus = crate::bus::Hub::over(bus);
         let matrix = crate::matrix_gate::MatrixGate::default();
         matrix.announce_to(editors.clone());
         // one presence model: the door's writes show in it beside the sessions' own tool calls
@@ -230,8 +237,11 @@ impl Front {
                 matrix,
                 presence,
                 records,
+                // the job store publishes on the hub's bus
+                exec: crate::exec::Runner::with_bus(bus.bus().clone()),
                 ..Default::default()
             },
+            bus,
             browser_nevers: crate::browser::nevers::Nevers::default(),
             tools,
             tool_hub,
@@ -315,6 +325,7 @@ impl Front {
     pub fn gone(&self, conn: u64) {
         lock_conns(&self.conns).remove(&conn);
         self.editors.gone(conn);
+        self.bus.gone(conn);
         self.pair.editor_gone(conn);
         self.follows.gone(conn);
         self.core.presence.gone(conn);
@@ -644,6 +655,13 @@ impl Front {
                 settings_notices = self.settings.current().notices();
                 Ok(json!(true))
             }
+            // the change bus: the connection's cursors, its pump of changes and resyncs, the stores' heads
+            Params::BusSubscribe(p) => Ok(json!(self.bus.subscribe(s.conn, out, p.cursors))),
+            Params::BusUnsubscribe(_) => {
+                self.bus.unsubscribe(s.conn);
+                Ok(json!(true))
+            }
+            Params::BusHeads(_) => Ok(json!(self.bus.heads())),
             Params::Shutdown(_) => {
                 stop = !self.ignore_shutdown.load(Ordering::Relaxed);
                 Ok(json!(true))

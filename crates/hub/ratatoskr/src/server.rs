@@ -207,7 +207,9 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     // the graph writer: work.db made at schema 7, or a schema-6 file migrated, before anything is served
-    let (graph_writer, graph, coord_db, home) = match open_store(&env).await {
+    // the hub's one change bus: work.db's writer publishes on it from its first commit, the front serves it
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    let (graph_writer, graph, coord_db, home) = match open_store(&env, bus.clone()).await {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: no work.db writer: {e}");
@@ -228,6 +230,7 @@ pub async fn run(args: ServeArgs) -> Exit {
         work_db,
         coord_db,
         Some(graph),
+        bus,
     ));
     front.tool_hub.bind(&front);
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
@@ -276,7 +279,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the job store's commits tell the cells of the sessions whose jobs they moved
     crate::clock::spawn(
         "wake:watch",
-        crate::agents::wake::watch(front.clone(), front.core.exec.live().changes()),
+        crate::agents::wake::watch(front.clone(), front.core.exec.live().follow()),
     );
     // a task's session's job is that task's evidence once it ends; until the watcher has taken an end, the job is
     // still busy in its tree for the gates (exec's `settling`)
@@ -372,9 +375,13 @@ pub async fn run(args: ServeArgs) -> Exit {
     {
         let weak = Arc::downgrade(&front);
         crate::clock::spawn("lifecycle:bounds", async move {
+            // a lease or a wait that ends by time raises no event: the bounds are a schedule by their nature
+            let mut due = stund::Schedule::every(
+                "the lifecycles' time bounds (task leases and waits, grants)",
+                std::time::Duration::from_secs(norn::lifecycle::TICK_SECS),
+            );
             loop {
-                crate::clock::sleep(std::time::Duration::from_secs(norn::lifecycle::TICK_SECS))
-                    .await;
+                due.next().await;
                 let Some(front) = weak.upgrade() else { return };
                 lifecycle_bounds(&front).await;
             }
@@ -894,7 +901,13 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
             }
             Err(e) => {
                 tracing::warn!("accept failed: {e}");
-                crate::clock::sleep(Duration::from_millis(50)).await;
+                // nothing announces that descriptors are free again: a stated schedule, not an event wait
+                stund::Schedule::every(
+                    "an accept failed: descriptors may be exhausted",
+                    Duration::from_millis(50),
+                )
+                .next()
+                .await;
             }
         }
     }
@@ -907,6 +920,7 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
 /// could not be made is no reason not to start: writes answer its text, `status.store` and the doctor say why.
 async fn open_store(
     env: &Env,
+    bus: straumr::Bus,
 ) -> Result<
     (
         urdr::graph::Writer,
@@ -938,6 +952,7 @@ async fn open_store(
         &path,
         urdr::graph::WriterOpts {
             guard: Arc::new(guard),
+            bus: Some(bus),
             ..urdr::graph::WriterOpts::default()
         },
         norn::schema::open_rule(&path),

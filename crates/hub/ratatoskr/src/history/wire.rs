@@ -314,6 +314,12 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
     let weak = Arc::downgrade(&hub);
     drop(hub);
     crate::clock::spawn("history:watch", async move {
+        // the watcher's events are drained and the held ones released by their own time ([`Hub::release_held`]): a
+        // schedule by its nature
+        let mut due = stund::Schedule::every(
+            "watcher events are fed and held ones released by time",
+            std::time::Duration::from_secs(1),
+        );
         loop {
             let Some(hub) = weak.upgrade() else { return };
             let (t, r, k) = (tree.clone(), rx.clone(), key.clone());
@@ -326,7 +332,7 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
                 .await,
                 "crate::clock::blocking",
             );
-            crate::clock::sleep(std::time::Duration::from_secs(1)).await;
+            due.next().await;
         }
     });
 }

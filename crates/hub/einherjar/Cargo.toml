@@ -34,6 +34,7 @@ runstav = { path = "../runstav", version = "0.1.0" }
 rodd = { path = "../../core/rodd", version = "0.1.0" }  # the rows' text widths
 draugr = { path = "../draugr", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }   # the job store's changes (`wake::watch`)
 gleipnir = { path = "../gleipnir", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }
 mimir = { path = "../mimir", version = "0.1.0" }  # the provider proxy's keys
