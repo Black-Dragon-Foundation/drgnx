@@ -137,7 +137,8 @@ impl Trees for DirTrees {
             let dir = self.root.join(id);
             let (w, tmp) = (dir.join("w"), dir.join("tmp"));
             for d in [&w, &tmp] {
-                std::fs::create_dir_all(d)
+                crate::make_dirs(d)
+                    .await
                     .map_err(|e| format!("{}: {e}", d.display()))
                     .map_err(|e| villa::Error::invalid(e.to_string()))?;
             }
@@ -417,6 +418,8 @@ pub struct Sealed {
     pub env: runstav::paths::Env,
     pub path: Vec<PathBuf>,
     pub tools: PathBuf,
+    /// Where the sessions it makes write their process groups as they start (the macOS fork row's sweep reads it).
+    pub groups: Option<super::blocked::Groups>,
 }
 
 /// The install root of PROGRAM: `PREFIX` of `PREFIX/bin/x`.
@@ -572,10 +575,12 @@ impl Sealed {
         let base = spec.env.iter().map(|(k, v)| (k.into(), v.into())).collect();
         let mut ctx = crate::sandbox::context(&self.env);
         ctx.open_inside_closed.push(self.tools.clone());
-        Ok(Arc::new(
-            super::blocked::Blocked::new(plan, base, shape.cwd.clone(), Some(block))
-                .sealed(seatbelt(spec, ctx)),
-        ))
+        let mut launcher = super::blocked::Blocked::new(plan, base, shape.cwd.clone(), Some(block))
+            .sealed(seatbelt(spec, ctx));
+        if let Some(g) = &self.groups {
+            launcher = launcher.recording(g.clone());
+        }
+        Ok(Arc::new(launcher))
     }
 }
 

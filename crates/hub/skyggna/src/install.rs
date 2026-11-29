@@ -210,7 +210,9 @@ pub async fn install(
                 env: vec![],
                 background: None,
             };
-            fs::create_dir_all(tools).map_err(|e| io_err(tools, e))?;
+            crate::make_dirs(tools)
+                .await
+                .map_err(|e| io_err(tools, e))?;
             let mut steps = vec![];
             if !tools.join("venv/bin/python3").exists() {
                 steps.push(step("python3 -m venv", venv));
@@ -320,7 +322,9 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
         } => (url, sha256, into, None, Some(file), version),
         _ => return Err(villa::Error::invalid("not a download")),
     };
-    fs::create_dir_all(tools).map_err(|e| io_err(tools, e))?;
+    crate::make_dirs(tools)
+        .await
+        .map_err(|e| io_err(tools, e))?;
     let lock = lock_target(tools, into).await?;
     let download = tools.join(format!(".{into}.download"));
     let partial = tools.join(format!(".{into}.partial"));
@@ -352,7 +356,11 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
             .to_string(),
         ));
     }
-    fs::create_dir(&partial).map_err(|e| io_err(&partial, e))?;
+    let new_dir = partial.clone();
+    crate::clock::blocking(move || fs::create_dir(&new_dir))
+        .await
+        .map_err(|e| villa::Error::invalid(e.to_string()))?
+        .map_err(|e| io_err(&partial, e))?;
     let made = if let Some(file) = file {
         // one file: the download itself, in a folder of its own
         let to = partial.join(file);
