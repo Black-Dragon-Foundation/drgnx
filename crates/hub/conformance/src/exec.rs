@@ -1980,7 +1980,14 @@ impl Runner<'_> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        stofn::fsio::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
+        // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
+        let written = if path.exists() {
+            stofn::fsio::write_in_place(&path, text)
+        } else {
+            stofn::fsio::write(&path, text)
+        };
+        written.map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(mode) = str_of(&step.obj, "mode") {
             let mode = u32::from_str_radix(mode, 8)
                 .map_err(|_| format!("\"mode\" is octal, not {mode:?}"))?;
