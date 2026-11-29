@@ -33474,6 +33474,415 @@
       "classes": [
         "user"
       ],
+      "doc": "memories read: the list, one, the weekly check, a session's brief, recall, findings, why",
+      "name": "memory/read",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A read of the memories.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Every memory (CANDIDATES: only those waiting for the user).",
+            "properties": {
+              "candidates": {
+                "default": false,
+                "type": "boolean"
+              },
+              "op": {
+                "const": "list",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "One memory with its state and history.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "show",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The weekly check now: its findings, and with RECALL (a file of `{\"question\", \"expected\"}` lines) the recall@5.",
+            "properties": {
+              "op": {
+                "const": "check",
+                "type": "string"
+              },
+              "recall": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The short index a session starts with: rules, the user's, the facts for the work, the task's recap and dead ends.",
+            "properties": {
+              "first_message": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "home": {
+                "type": "string"
+              },
+              "op": {
+                "const": "brief",
+                "type": "string"
+              },
+              "task": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "home"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "What is recalled for a question (the prompt hook asks it).",
+            "properties": {
+              "home": {
+                "type": "string"
+              },
+              "k": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "recall",
+                "type": "string"
+              },
+              "query": {
+                "type": "string"
+              },
+              "task": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tier": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "home",
+              "query"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Findings for a question.",
+            "properties": {
+              "grade": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "home": {
+                "type": "string"
+              },
+              "k": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "research-recall",
+                "type": "string"
+              },
+              "query": {
+                "type": "string"
+              },
+              "since": {
+                "default": null,
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "home",
+              "query"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "What a record rests on (its tree).",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "why",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "id"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "MemoryRead"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "recall_at_5": {
+            "default": null,
+            "description": "recall@5 of the file `check` read.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rows": {
+            "default": [],
+            "items": true,
+            "type": "array"
+          },
+          "text": {
+            "default": null,
+            "description": "The answer as text, when it is one (a brief, a tree).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "MemoryRows",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "memories changed: forget, confirm, an agent's hooked file write made a record write, a recap boundary",
+      "name": "memory/write",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A change to the memories.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The memory ID is forgotten, for REASON (a rule is the user's to forget; a candidate is dropped).",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "forget",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "id",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The candidate ID is confirmed: it is recalled from now on.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "const": "confirm",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An agent's Edit or Write of the memory or research file PATH, which the hook did not let through: the new text is\nCONTENT (a Write), or the file's text with OLD changed to NEW (an Edit). The hub makes it a record write, as the\nagent AGENT.",
+            "properties": {
+              "agent": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "content": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "new": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "old": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "const": "hook-write",
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "replace_all": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The agent's session ended a segment (`pre-compact`): the transcript entry ENTRY is the boundary of the next recap\nof TASK (or of the session's own work, when it has none).",
+            "properties": {
+              "entry": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "op": {
+                "const": "boundary",
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "task": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "session",
+              "entry"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "MemoryWrite"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "saved": {
+            "default": null,
+            "description": "What the hub saved, in the words the hook tells the agent (`saved as memory NAME`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "MemoryWritten",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "a message moved on to delivered, read or acted, never back (drgnx-coord-mark)",
       "name": "messages/mark",
       "params": {
@@ -37706,6 +38115,47 @@
         "type": "object"
       },
       "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "what a file is to the records: a memory, a research, the memory index, or none",
+      "name": "records/mirror-kind",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`records/mirror-kind`'s params.",
+        "properties": {
+          "path": {
+            "description": "The file's absolute path.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "MirrorKindParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "What the file is to the records.",
+        "properties": {
+          "kind": {
+            "default": null,
+            "description": "`memory`, `research`, `memory-index`, or none: the file is no memory or research mirror, or is not a mirror at\nall (the hook reads the other mirrors from `records/mirrors`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "MirrorKind",
+        "type": "object"
+      },
+      "writes": false
     },
     {
       "classes": [
