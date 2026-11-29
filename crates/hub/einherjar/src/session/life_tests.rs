@@ -956,9 +956,14 @@ fn the_status_is_derived_one_way_for_every_state() {
     held.holds.insert(Hold::Held {
         source: Source::User,
     });
-    let held_core = core_of(&held);
+    // a core rebuilt from the row has no process yet: the launched one is idle
+    let ready = |r: &Row| {
+        let mut c = core_of(r);
+        c.ready();
+        c
+    };
     assert_eq!(
-        status_of(&held, &held_core, true),
+        status_of(&held, &ready(&held), true),
         S::Idle,
         "the user's hold wins"
     );
@@ -968,7 +973,7 @@ fn the_status_is_derived_one_way_for_every_state() {
     .into_iter()
     .collect();
     assert_eq!(
-        status_of(&held, &core_of(&held), true),
+        status_of(&held, &ready(&held), true),
         S::Waiting,
         "a hold the wake lifts waits on the job"
     );

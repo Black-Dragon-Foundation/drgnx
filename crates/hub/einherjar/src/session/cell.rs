@@ -551,7 +551,7 @@ impl SessionCell {
             "job": rec.6,
             "parent": rec.8,
             "status": status,
-            "waiting_on": (status == SessionStatus::Waiting).then(|| jobs.join(",")),
+            "waiting-on": (status == SessionStatus::Waiting).then(|| jobs.join(",")),
             "queue": row.queue.texts(),
             "exit": exit.map(life::AgentExit::status),
             // a resume that failed for good says why where an exit says its stderr
