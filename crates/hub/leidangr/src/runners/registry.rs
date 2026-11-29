@@ -1901,6 +1901,8 @@ mod tests {
         opened: Arc<Mutex<Vec<Vec<String>>>>,
         /// What every `sh -c` prints before it fails (exit 1); none: each one passes.
         sh_fail: Option<String>,
+        /// Each `sh -c` answers only once it takes a place here (a copy that is still running): none: at once.
+        gate: Option<Arc<tokio::sync::Semaphore>>,
     }
 
     impl Transport for Budgeted {
@@ -1916,9 +1918,13 @@ mod tests {
                 if r.remote.control.first().is_some_and(|c| c == "sh") {
                     // a shell: it reads its input to the end, then prints its exit code as `wrapped` has it print
                     let fail = self.sh_fail.clone();
+                    let gate = self.gate.clone();
                     drop(crate::clock::spawn("test:sh", async move {
                         let mut input = vec![];
                         annall::done(serve_rx.read_to_end(&mut input).await, "test sh");
+                        if let Some(g) = gate {
+                            annall::done(g.acquire().await.map(|p| p.forget()), "test sh gate");
+                        }
                         let text = match fail {
                             Some(why) => format!("{why}\n{EXIT}1\n"),
                             None => format!("\n{EXIT}0\n"),
@@ -2034,6 +2040,15 @@ mod tests {
     /// [`rig`] with the hub's bundle for x86_64 holding SLEIPNIR (none: no bundle), and every `sh -c` on the runner
     /// failing with SH_FAIL.
     async fn rig_with(sleipnir: Option<&[u8]>, sh_fail: Option<&str>) -> Rig {
+        rig_gated(sleipnir, sh_fail, None).await
+    }
+
+    /// [`rig_with`], every `sh -c` answering only once GATE has a place for it (a copy that takes its time).
+    async fn rig_gated(
+        sleipnir: Option<&[u8]>,
+        sh_fail: Option<&str>,
+        gate: Option<Arc<tokio::sync::Semaphore>>,
+    ) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         if let Some(bytes) = sleipnir {
             hub_bundle(dir.path(), bytes);
@@ -2067,6 +2082,7 @@ mod tests {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
                 opened: opened.clone(),
                 sh_fail: sh_fail.map(str::to_string),
+                gate,
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2142,6 +2158,48 @@ mod tests {
             until_ready(&r.q).await;
             let row = r.reg.list().await.unwrap().remove(0);
             assert_eq!((row.state.as_str(), row.stale_bundle), ("ready", None));
+        })
+    }
+
+    // [D] (the org hub's real-path rerun, 2026-11-29: `runner check desktop` answered "sessions are open already" for
+    // minutes after the start): the link at the hub's start is one change at a time like any other: a `check` that
+    // arrives while its bundle is being copied waits for it and then finds the runner linked, never refused for the
+    // sessions the copy holds
+    #[test]
+    fn a_check_during_the_starts_bundle_copy_waits_for_it_and_is_not_refused() {
+        saman::block_on_current(async move {
+            let gate = Arc::new(tokio::sync::Semaphore::new(0));
+            let r = rig_gated(Some(b"the new sleipnir"), None, Some(gate.clone())).await;
+            with_choices(&r).await;
+            let start = r.reg.connect_all();
+            let meanwhile = async {
+                // the copy is running: its command is open and holds the sessions
+                for _ in 0..10_000 {
+                    if saman::lock(&r.opened).iter().any(|c| c[0] == "sh") {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                let check = r.reg.check("r1");
+                tokio::pin!(check);
+                // the check runs as far as it can while the copy holds, then the copy ends
+                for _ in 0..200 {
+                    tokio::select! {
+                        biased;
+                        done = &mut check => return done,
+                        () = tokio::task::yield_now() => {}
+                    }
+                }
+                gate.add_permits(100);
+                check.await
+            };
+            let ((), checked) = tokio::join!(start, meanwhile);
+            assert!(checked.is_ok(), "{checked:?}");
+            assert_eq!(
+                stored(&r).await.bundle,
+                bundle_version(b"the new sleipnir"),
+                "the start's copy was recorded"
+            );
         })
     }
 
