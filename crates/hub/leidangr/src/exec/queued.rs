@@ -122,14 +122,18 @@ impl Inner {
                 }
             }
         }
-        let mut rows: Vec<ExecRow> = jobs
+        // newest first by when the job entered the store, then by its id (a start's ms and counter), never by the start of
+        // its process: a queued job has none, and a whole-second submit time must not sort it behind the job ahead of it
+        let mut rows: Vec<(u64, ExecRow)> = jobs
             .into_iter()
-            .filter_map(|j| self.row_of(j))
-            .filter(|r| session.is_none_or(|s| r.session.as_deref() == Some(s)))
-            .filter(|r| !running || matches!(r.status, ExecStatus::Running | ExecStatus::Queued))
+            .filter_map(|j| Some((j.submitted, self.row_of(j)?)))
+            .filter(|(_, r)| session.is_none_or(|s| r.session.as_deref() == Some(s)))
+            .filter(|(_, r)| {
+                !running || matches!(r.status, ExecStatus::Running | ExecStatus::Queued)
+            })
             .collect();
-        rows.sort_by(|a, b| b.started.total_cmp(&a.started));
-        rows
+        rows.sort_by(|a, b| (b.0, &b.1.id).cmp(&(a.0, &a.1.id)));
+        rows.into_iter().map(|(_, r)| r).collect()
     }
 
     /// A new job id (`x` + the ms + a counter); a check's id is one with `c` for `j`.
