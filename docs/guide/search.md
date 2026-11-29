@@ -67,6 +67,11 @@ The text and regex modes read only the files that can hold a match: an index of 
 names them, and a file the index does not hold yet (one you just saved) is always read. The index only narrows, so the
 answer is the one a search of every file gives; it is built with the rest of the index and rebuilt with it.
 
+A file you just saved is found by the next text or regex search, with no wait. Its symbols, chunks and references come
+with the next indexing pass, a moment later; until then the other modes (`name`, `meaning`, `symbols`) do not have the
+new version, and the answer says `pending: N saved files not parsed yet`. How it works:
+[Hrafn's exact index and snapshot](../develop/hrafn-index.md).
+
 `find_usages` pages: `k` is the page size, and an answer with more says `next`, a cursor for the next page. A cursor
 is of the index as it was; once a file changed, it is refused, and the first page is asked again.
 
