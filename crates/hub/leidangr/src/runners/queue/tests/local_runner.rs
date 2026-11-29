@@ -41,7 +41,7 @@ fn a_stage_is_never_placed_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &[]);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit(stage_job("x1", Priority::P3, 64), 100);
         assert!(
             q.tick(100).starts.is_empty(),
             "a stage was started in place"
@@ -138,7 +138,7 @@ fn a_restart_reattaches_a_running_stage_through_hello() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &[]);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit(stage_job("x1", Priority::P3, 64), 100);
         q.tick(100);
         let r = current(&q, "x1");
         admitted(&q, LOCAL, &r, 64, 101);

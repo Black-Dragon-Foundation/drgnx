@@ -166,6 +166,17 @@ fn job(id: &str, own: Priority, mem_min: u64) -> Submit {
     }
 }
 
+/// [`job`] of a stage: a runner job (it carries its pack), which goes to runners only, this machine's own among them,
+/// and is never started in place.
+fn stage_job(id: &str, own: Priority, mem_min: u64) -> Submit {
+    let mut s = job(id, own, mem_min);
+    s.place.pack = Some(super::super::check::PackJob {
+        stage: "nextest".into(),
+        ..Default::default()
+    });
+    s
+}
+
 /// [`job`] of a kind that acts in place (a session's, a sealed, a keyed one, a server): pinned to this machine's own
 /// in-place path, offered to no runner.
 fn here_job(id: &str, own: Priority, mem_min: u64) -> Submit {
