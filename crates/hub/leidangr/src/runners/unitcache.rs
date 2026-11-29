@@ -1,4 +1,4 @@
-//! A stage's pass records on the hub's side of a runner's job (`docs/develop/check.md`, "Pass records"). The runner
+//! A stage's pass records on the hub's side of a runner's job (`docs/develop/testing.md`, "Pass records for job packs"). The runner
 //! lists the stage's units inside the job's own container (`units-ask`) and sends the listing back (`units`); the hub
 //! keys every unit ([`forseti::passkey`]), asks its records, and answers with the command to run in place of the
 //! job's own (`units-plan`): the units without a record, or a no-op when every unit has one. At the job's end the

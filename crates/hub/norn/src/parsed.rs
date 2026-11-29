@@ -629,6 +629,17 @@ fn drop_file(tx: &Tx<'_>, path: &str) -> Result<(), WriteError> {
     Ok(())
 }
 
+/// Forget the file PATH's row unless a live entity still comes from it or from its spec (`spec PATH`): what a privacy
+/// change leaves behind when it retired the entities of the file.
+pub(crate) fn drop_file_and_spec(tx: &Tx<'_>, path: &str) -> Result<(), WriteError> {
+    tx.sql().execute(
+        "delete from parsed_file where path = ?1 and not exists \
+         (select 1 from entity where source in (?1, 'spec ' || ?1) and retired_tx is null)",
+        [path],
+    )?;
+    Ok(())
+}
+
 /// Register the projects PROJECTS resolved and has no `n` for yet (in this tx).
 fn register_projects(tx: &mut Tx<'_>, projects: &mut ProjectCache) -> Result<(), WriteError> {
     for p in projects.unregistered() {

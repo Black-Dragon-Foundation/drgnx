@@ -16,6 +16,11 @@ pub trait Provider: Send + Sync + 'static {
     fn wall(&self) -> std::time::SystemTime {
         std::time::SystemTime::now()
     }
+    /// The clock's own state, for the crate that built it to get it back from [`current_provider`] (`Arc::downcast`).
+    /// None for a clock that holds nothing a caller needs.
+    fn handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        None
+    }
 }
 
 static PROVIDER: RwLock<Option<Arc<dyn Provider>>> = RwLock::new(None);
@@ -33,6 +38,17 @@ thread_local! {
 pub fn on_this_thread(p: Arc<dyn Provider>) -> ThreadClock {
     THREAD.with(|t| *t.borrow_mut() = Some(p));
     ThreadClock(())
+}
+
+/// P as this thread's clock (None: the process's again), with no guard: for a test runtime's worker threads
+/// (`on_thread_start`), which end with the runtime. A thread that outlives its test uses [`on_this_thread`].
+pub fn set_thread_clock(p: Option<Arc<dyn Provider>>) {
+    THREAD.with(|t| *t.borrow_mut() = p);
+}
+
+/// The clock a timer on this thread reads now (the scope's, this thread's, else the installed one), if any.
+pub fn current_provider() -> Option<Arc<dyn Provider>> {
+    current()
 }
 
 /// See [`on_this_thread`].

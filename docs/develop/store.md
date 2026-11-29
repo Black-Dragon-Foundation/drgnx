@@ -283,7 +283,7 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
   contentless table can be checked for) on the copy. A failed check deletes that copy and answers the failure in the
   `Report` (`ok: false`, `error`); copies under other names stay, so yesterday's remains.
 - **`rotate(dir, Policy { daily: 7, weekly: 4 })`** keeps the newest 7 `work-YYYYMMDD.db` and the newest 4 Sundays,
-  and removes the rest. Other names (`work-pre7-*.db`, `.tmp`) are never touched.
+  and removes the rest. Other names (`.tmp`) are never touched.
 
 ### The nightly copy and compaction (Task 17)
 
@@ -371,9 +371,8 @@ own daily and weekly copies; the register only removes what is old and unneeded 
   FTS5's old segments, and `wal_checkpoint(TRUNCATE)` empties the WAL. A reader's open transaction keeps the WAL
   (`wal_truncated: false`, `blocked_by: "readers"`, after the 5 s busy timeout); `scrub` can be run again once
   the readers are gone.
-- **Outside the file.** `kept_copies(work_db)` lists every regular file under `<data>/backup/` (dated copies,
-  `work-pre7-*.db`), the Lisp's `work.db.schema5`, the `work.db.schema7-*` files (and their `-wal`, `-shm`) that
-  `store restore-pre7` moved aside, and every file under `<data>/export/`; `holding(files, needles)`
+- **Outside the file.** `kept_copies(work_db)` lists every regular file under `<data>/backup/` (the dated
+  copies) and every file under `<data>/export/`; `holding(files, needles)`
   is the byte search over them (a file that cannot be read is listed). `redact(path, needles, marker)` rewrites a
   file (a session transcript) without the needles, through a `.tmp` and a rename, keeping its mode.
 - **Limits.** `link.data`, entity ids and `source` are not blanked. A tx that quoted a value shorter than
@@ -446,8 +445,7 @@ the store; `core/drgnx-store-privacy.el` holds the user's commands that write th
   the tx is rolled back and writes no row), then excised entity by entity (`excise::FIELDS`, reason "personal-file
   opt-in revoked", `write::blankers()`), its source's `parsed_file` row forgotten (so a later opt-in is read
   again), then the applied state and the notice are written (one tx), then `scrub`; the report lists the copies
-  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies`: `backup/`,
-  `work.db.schema5`, `work.db.schema7-*`) and `exports_holding`. **`apply` and `tick` never delete a file:** a
+  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies`: `backup/`) and `exports_holding`. **`apply` and `tick` never delete a file:** a
   change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies(work_db, wanted)`
   deletes those of WANTED that are deletable copies, nothing else and never an export; only `graph/privacy
   {delete_copies}` (user only) calls it, which the revoke and deny commands send after

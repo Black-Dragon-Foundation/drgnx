@@ -50,8 +50,7 @@ pub(crate) async fn forget(db: &CoordDb, removed: &[PathBuf]) -> villa::Result<(
         TxMeta::new("hub", Class::System, "graph/privacy"),
         move |tx| {
             for p in &drop {
-                tx.sql()
-                    .execute("delete from held_copy where path = ?1", [p])?;
+                norn::privacy::forget_held_copy(tx, p)?;
             }
             Ok(())
         },

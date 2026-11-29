@@ -20,7 +20,12 @@ pub struct DecisionView {
 /// under ROOT (work tracking §5.8), so Hrafn indexes it with the other docs: its title, status, reason, origin and
 /// sources.  `<repo>` is the repository under ROOT the decision's paths name first, else ROOT's own folder name.  The
 /// file is replaced atomically, only when its bytes change.
-pub async fn render_decision(db: &CoordDb, root: &Path, n: i64) -> villa::Result<DecisionView> {
+pub async fn render_decision(
+    lane: &super::mirror::MirrorLane,
+    db: &CoordDb,
+    root: &Path,
+    n: i64,
+) -> villa::Result<DecisionView> {
     let e = db
         .read(move |c| Ok(urdr::graph::entity::by_id(c, &format!("decision:{n}"))?))
         .await
@@ -45,10 +50,11 @@ pub async fn render_decision(db: &CoordDb, root: &Path, n: i64) -> villa::Result
     let head = format!("decision:{n}");
     match super::mirror::head(db, &path).await? {
         Some(_) => {
-            super::mirror::records_changed(db, &path).await?;
+            super::mirror::records_changed(lane, db, &path).await?;
         }
         None => {
-            super::mirror::attach(db, &path, &head, super::mirror::DECISION, Some(root)).await?;
+            super::mirror::attach(lane, db, &path, &head, super::mirror::DECISION, Some(root))
+                .await?;
         }
     }
     let written = digest(&path) != was;
@@ -58,7 +64,10 @@ pub async fn render_decision(db: &CoordDb, root: &Path, n: i64) -> villa::Result
 /// Every live decision rendered under the org folder the adopted mirrors live in (the folder above their `docs/`):
 /// the follower's pass after a write.  With no adopted mirror there is no org folder, and nothing is rendered.  How
 /// many files were written.
-pub async fn render_decisions(db: &CoordDb) -> villa::Result<usize> {
+pub async fn render_decisions(
+    lane: &super::mirror::MirrorLane,
+    db: &CoordDb,
+) -> villa::Result<usize> {
     let mirrors = super::mirror::live(db).await?;
     let Some(root) = mirrors.iter().find_map(|p| {
         p.ancestors()
@@ -86,7 +95,7 @@ pub async fn render_decisions(db: &CoordDb) -> villa::Result<usize> {
         .map_err(|e| villa_of(fail(e)))?;
     let mut written = 0;
     for n in ns {
-        if render_decision(db, &root, n).await?.written {
+        if render_decision(lane, db, &root, n).await?.written {
             written += 1;
         }
     }

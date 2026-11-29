@@ -4,7 +4,14 @@ use crate::store::{CoordError, Tx};
 use serde::Serialize;
 use serde_json::Value;
 
-const COLS: &str = "id, job, task, kind, title, data, state, at, settled_at, choice, ref";
+/// The columns of a card row, as literal text, so a statement is `concat!`ed at compile time.
+macro_rules! cols {
+    () => {
+        "id, job, task, kind, title, data, state, at, settled_at, choice, ref"
+    };
+}
+
+const COLS: &str = cols!();
 
 /// One card row, typed.  `data` is the stored JSON; `reference` is an `ask` card's question event.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -61,8 +68,10 @@ pub fn waits_on_the_user(c: &Card) -> bool {
 /// `job`'s cards (only those in `state` when given; `open`: every card that waits on the user, a failed follow-up's
 /// too), newest first.
 pub fn cards(conn: &Tx, job: &str, state: Option<&str>) -> Result<Vec<Card>, CoordError> {
-    let mut st = conn.prepare(&format!(
-        "select {COLS} from card where job = ?1 order by id desc"
+    let mut st = conn.prepare(concat!(
+        "select ",
+        cols!(),
+        " from card where job = ?1 order by id desc"
     ))?;
     let rows = st.query_map([job], row!())?;
     let mut out = Vec::new();

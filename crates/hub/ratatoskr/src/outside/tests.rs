@@ -521,7 +521,7 @@ fn an_outside_write_is_a_tx_with_its_ext_actor() {
         let r = crate::graph::serve(
             &w.f.writer,
             &coord,
-            None,
+            stjorn::graph::Moves::default(),
             None,
             &w.f.settings,
             &user(),
@@ -1749,7 +1749,7 @@ fn card_settle_applies_it() {
         stjorn::graph::settle_with(
             &w.f.writer,
             Some(&*coord),
-            None,
+            stjorn::graph::Moves::default(),
             &user(),
             n,
             "once".into(),
@@ -1798,7 +1798,7 @@ fn a_declined_card_changes_nothing() {
         stjorn::graph::settle_with(
             &w.f.writer,
             Some(&*coord),
-            None,
+            stjorn::graph::Moves::default(),
             &user(),
             n,
             "refuse".into(),

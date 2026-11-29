@@ -7,6 +7,7 @@
 use super::{Piece, RecordKind, data_of, kind_in, parse_of};
 use crate::coord::fail;
 use norn::lifecycle::task;
+use norn::recorded::{self, Record};
 use norn::store::{CoordDb, CoordError, WTx};
 use runstav::wire::{Error, ErrorCode};
 use saga::import::{self, GraphOp};
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Origin};
 use urdr::graph::{Class, TxMeta};
 
 /// One piece of a file as the graph holds it.
@@ -302,12 +303,11 @@ pub(super) fn link_structure(tx: &mut WTx<'_>, ops: &[GraphOp]) -> Result<(), Co
         if let Some(p) = op.parent.and_then(|p| ops.iter().find(|o| o.seq == p))
             && let Some(parent) = live(tx, &p.id)?
         {
-            urdr::graph::link::add(
+            recorded::link(
                 tx,
                 parent,
                 "parent_of",
                 me,
-                None,
                 Origin::Imported,
                 Some(&op.source),
             )?;
@@ -319,15 +319,7 @@ pub(super) fn link_structure(tx: &mut WTx<'_>, ops: &[GraphOp]) -> Result<(), Co
             if let Some(d) = found
                 && let Some(dep_n) = live(tx, &d.id)?
             {
-                urdr::graph::link::add(
-                    tx,
-                    dep_n,
-                    "blocks",
-                    me,
-                    None,
-                    Origin::Imported,
-                    Some(&op.source),
-                )?;
+                recorded::link(tx, dep_n, "blocks", me, Origin::Imported, Some(&op.source))?;
             }
         }
     }
@@ -487,17 +479,15 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
             )?;
         }
         kind => {
-            entity::create(
+            recorded::create(
                 tx,
-                EntityNew {
+                Record {
                     id: op.id.clone(),
                     kind: kind.into(),
                     project: None,
                     title: op.title.clone(),
                     status: op.status.clone(),
                     body: Some(op.body.clone()),
-                    priority: None,
-                    assignee: None,
                     data: data.clone(),
                     origin: Origin::Imported,
                     source: Some(op.source.clone()),
@@ -513,13 +503,12 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
 /// `Status`); any other piece as the file says.
 fn update_piece(tx: &mut WTx<'_>, n: i64, op: &GraphOp, data: &Value) -> Result<(), CoordError> {
     if op.kind != "task" && op.kind != "plan" {
-        entity::update(tx, n, None, changes_of(op, data))?;
+        recorded::amend(tx, n, changes_of(op, data))?;
         return Ok(());
     }
-    entity::update(
+    recorded::amend(
         tx,
         n,
-        None,
         Changes {
             status: None,
             ..changes_of(op, data)
@@ -564,7 +553,7 @@ pub(super) fn apply_acts(
             }
             Act::Retire(n, id) => {
                 if let Some(tx) = tx.as_deref_mut() {
-                    entity::retire(tx, n)?;
+                    recorded::retire(tx, n)?;
                 }
                 done.retired.push(id);
             }

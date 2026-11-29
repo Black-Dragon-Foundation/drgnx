@@ -38,6 +38,9 @@ pub mod writer;
 #[cfg(test)]
 pub(crate) const READ_CAP: u64 = 1 << 30;
 
+/// The file name of the graph store in the data folder: the one place the name is written.
+pub const WORK_DB: &str = "work.db";
+
 pub use pool::ReadPool;
 pub use tx::{Class, Tx, TxMeta, TxState};
 pub use writer::{

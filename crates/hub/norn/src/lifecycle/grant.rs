@@ -12,6 +12,31 @@ use urdr::graph::entity::{self, Changes};
 use super::{Corrupt, Exit, Refused};
 use crate::scope::Caller;
 
+/// The `grant` entity ID, active, made in TX: the one place a grant is created (its states move by [`transition`]).
+pub(crate) fn create(
+    tx: &mut Tx<'_>,
+    id: String,
+    title: String,
+    data: Value,
+) -> Result<entity::Ent, urdr::graph::WriteError> {
+    entity::create(
+        tx,
+        entity::EntityNew {
+            id,
+            kind: "grant".into(),
+            project: None,
+            title: Some(title),
+            status: Some("active".into()),
+            body: None,
+            priority: None,
+            assignee: None,
+            data,
+            origin: entity::Origin::Recorded,
+            source: None,
+        },
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     Active { until: Option<f64> },

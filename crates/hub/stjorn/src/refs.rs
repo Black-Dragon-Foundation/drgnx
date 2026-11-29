@@ -75,23 +75,38 @@ pub async fn on_git_event(
     .map_err(internal)
 }
 
-/// The ref watcher of the repository REPO (a project's main checkout): RX is a reader of its project's watcher
-/// (`Project::tap`); each second in which a git event (or an overflow) came, [`on_git_event`] runs with the
-/// `work.integration-branches` of SETTINGS.  Once per repository; it ends with the hub.
-pub fn watch(
+/// The repositories whose ref watcher runs: one watcher each. The front holds the one the hub has.
+#[derive(Default)]
+pub struct RefWatches(std::sync::Mutex<Vec<std::path::PathBuf>>);
+
+impl RefWatches {
+    /// The ref watcher of the repository REPO (a project's main checkout): RX is a reader of its project's watcher
+    /// (`Project::tap`); each second in which a git event (or an overflow) came, [`on_git_event`] runs with the
+    /// `work.integration-branches` of SETTINGS.  Once per repository; it ends with the hub.
+    pub fn watch(
+        &self,
+        repo: std::path::PathBuf,
+        rx: std::sync::mpsc::Receiver<hrafn::WatchEvent>,
+        db: CoordDb,
+        settings: std::sync::Arc<hattr::Settings>,
+    ) {
+        {
+            let mut w = saman::lock(&self.0);
+            if w.contains(&repo) {
+                return;
+            }
+            w.push(repo.clone());
+        }
+        watch_repo(repo, rx, db, settings);
+    }
+}
+
+fn watch_repo(
     repo: std::path::PathBuf,
     rx: std::sync::mpsc::Receiver<hrafn::WatchEvent>,
     db: CoordDb,
     settings: std::sync::Arc<hattr::Settings>,
 ) {
-    static WATCHED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
-    {
-        let mut w = saman::lock(&WATCHED);
-        if w.contains(&repo) {
-            return;
-        }
-        w.push(repo.clone());
-    }
     let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
     crate::clock::spawn("refs:watch", async move {
         loop {

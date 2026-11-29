@@ -266,12 +266,15 @@ fn retire_all(
         entity::retire(tx, *n)?;
     }
     for path in found.iter().filter_map(|(_, s)| s.as_deref()) {
-        tx.sql().execute(
-            "delete from parsed_file where path = ?1 and not exists \
-             (select 1 from entity where source in (?1, 'spec ' || ?1) and retired_tx is null)",
-            [path],
-        )?;
+        crate::parsed::drop_file_and_spec(tx, path)?;
     }
+    Ok(())
+}
+
+/// The held copy of the file at PATH forgotten (it is gone, or was removed).
+pub fn forget_held_copy(tx: &urdr::graph::Tx<'_>, path: &str) -> Result<(), urdr::SqliteError> {
+    tx.sql()
+        .execute("delete from held_copy where path = ?1", [path])?;
     Ok(())
 }
 
@@ -362,11 +365,7 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
     writer
         .write(meta(), move |tx| {
             guard::check_key(tx.guard(), tx.meta(), APPLIED_KEY)?;
-            tx.sql().execute(
-                "insert into kv (key, value) values (?1, ?2) \
-                 on conflict (key) do update set value = excluded.value",
-                (APPLIED_KEY, &state),
-            )?;
+            crate::write::meta::upsert(tx, APPLIED_KEY, &state)?;
             event::event(
                 tx,
                 Event {
@@ -423,8 +422,7 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
     Ok(report)
 }
 
-/// The copies of WORK_DB a revoke may delete: [`excise::kept_copies`] (the backups, `work.db.schema5`, the
-/// `work.db.schema7-*` a rollback set aside) without the exports, which are the user's own files.
+/// The copies of WORK_DB a revoke may delete: [`excise::kept_copies`] (the backups) without the exports, which are the user's own files.
 pub fn deletable_copies(work_db: &Path) -> Vec<PathBuf> {
     let export = work_db.parent().unwrap_or(Path::new(".")).join("export");
     excise::kept_copies(work_db)

@@ -75,6 +75,8 @@ pub struct Front {
     pub tool_hub: Arc<ToolHub>,
     /// The coordination tools (`norn::tools::tools`).
     pub tool_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]>,
+    /// The repositories whose refs the merge queue's watcher follows ([`stjorn::refs`]).
+    pub ref_watches: stjorn::refs::RefWatches,
     /// The tools on the sessions' sockets and for outside bridges ([`crate::sessions`]).
     pub mcp: Sessions,
     /// The gateway ([`crate::gateway`]).
@@ -233,6 +235,7 @@ impl Front {
             tools,
             tool_hub,
             tool_list,
+            ref_watches: stjorn::refs::RefWatches::default(),
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
             store_marks: Mutex::new((None, None)),
@@ -1218,7 +1221,10 @@ impl Front {
                 let answer = crate::graph::serve(
                     &self.writer,
                     &self.tools,
-                    Some(&emit),
+                    stjorn::graph::Moves {
+                        emit: Some(&emit),
+                        lane: Some(self.core.records.lane()),
+                    },
                     self.dirs.get(),
                     &self.settings,
                     &caller,

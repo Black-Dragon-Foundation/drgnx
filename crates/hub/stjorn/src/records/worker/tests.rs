@@ -15,6 +15,7 @@ fn the_mirrors_list_is_written_through() {
         let f = fix();
         let p = put(&f, "docs/plans/drgnx/w.md", SMALL);
         let w = Worker::start(
+            f.mirrors.clone(),
             f.db.clone(),
             f.hub.clone(),
             Arc::new(|_: &str, _: Value| {}),

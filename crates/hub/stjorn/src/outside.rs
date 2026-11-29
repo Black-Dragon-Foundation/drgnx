@@ -374,8 +374,11 @@ pub async fn bind_in(
     };
     let given = PathBuf::from(p.root.as_str());
     not_home(&given)?;
-    let at =
-        std::fs::canonicalize(&given).map_err(|e| invalid(format!("{}: {e}", given.display())))?;
+    let to_resolve = given.clone();
+    let at = crate::clock::blocking(move || std::fs::canonicalize(&to_resolve))
+        .await
+        .map_err(internal)?
+        .map_err(|e| invalid(format!("{}: {e}", given.display())))?;
     not_home(&at)?;
     let found = crate::graph::project_of(&at)
         .await

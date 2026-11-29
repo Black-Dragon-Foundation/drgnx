@@ -25,9 +25,16 @@ pub(crate) fn put(f: &Fix, rel: &str, text: &str) -> PathBuf {
 pub(crate) async fn adopted(f: &Fix, rel: &str, text: &str) -> PathBuf {
     let p = put(f, rel, text);
     let ledger = rel.ends_with(".ledger.md");
-    let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, ledger)
-        .await
-        .unwrap();
+    let r = adopt(
+        f.mirrors.lane(),
+        &f.db,
+        &f.root,
+        std::slice::from_ref(&p),
+        false,
+        ledger,
+    )
+    .await
+    .unwrap();
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert_eq!(r.adopted.len(), 1, "{r:?}");
     p
@@ -152,9 +159,16 @@ fn a_file_with_an_unknown_word_is_not_adopted_and_the_cli_names_it() {
             "docs/plans/drgnx/bad.md",
             "# B\n\n### Task 1: a\n\n**Status:** wibble — hmm\n\n- [ ] x\n",
         );
-        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
-            .await
-            .unwrap();
+        let r = adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         assert!(r.adopted.is_empty(), "{r:?}");
         assert_eq!(r.problems.len(), 1, "{r:?}");
         let shown = r.problems[0].to_string();
@@ -212,9 +226,14 @@ fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
         );
         // rendered from the records, the file stays what it was (deleted, it is rendered again)
         std::fs::remove_file(&ledger).unwrap();
-        crate::records::mirror::file_seen(&f.db, &ledger, crate::records::mirror::Author::User)
-            .await
-            .unwrap();
+        crate::records::mirror::file_seen(
+            f.mirrors.lane(),
+            &f.db,
+            &ledger,
+            crate::records::mirror::Author::User,
+        )
+        .await
+        .unwrap();
         assert_eq!(eitri::fs::read_to_string(&ledger).unwrap(), text);
     })
 }
@@ -228,9 +247,16 @@ fn a_ledger_is_refused_by_name_unless_asked() {
         adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let text = include_str!("../../../../saga/tests/fixtures/ledger-a.md");
         let p = put(&f, "docs/plans/drgnx/w.ledger.md", text);
-        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, false)
-            .await
-            .unwrap();
+        let r = adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         assert!(r.adopted.is_empty(), "{r:?}");
         assert_eq!(r.problems.len(), 1, "{r:?}");
         let shown = r.problems[0].to_string();
@@ -240,9 +266,16 @@ fn a_ledger_is_refused_by_name_unless_asked() {
         );
         assert_eq!(head_id(&f, &p).await, "", "nothing adopted");
         assert!(!is_mirror(&f.db, &p).await.unwrap());
-        let r = adopt(&f.db, &f.root, std::slice::from_ref(&p), false, true)
-            .await
-            .unwrap();
+        let r = adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
         assert!(r.problems.is_empty(), "{r:?}");
         assert!(is_mirror(&f.db, &p).await.unwrap());
     })
@@ -390,7 +423,9 @@ fn a_store_made_again_gets_its_records_back_from_the_files() {
         let ledger = put(&f, "docs/plans/drgnx/w.ledger.md", MOVES);
         let again = CoordDb::spawn(f._dir.path().join("work-again.db"));
         assert!(!is_mirror(&again, &plan).await.unwrap(), "empty at first");
-        let r = readopt(&again, &f.root, &f.deny).await.unwrap();
+        let r = readopt(f.mirrors.lane(), &again, &f.root, &f.deny)
+            .await
+            .unwrap();
         let names: Vec<&Path> = r.adopted.iter().map(|a| a.path.as_path()).collect();
         assert!(names.contains(&plan.as_path()), "{r:?}");
         let (at_plan, at_ledger) = (
@@ -415,7 +450,9 @@ fn a_denied_root_is_not_adopted_again() {
         let home = f._dir.path().join("home");
         std::fs::create_dir_all(home.join("org")).unwrap();
         let deny = DenyList::load(&home, &f._dir.path().join("config"));
-        let err = readopt(&f.db, &home.join("org"), &deny).await.unwrap_err();
+        let err = readopt(f.mirrors.lane(), &f.db, &home.join("org"), &deny)
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), villa::Kind::Refused);
     })
 }

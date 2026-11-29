@@ -23,7 +23,7 @@
 //! - `acp --as claude|codex|gemini [--script FILE] [--log FILE] [--llm URL] [--panel FEATURES]` is a scripted ACP agent on
 //!   stdio (src/mock_acp/mod.rs); with `--panel` it speaks drgnx's `_drgnx/panel` extension, as an adapter fork does.
 //! - `cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] …` is an EC2 and GCE subset with
-//!   failure knobs and a virtual clock (src/mock_cloud/mod.rs; docs/develop/scenarios.md, "The cloud mock").
+//!   failure knobs and a virtual clock (src/mock_cloud/mod.rs; docs/develop/testing.md, "The cloud mock").
 //! - `hf --dir DIR [--log FILE] [--cut FILE BYTES] [--bad FILE] [--location URL] [--no-range]` is the model host: it prints
 //!   `MOCK-HF-PORT N` and `MOCK-HF-CDN-PORT M`. `/…/resolve/REV/FILE` on N answers 302 to `FILE?sig=1` on M (or to URL, always,
 //!   with `--location`), and M serves the files of DIR and honours `Range: bytes=START-` (unless `--no-range`). The first

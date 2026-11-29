@@ -435,9 +435,8 @@ fn run(
 }
 
 /// The files outside WORK_DB that may keep copies of its content, sorted: every regular file under `<data>/backup/`
-/// (the dated copies, `work-pre7-*.db`), the Lisp's never-replaced `work.db.schema5` beside WORK_DB, the schema-7 files
-/// `ratatoskr store restore-pre7` moved aside (`work.db.schema7-*`, with their `-wal` and `-shm`), and every regular
-/// file under `<data>/export/` (`<data>` is WORK_DB's directory). Links are not followed.
+/// (the dated copies) and every regular file under `<data>/export/` (`<data>` is WORK_DB's directory). Links are not
+/// followed.
 pub fn kept_copies(work_db: &Path) -> Vec<PathBuf> {
     fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = fs::read_dir(dir) else {
@@ -456,25 +455,6 @@ pub fn kept_copies(work_db: &Path) -> Vec<PathBuf> {
     let data = work_db.parent().unwrap_or(Path::new("."));
     let mut out = Vec::new();
     files_under(&data.join("backup"), &mut out);
-    let mut schema5 = work_db.as_os_str().to_owned();
-    schema5.push(".schema5");
-    let schema5 = PathBuf::from(schema5);
-    if fs::symlink_metadata(&schema5).is_ok_and(|m| m.is_file()) {
-        out.push(schema5);
-    }
-    if let (Some(name), Ok(rd)) = (work_db.file_name(), fs::read_dir(data)) {
-        let mut prefix = name.to_owned();
-        prefix.push(".schema7-");
-        let prefix = prefix.as_encoded_bytes();
-        let mut aside: Vec<PathBuf> = rd
-            .flatten()
-            .filter(|e| e.file_name().as_encoded_bytes().starts_with(prefix))
-            .filter(|e| fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_file()))
-            .map(|e| e.path())
-            .collect();
-        aside.sort();
-        out.extend(aside);
-    }
     files_under(&data.join("export"), &mut out);
     out
 }
@@ -1254,7 +1234,7 @@ mod tests {
     }
 
     #[test]
-    fn holding_lists_pre7_and_schema5() {
+    fn holding_lists_backups_and_exports() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let (w, h, path) = spawn(&dir);
@@ -1280,20 +1260,7 @@ mod tests {
             let mut held = title.clone().into_bytes();
             held.splice(0..0, vec![0u8; CHUNK - 5]); // across a chunk boundary
             eitri::replace_file(&backup.join("work-20261020.db"), &held).unwrap();
-            eitri::replace_file(
-                &backup.join("work-pre7-1761000000.db"),
-                format!("x{title}x").as_bytes(),
-            )
-            .unwrap();
             eitri::replace_file(&backup.join("work-20261021.db"), b"nothing here").unwrap();
-            eitri::replace_file(&data.join("work.db.schema5"), title.as_bytes()).unwrap();
-            // What `restore-pre7` moved aside: a schema-7 file and its WAL.
-            eitri::replace_file(&data.join("work.db.schema7-1761000100"), b"no text").unwrap();
-            eitri::replace_file(
-                &data.join("work.db.schema7-1761000100-wal"),
-                title.as_bytes(),
-            )
-            .unwrap();
             let escaped = serde_json::to_string(&title).unwrap();
             eitri::replace_file(
                 &export.join("entities.jsonl"),
@@ -1307,10 +1274,6 @@ mod tests {
                 [
                     backup.join("work-20261020.db"),
                     backup.join("work-20261021.db"),
-                    backup.join("work-pre7-1761000000.db"),
-                    data.join("work.db.schema5"),
-                    data.join("work.db.schema7-1761000100"),
-                    data.join("work.db.schema7-1761000100-wal"),
                     export.join("entities.jsonl"),
                     export.join("links.jsonl"),
                 ]
@@ -1321,9 +1284,6 @@ mod tests {
                 holding(&with_gone, &report.needles),
                 [
                     backup.join("work-20261020.db"),
-                    backup.join("work-pre7-1761000000.db"),
-                    data.join("work.db.schema5"),
-                    data.join("work.db.schema7-1761000100-wal"),
                     export.join("entities.jsonl"),
                 ]
             );

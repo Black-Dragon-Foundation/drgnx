@@ -21,7 +21,7 @@ fn fixture() -> String {
 }
 
 #[test]
-#[ignore = "timing: run alone and optimized (docs/develop/perf.md)"]
+#[ignore = "timing: run alone and optimized (`cargo xtask measure`)"]
 fn read_64_kib_within_1_ms() {
     let text = fixture();
     let bytes = text.as_bytes();

@@ -1,4 +1,4 @@
-//! The minimap's hub layers (docs/develop/core.md, "Minimap"): what the hub knows of a file that the editor's line
+//! The minimap's hub layers: what the hub knows of a file that the editor's line
 //! model does not (labels, fold ranges for buffers with no parser, heat, a huge file's density buckets) goes to
 //! Nidhogg's Sjá on the model's raw path, never through Lisp. A layer is one line, `view-model` like a model so the
 //! framed reader hands it to Sjá whole:

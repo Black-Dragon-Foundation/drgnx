@@ -473,7 +473,7 @@ image) is drawn by the next Emacs pixel for pixel as before, the cursor's row as
   only your patterns (`drgnx-term-link`, `(REGEXP TARGET)`), over the text that changed and only when you set some.
   Without Sjá, `drgnx-term--match-links` gives the same props to text with no OSC 8 link that your patterns or, with
   `drgnx-term-link-url`, a plain URL matches, per patched row.
-- **Rows held in Sjá** (a Nidhogg with `nidhogg-view-rows`; `docs/develop/core.md`, "rows held in Sjá"): `term/open`
+- **Rows held in Sjá** (a Nidhogg with `nidhogg-view-rows`): `term/open`
   and `term/attach` carry `rows_in_sja`, the patches come to Sjá on the raw `view-model` line, and the buffer draws
   Sjá's edits (`drgnx-term--attach-view`). Per property the draw puts, an image slice gets its display
   (`drgnx-term--sja-image`); per stop, a wide cell its fit (`drgnx-term--sja-stop`, the cell guard's memo); after a

@@ -1285,8 +1285,7 @@ answers with two methods.
 
 ## Records 2
 
-What crosses the socket is JSON shaped by the record schemas of `core/drgnx-records.el` (docs/develop/core.md,
-"Records"); the Lisp side never prints Lisp to a peer and never calls `read` on what a peer sent.
+What crosses the socket is JSON shaped by the record schemas of `core/drgnx-records.el`; the Lisp side never prints Lisp to a peer and never calls `read` on what a peer sent.
 
 - A `Snapshot` is `drgnx-records-session` (`status`, `via`, `mode` are strings of closed lists), an `Entry` is
   `drgnx-records-entry` (its `text` joined by the hub, `drgnx-agents-join-text`).
@@ -2602,8 +2601,7 @@ it builds for Android too).
   1e-9)` device px per part; on a terminal, characters, and glyphs in the env's form (else Unicode, `kit::GLYPHS`; a tab's icon from the whole table, `kit::ALL_GLYPHS`, in ASCII when the env says `ascii`);
   the runs are the component's kit face and the state's under it (above it for a component with colours of its own,
   a button, chip or card: `RowBuilder::face_over`); an `Action` puts `drgnx-action` = `[kind, args…]`
-  and `mouse-face` over the component, which the editor maps to the kind's one keymap (`docs/develop/core.md`,
-  "Actions and focus-visible"). Besides rows the kit has `{"c": "agent-mark", "slot": 1-12, "handle": "Q"}` (the
+  and `mouse-face` over the component, which the editor maps to the kind's one keymap. Besides rows the kit has `{"c": "agent-mark", "slot": 1-12, "handle": "Q"}` (the
   handle on its agent's colour) and `{"c": "progress", "kind": "bar"|"ring", "value": 0-1, "width": LOGICAL-PX}` (a bar
   of `kit::BAR_PX`-high spaces, the fill then the track, which the editor draws as images, or a ring glyph) and
   `{"c": "meter", "spent", "limit", "unit", "forecast": [P50, P90], "state", "size", "width", "text"}` (a budget against
@@ -2742,7 +2740,7 @@ and version it last sent (`view::Store`'s models, `view::model`), and sends what
   and the list is spliced in place (a 2,000-entry step of a 20,000 window: 5–6 ms, was 11–12). Its answer is false for a view no such builder
   holds. A view's from goes when its model starts again (a subscribe), when it closes and with its connection; the
   editor moves the window a step past the key that stopped at its edge (half the window, at most 2,000), or centres
-  it on a `walk-to`'s entry (core.md, "Keys through the model").
+  it on a `walk-to`'s entry.
 - **The model goes first.** A builder writes the model before the rows built from it (`work::map`'s `publish`), and
   each `view-patch` carries `model: N`, the version its rows were built from; the editor applies its queued models up
   to N at the draw. A change only the model sees (a field the rows don't show) sends a model and no patch.
@@ -3406,7 +3404,7 @@ by the hub (`crates/hub/ratatoskr/src/view/scm.rs` and `view/scm/`; the methods 
   stopped. `git/remote-stop {id}` kills it.
 
 Rows: `test/conformance/scm/`. They wait on the view's own patches (an `insert` carrying the row a change makes),
-never a fixed time; the GUI scenario is `drgnx-scenario/scm-stage-and-commit-by-hand` (`docs/develop/scenarios.md`).
+never a fixed time.
 
 ### The Outline panel's rows (`outline/set`)
 
@@ -3540,7 +3538,7 @@ in force, from 1, 0 none). A clickable part has the `drgnx-agent-panel-action` p
 profiles) reads them from the buffer text under the click and runs the part's command.
 
 **Three windows.** The editor shows the two views and the composer in three windows of the right area, its area
-companions ([core.md](core.md), "Area companions"): the header window (the top view), the transcript window (the
+companions: the header window (the top view), the transcript window (the
 transcript view, the panel's main buffer) and the composer window under it. The header and composer are fitted to their
 lines and never scroll; the transcript scrolls between them as any Emacs buffer does: it is a Sjá view
 (`drgnx-view-patch-attach` with `:sja t`, the generic twin `drgnx-view-env-twin`), its buffer sets
@@ -3554,8 +3552,7 @@ scrolled out at the top) leaves space under the end, so the same flag gives the 
 its point at the end and room for one more screen line above the end's row gets the end's row on its last line (at
 open, when the header's rows come and the header is fitted; a frame that grows; the composer shrinking after a send;
 the header's strip unwrapping; a new start redisplay chose). It is memoized on the window's start and point, the end
-and the window's size. A window scrolled back (its point off the end) is never moved. A tab switch away and back with point at the end comes back at the new end (the area remembers `end`,
-[core.md](core.md), "Area companions"). No panel code follows the tail, copies rows or handles the wheel. Scrolling the transcript to its top loads the page
+and the window's size. A window scrolled back (its point off the end) is never moved. A tab switch away and back with point at the end comes back at the new end (the area remembers `end`). No panel code follows the tail, copies rows or handles the wheel. Scrolling the transcript to its top loads the page
 before (the `--scrolled` hook). Until the first patch of the transcript view, a panel shows a waiting line (an overlay,
 "Waiting for the hub to send the agent's steps…"); with the hub down it stays, and the panel draws no rows of its own.
 The header window shows a buffer of its own (`modules/tools/drgnx-agent-panel-header.el`; the panel's buffer name and
@@ -3566,8 +3563,7 @@ reads the transcript view's). It works on the panel's state as a companion (`drg
 transcript buffer's `drgnx-agent-panel-` locals are copied in before each command and the changed ones back after it),
 so a click on the lens, the pin or a pill runs `drgnx-agent-panel-act` on the session's state. After each draw of its
 rows (`drgnx-view-sja-drawn-functions`) the windows showing it are fitted again (`drgnx-wb-area-fit-companions`).
-Killing the panel's buffer kills its header. The look scenes check the three windows ([harness.md](harness.md)).
-
+Killing the panel's buffer kills its header.
 The chips beyond the snapshot's usage and mode come from state the hub holds: the model (`Snapshot.model`: the one the
 agent reported in its `session/new` (or load, resume, fork) answer, `models.currentModelId`, which hermod keeps per
 session (`Conn::reported_model`) and each accepted `session/set_model` or `model` config option changes), `sandboxed` or
@@ -4423,7 +4419,7 @@ runner's `preempting` frame (its watchdog's notice, `docs/develop/sleipnir.md`, 
 `infra: preempted` and requeues them at once (`attempts`, `Event::Preempting`).
 
 **Endpoints**: the providers' own, `https://` only. A `test-hooks` build reads `DRGNX_TEST_CLOUD_ENDPOINT_AWS` /
-`_GCP` and accepts `http://`, for `ratatoskr-mock cloud` (`docs/develop/scenarios.md`, "The cloud mock").
+`_GCP` and accepts `http://`, for `ratatoskr-mock cloud` ([testing.md](testing.md), "The cloud mock").
 
 Tests: `runners::cloud::` [D] (the SigV4 test suite's `get-vanilla`, the `RunInstances` parameters, the error
 classes, the policy's statements, a prompting credential command, the market's fallback and restartability), and [B]

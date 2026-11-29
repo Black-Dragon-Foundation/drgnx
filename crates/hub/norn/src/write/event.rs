@@ -109,6 +109,23 @@ pub(crate) fn data_text(data: &serde_json::Value) -> String {
     }
 }
 
+/// The events older than BEFORE forgotten, except questions, answers and decisions: how many.
+pub(crate) fn delete_before(tx: &WTx<'_>, before: f64) -> Result<usize, urdr::SqliteError> {
+    tx.sql().execute(
+        "delete from event where at < ?1 and kind not in ('question', 'answer', 'decision')",
+        [before],
+    )
+}
+
+/// The oldest COUNT events forgotten, questions, answers and decisions apart: how many.
+pub(crate) fn delete_oldest(tx: &WTx<'_>, count: i64) -> Result<usize, urdr::SqliteError> {
+    tx.sql().execute(
+        "delete from event where id in (select id from event \
+         where kind not in ('question', 'answer', 'decision') order by id limit ?1)",
+        [count],
+    )
+}
+
 /// Insert one event inside the caller's transaction: its id (`drgnx-coord--event`).  The row carries the tx that
 /// wrote it.  Public so the parity test replays it.
 pub fn event(tx: &mut WTx<'_>, e: Event) -> Result<i64, CoordError> {

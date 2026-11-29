@@ -4,13 +4,14 @@
 //! writing one twice adds nothing: the id is a hash of what the run is, and a write that changes nothing makes no tx.
 //! `task_read` finds them (`kind: "run"`) and `graph_read` shows them beside their commit.
 
+use norn::recorded::{self, Record};
 use norn::store::{CoordDb, CoordError, WTx};
 use runstav::methods::runners::{CheckEnded, CheckRole, StageEnded};
 use serde_json::{Map, Value, json};
 use std::path::Path;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Origin};
 use urdr::graph::schema::SENTINEL;
-use urdr::graph::{Class, TxMeta, compact::BATCH, link};
+use urdr::graph::{Class, TxMeta, compact::BATCH};
 
 /// Where a run came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,7 +248,7 @@ pub async fn write(db: &CoordDb, r: &RunRecord, seen: Seen) -> villa::Result<Str
         let now = entity::by_id(tx.sql(), &wid)?;
         let n = put(tx, &wid, &title, project, data, now.as_ref())?;
         for end in ends {
-            link::add(tx, n, "ran_for", end, None, Origin::Recorded, None)?;
+            recorded::link(tx, n, "ran_for", end, Origin::Recorded, None)?;
         }
         Ok(())
     })
@@ -266,17 +267,15 @@ fn put(
     old: Option<&entity::Ent>,
 ) -> Result<i64, CoordError> {
     let Some(e) = old else {
-        return Ok(entity::create(
+        return Ok(recorded::create(
             tx,
-            EntityNew {
+            Record {
                 id: id.into(),
                 kind: "run".into(),
                 project,
                 title: Some(title.into()),
                 status: Some("done".into()),
                 body: None,
-                priority: None,
-                assignee: None,
                 data: Value::Object(data),
                 origin: Origin::Recorded,
                 source: None,
@@ -285,7 +284,7 @@ fn put(
         .n);
     };
     if e.retired_tx.is_some() {
-        entity::unretire(tx, e.n)?;
+        recorded::unretire(tx, e.n)?;
     }
     // a merge patch keeps keys the new data lacks, so the old data is cleared key by key first
     let mut patch = Map::new();
@@ -295,10 +294,9 @@ fn put(
         }
     }
     patch.extend(data);
-    entity::update(
+    recorded::amend(
         tx,
         e.n,
-        None,
         Changes {
             project: Some(project),
             title: Some(Some(title.into())),
@@ -428,15 +426,7 @@ pub async fn mark_gone(db: &CoordDb, key: &str) -> villa::Result<bool> {
         let Some(e) = entity::by_id(tx.sql(), &id)? else {
             return Ok(false);
         };
-        entity::update(
-            tx,
-            e.n,
-            None,
-            Changes {
-                data_patch: Some(json!({"replay": null, "replay_gone": true})),
-                ..Changes::default()
-            },
-        )?;
+        recorded::mark(tx, e.n, json!({"replay": null, "replay_gone": true}))?;
         Ok(true)
     })
     .await
@@ -470,15 +460,7 @@ pub async fn compact_runs(db: &CoordDb, older_than_days: u32) -> villa::Result<u
         let len = batch.len() as u64;
         db.write(hub(), move |tx| {
             for n in batch {
-                entity::update(
-                    tx,
-                    n,
-                    None,
-                    Changes {
-                        data_patch: Some(json!({"stages": null, "stages_dropped": true})),
-                        ..Changes::default()
-                    },
-                )?;
+                recorded::mark(tx, n, json!({"stages": null, "stages_dropped": true}))?;
             }
             Ok(())
         })

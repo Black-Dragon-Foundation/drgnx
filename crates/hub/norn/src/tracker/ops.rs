@@ -305,11 +305,11 @@ pub(crate) fn link_birth(
 pub fn write_plan_blocks(tx: &mut Tx<'_>, task: &Ent, deps: &[Ent]) -> Result<(), WriteError> {
     let caller = crate::lifecycle::caller_of(tx);
     let had: Vec<String> = {
-        let mut stmt = tx.sql().prepare(&format!(
+        let mut stmt = tx.sql().prepare(
             "select s.id from link l join entity s on s.n = l.src where l.kind = 'blocks' and l.dst = ?1 \
-             and l.tx_to = {SENTINEL}"
-        ))?;
-        stmt.query_map([task.n], |r| r.get(0))?
+             and l.tx_to = ?2",
+        )?;
+        stmt.query_map((task.n, SENTINEL), |r| r.get(0))?
             .collect::<Result<_, _>>()?
     };
     for old in had.iter().filter(|o| !deps.iter().any(|d| &d.id == *o)) {
@@ -386,17 +386,20 @@ fn not_ready(tx: &Tx<'_>, e: &Ent) -> Result<WriteError, WriteError> {
             e.id
         )));
     }
-    let ids = |sql: &str| -> Result<Vec<String>, WriteError> {
-        let mut stmt = tx.sql().prepare(sql)?;
-        let rows = stmt
-            .query_map((e.n, SENTINEL), |r| r.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-        Ok(rows)
-    };
-    let blockers = ids(
+    // a macro, so each statement reaches `prepare` as a literal
+    macro_rules! ids {
+        ($sql:literal) => {{
+            let mut stmt = tx.sql().prepare($sql)?;
+            let rows = stmt
+                .query_map((e.n, SENTINEL), |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            rows
+        }};
+    }
+    let blockers = ids!(
         "select b.id from link l join entity b on b.n = l.src where l.dst = ?1 and l.kind = 'blocks' \
-         and l.tx_to = ?2 and b.retired_tx is null and coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') order by b.n",
-    )?;
+         and l.tx_to = ?2 and b.retired_tx is null and coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') order by b.n"
+    );
     if !blockers.is_empty() {
         return Ok(refused(format!(
             "{} is not ready: blocked by {} (they finish first)",
@@ -404,10 +407,10 @@ fn not_ready(tx: &Tx<'_>, e: &Ent) -> Result<WriteError, WriteError> {
             blockers.join(", ")
         )));
     }
-    let parts = ids(
+    let parts = ids!(
         "select c.id from link l join entity c on c.n = l.dst where l.src = ?1 and l.kind = 'parent_of' \
-         and l.tx_to = ?2 and c.retired_tx is null and coalesce(c.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') order by c.n",
-    )?;
+         and l.tx_to = ?2 and c.retired_tx is null and coalesce(c.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') order by c.n"
+    );
     if !parts.is_empty() {
         return Ok(refused(format!(
             "{} is not ready: it waits for its parts {}",

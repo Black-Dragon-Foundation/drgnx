@@ -11,6 +11,34 @@ use urdr::graph::entity::{self, Changes};
 use super::{Corrupt, Exit, Reason, Refused};
 use crate::scope::Caller;
 
+/// The `lane` entity ID, in the state word STATUS, made in TX: the one place a lane is created (its states move by
+/// [`transition`]).
+pub(crate) fn create(
+    tx: &mut Tx<'_>,
+    id: String,
+    project: Option<i64>,
+    title: String,
+    status: &str,
+    data: Value,
+) -> Result<entity::Ent, urdr::graph::WriteError> {
+    entity::create(
+        tx,
+        entity::EntityNew {
+            id,
+            kind: "lane".into(),
+            project,
+            title: Some(title),
+            status: Some(status.into()),
+            body: None,
+            priority: None,
+            assignee: None,
+            data,
+            origin: entity::Origin::Recorded,
+            source: None,
+        },
+    )
+}
+
 /// Why a lane closed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CloseWhy {

@@ -842,14 +842,14 @@ pub async fn get(
 
 /// What job JOB's tasks (one per want) have done, from their steps at NOW: a finished or dropped task its first start,
 /// last end, cost and tokens; a task with a step and not finished is running since its first start; the rest are
-/// open.  With it, the job's newest step id (what the cache is keyed on).
+/// open.
 async fn fixed_of(
     front: &dyn Host,
     job: &str,
     wants: &[Want],
     tasks: &[norn::read::tasks::Task],
     now: f64,
-) -> Result<(Vec<sim::Fixed>, i64), Error> {
+) -> Result<Vec<sim::Fixed>, Error> {
     use norn::read::steps::{Scope, rollup};
     let status: HashMap<i64, Option<String>> = tasks
         .iter()
@@ -865,7 +865,6 @@ async fn fixed_of(
             (format!("{job}#{}", w.n), done)
         })
         .collect();
-    let prefix = format!("{job}#");
     front
         .writer()
         .db
@@ -889,24 +888,11 @@ async fn fixed_of(
                     (false, None) => sim::Fixed::Open,
                 });
             }
-            let last: i64 = c.query_row(
-                "select coalesce(max(id), 0) from step where substr(task, 1, length(?1)) = ?1",
-                [&prefix],
-                |r| r.get(0),
-            )?;
-            Ok((fixed, last))
+            Ok(fixed)
         })
         .await
         .map_err(crate::coord::fail)
 }
-
-/// The remaining forecasts kept, by (job, newest step id): a new step misses, and so do 5 s.
-type RemainingKept = HashMap<(String, i64), (tokio::time::Instant, wire::Forecast)>;
-
-static REMAINING_CACHE: std::sync::Mutex<Option<RemainingKept>> = std::sync::Mutex::new(None);
-
-const REMAINING_CACHE_SECS: u64 = 5;
-const REMAINING_CACHE_MAX: usize = 64;
 
 /// What is left of job ID at NOW ([`Remaining`]), with the baseline of an approved job.
 pub async fn remaining_forecast(
@@ -927,27 +913,12 @@ pub async fn remaining_forecast(
             "Job {id} has no tasks to forecast"
         )));
     }
-    let (fixed, last) = fixed_of(front, id, &wants, &l.tasks, now).await?;
-    let key = (id.to_owned(), last);
-    let at = crate::clock::now();
-    let kept = saman::lock(&REMAINING_CACHE)
-        .as_ref()
-        .and_then(|c| c.get(&key).cloned())
-        .filter(|(t, _)| at.duration_since(*t).as_secs() < REMAINING_CACHE_SECS);
-    if let Some((_, f)) = kept {
-        return Ok(f);
-    }
+    let fixed = fixed_of(front, id, &wants, &l.tasks, now).await?;
     let r = Remaining { fixed, now };
     let (mut forecast, _) = build(front, id, wants, false, Some(&r)).await?;
     if l.job.status.as_deref() != Some("proposed") {
         forecast.baseline = baseline_of(front, id).await?;
     }
-    let mut cache = saman::lock(&REMAINING_CACHE);
-    let cache = cache.get_or_insert_with(HashMap::new);
-    if cache.len() >= REMAINING_CACHE_MAX {
-        cache.clear();
-    }
-    cache.insert(key, (at, forecast.clone()));
     Ok(forecast)
 }
 
@@ -1041,40 +1012,6 @@ pub fn joint_wants(plans: &[&PlanIn]) -> Vec<Want> {
         .collect()
 }
 
-/// The answers kept for the plans' versions: a plan edit (its hash) misses, the clock does too (new history).
-#[derive(Default)]
-pub struct PlanCache {
-    kept: HashMap<String, (tokio::time::Instant, wire::Forecast)>,
-}
-
-pub const PLAN_CACHE_SECS: u64 = 60;
-const PLAN_CACHE_MAX: usize = 64;
-
-impl PlanCache {
-    fn key(plans: &[&PlanIn]) -> String {
-        let mut k: Vec<String> = plans
-            .iter()
-            .map(|p| format!("{}@{}", p.id, p.hash))
-            .collect();
-        k.sort();
-        k.join("|")
-    }
-
-    pub fn get(&self, plans: &[&PlanIn], now: tokio::time::Instant) -> Option<wire::Forecast> {
-        let (at, f) = self.kept.get(&Self::key(plans))?;
-        (now.duration_since(*at).as_secs() < PLAN_CACHE_SECS).then(|| f.clone())
-    }
-
-    pub fn put(&mut self, plans: &[&PlanIn], now: tokio::time::Instant, f: wire::Forecast) {
-        if self.kept.len() >= PLAN_CACHE_MAX {
-            self.kept.clear();
-        }
-        self.kept.insert(Self::key(plans), (now, f));
-    }
-}
-
-static PLAN_CACHE: std::sync::Mutex<Option<PlanCache>> = std::sync::Mutex::new(None);
-
 /// The forecast over PLANS together: those with a running job are not in the draw (they have their own); the rest are
 /// drawn as one job on the runner's slots.  Nothing is recorded.
 pub async fn plan_forecast(
@@ -1083,25 +1020,12 @@ pub async fn plan_forecast(
 ) -> Result<wire::PlanForecast, Error> {
     let (running, open): (Vec<&PlanIn>, Vec<&PlanIn>) =
         plans.iter().partition(|p| p.running.is_some());
-    let now = crate::clock::now();
-    let cached = saman::lock(&PLAN_CACHE)
-        .as_ref()
-        .and_then(|c| c.get(&open, now));
-    let forecast = match cached {
-        Some(f) => f,
-        None => {
-            let wants = joint_wants(&open);
-            let (f, _made) = if wants.is_empty() {
-                // no plan to draw: the empty forecast of no tasks
-                build(front, "forecast/plan", Vec::new(), false, None).await?
-            } else {
-                for_job(front, "forecast/plan", wants).await?
-            };
-            saman::lock(&PLAN_CACHE)
-                .get_or_insert_with(PlanCache::default)
-                .put(&open, now, f.clone());
-            f
-        }
+    let wants = joint_wants(&open);
+    let (forecast, _made) = if wants.is_empty() {
+        // no plan to draw: the empty forecast of no tasks
+        build(front, "forecast/plan", Vec::new(), false, None).await?
+    } else {
+        for_job(front, "forecast/plan", wants).await?
     };
     Ok(wire::PlanForecast {
         forecast,

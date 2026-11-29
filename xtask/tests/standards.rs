@@ -789,6 +789,18 @@ fn a_stores_database_is_named_only_by_its_owner() {
     assert_eq!(state_lines(&out, "other.rs", "one-door"), ["8"], "{out}");
 }
 
+/// Two stores share `runtime.db` (`jobs` and `notes`): the owner of either names the file; a file that is the writer
+/// of neither (other.rs) still fails.
+#[test]
+fn a_file_two_stores_share_is_named_by_the_owner_of_either() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    for pass in ["notes.rs", "store.rs"] {
+        assert!(state_lines(&out, pass, "one-door").is_empty(), "{out}");
+    }
+    assert_eq!(state_lines(&out, "other.rs", "one-door"), ["8"], "{out}");
+}
+
 #[test]
 fn raw_graph_writes_come_only_from_the_graphs_writers_and_a_kind_from_its_own() {
     let ws = fixture();

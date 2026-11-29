@@ -22,7 +22,9 @@ fn a_status_change_rerenders_the_mirror_once() {
         let f = fix();
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         set_status(&f, &p, "1", "blocked").await;
-        let first = mirror::records_changed(&f.db, &p).await.unwrap();
+        let first = mirror::records_changed(f.mirrors.lane(), &f.db, &p)
+            .await
+            .unwrap();
         let text = eitri::fs::read_to_string(&p).unwrap();
         assert!(text.contains("**Status:** blocked — built\n"), "{text}");
         assert!(
@@ -30,7 +32,9 @@ fn a_status_change_rerenders_the_mirror_once() {
             "{first:?}"
         );
         let was = stamp(&p);
-        mirror::records_changed(&f.db, &p).await.unwrap();
+        mirror::records_changed(f.mirrors.lane(), &f.db, &p)
+            .await
+            .unwrap();
         assert_eq!(stamp(&p), was, "not rewritten");
     })
 }
@@ -42,7 +46,9 @@ fn an_unchanged_record_does_not_rewrite_the_file() {
         let f = fix();
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let (before, was) = (eitri::fs::read_to_string(&p).unwrap(), stamp(&p));
-        mirror::records_changed(&f.db, &p).await.unwrap();
+        mirror::records_changed(f.mirrors.lane(), &f.db, &p)
+            .await
+            .unwrap();
         assert_eq!(eitri::fs::read_to_string(&p).unwrap(), before);
         assert_eq!(stamp(&p), was, "not rewritten");
     })
@@ -56,10 +62,14 @@ fn the_render_digests_are_kept_newest_first() {
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let adopted_text = eitri::fs::read_to_string(&p).unwrap();
         set_status(&f, &p, "1", "blocked").await;
-        mirror::records_changed(&f.db, &p).await.unwrap();
+        mirror::records_changed(f.mirrors.lane(), &f.db, &p)
+            .await
+            .unwrap();
         let blocked = eitri::fs::read_to_string(&p).unwrap();
         set_status(&f, &p, "1", "done").await;
-        let s = mirror::records_changed(&f.db, &p).await.unwrap();
+        let s = mirror::records_changed(f.mirrors.lane(), &f.db, &p)
+            .await
+            .unwrap();
         let done = eitri::fs::read_to_string(&p).unwrap();
         let State::Clean { renders, .. } = s else {
             panic!("{s:?}")
@@ -108,7 +118,9 @@ fn a_decision_renders_to_its_mirror_file() {
         })
         .await
         .unwrap();
-        let v = render_decision(&f.db, &f.root, 1).await.unwrap();
+        let v = render_decision(f.mirrors.lane(), &f.db, &f.root, 1)
+            .await
+            .unwrap();
         assert_eq!(
             v.path,
             f.root
@@ -125,7 +137,9 @@ fn a_decision_renders_to_its_mirror_file() {
         ] {
             assert!(text.contains(want), "{want:?} in {text}");
         }
-        let again = render_decision(&f.db, &f.root, 1).await.unwrap();
+        let again = render_decision(f.mirrors.lane(), &f.db, &f.root, 1)
+            .await
+            .unwrap();
         assert!(!again.written, "{again:?}");
     })
 }
@@ -150,14 +164,18 @@ fn decisions_render_where_the_mirrors_are() {
         })
         .await
         .unwrap();
-        assert_eq!(render_decisions(&f.db).await.unwrap(), 0);
+        assert_eq!(render_decisions(f.mirrors.lane(), &f.db).await.unwrap(), 0);
         adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
-        assert_eq!(render_decisions(&f.db).await.unwrap(), 1);
+        assert_eq!(render_decisions(f.mirrors.lane(), &f.db).await.unwrap(), 1);
         let file = f.root.join(format!(
             "docs/decisions/{}/0001-warm-targets.md",
             f.root.file_name().unwrap().to_string_lossy()
         ));
         assert!(file.is_file(), "{}", file.display());
-        assert_eq!(render_decisions(&f.db).await.unwrap(), 0, "unchanged");
+        assert_eq!(
+            render_decisions(f.mirrors.lane(), &f.db).await.unwrap(),
+            0,
+            "unchanged"
+        );
     })
 }

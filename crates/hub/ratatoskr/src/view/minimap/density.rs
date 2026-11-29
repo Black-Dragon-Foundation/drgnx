@@ -354,7 +354,7 @@ mod tests {
     /// counts are `grep -c`'s, the first part goes out within [`FIRST_PART`] on the real clock, and a close (the part
     /// callback answering no) stops the scan within a block.  Ignored in normal runs: release, pinned
     /// (`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --lib -- --ignored
-    /// --nocapture density_200mb`; docs/develop/perf.md).
+    /// --nocapture density_200mb`).
     #[test]
     #[ignore = "timing: perf lane, the first part of a 200 MB log within the first-paint budget"]
     fn density_200mb_log() {

@@ -114,7 +114,7 @@ fn an_imported_wait_becomes_a_wait_at_adoption_not_before() {
         assert_eq!(status, "open", "no wait on a file only imported: {data}");
         assert_eq!(data["records"]["status_word"], json!("waiting"));
         let p = f.root.join(REL);
-        super::adopt::adopt(&f.db, &f.root, &[p], false, false)
+        super::adopt::adopt(f.mirrors.lane(), &f.db, &f.root, &[p], false, false)
             .await
             .unwrap();
         let (_, status, data) = task(&f, "2").await;

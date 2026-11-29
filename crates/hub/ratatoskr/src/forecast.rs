@@ -658,36 +658,6 @@ mod tests {
         })
     }
 
-    /// Pure (D): an answer is kept for the plans' versions and not served for another one: a plan edit (its hash)
-    /// misses, the same version hits, and a minute on misses too.
-    #[test]
-    fn the_cache_misses_after_a_plan_edit() {
-        let mut c = PlanCache::default();
-        let now = crate::clock::now();
-        let a = plan_in("plan:a", "h1", 1);
-        let fc = |t: f64| wire::Forecast {
-            tasks: Vec::new(),
-            tokens: Range { p50: t, p90: t },
-            active_secs: Range::default(),
-            wall_secs: Range::default(),
-            cost: Vec::new(),
-            unpriced: Vec::new(),
-            wake: None,
-            manager: None,
-            pace: Vec::new(),
-            warnings: Vec::new(),
-            prices_as_of: String::new(),
-            made_at: 0.0,
-            baseline: None,
-        };
-        c.put(&[&a], now, fc(1.0));
-        assert_eq!(c.get(&[&a], now).map(|f| f.tokens.p50), Some(1.0));
-        let edited = plan_in("plan:a", "h2", 1);
-        assert!(c.get(&[&edited], now).is_none(), "an edited plan is a miss");
-        let later = now + std::time::Duration::from_secs(PLAN_CACHE_SECS + 1);
-        assert!(c.get(&[&a], later).is_none(), "a minute on is a miss");
-    }
-
     /// The perf lane's rows `forecast-plan-hit` (5 ms) and `forecast-plan-miss` (300 ms): 12 plans of 20 tasks drawn
     /// together, the first call (a miss) and the repeats (hits).  Ignored in normal runs: release, pinned
     /// (`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --lib -- --ignored

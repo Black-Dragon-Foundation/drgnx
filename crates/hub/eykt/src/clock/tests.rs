@@ -499,3 +499,73 @@ fn a_real_wait_that_never_ends_holds_the_barrier_until_the_callers_deadline() {
         assert!(r.is_err(), "the barrier answered {r:?}");
     });
 }
+
+/// A seeded sequence (xorshift): the same seed, the same run.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+/// Pattern D over random tasks and random advances: whatever the sleeps and the steps, a sleeper wakes exactly when
+/// the clock reaches its deadline (no wake lost, none early), an advance that moves nothing wakes nothing, and every
+/// tracked task ends once the clock has passed the last deadline.
+#[test]
+fn random_sleepers_and_advances_lose_no_wake_and_every_task_ends() {
+    const SEEDS: u64 = 40;
+    for seed in 1..=SEEDS {
+        on_virtual(async move {
+            let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let tasks = 2 + rng.below(6);
+            // (deadline of each of its sleeps, in ms since the start), the times it woke at
+            let woke: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+            let mut last = 0;
+            let mut deadlines = Vec::new();
+            for t in 0..tasks {
+                let mut at = 0;
+                let steps: Vec<u64> = (0..1 + rng.below(3)).map(|_| 1 + rng.below(100)).collect();
+                for s in &steps {
+                    at += s;
+                    deadlines.push((t, at));
+                }
+                last = last.max(at);
+                let mine = woke.clone();
+                spawn("sleeper", async move {
+                    let mut due = 0;
+                    for s in steps {
+                        due += s;
+                        sleep(ms(s)).await;
+                        saman::lock(&mine).push((due, virtual_ms()));
+                    }
+                });
+                // it has run, and registered its first sleep, before the next is spawned
+                advance(Duration::ZERO).await;
+            }
+            let mut now = 0;
+            while now < last + 10 {
+                let step = rng.below(40);
+                let a = advance(ms(step)).await;
+                now += step;
+                assert_eq!(a.now_ms, now, "seed {seed}");
+                assert!(a.busy.is_empty(), "seed {seed}: {a:?}");
+                // no lost wake and none early: every sleep due by now has woken, at its deadline
+                let seen = saman::lock(&woke).clone();
+                let due = deadlines.iter().filter(|(_, d)| *d <= now).count();
+                assert_eq!(seen.len(), due, "seed {seed} at {now} ms: {seen:?}");
+                for (deadline, at) in &seen {
+                    assert_eq!(deadline, at, "seed {seed}: woke off its deadline");
+                }
+                // an advance by nothing is idempotent
+                let again = advance(Duration::ZERO).await;
+                assert_eq!((again.now_ms, again.woken), (now, 0), "seed {seed}");
+            }
+            assert_eq!(saman::lock(&woke).len(), deadlines.len(), "seed {seed}");
+            assert_eq!(sleepers(), 0, "seed {seed}: a task still sleeps");
+        });
+    }
+}

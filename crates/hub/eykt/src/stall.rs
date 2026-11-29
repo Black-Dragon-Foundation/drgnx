@@ -12,13 +12,14 @@
 //! wakes the runtime 20 times a second, which an idle hub must not do.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+// The task names live with the concurrency standard (`saman::stall`); the watchdog and the hub's spawn read them here.
+use saman::stall::holders;
+pub use saman::stall::{Named, enable, on, polling};
 
 /// The heartbeat's period.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -26,69 +27,8 @@ pub const TICK: Duration = Duration::from_millis(50);
 /// The threshold a test-hooks build uses when the variable is not set.
 pub const DEFAULT_MS: u64 = 250;
 
-static ON: AtomicBool = AtomicBool::new(false);
-
-/// What one thread is polling now: the task's name and since when.
-#[derive(Default)]
-struct Slot {
-    now: Mutex<Option<(Cow<'static, str>, Instant)>>,
-    thread: String,
-    tid: i64,
-}
-
-fn slots() -> &'static Mutex<Vec<Arc<Slot>>> {
-    static SLOTS: OnceLock<Mutex<Vec<Arc<Slot>>>> = OnceLock::new();
-    SLOTS.get_or_init(Mutex::default)
-}
-
-thread_local! {
-    static MINE: RefCell<Option<Arc<Slot>>> = const { RefCell::new(None) };
-}
-
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     saman::lock(m)
-}
-
-#[cfg(target_os = "linux")]
-fn tid() -> i64 {
-    // SAFETY: gettid has no preconditions
-    i64::from(unsafe { libc::gettid() })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn tid() -> i64 {
-    0
-}
-
-/// This thread's slot, registered at its first poll.
-fn mine() -> Arc<Slot> {
-    MINE.with(|m| {
-        m.borrow_mut()
-            .get_or_insert_with(|| {
-                let slot = Arc::new(Slot {
-                    now: Mutex::new(None),
-                    thread: std::thread::current().name().unwrap_or("?").to_owned(),
-                    tid: tid(),
-                });
-                lock(slots()).push(slot.clone());
-                slot
-            })
-            .clone()
-    })
-}
-
-/// The named task this thread is polling now, if any (none on a blocking thread, or with the watchdog off).
-pub fn polling() -> Option<Cow<'static, str>> {
-    MINE.with(|m| {
-        m.borrow()
-            .as_ref()
-            .and_then(|s| lock(&s.now).as_ref().map(|(name, _)| name.clone()))
-    })
-}
-
-/// Whether tasks are named for the watchdog (set once, before the first task is spawned).
-pub fn on() -> bool {
-    ON.load(Ordering::Relaxed)
 }
 
 /// The threshold from the environment: `DRGNX_RATATOSKR_STALL_MS`, else [`DEFAULT_MS`] in a test-hooks build, else
@@ -117,53 +57,6 @@ where
         return crate::clock::spawn_untracked(module_path!(), Named::new(Cow::Borrowed(name), f));
     }
     crate::clock::spawn_untracked(module_path!(), f)
-}
-
-/// Name tasks from now on (before any is spawned).
-pub fn enable() {
-    ON.store(true, Ordering::Relaxed);
-}
-
-/// F, whose every poll is recorded under NAME in its thread's slot.
-pub struct Named<F> {
-    name: Cow<'static, str>,
-    fut: Pin<Box<F>>,
-}
-
-impl<F> Named<F> {
-    pub fn new(name: Cow<'static, str>, fut: F) -> Named<F> {
-        Named {
-            name,
-            fut: Box::pin(fut),
-        }
-    }
-}
-
-impl<F: Future> Future for Named<F> {
-    type Output = F::Output;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        let slot = mine();
-        let outer = lock(&slot.now).replace((self.name.clone(), crate::clock::real_now()));
-        let r = self.fut.as_mut().poll(cx);
-        // a task polled inside another's poll (block_in_place, a nested block_on) gives the outer one back
-        *lock(&slot.now) = outer;
-        r
-    }
-}
-
-/// What each thread polls now, held longer than HELD: (thread, tid, task, ms in the poll).
-fn holders(held: Duration) -> Vec<(String, i64, String, u128)> {
-    let now = crate::clock::real_now();
-    lock(slots())
-        .iter()
-        .filter_map(|s| {
-            let n = lock(&s.now);
-            let (name, since) = n.as_ref()?;
-            let ms = now.saturating_duration_since(*since);
-            (ms >= held).then(|| (s.thread.clone(), s.tid, name.to_string(), ms.as_millis()))
-        })
-        .collect()
 }
 
 /// A stall's line, or none: the heartbeat LATE past THRESHOLD, or a poll in HELD (each already held past it), names
