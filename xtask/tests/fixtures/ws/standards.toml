@@ -26,7 +26,7 @@ conformance = "crates/owner/tests/conformance.rs"
 id = "logging"
 owner = "owner"
 lints = ["print_stdout"]
-scan = ["no-print"]
+scan = ["no-print", "no-subscriber-init"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]
@@ -103,7 +103,15 @@ scan = [
     "one-writer",
     "one-door",
     "raw-graph-write",
+    "no-sqlite-open",
+    "no-content-length-framing",
 ]
+conformance = "crates/owner/tests/conformance.rs"
+
+[[standard]]
+id = "time"
+owner = "villa"
+scan = ["no-calendar-math"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[store]]

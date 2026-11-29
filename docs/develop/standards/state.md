@@ -45,6 +45,8 @@ Test code (a `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is no
 | `no-blocking-in-async` | in hub crates, `std::fs`, `rusqlite`, `block_on` and a blocking `recv`, `join` or `wait` in `async` code |
 | `sync-transition` | in hub crates, an `async` `transition`, or an `.await`, blocking send, receive or wait inside one |
 | `publish-in-transition` | in hub crates, a `Change` built outside `transition` |
+| `no-sqlite-open` | `Connection::open`, `open_with_flags` or `open_in_memory` (from `rusqlite` or `urdr`) outside `crates/hub/urdr/`: a store is opened through urdr's `open_store` and `open_readonly` (the one place that resets a file of another schema) |
+| `no-content-length-framing` | a string that is a message's header block ending in `Content-Length: …\r\n\r\n` (also in `format!` and `write!`) outside `crates/hub/vor/`: the framing is `vor::frame` (an HTTP head is not one) |
 
 The layers rows keep the UI crates away from the stores: a UI crate may not depend on `rusqlite` or the hub's storage
 crates (`ui-never-waits`). Clippy's `await_holding_lock` and `await_holding_refcell_ref` are denied workspace-wide.

@@ -814,6 +814,57 @@ fn raw_graph_writes_come_only_from_the_graphs_writers_and_a_kind_from_its_own() 
     );
 }
 
+/// The owners that got a rule with their implementation: a subscriber is annall's, the calendar stund's, a SQLite file is
+/// opened through urdr, and a `Content-Length` frame is vor's. Each shown on its planted violations, and not on the code
+/// beside them (a scope is not an installation, an HTTP head is not a frame, a test may open a scratch database).
+#[test]
+fn a_subscriber_is_set_up_only_by_annall() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    let found = lines(
+        &out,
+        "crates/bad/src/subscriber.rs",
+        "[logging/no-subscriber-init]",
+    );
+    let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+    assert_eq!(at, ["2", "6"], "{out}");
+}
+
+#[test]
+fn calendar_arithmetic_is_stunds() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    let found = lines(
+        &out,
+        "crates/bad/src/calendar.rs",
+        "[time/no-calendar-math]",
+    );
+    let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+    assert_eq!(at, ["1"], "{out}");
+}
+
+#[test]
+fn a_sqlite_file_is_opened_only_through_urdr() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(
+        state_lines(&out, "sqlite.rs", "no-sqlite-open"),
+        ["4", "8"],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_content_length_frame_is_written_only_by_vor() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(
+        state_lines(&out, "framing.rs", "no-content-length-framing"),
+        ["2", "6"],
+        "{out}"
+    );
+}
+
 /// A crate not marked `state` has the state rules listed with a count, not enforced.
 #[test]
 fn state_findings_are_enforced_only_on_a_crate_marked_state() {

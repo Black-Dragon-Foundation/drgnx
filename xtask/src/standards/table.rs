@@ -16,6 +16,8 @@ pub const SCAN_RULES: &[&str] = &[
     "no-let-underscore-result",
     "no-print",
     "no-env-home",
+    "no-subscriber-init",
+    "no-calendar-math",
     "no-blocking-recv-on-ui",
     "secret-has-redact",
     "no-hand-luau-binding",
@@ -35,6 +37,8 @@ pub const SCAN_RULES: &[&str] = &[
     "one-writer",
     "one-door",
     "raw-graph-write",
+    "no-sqlite-open",
+    "no-content-length-framing",
 ];
 
 #[derive(Debug, Default, Deserialize)]

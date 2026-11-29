@@ -31,6 +31,18 @@ pub struct Rules {
 }
 
 const SECRET_SUFFIXES: &[&str] = &["Token", "Secret", "Key", "Password", "Credential"];
+/// The names calendar arithmetic is written under (days and civil dates, leap years, RFC 3339): stund's, by these names.
+const CALENDAR_FNS: &[&str] = &[
+    "civil_from_days",
+    "days_from_civil",
+    "is_leap",
+    "is_leap_year",
+    "leap_year",
+    "days_in_month",
+    "rfc3339",
+    "parse_rfc3339",
+    "format_rfc3339",
+];
 const PRINTS: &[&str] = &["println", "print", "eprintln", "eprint", "dbg"];
 /// skel's raw input types: its key event, the keyboard's own state and what a key press resolves to.
 const KEY_TYPES: &[&str] = &["KeyEv", "KeyEvent", "Keyed", "KeyboardState"];
@@ -548,6 +560,20 @@ impl Scanner<'_> {
         for full in self.aliases.resolve(&segs) {
             self.check_key(path.span(), &full);
             let joined = full.join("::");
+            // `no-subscriber-init`: a subscriber is built and installed only by annall (tests take one from
+            // `annall::daily::subscriber_to`)
+            if (full.first().map(String::as_str) == Some("tracing_subscriber")
+                || joined == "tracing::subscriber::set_global_default")
+                && let Some(id) = self.rule("no-subscriber-init")
+            {
+                self.hit(
+                    path.span(),
+                    &id,
+                    "no-subscriber-init",
+                    format!("`{joined}` sets up logging: the one subscriber is annall's"),
+                );
+                return;
+            }
             if let Some((id, owner)) = self.rules.methods.get(&joined) {
                 let (id, owner) = (id.clone(), owner.clone());
                 self.hit(
@@ -662,6 +688,18 @@ impl Scanner<'_> {
     }
 
     fn check_fn(&mut self, vis: &syn::Visibility, sig: &syn::Signature) {
+        // `no-calendar-math`: the calendar (days and civil dates, leap years, RFC 3339) is stund's
+        let name = sig.ident.to_string();
+        if CALENDAR_FNS.contains(&name.as_str())
+            && let Some(id) = self.rule("no-calendar-math")
+        {
+            self.hit(
+                sig.ident.span(),
+                &id,
+                "no-calendar-math",
+                format!("`{name}` is calendar arithmetic: it is stund's (`stund::calendar`)"),
+            );
+        }
         let Some(id) = self.rule("no-string-error") else {
             return;
         };

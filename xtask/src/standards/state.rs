@@ -38,7 +38,35 @@ const RULES: &[&str] = &[
     "one-writer",
     "one-door",
     "raw-graph-write",
+    "no-sqlite-open",
+    "no-content-length-framing",
 ];
+
+/// The crate that opens SQLite files (urdr), and the one that frames `Content-Length` messages (vor).
+const SQLITE_OWNER: &str = "crates/hub/urdr/";
+const FRAMING_OWNER: &str = "crates/hub/vor/";
+
+/// The `Connection` calls that open a file or a memory database.
+const SQLITE_OPENS: &[&str] = &[
+    "open",
+    "open_with_flags",
+    "open_in_memory",
+    "open_with_flags_and_vfs",
+    "open_in_memory_with_flags",
+];
+
+/// Whether V is a message's header block, ending in the `Content-Length` line and the blank one (not an HTTP request or
+/// answer: those start with a line that has no `Name: value`, or go on after the length).
+fn is_frame_head(v: &str) -> bool {
+    let Some(head) = v.strip_suffix("\r\n\r\n") else {
+        return false;
+    };
+    head.split("\r\n").all(|l| l.contains(": "))
+        && head
+            .rsplit("\r\n")
+            .next()
+            .is_some_and(|l| l.starts_with("Content-Length:"))
+}
 
 /// The rules of hub crates only (`crates/hub/`): the editor's own crates keep thread-bound state by design.
 const HUB_ONLY: &[&str] = &[
@@ -125,6 +153,21 @@ impl State<'_> {
             rule: rule.to_string(),
             message,
         });
+    }
+
+    /// `no-content-length-framing`: a string that is a message's header block, written by hand.
+    fn check_framing(&mut self, s: &syn::LitStr) {
+        if is_frame_head(&s.value())
+            && !self.ctx.rel.starts_with(FRAMING_OWNER)
+            && let Some(id) = self.rule("no-content-length-framing")
+        {
+            self.hit(
+                s.span(),
+                &id,
+                "no-content-length-framing",
+                "a `Content-Length` frame head written by hand: the framing is vor's (`vor::frame`)".into(),
+            );
+        }
     }
 
     fn in_async(&self) -> bool {
@@ -470,6 +513,27 @@ impl<'ast> Visit<'ast> for State<'_> {
         visit::visit_item_macro(self, m);
     }
 
+    /// The text a message macro builds (`format!("Content-Length: {}\r\n\r\n", …)`): its string literals are checked for
+    /// a hand-written frame head (only that rule looks into macros).
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        let name = m.path.segments.last().map(|s| s.ident.to_string());
+        if matches!(
+            name.as_deref(),
+            Some("format" | "format_args" | "write" | "writeln")
+        ) && let Ok(args) =
+            m.parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
+        {
+            for e in &args {
+                if let Expr::Lit(l) = e
+                    && let syn::Lit::Str(s) = &l.lit
+                {
+                    self.check_framing(s);
+                }
+            }
+        }
+        visit::visit_macro(self, m);
+    }
+
     fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
         if use_root(&u.tree).is_some_and(|r| r == "once_cell" || r == "lazy_static")
             && let Some(id) = self.rule("no-global-state")
@@ -527,6 +591,27 @@ impl<'ast> Visit<'ast> for State<'_> {
                         &id,
                         "no-blocking-in-async",
                         format!("`{}` blocks in `async` code: take saman's blocking pool, or an owner thread", full.join("::")),
+                    );
+                    break;
+                }
+            }
+        }
+        if let Some(id) = self.rule("no-sqlite-open")
+            && !self.ctx.rel.starts_with(SQLITE_OWNER)
+        {
+            for full in self.aliases.resolve(&segments(&e.path)) {
+                let [first, .., conn, open] = full.as_slice() else {
+                    continue;
+                };
+                if (first == "rusqlite" || first == "urdr")
+                    && conn == "Connection"
+                    && SQLITE_OPENS.contains(&open.as_str())
+                {
+                    self.hit(
+                        e.path.span(),
+                        &id,
+                        "no-sqlite-open",
+                        format!("`{}` opens a SQLite file: every store is opened through urdr (`open_store`, `open_readonly`)", full.join("::")),
                     );
                     break;
                 }
@@ -686,6 +771,7 @@ impl<'ast> Visit<'ast> for State<'_> {
 
     fn visit_lit_str(&mut self, s: &'ast syn::LitStr) {
         let v = s.value();
+        self.check_framing(s);
         if let Some(id) = self.rule("one-writer") {
             for (class, table) in stores::sql_writes(&v) {
                 self.check_write(s.span(), &id, class, &table);

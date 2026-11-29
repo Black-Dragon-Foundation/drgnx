@@ -115,7 +115,7 @@ id = "logging"
 owner = "annall"
 clippy = ["std::io::stdout", "std::io::stderr"]
 lints = ["print_stdout", "print_stderr", "dbg_macro"]
-scan = ["no-print"]
+scan = ["no-print", "no-subscriber-init"]
 conformance = "crates/std/annall/tests/conformance.rs"
 
 [[standard]]
@@ -140,6 +140,7 @@ clippy = [
     "tokio::time::sleep",
     "tokio::time::Instant::now",
 ]
+scan = ["no-calendar-math"]
 conformance = "crates/hub/stund/tests/conformance.rs"
 
 [[standard]]
@@ -253,6 +254,8 @@ scan = [
     "one-writer",
     "one-door",
     "raw-graph-write",
+    "no-sqlite-open",
+    "no-content-length-framing",
 ]
 conformance = "crates/std/saman/tests/conformance.rs"
 
