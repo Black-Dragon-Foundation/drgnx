@@ -21,8 +21,7 @@
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"session": {"profile": "mock-gemini", "job": "$job"}}}, "within_ms": 60000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/list"}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"sessions": {"$contains": [{"id": "$capture:w1", "profile": "mock-claude", "role": "worker", "job": "$job"}, {"id": "$capture:w2", "profile": "mock-gemini", "role": "worker", "job": "$job"}]}}}, "within_ms": 60000}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"tasks": [{"n": 1, "agent": "$w1"}, {"n": 2, "agent": "$w2"}]}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 4, "result": {"tasks": [{"n": 1, "agent": "$w1"}, {"n": 2, "agent": "$w2"}]}}, "within_ms": 10000, "every_ms": 100}
 {"do": "expect", "conn": "e", "json": {"event": "card", "data": {"job": "$job", "kind": "overlap", "title": "Task 1 and Task 2 both change note.txt"}}, "within_ms": 90000}
 {"do": "write_file", "path": "$ROOT/reviewed.go", "text": "go\n"}
 {"do": "file", "path": "$ROOT/r.log", "contains": "[drgnx review $job#1]", "within_ms": 120000}
