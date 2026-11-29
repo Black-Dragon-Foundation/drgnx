@@ -27,6 +27,16 @@ pub(crate) fn put_text(tx: &mut WTx<'_>, key: &str, value: &str) -> Result<(), C
     Ok(())
 }
 
+/// `kv[key] = value`, the guard already satisfied by the caller (a transaction whose class the key admits).
+pub(crate) fn upsert(tx: &WTx<'_>, key: &str, value: &str) -> Result<(), urdr::SqliteError> {
+    tx.sql().execute(
+        "insert into kv (key, value) values (?1, ?2) \
+         on conflict (key) do update set value = excluded.value",
+        (key, value),
+    )?;
+    Ok(())
+}
+
 /// The text of `kv[key]`, or `None`.
 pub(crate) fn get_text(conn: &Tx, key: &str) -> Result<Option<String>, CoordError> {
     match conn.query_row("select value from kv where key = ?1", [key], |r| r.get(0)) {

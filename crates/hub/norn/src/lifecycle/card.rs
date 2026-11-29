@@ -464,3 +464,135 @@ fn event_row(
     .map_err(|e| Refused::Store(WriteError::Refused(e.to_string())))?;
     Ok(())
 }
+
+// ---- the card table's other writes: every statement that writes `card` is in this module (one writer) ----
+
+/// A new open card, written in the transaction TX: its id. `data` is the JSON text.
+pub(crate) fn insert_open(
+    tx: &Tx<'_>,
+    (job, task, kind, title): (
+        &Option<String>,
+        &Option<String>,
+        &Option<String>,
+        &Option<String>,
+    ),
+    data: Option<String>,
+    now: f64,
+) -> Result<i64, urdr::SqliteError> {
+    tx.sql().execute(
+        "insert into card (job, task, kind, title, data, state, at, tx) values (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7)",
+        (job, task, kind, title, data, now, tx.id()),
+    )?;
+    Ok(tx.sql().last_insert_rowid())
+}
+
+/// Card ID's `ref` (the event of its question) set to EVENT.
+pub(crate) fn set_ref(tx: &Tx<'_>, id: i64, event: i64) -> Result<(), urdr::SqliteError> {
+    tx.sql()
+        .execute("update card set ref = ?1 where id = ?2", (event, id))?;
+    Ok(())
+}
+
+/// Card ID's title set, stamped with this tx.
+pub(crate) fn set_title(tx: &Tx<'_>, id: i64, title: &str) -> Result<(), urdr::SqliteError> {
+    tx.sql().execute(
+        "update card set title = ?1, tx = ?3 where id = ?2",
+        (title, id, tx.id()),
+    )?;
+    Ok(())
+}
+
+/// Card ID's data set to the JSON text DATA, keeping the stored `data.state`, stamped with this tx.
+pub(crate) fn set_data_keeping_state(
+    tx: &Tx<'_>,
+    id: i64,
+    data: &str,
+) -> Result<(), urdr::SqliteError> {
+    tx.sql().execute(
+        "update card set data = case when json_extract(data, '$.state') is null then ?1 \
+         else json_set(?1, '$.state', json_extract(data, '$.state')) end, tx = ?3 where id = ?2",
+        (data, id, tx.id()),
+    )?;
+    Ok(())
+}
+
+/// Card ID's data replaced by the JSON text DATA.
+pub(crate) fn set_data(tx: &Tx<'_>, id: i64, data: &str) -> Result<(), urdr::SqliteError> {
+    tx.sql()
+        .execute("update card set data = ?1 where id = ?2", (data, id))?;
+    Ok(())
+}
+
+/// An open `close` card about entity ENTITY brought up to date, or made: its id.
+pub(crate) fn upsert_close(
+    tx: &Tx<'_>,
+    entity: i64,
+    title: &str,
+    data: &str,
+    now: f64,
+) -> Result<i64, urdr::SqliteError> {
+    let open: Option<i64> = tx
+        .sql()
+        .query_row(
+            "select id from card where kind = 'close' and entity = ?1 and state = 'open' order by id desc limit 1",
+            [entity],
+            |r| r.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            urdr::SqliteError::QueryReturnedNoRows => Ok(None),
+            e => Err(e),
+        })?;
+    let stamp = tx.id();
+    match open {
+        Some(id) => {
+            tx.sql().execute(
+                "update card set title = ?1, data = ?2, at = ?3, tx = ?4 where id = ?5",
+                (title, data, now, stamp, id),
+            )?;
+            Ok(id)
+        }
+        None => {
+            tx.sql().execute(
+                "insert into card (kind, title, data, state, at, tx, entity) values ('close', ?1, ?2, 'open', ?3, ?4, ?5)",
+                (title, data, now, stamp, entity),
+            )?;
+            Ok(tx.sql().last_insert_rowid())
+        }
+    }
+}
+
+/// The cards an excise reached by tx, entity or task id (the three keys): title and data replaced by the marker and
+/// MARK. How many rows changed.
+pub(crate) fn blank(
+    tx: &Tx<'_>,
+    marker: &str,
+    mark: &str,
+    txs: &[i64],
+    entities: &[i64],
+    task_ids: &[String],
+) -> Result<u64, urdr::SqliteError> {
+    const SET: &str = "title = case when title is null then null else ?1 end, \
+                       data = case when data is null then null else ?2 end";
+    const CHANGED: &str = "(title is not ?1 or (data is not null and data <> ?2))";
+    let mut n = 0;
+    for t in txs {
+        n += tx.sql().execute(
+            &format!("update card set {SET} where tx = ?3 and {CHANGED}"),
+            (marker, mark, t),
+        )?;
+    }
+    for e in entities {
+        n += tx.sql().execute(
+            &format!("update card set {SET} where entity = ?3 and {CHANGED}"),
+            (marker, mark, e),
+        )?;
+    }
+    for id in task_ids {
+        n += tx.sql().execute(
+            &format!("update card set {SET} where json_extract(data, '$.task') = ?3 and {CHANGED}"),
+            (marker, mark, id),
+        )?;
+    }
+    Ok(n as u64)
+}

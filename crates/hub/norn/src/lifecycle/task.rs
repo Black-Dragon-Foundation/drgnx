@@ -18,6 +18,34 @@ use super::{Corrupt, Exit, Reason, Refused};
 use crate::scope::Caller;
 use crate::tracker::{LEASE_SECS, notices};
 
+/// The `task` entity ID of a job's task, in the state word STATUS (`ready` or `pending`), made in TX: the one place a
+/// job's task is created (its states move by [`transition`]).
+pub(crate) fn create_job_task(
+    tx: &mut Tx<'_>,
+    id: String,
+    project: Option<i64>,
+    title: String,
+    status: &str,
+    data: Value,
+) -> Result<Ent, urdr::graph::WriteError> {
+    entity::create(
+        tx,
+        entity::EntityNew {
+            id,
+            kind: "task".into(),
+            project,
+            title: Some(title),
+            status: Some(status.into()),
+            body: None,
+            priority: None,
+            assignee: None,
+            data,
+            origin: entity::Origin::Recorded,
+            source: None,
+        },
+    )
+}
+
 /// How long the wait a plan's `**Status:** blocked — <a task or a merge>` sets holds before the task opens again,
 /// with a notice (a week).
 pub const WAIT_SECS: f64 = 7.0 * 24.0 * 3600.0;
@@ -1444,6 +1472,30 @@ pub(crate) fn waiting_on(
          and json_extract(data, '$.state.on[0]') = ?1 and json_extract(data, '$.state.on[1]') = ?2 order by n",
     )?;
     st.query_map((kind, id), |r| r.get(0))?.collect()
+}
+
+/// The `n` of the ready tasks (the readiness condition [`ready_sql`], restricted by WITHIN, a clause on `e` such as
+/// ` and e.project is not null`) holding every label of LABELS_JSON (a JSON array), by priority then age, at most LIMIT,
+/// at time NOW.
+pub(crate) fn ready_ns(
+    conn: &urdr::Connection,
+    within: &str,
+    now: f64,
+    labels_json: &str,
+    limit: u32,
+) -> Result<Vec<i64>, urdr::SqliteError> {
+    let sql = format!(
+        "select e.n from entity e where e.kind = 'task' and e.retired_tx is null \
+         and (e.origin = 'recorded' or json_extract(e.data, '$.records.mirror') = 1) \
+         and json_extract(e.data, '$.job') is null{within} and {} \
+         and not exists (select 1 from json_each(?2) w \
+                         where w.value not in (select value from json_each(e.data, '$.labels'))) \
+         order by coalesce(e.priority, 1000000), e.n limit ?3",
+        ready_sql()
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    stmt.query_map((now, labels_json, i64::from(limit)), |r| r.get(0))?
+        .collect()
 }
 
 /// The wait of every task waiting on TASK clears when TASK reaches STATUS: the status it waits for, or one that closes.

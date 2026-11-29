@@ -266,11 +266,7 @@ fn retire_all(
         entity::retire(tx, *n)?;
     }
     for path in found.iter().filter_map(|(_, s)| s.as_deref()) {
-        tx.sql().execute(
-            "delete from parsed_file where path = ?1 and not exists \
-             (select 1 from entity where source in (?1, 'spec ' || ?1) and retired_tx is null)",
-            [path],
-        )?;
+        crate::parsed::drop_file_and_spec(tx, path)?;
     }
     Ok(())
 }
@@ -362,11 +358,7 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
     writer
         .write(meta(), move |tx| {
             guard::check_key(tx.guard(), tx.meta(), APPLIED_KEY)?;
-            tx.sql().execute(
-                "insert into kv (key, value) values (?1, ?2) \
-                 on conflict (key) do update set value = excluded.value",
-                (APPLIED_KEY, &state),
-            )?;
+            crate::write::meta::upsert(tx, APPLIED_KEY, &state)?;
             event::event(
                 tx,
                 Event {

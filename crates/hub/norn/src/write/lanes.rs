@@ -11,7 +11,7 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Ent};
 use urdr::graph::{Tx, WriteError};
 
 use crate::lifecycle::Reason;
@@ -281,25 +281,17 @@ pub fn put(tx: &mut Tx<'_>, p: LanePut) -> Result<String, WriteError> {
             d.entry("waits_for").or_insert_with(|| json!([]));
             d.insert("plan".into(), json!(p.plan));
             d.insert("name".into(), json!(p.name));
-            entity::create(
+            lane::create(
                 tx,
-                EntityNew {
-                    id: id.clone(),
-                    kind: "lane".into(),
-                    project: plan.project,
-                    title: Some(format!(
-                        "lane {} of {}",
-                        p.name,
-                        plan.title.as_deref().unwrap_or(&p.plan)
-                    )),
-                    status: Some(state.word().into()),
-                    body: None,
-                    priority: None,
-                    assignee: None,
-                    data: Value::Object(d),
-                    origin: Origin::Recorded,
-                    source: None,
-                },
+                id.clone(),
+                plan.project,
+                format!(
+                    "lane {} of {}",
+                    p.name,
+                    plan.title.as_deref().unwrap_or(&p.plan)
+                ),
+                state.word(),
+                Value::Object(d),
             )?;
         }
     }

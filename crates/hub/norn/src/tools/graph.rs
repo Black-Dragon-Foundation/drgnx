@@ -339,13 +339,15 @@ fn who_touched(
             state = "moved";
             moved_to = entity::by_n(c, at)?.map(|e| e.id);
         }
-        let mut stmt = c.prepare(&format!(
+        let mut stmt = c.prepare(
             "select s.n, l.tx_from from link l join entity s on s.n = l.src \
-             where l.dst = ?1 and l.kind = 'touched' and l.tx_to = {SENTINEL} and l.tx_from >= ?2 \
-             and s.retired_tx is null order by l.tx_from desc limit 200"
-        ))?;
+             where l.dst = ?1 and l.kind = 'touched' and l.tx_to = ?3 and l.tx_from >= ?2 \
+             and s.retired_tx is null order by l.tx_from desc limit 200",
+        )?;
         let rows: Vec<(i64, i64)> = stmt
-            .query_map((file.n, since.unwrap_or(0)), |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map((file.n, since.unwrap_or(0), SENTINEL), |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
             .collect::<Result<_, _>>()?;
         for (sn, tx) in rows {
             let Some(s) = entity::by_n(c, sn)? else {

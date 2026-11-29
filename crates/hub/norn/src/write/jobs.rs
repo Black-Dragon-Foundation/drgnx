@@ -6,7 +6,7 @@ use super::tasks::entity_id;
 use crate::read::tasks::opt;
 use crate::store::{CoordError, WTx};
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, EntityNew, Origin};
+use urdr::graph::entity::Origin;
 use urdr::graph::link;
 
 /// One task of a new job; those without dependencies start `ready`, the rest `pending`.
@@ -51,28 +51,17 @@ pub fn job_create(tx: &mut WTx<'_>, j: NewJob, now: f64) -> Result<String, Coord
     let mut made: Vec<(i64, i64)> = Vec::new();
     for t in &j.tasks {
         let tid = format!("{}#{}", j.id, t.n);
-        let e = entity::create(
+        let e = crate::lifecycle::task::create_job_task(
             tx,
-            EntityNew {
-                id: entity_id(&tid),
-                kind: "task".into(),
-                project,
-                title: Some(t.title.clone()),
-                status: Some(
-                    if t.deps.is_empty() {
-                        "ready"
-                    } else {
-                        "pending"
-                    }
-                    .into(),
-                ),
-                body: None,
-                priority: None,
-                assignee: None,
-                data: json!({"job": j.id, "n": t.n, "role": t.role}),
-                origin: Origin::Recorded,
-                source: None,
+            entity_id(&tid),
+            project,
+            t.title.clone(),
+            if t.deps.is_empty() {
+                "ready"
+            } else {
+                "pending"
             },
+            json!({"job": j.id, "n": t.n, "role": t.role}),
         )?;
         made.push((t.n, e.n));
     }

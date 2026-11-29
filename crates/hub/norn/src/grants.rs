@@ -27,7 +27,7 @@ use std::fmt;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes};
 use urdr::graph::guard::{self, Guard};
 use urdr::graph::{Class, Tx, TxMeta, WriteError};
 
@@ -822,22 +822,7 @@ fn create_with(
         }
     }
     let id = id.ok_or_else(|| refused("no free grant id"))?;
-    let ent = entity::create(
-        tx,
-        EntityNew {
-            id: id.clone(),
-            kind: "grant".into(),
-            project: None,
-            title: Some(title),
-            status: Some("active".into()),
-            body: None,
-            priority: None,
-            assignee: None,
-            data,
-            origin: Origin::Recorded,
-            source: None,
-        },
-    )?;
+    let ent = crate::lifecycle::grant::create(tx, id.clone(), title, data)?;
     scope::grants_changed(tx.sql());
     Ok(Grant {
         n: ent.n,
@@ -1221,6 +1206,7 @@ mod tests {
     use super::*;
     use crate::options;
     use crate::scope::testkit::{db, project, task, user, write};
+    use urdr::graph::entity::{EntityNew, Origin};
     use urdr::graph::guard::Target;
     use urdr::graph::walk::{Scope as _, Seen};
     use urdr::graph::{TxMeta, TxState};

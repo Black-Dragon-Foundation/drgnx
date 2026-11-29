@@ -3,7 +3,14 @@
 use crate::store::{CoordError, Tx};
 use serde::Serialize;
 
-const COLS: &str = "id, kind, name, cwd, worktree, branch, base, plan, task, pid, started, seen";
+/// The columns of an agent row, as literal text, so a statement is `concat!`ed at compile time.
+macro_rules! cols {
+    () => {
+        "id, kind, name, cwd, worktree, branch, base, plan, task, pid, started, seen"
+    };
+}
+
+const COLS: &str = cols!();
 
 /// One registered agent.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -59,7 +66,11 @@ pub fn agent(conn: &Tx, id: &str) -> Result<Option<Agent>, CoordError> {
 
 /// Every registered agent, the first to start first.
 pub fn agents(conn: &Tx) -> Result<Vec<Agent>, CoordError> {
-    let mut st = conn.prepare(&format!("select {COLS} from agent order by started, id"))?;
+    let mut st = conn.prepare(concat!(
+        "select ",
+        cols!(),
+        " from agent order by started, id"
+    ))?;
     let rows = st.query_map([], row!())?;
     Ok(rows.collect::<Result<_, _>>()?)
 }

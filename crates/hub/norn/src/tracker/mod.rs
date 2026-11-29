@@ -497,22 +497,13 @@ pub fn ready(
             ps.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")
         ),
     };
-    let sql = format!(
-        "select e.n from entity e where e.kind = 'task' and e.retired_tx is null \
-         and (e.origin = 'recorded' or json_extract(e.data, '$.records.mirror') = 1) \
-         and json_extract(e.data, '$.job') is null{within} and {} \
-         and not exists (select 1 from json_each(?2) w \
-                         where w.value not in (select value from json_each(e.data, '$.labels'))) \
-         order by coalesce(e.priority, 1000000), e.n limit ?3",
-        crate::lifecycle::task::ready_sql()
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let ns: Vec<i64> = stmt
-        .query_map(
-            (now_secs(), json!(labels).to_string(), i64::from(limit)),
-            |r| r.get(0),
-        )?
-        .collect::<Result<_, _>>()?;
+    let ns = crate::lifecycle::task::ready_ns(
+        conn,
+        &within,
+        now_secs(),
+        &json!(labels).to_string(),
+        limit,
+    )?;
     let mut out = Vec::with_capacity(ns.len());
     for n in ns {
         out.extend(entity::by_n(conn, n)?);

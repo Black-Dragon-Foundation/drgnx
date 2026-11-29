@@ -64,20 +64,12 @@ pub fn card_create(tx: &mut WTx<'_>, c: NewCard, now: f64) -> Result<i64, CoordE
 
 /// C as a new open card, with its event.
 fn insert_card(tx: &mut WTx<'_>, c: NewCard, now: f64) -> Result<i64, CoordError> {
-    let by = tx.id();
-    tx.sql().execute(
-        "insert into card (job, task, kind, title, data, state, at, tx) values (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7)",
-        (
-            &c.job,
-            &c.task,
-            &c.kind,
-            &c.title,
-            c.data.as_ref().map(Value::to_string),
-            now,
-            by,
-        ),
+    let id = card::insert_open(
+        tx,
+        (&c.job, &c.task, &c.kind, &c.title),
+        c.data.as_ref().map(Value::to_string),
+        now,
     )?;
-    let id = tx.sql().last_insert_rowid();
     let summary = format!("{}: {}", lisp(&c.kind), lisp(&c.title));
     if c.kind.as_deref() == Some("ask") {
         let q = event(
@@ -92,8 +84,7 @@ fn insert_card(tx: &mut WTx<'_>, c: NewCard, now: f64) -> Result<i64, CoordError
                 json!({"card": id}),
             ),
         )?;
-        tx.sql()
-            .execute("update card set ref = ?1 where id = ?2", (q, id))?;
+        card::set_ref(tx, id, q)?;
     } else {
         event(
             tx,
@@ -223,23 +214,15 @@ pub fn withdraw_orphaned_matrix_cards(tx: &mut WTx<'_>, now: f64) -> Result<usiz
 /// only in the user's tx.
 pub fn card_set(tx: &mut WTx<'_>, id: i64, set: CardSet, _now: f64) -> Result<(), CoordError> {
     only_the_user_answers(tx, id)?;
-    let by = tx.id();
     if let Some(title) = &set.title {
-        tx.sql().execute(
-            "update card set title = ?1, tx = ?3 where id = ?2",
-            (title, id, by),
-        )?;
+        card::set_title(tx, id, title)?;
     }
     if let Some(data) = &set.data {
         let mut data = data.clone();
         if let Some(o) = data.as_object_mut() {
             o.remove("state");
         }
-        tx.sql().execute(
-            "update card set data = case when json_extract(data, '$.state') is null then ?1 \
-             else json_set(?1, '$.state', json_extract(data, '$.state')) end, tx = ?3 where id = ?2",
-            (data.to_string(), id, by),
-        )?;
+        card::set_data_keeping_state(tx, id, &data.to_string())?;
     }
     Ok(())
 }
@@ -466,10 +449,7 @@ pub fn matrix_card_spend(tx: &mut WTx<'_>, id: i64) -> Result<bool, CoordError> 
     }
     let mut data = c.data;
     data["spent"] = json!(tx.id());
-    tx.sql().execute(
-        "update card set data = ?1 where id = ?2",
-        (data.to_string(), id),
-    )?;
+    card::set_data(tx, id, &data.to_string())?;
     Ok(true)
 }
 
@@ -516,29 +496,14 @@ pub(crate) fn blank_cards(
     ids: &[String],
     mark: &str,
 ) -> Result<u64, CoordError> {
-    const CHANGED: &str = "(title is not ?1 or (data is not null and data <> ?2))";
-    let set = "title = case when title is null then null else ?1 end, \
-               data = case when data is null then null else ?2 end";
-    let mut n = 0;
-    for t in &ex.txs {
-        n += tx.sql().execute(
-            &format!("update card set {set} where tx = ?3 and {CHANGED}"),
-            (&ex.marker, mark, t),
-        )?;
-    }
-    for e in &ex.entities {
-        n += tx.sql().execute(
-            &format!("update card set {set} where entity = ?3 and {CHANGED}"),
-            (&ex.marker, mark, e),
-        )?;
-    }
-    for id in ids {
-        n += tx.sql().execute(
-            &format!("update card set {set} where json_extract(data, '$.task') = ?3 and {CHANGED}"),
-            (&ex.marker, mark, id),
-        )?;
-    }
-    Ok(n as u64)
+    Ok(card::blank(
+        tx,
+        &ex.marker,
+        mark,
+        &ex.txs,
+        &ex.entities,
+        ids,
+    )?)
 }
 
 #[cfg(test)]

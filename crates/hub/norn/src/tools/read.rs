@@ -310,9 +310,14 @@ struct Node {
     parent: Option<String>,
 }
 
-const NODE_SELECT: &str = "select id, kind, title, path, status, parent from node";
+/// The select of a node row, as literal text, so a statement is `concat!`ed at compile time.
+macro_rules! node_select {
+    () => {
+        "select id, kind, title, path, status, parent from node"
+    };
+}
 
-/// The row closure for [`NODE_SELECT`] (a macro: `urdr` does not export SQLite's row type).
+/// The row closure for `node_select!` (a macro: `urdr` does not export SQLite's row type).
 macro_rules! node_row {
     () => {
         |r| {
@@ -330,15 +335,16 @@ macro_rules! node_row {
 
 /// Node ID, or `None` (`drgnx-work-node`).
 fn node(tx: &Tx, id: &str) -> Result<Option<Node>, CoordError> {
-    opt(tx.query_row(&format!("{NODE_SELECT} where id = ?1"), [id], node_row!()))
+    opt(tx.query_row(concat!(node_select!(), " where id = ?1"), [id], node_row!()))
 }
 
 /// The tree children of ID (`drgnx-work-children`): the nodes whose parent it is, then those with a `derives` or
 /// `implements` edge into it.  The Lisp sorts the second part; the counts do not depend on the order.
 fn children(tx: &Tx, id: &str) -> Result<Vec<Node>, CoordError> {
     let mut out: Vec<Node> = {
-        let mut st = tx.prepare(&format!(
-            "{NODE_SELECT} where parent = ?1 order by ord, line, title"
+        let mut st = tx.prepare(concat!(
+            node_select!(),
+            " where parent = ?1 order by ord, line, title"
         ))?;
         let rows = st.query_map([id], node_row!())?;
         rows.collect::<Result<_, _>>()?
@@ -476,7 +482,7 @@ fn status_rows(
 ) -> Result<(Vec<WorkRow>, Option<String>), CoordError> {
     let mut plans: Vec<Node> = {
         // `node` is a view (no rowid): plans with the same path (or none) keep id order
-        let mut st = tx.prepare(&format!("{NODE_SELECT} where kind = 'plan' order by id"))?;
+        let mut st = tx.prepare(concat!(node_select!(), " where kind = 'plan' order by id"))?;
         let rows = st.query_map([], node_row!())?;
         rows.collect::<Result<_, _>>()?
     };

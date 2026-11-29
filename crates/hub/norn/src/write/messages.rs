@@ -257,6 +257,37 @@ pub(crate) fn blank_messages(
 }
 
 /// `drgnx-coord--quote`: every line quoted, so what another agent wrote never reads as a line from drgnx.
+/// The queued notice ID's text replaced, re-stamped (`at`, this tx).
+pub(crate) fn rewrite_notice(
+    tx: &urdr::graph::Tx<'_>,
+    id: i64,
+    text: &str,
+    now: f64,
+) -> Result<(), urdr::SqliteError> {
+    tx.sql().execute(
+        "update message set text = ?1, at = ?2, tx = ?3 where id = ?4",
+        (text, now, tx.id(), id),
+    )?;
+    Ok(())
+}
+
+/// A queued notice from SENDER to RECIPIENT about ENTITY: its id.
+pub(crate) fn queue_notice(
+    tx: &urdr::graph::Tx<'_>,
+    sender: &str,
+    recipient: &str,
+    text: &str,
+    now: f64,
+    entity: i64,
+) -> Result<i64, urdr::SqliteError> {
+    tx.sql().execute(
+        "insert into message (sender, recipient, text, state, at, tx, entity) \
+         values (?1, ?2, ?3, 'queued', ?4, ?5, ?6)",
+        (sender, recipient, text, now, tx.id(), entity),
+    )?;
+    Ok(tx.sql().last_insert_rowid())
+}
+
 fn quote(text: &str) -> String {
     text.split(['\n', '\u{2028}', '\u{2029}'])
         .map(|l| format!("> {l}"))
