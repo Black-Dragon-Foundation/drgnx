@@ -88,6 +88,9 @@ pub struct Opts {
     pub inherit_group: bool,
     /// Keep all of the child's stderr, not its tail ([`StderrTail::get_all`]): for a check that must see every byte.
     pub stderr_all: bool,
+    /// The `pass_fds` may hold listening sockets: a networked job's own proxy listeners, which its job-exec serves. Off,
+    /// a listening socket among them is the hub's, never given to a child, and a debug build refuses it.
+    pub pass_listeners: bool,
 }
 
 /// A descriptor the child gets at the number `target` (3 or more; each target once). The same `fd` may go to
@@ -322,7 +325,7 @@ fn launch<C>(
             "a controlling terminal needs new_session",
         ));
     }
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) && !opts.pass_listeners {
         debug_assert!(
             !spec.pass_fds.iter().any(|p| is_listening(p.fd.as_raw_fd())),
             "a hub's listening socket was passed to a child"

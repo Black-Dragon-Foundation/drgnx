@@ -304,8 +304,8 @@ impl Front {
         self.mcp.end_outside();
     }
 
-    /// work.db's schema is SCHEMA now (0: no file).  A file of another schema than this hub's is not opened: the writer
-    /// answers not-ready, and the file is deleted and made again at the next start.
+    /// work.db's schema is SCHEMA now (0: no file), as `status.schema` says it.  A file of another schema than this hub's
+    /// is deleted and made again at the next start.
     pub fn set_schema(&self, schema: u32) {
         let was = self.schema.swap(schema, Ordering::Relaxed);
         if was != schema && schema != 0 && schema != registry::SCHEMA {
@@ -560,15 +560,12 @@ impl Front {
     }
 
     /// `status.store`: with the hub's graph writer, its opening rule's last answer (why the file could not be made, in
-    /// `failed`) and the WAL's size; without one (the tests' fronts), from the schema at the last tick.
+    /// `failed`) and the WAL's size. Whether it is ready is the writer's own answer, never the schema read at the tick.
     fn store_status(&self, schema: u32) -> StoreStatus {
         let (instance, reset) = saman::lock(&self.store_marks).clone();
         let mut st = StoreStatus {
             schema: u64::from(schema),
-            writer: match schema {
-                s if s == registry::SCHEMA => WriterState::Ready,
-                _ => WriterState::NotReady,
-            },
+            writer: WriterState::NotReady,
             writes: self.writer.signals.writes(),
             instance,
             reset,
@@ -1437,6 +1434,7 @@ mod tests {
     fn status_has_the_fronts_keys_and_fits_the_registry() {
         let dir = tempfile::tempdir().unwrap();
         let f = front(dir.path());
+        opened(&f);
         let v = serde_json::to_value(f.status()).unwrap();
         assert_eq!(v["pid"], std::process::id());
         assert_eq!(
@@ -1456,13 +1454,13 @@ mod tests {
         assert_eq!(v["runtime"]["commit"], COMMIT);
         assert_eq!(v["refusals"], json!({"count": 0, "last": []}));
         assert_eq!(v["job_agents"], JOB_AGENTS);
-        // the store's writer made the file (the schema's tables) when it was spawned: its WAL is there
+        // the store's writer made the file (the schema's tables) when it opened: its WAL is there
         let mut store = v["store"].clone();
         assert!(store["wal_bytes"].is_u64(), "{store}");
         store.as_object_mut().unwrap().remove("wal_bytes");
         assert_eq!(
             store,
-            json!({"schema": 0, "writer": "not-ready", "writes": 0, "batches": 0, "replays": 0})
+            json!({"schema": 0, "writer": "ready", "writes": 0, "batches": 0, "replays": 0})
         );
         assert_eq!(v["mcp"], json!({"sessions": 0, "outside": 0}));
         assert!(v.get("read_only").is_none(), "{v}");
@@ -1473,16 +1471,34 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_another_schema_is_not_ready_and_never_read_only() {
+    fn a_store_that_did_not_open_is_not_ready_and_never_read_only() {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        // work.db under a file: the writer's rule cannot make it
+        let blocker = dir.path().join("blocker");
+        eitri::replace_file(&blocker, b"").unwrap();
+        let work = blocker.join("work.db");
+        let f = Front::new(
+            Cap::generate().unwrap(),
+            dir.path().join("hub-x.sock"),
+            WorkDb::spawn(work.clone()).unwrap(),
+            norn::store::CoordDb::spawn(work),
+        );
+        opened(&f);
         for schema in [6, 99] {
             f.set_schema(schema);
             let v = serde_json::to_value(f.status()).unwrap();
             assert_eq!(v["schema"], json!(schema));
-            assert_eq!(v["store"]["writer"], json!("not-ready"));
+            assert_eq!(v["store"]["writer"], json!("not-ready"), "{v}");
             assert!(v.get("read_only").is_none(), "{v}");
         }
+    }
+
+    /// Waits until the front's store writer has answered its opening rule (it runs on the writer's thread).
+    fn opened(f: &Front) {
+        let w = f.writer.db.graph_writer().unwrap();
+        skuld::wait_until("the writer's opening rule has answered", 30, || {
+            w.status().last_open.map(|_| ())
+        });
     }
 
     #[test]

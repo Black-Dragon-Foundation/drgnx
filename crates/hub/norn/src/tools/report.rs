@@ -379,9 +379,16 @@ fn start_dir(who: &Identity) -> Result<PathBuf, String> {
 /// The folder the agent may report about (`drgnx-coord-mcp--home`): the git worktree of the folder it started in,
 /// else that folder.  Returns (start, home).  From git's facts as they are now ([`GitFacts`]).
 async fn home(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf), String> {
-    let start = start_dir(who)?;
-    let home = worktree_of(&coord.git().get(&start).await).unwrap_or_else(|| start.clone());
+    let (start, home, _) = home_facts(coord, who).await?;
     Ok((start, home))
+}
+
+/// [`home`] with the git facts of the start folder it read.
+async fn home_facts(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf, Facts), String> {
+    let start = start_dir(who)?;
+    let facts = coord.git().get(&start).await;
+    let home = worktree_of(&facts).unwrap_or_else(|| start.clone());
+    Ok((start, home, facts))
 }
 
 /// ME's row when ME is one of drgnx's job agents (a job, and the row's kind `job` with a cwd), else `None`: its
@@ -526,7 +533,7 @@ async fn hello_register(
     me: &str,
     args: HelloArgs,
 ) -> Result<String, String> {
-    let (start, home) = home(coord, who).await?;
+    let (start, home, start_facts) = home_facts(coord, who).await?;
     // not given: the one an earlier hello registered (when still valid), else where the agent started
     let cwd = match args.cwd.as_deref() {
         Some(given) => local(given, &start)?,
@@ -548,8 +555,12 @@ async fn hello_register(
     }
     let kind = who.outside_kind().map(str::to_owned);
     let task = own_task(coord, who, args.task.as_deref()).await?;
-    // the folder's git facts: kept, so this call spawns no git (only a folder's first fill waits)
-    let facts = coord.git().get(&cwd).await;
+    // the folder's git facts, read now: the start folder's are the ones this call read already
+    let facts = if cwd == start {
+        start_facts
+    } else {
+        coord.git().get(&cwd).await
+    };
     let worktree = worktree_of(&facts).as_deref().map(path_text);
     let old = agent_row(coord, me).await.map_err(err)?;
     let fresh = match &old {

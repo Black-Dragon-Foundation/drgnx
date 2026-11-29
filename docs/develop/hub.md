@@ -1629,7 +1629,6 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/export` | user | `{all_trees?: boolean, branch?: string, history?: boolean, out?: AbsPath, root: AbsPath}` | `{keys: natnum, path: AbsPath, sha256: string, warning: string}` | yes |
 | `search/extra-gpus` | user | `{answer: "use" \| "dismiss"}` | `{changed: boolean, gpus: [string]}` | yes |
 | `search/forget-pin` | user | `{provider: string}` | `boolean` | yes |
-| `search/packs-reload` | user | `{}` | `boolean` | yes |
 | `search/import` | user | `{file: AbsPath, keep_all?: boolean, root?: AbsPath}` | `ImportAnswer` | yes |
 | `search/index` | user | `{now?: boolean, rebuild?: boolean, root: AbsPath}` | `{started: boolean}` | yes |
 | `search/list` | user | `{}` | `{roots: [RootInfo]}` | no |
@@ -1637,6 +1636,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/model-download` | user | `{consent: {bytes: natnum}, model: Id}` | `{started: boolean}` | yes |
 | `search/model-import` | user | `{from: AbsPath, model: Id}` | `{assets: [string], model: string, sha: string}` | yes |
 | `search/outline` | user | `{base?: boolean, docs?: boolean, path: string, root: AbsPath}` | `{entries: [OutlineEntry], fresh: Fresh, lang: string, path: string}` | no |
+| `search/packs-reload` | user | `{}` | `boolean` | yes |
 | `search/pause` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/query` | user | `{base?: boolean, case?: "sensitive" \| "smart" \| "insensitive", include_ignored?: boolean, k?: natnum, lang?: string, mode?: "auto" \| "text" \| "regex" \| "name" \| "pattern" \| "meaning", root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt, word?: boolean}` | `QueryAnswer` | no |
 | `search/recent` | user | `{root: AbsPath}` | `{recent: [SearchSpec]}` | no |

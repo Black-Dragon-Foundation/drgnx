@@ -52,6 +52,7 @@ pub fn launch(
         nice: (nice != 0).then_some(nice),
         stdout: draugr::Redirect::To(log.clone()),
         stderr: draugr::Redirect::To(log),
+        pass_listeners: true,
         ..draugr::Opts::default()
     };
     let mut child = draugr::spawn_std(&spec, &opts)?;

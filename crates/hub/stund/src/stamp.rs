@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn a_deadline_passes_at_its_time_and_not_before() {
-        let t0 = Instant::now();
+        let t0 = Instant::ORIGIN;
         let d = Deadline::after(t0, Duration::from_secs(5));
         assert!(!d.passed(t0));
         assert!(!d.passed(t0 + Duration::from_secs(4)));
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn a_pace_is_ready_a_gap_after_the_last_send() {
-        let t0 = Instant::now();
+        let t0 = Instant::ORIGIN;
         let mut p = Pace::sent_at(t0);
         let gap = Duration::from_secs(2);
         assert!(!p.ready(t0 + Duration::from_secs(1), gap));
