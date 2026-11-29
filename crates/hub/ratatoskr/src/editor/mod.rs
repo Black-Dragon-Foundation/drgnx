@@ -310,7 +310,7 @@ impl Buffers {
         front: &Front,
         file: &str,
     ) -> Vec<runstav::methods::editor::Proposal> {
-        let Some((top, _)) = presence::checkout_of(Path::new(file)) else {
+        let Some(top) = presence::checkout_top(Path::new(file)) else {
             return Vec::new();
         };
         let Ok(rel) = Path::new(file).strip_prefix(&top) else {
@@ -449,13 +449,14 @@ impl Buffers {
         }
         // the checkouts, from their `.git` entries: the user's, and each session's when it is another of the repository
         let user_file = file.to_string();
+        let live = front.core.presence.clone();
         let Ok((user_top, others)) = crate::clock::blocking(move || {
-            let user_top = presence::checkout_of(Path::new(&user_file)).map(|(top, _)| top);
+            let user_top = presence::checkout_top(Path::new(&user_file));
             let others: Vec<(String, std::path::PathBuf)> = sessions
                 .into_iter()
                 .filter_map(|(sid, wt)| {
-                    let (top, r) = presence::checkout_of(&wt.join(".git"))?;
-                    (r == repo).then_some((sid, top))
+                    let top = presence::checkout_top(&wt.join(".git"))?;
+                    (live.repo_of(&top)? == repo).then_some((sid, top))
                 })
                 .collect();
             (user_top, others)
@@ -615,7 +616,7 @@ async fn history_of(
     let hubs = front.core.history.clone();
     let file = file.to_string();
     crate::clock::blocking(move || {
-        let (top, _) = presence::checkout_of(Path::new(&file))?;
+        let top = presence::checkout_top(Path::new(&file))?;
         let rel = Path::new(&file)
             .strip_prefix(&top)
             .ok()?
@@ -636,7 +637,7 @@ async fn history_of(
 /// The lines of FILE (an absolute path) as the buffer positions of the editor's tracked buffer of it (the edit
 /// history's mirror); none when no buffer of it is tracked or its text is over the marks' limit (`marks::Lines::of`).
 pub(crate) fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lines> {
-    let (top, _) = presence::checkout_of(Path::new(file))?;
+    let top = presence::checkout_top(Path::new(file))?;
     let rel = Path::new(file)
         .strip_prefix(&top)
         .ok()?

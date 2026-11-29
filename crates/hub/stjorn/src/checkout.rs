@@ -3,21 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-/// The git checkout FILE (an absolute path, by its true name) is in: its top folder and the key of its repository (16
-/// hex digits of the sha256 of the main checkout's real path; every linked worktree of a repository has its main
-/// checkout's). A grouping key for "the same repository" (presence, the file keys), not a project's id: that is minted
-/// by norn's table (`norn::project::Door`) and is never derived from a path.
-pub fn checkout_of(file: &Path) -> Option<(PathBuf, String)> {
-    use sha2::{Digest, Sha256};
-    use std::os::unix::ffi::OsStrExt;
-    let (top, main) = top_and_main(file)?;
-    let sum = Sha256::digest(main.as_os_str().as_bytes());
-    let id = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    Some((top, id))
+/// The top folder of the git checkout FILE (an absolute path, by its true name) is in. A place, never an identity: which
+/// project a checkout is in is norn's table's to say (`norn::project::Door`), and nothing is derived from a path.
+pub fn checkout_top(file: &Path) -> Option<PathBuf> {
+    top_and_main(file).map(|(top, _)| top)
 }
 
 /// The main checkout (real path) of the repository FILE is in: for a linked worktree, the checkout whose `.git` it
-/// shares.  Read as [`checkout_of`] reads.
+/// shares.  Read as [`checkout_top`] reads.
 pub fn main_checkout(file: &Path) -> Option<PathBuf> {
     top_and_main(file).map(|(_, main)| main)
 }
