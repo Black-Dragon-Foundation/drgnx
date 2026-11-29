@@ -21,7 +21,6 @@ use std::time::Duration;
 use forseti::ProjectId;
 use serde::{Deserialize, Serialize};
 use sleipnir::sync::git::Git;
-use stund::Instant;
 use tokio::sync::mpsc;
 
 /// A registered project.
@@ -83,18 +82,12 @@ impl Resolved {
 /// A write to `runtime.db`, in order.
 type DbOp = Box<dyn FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send>;
 
-/// How long a clone that matched no project (or two) is answered from memory before it is walked again; a
-/// registration or removal forgets every such answer at once.
-const MISS_KEPT: Duration = Duration::from_secs(300);
-
 /// The registry.
 #[derive(Default)]
 pub struct Projects {
     projects: BTreeMap<ProjectId, Project>,
     /// Each clone's git common dir: its project and the root its mapping is re-checked by.
     clones: BTreeMap<PathBuf, (ProjectId, String)>,
-    /// Clones that matched no project, or two, and when.
-    misses: BTreeMap<PathBuf, (Resolved, Instant)>,
     db: Option<mpsc::UnboundedSender<DbOp>>,
     /// The root walks so far (a test hook: a second submit of a clone walks nothing).
     walks: u64,
@@ -266,7 +259,6 @@ impl Projects {
             Ok(())
         }));
         self.projects.insert(project.id.clone(), project.clone());
-        self.misses.clear();
         if let Ok(dir) = common_dir(&git) {
             self.map(dir, &project.id, &project.roots[0]);
         }
@@ -279,7 +271,6 @@ impl Projects {
             return Err(villa::Error::not_found(format!("no project {id}")));
         }
         self.clones.retain(|_, (p, _)| p != id);
-        self.misses.clear();
         let id = id.0.clone();
         self.persist(Box::new(move |c| {
             c.execute("delete from project_clones where project = ?1", [&id])?;
@@ -310,11 +301,6 @@ impl Projects {
                 Ok(())
             }));
         }
-        if let Some((r, at)) = self.misses.get(&dir)
-            && at.elapsed() < MISS_KEPT
-        {
-            return r.clone();
-        }
         match shallow(&git) {
             Ok(true) => return Resolved::Shallow,
             Ok(false) => {}
@@ -330,7 +316,8 @@ impl Projects {
             .values()
             .filter(|p| p.origin == origin && shares_a_root(&p.roots, &roots))
             .collect();
-        let r = match hits.as_slice() {
+        // a clone that matched no project (or two) is walked again at its next resolve: no answer is kept by time
+        match hits.as_slice() {
             [p] => {
                 let id = p.id.clone();
                 let root = p
@@ -340,14 +327,11 @@ impl Projects {
                     .cloned()
                     .unwrap_or_default();
                 self.map(dir, &id, &root);
-                return Resolved::Known(id);
+                Resolved::Known(id)
             }
             [] => Resolved::NotRegistered,
             many => Resolved::Ambiguous(many.iter().map(|p| p.id.clone()).collect()),
-        };
-        self.misses
-            .insert(dir, (r.clone(), crate::clock::tap_now()));
-        r
+        }
     }
 
     /// The pack of project ID's tree names PACK_PROJECT as its `:project`: refused unless it is the registered name. The

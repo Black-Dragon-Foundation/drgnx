@@ -198,7 +198,8 @@ impl Inner {
         if here && let Some(f) = self.facts(id) {
             let cwd = PathBuf::from(&meta.cwd);
             let key = f.tree_key.clone();
-            let before: Option<Snap> = std::fs::read(dir.join(SNAP))
+            let before: Option<Snap> = crate::disk::read(dir.join(SNAP))
+                .await
                 .ok()
                 .and_then(|t| serde_json::from_slice(&t).ok());
             // the files that changed: what a user adds to .gitignore when a run writes them

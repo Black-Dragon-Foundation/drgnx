@@ -78,48 +78,57 @@ fn report(path: PathBuf, started: Instant, result: Result<(), String>) -> Report
     }
 }
 
-/// The copies running now, by destination, with the means to interrupt each (a `VACUUM INTO` of a large store runs for
-/// as long as the store is big: a stop must not wait for it).
-static RUNNING: Mutex<Vec<(PathBuf, rusqlite::InterruptHandle)>> = Mutex::new(Vec::new());
-
-/// Set by [`interrupt_all`] (the hub stopping): no copy starts, and one running is interrupted.
-static STOPPING: AtomicBool = AtomicBool::new(false);
+/// The copies running on one pool, by destination, with the means to interrupt each (a `VACUUM INTO` of a large store
+/// runs for as long as the store is big: a stop must not wait for it).  The pool they run on owns it
+/// ([`ReadPool::copies`]).
+#[derive(Default)]
+pub struct Copies {
+    running: Mutex<Vec<(PathBuf, rusqlite::InterruptHandle)>>,
+    /// Set by [`Copies::interrupt_all`] (the hub stopping): no copy starts, and one running is interrupted.
+    stopping: AtomicBool,
+}
 
 /// What a copy that was interrupted reports.
 const INTERRUPTED: &str = "interrupted: the hub is stopping";
 
-/// The hub stops: every copy running is interrupted (its `.tmp` is removed, no partial copy is left) and none starts
-/// after.
-pub fn interrupt_all() {
-    STOPPING.store(true, Ordering::SeqCst);
-    for (_, h) in saman::lock(&RUNNING).iter() {
-        h.interrupt();
-    }
-}
-
-/// The copy to DEST, interrupted: the connection that runs it is told to stop at its next step.
-pub fn interrupt(dest: &Path) {
-    for (d, h) in saman::lock(&RUNNING).iter() {
-        if d == dest {
+impl Copies {
+    /// The hub stops: every copy running is interrupted (its `.tmp` is removed, no partial copy is left) and none
+    /// starts after.
+    pub fn interrupt_all(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        for (_, h) in saman::lock(&self.running).iter() {
             h.interrupt();
         }
+    }
+
+    /// The copy to DEST, interrupted: the connection that runs it is told to stop at its next step.
+    pub fn interrupt(&self, dest: &Path) {
+        for (d, h) in saman::lock(&self.running).iter() {
+            if d == dest {
+                h.interrupt();
+            }
+        }
+    }
+
+    fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
     }
 }
 
 /// A copy to a destination is running while this lives.
-struct Running(PathBuf);
+struct Running<'a>(&'a Copies, PathBuf);
 
-impl Running {
-    fn new(dest: &Path, conn: &Connection) -> Running {
-        saman::lock(&RUNNING).push((dest.to_path_buf(), conn.get_interrupt_handle()));
-        Running(dest.to_path_buf())
+impl<'a> Running<'a> {
+    fn new(copies: &'a Copies, dest: &Path, conn: &Connection) -> Running<'a> {
+        saman::lock(&copies.running).push((dest.to_path_buf(), conn.get_interrupt_handle()));
+        Running(copies, dest.to_path_buf())
     }
 }
 
-impl Drop for Running {
+impl Drop for Running<'_> {
     fn drop(&mut self) {
-        let mut r = saman::lock(&RUNNING);
-        if let Some(i) = r.iter().position(|(d, _)| *d == self.0) {
+        let mut r = saman::lock(&self.0.running);
+        if let Some(i) = r.iter().position(|(d, _)| *d == self.1) {
             r.remove(i);
         }
     }
@@ -135,11 +144,12 @@ pub async fn vacuum_into(pool: &ReadPool, dest: PathBuf) -> Report {
 async fn vacuum_verified(
     pool: &ReadPool,
     dest: PathBuf,
-    verify: fn(&Path) -> Result<(), String>,
+    verify: fn(Option<&Copies>, &Path) -> Result<(), String>,
 ) -> Report {
     let started = Instant::now();
     let target = dest.clone();
     let tmp = tmp_of(&dest);
+    let copies = pool.copies().clone();
     let done = pool
         .with(move |conn| -> Result<(), String> {
             if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -150,10 +160,10 @@ async fn vacuum_verified(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.to_string()),
             }
-            if STOPPING.load(Ordering::SeqCst) {
+            if copies.stopping() {
                 return Err(INTERRUPTED.to_string());
             }
-            let _running = Running::new(&target, conn);
+            let _running = Running::new(&copies, &target, conn);
             #[cfg(test)]
             tests::hold_if_hooked(conn, &target);
             let copied = conn
@@ -164,10 +174,10 @@ async fn vacuum_verified(
                         .map_err(|e| e.to_string())
                 })
                 .and_then(|_| {
-                    if STOPPING.load(Ordering::SeqCst) {
+                    if copies.stopping() {
                         Err(INTERRUPTED.to_string())
                     } else {
-                        verify(&tmp)
+                        verify(Some(&copies), &tmp)
                     }
                 })
                 .and_then(|_| eitri::rename_file(&tmp, &target).map_err(|e| e.to_string()));
@@ -184,7 +194,7 @@ async fn vacuum_verified(
     report(dest, started, result)
 }
 
-fn check_inner(dest: &Path) -> Result<(), String> {
+fn check_inner(copies: Option<&Copies>, dest: &Path) -> Result<(), String> {
     // Read-write on our own copy: FTS5's `integrity-check` is an INSERT, which a read-only connection refuses.
     let conn = Connection::open_with_flags(
         dest,
@@ -192,7 +202,7 @@ fn check_inner(dest: &Path) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     // the stop interrupts the check of a large copy too
-    let _running = Running::new(dest, &conn);
+    let _running = copies.map(|c| Running::new(c, dest, &conn));
     let mut stmt = conn
         .prepare("pragma integrity_check")
         .map_err(|e| e.to_string())?;
@@ -217,7 +227,7 @@ fn check_inner(dest: &Path) -> Result<(), String> {
 /// name stays).
 pub fn check(dest: &Path) -> Report {
     let started = Instant::now();
-    let result = check_inner(dest);
+    let result = check_inner(None, dest);
     if result.is_err() {
         discard(dest);
     }
@@ -398,7 +408,7 @@ mod tests {
             saman::spawn_blocking("urdr-test", move || seen.recv().unwrap())
                 .await
                 .unwrap();
-            interrupt(&dest);
+            pool.copies().interrupt(&dest);
             {
                 let (m, c) = &*go;
                 *saman::lock(m) = true;
@@ -462,7 +472,7 @@ mod tests {
             let dest = dir.path().join("backup").join("work-20261023.db");
             assert!(vacuum_into(&pool, dest.clone()).await.ok);
             let before = std::fs::read(&dest).unwrap();
-            let r = vacuum_verified(&pool, dest.clone(), |_| Err("bad copy".into())).await;
+            let r = vacuum_verified(&pool, dest.clone(), |_, _| Err("bad copy".into())).await;
             assert!(!r.ok);
             assert_eq!(r.error.as_deref(), Some("bad copy"));
             assert_eq!(std::fs::read(&dest).unwrap(), before);

@@ -17,7 +17,6 @@
 
 use super::{Chunk, Symbol, refs, refs::Ref, registry, ts};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -632,13 +631,27 @@ impl Live {
     }
 }
 
+/// The last [`MAX_FAILURES`] failures of a worker, oldest first: all of them within [`WINDOW`] is a pack that reads as
+/// text (an older failure never counts, so no more than that many are kept).
+#[derive(Default)]
+struct Failures([Option<stund::Instant>; MAX_FAILURES]);
+
+impl Failures {
+    /// A failure at NOW; whether the last [`MAX_FAILURES`] fell within [`WINDOW`].
+    fn note(&mut self, now: stund::Instant) -> bool {
+        self.0.rotate_left(1);
+        self.0[MAX_FAILURES - 1] = Some(now);
+        self.0[0].is_some_and(|oldest| now.duration_since(oldest) <= WINDOW)
+    }
+}
+
 /// One pack's worker: started on first use, restarted after a failure.
 pub struct Worker {
     spec: WorkerSpec,
     init: Init,
     launch: Arc<dyn Launch>,
     live: Option<Live>,
-    failures: VecDeque<stund::Instant>,
+    failures: Failures,
     dead: Option<String>,
     next_id: u64,
     pub request_deadline: Duration,
@@ -652,7 +665,7 @@ impl Worker {
             init,
             launch,
             live: None,
-            failures: VecDeque::new(),
+            failures: Failures::default(),
             dead: None,
             next_id: 1,
             request_deadline: REQUEST_DEADLINE,
@@ -682,15 +695,7 @@ impl Worker {
             l.end();
         }
         let now = stund::Instant::now();
-        self.failures.push_back(now);
-        while self
-            .failures
-            .front()
-            .is_some_and(|t| now.duration_since(*t) > WINDOW)
-        {
-            self.failures.pop_front();
-        }
-        if self.failures.len() >= MAX_FAILURES {
+        if self.failures.note(now) {
             let why = format!(
                 "the worker failed {MAX_FAILURES} times in {} minutes (last: {why})",
                 WINDOW.as_secs() / 60

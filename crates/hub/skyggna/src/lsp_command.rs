@@ -624,8 +624,11 @@ impl LspLauncher {
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         if let (Some(open), Some(file)) = (&self.spec.open_file, &self.file) {
             // the file as it is on disk (at most 1 MiB): a server makes a lone file's project when the file is opened
-            let text = std::fs::read(file)
+            let path = file.clone();
+            let text = crate::clock::blocking(move || std::fs::read(path))
+                .await
                 .ok()
+                .and_then(Result::ok)
                 .filter(|b| b.len() <= 1 << 20)
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default();

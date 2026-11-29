@@ -430,6 +430,7 @@ fn fixture(files: &[(String, String)]) -> Fixture {
 fn project_spec(f: &Fixture, embedders: Vec<Arc<WorkerEmbedder>>, power: &Path) -> ProjectSpec {
     ProjectSpec {
         root: f.root.clone(),
+        caches: ratatoskr::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
         home: f.home.path().to_path_buf(),
         config_dir: f.home.path().join(".config/drgnx"),
@@ -583,6 +584,7 @@ fn denied_root_refused_and_canary_never_embedded() {
         let state = tempfile::tempdir().unwrap();
         let spec_for = |root: PathBuf| ProjectSpec {
             root,
+            caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),

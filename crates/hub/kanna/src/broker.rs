@@ -878,8 +878,6 @@ async fn agent_conn(sh: Arc<Shared>, conn: u64, fut: fastwebsockets::upgrade::Up
 #[cfg(feature = "test-hooks")]
 pub fn test_endpoint(socket: &std::path::Path) -> villa::Result<String> {
     use std::io::Read;
-    use std::sync::Mutex;
-    static KEPT: Mutex<Vec<(BrokerHandle, UnixStream)>> = Mutex::new(Vec::new());
     let mut secret = [0u8; 32];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut secret))
@@ -899,7 +897,8 @@ pub fn test_endpoint(socket: &std::path::Path) -> villa::Result<String> {
         stderr: None,
     };
     let handle = start(cfg, listener, ours);
-    saman::lock(&KEPT).push((handle, theirs));
+    // the endpoint and its end of the pair live as long as the process (a test hook: nothing owns or stops them)
+    std::mem::forget((handle, theirs));
     Ok(secret.iter().map(|b| format!("{b:02x}")).collect())
 }
 

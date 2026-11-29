@@ -9,9 +9,9 @@ use urdr::graph::{Class, Tx, WriteError};
 
 use super::notices;
 use super::{
-    LostHow, STATUSES, TaskAnswer, clean_labels, clean_text, clean_title, creator, from_a_file,
-    is_parsed, is_ready, job_of, labels_of, live, new_id, of_a_job, only_user_closes, refused,
-    user_made, visible, writable_task,
+    CloseRule, LostHow, STATUSES, TaskAnswer, clean_labels, clean_text, clean_title, creator,
+    from_a_file, is_parsed, is_ready, job_of, labels_of, live, new_id, of_a_job, refused,
+    user_made, visible, writable_task, writable_task_with,
 };
 use crate::grants;
 use crate::kinds;
@@ -486,6 +486,7 @@ pub(crate) fn replaced(tx: &Tx<'_>, e: &Ent) -> Result<bool, WriteError> {
 pub fn update(
     tx: &mut Tx<'_>,
     caller: &Caller,
+    closes: &CloseRule,
     id: &str,
     ver: i64,
     f: Fields,
@@ -505,13 +506,13 @@ pub fn update(
         needs.push(format!("status.{s}"));
     }
     let needs: Vec<&str> = needs.iter().map(String::as_str).collect();
-    let e = writable_task(tx, caller, id, false, &needs)?;
+    let e = writable_task_with(tx, caller, closes, id, false, &needs)?;
     let now = tx.at();
     let agent = caller.class != Class::User;
     let users = agent && user_made(tx, &e)?;
     let grant = users && grants::may_edit_user_task(tx.sql(), caller, e.n, now)?;
     // a `task-write` grant for an operation lifts the user's-task rule for that operation only
-    let written = |op: &str| grants::may_write_task(tx.sql(), caller, e.n, &[op], now);
+    let written = |op: &str| grants::may_write_task(tx.sql(), caller, closes, e.n, &[op], now);
     for (set, op) in [
         (f.title.is_some(), "update.title"),
         (f.body.is_some(), "update.body"),
@@ -565,7 +566,7 @@ pub fn update(
                     "{id} is the user's task: without the user's permission an agent sets only in-review"
                 )));
             }
-            propose = s == "done" && only_user_closes(tx.sql(), e.project)?;
+            propose = s == "done" && closes.only_user_closes(tx.sql(), e.project)?;
         }
     }
     let title = f.title.as_deref().map(clean_title).transpose()?;
@@ -949,20 +950,21 @@ pub fn split(
 pub fn complete(
     tx: &mut Tx<'_>,
     caller: &Caller,
+    closes: &CloseRule,
     id: &str,
     lease: i64,
     note: Option<&str>,
 ) -> Result<TaskAnswer, WriteError> {
-    let e = writable_task(tx, caller, id, false, &["status.in-review"])?;
+    let e = writable_task_with(tx, caller, closes, id, false, &["status.in-review"])?;
     if let Some(lost) = fence(tx, caller, &e, lease)? {
         return Ok(lost);
     }
     let now = tx.at();
-    let status = if grants::may_write_task(tx.sql(), caller, e.n, &["status.done"], now)? {
+    let status = if grants::may_write_task(tx.sql(), caller, closes, e.n, &["status.done"], now)? {
         "done"
     } else if user_made(tx, &e)? {
         if grants::may_edit_user_task(tx.sql(), caller, e.n, now)? {
-            if only_user_closes(tx.sql(), e.project)? {
+            if closes.only_user_closes(tx.sql(), e.project)? {
                 let note = match note {
                     Some(t) => add_note(tx, &e, "progress", t)?,
                     None => None,
@@ -1103,7 +1105,15 @@ fn ends(
     }
     if !birth
         && !caller.may_write_into(s.project)
-        && !(s.kind == "task" && grants::may_write_task(tx.sql(), caller, s.n, &["link"], tx.at())?)
+        && !(s.kind == "task"
+            && grants::may_write_task(
+                tx.sql(),
+                caller,
+                &CloseRule::default(),
+                s.n,
+                &["link"],
+                tx.at(),
+            )?)
     {
         return Err(refused(format!(
             "{src} is in another project: a read grant opens reading only; link from a task of your project, or ask the user for a write grant"

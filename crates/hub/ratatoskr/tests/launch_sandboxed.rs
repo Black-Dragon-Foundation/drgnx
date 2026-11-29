@@ -114,6 +114,7 @@ impl Fx {
             net,
             sockets: vec![],
             browser: None,
+            resume: None,
         }
     }
 }
@@ -692,6 +693,7 @@ fn plain_chat_cannot_read_home() {
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     // Home lists nothing but the login dir: on the full tier home is the empty folder bwrap makes for that bind, on the
     // reduced tier it cannot be listed at all.
@@ -889,6 +891,7 @@ fn a_worker_under_the_hub_run_root_cannot_write_the_protected_files() {
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let code = fx.run(Tier::Full, &plan, &shape);
     assert_eq!(code, 0);

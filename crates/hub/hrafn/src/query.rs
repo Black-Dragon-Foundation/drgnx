@@ -253,7 +253,7 @@ fn exact_like(t: &str) -> bool {
         && t.chars().any(|c| matches!(c, '-' | '_' | ':' | '/' | '.'))
 }
 
-fn ids(c: &Connection, sql: &str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<i64>> {
+fn ids(c: &Connection, sql: &'static str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<i64>> {
     c.prepare(sql)?.query_map(p, |r| r.get(0))?.collect()
 }
 

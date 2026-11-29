@@ -5,32 +5,19 @@ use eykt::clock;
 use gleipnir::{Refusal, Rule, Sandbox, Tier};
 use std::path::Path;
 
-/// The tier that passed the check here, kept for the hub's life once it passed; a failed check is run again at the
-/// next launch, so a bubblewrap installed since is found.
-static USABLE: std::sync::Mutex<Option<Tier>> = std::sync::Mutex::new(None);
-
 /// The sandbox a launch runs in: the full tier when its check passes (the doctor's check: the real invocation around
 /// a probe, so a bwrap that is present but cannot run, as in a container, does not count), else the reduced tier
 /// when its check passes, else a refusal with the full tier's reason and fix.
 pub async fn detect() -> Result<Sandbox, Refusal> {
     let helper = helper().map_err(|e| refusal(&format!("the helper's own path: {e}")))?;
-    let known = *saman::lock(&USABLE);
-    let tier = match known {
-        Some(t) => t,
-        None => {
-            // the probe's status is read blocking: on a thread and a runtime of its own, never a hub worker
-            let t = pick(|tier| async move {
-                clock::blocking(move || check_blocking(tier, None, CHECK_TIMEOUT))
-                    .await
-                    .unwrap_or_else(|e| {
-                        gleipnir::check::Check::failed(format!("the check: {e}"), None)
-                    })
-            })
-            .await?;
-            *saman::lock(&USABLE) = Some(t);
-            t
-        }
-    };
+    // asked at every launch (fresh over cached: a bubblewrap installed or lost since is seen); the probe's status is read
+    // blocking: on a thread and a runtime of its own, never a hub worker
+    let tier = pick(|tier| async move {
+        clock::blocking(move || check_blocking(tier, None, CHECK_TIMEOUT))
+            .await
+            .unwrap_or_else(|e| gleipnir::check::Check::failed(format!("the check: {e}"), None))
+    })
+    .await?;
     let sb = Sandbox::detect(tier, helper, None)?;
     #[cfg(target_os = "macos")]
     let sb = sb.with_mac(crate::mac_context());

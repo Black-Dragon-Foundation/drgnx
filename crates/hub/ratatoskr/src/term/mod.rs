@@ -523,7 +523,11 @@ impl Terms {
             if !adopt::alive(&rec) {
                 tracing::info!(id = %rec.id, "terminal gone while no hub ran: its record goes");
                 Record::remove(&dir, &rec.id);
-                annall::done(std::fs::remove_file(&rec.socket), "std::fs::remove_file");
+                let socket = rec.socket.clone();
+                annall::done(
+                    crate::clock::blocking(move || std::fs::remove_file(socket)).await,
+                    "a gone terminal's socket removed",
+                );
                 continue;
             }
             match adopt::connect(&rec.socket, Duration::from_secs(5)).await {

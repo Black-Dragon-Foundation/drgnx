@@ -132,6 +132,19 @@ pub fn link(
     Ok(())
 }
 
+/// [`link`] with DATA on the link (a fork's step and level).
+pub fn link_with(
+    tx: &mut Tx<'_>,
+    src: i64,
+    kind: &str,
+    dst: i64,
+    data: Value,
+    origin: Origin,
+) -> Result<(), WriteError> {
+    link::add(tx, src, kind, dst, Some(data), origin, None)?;
+    Ok(())
+}
+
 /// The link SRC -KIND-> DST ended.
 pub fn unlink(tx: &mut Tx<'_>, src: i64, kind: &str, dst: i64) -> Result<(), WriteError> {
     link::retire(tx, src, kind, dst)?;

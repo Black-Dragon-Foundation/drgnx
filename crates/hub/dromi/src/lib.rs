@@ -31,7 +31,7 @@ pub use args::SandboxCheckArgs;
 pub use args::SandboxRunArgs;
 pub use detect::{detect, pick, refusal, setup_at};
 pub use net_cell::NetCell;
-pub use resumed::{Grant, checked_file, drop_grant, grant, put_grant};
+pub use resumed::{Grant, checked_file};
 pub use scratch::{scratch_dir, scratch_path};
 
 /// Environment names never passed into a sandbox beside `gleipnir::BASE_ENV_DENY`: drgnx's own dirs, the agent's
@@ -901,6 +901,8 @@ pub struct SessionShape {
     /// `exec::keys`): the path alone, never its folder.
     pub sockets: Vec<PathBuf>,
     pub browser: Option<BrowserShape>,
+    /// What its jail gets of the past session it resumes (`agents::past`), when it resumes one.
+    pub resume: Option<Grant>,
 }
 
 /// The web relay's port inside a browser session: the browser's proxy, to `web.sock`.
@@ -1177,8 +1179,8 @@ fn login_grants(
     target: gleipnir::Target,
 ) -> Result<LoginGrants, Refusal> {
     let mut g = login_grants_base(dir, shape, scratch, target)?;
-    if let Some(r) = crate::grant(&shape.sid) {
-        resume_grant(&r, dir, shape, scratch, target, &mut g).map_err(|e| Refusal {
+    if let Some(r) = &shape.resume {
+        resume_grant(r, dir, shape, scratch, target, &mut g).map_err(|e| Refusal {
             rule: Rule::Setup,
             path: Some(r.file.clone()),
             message: e.message().to_owned(),

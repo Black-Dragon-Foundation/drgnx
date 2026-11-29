@@ -13,6 +13,25 @@
 use hrafn::{KeyKind, QuantRow};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::search::caches::Caches;
+/// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
+/// any test holds it (the hub holds its own, [`Caches::new`]).
+mod shared_caches {
+    use ratatoskr::search::caches::{CacheSet, Caches};
+    use std::path::Path;
+    use std::sync::{Arc, LazyLock};
+
+    static SET: LazyLock<CacheSet> = LazyLock::new(CacheSet::default);
+
+    pub trait Shared {
+        fn shared(state: &Path) -> Arc<Caches>;
+    }
+
+    impl Shared for Caches {
+        fn shared(state: &Path) -> Arc<Caches> {
+            SET.of(state)
+        }
+    }
+}
 use ratatoskr::search::history::{
     CommitsQuery, Filter, GRACE_SECS, History, Target, Treat, WIDE_KEEP,
 };
@@ -20,6 +39,7 @@ use ratatoskr::search::manage::{PauseWhy, RootState};
 use ratatoskr::search::project::{Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
+use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -850,6 +870,7 @@ async fn project(
     }
     let p = Project::open(ProjectSpec {
         root,
+        caches: Caches::shared(state),
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),

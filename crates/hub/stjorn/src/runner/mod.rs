@@ -552,8 +552,18 @@ pub trait RunGit: std::marker::Send + Sync {
         Box::pin(async { Ok(Default::default()) })
     }
     /// TREE's work is done: a snapshot task's bundle is written to `<task folder>.bundle` for the gate to import.
-    fn prepare<'a>(&'a self, _tree: &'a TaskTree) -> GitFuture<'a, ()> {
+    fn ready_tree<'a>(&'a self, _tree: &'a TaskTree) -> GitFuture<'a, ()> {
         Box::pin(async { Ok(()) })
+    }
+    /// BRANCH of REPO checked out at PATH, made when absent, one making at a time (the job's tree; the manager's
+    /// merges use it too).  A git with no state of its own makes it unlocked.
+    fn branch_tree<'a>(
+        &'a self,
+        repo: &'a Path,
+        branch: &'a str,
+        path: &'a Path,
+    ) -> GitFuture<'a, ()> {
+        Box::pin(review::make_branch_tree(repo, branch, path))
     }
     /// How this git keeps its trees (a fake git has worktrees).
     fn mode(&self) -> TreeMode {

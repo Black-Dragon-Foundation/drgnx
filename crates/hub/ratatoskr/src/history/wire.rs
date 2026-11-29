@@ -20,6 +20,8 @@ pub struct Hubs {
     bus: Option<straumr::Bus>,
     open: Mutex<HashMap<String, Arc<Hub>>>,
     buffers: Mutex<HashMap<String, Arc<Hub>>>,
+    /// The trees whose watcher events reach their hub (once per tree), by tree id.
+    watched: Mutex<Vec<String>>,
     /// The revert previews not applied yet, and the worktrees a revert runs in.
     pub(crate) reverts: super::revert::Reverts,
 }
@@ -264,16 +266,16 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
 
 /// The watcher's events for TREE reach the hub, once per tree: a second reader of the project's one watcher.
 async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
-    static WATCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let watched = &f.core.history.watched;
     {
-        let mut w = lock(&WATCHED);
+        let mut w = lock(watched);
         if w.contains(&tree.id.0) {
             return;
         }
         w.push(tree.id.0.clone());
     }
     let Ok(project) = f.search.project(f, &root).await else {
-        lock(&WATCHED).retain(|i| *i != tree.id.0);
+        lock(watched).retain(|i| *i != tree.id.0);
         return;
     };
     // the versions reach the project's worktree overlays (once per project)
@@ -314,7 +316,7 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
         .flatten()
     };
     let Some(key) = key else {
-        lock(&WATCHED).retain(|i| *i != tree.id.0);
+        lock(watched).retain(|i| *i != tree.id.0);
         return;
     };
     // the integration branches are watched by their refs: a merge made in a worktree the hub does not watch lands too

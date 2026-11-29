@@ -54,6 +54,7 @@ pub(super) fn forks(front: &Front) -> &Forks {
                 env,
                 path,
                 tools: tools_dir(front),
+                groups: None,
             }),
             super::fork::SEALS_HERE,
         )

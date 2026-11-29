@@ -166,6 +166,19 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
                 .set_tell(move |event, data| editors.broadcast(event, data));
             q.keys()
                 .set_sink(crate::runners::keys::graph_sink(f.writer.db.clone()));
+            // the machine a session is moved to is kept with its row, in the sessions' store
+            if let Some(db) = f.core.agents.db().cloned() {
+                q.keep_machines_with(Arc::new(move |sid: &str, machine: &str| {
+                    let (db, sid, machine) = (db.clone(), sid.to_owned(), machine.to_owned());
+                    crate::clock::spawn("exec:keep-machine", async move {
+                        if let Err(e) =
+                            einherjar::session::store::set_machine(&db, &sid, &machine).await
+                        {
+                            tracing::warn!(sid, "the session's machine is not kept: {e}");
+                        }
+                    });
+                }));
+            }
         }
     }
     Ok(r)

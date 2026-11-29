@@ -81,12 +81,7 @@ pub async fn serve(
 ) -> Result<Result<Value, Error>, Box<Params>> {
     let now = now();
     let answer = match params {
-        // an access card settles into a grant, a close card into done (crate::graph); the rest as they are
-        Params::CardsSettle(p) => {
-            let (card, choice) = (int(p.card), p.choice.as_str().to_owned());
-            // the front's goes through crate::graph::serve, which has the tools a settings card needs
-            return Ok(crate::graph::settle(w, caller, card, choice, now).await);
-        }
+        // a card's answer is the graph's (`crate::graph::serve`, which holds the mirrors' lane); no client reaches it here
         Params::MessagesSend(p) => {
             // the sender is the connection's, never a param: no caller names one
             if p.sender.is_some() {
@@ -753,21 +748,6 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             norn::schema::make_file(&dir.path().join("work.db")).unwrap();
             let w = writer(dir.path());
-            urdr::Connection::open(dir.path().join("work.db"))
-                .unwrap()
-                .execute_batch(
-                    "insert into card (id, kind, title, state, at) values (7, 'ask', 't', 'open', 1.0)",
-                )
-                .unwrap();
-            let settle = json!({"card": 7, "choice": "yes"});
-            assert_eq!(
-                call(&w, "cards/settle", settle.clone()).await.unwrap(),
-                json!({"settled": true})
-            );
-            assert_eq!(
-                call(&w, "cards/settle", settle).await.unwrap(),
-                json!({"settled": false})
-            );
             let e = call(
                 &w,
                 "messages/send",
@@ -801,7 +781,7 @@ mod tests {
                     "{method}"
                 );
             }
-            assert_eq!(w.signals.writes(), 4);
+            assert_eq!(w.signals.writes(), 2);
             // the refused send wrote nothing
             let n: i64 = urdr::Connection::open(dir.path().join("work.db"))
                 .unwrap()

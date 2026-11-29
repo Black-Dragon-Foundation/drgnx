@@ -8,7 +8,6 @@ use crate::search as s;
 use crate::search::project::Project;
 use hrafn_embed::fingerprint::Fingerprint;
 use runstav::methods::search as w;
-use runstav::paths;
 use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,7 +94,7 @@ impl Hub {
         p: w::ImportParams,
     ) -> Result<w::ImportAnswer, Error> {
         let dirs = self.dirs()?;
-        let caches = s::caches::Caches::shared(&paths::state_dir(&dirs.env));
+        let caches = dirs.caches.clone();
         if let Some(root) = &p.root {
             let project = self.project(front, Path::new(root.as_str())).await?;
             project.fresh_for_query().await.map_err(project_error)?;

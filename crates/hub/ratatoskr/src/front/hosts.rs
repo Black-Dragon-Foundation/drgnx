@@ -267,6 +267,21 @@ impl Agents for Front {
     fn db(&self) -> Option<&urdr::Handle> {
         self.core.agents.db()
     }
+    fn keep_delegation<'a>(
+        &'a self,
+        sid: &'a str,
+        cells: String,
+        at: f64,
+    ) -> Boxed<'a, Result<(), String>> {
+        Box::pin(async move {
+            let Some(db) = self.core.agents.db() else {
+                return Ok(());
+            };
+            einherjar::session::store::keep_delegation(db, sid, cells, at)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
     fn live_sessions(&self) -> Vec<Arc<dyn AgentSession>> {
         self.core
             .agents

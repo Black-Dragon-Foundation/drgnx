@@ -660,6 +660,7 @@ async fn close_card(w: &Writer, a: i64) -> (String, i64) {
             match tracker::op(
                 tx,
                 &u,
+                &tracker::CloseRule::default(),
                 TaskOp::Create {
                     title: "the task".into(),
                     body: None,
@@ -733,6 +734,7 @@ fn close_accept_on_a_changed_task_conflicts() {
             Ok(tracker::op(
                 tx,
                 &StoreCaller::user(),
+                &tracker::CloseRule::default(),
                 TaskOp::Update {
                     id: task.clone(),
                     ver: e.ver,

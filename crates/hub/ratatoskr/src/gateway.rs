@@ -298,7 +298,6 @@ impl Gate {
             None => TcpListener::bind(("127.0.0.1", 0)).await?,
         };
         let port = listener.local_addr()?.port();
-        draugr::spawn::never_pass(&listener);
         if let Some(db) = self.db.get() {
             kv_set(db, KV_PORT, &port.to_string()).await;
         }

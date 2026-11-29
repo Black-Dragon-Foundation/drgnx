@@ -117,6 +117,17 @@ pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
         saved: Vec::new(),
         asyncs: vec![false],
         fns: Vec::new(),
+        static_params: Vec::new(),
+        static_marks: Vec::new(),
+        local_types: file
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                syn::Item::Struct(s) => Some(s.ident.to_string()),
+                syn::Item::Enum(e) => Some(e.ident.to_string()),
+                _ => None,
+            })
+            .collect(),
     };
     v.visit_file(file);
     v.hits
@@ -136,6 +147,11 @@ struct State<'a> {
     asyncs: Vec<bool>,
     /// The names of the enclosing functions, innermost last.
     fns: Vec<String>,
+    /// The parameters typed `&'static str` of the enclosing functions, and where each function's begin.
+    static_params: Vec<String>,
+    static_marks: Vec<usize>,
+    /// The structs and enums the file defines at its top level.
+    local_types: Vec<String>,
 }
 
 impl State<'_> {
@@ -184,6 +200,19 @@ impl State<'_> {
         })
     }
 
+    /// Whether E is a parameter of an enclosing function typed `&'static str`: the caller fixed its text in the program,
+    /// so it cannot have been built at run time.
+    fn is_static_param(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Reference(r) => self.is_static_param(&r.expr),
+            Expr::Path(p) => p
+                .path
+                .get_ident()
+                .is_some_and(|i| self.static_params.iter().any(|n| i == n)),
+            _ => false,
+        }
+    }
+
     fn in_transition(&self) -> bool {
         self.fns.last().is_some_and(|f| f == "transition")
     }
@@ -193,6 +222,16 @@ impl State<'_> {
         self.tests += u32::from(test);
         self.asyncs.push(sig.asyncness.is_some());
         self.fns.push(sig.ident.to_string());
+        let before = self.static_params.len();
+        for arg in &sig.inputs {
+            if let syn::FnArg::Typed(t) = arg
+                && let syn::Pat::Ident(name) = &*t.pat
+                && is_static_str(&t.ty)
+            {
+                self.static_params.push(name.ident.to_string());
+            }
+        }
+        self.static_marks.push(before);
         self.saved.push(self.loops);
         self.loops = 0;
         if sig.ident == "transition"
@@ -214,13 +253,16 @@ impl State<'_> {
         self.tests -= u32::from(test);
         self.asyncs.pop();
         self.fns.pop();
+        let keep = self.static_marks.pop().unwrap_or(0);
+        self.static_params.truncate(keep);
         self.loops = self.saved.pop().unwrap_or(0);
     }
 
     /// `no-ttl`: a type that holds an `Instant` inside a map or a list.
     fn check_ttl(&mut self, span: Span, ty: &syn::Type) {
         let names = type_idents(ty);
-        let held = names.iter().any(|n| n == "Instant");
+        let own = self.local_types.iter().any(|t| t == "Instant");
+        let held = !own && names.iter().any(|n| n == "Instant");
         let cache = names.iter().any(|n| {
             matches!(
                 n.as_str(),
@@ -295,7 +337,7 @@ impl State<'_> {
         let Some(first) = m.args.first() else {
             return;
         };
-        if is_static_sql(first) {
+        if is_static_sql(first) || self.is_static_param(first) {
             return;
         }
         let rel = self.ctx.rel;
@@ -356,13 +398,49 @@ impl State<'_> {
     }
 }
 
+/// Whether T is `&'static str`.
+fn is_static_str(t: &syn::Type) -> bool {
+    matches!(t, syn::Type::Reference(r)
+        if r.lifetime.as_ref().is_some_and(|l| l.ident == "static")
+            && matches!(&*r.elem, syn::Type::Path(p) if p.path.is_ident("str")))
+}
+
 /// Whether ATTRS mark test code: `#[cfg(test)]` or `#[test]`.
 fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("test")
             || (a.path().is_ident("cfg")
-                && matches!(&a.meta, syn::Meta::List(l) if l.tokens.to_string() == "test"))
+                && matches!(&a.meta, syn::Meta::List(l)
+                    if l.parse_args::<syn::Meta>().is_ok_and(|m| cfg_is_test(&m))))
     })
+}
+
+/// Whether TY is a lock around `()`: a fence that orders threads (a fork against an open descriptor) and holds no data,
+/// so there is no state in it to own.
+fn is_fence(ty: &syn::Type) -> bool {
+    let syn::Type::Path(p) = ty else {
+        return false;
+    };
+    let Some(last) = p.path.segments.last() else {
+        return false;
+    };
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return false;
+    };
+    matches!(args.args.first(), Some(syn::GenericArgument::Type(syn::Type::Tuple(t))) if t.elems.is_empty())
+}
+
+/// Whether a `cfg` predicate holds only in a test build: `test`, or `all(…)` with `test` among its terms.
+fn cfg_is_test(m: &syn::Meta) -> bool {
+    match m {
+        syn::Meta::Path(p) => p.is_ident("test"),
+        syn::Meta::List(l) if l.path.is_ident("all") => l
+            .parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            .is_ok_and(|terms| terms.iter().any(cfg_is_test)),
+        _ => false,
+    }
 }
 
 /// A statement that is fixed text: a literal, a `concat!`, or a constant (an upper-case name).
@@ -452,7 +530,17 @@ impl<'ast> Visit<'ast> for State<'_> {
         self.asyncs.push(c.asyncness.is_some());
         self.saved.push(self.loops);
         self.loops = 0;
+        let before = self.static_params.len();
+        for input in &c.inputs {
+            if let syn::Pat::Type(t) = input
+                && let syn::Pat::Ident(name) = &*t.pat
+                && is_static_str(&t.ty)
+            {
+                self.static_params.push(name.ident.to_string());
+            }
+        }
         visit::visit_expr_closure(self, c);
+        self.static_params.truncate(before);
         self.loops = self.saved.pop().unwrap_or(0);
         self.asyncs.pop();
     }
@@ -485,10 +573,14 @@ impl<'ast> Visit<'ast> for State<'_> {
     }
 
     fn visit_item_static(&mut self, s: &'ast syn::ItemStatic) {
+        if is_test(&s.attrs) {
+            return;
+        }
         let held = type_idents(&s.ty);
         if held
             .iter()
             .any(|n| matches!(n.as_str(), "Mutex" | "RwLock" | "RefCell"))
+            && !is_fence(&s.ty)
             && let Some(id) = self.rule("no-global-state")
         {
             self.hit(
@@ -582,6 +674,22 @@ impl<'ast> Visit<'ast> for State<'_> {
             && m.args.is_empty()
         {
             self.visit_expr(&m.receiver);
+            return;
+        }
+        // `timeout(d, rx.recv()).await`: the future is handed to a call that is awaited, so it is async too
+        if let Expr::Call(c) = &*a.base {
+            self.visit_expr(&c.func);
+            for arg in &c.args {
+                match arg {
+                    Expr::MethodCall(m)
+                        if matches!(m.method.to_string().as_str(), "recv" | "join" | "wait")
+                            && m.args.is_empty() =>
+                    {
+                        self.visit_expr(&m.receiver);
+                    }
+                    other => self.visit_expr(other),
+                }
+            }
             return;
         }
         visit::visit_expr_await(self, a);
@@ -717,6 +825,17 @@ impl<'ast> Visit<'ast> for State<'_> {
                     format!("`.{name}()` inside a `transition`: no blocking send, receive or wait; no owner-to-owner call"),
                 );
             }
+        }
+        if name == "leak"
+            && m.args.is_empty()
+            && let Some(id) = self.rule("no-global-state")
+        {
+            self.hit(
+                m.method.span(),
+                &id,
+                "no-global-state",
+                "`.leak()` makes process-wide state: keep it in the owner's state".into(),
+            );
         }
         self.check_dynamic_sql(m);
         visit::visit_expr_method_call(self, m);

@@ -16,7 +16,7 @@ use stofn::errors::{internal, invalid as err};
 
 // ---- the jail's grant for a resumed session: in `dromi`, with the jail that reads it
 
-pub use dromi::{Grant, checked_file, drop_grant, grant, put_grant};
+pub use dromi::{Grant, checked_file};
 
 // ---- methods
 
@@ -177,7 +177,7 @@ pub async fn resume(f: &Front, c: &Caller, p: PastResume) -> Result<PastResumed,
             .ok_or_else(|| err("no agent profile for that CLI: Resume in terminal"))?,
     };
     let sid = crate::agents::session::new_sid()?;
-    put_grant(
+    f.core.agents.put_grant(
         &sid,
         Grant {
             provider,
@@ -200,7 +200,7 @@ pub async fn resume(f: &Front, c: &Caller, p: PastResume) -> Result<PastResumed,
     )
     .await
     .inspect_err(|_| {
-        drop_grant(&sid);
+        f.core.agents.drop_grant(&sid);
     })?;
     Ok(PastResumed {
         session: started.id,

@@ -151,6 +151,7 @@ async fn project(embedders: Vec<Arc<dyn DocEmbedder>>) -> Fixture {
     let project = Arc::new(
         Project::open(ProjectSpec {
             root: root.clone(),
+            caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),

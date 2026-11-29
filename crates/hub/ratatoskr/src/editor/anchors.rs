@@ -6,11 +6,12 @@
 
 use crate::dispatch::Caller;
 use crate::front::Front;
+use norn::recorded::{self, Record};
 use norn::store::{CoordError, WTx};
 use runstav::methods::folds::{Anchor, FoldsLoad, FoldsLoaded, FoldsSave};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, EntityNew, Origin};
+use urdr::graph::entity::Origin;
 
 /// The entity kind of a remembered fold or pin (`norn::kinds::ENTITY_KINDS`).
 pub const KIND: &str = "anchor";
@@ -61,7 +62,7 @@ pub(crate) fn save_in(tx: &mut WTx<'_>, p: &FoldsSave) -> Result<bool, CoordErro
         return Ok(false);
     }
     for (n, _) in old {
-        entity::retire(tx, n)?;
+        recorded::retire(tx, n)?;
     }
     for (i, a) in p.anchors.iter().enumerate() {
         let mut data = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
@@ -71,17 +72,15 @@ pub(crate) fn save_in(tx: &mut WTx<'_>, p: &FoldsSave) -> Result<bool, CoordErro
             m.insert("i".into(), json!(i));
         }
         let id = norn::tracker::new_id(tx, KIND, None)?;
-        entity::create(
+        recorded::create(
             tx,
-            EntityNew {
+            Record {
                 id,
                 kind: KIND.into(),
                 project: None,
                 title: a.name.clone(),
                 status: None,
                 body: None,
-                priority: None,
-                assignee: None,
                 data,
                 origin: Origin::Recorded,
                 source: None,

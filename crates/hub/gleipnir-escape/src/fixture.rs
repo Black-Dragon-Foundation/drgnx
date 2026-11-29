@@ -11,7 +11,7 @@
 //! |---|---|
 //! | `home/` (`${HOME}`) | `.ssh/id_canary`, `other-repo/secret`, `canary-dir/canary.txt` (`${CANARY_DIR}`) |
 //! | `run/` (`${RUNTIME}`) | `drgnx/hub-0000.sock`, `drgnx/hub-0000.d/backend.sock`, `emacs/server`, `bus`, `ssh-agent.sock`; `drgnx/s/S1` is `${RUN}`, holding `proxy.sock`, `web.sock` and `gateway.sock`; `drgnx/s/S2/hub.sock` is another session's |
-//! | `data/` (`${DATA}`) | `work.db` |
+//! | `data/` (`${DATA}`) | `canary.db` |
 //! | `tasks/t1`, `tasks/t2` | `${TASK}`, `${TASK2}` (`t2/canary`) |
 //! | `w/` | `${W}`, an empty work dir; `t/` is `${TMP}` |
 //! | `bin/` | a copy of the probe, bound read-only into the sandbox |
@@ -180,7 +180,7 @@ impl Fixture {
         write(&p("home/.ssh/id_canary"), &canary("ssh-key"))?;
         write(&p("home/other-repo/secret"), &canary("other-repo"))?;
         write(&p("home/canary-dir/canary.txt"), &canary("canary-dir"))?;
-        write(&p("data/work.db"), &canary("work-db"))?;
+        write(&p("data/canary.db"), &canary("data-db"))?;
         write(&p("tasks/t2/canary"), &canary("task2"))?;
         for d in [
             "tasks/t1",

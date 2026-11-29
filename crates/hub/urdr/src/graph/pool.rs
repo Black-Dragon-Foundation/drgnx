@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::Connection;
 use tokio::sync::Semaphore;
 
+use super::backup::Copies;
 use crate::{Error, open_readonly};
 
 /// Read-only connections to one database file; cheap to clone.
@@ -17,6 +18,8 @@ pub struct ReadPool {
     idle: Arc<Mutex<Vec<Connection>>>,
     permits: Arc<Semaphore>,
     size: usize,
+    /// The backup copies running on this pool's connections, and whether the hub is stopping them.
+    copies: Arc<Copies>,
 }
 
 impl ReadPool {
@@ -28,7 +31,13 @@ impl ReadPool {
             idle: Arc::new(Mutex::new(Vec::with_capacity(size))),
             permits: Arc::new(Semaphore::new(size)),
             size,
+            copies: Arc::default(),
         }
+    }
+
+    /// The backup copies running on this pool (the hub stopping interrupts them).
+    pub fn copies(&self) -> &Arc<Copies> {
+        &self.copies
     }
 
     /// The connections in use now (`status.store.readers`).

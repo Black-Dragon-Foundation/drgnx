@@ -3,7 +3,7 @@
 //! old copy where it was.
 
 use crate::{Error, History, Result};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -27,8 +27,8 @@ fn copy_via(conn: &Connection, dest: &Path) -> Result<u64> {
             .ok_or_else(|| Error::Refused("the backup path is not UTF-8".into()))?;
         conn.execute("vacuum into ?1", [to])?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        let check: String = Connection::open_with_flags(&tmp, OpenFlags::SQLITE_OPEN_READ_ONLY)?
-            .query_row("pragma integrity_check", [], |r| r.get(0))?;
+        let check: String =
+            urdr::open_readonly(&tmp)?.query_row("pragma integrity_check", [], |r| r.get(0))?;
         if check != "ok" {
             return Err(Error::Refused(format!(
                 "the copy failed its check: {check}"
@@ -45,7 +45,7 @@ fn copy_via(conn: &Connection, dest: &Path) -> Result<u64> {
 
 /// A checked copy of the `history.db` file SRC (nobody need have it open) as DEST.
 pub fn vacuum_file(src: &Path, dest: &Path) -> Result<u64> {
-    let conn = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let conn = urdr::open_readonly(src)?;
     copy_via(&conn, dest)
 }
 

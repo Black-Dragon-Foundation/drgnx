@@ -154,6 +154,8 @@ struct Agent {
     sessions: HashMap<String, Session>,
     next_session: u64,
     next_out_id: u64,
+    /// What the next compaction preview answers, when a turn set it (`panel:preview`).
+    next_preview: Option<serde_json::Value>,
     log: Option<File>,
     llm: Option<String>,
     script: Vec<String>,
@@ -229,6 +231,7 @@ pub fn run(args: &[String]) -> ! {
         sessions: HashMap::new(),
         next_session: 1,
         next_out_id: 1000,
+        next_preview: None,
         log,
         llm: flag(args, "--llm"),
         script,

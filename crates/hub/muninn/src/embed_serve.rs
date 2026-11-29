@@ -522,11 +522,15 @@ pub async fn start(
     let addr = listener.local_addr()?;
     {
         use std::os::unix::fs::DirBuilderExt as _;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&spec.dir)
-            .map_err(|e| villa::Error::io(format!("{}: {e}", spec.dir.display())))?;
+        let dir = spec.dir.clone();
+        crate::clock::blocking(move || {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+        })
+        .await?
+        .map_err(|e| villa::Error::io(format!("{}: {e}", spec.dir.display())))?;
     }
     let kept = eitri::fs::read_to_string(spec.dir.join(TOKEN_FILE))
         .ok()

@@ -169,6 +169,25 @@ pub fn close(tx: &WTx<'_>, id: i64, end: StepEnd) -> Result<(), CoordError> {
     Ok(())
 }
 
+/// Record SNAPSHOT, the worktree's tree object after step ID.
+pub fn set_snapshot(tx: &WTx<'_>, id: i64, snapshot: &str) -> Result<(), CoordError> {
+    let n = tx.sql().execute(
+        "update step set snapshot = ?2 where id = ?1",
+        (id, snapshot),
+    )?;
+    found(n, id)
+}
+
+/// Record TURN as the turn id of SESSION's steps up to step ID that have none yet (the turn id arrives with the
+/// turn's last step).
+pub fn set_turn(tx: &WTx<'_>, session: &str, turn: &str, up_to: i64) -> Result<(), CoordError> {
+    tx.sql().execute(
+        "update step set turn_id = ?2 where session = ?1 and turn_id is null and id <= ?3",
+        (session, turn, up_to),
+    )?;
+    Ok(())
+}
+
 /// Record HEAD, the worktree's commit when step ID's snapshot was taken (an object id read from ref files).
 pub fn set_head(tx: &WTx<'_>, id: i64, head: &str) -> Result<(), CoordError> {
     let n = tx

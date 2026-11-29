@@ -700,7 +700,7 @@ fn prepare_writes_a_snapshot_tasks_bundle_and_only_that() {
         let bundle = HubGit::bundle_path(&t);
         assert!(bundle.to_string_lossy().ends_with("1.bundle"), "{bundle:?}");
         assert!(!bundle.exists());
-        RunGit::prepare(&h, &t).await.unwrap();
+        RunGit::ready_tree(&h, &t).await.unwrap();
         assert!(bundle.exists());
         // the trusted repository verifies it: its prerequisite is there
         sh(
@@ -711,7 +711,7 @@ fn prepare_writes_a_snapshot_tasks_bundle_and_only_that() {
         // a worktree-mode task has no bundle
         let h2 = hub(&e, TreeMode::Worktree, Policy::default(), None);
         let w = h2.task_worktree(&e.repo, "r2", "t1", &b).await.unwrap();
-        RunGit::prepare(&h2, &w).await.unwrap();
+        RunGit::ready_tree(&h2, &w).await.unwrap();
         assert!(!HubGit::bundle_path(&w).exists());
     })
 }

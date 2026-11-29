@@ -115,6 +115,7 @@ fn the_host_starts_under_its_layer() {
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
@@ -276,6 +277,7 @@ fn launch_with(agent: &str, probe: bool) -> Launched {
             max_message: 1 << 20,
             secret: ratatoskr::browser::Secret::new().unwrap(),
         }),
+        resume: None,
     };
     let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));

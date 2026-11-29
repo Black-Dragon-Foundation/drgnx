@@ -459,7 +459,7 @@ pub(super) async fn anchor(
         .writer
         .write(caller, "agents/step", move |tx| {
             if let Some(t) = &tree {
-                tx.sql().execute("update step set snapshot = ?2 where id = ?1", (id, t))?;
+                norn::write::steps::set_snapshot(tx, id, t)?;
             }
             if let Some(h) = &head_ {
                 norn::write::steps::set_head(tx, id, h)?;
@@ -468,10 +468,7 @@ pub(super) async fn anchor(
                 norn::write::steps::set_history_op(tx, id, op)?;
             }
             if let Some(t) = &turn {
-                tx.sql().execute(
-                    "update step set turn_id = ?2 where session = ?1 and turn_id is null and id <= ?3",
-                    (&sid, t, id),
-                )?;
+                norn::write::steps::set_turn(tx, &sid, t, id)?;
             }
             Ok(())
         })

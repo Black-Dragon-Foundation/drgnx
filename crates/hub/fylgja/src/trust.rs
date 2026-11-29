@@ -13,7 +13,7 @@ use huginn::read::{Limits, read_all};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 /// The newest version of the file this hub reads (`drgnx-trust-folders-version`).
@@ -118,8 +118,12 @@ struct Cached {
     told: bool,
 }
 
-static FILES: LazyLock<Mutex<HashMap<PathBuf, Cached>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The trusted-folder files this hub has read, by path: each as it was when its modification time was last seen (the file
+/// is read again whenever its stamp differs), and whether its problem was told. One per hub.
+#[derive(Default)]
+pub struct Trust {
+    files: Mutex<HashMap<PathBuf, Cached>>,
+}
 
 /// The answer for one folder: whether it is trusted, and the file's problem when it is new since the last answer.
 #[derive(Debug, PartialEq, Eq)]
@@ -130,42 +134,45 @@ pub struct Answer {
 
 /// Whether DIR is inside a folder FILE (the editor's `trusted-folders.eld`) trusts, HOME the user's home.  A missing
 /// file trusts nothing and says nothing; any other problem is in `problem` once per change of the file.
-pub fn trusts(file: &Path, home: &Path, dir: &Path) -> Answer {
-    let stamp = std::fs::metadata(file).and_then(|m| m.modified()).ok();
-    let mut files = saman::lock(&FILES);
-    let fresh = files.get(file).is_some_and(|c| c.stamp == stamp);
-    if !fresh {
-        let read = match std::fs::read(file) {
-            Ok(bytes) => Trusted::parse(&bytes, home),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Trusted::default()),
-            Err(e) => Err(villa::Error::io(format!("cannot be read: {e}"))),
-        };
-        files.insert(
-            file.to_path_buf(),
-            Cached {
-                stamp,
-                read,
-                told: false,
-            },
-        );
-    }
-    let Some(cached) = files.get_mut(file) else {
-        return Answer {
-            trusted: false,
-            problem: None,
-        };
-    };
-    match &cached.read {
-        Ok(t) => Answer {
-            trusted: t.trusts(dir),
-            problem: None,
-        },
-        Err(why) => {
-            let problem = (!cached.told).then(|| format!("{} {}", file.display(), why.message()));
-            cached.told = true;
-            Answer {
+impl Trust {
+    pub fn trusts(&self, file: &Path, home: &Path, dir: &Path) -> Answer {
+        let stamp = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+        let mut files = saman::lock(&self.files);
+        let fresh = files.get(file).is_some_and(|c| c.stamp == stamp);
+        if !fresh {
+            let read = match std::fs::read(file) {
+                Ok(bytes) => Trusted::parse(&bytes, home),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Trusted::default()),
+                Err(e) => Err(villa::Error::io(format!("cannot be read: {e}"))),
+            };
+            files.insert(
+                file.to_path_buf(),
+                Cached {
+                    stamp,
+                    read,
+                    told: false,
+                },
+            );
+        }
+        let Some(cached) = files.get_mut(file) else {
+            return Answer {
                 trusted: false,
-                problem,
+                problem: None,
+            };
+        };
+        match &cached.read {
+            Ok(t) => Answer {
+                trusted: t.trusts(dir),
+                problem: None,
+            },
+            Err(why) => {
+                let problem =
+                    (!cached.told).then(|| format!("{} {}", file.display(), why.message()));
+                cached.told = true;
+                Answer {
+                    trusted: false,
+                    problem,
+                }
             }
         }
     }
@@ -255,6 +262,7 @@ mod tests {
     #[test]
     fn a_file_the_hub_cannot_use_trusts_nothing_and_says_so_once() {
         let (d, home, proj) = dirs();
+        let hub = Trust::default();
         for (text, why) in [
             ("(:version 2 :folders", "does not read"),
             ("(:version 9 :folders (\"/x/\"))", "newer"),
@@ -263,7 +271,7 @@ mod tests {
             ("(:version 2 :folders ()) (:version 2)", "more than one"),
         ] {
             let f = file(d.path(), text);
-            let a = trusts(&f, &home, &proj);
+            let a = hub.trusts(&f, &home, &proj);
             assert!(!a.trusted, "{text}");
             assert!(
                 a.problem.as_deref().is_some_and(|p| p.contains(why)),
@@ -271,7 +279,7 @@ mod tests {
             );
             // told once for this state of the file
             assert_eq!(
-                trusts(&f, &home, &proj),
+                hub.trusts(&f, &home, &proj),
                 Answer {
                     trusted: false,
                     problem: None
@@ -281,7 +289,7 @@ mod tests {
         // no file: nothing trusted, nothing said
         let none = d.path().join("none.eld");
         assert_eq!(
-            trusts(&none, &home, &proj),
+            hub.trusts(&none, &home, &proj),
             Answer {
                 trusted: false,
                 problem: None
@@ -293,7 +301,8 @@ mod tests {
     fn the_file_is_read_again_when_it_changes() {
         let (d, home, proj) = dirs();
         let f = file(d.path(), "(:version 2 :folders ())");
-        assert!(!trusts(&f, &home, &proj).trusted);
+        let hub = Trust::default();
+        assert!(!hub.trusts(&f, &home, &proj).trusted);
         eitri::fs::write(
             &f,
             format!("(:version 2 :folders (\"{}/\"))", proj.display()),
@@ -306,6 +315,6 @@ mod tests {
             .unwrap()
             .set_modified(later)
             .unwrap();
-        assert!(trusts(&f, &home, &proj).trusted);
+        assert!(hub.trusts(&f, &home, &proj).trusted);
     }
 }

@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::{ChildStdin, ChildStdout, Command};
@@ -101,10 +101,6 @@ pub struct PassFd {
 /// How many spawns were tried again because a target number changed hands (`child_fds`); for the test.
 static GUARD_RETRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// The files no child may be given as a [`PassFd`] (the hub's listening sockets: call 14's invariant), by device and
-/// inode; [`never_pass`] adds one.  Checked in debug builds.
-static NEVER_PASS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
-
 /// The device and inode of FD's file.
 #[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
 fn file_id(fd: RawFd) -> Option<(u64, u64)> {
@@ -118,11 +114,22 @@ fn file_id(fd: RawFd) -> Option<(u64, u64)> {
     Some((st.st_dev as u64, st.st_ino as u64))
 }
 
-/// FD (a hub's listening socket) is never passed to a child: a spawn that tries panics in debug builds.
-pub fn never_pass(fd: &impl AsRawFd) {
-    if let Some(id) = file_id(fd.as_raw_fd()) {
-        saman::lock(&NEVER_PASS).push(id);
-    }
+/// Whether FD is a listening socket, asked of the kernel (`SO_ACCEPTCONN`): no child is given one as a [`PassFd`] (the
+/// hub's sockets: call 14's invariant). Checked in debug builds, with nothing kept to register.
+fn is_listening(fd: RawFd) -> bool {
+    let mut on: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: getsockopt writes one int into a buffer of that size
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ACCEPTCONN,
+            (&raw mut on).cast(),
+            &mut len,
+        )
+    };
+    rc == 0 && on != 0
 }
 
 /// Bytes of stderr kept: enough for [`STDERR_TAIL_CHARS`] characters of up to four bytes each.
@@ -213,7 +220,8 @@ struct Job {
     reply: oneshot::Sender<io::Result<Child>>,
 }
 
-static SPAWNER: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
+/// The `draugr-spawner` thread's queue, set once when the thread starts (none when it could not start).
+static SPAWNER: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
 
 /// Held by a test to stall the spawner thread before it starts the next job.
 #[cfg(test)]
@@ -221,26 +229,26 @@ static SPAWNER_STALL: Mutex<()> = Mutex::new(());
 
 /// The `draugr-spawner` thread's queue, starting the thread on first use. The thread never exits.
 fn spawner() -> io::Result<mpsc::Sender<Job>> {
-    let mut slot = saman::lock(&SPAWNER);
-    if let Some(tx) = &*slot {
-        return Ok(tx.clone());
-    }
-    let (tx, rx) = mpsc::channel::<Job>();
-    saman::spawn_thread("draugr-spawner", move || {
-        for job in rx {
-            // a test holds this to keep the spawner from starting a job it has queued
-            #[cfg(test)]
-            drop(saman::lock(&SPAWNER_STALL));
-            let _rt = job.runtime.enter();
-            if let Err(Ok(child)) = job.reply.send(start(job.spec)) {
-                // The caller stopped waiting: nobody owns this child, so its group ends now.
-                kill_cancelled(-child.pid);
-            }
-        }
-    })
-    .map_err(|e| io::Error::other(e.to_string()))?;
-    *slot = Some(tx.clone());
-    Ok(tx)
+    SPAWNER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Job>();
+            saman::spawn_thread("draugr-spawner", move || {
+                for job in rx {
+                    // a test holds this to keep the spawner from starting a job it has queued
+                    #[cfg(test)]
+                    drop(saman::lock(&SPAWNER_STALL));
+                    let _rt = job.runtime.enter();
+                    if let Err(Ok(child)) = job.reply.send(start(job.spec)) {
+                        // The caller stopped waiting: nobody owns this child, so its group ends now.
+                        kill_cancelled(-child.pid);
+                    }
+                }
+            })
+            .ok()
+            .map(|_| tx)
+        })
+        .clone()
+        .ok_or_else(|| io::Error::other("the draugr-spawner thread could not start"))
 }
 
 /// SIGKILL to `target`, the process group of a child whose caller stopped waiting (`start` made the child a group
@@ -315,11 +323,8 @@ fn launch<C>(
         ));
     }
     if cfg!(debug_assertions) {
-        let never = saman::lock(&NEVER_PASS);
         debug_assert!(
-            spec.pass_fds
-                .iter()
-                .all(|p| file_id(p.fd.as_raw_fd()).is_none_or(|id| !never.contains(&id))),
+            !spec.pass_fds.iter().any(|p| is_listening(p.fd.as_raw_fd())),
             "a hub's listening socket was passed to a child"
         );
     }
@@ -716,11 +721,9 @@ mod tests {
     #[should_panic(expected = "a hub's listening socket was passed to a child")]
     fn a_hubs_listening_socket_is_never_passed() {
         saman::block_on_current(async {
-            // kept open for the test binary's life, so its inode is never another file's
-            let (sock, _) = std::os::unix::net::UnixStream::pair().unwrap();
-            never_pass(&sock);
+            let dir = tempfile::tempdir().unwrap();
+            let sock = std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap();
             let fd = Arc::new(OwnedFd::from(sock.try_clone().unwrap()));
-            std::mem::forget(sock);
             let mut spec = sh("exit 0", true);
             spec.pass_fds.push(pass(&fd, 3));
             assert!(spawn(spec).await.is_err());

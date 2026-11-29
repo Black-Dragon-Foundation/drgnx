@@ -91,7 +91,6 @@ fn backups_report_as_register_items_with_their_sizes() {
     fx.records_backup("2026-11-20", 5 * DAY);
     fx.records_backup("2026-11-21-2", 4 * DAY);
     fx.nightly("20261120", 5 * DAY);
-    put(&fx.backup.join("work-pre7-1700000000.db"), 100);
     put(&fx.backup.join("notes.txt"), 100);
     let mut items = fx.source().items(now()).unwrap();
     items.sort_by(|a, b| a.id.cmp(&b.id));
@@ -103,7 +102,7 @@ fn backups_report_as_register_items_with_their_sizes() {
             "records-backup/2026-11-21-2",
             "store-backup/work-20261120.db"
         ],
-        "the pre-migration copy and other files are not the source's"
+        "other files are not the source's"
     );
     assert_eq!(items[0].kind, ItemKind::RecordsBackup);
     assert_eq!(items[2].kind, ItemKind::StoreBackup);

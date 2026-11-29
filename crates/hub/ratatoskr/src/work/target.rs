@@ -23,15 +23,7 @@ pub async fn target_set(
                 else {
                     return Ok(false);
                 };
-                urdr::graph::entity::update(
-                    tx,
-                    e.n,
-                    None,
-                    urdr::graph::entity::Changes {
-                        data_patch: Some(serde_json::json!({ "target_at": at })),
-                        ..Default::default()
-                    },
-                )?;
+                norn::recorded::mark(tx, e.n, serde_json::json!({ "target_at": at }))?;
                 Ok(true)
             },
         )

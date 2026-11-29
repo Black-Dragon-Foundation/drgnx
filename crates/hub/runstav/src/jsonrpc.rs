@@ -155,7 +155,14 @@ pub fn parse(line: &str) -> Result<Message, ErrorObject> {
 /// or by [`Pending::expire`], never both.
 #[derive(Debug)]
 pub struct Pending<T> {
-    map: HashMap<Id, (Instant, T)>,
+    map: HashMap<Id, Due<T>>,
+}
+
+/// A request in flight: its value and the time it is given up.
+#[derive(Debug)]
+struct Due<T> {
+    deadline: Instant,
+    value: T,
 }
 
 impl<T> Default for Pending<T> {
@@ -176,13 +183,13 @@ impl<T> Pending<T> {
         if self.map.contains_key(&id) {
             return Err(value);
         }
-        self.map.insert(id, (deadline, value));
+        self.map.insert(id, Due { deadline, value });
         Ok(())
     }
 
     /// The entry for ID, removed; `None` when it was resolved, expired or never there.
     pub fn resolve(&mut self, id: &Id) -> Option<T> {
-        self.map.remove(id).map(|(_, v)| v)
+        self.map.remove(id).map(|d| d.value)
     }
 
     /// Every entry whose deadline is at or before NOW, removed.
@@ -190,11 +197,11 @@ impl<T> Pending<T> {
         let due: Vec<Id> = self
             .map
             .iter()
-            .filter(|(_, (d, _))| *d <= now)
+            .filter(|(_, d)| d.deadline <= now)
             .map(|(i, _)| i.clone())
             .collect();
         due.into_iter()
-            .filter_map(|i| self.map.remove(&i).map(|(_, v)| (i, v)))
+            .filter_map(|i| self.map.remove(&i).map(|d| (i, d.value)))
             .collect()
     }
 

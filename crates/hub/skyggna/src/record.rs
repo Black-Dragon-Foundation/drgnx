@@ -1082,14 +1082,21 @@ impl Records {
                 gone.push(m.id.clone());
             }
         }
+        let files: Vec<PathBuf> = gone
+            .iter()
+            .flat_map(|id| ["drun", "drun.idx", "json"].map(|ext| self.file(id, ext)))
+            .collect();
+        annall::done(
+            crate::clock::blocking(move || {
+                for f in files {
+                    annall::done(std::fs::remove_file(f), "std::fs::remove_file");
+                }
+            })
+            .await,
+            "the runs' files removed",
+        );
         for id in &gone {
             let meta = all.iter().find(|m| &m.id == id);
-            for ext in ["drun", "drun.idx", "json"] {
-                annall::done(
-                    std::fs::remove_file(self.file(id, ext)),
-                    "std::fs::remove_file",
-                );
-            }
             if let Some(s) = meta.and_then(|m| m.snapshot.as_ref()) {
                 annall::done(
                     crate::timeline::snapshot::drop_kept(

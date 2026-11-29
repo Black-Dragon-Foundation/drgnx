@@ -173,6 +173,11 @@ struct Tapped {
     chunks: usize,
 }
 
+/// When a provider's missing keys were last named: a throttle on the event, not a cache of anything.
+struct Told {
+    at: Instant,
+}
+
 /// The gateway: what every listener of one hub shares.
 pub struct Gateway {
     registry: Arc<dyn Registry>,
@@ -182,7 +187,7 @@ pub struct Gateway {
     events: mpsc::UnboundedSender<GatewayEvent>,
     upstream: Upstream,
     /// Provider id → when [`GatewayEvent::NeedKeys`] last named it.
-    told: Mutex<HashMap<String, Instant>>,
+    told: Mutex<HashMap<String, Told>>,
     /// Request body bytes taken, and provider body bytes passed on, since start ([`Gateway::traffic`]).
     bytes_in: AtomicU64,
     bytes_out: Arc<AtomicU64>,
@@ -693,11 +698,11 @@ impl Gateway {
             let mut told = saman::lock(&self.told);
             if told
                 .get(id)
-                .is_some_and(|at| now.duration_since(*at) < NEED_KEYS_EVERY)
+                .is_some_and(|t| now.duration_since(t.at) < NEED_KEYS_EVERY)
             {
                 return;
             }
-            told.insert(id.to_owned(), now);
+            told.insert(id.to_owned(), Told { at: now });
         }
         self.emit(GatewayEvent::NeedKeys {
             providers: vec![id.to_owned()],

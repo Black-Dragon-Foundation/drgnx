@@ -109,7 +109,11 @@ pub async fn run(args: ServeArgs) -> Exit {
     }
     // the hub's folder by its true name, found once: what it makes under it (forks' trees, plugins) is then named
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
-    let hub_dir = std::fs::canonicalize(&hub_dir).unwrap_or(hub_dir);
+    let true_hub_dir = hub_dir.clone();
+    let hub_dir = match crate::clock::blocking(move || std::fs::canonicalize(true_hub_dir)).await {
+        Ok(Ok(real)) => real,
+        _ => hub_dir,
+    };
     let _log = match log::init(&log_dir) {
         Ok(g) => g,
         Err(e) => {
@@ -197,7 +201,7 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
-    let work_db = match WorkDb::spawn(paths::data_dir(&env).join("work.db")) {
+    let work_db = match WorkDb::spawn(paths::data_dir(&env).join(urdr::graph::WORK_DB)) {
         Ok(w) => w,
         Err(e) => {
             tracing::error!("cannot start: no work.db reader: {e}");
@@ -561,7 +565,9 @@ pub async fn run(args: ServeArgs) -> Exit {
         tracing::info!(ms = began.elapsed().as_millis() as u64, "stopping: {what}");
     };
     // a nightly copy running (or checked) is interrupted, its partial file removed: the stop never waits for one
-    urdr::graph::backup::interrupt_all();
+    if let Some(g) = front.tools.graph() {
+        g.pool.copies().interrupt_all();
+    }
     // the hub's own sessions end with it (their rows, transcripts and queues stay for the next start)
     front.core.agents.shutdown().await;
     stage("the sessions ended");
@@ -930,11 +936,16 @@ async fn open_store(
 > {
     let data = paths::data_dir(env);
     // made 0700 when missing; one that is there (perhaps a link the user made) is used as it is
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&data)
-        .map_err(|e| format!("{}: {e}", data.display()))?;
+    let made = data.clone();
+    crate::clock::blocking(move || {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(made)
+    })
+    .await
+    .map_err(|e| format!("{}: {e}", data.display()))?
+    .map_err(|e| format!("{}: {e}", data.display()))?;
     let home = env
         .vars
         .get(stig::HOME_VAR)
@@ -942,7 +953,7 @@ async fn open_store(
         .map(PathBuf::from)
         .ok_or("HOME is not set to an absolute path: the personal-notes deny-list needs it")?;
     let config = paths::config_dir(env);
-    let path = data.join("work.db");
+    let path = data.join(urdr::graph::WORK_DB);
     crate::backup_timer::seed(&data.join("backup"));
     let mut guard = urdr::graph::guard::Guard::default();
     norn::grants::register(&mut guard);
@@ -1248,8 +1259,6 @@ fn bind(socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", socket.display())))?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", socket.display())))?;
-    // close-on-exec, and never a child's (call 14)
-    draugr::spawn::never_pass(&listener);
     Ok((listener, cap))
 }
 

@@ -14,3 +14,14 @@ thread_local! {
 pub fn leak() -> &'static str {
     Box::leak(String::new().into_boxed_str())
 }
+
+pub fn leak_method() -> &'static [u8] {
+    Vec::<u8>::new().leak()
+}
+
+/// A lock around `()` orders threads and holds no data: not state.
+pub static FENCE: RwLock<()> = RwLock::new(());
+
+/// A static of a test build is test code.
+#[cfg(test)]
+static TEST_ONLY: Mutex<Vec<u8>> = Mutex::new(Vec::new());

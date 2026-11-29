@@ -406,6 +406,7 @@ fn lock_files_are_written_bound_or_refused() {
         net: crate::NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let mut plan = browser_plan(vec![]);
     let etc = PathBuf::from("/etc/codex/requirements.toml");
@@ -475,6 +476,7 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
         net: crate::NetCell::ProviderOnly,
         sockets: vec![key.clone()],
         browser: None,
+        resume: None,
     };
     let plan = browser_plan(vec![]);
     let scratch = crate::scratch_dir(&env, "S4").unwrap();
@@ -581,6 +583,7 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
         net: crate::NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let scratch = crate::scratch_dir(&env, "S5").unwrap();
     let built = session_spec(
@@ -637,6 +640,7 @@ fn browser_spec_shape() {
         net: crate::NetCell::ProviderOnly,
         sockets: vec![],
         browser: Some(b),
+        resume: None,
     };
     // an editor's endpoint and a display are dropped
     let plan = browser_plan(vec![
@@ -931,30 +935,33 @@ fn past_fixture(fx: &Fx, sid: &str) -> (PathBuf, PathBuf, SessionShape, PathBuf)
         net: crate::NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let scratch = fx.p(&format!("t/{sid}"));
     fs::create_dir_all(&scratch).unwrap();
     (dir, project, shape, scratch)
 }
 
-fn grant_past(sid: &str, dir: &Path, file: PathBuf, route: runstav::methods::past::PastRoute) {
-    crate::put_grant(
-        sid,
-        crate::Grant {
-            provider: minni::Provider::Claude,
-            root: dir.to_path_buf(),
-            file,
-            route,
-        },
-    );
+fn grant_past(
+    shape: &mut SessionShape,
+    dir: &Path,
+    file: PathBuf,
+    route: runstav::methods::past::PastRoute,
+) {
+    shape.resume = Some(crate::Grant {
+        provider: minni::Provider::Claude,
+        root: dir.to_path_buf(),
+        file,
+        route,
+    });
 }
 
 #[test]
 fn a_resume_on_the_original_binds_that_one_file_and_nothing_beside_it() {
     let fx = Fx::new();
-    let (dir, project, shape, scratch) = past_fixture(&fx, "P1");
+    let (dir, project, mut shape, scratch) = past_fixture(&fx, "P1");
     grant_past(
-        "P1",
+        &mut shape,
         &dir,
         project.join("A.jsonl"),
         runstav::methods::past::PastRoute::Original,
@@ -984,9 +991,9 @@ fn a_resume_on_the_original_binds_that_one_file_and_nothing_beside_it() {
 #[test]
 fn a_resume_on_a_copy_writes_only_the_jails_own_folder() {
     let fx = Fx::new();
-    let (dir, project, shape, scratch) = past_fixture(&fx, "P2");
+    let (dir, project, mut shape, scratch) = past_fixture(&fx, "P2");
     grant_past(
-        "P2",
+        &mut shape,
         &dir,
         project.join("A.jsonl"),
         runstav::methods::past::PastRoute::Copy,
@@ -1038,7 +1045,7 @@ fn a_resume_on_a_copy_writes_only_the_jails_own_folder() {
     );
     // a copy needs the namespace's bind: elsewhere it is refused, never a grant of the real file
     grant_past(
-        "P2",
+        &mut shape,
         &dir,
         project.join("A.jsonl"),
         runstav::methods::past::PastRoute::Copy,
@@ -1049,11 +1056,11 @@ fn a_resume_on_a_copy_writes_only_the_jails_own_folder() {
 #[test]
 fn a_link_or_a_file_outside_the_clis_folder_is_never_granted() {
     let fx = Fx::new();
-    let (dir, project, shape, scratch) = past_fixture(&fx, "P3");
+    let (dir, project, mut shape, scratch) = past_fixture(&fx, "P3");
     let link = project.join("L.jsonl");
     std::os::unix::fs::symlink(fx.p("home/proj"), &link).unwrap();
     grant_past(
-        "P3",
+        &mut shape,
         &dir,
         link,
         runstav::methods::past::PastRoute::Original,
@@ -1061,14 +1068,14 @@ fn a_link_or_a_file_outside_the_clis_folder_is_never_granted() {
     assert!(login_grants(&dir, &shape, &scratch, Target::LinuxBwrap).is_err());
     eitri::fs::write(fx.p("home/proj/x.jsonl"), "{}\n").unwrap();
     grant_past(
-        "P3",
+        &mut shape,
         &dir,
         fx.p("home/proj/x.jsonl"),
         runstav::methods::past::PastRoute::Original,
     );
     assert!(login_grants(&dir, &shape, &scratch, Target::LinuxBwrap).is_err());
     grant_past(
-        "P3",
+        &mut shape,
         &dir,
         project
             .join("../")
@@ -1086,9 +1093,9 @@ fn a_link_or_a_file_outside_the_clis_folder_is_never_granted() {
 #[ignore = "bwrap: run in podman with ctr.sh --sandbox"]
 fn the_original_route_reaches_that_one_file_in_a_real_jail() {
     let fx = Fx::new();
-    let (dir, project, shape, scratch) = past_fixture(&fx, "P4");
+    let (dir, project, mut shape, scratch) = past_fixture(&fx, "P4");
     grant_past(
-        "P4",
+        &mut shape,
         &dir,
         project.join("A.jsonl"),
         runstav::methods::past::PastRoute::Original,

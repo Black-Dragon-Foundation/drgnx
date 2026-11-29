@@ -12,6 +12,7 @@ use crate::dispatch::Caller;
 use crate::host::Host;
 use crate::runner::plan::{self, Plan};
 use crate::runner::{internal, invalid, now};
+use norn::recorded::{self, Record};
 use norn::store::{CoordError, Tx, WTx};
 use runstav::methods::plans::{
     ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk, PlanStep, PlanTask, PlanView,
@@ -22,8 +23,7 @@ use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
-use urdr::graph::link;
+use urdr::graph::entity::{self, Changes, Ent, Origin};
 use urdr::graph::schema::SENTINEL;
 
 fn refuse(msg: impl ToString) -> Error {
@@ -875,6 +875,7 @@ async fn granted_done(
         Scope::Anyone => None,
     };
     let at = now();
+    let closes = f.tools().closes().clone();
     f.writer()
         .db
         .read(move |conn| {
@@ -906,7 +907,8 @@ async fn granted_done(
                 let Some(t) = task_by_number(conn, plan.n, number)? else {
                     return Ok(false);
                 };
-                if !norn::grants::may_write_task(conn, &caller, t.n, &["status.done"], at)? {
+                if !norn::grants::may_write_task(conn, &caller, &closes, t.n, &["status.done"], at)?
+                {
                     return Ok(false);
                 }
             }
@@ -1167,15 +1169,7 @@ pub async fn record_conclusion_fallback(
                 let id = format!("decision:{n}");
                 if let Some(e) = entity::by_id(tx.sql(), &id)? {
                     let patch = json!({"origin": "from-text", "session": sid, "sources": sources});
-                    entity::update(
-                        tx,
-                        e.n,
-                        None,
-                        Changes {
-                            data_patch: Some(patch),
-                            ..Changes::default()
-                        },
-                    )?;
+                    recorded::mark(tx, e.n, patch)?;
                 }
                 return Ok(Some(id));
             }
@@ -1184,31 +1178,21 @@ pub async fn record_conclusion_fallback(
             if let Some(s) = sources {
                 data["sources"] = s;
             }
-            let note = entity::create(
+            let note = recorded::create(
                 tx,
-                EntityNew {
+                Record {
                     id: id.clone(),
                     kind: "note".into(),
                     project: task_ent.project,
                     title: Some(runstav::text::one_line(&block.text, 80, false)),
                     status: None,
                     body: Some(block.text.clone()),
-                    priority: None,
-                    assignee: None,
                     data,
                     origin: Origin::Recorded,
                     source: None,
                 },
             )?;
-            link::add(
-                tx,
-                note.n,
-                "about",
-                task_ent.n,
-                None,
-                Origin::Recorded,
-                None,
-            )?;
+            recorded::link(tx, note.n, "about", task_ent.n, Origin::Recorded, None)?;
             Ok(Some(id))
         })
         .await;
@@ -1283,17 +1267,15 @@ pub fn link_commits_in(
             continue;
         }
         let project = tx.meta().project;
-        let c = entity::create(
+        let c = recorded::create(
             tx,
-            EntityNew {
+            Record {
                 id: id.clone(),
                 kind: "commit".into(),
                 project,
                 title: Some(subject.clone()),
                 status: None,
                 body: None,
-                priority: None,
-                assignee: None,
                 data: {
                     let mut d =
                         json!({"sha": sha, "repo": repo.to_string_lossy(), "session": session});
@@ -1317,7 +1299,7 @@ pub fn link_commits_in(
             rows.collect::<Result<_, _>>()?
         };
         for d in open {
-            link::add(tx, c.n, "implements", d, None, Origin::Recorded, None)?;
+            recorded::link(tx, c.n, "implements", d, Origin::Recorded, None)?;
         }
         made.push(id);
     }
