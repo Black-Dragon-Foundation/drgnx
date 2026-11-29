@@ -4632,7 +4632,11 @@ store's own connection (no cache; a measurement would have to ask for a write-th
 - **The one writer** (`job/store.rs`): `Store::apply(id, event)` reads the job, runs the transition and writes the job,
   its `job_event` row (the phase history) and what an end causes to the jobs held for it (a need that ended without
   passing ends its consumer as infra) in one transaction; an event the phase can't take is refused and nothing is
-  written. `submit` refuses a need the store doesn't hold (never read as met). An ended job stays in the table
+  written. Every commit of the store ends in one place, `publish::commit` (`job/publish.rs`): the store's durable
+  version goes up by one, the commit's own version-carrying rows (a command's kept outcome) are written in the same
+  transaction, and after the commit the one `Change {store, instance_id, version, entities}` is queued for the bus
+  (`Store::take_changes`); no other site bumps the version or publishes a change. A runner's health is its own row
+  (`runner_health`), never a `kv` key. `submit` refuses a need the store doesn't hold (never read as met). An ended job stays in the table
   (`prune` drops those older than `jobs.ended-days`), so a consumer submitted later reads its end.
 - **Durability** (data-flow design §8.1: an outward effect never runs before its commit is durable): the store's own
   connection is WAL with `synchronous = NORMAL`, so the file is whole after any crash and a power loss may drop only
@@ -4727,7 +4731,25 @@ leaves that state as it is, and nothing is placed there until the runner's next 
 its attempts detached for the grace, redialed like an unreachable one (`a_mac_on_battery_that_goes_quiet_is_sleeping`,
 `a_mac_on_mains_that_goes_quiet_is_unreachable`).
 
-**The local runner** (`runners/local.rs`, Calls 6 and 7): `Admission::Live` on Linux, `forseti::admit` over
+**This machine as a runner** (`runners/here.rs`): the hub's own machine is a runner like any other, named `local`: a
+`sleipnir::serve::run_on` thread of the hub's process on one end of a socket pair, and the queue's session (`Session::
+start(LOCAL)`) on the other, added with `add_runner`. It is the last row of the registry's list (the same record
+type as any runner, `local_record()`); its `hello` carries the hub's own `boot_id`, so its candidate is `local: true`.
+A supervisor restarts the thread when `run_on` returns (after `Redial::delay(n)`, through `crate::clock`) and the new
+`hello` reattaches what ran. The bundle `serve` runs from is installed from `Hooks.bundles`; its platform comes from
+`Hooks.platform` (the machine's own, `platform::native`; a test's, `exec::fake_platform(&[features])`). Its probe
+`features` are what this machine has: whether it has podman is read from them (`Queue::local_podman`, none until the
+probe is `Ready`, then a wait as `Transient`), never from a probe of the hub's own. The switches (`battery_ok`,
+`heavy_until`, `max_job_mib`) are sent as a `rules` frame at its `hello` and on each change.
+
+**Which jobs may be placed where** (`queue/place.rs`): a job of an in-place kind (a session's, a sealed one, a keyed
+one, a progress-watched one, a user's server; `ExecSpec::in_place()` sets `JobSpec.local_only`) has the `Site::Local`
+candidate only, and is launched by the job layer here; every other job, stages and builds among them, has runner
+candidates only, `local` among them, so a stage never runs as `Site::Local` and an in-place job is never offered to a
+runner. A job in no registered project stays on `local`. The two never share a candidate list. A job layer submits its
+start as a typed `Ask` (`exec/ask.rs`): placement, keys, machine and lane are fields of it, never a JSON round trip.
+
+**The old in-place admission** (`runners/local.rs`, Calls 6 and 7): `Admission::Live` on Linux, `forseti::admit` over
 `sleipnir::linux::probe` under the `workstation` profile, with a reservation per admitted job in the reservation
 protocol (scheduler `drgnx-hub`, under the admission lock, removed when it ends); `Admission::Fixed(n)` admits by count,
 a macOS hub's `Limits::fixed_slots(4)`, and what a probe that can't read the machine falls back to (one warning). The

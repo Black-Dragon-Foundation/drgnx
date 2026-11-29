@@ -67,8 +67,11 @@ there sets `tmp = "disk"`: `/tmp` is then a folder of the job's own on the runne
 
 A stage goes to any machine its project's send mode allows. `machine = "NAME"` pins it to the runner NAME (`machine =
 "local"`: this machine): it waits for that runner (while its health check has not passed, say) and never runs
-elsewhere. A stage in a container runs only on a machine with podman: on a hub without podman it goes to a runner, and
-with none it ends at once naming `drgnx doctor`.
+elsewhere. This machine is a runner like the others, named `local`: a stage runs there through the same runner
+program, with the same rows, units and history as on any other. A stage in a container runs only on a machine with
+podman (this machine's own list says whether it has): with none it ends at once naming `drgnx doctor`. Only a
+session's, a sealed, a keyed or a progress-watched job and your servers run on this machine outside a runner; they never
+go to another.
 
 ## Stages on the host
 

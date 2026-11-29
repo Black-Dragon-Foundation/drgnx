@@ -26,7 +26,10 @@ builds for every target, Android's included, and brings no runtime into jobq. It
 `JobSpec` is what a job is and needs. It carries jobq's spec (kind, weight, suite, tree, command, rows selected,
 needs, inputs, features, core and memory ranges, disk, timeout, restartable, `writes_tree`, gate, expect, outputs,
 state locks, pin, lane) plus the runners' fields: `project`, `role`, `trust`, `keys` (names only), `local_only` and
-`writes`. A job is heavy only when it is marked so: `weight: Weight::Heavy`, read by `JobSpec::heavy()`; any other job
+`writes`. `local_only` is the kind pin: set for the in-place kinds (a session's, a sealed, a keyed or a
+progress-watched job, a user's server), it leaves the `Site::Local` candidate alone; every other job, a stage above
+all, is offered to runners only, this machine's own (`local`) among them, so a stage is never `Site::Local`. The
+queue's start is a typed `Ask` (the placement, the keys, the machine and the lane), never JSON. A job is heavy only when it is marked so: `weight: Weight::Heavy`, read by `JobSpec::heavy()`; any other job
 is light. `Derived::io_heavy` marks a job that writes the disk hard (the pack declares it): only such a job waits on
 IO pressure.
 
@@ -60,8 +63,8 @@ admits by count only, for a hub with no Linux probe (macOS). jobq fills `Limits`
 
 **The toolcheck** (`toolcheck`): `Derived::tools` are the programs a job's image must have (its project file's
 `tools`). They are the job's, not its command's: each executor runs the job's final command through
-`toolcheck::argv(tools, argv)`, the hub's own container jobs at launch (`exec::running`) and a runner's in
-`serve::platform::artifacts::prepare`. So a command a units plan put in place of the pack's is checked too, and a
+`toolcheck::argv(tools, argv)`, in `serve::platform::artifacts::prepare` (every stage runs through a runner, this
+machine's own included; the hub's launch of an in-place job has no toolcheck). So a command a units plan put in place of the pack's is checked too, and a
 missing tool ends the job with 127 and `toolcheck: the image has no NAME`
 (`a_runner_stage_whose_image_lacks_a_tool_ends_with_the_toolcheck`).
 
