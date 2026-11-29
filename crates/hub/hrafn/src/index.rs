@@ -78,7 +78,19 @@ pub(crate) fn known_blobs(c: &Connection) -> urdr::Result<HashMap<String, String
     Ok(rows)
 }
 
-fn now_secs() -> i64 {
+/// [`known_blobs`] for the pass: a row whose parse is owed (a save wrote it) has no blob here, so the pass writes it again
+/// with its chunks, symbols and references.
+fn known_parsed(c: &Connection) -> urdr::Result<HashMap<String, String>> {
+    let mut q = c.prepare(
+        "select path, case when owed = 1 then '' else blob end from file where tree = 0",
+    )?;
+    let rows = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<HashMap<String, String>, _>>()?;
+    Ok(rows)
+}
+
+pub(crate) fn now_secs() -> i64 {
     stund::wall()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
@@ -318,6 +330,25 @@ pub async fn langs_stale(store: &CodeStore) -> Result<bool, StoreError> {
 /// The page cache tier 1 writes with, in KiB.
 pub const TIER1_CACHE_KIB: u32 = 64 * 1024;
 
+/// CHANGED in batches of whole files, each at most [`FILE_BATCH`] files and [`BATCH_BYTES`] bytes (a file over the bytes
+/// is a batch of its own), so a transaction stays short.
+fn batches_of<'a, 'b>(changed: &'b [&'a Listed]) -> Vec<&'b [&'a Listed]> {
+    let mut out = Vec::new();
+    let (mut from, mut bytes) = (0, 0usize);
+    for (i, l) in changed.iter().enumerate() {
+        let size = usize::try_from(l.size).unwrap_or(usize::MAX);
+        if i > from && (i - from >= FILE_BATCH || bytes.saturating_add(size) > BATCH_BYTES) {
+            out.push(&changed[from..i]);
+            (from, bytes) = (i, 0);
+        }
+        bytes = bytes.saturating_add(size);
+    }
+    if from < changed.len() {
+        out.push(&changed[from..]);
+    }
+    out
+}
+
 async fn refresh_files(
     store: &CodeStore,
     listed: &[Listed],
@@ -336,7 +367,7 @@ async fn refresh_files(
         .handle()
         .read(move |c| {
             Ok((
-                known_blobs(c)?,
+                known_parsed(c)?,
                 known_flags(c)?,
                 urdr::meta(c, META_CHUNKER)?,
                 urdr::meta(c, META_PARSE)?,
@@ -409,7 +440,7 @@ async fn refresh_files(
             .is_none_or(|d| <[u8; 32]>::from(Sha256::digest(&bytes)) == d);
         same.then_some(bytes)
     };
-    for batch in changed.chunks(FILE_BATCH) {
+    for batch in batches_of(&changed) {
         let mut pending = Vec::with_capacity(batch.len());
         let mut marks: Vec<(String, Cause)> = Vec::new();
         for l in batch {
@@ -439,7 +470,9 @@ async fn refresh_files(
         // one batch of whole files; a reused pair swept since it was looked up refuses it: that file is read and
         // chunked after all, and the batch applied again
         loop {
-            let mut changes = base_changes(&pending, rebuild, &stamps);
+            // a row a save wrote after this pass listed the tree is the save's
+            let mut changes = vec![Change::Guard { mark: pass.mark }];
+            changes.extend(base_changes(&pending, rebuild, &stamps));
             changes.extend(marks.iter().map(|(p, cause)| Change::Dirty {
                 path: p.clone(),
                 cause: *cause,
@@ -447,6 +480,7 @@ async fn refresh_files(
             }));
             let missed = match store.apply(changes).await? {
                 Applied::Published { .. } => {
+                    out.batches += 1;
                     out.files_changed += pending.len() as u32;
                     out.chunks_written += pending
                         .iter()
@@ -517,7 +551,6 @@ async fn refresh_files(
             value: h,
         });
     }
-    last.push(Change::MergeNgrams);
     last.push(Change::EndPass { served, pass: p });
     store.apply(last).await?.outcomes()?;
     for cache in caches {

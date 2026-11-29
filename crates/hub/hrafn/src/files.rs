@@ -135,6 +135,12 @@ pub struct Listed {
 pub trait Git {
     /// Tracked files and untracked files that are not ignored; never a nested repository (see `nested`).
     fn ls_files(&self, root: &Path) -> io::Result<Vec<String>>;
+    /// The subset of `paths` that [`ls_files`](Self::ls_files) lists (tracked, or untracked and not ignored): what a save
+    /// of a path no row names asks, without listing the tree.
+    fn present(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
+        let all: HashSet<String> = self.ls_files(root)?.into_iter().collect();
+        Ok(paths.iter().filter(|p| all.contains(*p)).cloned().collect())
+    }
     /// The files git ignores, sorted (what an exact query that includes ignored files reads besides the snapshot).
     fn ignored(&self, root: &Path) -> io::Result<Vec<String>>;
     /// The git blob id of each path's working-tree content (so an uncommitted edit changes it).
@@ -359,6 +365,30 @@ pub(crate) mod cli {
             Ok(all)
         }
 
+        fn present(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
+            if paths.is_empty() {
+                return Ok(vec![]);
+            }
+            // literal pathspecs: a name with a glob character is that name
+            let mut args = vec![
+                "--literal-pathspecs",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+            ];
+            args.extend(["--exclude-standard", "--"]);
+            args.extend(paths.iter().map(String::as_str));
+            let out = run(root, &args, vec![])?;
+            let mut found: Vec<String> = nul_list(&out)
+                .into_iter()
+                .filter(|p| !p.ends_with('/'))
+                .collect();
+            found.sort();
+            found.dedup();
+            Ok(found)
+        }
+
         fn ignored(&self, root: &Path) -> io::Result<Vec<String>> {
             ignored_files(root)
         }
@@ -562,10 +592,25 @@ pub enum Caller {
 /// out unless the query includes ignored files; a secret-looking name is out for an agent whatever it asks, and for the
 /// user unless the query includes ignored files.
 pub fn visible_name(path: &str, include_ignored: bool, caller: Caller) -> bool {
-    if sensitive_name(path) {
+    visible_flags(name_flags(path), include_ignored, caller)
+}
+
+/// The path's name looks like a secret.
+pub(crate) const NAME_SENSITIVE: u8 = 1;
+/// The path has a component that starts with a dot.
+pub(crate) const NAME_DOT: u8 = 2;
+
+/// The bits of PATH's name that [`visible_name`] reads (a snapshot keeps them per file, so a scan does not look at names).
+pub(crate) fn name_flags(path: &str) -> u8 {
+    u8::from(sensitive_name(path)) * NAME_SENSITIVE + u8::from(dot_path(path)) * NAME_DOT
+}
+
+/// [`visible_name`] from a name's [`name_flags`].
+pub(crate) fn visible_flags(flags: u8, include_ignored: bool, caller: Caller) -> bool {
+    if flags & NAME_SENSITIVE != 0 {
         return include_ignored && caller == Caller::User;
     }
-    include_ignored || !dot_path(path)
+    include_ignored || flags & NAME_DOT == 0
 }
 
 const CREDENTIAL_CODE_EXTS: [&str; 12] = [
@@ -899,6 +944,50 @@ pub(crate) fn listed(path: String, blob: String, bytes: &[u8], embed: bool) -> L
 /// The listed row of a file listed unparsed: its BLOB and SIZE.
 pub(crate) fn listed_unparsed(path: String, blob: String, size: u64) -> Listed {
     Read::unparsed(&path, blob, size).row(path, false)
+}
+
+/// The listed rows of FILES (a path and its bytes each), as the listing would give them for files git does not convert:
+/// the rules' verdict, `.gitattributes`' marks and the read's refusals applied, the blob the bytes' own id. None for a
+/// file the listing would leave out or list unparsed (and so a save leaves to the pass). The rules' inputs are read once
+/// for the whole slice.
+pub(crate) fn judge(
+    root: &Path,
+    git: &dyn Git,
+    config: &Config,
+    allow: &dyn Fn(&str) -> bool,
+    files: &[(&str, &[u8])],
+) -> io::Result<Vec<Option<Listed>>> {
+    let mut out: Vec<Option<Listed>> = files.iter().map(|_| None).collect();
+    if config.off || files.is_empty() {
+        return Ok(out);
+    }
+    let root_fd = eitri::open_path(root, eitri::Kind::Dir)
+        .map_err(|e| io::Error::other(format!("project root: {e}")))?;
+    let repo = read_repo_fd(&root_fd)?;
+    let rules = Rules::new(&builtin_rules(), &repo, &config.user, &git.nested(root)?);
+    let mut parse: Vec<(usize, bool)> = Vec::new();
+    for (i, (path, bytes)) in files.iter().enumerate() {
+        if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
+            continue;
+        }
+        if let Admit::Parse { embed } = rules.admit(path, allow) {
+            parse.push((i, embed));
+        }
+    }
+    let names: Vec<String> = parse.iter().map(|(i, _)| files[*i].0.to_string()).collect();
+    let attr: HashSet<String> = git.generated(root, &names)?.into_iter().collect();
+    for (i, embed) in parse {
+        let (path, bytes) = files[i];
+        if !attr.contains(path) {
+            out[i] = Some(listed(
+                path.to_string(),
+                crate::exact::blob_id(bytes),
+                bytes,
+                embed,
+            ));
+        }
+    }
+    Ok(out)
 }
 
 /// What a file's content gives its listed row: everything but the rules' say on vectors.

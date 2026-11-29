@@ -25,7 +25,11 @@ pub(crate) fn put(root: &Path, rel: &str, bytes: &[u8]) {
 
 pub(crate) fn git(root: &Path, args: &[&str]) {
     let o = crate::gitfx::out(root, args);
-    assert!(o.status.success(), "git {args:?}: {}", o.stderr.trim());
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        o.stderr_text().trim()
+    );
 }
 
 /// The git blob id of the file REL as it is on disk now.

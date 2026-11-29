@@ -21,7 +21,11 @@ fn write(root: &Path, rel: &str, bytes: &[u8]) {
 fn commit(root: &Path, msg: &str) {
     for args in [&["add", "-A", "-f"][..], &["commit", "-q", "-m", msg][..]] {
         let o = crate::gitfx::out(root, args);
-        assert!(o.status.success(), "git {args:?}: {}", o.stderr.trim());
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            o.stderr_text().trim()
+        );
     }
 }
 

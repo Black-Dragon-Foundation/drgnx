@@ -298,7 +298,12 @@ pub(crate) fn dirty_causes(c: &Connection) -> urdr::Result<(HashMap<String, Caus
 /// The end of a pass that served the dirty rows up to stamp SERVED, inside its last transaction: those rows go, and the
 /// pass is `Idle`, unless a change came while it ran (a `Due` newer than the pass stays).
 pub(crate) fn end_pass(c: &Connection, served: i64, pass: &Pass) -> urdr::Result<()> {
-    c.execute("delete from dirty where seq <= ?1", [served])?;
+    // a path whose parse is still owed (a save wrote its row after the pass listed it) stays dirty for the next pass
+    c.execute(
+        "delete from dirty where seq <= ?1
+           and path not in (select path from file where tree = 0 and owed = 1)",
+        [served],
+    )?;
     let next = match read_state(c)? {
         s @ IndexState::Due { at, .. } if at > pass.at => s,
         _ => IndexState::Idle,

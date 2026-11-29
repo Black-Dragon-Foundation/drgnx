@@ -1272,6 +1272,13 @@ impl Hub {
             out.lag_line
                 .push_str(&format!("; pending: {newer} chunks newer than the vectors"));
         }
+        // a saved file's chunks, symbols and references come with the next pass: the exact modes see it, these not yet
+        let owed = p.store().owed_paths().await.map_err(internal)?.len();
+        if owed > 0 {
+            out.lag_line.push_str(&format!(
+                "; pending: {owed} saved files not parsed yet (their symbols and chunks come with the next pass)"
+            ));
+        }
         // clients print the label, not the 64 hex characters
         if let Some(hex) = &a.model
             && let Some(label) = Fingerprint::parse(hex).and_then(|fp| labels.get(&fp))
