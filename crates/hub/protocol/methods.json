@@ -3787,30 +3787,6 @@
       "data": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
-        "description": "The event `plugin`: a plugin's state changed.",
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "state": {
-            "description": "A [`PluginState`], or `removed` when its folder is gone.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "state"
-        ],
-        "title": "PluginChanged",
-        "type": "object"
-      },
-      "doc": "a plugin's state changed (installed, approved, changed on disk, disabled, broken or removed): its name and new state",
-      "name": "plugin"
-    },
-    {
-      "data": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
         "description": "The `records-notice` event: a project's record files were adopted, once per root; the hub rewrites none of them\nbefore it is sent.",
         "properties": {
           "backup": {

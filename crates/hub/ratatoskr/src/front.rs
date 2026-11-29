@@ -239,6 +239,11 @@ impl Front {
                 records,
                 // the job store publishes on the hub's bus
                 exec: crate::exec::Runner::with_bus(bus.bus().clone()),
+                plugins: {
+                    let plugins = crate::plugins::Plugins::default();
+                    plugins.publish_to(bus.bus(), urdr::new_instance());
+                    plugins
+                },
                 machines: {
                     let machines = crate::work::machines::Machines::default();
                     machines.publish_to(bus.bus(), urdr::new_instance());

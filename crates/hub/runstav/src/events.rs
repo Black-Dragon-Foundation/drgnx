@@ -245,11 +245,6 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "a runner's resource samples and markers for a stream the connection subscribed to (runners/telemetry/subscribe), batched per 16 ms of the runner's clock"
         ),
         event!(
-            "plugin",
-            crate::methods::plugins::PluginChanged,
-            "a plugin's state changed (installed, approved, changed on disk, disabled, broken or removed): its name and new state"
-        ),
-        event!(
             "runners/need-keys",
             crate::methods::runners::KeyNames,
             "a job needs keys the hub does not hold (names only; to user connections): answered only by a command the user runs"
@@ -534,7 +529,6 @@ mod tests {
                     "records-notice",
                     // agent system part 2
                     "runners-telemetry",
-                    "plugin",
                     "runners/need-keys",
                     "runners/check-ended",
                     "agent-presence",

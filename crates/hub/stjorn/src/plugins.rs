@@ -29,8 +29,7 @@ use brokkr::{Installed, Manifest, Point, VerdictKind};
 use eitri::Kind;
 use norn::hooks::Rule;
 use runstav::methods::plugins::{
-    ApproveParams, DisableParams, HookReach, PluginChanged, PluginList, PluginRow, PluginState,
-    Reach,
+    ApproveParams, DisableParams, HookReach, PluginList, PluginRow, PluginState, Reach,
 };
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
@@ -175,6 +174,8 @@ struct Open {
 /// The hub's plugins. Opened once at start ([`Plugins::open`]); every method answers an error before that.
 #[derive(Default)]
 pub struct Plugins {
+    /// The bus this is the owner of `plugins` on, once the hub made it so ([`Plugins::publish_to`]).
+    bus: OnceLock<straumr::Volatile>,
     open: OnceLock<Open>,
     snap: Mutex<Snapshot>,
     /// One look at a time: two racing syncs would each announce the same change.
@@ -253,6 +254,28 @@ pub fn host_io(
 }
 
 impl Plugins {
+    /// These plugins are the owner of `plugins` on BUS from now on: their truth is the folder and the user's approvals
+    /// read at each start, so the instance is made for this run of the hub, and each look that found a change is one
+    /// change there, naming the plugins.
+    pub fn publish_to(&self, bus: &straumr::Bus, instance: String) {
+        if self
+            .bus
+            .set(straumr::Volatile::new(bus, "plugins", instance))
+            .is_err()
+        {
+            tracing::warn!("the plugins publish on a bus already");
+        }
+    }
+
+    /// CHANGES, found by one look at the folder, as one change on the bus.
+    fn transition(&self, changes: &[Change]) {
+        if let Some(owner) = self.bus.get() {
+            owner.transition(straumr::Delta::Plugins {
+                names: changes.iter().map(|c| c.name.clone()).collect(),
+            });
+        }
+    }
+
     /// The plugins under ROOT (`<data>/plugins`), their approvals in DB (`runtime.db`) and the lists in SETTINGS.
     pub fn open(&self, root: PathBuf, db: urdr::Handle, settings: Arc<Settings>) {
         annall::done(self.open.set(Open { root, db, settings }), "plugins");
@@ -722,7 +745,7 @@ pub async fn start(f: &dyn Host) {
     }
 }
 
-/// CHANGES as `plugin` events, and the cards of the plugins ROWS shows: one for each that waits for the user
+/// CHANGES as one change of `plugins` on the bus, and the cards of the plugins ROWS shows: one for each that waits for the user
 /// (`unapproved`, `changed`), none for the others, and the ones of a removed plugin withdrawn.
 async fn announce(f: &dyn Host, rows: &[PluginRow], changes: &[Change]) {
     // the plugins that run for a session may have moved: its snapshot says so
@@ -730,21 +753,7 @@ async fn announce(f: &dyn Host, rows: &[PluginRow], changes: &[Change]) {
     if changes.is_empty() {
         return;
     }
-    for c in changes {
-        let state = c.state.map_or("removed".to_owned(), |s| {
-            serde_json::to_value(s)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default()
-        });
-        f.broadcast(
-            "plugin",
-            json!(PluginChanged {
-                name: c.name.clone(),
-                state
-            }),
-        );
-    }
+    f.plugins().transition(changes);
     let wanted: Vec<(String, String, &'static str)> = rows
         .iter()
         .filter_map(|r| {
