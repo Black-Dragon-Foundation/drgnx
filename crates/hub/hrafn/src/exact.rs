@@ -111,7 +111,29 @@ pub struct ExactAnswer {
     /// The files whose bytes now are not the snapshot's: not searched.
     pub moved: Vec<String>,
     pub skipped: Vec<(String, Skip)>,
+    /// What the scan did to give it (not part of the answer: two answers are equal whatever they cost).
+    pub cost: Cost,
 }
+
+/// What a scan did.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cost {
+    /// Files opened and read.
+    pub files_read: usize,
+    /// Files whose bytes were hashed (their status did not vouch for them).
+    pub hashed: usize,
+}
+
+impl PartialEq for Cost {
+    fn eq(&self, _: &Cost) -> bool {
+        true
+    }
+}
+
+impl Eq for Cost {}
+
+/// The files one worker takes at a time (a run of consecutive candidates in path order).
+pub const RUN: usize = 16;
 
 #[derive(Debug)]
 pub enum ExactError {

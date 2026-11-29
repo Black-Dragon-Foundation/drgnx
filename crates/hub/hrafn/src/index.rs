@@ -23,6 +23,9 @@ use std::time::UNIX_EPOCH;
 
 /// Files rebuilt in one transaction.
 const FILE_BATCH: usize = 64;
+/// ... and the bytes of the files one transaction holds, at most (a single larger file is a batch of its own), so a
+/// batch stays inside the transition budget.
+pub const BATCH_BYTES: usize = 1 << 20;
 
 pub(crate) const META_CHUNKER: &str = "chunker_version";
 /// The parse whose symbols (and later references) the stored rows hold ([`PARSE_VERSION`]).
@@ -39,6 +42,8 @@ pub struct Refresh {
     pub files_changed: u32,
     pub chunks_written: u32,
     pub keys_missing: u32,
+    /// The transactions the pass's files were written in (each bounded in files and in bytes).
+    pub batches: u32,
 }
 
 /// How far behind the index is.
@@ -265,6 +270,7 @@ pub async fn refresh(
         cause: Cause::Startup,
         head: None,
         at: now_secs().saturating_mul(1000),
+        mark: u64::MAX,
     };
     crate::state::apply(store, Ok(listed.to_vec()), read, caches, &pass).await
 }

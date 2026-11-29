@@ -100,6 +100,7 @@ async fn apply(s: &CodeStore, m: &Model, cause: Cause) {
         cause,
         head: Some("head".into()),
         at: m.now,
+        mark: u64::MAX,
     };
     state::apply(s, Ok(m.listed()), &|path: &str| m.read(path), &[], &p)
         .await
@@ -193,6 +194,7 @@ async fn run(events: Vec<Ev>) {
                         cause: Cause::Startup,
                         head: Some("head".into()),
                         at: m.now,
+                        mark: u64::MAX,
                     };
                     let read = |path: &str| m.read(path);
                     let fut = state::apply(&s, Ok(m.listed()), &read, &[], &p);

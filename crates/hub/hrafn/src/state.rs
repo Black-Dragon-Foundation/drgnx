@@ -154,6 +154,9 @@ pub struct Pass {
     pub cause: Cause,
     pub head: Option<String>,
     pub at: i64,
+    /// The watcher's sequence when the pass's listing began: a row whose save is newer (`file.seq` above it) is not
+    /// overwritten by the pass, which listed the file before that save. `u64::MAX`: no guard.
+    pub mark: u64,
 }
 
 /// Why a key is skipped.

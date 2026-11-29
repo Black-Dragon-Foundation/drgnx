@@ -95,6 +95,7 @@ fn pass(cause: Cause, at: i64) -> Pass {
         cause,
         head: Some("head".into()),
         at,
+        mark: u64::MAX,
     }
 }
 

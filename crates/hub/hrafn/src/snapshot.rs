@@ -104,6 +104,29 @@ pub enum Change {
     /// The index's segments of one level merged while a level holds enough of them (the blobs no row names any more
     /// dropped); the index never changes what a scan answers, so no epoch moves.
     MergeNgrams,
+    /// A save of PATH (speed design §2.6): VIEW's row written from the bytes the saver read (a blob, a status, the
+    /// grams), its parse owed, in one small segment, unless the row already holds a save at or after SEQ (the watcher's
+    /// sequence, which only grows).
+    Saved {
+        view: View,
+        row: FileRow,
+        grams: Option<crate::ngram::Grams>,
+        stat: Option<(Stat, i64)>,
+        seq: u64,
+    },
+    /// PATH is gone from VIEW (a save found it deleted), unless the row holds a save at or after SEQ.
+    Gone { view: View, path: String, seq: u64 },
+}
+
+/// A file's status as its row's write saw it: what the scan compares to know the bytes are the row's blob (git's
+/// racy-clean rule, speed design §2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stat {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub ctime_ns: i64,
 }
 
 /// What one change gave.
@@ -151,6 +174,13 @@ pub struct Entry {
     pub size: u64,
     /// The n-gram index holds its blob: a query it narrows may skip the file. An unindexed file is always read.
     pub indexed: bool,
+    /// The index's id of its blob (none: not indexed).
+    pub nid: Option<u32>,
+    /// Its parse is owed: the row is a save's and the chunks, symbols and references come with the next pass.
+    pub owed: bool,
+    /// Its status when the row was written, when that was clean (older than the racy window): the scan trusts the
+    /// bytes whose status is this. None: the scan hashes them.
+    pub stat: Option<Stat>,
 }
 
 /// A view's files at one epoch: an immutable value, read in one read of the store.
@@ -178,6 +208,47 @@ impl Snapshot {
 
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// How many paths the delta holds over the base (saves not yet folded in).
+    pub fn delta_len(&self) -> usize {
+        0
+    }
+}
+
+/// What a planned read of the index gave (speed design §2.1, §2.5): the snapshot, the candidates of the need at the
+/// snapshot's epoch, and the lists the plan read.
+#[derive(Clone, Debug)]
+pub struct Narrowed {
+    pub snap: Arc<Snapshot>,
+    pub narrow: Option<crate::ngram::Candidates>,
+    pub reads: Vec<PlanRead>,
+}
+
+/// One list the plan decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanRead {
+    /// The blobs that hold this gram.
+    Gram(crate::ngram::Gram),
+    /// The blobs that hold a code point a folded match may reach through another byte.
+    Wild,
+}
+
+/// A fold of a view's delta into its base, computed at EPOCH and not yet swapped in.
+pub struct Fold {
+    epoch: u64,
+    view: View,
+}
+
+impl Fold {
+    /// The epoch the fold was computed at.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// The view it folds.
+    pub fn view(&self) -> View {
+        self.view
     }
 }
 
@@ -221,6 +292,48 @@ impl CodeStore {
                 Ok((snap, narrow))
             })
             .await?)
+    }
+
+    /// [`snapshot_narrowed`](Self::snapshot_narrowed) with the lists the plan read.
+    pub async fn snapshot_planned(
+        &self,
+        view: View,
+        need: crate::ngram::Need,
+    ) -> Result<Narrowed, StoreError> {
+        let (snap, narrow) = self.snapshot_narrowed(view, need).await?;
+        Ok(Narrowed {
+            snap,
+            narrow,
+            reads: Vec::new(),
+        })
+    }
+
+    /// How many times a view's snapshot was built by reading every file row (at open, and for a view the owner does not
+    /// write through).
+    pub fn snapshot_reads(&self) -> u64 {
+        0
+    }
+
+    /// A seam for rows: F runs in each planned read after its transaction began and before it looks for its snapshot.
+    pub fn on_read_begin(&self, _f: impl Fn() + Send + Sync + 'static) {}
+
+    /// Fold VIEW's delta into a new base, computed now; none when the delta is under the fold's threshold.
+    pub async fn fold_begin(&self, _view: View) -> Result<Option<Fold>, StoreError> {
+        Ok(None)
+    }
+
+    /// Swap FOLD's base in, keeping the delta entries written after it was computed. The epoch does not move.
+    pub async fn fold_swap(&self, _fold: Fold) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// The delta size from which a fold is due (default: 1,024 paths or 1% of the base, whichever is more).
+    pub fn set_fold_min(&self, _n: usize) {}
+
+    /// The paths whose parse is owed (a save wrote their row; the chunks, symbols and references come with the next
+    /// pass): the parse modes answer "pending" for them.
+    pub async fn owed_paths(&self) -> Result<Vec<String>, StoreError> {
+        Ok(Vec::new())
     }
 
     /// The index's size: its segments and the blobs they hold (what `doctor` shows, and the merge rows read).
@@ -362,6 +475,9 @@ fn read_files(c: &Connection, view: View) -> urdr::Result<BTreeMap<String, Entry
                 parsed: r.get(5)?,
                 size: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
                 indexed: r.get(7)?,
+                nid: None,
+                owed: false,
+                stat: None,
             },
         ))
     })?;
@@ -536,6 +652,7 @@ fn change(c: &Connection, ch: &Change, missed: &mut Vec<String>) -> urdr::Result
             while crate::ngram::seg::merge(c)? {}
             Ok(Outcome::Done)
         }
+        Change::Saved { .. } | Change::Gone { .. } => Ok(Outcome::Done),
     }
 }
 

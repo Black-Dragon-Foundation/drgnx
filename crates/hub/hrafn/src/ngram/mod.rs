@@ -17,7 +17,10 @@
 //! - **Planner.** [`need_of_text`] and [`need_of_pattern`] turn a query into what a candidate must hold; a candidate
 //!   share above [`SCAN_SHARE`] percent of the indexed blobs is not worth the lookups, and the answer is "scan".
 
+pub mod merge;
+pub mod plan;
 pub(crate) mod seg;
+pub mod sets;
 
 /// A gram: the 32-bit FNV-1a hash of its folded bytes.
 pub type Gram = u32;

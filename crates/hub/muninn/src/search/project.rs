@@ -1914,6 +1914,7 @@ impl Inner {
             cause,
             head,
             at: now_ms(),
+            mark: u64::MAX,
         };
         let r = hrafn::state::apply(&self.store, listed, &read, &refs, &pass).await?;
         self.note_recent(saved.iter());
