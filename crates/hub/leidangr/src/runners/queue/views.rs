@@ -523,8 +523,18 @@ impl Queue {
             local.notes.push(line);
         }
         local.notes.extend(st.guards.values().cloned());
+        // the in-process runner is registered as `local` (runners::here): what runs on it is this machine's too, so it
+        // joins this line (those jobs are on a runner, not `here`, so nothing is counted twice), never a line of its own
+        if let Some(r) = st.runners.get(LOCAL) {
+            let on: Vec<&OnMachine> = st.on.values().filter(|o| o.machine == LOCAL).collect();
+            local.reserved_mib += on.iter().map(|o| o.reserve_mib).sum::<u64>();
+            local.running += on.len() as u32;
+            if local.free_mib == 0 {
+                local.free_mib = r.ready.as_ref().map_or(0, |rd| rd.available_mib);
+            }
+        }
         lines.push(local);
-        for (name, r) in &st.runners {
+        for (name, r) in st.runners.iter().filter(|(n, _)| n.as_str() != LOCAL) {
             let on: Vec<&OnMachine> = st.on.values().filter(|o| &o.machine == name).collect();
             lines.push(MachineLine {
                 name: name.clone(),
