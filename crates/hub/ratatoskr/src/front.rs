@@ -192,10 +192,15 @@ impl Front {
         let budgets = crate::budget::Budgets::default();
         gate.attach_budgets(budgets.clone());
         let tool_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> = norn::tools::tools().into();
-        // a bound outside agent's: every tool and the plan and record tools (MP-3)
-        let mut outside = norn::tools::tools();
-        outside.extend(norn::tools::records::outside_tools());
-        let outside_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> = outside.into();
+        // a bound outside agent's, one list per bridge tier (`mcp-bridge --tier`): `core`, `process`, `full`
+        let outside_lists = [
+            norn::tools::ToolTier::Core,
+            norn::tools::ToolTier::Process,
+            norn::tools::ToolTier::Full,
+        ]
+        .map(|t| -> Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> {
+            norn::tools::outside_tools_for_tier(t).into()
+        });
         // the one change bus: the store owners publish on it, the connections subscribe to it
         settings.publish_to(bus.clone());
         // what may change an answer is followed on it (`Signals::follow_answers`)
@@ -226,7 +231,7 @@ impl Front {
                 db: coord_db,
                 signals,
             },
-            mcp: Sessions::new(uid, tools.clone(), tool_list.clone(), outside_list),
+            mcp: Sessions::new(uid, tools.clone(), tool_list.clone(), outside_lists),
             gate,
             settings,
             editors,
@@ -741,7 +746,9 @@ impl Front {
             Params::McpAttach(p) => match sessions::outside(s, p.kind.as_str()) {
                 Ok(who) => {
                     // `outside` refused a connection with no peer pid
-                    let a = crate::outside::attach(self, who, s.peer_pid.unwrap_or(0)).await;
+                    let a = crate::outside::attach(self, who, s.peer_pid.unwrap_or(0))
+                        .await
+                        .at(p.tier);
                     let identity = a.who.id().unwrap_or_default().to_owned();
                     s.attach = Some(a);
                     Ok(json!(AttachAnswer { identity }))
@@ -1825,7 +1832,9 @@ mod tests {
             let served = {
                 let f = f.clone();
                 crate::clock::spawn_untracked(module_path!(), async move {
-                    f.mcp.serve_outside(who, None, r, w).await
+                    f.mcp
+                        .serve_outside(who, None, norn::tools::ToolTier::default(), r, w)
+                        .await
                 })
             };
             f.end_connections().await;

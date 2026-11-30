@@ -33385,12 +33385,43 @@
             "maxLength": 32,
             "pattern": "^[a-z0-9][a-z0-9_-]*$",
             "type": "string"
+          },
+          "ToolTier": {
+            "description": "How many of the outside tools a bridge serves (`mcp-bridge --tier`): the tool list's size is the agent's context.",
+            "oneOf": [
+              {
+                "const": "core",
+                "description": "The reads, the notes and the reports.",
+                "type": "string"
+              },
+              {
+                "const": "process",
+                "description": "Core and the process tools: the plans, the records, the loop, the queue, the memory and the research.",
+                "type": "string"
+              },
+              {
+                "const": "full",
+                "description": "Every tool the agent's role gets.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "kind": {
             "$ref": "#/$defs/AgentKind"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ToolTier"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tier of the tool list; `process` when left out."
           }
         },
         "required": [

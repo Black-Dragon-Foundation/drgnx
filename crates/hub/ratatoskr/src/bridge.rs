@@ -53,6 +53,8 @@ pub struct Outside {
     pub socket: PathBuf,
     pub kind: String,
     pub cwd: Option<String>,
+    /// How many tools the hub serves this bridge (`--tier`; left out: the hub's default, `process`).
+    pub tier: Option<runstav::methods::mcp::ToolTier>,
 }
 
 type Prelude = Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf), Dial>;
@@ -74,9 +76,9 @@ impl Connector for Outside {
         r: BufReader<OwnedReadHalf>,
         w: OwnedWriteHalf,
     ) -> BoxFuture<'static, Prelude> {
-        let (kind, cwd) = (self.kind.clone(), self.cwd.clone());
+        let (kind, cwd, tier) = (self.kind.clone(), self.cwd.clone(), self.tier);
         Box::pin(async move {
-            match crate::clock::timeout(PRELUDE, attach(r, w, kind, cwd)).await {
+            match crate::clock::timeout(PRELUDE, attach(r, w, (kind, tier), cwd)).await {
                 Ok(done) => done,
                 Err(_) => Err(Dial::Again(
                     "the hub did not answer the bridge's hello in time".into(),
@@ -104,7 +106,7 @@ fn trusted(socket: &Path) -> Result<(), Dial> {
 async fn attach(
     mut r: BufReader<OwnedReadHalf>,
     mut w: OwnedWriteHalf,
-    kind: String,
+    (kind, tier): (String, Option<runstav::methods::mcp::ToolTier>),
     cwd: Option<String>,
 ) -> Prelude {
     // the challenge is the first line; its nonce goes into no proof
@@ -114,7 +116,11 @@ async fn attach(
         hello["cwd"] = json!(cwd);
     }
     call(&mut r, &mut w, 1, "hello", hello).await?;
-    call(&mut r, &mut w, 2, "mcp/attach", json!({"kind": kind})).await?;
+    let mut params = json!({"kind": kind});
+    if let Some(tier) = tier {
+        params["tier"] = json!(tier);
+    }
+    call(&mut r, &mut w, 2, "mcp/attach", params).await?;
     Ok((r, w))
 }
 
@@ -199,13 +205,18 @@ pub fn main(args: BridgeArgs) -> u8 {
             }
             runtime.block_on(mimir::bridge::run(Inside { socket }, stdin, stdout, opts))
         }
-        BridgeTarget::Outside { kind, cwd } => {
+        BridgeTarget::Outside { kind, cwd, tier } => {
             let socket = paths::socket_path(&Env::process());
             let cwd = cwd
                 .or_else(|| std::env::current_dir().ok())
                 .filter(|c| crate::cli::abs_path(c))
                 .and_then(|c| c.to_str().map(str::to_owned));
-            let conn = Outside { socket, kind, cwd };
+            let conn = Outside {
+                socket,
+                kind,
+                cwd,
+                tier,
+            };
             runtime.block_on(mimir::bridge::run(conn, stdin, stdout, opts))
         }
     };
@@ -270,7 +281,42 @@ mod tests {
             socket,
             kind: "codex".into(),
             cwd: Some("/w/proj".into()),
+            tier: None,
         }
+    }
+
+    /// The bridge tells the hub the tier it was given, and only that one (`process` is the hub's default: left out).
+    #[test]
+    fn the_bridge_serves_the_tier_it_was_given() {
+        saman::block_on_current(async move {
+            use runstav::methods::mcp::ToolTier;
+            for (tier, params) in [
+                (
+                    Some(ToolTier::Core),
+                    json!({"kind": "codex", "tier": "core"}),
+                ),
+                (
+                    Some(ToolTier::Full),
+                    json!({"kind": "codex", "tier": "full"}),
+                ),
+                (None, json!({"kind": "codex"})),
+            ] {
+                let root = private_dir();
+                let (socket, hub) = stub(
+                    root.path(),
+                    json!({"result": {"identity": "ext:codex:7-abcdef"}}),
+                );
+                let conn = Outside {
+                    tier,
+                    ..outside(socket)
+                };
+                let (r, w) = dial(&conn).await.expect("attached");
+                drop((r, w));
+                let seen = hub.join().unwrap();
+                assert_eq!(seen[1]["method"], "mcp/attach");
+                assert_eq!(seen[1]["params"], params);
+            }
+        })
     }
 
     async fn dial(c: &Outside) -> Prelude {

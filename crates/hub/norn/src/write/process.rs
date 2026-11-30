@@ -105,8 +105,18 @@ fn clash(a: &str, b: &str) -> bool {
     a == b || b.starts_with(&format!("{a}/")) || a.starts_with(&format!("{b}/"))
 }
 
-/// The first task of the same wave that is dispatched (has an implementer, is not finished) and owns a path the task E
-/// owns: its id and the path.
+/// The first task of the same wave that another agent holds (a dispatch, or a claim) and that owns a path the task TASK
+/// owns: its id and the path.  `claim_task` asks it before a claim, as `dispatch` does before a dispatch.
+pub fn claim_overlap(
+    conn: &urdr::Connection,
+    task: &str,
+) -> Result<Option<(String, String)>, Refused> {
+    let e = task_ent(conn, task)?;
+    overlap(conn, &e)
+}
+
+/// The first task of the same wave that is dispatched or claimed (has an implementer or a claim, is not finished) and
+/// owns a path the task E owns: its id and the path.
 fn overlap(conn: &urdr::Connection, e: &Ent) -> Result<Option<(String, String)>, Refused> {
     let Some(wave) = e.data["wave"].as_i64() else {
         return Ok(None);
@@ -117,7 +127,8 @@ fn overlap(conn: &urdr::Connection, e: &Ent) -> Result<Option<(String, String)>,
     }
     let mut st = conn.prepare(
         "select id from entity where kind = 'task' and retired_tx is null and id != ?1 \
-         and json_extract(data, '$.wave') = ?2 and json_extract(data, '$.implementer') is not null order by n",
+         and json_extract(data, '$.wave') = ?2 \
+         and (json_extract(data, '$.implementer') is not null or status = 'claimed') order by n",
     )?;
     let ids: Vec<String> = st
         .query_map((&e.id, wave), |r| r.get(0))?

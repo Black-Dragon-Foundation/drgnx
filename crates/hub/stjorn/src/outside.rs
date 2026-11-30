@@ -171,6 +171,8 @@ pub(crate) fn folder_check(peer: i32, home: &Path) -> Result<(), String> {
 pub struct Attached {
     pub who: Identity,
     pub guard: Option<BoundGuard>,
+    /// How many tools the bridge asked for (`mcp-bridge --tier`; `process` unless the front sets it).
+    pub tier: norn::tools::ToolTier,
 }
 
 /// The binding's role for KIND in ROOT, read now.
@@ -193,7 +195,7 @@ async fn role_now(
 /// later call is refused with both folders named).
 pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
     let (Some(id), Some(kind), Some(home)) = (who.id(), who.outside_kind(), who.home()) else {
-        return Attached { who, guard: None };
+        return Attached::of(who, None);
     };
     let in_folder = match folder_check(peer, home) {
         Ok(()) => true,
@@ -204,10 +206,10 @@ pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
     };
     let found = match crate::graph::project_of(&f.writer().db, home).await {
         Ok(Some(p)) => p,
-        Ok(None) => return Attached { who, guard: None },
+        Ok(None) => return Attached::of(who, None),
         Err(e) => {
             tracing::warn!(identity = id, "an outside agent's project: {e}");
-            return Attached { who, guard: None };
+            return Attached::of(who, None);
         }
     };
     let actor = OutsideActor {
@@ -226,9 +228,24 @@ pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
         }
     };
     let guard = f.outside().attach(actor);
-    Attached {
-        who: who.with_role(role),
-        guard: Some(guard),
+    Attached::of(who.with_role(role), Some(guard))
+}
+
+impl Attached {
+    fn of(who: Identity, guard: Option<BoundGuard>) -> Attached {
+        Attached {
+            who,
+            guard,
+            tier: norn::tools::ToolTier::default(),
+        }
+    }
+
+    /// This attachment serving TIER's tools (`mcp/attach`'s `tier`; left out: `process`).
+    pub fn at(self, tier: Option<norn::tools::ToolTier>) -> Attached {
+        Attached {
+            tier: tier.unwrap_or_default(),
+            ..self
+        }
     }
 }
 
@@ -297,16 +314,37 @@ pub async fn scope_of(f: &dyn Host, sid: &str) -> Result<Scope, Error> {
     })
 }
 
-/// Whether ACTOR created every entity of NS (its `created_tx`'s actor), so a change to them is a change to its own
-/// record.
-pub fn own_record(conn: &Tx, ns: &[i64], actor: &str) -> Result<bool, CoordError> {
-    // an id that is its pid alone (`ext:KIND:PID`, no start time) is another process's once the pid is reused: it
-    // owns nothing
-    let pid_alone = actor
-        .rsplit(':')
-        .next()
-        .is_none_or(|tag| !tag.contains('-'));
-    if ns.is_empty() || pid_alone {
+/// The binding an outside agent's records are counted under: the id of the binding it acts under now and that
+/// binding's project root.  A record is "own" per binding, never per process, session or kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ownership {
+    pub binding: String,
+    pub root: PathBuf,
+}
+
+/// The ownership of the attached outside actor SID, its binding read now (the same refusals as [`actor_for`]).
+pub async fn ownership_of(f: &dyn Host, sid: &str) -> Result<Ownership, Error> {
+    let (a, _) = actor_for(f, sid).await?;
+    let (kind, root) = (a.kind, a.root);
+    let at = root.clone();
+    let b = f
+        .writer()
+        .db
+        .read(move |c| Ok(bindings::binding_for(c, &kind, &at)?))
+        .await
+        .map_err(fail)?
+        .ok_or_else(|| refuse(NOT_BOUND))?;
+    Ok(Ownership {
+        binding: b.id,
+        root,
+    })
+}
+
+/// Whether every entity of NS was created by an outside agent under the binding of ME (its `created_tx`'s actor is an
+/// `ext:KIND:…` id whose binding for ME's root, read now, is ME's), so a change to them is a change to a record of its
+/// own binding.  A record of the user, of a hub agent or of an agent under another binding is not.
+pub fn own_record(conn: &Tx, ns: &[i64], me: &Ownership) -> Result<bool, CoordError> {
+    if ns.is_empty() {
         return Ok(false);
     }
     for n in ns {
@@ -317,7 +355,20 @@ pub fn own_record(conn: &Tx, ns: &[i64], actor: &str) -> Result<bool, CoordError
                 |r| r.get(0),
             )
             .ok();
-        if by.as_deref() != Some(actor) {
+        let Some(actor) = by.filter(|a| is_ext(a)) else {
+            return Ok(false);
+        };
+        // an id that is its pid alone (`ext:KIND:PID`, no start time) is another process's once the pid is reused: it
+        // owns nothing
+        let mut parts = actor.splitn(3, ':').skip(1);
+        let (Some(kind), Some(tag)) = (parts.next(), parts.next()) else {
+            return Ok(false);
+        };
+        if !tag.contains('-') {
+            return Ok(false);
+        }
+        let same = bindings::binding_for(conn, kind, &me.root)?.is_some_and(|b| b.id == me.binding);
+        if !same {
             return Ok(false);
         }
     }

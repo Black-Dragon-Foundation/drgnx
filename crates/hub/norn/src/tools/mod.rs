@@ -503,6 +503,37 @@ pub const MANAGER_TOOLS: [&str; 9] = [
     "merge",
 ];
 
+pub use runstav::methods::mcp::ToolTier;
+
+/// The names of the tools a bridge of TIER serves a bound outside agent (an unbound one gets [`tools`] whatever the
+/// tier): `Core` is [`tools`] (the reads, the notes, the reports and the task tools), `Process` adds the area slices of
+/// [`outside_tool_names`] (the plans, the records, the queue, the memory and the process loop), `Full` is every tool the
+/// agent's role gets (the same as `Process` until an area adds a tool of its own to [`OUTSIDE_FULL_TOOLS`]).
+pub fn tools_for_tier(tier: ToolTier) -> Vec<String> {
+    let mut names: Vec<String> = tools().iter().map(|t| t.name().to_owned()).collect();
+    if tier == ToolTier::Core {
+        return names;
+    }
+    names.extend(outside_tool_names().into_iter().map(str::to_owned));
+    if tier == ToolTier::Full {
+        names.extend(OUTSIDE_FULL_TOOLS.iter().map(|n| (*n).to_owned()));
+    }
+    names
+}
+
+/// The tools a bound outside agent is served at TIER ([`tools_for_tier`]'s names, built).
+pub fn outside_tools_for_tier(tier: ToolTier) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    let names = tools_for_tier(tier);
+    let mut all = tools();
+    all.extend(records::outside_tools());
+    all.retain(|t| names.iter().any(|n| n == t.name()));
+    all
+}
+
+/// The tools only the `Full` tier adds to the process tools: none yet (an area that gives outside agents a tool of
+/// its own names it here).
+pub const OUTSIDE_FULL_TOOLS: &[&str] = &[];
+
 /// The tools of [`CORE_TOOLS`], in that order.
 pub fn core_tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
     let mut all = jobs::tools();
@@ -540,6 +571,35 @@ mod core_tests {
         for t in core_tools().iter().chain(&manager_tools()) {
             assert!(t.input_schema().is_object(), "{}", t.name());
         }
+    }
+
+    /// A tool of the process area, and one of the plan and record area, are not in the core tier.
+    #[test]
+    fn the_core_tier_lists_only_core_tools() {
+        let core = tools_for_tier(ToolTier::Core);
+        let today: Vec<String> = tools().iter().map(|t| t.name().to_owned()).collect();
+        assert_eq!(core, today);
+        for n in outside_tool_names() {
+            assert!(!core.iter().any(|c| c == n), "{n} is not a core tool");
+        }
+    }
+
+    #[test]
+    fn a_process_tool_is_absent_from_core_and_present_in_process() {
+        let (core, process, full) = (
+            tools_for_tier(ToolTier::Core),
+            tools_for_tier(ToolTier::Process),
+            tools_for_tier(ToolTier::Full),
+        );
+        for n in OUTSIDE_PROCESS_TOOLS {
+            assert!(!core.iter().any(|c| c == n), "{n} is in core");
+            assert!(process.iter().any(|c| c == n), "{n} is not in process");
+            assert!(full.iter().any(|c| c == n), "{n} is not in full");
+        }
+        // each tier holds the one under it
+        assert!(core.iter().all(|c| process.contains(c)));
+        assert!(process.iter().all(|c| full.contains(c)));
+        assert_ne!(core.len(), process.len());
     }
 
     struct NoHub;

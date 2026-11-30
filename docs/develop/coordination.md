@@ -450,10 +450,13 @@ never from an argument or an environment variable:
 
 **What an outside agent may write:** unbound, only its own events and messages, within the report limit. Bound by
 the user (below), also plans, specs and decision records in its project, as the matrix allows.
-- `claim_task`, `update_task` and `complete_task` answer `T is for drgnx's own job agents: the user starts jobs;
-  report your work with report_edit and report_test`, bound or not; `report_submit` answers `report_submit ends a
-  drgnx job's task: …`. Jobs are started by the user and run by drgnx's own agents.
-- Unbound, `plan_read`, `plan_write`, `records_read`, `records_write` and `record_decision` answer `T needs the user's
+- A bound agent may call `claim_task`, `update_task` and `complete_task` (`job::outside_task_gate`): each asks the
+  matrix's `graph.change` on a task it did not make (`complete_task` asks `task.done`), so an Allow reads as an Ask (a
+  card). `claim_task` first asks `write::process::claim_overlap`, the check a dispatch asks: a task of the same wave
+  that is claimed or dispatched, and owns a path the task owns, refuses the claim. `report_submit` answers
+  `report_submit ends a drgnx job's task: …`. Jobs are started by the user and run by drgnx's own agents.
+- Unbound, `claim_task`, `update_task`, `complete_task`, `plan_read`, `plan_write`, `records_read`, `records_write` and
+  `record_decision` answer `T needs the user's
   binding for KIND agents in this folder (ratatoskr outside bind --kind KIND --root DIR --role worker); until then
   report with report_edit and note_add` (`norn::tools::identity::outside_refusal`; DIR is the bridge's folder).
 - `escalate` answers `ask the user with ask_user`.
@@ -468,12 +471,15 @@ methods `outside/bind`, `outside/unbind`, `outside/bindings`, user class only; t
 caller too, because the tools' `Hub::exec` checks no registry class). DIR is resolved to its project's top-level (a
 linked worktree's main repository, `norn::project::resolve`); `/`, the home folder and a folder in no repository are
 refused. A binding is a graph entity of kind `binding`, id `binding:KIND-<12 hex of sha1 of the root>`, data `{kind,
-root, role}`; the guard keeps the kind the user's, and `bindings::role_for` counts it only when every tx that wrote it
-(created, updated, each field) is of class `user`, so a write slipped past the guard is ignored.
+root, role}`; the guard keeps the kind the user's, and `bindings::binding_for` counts it only when every tx that wrote
+it (created, updated, each field) is of class `user`, so a write slipped past the guard is ignored. The kind `any`
+(`--kind any`, id `binding:any-…`) binds every outside agent of the project, whatever kind its bridge says; a binding
+of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identity::outside` refuses it).
 - **Attach.** `mcp/attach` resolves the bridge's folder to its project and reads the role (`outside::attach`). A
   bridge in a project goes into the hub's `Bound` table (by id, each bridge with its guard's ticket; its guard leaves
   when the connection ends). A bound bridge is served the plan and record tools as well
-  (`Sessions::outside_list_for`); the role read here only picks that list.
+  (`Sessions::outside_list_at`); the role read here only picks that list, and the bridge's `--tier core|process|full`
+  (`mcp/attach`'s `tier`, `process` when left out; `norn::tools::tools_for_tier`) picks its size.
 - **The folder is checked** (`outside::folder_check`): the bridge process (the connection's peer pid) must work in
   the folder its hello named, both as truenames (symlinks resolved). The hub reads that process's working directory
   (`peer::cwd_of`: `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS). A mismatch
@@ -493,8 +499,11 @@ root, role}`; the guard keeps the kind the user's, and `bindings::role_for` coun
   root, and records of no project it wrote itself. The scope is checked before the matrix, so a record outside it
   makes no card.
 - **Its writes** are txs with actor its `ext:KIND:PID-HASH`, class `ext`, session the same id (`coord::tx_meta`), so
-  `graph revert --tx` undoes them and its own records are the ones whose `created_tx` it wrote
-  (`outside::own_record`).
+  `graph revert --tx` undoes them. Ownership is per binding, not per process: a record is "own" when the actor of its
+  `created_tx` is an `ext:KIND:PID-HASH` whose binding for the caller's root, read now, is the caller's binding
+  (`outside::own_record`, `outside::ownership_of`), so another process or kind under the same binding changes it with no
+  card; the user's, a drgnx agent's and another binding's records ask. The per-process id stays in messages, reports
+  and history.
 - **`record_decision`** of a bound agent takes no `task`, must name its sources and an origin of `from-brief` or
   `needs-user`, replaces only a decision it recorded itself, and asks the matrix's `graph.change` on its own record
   (`Hub::gate`); its decision is always proposed. `needs-user` (a decision the user made) is the manager's alone (a
@@ -509,8 +518,8 @@ root, role}`; the guard keeps the kind the user's, and `bindings::role_for` coun
   is refused at the settle, so no grant outlives the card. `once` proposes the change to the editor as the agent's
   (actor and session its `ext:…` id, class `ext`), as any agent's allowed change is; `refuse` changes nothing. The
   agent hears either in its inbox.
-- An id that is its pid alone (`ext:KIND:PID`, no start time) owns no record, so a later process given that pid
-  inherits nothing; `outside/bind` refuses a binding entity another writer made (it would never count).
+- A creator whose id is its pid alone (`ext:KIND:PID`, no start time) made no own record, so a later process given
+  that pid inherits nothing; `outside/bind` refuses a binding entity another writer made (it would never count).
 - Two bridges of one process share an id: the latest attach still connected is the one the table answers (its folder
   and its process are the ones checked).
 

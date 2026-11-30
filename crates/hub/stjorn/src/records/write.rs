@@ -649,14 +649,10 @@ async fn own_of_record(
     };
     let (file, _) = locate(&f.writer().db, id.as_str()).await?;
     scope.allows_path(&file).map_err(fail)?;
-    let Some(actor) = c
-        .sid
-        .as_deref()
-        .filter(|s| crate::outside::is_ext(s))
-        .map(str::to_owned)
-    else {
+    let Some(sid) = c.sid.as_deref().filter(|s| crate::outside::is_ext(s)) else {
         return Ok(true);
     };
+    let me = crate::outside::ownership_of(f, sid).await?;
     let key = import::source_key(&file);
     f.writer()
         .db
@@ -666,7 +662,7 @@ async fn own_of_record(
             let ns = st
                 .query_map([&key], |r| r.get(0))?
                 .collect::<Result<Vec<i64>, _>>()?;
-            crate::outside::own_record(conn, &ns, &actor)
+            crate::outside::own_record(conn, &ns, &me)
         })
         .await
         .map_err(fail)

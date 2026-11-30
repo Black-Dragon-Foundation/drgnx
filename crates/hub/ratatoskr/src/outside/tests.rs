@@ -137,6 +137,13 @@ impl World {
         attach(&self.f, who, peer).await
     }
 
+    /// A bridge of KIND (agent process PID) started in CWD, attached.
+    async fn attach_kind(&self, kind: &str, pid: u32, cwd: &Path) -> Attached {
+        let peer = self.bridge_in(cwd);
+        let who = Identity::outside(kind, pid, Some(1_700_000_000.0), Some(cwd.into())).unwrap();
+        attach(&self.f, who, peer).await
+    }
+
     /// A process working in DIR (a bridge's stand-in, killed with the world): its pid.
     fn bridge_in(&self, dir: &Path) -> i32 {
         let kid = crate::proc::Command::new("sleep")
@@ -753,6 +760,122 @@ fn an_unbound_one_lists_todays_tools() {
     })
 }
 
+/// An `any` binding binds every kind in its project; a binding for one kind wins over it for that kind.
+#[test]
+fn an_any_binding_binds_every_kind_and_a_kind_binding_wins() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        let row = w.bind("any", &w.root, "manager").await;
+        assert_eq!(row.id, bindings::binding_id("any", &w.root));
+        assert!(row.id.starts_with("binding:any-"), "{}", row.id);
+        for (kind, pid) in [("claude", 11), ("codex", 12), ("zed", 13)] {
+            let a = w.attach_kind(kind, pid, &w.root).await;
+            assert_eq!(a.who.outside_role(), Some(Role::Manager), "{kind}");
+        }
+        // a binding for claude wins for claude, and codex still has the any binding's role
+        w.bind("claude", &w.root, "worker").await;
+        let claude = w.attach_kind("claude", 21, &w.root).await;
+        let codex = w.attach_kind("codex", 22, &w.root).await;
+        assert_eq!(claude.who.outside_role(), Some(Role::Worker));
+        assert_eq!(codex.who.outside_role(), Some(Role::Manager));
+        // another project has no binding at all
+        let other = w.attach_kind("claude", 23, &w.other).await;
+        assert_eq!(other.who.outside_role(), None);
+        // no bridge is of the kind `any`
+        assert!(Identity::outside("any", 1, Some(1.0), None).is_err());
+    })
+}
+
+/// A record counts as own for every outside agent under the same binding (another process, another kind), and a
+/// record of the user, or of an agent under another binding, still asks.
+#[test]
+fn a_record_is_own_for_every_agent_under_the_same_binding() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        w.bind("any", &w.root, "worker").await;
+        let a = w.attach_kind("claude", 31, &w.root).await;
+        let b = w.attach_kind("codex", 32, &w.root).await;
+        let made = w
+            .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
+            .await
+            .unwrap();
+        let plan = serde_json::from_str::<Value>(&made).unwrap()["plan"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // bridge B (another kind, another process) changes it: no card
+        let change = json!({"plan": plan, "tasks": [{"number": "1", "title": "one, by B"}]});
+        let r = w.tool(&b.who, "plan_write", change).await;
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(w.cards().await, 0);
+        // the user's plan still asks, for either
+        let project = w.project(&w.root).await;
+        let users = w.user_plan(&project, "docs/plans/org/users.md").await;
+        let touch = json!({"plan": users, "tasks": [{"number": "1", "title": "one, by B"}]});
+        let r = w.tool(&b.who, "plan_write", touch).await;
+        assert!(r.is_err(), "{r:?}");
+        assert!(w.cards().await > 0);
+        // a plan of an agent under another binding (a binding for codex) is not B's own either
+        w.bind("codex", &w.root, "worker").await;
+        let c = w.attach_kind("codex", 33, &w.root).await;
+        let before = w.cards().await;
+        let again = json!({"plan": plan, "tasks": [{"number": "1", "title": "one, by C"}]});
+        let r = w.tool(&c.who, "plan_write", again).await;
+        assert!(r.is_err(), "{r:?}");
+        assert!(w.cards().await > before);
+    })
+}
+
+/// A bound agent is served the tier its bridge asked for: `core` has no plan or process tool, `process` (the default)
+/// has them, `full` has all of `process`'s; an unbound one has today's tools at every tier.
+#[test]
+fn a_bound_agent_is_served_the_tier_its_bridge_asked_for() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        use norn::tools::ToolTier;
+        let w = world();
+        w.bind("claude", &w.root, "worker").await;
+        let a = w.attach(&w.root).await;
+        let names = |tier| -> Vec<String> {
+            w.f.mcp
+                .outside_list_at(&a.who, tier)
+                .iter()
+                .map(|t| t.name().to_owned())
+                .collect()
+        };
+        let (core, process, full) = (
+            names(ToolTier::Core),
+            names(ToolTier::Process),
+            names(ToolTier::Full),
+        );
+        assert!(!core.iter().any(|n| n == "plan_write" || n == "work_next"));
+        assert!(process.iter().any(|n| n == "plan_write"));
+        assert!(process.iter().any(|n| n == "work_next"));
+        assert_eq!(
+            process,
+            w.f.mcp
+                .outside_list_for(&a.who)
+                .iter()
+                .map(|t| t.name().to_owned())
+                .collect::<Vec<_>>()
+        );
+        assert!(process.iter().all(|n| full.contains(n)));
+        let other = w.attach(&w.other).await;
+        let today: Vec<String> =
+            w.f.mcp
+                .outside_list_at(&other.who, ToolTier::Core)
+                .iter()
+                .map(|t| t.name().to_owned())
+                .collect();
+        let at_full: Vec<String> =
+            w.f.mcp
+                .outside_list_at(&other.who, ToolTier::Full)
+                .iter()
+                .map(|t| t.name().to_owned())
+                .collect();
+        assert_eq!(today, at_full);
+    })
+}
+
 /// [MP-3] A bound worker's `plan_write` makes its plan and its view file, as its own tx.
 #[test]
 fn plan_write_by_a_bound_worker_outside_agent_creates_its_plan() {
@@ -990,9 +1113,9 @@ fn my_grants_lists_only_the_callers_own() {
     })
 }
 
-/// [MP-2] An outside agent never marks a task done nor approves a record, whatever its role.
+/// [MP-2] An outside agent's done is a card, never a write, and it never approves a record, whatever its role.
 #[test]
-fn an_outside_agent_never_marks_done() {
+fn an_outside_agent_only_asks_to_mark_done() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let w = world();
         w.bind("claude", &w.root, "manager").await;
@@ -1013,7 +1136,10 @@ fn an_outside_agent_never_marks_done() {
             )
             .await
             .unwrap_err();
-        assert_eq!(e, "task.done is never allowed here");
+        // a done is an Ask at most for an outside agent: a card, and nothing is written until the user answers
+        assert!(e.contains("asks the user first"), "{e}");
+        let cards = w.cards().await;
+        assert_eq!(cards, 1);
         let e = w
             .tool(
                 &a.who,
@@ -1025,7 +1151,7 @@ fn an_outside_agent_never_marks_done() {
             .unwrap_err();
         assert!(e.starts_with("an agent may not approve a record"), "{e}");
         assert!(!w.root.join("docs/specs/org/mine.md").exists());
-        assert_eq!(w.cards().await, 0);
+        assert_eq!(w.cards().await, cards, "the approval made no card");
     })
 }
 
@@ -1097,6 +1223,11 @@ async fn entity_by(
 fn a_pid_alone_id_owns_nothing() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let w = world();
+        w.bind("claude", &w.root, "worker").await;
+        let me = Ownership {
+            binding: bindings::binding_id("claude", &w.root),
+            root: w.root.clone(),
+        };
         let ext = urdr::graph::Class::Ext;
         let alone = entity_by(&w, "ext:claude:42", ext, "note:a", "note", json!({})).await;
         let hashed = entity_by(&w, "ext:claude:42-abcdef", ext, "note:b", "note", json!({})).await;
@@ -1105,15 +1236,81 @@ fn a_pid_alone_id_owns_nothing() {
                 .db
                 .read(move |c| {
                     Ok((
-                        own_record(c, &[alone], "ext:claude:42")?,
-                        own_record(c, &[hashed], "ext:claude:42-abcdef")?,
-                        own_record(c, &[hashed], "ext:claude:43-abcdef")?,
-                        own_record(c, &[], "ext:claude:42-abcdef")?,
+                        own_record(c, &[alone], &me)?,
+                        own_record(c, &[hashed], &me)?,
+                        own_record(c, &[], &me)?,
                     ))
                 })
                 .await
                 .unwrap();
-        assert_eq!(r, (false, true, false, false));
+        assert_eq!(r, (false, true, false));
+    })
+}
+
+/// A record counts as own for every outside agent under the same binding, whatever its process or kind, and for no one
+/// else: the user's, a hub agent's, an agent under another binding's, and (once the binding is gone) none.
+#[test]
+fn ownership_is_per_binding_not_per_process_or_kind() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        w.bind("any", &w.root, "worker").await;
+        let me = Ownership {
+            binding: bindings::binding_id("any", &w.root),
+            root: w.root.clone(),
+        };
+        let ext = urdr::graph::Class::Ext;
+        let by_claude =
+            entity_by(&w, "ext:claude:42-aaaaaa", ext, "note:a", "note", json!({})).await;
+        let by_codex = entity_by(&w, "ext:codex:77-bbbbbb", ext, "note:b", "note", json!({})).await;
+        let by_user = entity_by(
+            &w,
+            "user",
+            urdr::graph::Class::User,
+            "note:c",
+            "note",
+            json!({}),
+        )
+        .await;
+        let by_hub = entity_by(
+            &w,
+            "agent:s-1",
+            urdr::graph::Class::Agent,
+            "note:d",
+            "note",
+            json!({}),
+        )
+        .await;
+        // codex has a binding of its own: its records are no longer the any binding's
+        w.bind("codex", &w.root, "worker").await;
+        let (a, b, u, h) = {
+            let me = me.clone();
+            w.f.writer
+                .db
+                .read(move |c| {
+                    Ok((
+                        own_record(c, &[by_claude], &me)?,
+                        own_record(c, &[by_codex], &me)?,
+                        own_record(c, &[by_user], &me)?,
+                        own_record(c, &[by_hub], &me)?,
+                    ))
+                })
+                .await
+                .unwrap()
+        };
+        assert_eq!((a, b, u, h), (true, false, false, false));
+        // the kind binding wins over the any binding for its kind
+        let codex = bindings::binding_id("codex", &w.root);
+        let codex_me = Ownership {
+            binding: codex,
+            root: w.root.clone(),
+        };
+        let c =
+            w.f.writer
+                .db
+                .read(move |c| own_record(c, &[by_codex], &codex_me))
+                .await
+                .unwrap();
+        assert!(c);
     })
 }
 

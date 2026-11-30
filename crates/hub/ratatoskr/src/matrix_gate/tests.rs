@@ -769,15 +769,15 @@ fn matrix_get_lists_the_outside_caps_from_the_gates_constants() {
         let p: GetParams = serde_json::from_value(json!({})).unwrap();
         let v = db.read(move |c| Ok(g.view(c, &p, 1.0))).await.unwrap();
         assert_eq!(v.outside.never, norn::matrix::OUTSIDE_NEVER.to_vec());
-        assert_eq!(
-            v.outside.ask_at_most,
-            norn::matrix::OUTSIDE_ASK_AT_MOST.to_vec()
-        );
-        // the design's rows by name: a row dropped from the constant is caught here too
+        let mut asks = norn::matrix::OUTSIDE_ASK_AT_MOST.to_vec();
+        asks.extend(norn::matrix::OUTSIDE_ASK_ON_OTHERS);
+        assert_eq!(v.outside.ask_at_most, asks);
+        // the design's rows by name: a row dropped from a constant is caught here too
         for a in [Action::TaskDone, Action::PushMain, Action::SettingsChange] {
-            assert!(v.outside.never.contains(&a), "{}", a.id());
+            assert!(v.outside.ask_at_most.contains(&a), "{}", a.id());
         }
-        assert_eq!(v.outside.ask_at_most, [Action::GraphChange]);
+        assert!(v.outside.ask_at_most.contains(&Action::GraphChange));
+        assert!(v.outside.never.contains(&Action::AcceptLevelChange));
     })
 }
 
@@ -1608,18 +1608,23 @@ fn a_bound_worker_outside_agent_follows_the_worker_column() {
             (v["session"].clone(), v["own_record"].clone()),
             (json!(EXT), json!(false))
         );
-        // a manager outside agent is never given what the caps hold, though Autonomous allows a manager a task done
+        // a manager outside agent is given at most an Ask where the caps hold, though Autonomous allows a manager a
+        // task done
         g.apply_setting(&json!({"preset": "autonomous"})).unwrap();
         let m = cells_of(&db, &g, outside(Some(Role::Manager)), outside_ctx(true)).await;
         for a in norn::matrix::OUTSIDE_NEVER {
             assert_eq!(m.cell(a).verdict, Verdict::Never, "{}", a.id());
         }
+        for a in norn::matrix::OUTSIDE_ASK_AT_MOST {
+            assert!(m.cell(a).verdict >= Verdict::Ask, "{}", a.id());
+        }
+        assert_eq!(m.cell(Action::TaskDone).verdict, Verdict::Ask);
     })
 }
 
-/// [Task 19] An outside agent never accepts a stream and never changes an acceptance level: a bound manager under
-/// Autonomous, with a user layer allowing both rows in its role's and its kind's columns, gets Never at the gate (no
-/// card), on its own record or another's. A drgnx manager under the same layer may accept a stream, but a level
+/// [Task 19] An outside agent never changes an acceptance level and accepts a stream only through a card: a bound
+/// manager under Autonomous, with a user layer allowing both rows in its role's and its kind's columns, gets Never for
+/// the level at the gate (no card) and Ask for the stream, on its own record or another's. A drgnx manager under the same layer may accept a stream, but a level
 /// change stays Never for it too.
 #[test]
 fn an_outside_agent_never_accepts() {
@@ -1636,11 +1641,22 @@ fn an_outside_agent_never_accepts() {
             .unwrap();
         for own in [true, false] {
             let e = cells_of(&db, &g, outside(Some(Role::Manager)), outside_ctx(own)).await;
-            for a in [Action::StreamAccept, Action::AcceptLevelChange] {
-                assert_eq!(e.cell(a).verdict, Verdict::Never, "{} own={own}", a.id());
-                let r = gate_of(&db, &g, outside(Some(Role::Manager)), a, outside_ctx(own)).await;
-                assert!(matches!(r, Gate::Never(_)), "{} own={own}: {r:?}", a.id());
-            }
+            // the level is only the user's; a stream is an Ask (a card), never an Allow
+            assert_eq!(
+                e.cell(Action::StreamAccept).verdict,
+                Verdict::Ask,
+                "own={own}"
+            );
+            assert_eq!(e.cell(Action::AcceptLevelChange).verdict, Verdict::Never);
+            let r = gate_of(
+                &db,
+                &g,
+                outside(Some(Role::Manager)),
+                Action::AcceptLevelChange,
+                outside_ctx(own),
+            )
+            .await;
+            assert!(matches!(r, Gate::Never(_)), "own={own}: {r:?}");
         }
         assert_eq!(db.read(|c| Ok(count_cards(c))).await.unwrap(), 0, "no card");
         let manager = Who {
@@ -1717,8 +1733,9 @@ fn a_project_layer_narrows_an_outside_agent() {
         };
         let e = cells_of(&db, &g, outside(Some(Role::Worker)), ctx.clone()).await;
         assert_eq!(e.cell(Action::GraphChange).verdict, Verdict::Never);
-        assert_eq!(e.cell(Action::TaskDone).verdict, Verdict::Never);
-        assert_eq!(e.cell(Action::PushMain).verdict, Verdict::Never);
+        // an Allow of the project's layer opens no more than an Ask for an outside agent
+        assert_eq!(e.cell(Action::TaskDone).verdict, Verdict::Ask);
+        assert_eq!(e.cell(Action::PushMain).verdict, Verdict::Ask);
         // elsewhere the worker column stands
         let free = cells_of(&db, &g, outside(Some(Role::Worker)), outside_ctx(true)).await;
         assert_eq!(free.cell(Action::GraphChange).verdict, Verdict::Allow);

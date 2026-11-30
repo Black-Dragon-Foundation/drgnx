@@ -556,3 +556,51 @@ fn finish_queues_a_merge() {
         assert_eq!(merges, 1);
     })
 }
+
+/// A claim asks the overlap check a dispatch asks: a task whose owned paths a claimed task of its wave holds is not
+/// claimed; a task of another wave, or with no clash, is.
+#[test]
+fn a_claim_is_refused_when_a_claimed_task_of_the_wave_owns_a_path() {
+    saman::block_on_current(async move {
+        let (_dir, coord) = world();
+        new_task(&coord, "task:a", WorkKind::Feature, 1, &["src/a"]).await;
+        new_task(&coord, "task:b", WorkKind::Feature, 1, &["src/a/deep.rs"]).await;
+        new_task(&coord, "task:c", WorkKind::Feature, 1, &["src/c"]).await;
+        new_task(&coord, "task:d", WorkKind::Feature, 2, &["src/a"]).await;
+        let free = |id: &'static str| {
+            let coord = coord.clone();
+            async move {
+                coord
+                    .db()
+                    .read(move |c| Ok(crate::write::process::claim_overlap(c, id).unwrap()))
+                    .await
+                    .unwrap()
+            }
+        };
+        // nothing is claimed yet
+        assert_eq!(free("task:b").await, None);
+        coord
+            .db()
+            .write(hub_meta(), |tx| {
+                let n = entity::by_id(tx.sql(), "task:a")?.unwrap().n;
+                entity::update(
+                    tx,
+                    n,
+                    None,
+                    entity::Changes {
+                        status: Some(Some("claimed".into())),
+                        ..entity::Changes::default()
+                    },
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            free("task:b").await,
+            Some(("task:a".to_owned(), "src/a/deep.rs".to_owned()))
+        );
+        assert_eq!(free("task:c").await, None);
+        assert_eq!(free("task:d").await, None);
+    })
+}

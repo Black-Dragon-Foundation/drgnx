@@ -58,9 +58,25 @@ pub struct SessionCloseParams {
     pub sid: SessionId,
 }
 
+/// How many of the outside tools a bridge serves (`mcp-bridge --tier`): the tool list's size is the agent's context.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolTier {
+    /// The reads, the notes and the reports.
+    Core,
+    /// Core and the process tools: the plans, the records, the loop, the queue, the memory and the research.
+    #[default]
+    Process,
+    /// Every tool the agent's role gets.
+    Full,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct AttachParams {
     pub kind: AgentKind,
+    /// The tier of the tool list; `process` when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<ToolTier>,
 }
 
 /// `mcp/attach`'s answer: the identity the connection's tools act as; MCP lines follow it.
