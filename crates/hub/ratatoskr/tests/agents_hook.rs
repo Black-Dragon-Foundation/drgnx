@@ -847,6 +847,68 @@ fn the_wait_rule_refuses_polling_and_lets_the_one_run_through() {
     assert_eq!((v.rule.as_str(), out), ("allow", None));
 }
 
+/// The wait rule also refuses the waits without `sleep` that the org folder's script caught: a loop on a condition
+/// (busy or not), `read -t` as a timer, an interpreter's wait loop, and `gh run watch` outside a Monitor. Prose (a
+/// heredoc's body, a commit's `-m` text) says "while … do" without running it, and a `while read` loop reads a
+/// stream: both stay allowed.
+#[test]
+fn the_wait_rule_refuses_waits_without_sleep_and_reads_no_prose() {
+    let cx = org_without_builds();
+    let judged = |cmd: &str, bg: bool| judge_run(cmd, Path::new(ORG), bg, &cx).rule;
+    for (cmd, bg) in [
+        ("until [ -f s ]; do :; done; cat s", true),
+        ("until [ -s x ]; do true; done; echo done", false),
+        (
+            "while [ ! -s x ]; do read -t 5 < /dev/zero || true; done",
+            false,
+        ),
+        ("while true; do [ -f s ] && break; done", true),
+        ("while ! test -f s; do :; done", true),
+        ("read -t 30 x < /dev/zero; cat s", false),
+        (
+            "perl -e 'select(undef,undef,undef,5) until -e \"s\"'",
+            false,
+        ),
+        (
+            "python3 -c 'import os,time\nwhile not os.path.exists(\"s\"): time.sleep(5)'",
+            true,
+        ),
+        ("gh run watch 1 -R o/r --exit-status", true),
+        (
+            "gh run watch 4 --interval 30 | grep -m1 X; gh run view 4",
+            false,
+        ),
+    ] {
+        assert_eq!(judged(cmd, bg), "deny-wait", "{cmd}");
+    }
+    for (cmd, bg) in [
+        ("git commit -m \"until x; do y\nwhile z; do w\"", false),
+        (
+            "git commit -F - <<'EOF'\nwait until done; do this\nwhile x; do y; done\nEOF",
+            false,
+        ),
+        (
+            "cat > .claude/tmp/x.sh <<EOF\nwhile true; do :; done\nEOF",
+            false,
+        ),
+        ("while read -r l; do echo $l; done < .claude/tmp/f", false),
+        ("git log | while IFS= read -r l; do echo $l; done", false),
+    ] {
+        assert_eq!(judged(cmd, bg), "allow", "{cmd}");
+    }
+    // the Monitor streams `gh run watch`: the one allowed form; a busy loop is refused there too
+    let (v, out) = decide_monitor(
+        &json!({"tool_input": {"command": "gh run watch 1 -R o/r"}}),
+        &cx,
+    );
+    assert_eq!((v.rule.as_str(), out), ("allow", None));
+    let (v, _) = decide_monitor(
+        &json!({"tool_input": {"command": "until [ -f s ]; do :; done"}}),
+        &cx,
+    );
+    assert_eq!(v.rule, "deny-wait");
+}
+
 /// The build rule: a build, test or compiler run is refused where `agents.local-builds` is `deny`, unless the command
 /// forwards its work (`ssh`, a remote command) or is `cargo fmt`; where builds are allowed nothing is refused.
 #[test]
