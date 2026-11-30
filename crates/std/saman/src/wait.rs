@@ -19,6 +19,26 @@ pub fn set(hook: Hook) {
     }
 }
 
+/// Called on a runtime worker's thread just before it blocks in place ([`crate::block_in_place`]): the runtime may give
+/// its core to a new thread, so this thread may never run as a worker again (the hub's test clock stops counting it).
+pub type Leave = fn();
+
+static LEAVE: OnceLock<Leave> = OnceLock::new();
+
+/// LEAVE, for every block in place of this process from now on.  Once: a later call is ignored.
+pub fn set_leave(leave: Leave) {
+    if LEAVE.set(leave).is_err() {
+        tracing::debug!("saman leave hook already set; the later one is ignored");
+    }
+}
+
+/// The leave hook, if one is set.
+pub(crate) fn leave() {
+    if let Some(l) = LEAVE.get() {
+        l();
+    }
+}
+
 /// The hook's guard for one wait (none without a hook), at the caller's line.
 #[track_caller]
 pub(crate) fn begin() -> Option<Box<dyn Any + Send>> {

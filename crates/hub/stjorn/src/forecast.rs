@@ -373,7 +373,7 @@ struct Remaining {
 /// F, the simulation's work, off the async worker when the runtime has others to give it to (the hub's).
 fn off_worker<T>(f: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
-        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => saman::block_in_place(f),
         _ => f(),
     }
 }

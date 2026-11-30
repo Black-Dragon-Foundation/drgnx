@@ -334,8 +334,12 @@ ended. A task is parked between polls with no wake pending: every wake it was gi
 (a channel, a socket), seen by a poll that began after it. What it then waits on does not matter, so a loop that sleeps
 and then waits for its next signal on a channel is parked once its poll ends. A wake tokio holds back (a `yield_now`'s,
 a spent budget's: deferred until the worker runs out of work) is not seen on the task, so the advance also waits until
-no clock task runs and every runtime worker is parked (`clock::worker_parks`, the runtime's park hook): a worker parks
-only once it holds no deferred wake. Before moving the clock it waits until
+no clock task runs and no runtime worker has polled a clock task since it last parked (the runtime's park hook): a
+worker parks only once it holds no deferred wake, and only the worker that polled a task can hold that task's deferred
+wake. A worker that runs or blocks in a task outside the clock holds none and does not hold an advance. Parks and unparks
+themselves do not count: the worker that runs a settle parks between its looks, and its wakes unpark the others (that
+held a barrier for 12 s in a full run). A thread that blocks in place (`saman::block_in_place`) may give its core to a
+new thread and never be a worker again, so it leaves the count first (`saman::wait::set_leave`). Before moving the clock it waits until
 every task spawned since has run once, so a timer it started is in the queue. It then answers:
 
 - `woken`: the sleepers it woke.
@@ -390,7 +394,7 @@ lowest pending line:
 
 1. Every connection's socket is read to `WouldBlock` or EOF, and every line read is served.
 2. The hub settles, up to 5 s of real time: every task started by `clock::spawn` is parked (no wake pending, not in a
-   poll, the workers parked as for an advance) and outside any **real wait**, and nothing outside the tasks is in
+   poll, the workers quiet as for an advance) and outside any **real wait**, and nothing outside the tasks is in
    flight. Tasks whose origin `waiting_ok`
    lists are not waited for. So a task another task wakes through a channel (a job's end waking its session, an event
    bifrost put on `gateway:events`) has run before the barrier goes on. A real wait is a wait on something outside the
@@ -414,9 +418,11 @@ lowest pending line:
    fails the test (the gate's `drgnx-test-gate-block-secs`, "the hub did not answer the gate"). The 5 s stay for a
    job's watcher, `gateway:requests` and tasks still running. The limit is checked after every look, however the wait
    before it ended, so wakes that never stop (the settle's own worker parks between its looks) never hold a settle or
-   an advance past it. When it passes with no task of the clock to name while a runtime worker never parked (a
-   blocking call on a worker, a task outside the clock that keeps one running), `busy` names
-   `runtime workers that do not park` (`clock::WORKERS_BUSY`). `__test_real_wait {ms?}` (test-hooks) starts a task
+   an advance past it. When it passes with no task of the clock to name while a runtime worker that polled a clock task
+   never parked (it went on into a blocking call or a task outside the clock), `busy` names
+   `runtime workers that do not park` (`clock::WORKERS_BUSY`). A settle that still runs after 500 ms says in the
+   hub's log (debug), every 500 ms, which condition holds it: what is in flight outside, the unrun, unsettled and
+   running tasks, the real waits, and the workers. `__test_real_wait {ms?}` (test-hooks) starts a task
    `test:real-wait` inside a blocking wait of MS ms, or one that never ends without MS: the gate's tests use it.
 3. The tasks spawned since then are run once (an advance of 0 ms), and the held writes are released.
 4. `{"event": "__test_marker", "data": {"marker": M}}` is written on every live connection. M counts from 1 per hub.
