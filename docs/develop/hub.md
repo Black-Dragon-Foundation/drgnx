@@ -5285,6 +5285,30 @@ global value and the project's own set from `config/settings` (`Settings::projec
 decisions a plugin's imports need (the store's quota, `judge_http`); `docs/develop/plugins.md` ("Plugins in the hub")
 has the whole account.
 
+## Antigravity CLI (`agy acp`) and what an agent sends
+
+`Provider::Agy` (`hattr`) is found by a command named `agy` or `antigravity`. `las` allows only the mode `default`
+(`AGY_LOCK_PROVEN` is false: no source says how to make each tool ask the client), so its lock is `Enforced::No` and a
+worker or manager is refused. It removes `--dangerously-skip-permissions`. The user guide is `docs/guide/antigravity.md`.
+
+Every field an agent sends has a place, and none is dropped without a trace:
+
+- **Snapshot** (`agents/*`, `runstav` `Snapshot`): `agent` (name, version, `authMethods`, protocol version, `_meta` of
+  `initialize`), `setup` (`hermod::Conn::reported_setup`: modes with `currentModeId`, models, `configOptions`; the
+  `Conn` owns them and `current_mode_update` and `config_option_update` change them there), `info` (`session_info_update`
+  fields; `null` removes a field), `commands`, `usage`.
+- **Entries**: a tool call keeps `rawInput`, `rawOutput` (cut for the stored entry through `capped_tool_input`; the
+  event drops one above `kall::wire::RAW_OUTPUT_EVENT_CAP` and sets `rawOutputBytes`) and the agent's own `_meta` as
+  `meta`.
+- **Unknown input**: a `session/update` kind, a notification, an `_ext` call or a request the hub does not know is
+  `hermod::Event::Unrecognised {method, params}`. `einherjar` shows it as a Notice entry with `text` and `method`
+  (the JSON cut at 4000 bytes). An unknown request is also answered "method not found". For `agy`, an extension
+  event with no meter is a notice too.
+- **Mock**: `conformance` runs `--as agy` (`mock_acp/agy.rs`): the modes, models, `thought_level` option and a word per
+  update kind (`agy:think|plan|tool|hang|usage|title|commands|mode|option|unknown|ext|elicit|ask`). The shapes are those
+  of ACP v1 (`agent-client-protocol-schema`); `agy`'s docs state none, so they are not confirmed against a real `agy`.
+  Rows: `agents/agy-*`, `adapters/agy-rebase`.
+
 ## The _drgnx/panel extension
 
 An ACP extension between the hub and an agent's adapter, for what standard ACP does not give: the context breakdown,
@@ -5308,9 +5332,9 @@ not: its steps reach the hooks through its lock's managed hook instead ("The `be
   session whose agent does not offer the feature gets `invalid-params` "this agent does not offer it" (the editor hides
   the action instead). An agent's error is `not-allowed` with its message quoted; no answer in time, or an answer that
   does not fit its schema, is `internal`.
-- **Mode and model: `agents/config {id, option, value}`** (user class, writes). `option` is `mode` or `model`; any
-  other is `not-allowed`. A mode is switched only to one on the provider's lock allow-list
-  (`agents::lock::allowed_modes`: Claude `default` and `plan`, Gemini `default`, Kimi Code `default` without plan, Codex
+- **Mode and model: `agents/config {id, option, value}`** (user class, writes). `option` is `mode`, `model` or
+  `thought_level` (the agent's own option, `agy`); any other is `not-allowed`. A mode is switched only to one on the provider's lock allow-list
+  (`agents::lock::allowed_modes`: Claude `default` and `plan`, Gemini `default`, Antigravity (`agy`) `default`, Kimi Code `default` without plan, Codex
   and DeepSeek none); any other is `not-allowed` with the mode, the allowed list and why (Claude's other modes run tools
   without asking, which skips the matrix; Codex's lock pins `read-only`). A session with no lock cannot switch its mode.
   A model is free within the profile (the agent refuses one it does not have). The agent is asked by

@@ -58,6 +58,16 @@ pub const CLI_HOSTS: &[(Provider, &[&str])] = &[
             "cloudcode-pa.googleapis.com:443",
         ],
     ),
+    // agy: only the hosts that its auth methods name (the Gemini API for `gemini-api-key`, Google's token refresh);
+    // the host of the Antigravity service itself is not stated by any source (not confirmed): a profile adds it
+    // through `agents-net-hosts`
+    (
+        Provider::Agy,
+        &[
+            "generativelanguage.googleapis.com:443",
+            "oauth2.googleapis.com:443",
+        ],
+    ),
 ];
 
 /// What session P's provider proxy allows under the network cell NET: the base `host:port` of each of PROVIDERS (the

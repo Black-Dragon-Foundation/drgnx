@@ -1314,3 +1314,279 @@ fn exit_on_init_counts_its_attempts() {
         [r#"{"attempt":1}"#, r#"{"attempt":2}"#, r#"{"attempt":3}"#]
     );
 }
+
+// The Antigravity CLI personality (`agy acp`).  What its docs state is in the answer to `initialize` (its server name,
+// its five auth methods, load, list, resume and close, images and HTTP MCP servers); the shape of every other field
+// is ACP v1's, which no source for `agy` confirms.
+#[test]
+fn agy_initializes_as_the_antigravity_server() {
+    let mut a = Acp::start(&["--as", "agy"]);
+    let r = a.init();
+    let res = &r["result"];
+    assert_eq!(res["protocolVersion"], 1);
+    assert_eq!(res["agentInfo"]["name"], "Antigravity ACP Server", "{r}");
+    let ids: Vec<&str> = res["authMethods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "oauth-personal",
+            "oauth-business",
+            "gemini-api-key",
+            "agent-platform",
+            "terminal-login"
+        ]
+    );
+    let caps = &res["agentCapabilities"];
+    assert_eq!(caps["loadSession"], true);
+    assert_eq!(caps["promptCapabilities"]["image"], true);
+    assert_eq!(caps["mcpCapabilities"]["http"], true);
+    let mut got: Vec<&str> = caps["sessionCapabilities"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    got.sort();
+    assert_eq!(got, ["close", "list", "resume"]);
+    // `--no-resume`: an agy that can load a session and not resume it
+    let mut b = Acp::start(&["--as", "agy", "--no-resume"]);
+    let r = b.init();
+    assert!(
+        r["result"]["agentCapabilities"]["sessionCapabilities"]
+            .get("resume")
+            .is_none(),
+        "{r}"
+    );
+}
+
+#[test]
+fn agy_opens_with_its_modes_models_and_session_options() {
+    let d = dir();
+    let mut a = Acp::start(&["--as", "agy"]);
+    a.init();
+    let r = a.call("session/new", json!({"cwd": d.path(), "mcpServers": []}));
+    let res = &r["result"];
+    let ids = |v: &Value, key: &str| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m[key].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(res["modes"]["currentModeId"], "default", "{r}");
+    assert_eq!(
+        ids(&res["modes"]["availableModes"], "id"),
+        ["default", "accept-edits", "plan", "auto"]
+    );
+    assert!(res["models"]["currentModelId"].is_string(), "{r}");
+    let options = res["configOptions"].as_array().expect("session options");
+    assert_eq!(
+        options
+            .iter()
+            .map(|o| o["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["model", "thought_level"]
+    );
+    let level = &options[1];
+    assert_eq!(level["category"], "thought_level");
+    assert_eq!(level["currentValue"], "Medium");
+    assert_eq!(
+        ids(&level["options"], "value"),
+        ["Low", "Medium", "High", "Extra", "Max"]
+    );
+    // a change is answered with every option as it stands now, and each session keeps its own
+    let sid = res["sessionId"].as_str().unwrap().to_string();
+    let set = a.call(
+        "session/set_config_option",
+        json!({"sessionId": sid, "configId": "thought_level", "value": "High"}),
+    );
+    let now = set["result"]["configOptions"]
+        .as_array()
+        .expect("every option");
+    assert_eq!(now[1]["currentValue"], "High", "{set}");
+    assert_eq!(now[0]["id"], "model");
+}
+
+#[test]
+fn agy_words_send_every_update_kind_of_acp_v1_and_one_it_does_not_know() {
+    let d = dir();
+    let mut a = Acp::start(&["--as", "agy"]);
+    a.init();
+    let sid = a.new_session(d.path().to_str().unwrap(), json!({}));
+    let program = [
+        "agy:think weighing the options",
+        "agy:plan read the code | change it | run the tests",
+        "agy:tool read src/a.rs",
+        "agy:usage 4200 1000000 0.02",
+        "agy:title Fix the build",
+        "agy:commands",
+        "agy:mode plan",
+        "agy:option thought_level High",
+        "agy:unknown shape of the future",
+        "agy:ext working",
+        "agy:ask which file do you mean?",
+    ]
+    .join("\n");
+    let r = a.prompt(&sid, &program);
+    assert_eq!(r["result"]["stopReason"], "end_turn", "{r}");
+    assert_eq!(
+        a.updates("agent_thought_chunk")[0]["content"]["text"],
+        "weighing the options"
+    );
+    let plan = &a.updates("plan")[0];
+    let steps: Vec<(&str, &str)> = plan["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["content"].as_str().unwrap(),
+                e["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("read the code", "in_progress"),
+            ("change it", "pending"),
+            ("run the tests", "pending")
+        ]
+    );
+    let call = &a.updates("tool_call")[0];
+    assert_eq!(call["kind"], "read");
+    assert_eq!(call["title"], "Read src/a.rs");
+    assert_eq!(call["locations"][0]["path"], "src/a.rs");
+    assert!(call["rawInput"].is_object(), "{call}");
+    assert!(call["_meta"]["agy"].is_object(), "{call}");
+    let done = a
+        .updates("tool_call_update")
+        .into_iter()
+        .find(|u| u["status"] == "completed")
+        .expect("a completed call");
+    assert!(done["rawOutput"].is_object(), "{done}");
+    assert!(done["content"].is_array(), "{done}");
+    let usage = &a.updates("usage_update")[0];
+    assert_eq!(
+        (&usage["used"], &usage["size"], &usage["cost"]["currency"]),
+        (&json!(4200), &json!(1_000_000), &json!("USD"))
+    );
+    let info = &a.updates("session_info_update")[0];
+    assert_eq!(info["title"], "Fix the build");
+    assert!(info["updatedAt"].is_string(), "{info}");
+    let commands = &a.updates("available_commands_update")[0];
+    assert!(commands["availableCommands"][0]["name"].is_string());
+    assert_eq!(a.updates("current_mode_update")[0]["currentModeId"], "plan");
+    let changed = &a.updates("config_option_update")[0];
+    assert_eq!(changed["configOptions"][1]["currentValue"], "High");
+    assert_eq!(
+        a.updates("agy_future_update")[0]["detail"],
+        "shape of the future"
+    );
+    assert!(
+        a.seen
+            .iter()
+            .any(|m| m["method"] == "_agy/status" && m["params"]["state"] == "working"),
+        "an extension notification of its own"
+    );
+    assert!(a.said().contains("which file do you mean?"));
+}
+
+#[test]
+fn agy_logs_the_flags_it_started_with_and_replays_a_loaded_session() {
+    let d = dir();
+    let (log, state) = (d.path().join("log"), d.path().join("state"));
+    let work = d.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut a = Acp::start(&[
+        "--as",
+        "agy",
+        "--no-resume",
+        "--state",
+        state.to_str().unwrap(),
+        "--log",
+        log.to_str().unwrap(),
+        "--add-dir",
+        "/x",
+    ]);
+    a.init();
+    let sid = a.new_session(work.to_str().unwrap(), json!({}));
+    a.prompt(&sid, "hello");
+    assert!(
+        log_lines(&log)
+            .iter()
+            .any(|v| v["agy"]["argv"].as_array().is_some_and(|argv| {
+                argv.iter().any(|x| x == "--add-dir")
+                    && !argv.iter().any(|x| x == "--dangerously-skip-permissions")
+            })),
+        "{:?}",
+        log_lines(&log)
+    );
+    drop(a);
+    // a second process loads the session the first one left: its history is replayed as updates before the answer
+    let mut b = Acp::start(&[
+        "--as",
+        "agy",
+        "--no-resume",
+        "--state",
+        state.to_str().unwrap(),
+    ]);
+    b.init();
+    let r = b.call(
+        "session/load",
+        json!({"sessionId": sid, "cwd": work, "mcpServers": []}),
+    );
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["modes"]["currentModeId"], "default", "{r}");
+    assert_eq!(b.updates("user_message_chunk").len(), 1, "{:?}", b.seen);
+    assert!(
+        b.updates("agent_message_chunk")
+            .iter()
+            .any(|u| u["content"]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("replay"))),
+        "{:?}",
+        b.seen
+    );
+    let resumed = b.call(
+        "session/resume",
+        json!({"sessionId": sid, "cwd": work, "mcpServers": []}),
+    );
+    assert_eq!(resumed["error"]["code"], -32601, "{resumed}");
+}
+
+#[test]
+fn agy_ends_an_open_tool_call_when_the_turn_is_cancelled() {
+    let d = dir();
+    let mut a = Acp::start(&["--as", "agy"]);
+    a.init();
+    let sid = a.new_session(d.path().to_str().unwrap(), json!({}));
+    a.next += 1;
+    let id = a.next;
+    a.write(
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/prompt",
+        "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "agy:hang execute sleep 60"}]}}),
+    );
+    a.write(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}));
+    let mut updates = Vec::new();
+    loop {
+        let m =
+            a.rx.recv_timeout(Duration::from_secs(10))
+                .expect("the cancelled turn ends");
+        if m["id"] == id {
+            assert_eq!(m["result"]["stopReason"], "cancelled");
+            break;
+        }
+        updates.push(m["params"]["update"].clone());
+    }
+    let ended = updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "tool_call_update" && u["status"] == "failed")
+        .expect("the open call ends with the turn");
+    assert!(ended["toolCallId"].is_string(), "{updates:?}");
+}

@@ -200,6 +200,9 @@ struct State {
     permissions: Vec<Pending>,
     usage: Option<Usage>,
     commands: Vec<Value>,
+    /// What the agent's `session_info_update`s said: `title`, `updatedAt` and `_meta`, each as its latest update left it
+    /// (a `null` title took the title away).  The snapshot's `info`.
+    info: Map<String, Value>,
     /// A tool call completed or failed in the last update: the reader tells the core.
     tool_ended: bool,
     /// Entries before this index are in the transcript file.
@@ -423,6 +426,8 @@ pub struct Session {
     /// The plugins that run for it differ from the ones it started with ([`crate::sessions::Sessions::plugins_flag`]).
     plugins_changed: Arc<AtomicBool>,
     capabilities: Option<Value>,
+    /// As [`Launched::agent`].
+    agent: Option<Value>,
     /// As [`Launched::proto`] and [`Launched::v2_fallback`].
     proto: Option<String>,
     v2_fallback: Option<String>,
@@ -566,6 +571,8 @@ pub struct Launched {
     pub level: Option<RestoreLevel>,
     pub level_why: Option<String>,
     caps: Option<Value>,
+    /// Who the agent said it is: `{name, version, authMethods, proto}` (the snapshot's `agent`).
+    agent: Option<Value>,
     /// The ACP version the agent speaks (`v1`, `v2`), and why it is v1 when v2 was asked (`rejected: …`, `exited: …`).
     proto: Option<String>,
     v2_fallback: Option<String>,
@@ -1095,6 +1102,9 @@ impl Session {
             usage: st.usage.clone(),
             commands: st.commands.clone(),
             capabilities: self.capabilities.clone(),
+            agent: self.agent.clone(),
+            setup: self.conn.reported_setup(&self.acp),
+            info: (!st.info.is_empty()).then(|| Value::Object(st.info.clone())),
             exit: life::exit_of(&row.life).map(life::AgentExit::status),
             stderr: life::exit_of(&row.life)
                 .map(|e| e.stderr_tail.clone())

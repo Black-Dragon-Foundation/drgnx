@@ -2,13 +2,18 @@
 //!
 //! The hub keeps a tool call's whole `rawInput` (a `Write` carries the file); an editor never gets it in an event.
 //! It sees the entry without it (a string `url` in the input stays, as the editor's browser view reads it), and asks
-//! `agents/tool-input` for the input when it needs it, capped at [`TOOL_INPUT_CAP`] bytes.
+//! `agents/tool-input` for the input when it needs it, capped at [`TOOL_INPUT_CAP`] bytes.  A tool call's `rawOutput`
+//! goes in an event when it is within [`RAW_OUTPUT_EVENT_CAP`] bytes; a longer one stays in the hub's entry.
 
 use runstav::methods::agents::Entry;
 use serde_json::Value;
 
 /// The most bytes of a tool call's raw input `agents/tool-input` returns (its JSON text).
 pub const TOOL_INPUT_CAP: usize = 256 * 1024;
+
+/// The most bytes (its JSON text) of a tool call's raw output an `agent-entries` event carries; a longer one stays in
+/// the entry the hub keeps (`agents/get`), and the event's entry names its size as `rawOutputBytes`.
+pub const RAW_OUTPUT_EVENT_CAP: usize = 64 * 1024;
 
 /// ENTRY as an editor sees it.
 pub fn public_entry(entry: &Entry) -> Entry {
@@ -17,6 +22,15 @@ pub fn public_entry(entry: &Entry) -> Entry {
         && let Some(url) = raw.get("url").filter(|u| u.is_string())
     {
         e.rest.insert("url".into(), url.clone());
+    }
+    // a raw output past the cap stays in the hub's entry (`agents/get`): the event says only how big it is
+    if let Some(raw) = e.rest.get("rawOutput") {
+        let size = raw.to_string().len();
+        if size > RAW_OUTPUT_EVENT_CAP {
+            e.rest.remove("rawOutput");
+            e.rest
+                .insert("rawOutputBytes".to_string(), Value::from(size as u64));
+        }
     }
     // a long output goes as its head and tail with the whole size; `agents/tool-output` pages the rest
     if let Some(content) = e.rest.get_mut("content")
@@ -272,5 +286,25 @@ mod tests {
         let text = v.as_str().expect("a cut input is its JSON text");
         assert!(text.len() <= TOOL_INPUT_CAP, "{} bytes", text.len());
         assert!(text.starts_with(r#"{"content":"é"#));
+    }
+
+    /// [D] An editor's event keeps a tool call's raw output when it is short; a long one stays in the hub (`agents/get`
+    /// has it) and the entry says how big it is.
+    #[test]
+    fn a_long_raw_output_leaves_the_event_with_its_size() {
+        use runstav::methods::agents::EntryType;
+        let entry = |raw: Value| Entry {
+            kind: EntryType::Tool,
+            rest: serde_json::Map::from_iter([("rawOutput".to_string(), raw)]),
+        };
+        let small = json!({"stdout": "a.rs\n", "exit": 0});
+        assert_eq!(public_entry(&entry(small.clone())).rest["rawOutput"], small);
+        let big = json!({"stdout": "x".repeat(RAW_OUTPUT_EVENT_CAP)});
+        let shown = public_entry(&entry(big.clone()));
+        assert!(shown.rest.get("rawOutput").is_none(), "{shown:?}");
+        assert_eq!(
+            shown.rest["rawOutputBytes"],
+            json!(big.to_string().len() as u64)
+        );
     }
 }

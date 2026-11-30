@@ -1133,6 +1133,92 @@ fn commands_and_usage_are_state_not_entries() {
     assert_eq!(st.core().status(), SessionStatus::Starting);
 }
 
+/// [D] An agent that sends every field of ACP v1 (Antigravity CLI is built to show them all) loses none: its thinking is
+/// a `thought` entry; a tool call keeps its raw output and its own `_meta` beside the input and the locations; its
+/// title is `info`; a mode or option change is the connection's (no entry); and an update kind this code does not
+/// know shows as a notice with its text, never nothing.
+#[test]
+fn every_field_an_agent_sends_has_a_place() {
+    let mut st = State::new();
+    st.apply(&upd(
+        json!({"sessionUpdate": "agent_thought_chunk", "messageId": "m1",
+        "content": {"type": "text", "text": "hmm"}}),
+    ));
+    st.apply(&upd(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run ls",
+        "kind": "execute", "status": "pending", "rawInput": {"command": "ls"},
+        "locations": [{"path": "a.rs", "line": 3}],
+        "_meta": {"agy": {"id": 7}, "claudeCode": {"toolName": "Bash"}}}),
+    ));
+    st.apply(&upd(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+        "status": "completed", "rawOutput": {"stdout": "a.rs\n", "exit": 0}}),
+    ));
+    let tool = st
+        .entries
+        .iter()
+        .find(|e| e.kind == EntryType::Tool)
+        .unwrap();
+    assert_eq!(
+        tool.rest["rawOutput"],
+        json!({"stdout": "a.rs\n", "exit": 0})
+    );
+    assert_eq!(tool.rest["rawInput"], json!({"command": "ls"}));
+    assert_eq!(tool.rest["locations"][0]["line"], 3);
+    assert_eq!(tool.rest["meta"], json!({"agy": {"id": 7}}));
+    assert!(
+        st.entries.iter().any(|e| e.kind == EntryType::Thought),
+        "{:?}",
+        st.entries
+    );
+
+    st.apply(&upd(
+        json!({"sessionUpdate": "session_info_update", "title": "Fix the build",
+        "updatedAt": "2026-11-29T10:00:00Z", "_meta": {"k": 1}}),
+    ));
+    assert_eq!(st.info["title"], "Fix the build");
+    assert_eq!(st.info["updatedAt"], "2026-11-29T10:00:00Z");
+    assert_eq!(st.info["_meta"], json!({"k": 1}));
+    // a null title clears the title and keeps the rest; an absent one changes nothing
+    st.apply(&upd(
+        json!({"sessionUpdate": "session_info_update", "title": null}),
+    ));
+    assert!(st.info.get("title").is_none(), "{:?}", st.info);
+    assert_eq!(st.info["updatedAt"], "2026-11-29T10:00:00Z");
+
+    let before = st.entries.len();
+    st.apply(&upd(
+        json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
+    ));
+    st.apply(&upd(
+        json!({"sessionUpdate": "config_option_update", "configOptions": []}),
+    ));
+    assert_eq!(
+        st.entries.len(),
+        before,
+        "a mode or option change is no entry"
+    );
+
+    st.apply(&upd(
+        json!({"sessionUpdate": "a_kind_of_the_future", "x": 1}),
+    ));
+    let note = st.entries.last().unwrap();
+    assert_eq!(note.kind, EntryType::Notice);
+    let text = note.rest["text"].as_str().unwrap();
+    assert!(
+        text.contains("a_kind_of_the_future") && text.contains("\"x\":1"),
+        "{text}"
+    );
+    st.unrecognised("session/elicitation", &json!({"question": "which?"}));
+    let note = st.entries.last().unwrap();
+    assert_eq!(note.kind, EntryType::Notice);
+    let text = note.rest["text"].as_str().unwrap();
+    assert!(
+        text.contains("session/elicitation") && text.contains("which?"),
+        "{text}"
+    );
+}
+
 /// [D] Only a chat in a project goes to the pair door: a worker's or a manager's `fs/write_text_file` keeps the
 /// session fence and its inline write, as do a chat in its scratch folder and a brainstorm.
 #[test]

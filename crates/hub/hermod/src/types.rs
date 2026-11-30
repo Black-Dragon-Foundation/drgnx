@@ -156,8 +156,15 @@ pub enum Event {
         update: Value,
     },
     /// A notification outside the schema whose method starts with `_` (an agent's own extension, e.g.
-    /// `_claude/rateLimit`, `_codex/rateLimits`); anything else the schema does not know is dropped.
+    /// `_claude/rateLimit`, `_codex/rateLimits`).
     Ext {
+        method: String,
+        params: Value,
+    },
+    /// Something the agent sent that the schema does not know and no extension claims: a `session/update` that does not
+    /// fit it (an update kind of a later ACP, say), another notification, or a request this client does not serve (the
+    /// agent got a "method not found" for it).  The owner shows it; nothing is dropped.
+    Unrecognised {
         method: String,
         params: Value,
     },

@@ -1037,6 +1037,15 @@ pub(super) async fn launch_steps(
         *lock(&settled) = (Some(info.proto), info.v2_fallback.clone());
         stages.at("the agent initialized");
         let caps = serde_json::to_value(&info.caps).ok();
+        // who the agent said it is, and how it may be signed in (`authMethods`, as it listed them; the hub never calls
+        // `authenticate`: the agent uses its own login or the environment)
+        let agent = Some(json!({
+            "name": info.name,
+            "version": info.version,
+            "authMethods": serde_json::to_value(&info.auth).unwrap_or(Value::Null),
+            "proto": if info.proto == hermod::Proto::V2 { "v2" } else { "v1" },
+            "_meta": info.meta,
+        }));
         let mut landed = (None, None);
         let acp = match attach {
             Attach::New => conn.new_session(cwd, mcp.clone(), meta).await?,
@@ -1087,9 +1096,9 @@ pub(super) async fn launch_steps(
                 sid
             }
         };
-        Ok::<_, hermod::Error>((caps, acp, landed))
+        Ok::<_, hermod::Error>((caps, agent, acp, landed))
     };
-    let (capabilities, acp, (level, level_why)) = match init.await {
+    let (capabilities, agent, acp, (level, level_why)) = match init.await {
         Ok(x) => {
             stages.at("the conversation open");
             x
@@ -1125,6 +1134,7 @@ pub(super) async fn launch_steps(
             level,
             level_why,
             caps: capabilities,
+            agent,
             proto: proto.map(|p| if p == hermod::Proto::V2 { "v2" } else { "v1" }.to_string()),
             v2_fallback: v2_fallback.map(|m| format!("rejected: {m}")).or(fallback),
             enforced: prep.enforced,
@@ -1271,6 +1281,7 @@ pub(super) fn assemble(
         browser_why: l.browser_why,
         plugins_changed,
         capabilities: l.caps,
+        agent: l.agent,
         proto: l.proto,
         v2_fallback: l.v2_fallback,
         conn: l.conn,

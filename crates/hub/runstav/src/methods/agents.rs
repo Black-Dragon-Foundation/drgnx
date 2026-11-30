@@ -121,6 +121,20 @@ pub struct Snapshot {
     pub commands: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Value>,
+    /// Who the agent said it is when it initialized: `{name, version, authMethods, proto}` (`authMethods` as the agent
+    /// listed them, each with its `id` and `name`).  None for a session with no process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Value>,
+    /// What the agent reported of the session's setup, in the shape of ACP's answer that opens a session: `modes`
+    /// (`currentModeId` as of its last `current_mode_update`, and `availableModes`), `models` (`currentModelId`,
+    /// `availableModels`) and `configOptions` (each option with its `currentValue`, as the agent last sent them: a
+    /// model, a thinking level).  None when it reported none of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Value>,
+    /// What the agent said of the session itself in its `session_info_update`s: `title`, `updatedAt` and `_meta`.
+    /// None until it sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<Value>,
     /// The agent process's exit status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i64>,

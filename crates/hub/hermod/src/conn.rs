@@ -38,6 +38,10 @@ pub(crate) struct Shared {
     /// The model each session uses: the one the answer that opened it reported (`models.currentModelId`), then each
     /// `session/set_model` the agent accepted.
     models: Mutex<HashMap<String, String>>,
+    /// What each session's opening answer listed beside the current mode and model (`modes.availableModes`,
+    /// `models.availableModels`) and its session options (`configOptions`, as the agent last sent them: the answer,
+    /// a `config_option_update`, the answer to a change).  The current mode and model are `modes` and `models`'.
+    setup: Mutex<HashMap<String, serde_json::Map<String, Value>>>,
     /// 1 or 2: what `initialize` settled.
     proto: AtomicU8,
     /// The id of the config option that holds each session's mode (v2 has no `modes`).
@@ -53,6 +57,38 @@ impl Shared {
 
     fn lock_pending(&self) -> std::sync::MutexGuard<'_, HashMap<Id, oneshot::Sender<Answer>>> {
         saman::lock(&self.pending)
+    }
+
+    /// What the `session/update` PARAMS says that this connection keeps: the session's current mode
+    /// (`current_mode_update`) and its session options (`config_option_update`).  The update goes on to the owner too.
+    fn note_update(&self, params: &Value) {
+        let (Some(sid), Some(u)) = (
+            params.get("sessionId").and_then(Value::as_str),
+            params.get("update"),
+        ) else {
+            return;
+        };
+        match u.get("sessionUpdate").and_then(Value::as_str) {
+            Some("current_mode_update") => {
+                if let Some(m) = u.get("currentModeId").and_then(Value::as_str) {
+                    saman::lock(&self.modes).insert(sid.to_string(), m.to_string());
+                }
+            }
+            Some("config_option_update") => {
+                if let Some(o) = u.get("configOptions") {
+                    self.set_options(sid, o.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// SID's session options are OPTIONS now.
+    fn set_options(&self, sid: &str, options: Value) {
+        saman::lock(&self.setup)
+            .entry(sid.to_string())
+            .or_default()
+            .insert("configOptions".into(), options);
     }
 }
 
@@ -101,6 +137,7 @@ impl Conn {
             cwds: Mutex::new(HashMap::new()),
             modes: Mutex::new(HashMap::new()),
             models: Mutex::new(HashMap::new()),
+            setup: Mutex::new(HashMap::new()),
             proto: AtomicU8::new(1),
             mode_opts: Mutex::new(HashMap::new()),
             v2: Mutex::new(v2::V2::default()),
@@ -440,6 +477,7 @@ impl Conn {
             return Ok(sid);
         }
         let r: acp::NewSessionResponse = decode(v.clone())?;
+        self.note_setup(&r.session_id, &v);
         self.note_model(&r.session_id, reported_model(&v));
         self.remember(&r.session_id, cwd);
         self.note_mode(
@@ -464,6 +502,7 @@ impl Conn {
         let mut params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp});
         set_meta(&mut params, meta);
         let r = self.typed::<Value>("session/load", params).await?;
+        self.note_setup(sid, &r);
         self.remember(sid, cwd);
         self.note_mode(sid, reported_mode(&r));
         self.note_model(sid, reported_model(&r));
@@ -484,6 +523,7 @@ impl Conn {
         let mut params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp});
         set_meta(&mut params, meta);
         let r = self.typed::<Value>("session/resume", params).await?;
+        self.note_setup(sid, &r);
         self.remember(sid, cwd);
         self.note_mode(sid, reported_mode(&r));
         self.note_model(sid, reported_model(&r));
@@ -512,6 +552,7 @@ impl Conn {
     /// What a v2 answer that opened session SID reports: its directory, its mode (and the option that holds it), its model.
     fn note_opened(&self, sid: &SessionId, cwd: &Path, answer: &Value) {
         let (mode, model, opt) = v2::reported(answer);
+        self.note_setup(sid, answer);
         self.remember(sid, cwd);
         self.note_mode(sid, mode);
         self.note_model(sid, model);
@@ -538,6 +579,7 @@ impl Conn {
         self.typed::<Value>("session/close", json!({"sessionId": sid}))
             .await?;
         saman::lock(&self.shared.cwds).remove(&*sid.0);
+        saman::lock(&self.shared.setup).remove(&*sid.0);
         self.note_mode(sid, None);
         Ok(())
     }
@@ -580,9 +622,16 @@ impl Conn {
             },
         )
         .await
-        .map(|_| {
+        .map(|answer| {
             if config_id == "model" {
                 self.note_model(sid, Some(value.to_owned()));
+            }
+            // the answer lists every option as it stands now
+            if let Some(options) = answer
+                .get("configOptions")
+                .filter(|o| o.as_array().is_some_and(|a| !a.is_empty()))
+            {
+                self.shared.set_options(&sid.0, options.clone());
             }
         })
     }
@@ -700,6 +749,7 @@ impl Conn {
         set_meta(&mut params, meta);
         let v: Value = self.typed("session/fork", params).await?;
         let r: acp::ForkSessionResponse = decode(v.clone())?;
+        self.note_setup(&r.session_id, &v);
         self.note_model(&r.session_id, reported_model(&v));
         self.remember(&r.session_id, &f.cwd);
         self.note_mode(
@@ -722,6 +772,61 @@ impl Conn {
 
     fn remember(&self, sid: &SessionId, cwd: &Path) {
         saman::lock(&self.shared.cwds).insert(sid.0.to_string(), cwd.to_path_buf());
+    }
+
+    /// What the answer that opened session SID listed: the modes and the models it can switch to, and its session
+    /// options.  An earlier answer's lists are forgotten.
+    fn note_setup(&self, sid: &SessionId, answer: &Value) {
+        let mut setup = serde_json::Map::new();
+        for (key, at) in [
+            ("availableModes", "/modes/availableModes"),
+            ("availableModels", "/models/availableModels"),
+            ("configOptions", "/configOptions"),
+        ] {
+            if let Some(v) = answer.pointer(at).filter(|v| !v.is_null()) {
+                setup.insert(key.into(), v.clone());
+            }
+        }
+        saman::lock(&self.shared.setup).insert(sid.0.to_string(), setup);
+    }
+
+    /// Everything the agent reported of session SID's setup, as ACP's answer that opens a session shapes it: `modes`
+    /// (the current mode as of its last `current_mode_update`, and the modes it lists), `models` and `configOptions`
+    /// (as the agent last sent them).  None when it reported none of them.
+    pub fn reported_setup(&self, sid: &SessionId) -> Option<Value> {
+        let setup = saman::lock(&self.shared.setup)
+            .get(&*sid.0)
+            .cloned()
+            .unwrap_or_default();
+        let mut out = serde_json::Map::new();
+        let mut part = |key: &str, current_key: &str, current: Option<String>, list_key: &str| {
+            let mut o = serde_json::Map::new();
+            if let Some(c) = current {
+                o.insert(current_key.into(), Value::String(c));
+            }
+            if let Some(l) = setup.get(list_key) {
+                o.insert(list_key.into(), l.clone());
+            }
+            if !o.is_empty() {
+                out.insert(key.into(), Value::Object(o));
+            }
+        };
+        part(
+            "modes",
+            "currentModeId",
+            self.reported_mode(sid),
+            "availableModes",
+        );
+        part(
+            "models",
+            "currentModelId",
+            self.reported_model(sid),
+            "availableModels",
+        );
+        if let Some(o) = setup.get("configOptions") {
+            out.insert("configOptions".into(), o.clone());
+        }
+        (!out.is_empty()).then_some(Value::Object(out))
     }
 
     /// SID's reported MODE (none: forgotten, so an earlier answer's mode is never taken for this one's).
@@ -884,13 +989,13 @@ async fn handle(
         Message::Error { id: None, .. } => {}
         Message::Notification { method, params } => {
             if method != "session/update" {
-                if method.starts_with('_') {
-                    let params = params.unwrap_or(Value::Null);
-                    saman::delivered(
-                        etx.send(Event::Ext { method, params }).await,
-                        "etx receiver",
-                    );
-                }
+                let params = params.unwrap_or(Value::Null);
+                let ev = if method.starts_with('_') {
+                    Event::Ext { method, params }
+                } else {
+                    Event::Unrecognised { method, params }
+                };
+                saman::delivered(etx.send(ev).await, "etx receiver");
                 return;
             }
             if shared.proto.load(Ordering::SeqCst) == 2 {
@@ -915,10 +1020,22 @@ async fn handle(
                 }
                 return;
             }
-            let Some(n) =
-                params.and_then(|p| serde_json::from_value::<acp::SessionNotification>(p).ok())
+            if let Some(p) = &params {
+                shared.note_update(p);
+            }
+            let params = params.unwrap_or(Value::Null);
+            let Ok(n) = <acp::SessionNotification as serde::Deserialize>::deserialize(&params)
             else {
+                // an update kind or a shape this schema does not know: the owner shows it, never drops it
                 tracing::warn!("hermod: a session/update that does not fit the schema");
+                saman::delivered(
+                    etx.send(Event::Unrecognised {
+                        method: "session/update".into(),
+                        params,
+                    })
+                    .await,
+                    "etx receiver",
+                );
                 return;
             };
             let message_id = match &n.update {
@@ -975,6 +1092,15 @@ async fn handle(
                 }),
                 _ => {
                     reply_error(wtx, &id, jsonrpc::METHOD_NOT_FOUND, "method not found");
+                    // the agent got its answer; the owner shows what it asked for
+                    saman::delivered(
+                        etx.send(Event::Unrecognised {
+                            method: method.clone(),
+                            params,
+                        })
+                        .await,
+                        "etx receiver",
+                    );
                     return;
                 }
             };

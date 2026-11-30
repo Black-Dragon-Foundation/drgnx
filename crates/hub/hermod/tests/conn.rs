@@ -619,6 +619,16 @@ fn unknown_notifications_are_ignored_unknown_requests_get_32601() {
         );
         let (conn, mut rx) = start(&script(&rest), opts()).await;
         open(&conn).await;
+        // each unknown input is shown to the owner (it makes a notice), and the request is also answered
+        let Event::Unrecognised { method, .. } = next(&mut rx).await else {
+            panic!("the unknown notification is reported")
+        };
+        assert_eq!(method, "foo/bar");
+        let Event::Unrecognised { method, params } = next(&mut rx).await else {
+            panic!("the unknown request is reported")
+        };
+        assert_eq!(method, "terminal/create");
+        assert_eq!(params["command"], "ls");
         assert!(
             matches!(next(&mut rx).await, Event::Update { .. }),
             "the update after the unknown ones"
