@@ -298,31 +298,59 @@ impl Systemd for RealSystemd {
     }
 }
 
-/// Start UNIT with ARGS through SD: Ok once a unit runs that will answer.
+/// Start UNIT with ARGS through SD: Ok once a unit runs that will answer.  A unit that exists and runs is a racing
+/// `ensure`'s (both then ping).  One that exists and does not run is the last hub's, still ending (`stop` answers when
+/// that hub has let go of its lock, before its unit is gone): waited for, calling PAUSE between looks, and started
+/// again, until DEADLINE.
 pub fn systemd_start(
     sd: &dyn Systemd,
-    _unit: &str,
+    unit: &str,
     args: &[OsString],
-    _deadline: stund::real::Instant,
-    _pause: impl FnMut(),
+    deadline: stund::real::Instant,
+    mut pause: impl FnMut(),
 ) -> villa::Result<()> {
-    match sd.run(args)? {
-        Ok(()) => Ok(()),
-        Err(said) if said.contains("already exists") || said.contains("already loaded") => Ok(()),
-        Err(said) => Err(villa::Error::invalid(format!(
-            "systemd-run failed: {}",
-            said.trim()
-        ))),
+    loop {
+        let said = match sd.run(args)? {
+            Ok(()) => return Ok(()),
+            Err(said) => said,
+        };
+        if !(said.contains("already exists") || said.contains("already loaded")) {
+            return Err(villa::Error::invalid(format!(
+                "systemd-run failed: {}",
+                said.trim()
+            )));
+        }
+        let state = sd.state(unit);
+        if matches!(state.as_str(), "active" | "activating" | "reloading") {
+            return Ok(());
+        }
+        if crate::clock::real_now() >= deadline {
+            return Err(villa::Error::invalid(format!(
+                "the unit {unit} of the last hub is still there ({})",
+                if state.is_empty() {
+                    "state unknown"
+                } else {
+                    state.as_str()
+                }
+            )));
+        }
+        pause();
     }
 }
 
 /// Wait until DEADLINE for process PID to have exited, calling PAUSE between looks: true once it has.
 pub fn wait_exit(
-    _procs: &impl Procs,
-    _pid: u32,
-    _deadline: stund::real::Instant,
-    _pause: impl FnMut(),
+    procs: &impl Procs,
+    pid: u32,
+    deadline: stund::real::Instant,
+    mut pause: impl FnMut(),
 ) -> bool {
+    while procs.alive(pid) {
+        if crate::clock::real_now() >= deadline {
+            return false;
+        }
+        pause();
+    }
     true
 }
 
@@ -408,30 +436,26 @@ fn quiet() -> draugr::Opts {
     }
 }
 
-/// What `ensure` runs once nothing answers.  Err is the reason it could not start one.
-fn start(env: &Env, socket: &Path, exe: &Path) -> villa::Result<Option<std::process::Child>> {
+/// What `ensure` runs once nothing answers, until DEADLINE.  Err is the reason it could not start one.
+fn start(
+    env: &Env,
+    socket: &Path,
+    exe: &Path,
+    deadline: stund::real::Instant,
+) -> villa::Result<Option<std::process::Child>> {
     let h = hash(socket);
     match choose(env) {
         Mode::Systemd(prog) => {
-            let args = systemd_args(&unit_name(&h), exe, &present(env));
-            let out = crate::proc::Command::new(prog)
-                .args(args)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|e| villa::Error::invalid(format!("systemd-run: {e}")))?;
-            let said = String::from_utf8_lossy(&out.stderr);
-            // a racing `ensure` already made the unit: both then ping
-            if out.status.success()
-                || said.contains("already exists")
-                || said.contains("already loaded")
-            {
-                Ok(None)
-            } else {
-                Err(villa::Error::invalid(format!(
-                    "systemd-run failed: {}",
-                    said.trim()
-                )))
-            }
+            let unit = unit_name(&h);
+            let args = systemd_args(&unit, exe, &present(env));
+            let sd = RealSystemd {
+                run: prog,
+                ctl: program(&["/usr/bin/systemctl", "/bin/systemctl"]),
+            };
+            systemd_start(&sd, &unit, &args, deadline, || {
+                stund::real::sleep_blocking(Duration::from_millis(50))
+            })?;
+            Ok(None)
         }
         Mode::Launchd(prog) => {
             let state = paths::state_dir(env).join("hub");
@@ -543,7 +567,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
             return 1;
         }
     };
-    let mut child = match start(env, &socket, exe) {
+    let mut child = match start(env, &socket, exe, deadline) {
         Ok(c) => c,
         Err(e) => {
             annall::err_line(&format!("ratatoskr ensure: cannot start a hub: {e}"));
@@ -608,8 +632,11 @@ fn wait_stopped(path: &Path, within: Duration) -> bool {
 }
 
 /// Wait until DEADLINE for a hub that marked the lock at PATH stopping to end.  Its pid (when the file names one) if it
-/// is still ending then; None when no hub is ending, or it ended.
+/// is still ending then; None when no hub is ending, or it ended.  It has ended when its process is gone, not when it
+/// let go of the lock: the lock goes first ([`lock::Lock`]'s drop), and a start in between met its unit still there.
 fn ending(path: &Path, deadline: stund::real::Instant) -> Option<Option<u32>> {
+    let pause = || stund::real::sleep_blocking(Duration::from_millis(50));
+    let mut seen = None;
     loop {
         match lock::holder(path, &lock::System) {
             Ok(Holder::Ratatoskr {
@@ -617,10 +644,19 @@ fn ending(path: &Path, deadline: stund::real::Instant) -> Option<Option<u32>> {
                 stopping: true,
                 ..
             }) if crate::clock::real_now() >= deadline => return Some(pid),
-            Ok(Holder::Ratatoskr { stopping: true, .. }) => {}
-            _ => return None,
+            Ok(Holder::Ratatoskr {
+                pid,
+                stopping: true,
+                ..
+            }) => seen = pid.or(seen),
+            _ => {
+                return match seen {
+                    Some(pid) if !wait_exit(&lock::System, pid, deadline, pause) => Some(Some(pid)),
+                    _ => None,
+                };
+            }
         }
-        stund::real::sleep_blocking(Duration::from_millis(50));
+        pause();
     }
 }
 
