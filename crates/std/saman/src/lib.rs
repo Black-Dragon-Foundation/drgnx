@@ -7,6 +7,7 @@
 //! - [`Cancel`]: a cancellation token; [`Cancel::child`] is cancelled with its parent.
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
+//! - [`wait`]: the hook told of each wait for a [`spawn_blocking`] thread (the hub's test clock counts it as a real wait).
 //! - [`ui`]: [`ui::UiQueue::post`], the only way back to the UI thread, and the [`ui::Watchdog`] that times every UI
 //!   handler.
 //!
@@ -14,6 +15,7 @@
 //! `std::sync::Mutex` directly.
 
 pub mod stall;
+pub mod wait;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -106,6 +108,7 @@ impl Executor {
         Task {
             name,
             handle: Some(self.rt.spawn(fut)),
+            waiting: Mutex::new(None),
         }
     }
 
@@ -156,6 +159,7 @@ impl Handle {
         Task {
             name,
             handle: Some(self.0.spawn(fut)),
+            waiting: Mutex::new(None),
         }
     }
 }
@@ -208,10 +212,13 @@ where
     Task {
         name,
         handle: Some(tokio::spawn(fut)),
+        waiting: Mutex::new(None),
     }
 }
 
-/// F on a blocking thread of the runtime the caller is running in, as a task named NAME.
+/// F on a blocking thread of the runtime the caller is running in, as a task named NAME. The caller is inside a wait
+/// for the thread ([`wait`]'s hook) from now until it has the result, or drops or detaches the task.
+#[track_caller]
 pub fn spawn_blocking<F, T>(name: &'static str, f: F) -> Task<T>
 where
     F: FnOnce() -> T + Send + 'static,
@@ -219,6 +226,7 @@ where
 {
     Task {
         name,
+        waiting: Mutex::new(wait::begin()),
         handle: Some(tokio::task::spawn_blocking(f)),
     }
 }
@@ -228,6 +236,9 @@ where
 pub struct Task<T> {
     name: &'static str,
     handle: Option<tokio::task::JoinHandle<T>>,
+    /// A blocking task's wait, as [`wait`]'s hook began it: dropped when the result is taken, or with the task. In a
+    /// mutex that is never locked (it is replaced whole), so the task stays `Sync` whatever the hook returns.
+    waiting: Mutex<Option<Box<dyn std::any::Any + Send>>>,
 }
 
 impl<T> Task<T> {
@@ -252,6 +263,7 @@ impl<T> Task<T> {
     pub fn detach(mut self, why: &'static str) {
         tracing::debug!(task = self.name, why, "task detached");
         self.handle = None;
+        self.waiting = Mutex::new(None);
     }
 }
 
@@ -263,7 +275,11 @@ impl<T> Future for Task<T> {
         let Some(handle) = self.handle.as_mut() else {
             return Poll::Ready(Err(villa::Error::internal("A detached task was awaited.")));
         };
-        Pin::new(handle).poll(cx).map(|r| {
+        let r = Pin::new(handle).poll(cx);
+        if r.is_ready() {
+            self.waiting = Mutex::new(None);
+        }
+        r.map(|r| {
             r.map_err(|e| {
                 if e.is_cancelled() {
                     villa::Error::cancelled("The task was cancelled.").with_detail(name)
