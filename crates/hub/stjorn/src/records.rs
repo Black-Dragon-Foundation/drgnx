@@ -2713,16 +2713,35 @@ async fn tool_call(
     let db = &f.writer().db;
     // an agent reads and resolves the conflicts in its own project's files only; a session the hub does not hold (or
     // one outside any project) reaches none
-    let scope = match session.as_deref() {
-        Some(s) => crate::runner::effects::scope_of_session(f, s).await.ok(),
-        None => None,
-    }
-    .unwrap_or(crate::runner::effects::Scope::Project {
-        id: None,
-        root: None,
-        jobs: Vec::new(),
-        sessions: Vec::new(),
-    });
+    // A bound outside agent (`ext:…`): its binding is read now (an id no bridge holds is refused), its scope is its
+    // project's records, its column and caps are the outside ones.
+    let (outside_scope, outside) = match session.as_deref().filter(|s| crate::outside::is_ext(s)) {
+        Some(e) => {
+            let caller = crate::dispatch::Caller {
+                class: runstav::registry::Class::Agent,
+                sid: Some(e.to_owned()),
+                job: None,
+                conn_id: 0,
+            };
+            let scope = crate::outside::scope_of(f, e).await?;
+            let (who, base) = crate::outside::who_for(f, &caller).await?;
+            (Some(scope), Some((who, base)))
+        }
+        None => (None, None),
+    };
+    let scope = match outside_scope {
+        Some(scope) => scope,
+        None => match session.as_deref() {
+            Some(s) => crate::runner::effects::scope_of_session(f, s).await.ok(),
+            None => None,
+        }
+        .unwrap_or(crate::runner::effects::Scope::Project {
+            id: None,
+            root: None,
+            jobs: Vec::new(),
+            sessions: Vec::new(),
+        }),
+    };
     let c = conflict_of(db, &id).await?;
     scope
         .allows_path(Path::new(&c.path))
@@ -2734,17 +2753,36 @@ async fn tool_call(
     let gate = f.matrix().clone();
     // the session's own column; a caller the hub does not hold gets the worker column, the more restrictive of the two
     // that may change the graph
-    let who = session
-        .as_deref()
-        .and_then(|s| f.agents().who(s))
-        .unwrap_or(norn::matrix::Who {
-            role: Some(runstav::methods::matrix::Role::Worker),
-            agent: None,
-            provider: None,
-        });
-    let ctx = ActionCtx {
-        session,
-        ..Default::default()
+    let (who, ctx) = match outside {
+        // the user's yes to its card lets exactly this resolve through, once
+        Some((who, base)) => {
+            let change = norn::grants::Change::of(
+                "records/resolve",
+                &id,
+                &json!({"id": id, "keep_file": keep_file}),
+            );
+            (
+                who,
+                ActionCtx {
+                    change: Some(change),
+                    ..base
+                },
+            )
+        }
+        None => (
+            session
+                .as_deref()
+                .and_then(|s| f.agents().who(s))
+                .unwrap_or(norn::matrix::Who {
+                    role: Some(runstav::methods::matrix::Role::Worker),
+                    agent: None,
+                    provider: None,
+                }),
+            ActionCtx {
+                session,
+                ..Default::default()
+            },
+        ),
     };
     let verdict = db
         .write(meta(), move |tx| {

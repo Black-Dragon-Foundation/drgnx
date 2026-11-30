@@ -168,17 +168,34 @@ fn arg<'a>(args: &'a Value, k: &str) -> villa::Result<&'a str> {
 
 /// The hub's side of session SID's debugger tool OP with ARGS.
 pub async fn tool(f: &Front, sid: &str, op: &'static str, args: Value) -> villa::Result<String> {
-    let me = f
-        .core
-        .agents
-        .find_process(sid)
-        .map_err(|e| e.message)
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    // a session the hub runs, or a bound outside agent (`ext:…`: its binding is read now, the caps apply)
+    let (who, base) = if crate::outside::is_ext(sid) {
+        let caller = crate::dispatch::Caller {
+            class: runstav::registry::Class::Agent,
+            sid: Some(sid.to_owned()),
+            job: None,
+            conn_id: 0,
+        };
+        crate::outside::who_for(f, &caller)
+            .await
+            .map_err(|e| villa::Error::invalid(e.message))?
+    } else {
+        let me = f
+            .core
+            .agents
+            .find_process(sid)
+            .map_err(|e| e.message)
+            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+        (
+            me.who(),
+            crate::matrix_gate::ActionCtx::of_session(&stjorn::host::Host::runs(f).scopes(), sid),
+        )
+    };
     let a = action_of(op, &args)
         .ok_or_else(|| villa::Error::invalid(format!("no debugger tool {op}")))?;
     let stages = crate::stages::Stages::new(op, sid);
     let facts = crate::manager::call_facts(op, &args);
-    crate::manager::gate(f, sid, &me.who(), a, None, &facts).await?;
+    crate::manager::gate_in(f, sid, &who, base, a, None, &facts).await?;
     stages.at("the matrix gate");
     let v = match op {
         "debug_read" => read(f, &args).await?,
@@ -487,13 +504,15 @@ async fn hypothesis(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> 
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
         ),
     };
+    // an outside agent writes as its own id, class `ext`; a session as `agent:SID`
+    let (actor, class) = if crate::outside::is_ext(sid) {
+        (sid.to_owned(), urdr::graph::Class::Ext)
+    } else {
+        (format!("agent:{sid}"), urdr::graph::Class::Agent)
+    };
     let tm = urdr::graph::TxMeta {
         session: Some(sid.to_owned()),
-        ..urdr::graph::TxMeta::new(
-            format!("agent:{sid}"),
-            urdr::graph::Class::Agent,
-            "mcp:debug_hypothesis",
-        )
+        ..urdr::graph::TxMeta::new(actor, class, "mcp:debug_hypothesis")
     };
     let (i, s, r, t, st, ev) = (
         id.clone(),
