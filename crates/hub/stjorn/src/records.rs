@@ -12,6 +12,7 @@ pub mod memories;
 pub mod mirror;
 pub mod moves;
 mod paths;
+pub mod process_gates;
 pub mod read;
 pub mod render;
 pub mod runs;

@@ -45,6 +45,8 @@ pub struct RunRecord {
     pub tree: Option<String>,
     pub commit: Option<String>,
     pub worktree: Option<String>,
+    /// The check's tag: what a mutation's run is told by (`mut:m34`).
+    pub tag: Option<String>,
     pub stages: Vec<StageEnded>,
     pub artifacts: Vec<String>,
     pub cost_usd: Option<f64>,
@@ -327,12 +329,21 @@ pub fn run_of(e: &CheckEnded) -> Option<RunRecord> {
         tree: Some(e.tree.clone()),
         commit: e.commit.clone(),
         worktree: e.worktree.clone(),
+        tag: e.tag.clone(),
         stages: e.stages.clone(),
         artifacts: e.artifacts.clone(),
         cost_usd: None,
         replay: None,
         meta: Value::Null,
     })
+}
+
+/// The run ID with data DATA as a process gate reads it ([`vordr::process::RunView`]): its tree, whether every stage
+/// passed, each stage's tests by name, and the mutation it is the run of (a tag `mut:m34`). None for a run with no
+/// tree (a recording) or with no stages.
+pub fn run_view_of(id: &str, data: &Value) -> Option<vordr::process::RunView> {
+    let _unbuilt = (id, data);
+    None
 }
 
 /// A callback for `Queue::on_check_ended` that hands each gate check's run to SINK.
@@ -394,6 +405,7 @@ pub fn from_manifest(dir: &Path, m: &Value) -> villa::Result<Option<RunRecord>> 
             .and_then(Value::as_str)
             .map(str::to_owned),
         worktree: None,
+        tag: None,
         stages: Vec::new(),
         artifacts: Vec::new(),
         cost_usd,

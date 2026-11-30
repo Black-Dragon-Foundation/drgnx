@@ -1,11 +1,12 @@
 //! Run records: merge-gate checks and finished recordings as `run` entities in `work.db`.
 
 use super::*;
+use crate::records::process_gates;
 use mimir::{BoxFuture, ToolResult};
 use norn::deny::DenyList;
 use norn::project::ProjectRef;
 use norn::tools::{Coord, GraphStore, Hub, Identity, SessionRow};
-use runstav::methods::runners::{CheckRole, Verdict};
+use runstav::methods::runners::{CheckRole, TestRow, TestVerdict, Verdict};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -172,6 +173,10 @@ fn stage(name: &str, verdict: Verdict, tests: Option<(u32, u32)>) -> StageEnded 
         started: 100,
         ended: 160,
         log: Some("/hub/logs/job-9.log".into()),
+        rows: vec![],
+        command: None,
+        filter: None,
+        test_set: None,
     }
 }
 
@@ -586,5 +591,285 @@ fn compaction_drops_old_stages_and_keeps_the_run() {
         let txs = w.count("select count(*) from tx").await;
         assert_eq!(compact_runs(&w.db, 90).await.unwrap(), 0);
         assert_eq!(w.count("select count(*) from tx").await, txs);
+    })
+}
+
+/// A gate check whose nextest stage has each test's name and verdict.
+fn end_with_rows() -> CheckEnded {
+    let mut e = end(CheckRole::Gate);
+    e.stages[1].rows = vec![
+        TestRow {
+            name: "a::passes".into(),
+            verdict: TestVerdict::Pass,
+        },
+        TestRow {
+            name: "c::fails".into(),
+            verdict: TestVerdict::Fail,
+        },
+    ];
+    e.stages[1].command = Some("cargo nextest run".into());
+    e
+}
+
+// [D] a temp work.db
+#[test]
+fn a_gate_run_records_each_tests_name_and_verdict() {
+    saman::block_on_current(async {
+        let w = W::new().await;
+        let r = sent(|f| f(&end_with_rows())).remove(0);
+        let id = record_run(&w.db, &r).await.unwrap();
+        let d = w.data(&id).await;
+        assert_eq!(
+            d["stages"][1]["rows"],
+            json!([
+                {"name": "a::passes", "verdict": "pass"},
+                {"name": "c::fails", "verdict": "fail"}
+            ])
+        );
+        assert_eq!(d["stages"][1]["command"], "cargo nextest run");
+        // a stage with no rows keeps none
+        assert!(d["stages"][0].get("rows").is_none(), "{d}");
+        // the check's tag is the run's: a mutation's run is told by it
+        assert_eq!(d["tag"], "uw-gate");
+    })
+}
+
+// [D] a temp work.db
+#[test]
+fn a_filtered_red_run_keeps_its_filter_and_test_set() {
+    saman::block_on_current(async {
+        let w = W::new().await;
+        let mut e = end_with_rows();
+        e.stages[1].filter = Some("test(fails)".into());
+        e.stages[1].test_set = Some("abc123".into());
+        let r = sent(|f| f(&e)).remove(0);
+        let id = record_run(&w.db, &r).await.unwrap();
+        let d = w.data(&id).await;
+        assert_eq!(d["stages"][1]["filter"], "test(fails)");
+        assert_eq!(d["stages"][1]["test_set"], "abc123");
+        // and the run reads back as the record it was
+        let back = run_view_of(&id, &w.data(&id).await).expect("a run with rows reads back");
+        assert_eq!(back.stages[1].rows.len(), 2);
+        assert_eq!(back.stages[1].filter.as_deref(), Some("test(fails)"));
+    })
+}
+
+/// A task of the worktree WT, open.
+async fn open_task(w: &W, id: &str, wt: &str) {
+    let (id, wt) = (id.to_owned(), wt.to_owned());
+    w.db.write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+        entity::create(
+            tx,
+            EntityNew {
+                id,
+                kind: "task".into(),
+                project: None,
+                title: Some("a task".into()),
+                status: Some("open".into()),
+                body: None,
+                priority: None,
+                assignee: None,
+                data: json!({"worktree": wt}),
+                origin: Origin::Recorded,
+                source: None,
+            },
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+const TWO_RED_ROWS: &str = "### Task 3: a thing\n\n**Kind:** feature\n\n- [ ] **Tests:**\n  - `a::fails_one`;\n  - `c::fails_two`.\n";
+
+/// A feature task of the worktree WT in its build stage, whose body names two red rows.
+async fn feature_task(w: &W, id: &str, wt: &str) {
+    let (id, wt) = (id.to_owned(), wt.to_owned());
+    w.db.write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+        entity::create(
+            tx,
+            EntityNew {
+                id: id.clone(),
+                kind: "task".into(),
+                project: None,
+                title: Some("a task".into()),
+                status: Some("open".into()),
+                body: Some(TWO_RED_ROWS.into()),
+                priority: None,
+                assignee: None,
+                data: json!({"worktree": wt}),
+                origin: Origin::Recorded,
+                source: None,
+            },
+        )?;
+        let hub = norn::lifecycle::caller_of(tx);
+        norn::lifecycle::stage::start(tx, &id, norn::lifecycle::stage::WorkKind::Feature, &hub)?;
+        norn::lifecycle::stage::transition(
+            tx,
+            &id,
+            norn::lifecycle::stage::Event::GateMet(
+                norn::lifecycle::stage::GateName::PlanApproved,
+                "approved".into(),
+            ),
+            &hub,
+            1.0,
+        )?;
+        norn::lifecycle::stage::transition(
+            tx,
+            &id,
+            norn::lifecycle::stage::Event::Advance,
+            &hub,
+            2.0,
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+/// A gate check of worktree WT whose nextest stage ran the rows ROWS.
+fn run_of_rows(key: &str, wt: &str, tree: &str, rows: &[(&str, TestVerdict)]) -> RunRecord {
+    let mut e = end(CheckRole::Gate);
+    e.check = key.into();
+    e.tree = tree.into();
+    e.worktree = Some(wt.into());
+    e.stages[1].rows = rows
+        .iter()
+        .map(|(n, v)| TestRow {
+            name: (*n).into(),
+            verdict: *v,
+        })
+        .collect();
+    sent(|f| f(&e)).remove(0)
+}
+
+// [D] a temp work.db
+#[test]
+fn review_is_refused_without_a_run_where_each_red_row_ran_and_failed() {
+    use norn::lifecycle::stage::{self, GateName};
+    saman::block_on_current(async {
+        let w = W::new().await;
+        feature_task(&w, "task:red", "/wt/red").await;
+        let met = |w: &W| {
+            let db = w.db.clone();
+            async move {
+                db.read(|c| Ok(stage::gates_met(c, "task:red").unwrap()))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|(g, _)| g)
+                    .collect::<Vec<_>>()
+            }
+        };
+        // no run: nothing is met
+        assert!(
+            process_gates::refresh(&w.db, "task:red")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // a run where only one of the two rows failed: the red is not met
+        let one = run_of_rows(
+            "chk-one",
+            "/wt/red",
+            "tree1",
+            &[
+                ("a::fails_one", TestVerdict::Fail),
+                ("c::fails_two", TestVerdict::Pass),
+            ],
+        );
+        record_run(&w.db, &one).await.unwrap();
+        assert!(
+            process_gates::refresh(&w.db, "task:red")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!met(&w).await.contains(&GateName::Red));
+        // a run of another worktree does not count for the task
+        let other = run_of_rows(
+            "chk-other",
+            "/wt/other",
+            "tree1",
+            &[
+                ("a::fails_one", TestVerdict::Fail),
+                ("c::fails_two", TestVerdict::Fail),
+            ],
+        );
+        record_run(&w.db, &other).await.unwrap();
+        assert!(
+            process_gates::refresh(&w.db, "task:red")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // one run where each red row ran and failed: the gate is met, once
+        let both = run_of_rows(
+            "chk-both",
+            "/wt/red",
+            "tree2",
+            &[
+                ("a::fails_one", TestVerdict::Fail),
+                ("c::fails_two", TestVerdict::Fail),
+            ],
+        );
+        record_run(&w.db, &both).await.unwrap();
+        assert_eq!(
+            process_gates::refresh(&w.db, "task:red").await.unwrap(),
+            vec![GateName::Red]
+        );
+        assert!(
+            process_gates::refresh(&w.db, "task:red")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(met(&w).await.contains(&GateName::Red));
+        // the build still does not leave for review: no green run
+        let got =
+            w.db.write(TxMeta::new("hub", Class::System, "test"), |tx| {
+                let hub = norn::lifecycle::caller_of(tx);
+                Ok(stage::transition(
+                    tx,
+                    "task:red",
+                    stage::Event::Advance,
+                    &hub,
+                    9.0,
+                ))
+            })
+            .await
+            .unwrap();
+        assert!(got.is_err(), "{got:?}");
+    })
+}
+
+// [D] a temp work.db
+#[test]
+fn compaction_keeps_the_rows_an_open_task_needs() {
+    saman::block_on_current(async {
+        let w = W::new().await;
+        let now = crate::clock::wall_secs() as u64;
+        open_task(&w, "task:needs", "/wt/needs").await;
+        let mut kept = sent(|f| f(&end_with_rows())).remove(0);
+        kept.key = "chk-kept".into();
+        kept.worktree = Some("/wt/needs".into());
+        kept.started = now - 100 * 86_400;
+        kept.ended = Some(now - 100 * 86_400 + 60);
+        let mut dropped = kept.clone();
+        dropped.key = "chk-dropped".into();
+        dropped.worktree = Some("/wt/nobody".into());
+        let kept_id = record_run(&w.db, &kept).await.unwrap();
+        let dropped_id = record_run(&w.db, &dropped).await.unwrap();
+        assert_eq!(w.live_links("ran_for", &kept_id, "task:needs").await, 1);
+        assert_eq!(compact_runs(&w.db, 90).await.unwrap(), 1);
+        assert_eq!(
+            w.data(&kept_id).await["stages"][1]["rows"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2,
+            "the open task's run keeps its rows"
+        );
+        assert_eq!(w.data(&dropped_id).await["stages_dropped"], true);
     })
 }

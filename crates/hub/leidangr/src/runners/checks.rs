@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::Role;
-use runstav::methods::runners::{CheckEnded, CheckRole, StageEnded, Verdict, WhyStep};
+use runstav::methods::runners::{CheckEnded, CheckRole, StageEnded, TestRow, Verdict, WhyStep};
 
 use super::check::{wire_verdict, worst};
 
@@ -42,6 +42,9 @@ pub struct JobEnd {
     pub started: u64,
     pub ended: u64,
     pub log: Option<String>,
+    /// Each test it ran, by name and verdict.
+    #[serde(default)]
+    pub rows: Vec<TestRow>,
 }
 
 /// One stage of a check under way.
@@ -49,6 +52,12 @@ pub struct JobEnd {
 pub struct StageRec {
     pub stage: String,
     pub job: String,
+    /// The command its job runs.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// The selector the stage word asked for (`STAGE=SELECTOR`).
+    #[serde(default)]
+    pub filter: Option<String>,
 }
 
 /// A check under way.
@@ -205,6 +214,10 @@ pub fn stage_row(rec: &StageRec, end: &JobEnd) -> StageEnded {
         started: end.started,
         ended: end.ended,
         log: end.log.clone(),
+        rows: vec![],
+        command: None,
+        filter: None,
+        test_set: None,
     }
 }
 

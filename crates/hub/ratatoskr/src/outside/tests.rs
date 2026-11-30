@@ -548,7 +548,8 @@ fn the_outside_list_is_the_concatenation_of_the_area_slices() {
         [
             norn::tools::OUTSIDE_RECORD_TOOLS,
             norn::tools::OUTSIDE_WORK_TOOLS,
-            norn::tools::OUTSIDE_MEMORY_TOOLS
+            norn::tools::OUTSIDE_MEMORY_TOOLS,
+            norn::tools::OUTSIDE_PROCESS_TOOLS
         ]
         .concat()
     );

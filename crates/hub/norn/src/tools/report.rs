@@ -858,6 +858,9 @@ struct ReportTestArgs {
     failed: Option<u64>,
     /// One line
     summary: Option<String>,
+    /// The id of the run record these tests are of (the hub's own record of a check): without it, this is only
+    /// your claim, and no gate reads it
+    run: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -894,6 +897,7 @@ async fn report_test(
     if let Some(held) = coord.held_report(me, who.job()).await {
         return Ok(held);
     }
+    let _unbuilt = &args.run;
     let Some(command) = line(Some(args.command.as_str()), 200) else {
         return Err("command is required: the test command you ran".into());
     };
@@ -1074,6 +1078,9 @@ async fn ask_user(coord: &Coord, who: &Identity, args: AskUserArgs) -> Result<St
         }
     })
 }
+
+#[cfg(test)]
+mod claim_tests;
 
 #[cfg(test)]
 mod tests {

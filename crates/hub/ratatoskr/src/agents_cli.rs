@@ -324,8 +324,20 @@ fn hook_call(env: &Env, event: HookEvent, kind: &str, project: Option<&Path>) ->
     0
 }
 
+/// The hub, as a hook asks it: one call of a wire method. The running hub's client is the one implementation; the
+/// wiring tests hold a hub that records what it was asked.
+trait Calls {
+    fn call(&mut self, method: &str, params: Value, wait: Duration) -> villa::Result<Value>;
+}
+
+impl Calls for Client {
+    fn call(&mut self, method: &str, params: Value, wait: Duration) -> villa::Result<Value> {
+        Client::call(self, method, params, wait)
+    }
+}
+
 /// The setting KEY as the hub holds it for PROJECT.
-fn setting<T: DeserializeOwned>(c: &mut Client, key: &str, project: &Path) -> villa::Result<T> {
+fn setting<T: DeserializeOwned>(c: &mut dyn Calls, key: &str, project: &Path) -> villa::Result<T> {
     let v = c.call(
         "settings/get",
         json!({"key": key, "project": project}),
@@ -337,7 +349,7 @@ fn setting<T: DeserializeOwned>(c: &mut Client, key: &str, project: &Path) -> vi
 }
 
 /// The mirrors of the hub's records that are not detached (`records/mirrors`).
-fn live_mirrors(c: &mut Client) -> villa::Result<Vec<PathBuf>> {
+fn live_mirrors(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
     let v = c.call("records/mirrors", json!({}), HOOK_CALL)?;
     Ok(v["mirrors"]
         .as_array()
@@ -352,7 +364,7 @@ fn live_mirrors(c: &mut Client) -> villa::Result<Vec<PathBuf>> {
 }
 
 /// The settings the shell rules read besides the search rule's: the check command and the remote commands.
-fn policy(c: &mut Client, home: PathBuf, project: &Path) -> villa::Result<Context> {
+fn policy(c: &mut dyn Calls, home: PathBuf, project: &Path) -> villa::Result<Context> {
     Ok(Context {
         home,
         check_command: setting(c, "agents.check-command", project)?,
@@ -375,6 +387,18 @@ fn handle(
     input: &Value,
 ) -> villa::Result<Done> {
     let mut c = Client::user(env, HOOK_WAIT)?;
+    handle_with(&mut c, env, event, kind, project, input)
+}
+
+/// [`handle`] over the hub C.
+fn handle_with(
+    c: &mut dyn Calls,
+    env: &Env,
+    event: HookEvent,
+    kind: &str,
+    project: &Path,
+    input: &Value,
+) -> villa::Result<Done> {
     let state = runstav::paths::state_dir(env);
     let cmd = input["tool_input"]["command"].as_str().unwrap_or_default();
     let cwd = input["cwd"].as_str().unwrap_or("/");
@@ -382,14 +406,14 @@ fn handle(
     let agent = events::agent_id(kind, input);
     match event {
         HookEvent::PreBash => {
-            let cx = context(&mut c, env, kind, project)?;
+            let cx = context(c, env, kind, project)?;
             let (v, out) = hook::decide(input, &cx);
             let mut done = Done::of(v, out);
             // the command will run: the mirrors it names are claimed before it does
             if done.out.is_none()
                 && let Some(a) = &agent
             {
-                let named = events::named_mirrors(cmd, project, &live_mirrors(&mut c)?);
+                let named = events::named_mirrors(cmd, project, &live_mirrors(c)?);
                 if !named.is_empty()
                     && c.call(
                         "records/claim",
@@ -404,11 +428,11 @@ fn handle(
             Ok(done)
         }
         HookEvent::PostBash => {
-            let cx = policy(&mut c, home_of(env), project)?;
-            let generators: Vec<String> = setting(&mut c, "agents.hook-generators", project)?;
+            let cx = policy(c, home_of(env), project)?;
+            let generators: Vec<String> = setting(c, "agents.hook-generators", project)?;
             let mut done = Done::allow();
             if let Some(a) = &agent {
-                let named = events::named_mirrors(cmd, project, &live_mirrors(&mut c)?);
+                let named = events::named_mirrors(cmd, project, &live_mirrors(c)?);
                 if !named.is_empty() {
                     let n = named.len();
                     done.fired.push(
@@ -482,7 +506,7 @@ fn handle(
                     });
                 }
             }
-            let (v, out) = events::guard(input, &cx, &live_mirrors(&mut c)?);
+            let (v, out) = events::guard(input, &cx, &live_mirrors(c)?);
             Ok(Done::of(v, out))
         }
         HookEvent::SessionStart => {
@@ -560,12 +584,12 @@ fn handle(
             Ok(done)
         }
         HookEvent::PreMonitor => {
-            let cx = policy(&mut c, home_of(env), project)?;
+            let cx = policy(c, home_of(env), project)?;
             let (v, out) = hook::decide_monitor(input, &cx);
             Ok(Done::of(v, out))
         }
         HookEvent::Stop => {
-            let listed: Vec<String> = setting(&mut c, "agents.hook-stop-decisions", project)?;
+            let listed: Vec<String> = setting(c, "agents.hook-stop-decisions", project)?;
             let transcript = input["transcript_path"].as_str().unwrap_or_default();
             if session.is_empty() || transcript.is_empty() || !events::stop_asked(input, &listed) {
                 return Ok(Done::allow());
@@ -623,7 +647,7 @@ fn handle(
 
 /// What the hook knows, from the running hub: the roots it serves (with their worktrees), the exempt paths and the
 /// settings of the shell rules.
-fn context(c: &mut Client, env: &Env, kind: &str, project: &Path) -> villa::Result<Context> {
+fn context(c: &mut dyn Calls, env: &Env, kind: &str, project: &Path) -> villa::Result<Context> {
     let roots = roots_of(c)?;
     let globs: Vec<String> = setting(c, "agents.hook-exempt", project)?;
     let relaxed: String = setting(c, "agents.hook-search", project)?;
@@ -657,7 +681,7 @@ fn context(c: &mut Client, env: &Env, kind: &str, project: &Path) -> villa::Resu
 }
 
 /// The roots the hub serves (`search/list`).
-fn roots_of(c: &mut Client) -> villa::Result<Vec<PathBuf>> {
+fn roots_of(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
     let list = c.call("search/list", json!({}), HOOK_CALL)?;
     Ok(list["roots"]
         .as_array()
@@ -807,6 +831,9 @@ fn code_roots(env: &Env, project: &Path) -> Vec<Served> {
         }
     }
 }
+
+#[cfg(test)]
+mod wiring_tests;
 
 #[cfg(test)]
 mod tests {

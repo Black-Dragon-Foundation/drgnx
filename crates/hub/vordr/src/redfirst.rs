@@ -197,6 +197,8 @@ pub struct FileDiff {
     pub path: String,
     pub added: Vec<(usize, String)>,
     pub removed: Vec<String>,
+    /// The file is deleted (a `deleted file mode` header).
+    pub deleted: bool,
 }
 
 /// TEXT, a `git diff -U0 --no-color --no-renames`, by file.

@@ -963,7 +963,7 @@ impl St {
         });
         let failed = failed.count();
         if ran > 0
-            && let Err(e) = self.store.put_tests(id, ran as u32, failed as u32)
+            && let Err(e) = self.store.put_tests(id, ran as u32, failed as u32, &[])
         {
             tracing::warn!(
                 "runners: job {id}: its test rows are not kept: {}",

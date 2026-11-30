@@ -217,6 +217,7 @@ pub(crate) mod tests {
                 tasks: Bounded(vec![write_task("1", &[]), write_task("2", &["1"])]),
                 base_version: None,
                 path: None,
+                spec: None,
             };
             let p2 = p.clone();
             let (w, deps, ri, status, stale) = db
@@ -367,6 +368,7 @@ pub(crate) mod tests {
                     tasks: Bounded(vec![write_task("1", &[])]),
                     base_version: None,
                     path: None,
+                    spec: None,
                 };
                 let theirs = write_plan(tx, &plan_in("project:b"), &Scope::Anyone)?;
                 let mine = Scope::Project {
@@ -393,6 +395,7 @@ pub(crate) mod tests {
                     ]),
                     base_version: None,
                     path: None,
+                    spec: None,
                 };
                 assert!(write_plan(tx, &change, &mine).is_err());
                 assert_eq!(
@@ -882,6 +885,7 @@ pub(crate) mod tests {
                     tasks: Bounded(vec![write_task("1", &[]), write_task("2", &[])]),
                     base_version: None,
                     path: None,
+                    spec: None,
                 };
                 let w = write_plan(tx, &first, &Scope::Anyone)?;
                 let set = |number: &str, status: &str| WriteParams {
@@ -894,6 +898,7 @@ pub(crate) mod tests {
                     ]),
                     base_version: None,
                     path: None,
+                    spec: None,
                 };
                 let refused = write_plan(tx, &set("1", "wibble"), &Scope::Anyone).unwrap_err();
                 assert!(

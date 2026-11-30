@@ -393,8 +393,7 @@ pub async fn run(args: ServeArgs) -> Exit {
             loop {
                 due.next().await;
                 let Some(front) = weak.upgrade() else { return };
-                lifecycle_bounds(&front).await;
-                crate::memory::weekly(&front).await;
+                beat(&front).await;
             }
         });
     }
@@ -708,6 +707,13 @@ async fn reap_recorded(db: &urdr::Handle) -> villa::Result<()> {
         .await
         .map_err(|e| villa::Error::invalid(format!("cannot clear runtime.db's processes: {e}")))?;
     Ok(())
+}
+
+/// One beat of the hub's timer: the lifecycles' bounds, then the weekly memory check (it runs only when a week has
+/// passed since its last run).
+pub(crate) async fn beat(front: &Arc<Front>) {
+    lifecycle_bounds(front).await;
+    crate::memory::weekly(front).await;
 }
 
 /// The lifecycles' bounds that passed fire (`norn::lifecycle::on_start`), read from the store; a pass with nothing due

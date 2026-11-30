@@ -25,6 +25,8 @@ pub mod meta;
 pub mod notes;
 pub mod notices;
 pub mod options;
+pub mod package;
+pub mod process;
 pub mod prune;
 pub mod reports;
 pub mod research;

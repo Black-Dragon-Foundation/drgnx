@@ -669,6 +669,44 @@ mod tests {
         })
     }
 
+    /// A plan made from a spec that is still a draft is refused, and the refusal names the gate; an approved spec lets
+    /// the plan be made, and the plan is `derives`-linked to it.
+    #[test]
+    fn plan_from_a_draft_spec_is_refused_naming_the_gate() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let spec = created(&f).await.record;
+            let before = f.count(TX).await;
+            let e = create_plan_core(
+                &f.db,
+                &f.mirrors,
+                &user(&f),
+                &plan_params(json!({"spec": spec})),
+                "docs/plans/r/p3.md",
+            )
+            .await
+            .unwrap_err();
+            assert!(e.message.contains("spec_approved"), "{}", e.message);
+            assert_eq!(f.count(TX).await, before, "nothing was written");
+            assert!(!f.root.join("docs/plans/r/p3.md").exists());
+            // the user approves the spec
+            let approve = w(json!({"record": spec, "kind": "spec", "status": "approved"}));
+            write_core(&f.db, &f.mirrors, &user(&f), approve)
+                .await
+                .unwrap();
+            let got = create_plan_core(
+                &f.db,
+                &f.mirrors,
+                &user(&f),
+                &plan_params(json!({"spec": spec})),
+                "docs/plans/r/p3.md",
+            )
+            .await
+            .unwrap();
+            assert!(got.plan.starts_with("plan:rec-"), "{}", got.plan);
+        })
+    }
+
     #[test]
     fn a_plan_path_under_specs_is_refused() {
         saman::block_on_current(async move {

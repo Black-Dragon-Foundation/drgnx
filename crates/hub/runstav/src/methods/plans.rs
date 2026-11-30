@@ -126,6 +126,9 @@ pub struct WriteParams {
     /// A new plan's view file, relative to the project root: `docs/plans/<repo>/<name>.md` (an agent's new plan needs it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<Bounded<String, 512>>,
+    /// The spec a new plan derives from: it must be approved (a draft spec is refused, naming the gate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<ParsedId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

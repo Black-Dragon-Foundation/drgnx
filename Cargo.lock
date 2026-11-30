@@ -5111,6 +5111,7 @@ dependencies = [
  "ratatoskr",
  "regex",
  "runstav",
+ "saga",
  "saman",
  "schemars 1.2.3",
  "serde",
@@ -8878,6 +8879,7 @@ version = "0.1.0"
 dependencies = [
  "eitri",
  "forseti",
+ "saga",
  "serde",
  "serde_json",
  "skuld",

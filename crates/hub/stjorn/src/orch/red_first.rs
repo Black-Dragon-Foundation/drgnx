@@ -130,6 +130,18 @@ pub fn commits(repo: &Path, base: &str, tip: &str, pack: &Pack) -> villa::Result
     ))
 }
 
+/// The test files changed after the red run: the diff from the red run's tree RED_TREE to HEAD in REPO, under PACK
+/// (blocking: git).
+pub fn test_edits_since(
+    repo: &Path,
+    red_tree: &str,
+    head: &str,
+    pack: &Pack,
+) -> villa::Result<Vec<vordr::package::TestEdit>> {
+    let _unbuilt = (repo, red_tree, head, pack, diff);
+    Ok(Vec::new())
+}
+
 /// Task N's body in the job's DATA (as the user approved it).
 pub fn body_of(data: &Map<String, Value>, n: i64) -> String {
     data.get("tasks")
@@ -187,6 +199,35 @@ mod tests {
         sh(d.path(), &["init", "-q", "-b", "main"]);
         let base = commit(d.path(), "src/a.rs", BASE);
         (d, base)
+    }
+
+    /// [D] The package lists a test file's change made after the red run, read from the red run's tree: the test
+    /// commit (before red) and an implementation change are not listed; a test file deleted after red is.
+    #[test]
+    fn the_test_edits_are_read_from_the_red_trees_diff() {
+        let (d, _base) = repo();
+        let pack = crate::orch::policy::default_pack();
+        commit(
+            d.path(),
+            "test/a.rs",
+            "fn t() {\n    assert_eq!(f(), 3);\n}\n",
+        );
+        commit(d.path(), "test/b.rs", "fn u() {}\n");
+        let red = sh(d.path(), &["rev-parse", "HEAD^{tree}"]);
+        commit(d.path(), "src/a.rs", "pub fn a() { 1 }\n");
+        commit(d.path(), "test/a.rs", "fn t() {\n}\n");
+        sh(d.path(), &["rm", "-q", "test/b.rs"]);
+        sh(d.path(), &["commit", "-q", "-m", "drop b"]);
+        let head = sh(d.path(), &["rev-parse", "HEAD"]);
+        let mut got = test_edits_since(d.path(), &red, &head, &pack).unwrap();
+        got.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            got.iter()
+                .map(|e| (e.path.as_str(), e.deleted))
+                .collect::<Vec<_>>(),
+            [("test/a.rs", false), ("test/b.rs", true)]
+        );
+        assert_eq!(got[0].removed, ["    assert_eq!(f(), 3);"]);
     }
 
     #[test]

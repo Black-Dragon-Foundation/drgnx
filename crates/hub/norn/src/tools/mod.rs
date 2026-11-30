@@ -28,6 +28,7 @@ pub mod memory;
 pub mod pair;
 pub mod plan;
 pub mod procedure;
+pub mod process;
 pub mod queue;
 pub mod read;
 pub mod records;
@@ -466,13 +467,25 @@ pub const OUTSIDE_MEMORY_TOOLS: &[&str] = &[
     "finding_add",
 ];
 
+/// The process area's slice (§5.13): the loop's records (a dispatch, an implementer's report, review findings, a
+/// ruling) and `work_next`.
+pub const OUTSIDE_PROCESS_TOOLS: &[&str] = &[
+    "work_next",
+    "dispatch",
+    "impl_report",
+    "review_finding_add",
+    "review_done",
+    "ruling_add",
+];
+
 /// Every tool name a bound outside agent gets on top of [`tools`]: the concatenation of each area's slice
-/// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`], [`OUTSIDE_MEMORY_TOOLS`]; an area adds its own slice and one line
-/// here).
+/// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`], [`OUTSIDE_MEMORY_TOOLS`], [`OUTSIDE_PROCESS_TOOLS`]; an area adds
+/// its own slice and one line here).
 pub fn outside_tool_names() -> Vec<&'static str> {
     let mut all = OUTSIDE_RECORD_TOOLS.to_vec();
     all.extend(OUTSIDE_WORK_TOOLS);
     all.extend(OUTSIDE_MEMORY_TOOLS);
+    all.extend(OUTSIDE_PROCESS_TOOLS);
     all
 }
 
