@@ -58,6 +58,8 @@ pub struct ExactQuery {
     pub caller: Caller,
     /// At most this many hits; a query cut here is not complete.
     pub limit: usize,
+    /// Only the files these globs (and file set) keep; none: every file the caller may see.
+    pub paths: Option<std::sync::Arc<crate::files::PathGlobs>>,
 }
 
 impl Default for ExactQuery {
@@ -71,6 +73,7 @@ impl Default for ExactQuery {
             include_ignored: false,
             caller: Caller::default(),
             limit: 10_000,
+            paths: None,
         }
     }
 }
@@ -353,11 +356,14 @@ fn over(
     } = *reads;
     let root_fd = eitri::open_path(root, eitri::Kind::Dir)
         .map_err(|e| ExactError::Io(std::io::Error::other(format!("search root: {e}"))))?;
+    let kept = |p: &str| q.paths.as_ref().is_none_or(|g| g.allows(p));
     let mut items: Vec<Item<'_>> = snap
         .targets(narrow)
         .into_iter()
         .filter(|t| {
-            visible_flags(t.flags, q.include_ignored, q.caller) && want(t.path, Some(t.entry))
+            visible_flags(t.flags, q.include_ignored, q.caller)
+                && kept(t.path)
+                && want(t.path, Some(t.entry))
         })
         .map(|t| Item {
             path: t.path,
@@ -369,7 +375,9 @@ fn over(
         crate::files::ignored_admitted(root, door.as_git(), allow)
             .map_err(ExactError::Io)?
             .into_iter()
-            .filter(|p| visible_name(p, true, q.caller) && snap.get(p).is_none() && want(p, None))
+            .filter(|p| {
+                visible_name(p, true, q.caller) && snap.get(p).is_none() && kept(p) && want(p, None)
+            })
             .collect()
     } else {
         Vec::new()

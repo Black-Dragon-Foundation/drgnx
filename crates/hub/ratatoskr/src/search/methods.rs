@@ -1004,7 +1004,7 @@ impl Hub {
     /// whole answer (a seeding worktree's is not).
     pub async fn query(&self, front: &Front, q: &w::QueryParams) -> Result<w::QueryAnswer, Error> {
         let mode = q.mode.unwrap_or_default();
-        let narrow = Arc::new(Narrow::of(q).await?);
+        let narrow = Arc::new(narrow_of(q).await?);
         let (p, of) = self
             .view_of(front, Path::new(q.root.as_str()), q.base == Some(true))
             .await?;
@@ -1024,7 +1024,7 @@ impl Hub {
             put_exact(&mut out, ex, &of);
             return Ok(out);
         }
-        let mut out = if narrow.is_narrow() {
+        let mut out = if !narrow.is_empty() {
             // the top 100 of the fused list, then the files in scope, then the k asked for
             let mut wide = q.clone();
             wide.k = Some(100);
@@ -1055,7 +1055,7 @@ impl Hub {
         of: &ViewOf,
         q: &w::QueryParams,
         mode: w::QueryMode,
-        cut: &Arc<Narrow>,
+        cut: &Arc<hrafn::files::PathGlobs>,
     ) -> Result<hrafn::exact::ExactAnswer, Error> {
         use hrafn::exact::{Case, ExactError, ExactQuery};
         let text = q.text.as_str().to_string();
@@ -1070,6 +1070,7 @@ impl Hub {
             multiline: mode == w::QueryMode::Regex && text.contains("\\n"),
             include_ignored: q.include_ignored == Some(true),
             caller: hrafn::files::Caller::Agent,
+            paths: (!cut.is_empty()).then(|| Arc::clone(cut)),
             pattern: text.clone(),
             ..ExactQuery::default()
         };
@@ -1111,12 +1112,10 @@ impl Hub {
             .map_err(internal)?;
         let root = of.root.clone();
         let project = Arc::clone(p);
-        let cut = Arc::clone(cut);
         let found = crate::clock::blocking(move || {
             let door = hrafn::door::door(hrafn::DoorKind::for_tree(touched));
-            // the deny-list holds for the ignored files too (one-engine design §3a rule 2); the globs and the git
-            // scope only narrow what it lets through
-            let allow = |rel: &str| cut.allows(rel) && project.allowed_under(&root, rel);
+            // the deny-list holds for the ignored files too (one-engine design §3a rule 2)
+            let allow = |rel: &str| project.allowed_under(&root, rel);
             match &pattern {
                 Some(pat) => hrafn::exact::scan_pattern(
                     &snap,
@@ -2446,66 +2445,46 @@ fn path_globs(
 }
 
 /// What narrows a query's files: its globs, and the files of its git scope (relative to the root). The exact group
-/// reads only the files that stay, and the ranked hits are cut to them.
-pub(crate) struct Narrow {
-    globs: hrafn::files::PathGlobs,
-    files: Option<std::collections::HashSet<String>>,
-}
-
-impl Narrow {
-    async fn of(q: &w::QueryParams) -> Result<Narrow, Error> {
-        let globs = path_globs(q.include.as_deref(), q.exclude.as_deref())?;
-        if q.git_base.is_some() && q.git_scope != Some(w::GitScopeKind::Branch) {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "a base goes with `git_scope: branch`",
-                Some("git_base"),
-            ));
-        }
-        let Some(kind) = q.git_scope else {
-            return Ok(Narrow { globs, files: None });
-        };
-        let root = PathBuf::from(q.root.as_str());
-        let scope_kind = match kind {
-            w::GitScopeKind::Changed => w::ScopeKind::Changed,
-            w::GitScopeKind::Staged => w::ScopeKind::Staged,
-            w::GitScopeKind::Branch => w::ScopeKind::Branch,
-        };
-        let (at, base) = (root.clone(), q.git_base.clone());
-        let list = crate::clock::blocking(move || scope::files(&at, scope_kind, base.as_deref()))
-            .await
-            .map_err(internal)?
-            .map_err(|e| {
-                let path = match &e {
-                    scope::ScopeError::NeedsBase(_) => "git_base",
-                    _ if kind == w::GitScopeKind::Branch && q.git_base.is_some() => "git_base",
-                    _ => "git_scope",
-                };
-                error(ErrorCode::InvalidParams, e.to_string(), Some(path))
-            })?;
-        // git names files under its canonical top level
-        let real = root.canonicalize().unwrap_or(root);
-        let files = list
-            .files
+/// reads only the files that stay (`ExactQuery::paths`), and the ranked hits are cut to them.
+async fn narrow_of(q: &w::QueryParams) -> Result<hrafn::files::PathGlobs, Error> {
+    let globs = path_globs(q.include.as_deref(), q.exclude.as_deref())?;
+    if q.git_base.is_some() && q.git_scope != Some(w::GitScopeKind::Branch) {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "a base goes with `git_scope: branch`",
+            Some("git_base"),
+        ));
+    }
+    let Some(kind) = q.git_scope else {
+        return Ok(globs);
+    };
+    let root = PathBuf::from(q.root.as_str());
+    let scope_kind = match kind {
+        w::GitScopeKind::Changed => w::ScopeKind::Changed,
+        w::GitScopeKind::Staged => w::ScopeKind::Staged,
+        w::GitScopeKind::Branch => w::ScopeKind::Branch,
+    };
+    let (at, base) = (root.clone(), q.git_base.clone());
+    let list = crate::clock::blocking(move || scope::files(&at, scope_kind, base.as_deref()))
+        .await
+        .map_err(internal)?
+        .map_err(|e| {
+            let path = match &e {
+                scope::ScopeError::NeedsBase(_) => "git_base",
+                _ if kind == w::GitScopeKind::Branch && q.git_base.is_some() => "git_base",
+                _ => "git_scope",
+            };
+            error(ErrorCode::InvalidParams, e.to_string(), Some(path))
+        })?;
+    // git names files under its canonical top level
+    let real = root.canonicalize().unwrap_or(root);
+    Ok(globs.only(
+        list.files
             .iter()
             .filter_map(|f| f.strip_prefix(&real).ok())
             .map(|r| r.to_string_lossy().into_owned())
-            .collect();
-        Ok(Narrow {
-            globs,
-            files: Some(files),
-        })
-    }
-
-    /// Whether the query narrows its files at all.
-    fn is_narrow(&self) -> bool {
-        !self.globs.is_empty() || self.files.is_some()
-    }
-
-    /// Whether the file REL (relative to the root) stays.
-    fn allows(&self, rel: &str) -> bool {
-        self.globs.allows(rel) && self.files.as_ref().is_none_or(|f| f.contains(rel))
-    }
+            .collect(),
+    ))
 }
 
 /// A saved search's name: 1 to 200 characters, one line.

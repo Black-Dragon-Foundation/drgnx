@@ -936,9 +936,10 @@ fn a_git_scope_narrows_a_worktree_query() {
     let (_hub, mut c) = ready(&root);
     let mut id = 10;
     let paths = |a: &Value| -> Vec<String> {
+        // an empty exact group is left out of the answer
         a["result"]["exact"]
             .as_array()
-            .unwrap_or_else(|| panic!("{a}"))
+            .map_or(&[][..], Vec::as_slice)
             .iter()
             .map(|h| h["path"].as_str().unwrap().to_string())
             .collect()
