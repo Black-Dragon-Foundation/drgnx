@@ -131,13 +131,13 @@ impl AskCore {
                 message_id,
                 at,
             } => {
-                self.settle_restore(&session);
+                self.settle_restore(&session, "a user message");
                 self.channel.insert(session.clone(), channel.clone());
                 self.open(session, text, channel, message_id, at);
                 Vec::new()
             }
             AskEv::SteerDelivered { session, text, at } => {
-                self.settle_restore(&session);
+                self.settle_restore(&session, "a steer");
                 let channel = self
                     .channel
                     .get(&session)
@@ -173,7 +173,12 @@ impl AskCore {
                 out
             }
             AskEv::Restoring { session } => {
-                if !self.current.contains_key(&session) {
+                if self.current.contains_key(&session) {
+                    tracing::debug!(
+                        session,
+                        "a session's ask restore not begun: it has a current ask"
+                    );
+                } else {
                     self.restoring.insert(session);
                 }
                 Vec::new()
@@ -188,6 +193,11 @@ impl AskCore {
             } => {
                 // a message that came first, or an earlier restore, is the current ask: this changes nothing
                 if !self.restoring.remove(&session) || self.current.contains_key(&session) {
+                    tracing::debug!(
+                        session,
+                        held = self.held.get(&session).map_or(0, Vec::len),
+                        "a session's ask restore ignored: it was not restoring, or has a current ask"
+                    );
                     self.held.remove(&session);
                     return Vec::new();
                 }
@@ -209,11 +219,11 @@ impl AskCore {
                 out
             }
             AskEv::NoRestore { session } => {
-                self.settle_restore(&session);
+                self.settle_restore(&session, "no restore");
                 Vec::new()
             }
             AskEv::SessionGone { session } => {
-                self.settle_restore(&session);
+                self.settle_restore(&session, "the session's process is gone");
                 self.channel.remove(&session);
                 if let Some(old) = self.current.remove(&session) {
                     self.forget_unused(old);
@@ -225,8 +235,16 @@ impl AskCore {
 
     /// SESSION is no longer being restored: what it wrote meanwhile is dropped (a message came first, or there was none
     /// to restore from, or it is gone): never linked to a guess.
-    fn settle_restore(&mut self, session: &str) {
-        self.restoring.remove(session);
+    fn settle_restore(&mut self, session: &str, why: &'static str) {
+        if self.restoring.remove(session) {
+            // in the hub's log: which event ended a restore, and how many held writes it dropped unlinked
+            tracing::debug!(
+                session,
+                why,
+                dropped = self.held.get(session).map_or(0, Vec::len),
+                "a session's ask restore ended without its ask"
+            );
+        }
         self.held.remove(session);
     }
 

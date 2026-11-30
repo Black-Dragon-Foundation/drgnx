@@ -357,7 +357,7 @@ pub fn load(plugins: &Plugins, list: &[Arc<Plugin>]) -> Loaded {
     let multi = tokio::runtime::Handle::try_current()
         .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
     let loaded = if multi {
-        tokio::task::block_in_place(|| plugins.loaded(list))
+        saman::block_in_place(|| plugins.loaded(list))
     } else {
         plugins.loaded(list)
     };

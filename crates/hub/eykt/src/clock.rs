@@ -295,6 +295,10 @@ pub struct Advanced {
 #[cfg(feature = "test-hooks")]
 pub const BUSY_AFTER: Duration = Duration::from_secs(5);
 
+/// How often a settle that still runs says in the hub's log (debug) which of its conditions holds it.
+#[cfg(feature = "test-hooks")]
+const SLOW_SETTLE: Duration = Duration::from_millis(500);
+
 /// The name a settle or an advance gives in `busy` when its limit passed while a runtime worker never parked (a
 /// blocking call on a worker, a task outside the clock that keeps one running): no task of the clock is the cause.
 #[cfg(feature = "test-hooks")]
@@ -478,6 +482,7 @@ pub fn virtual_ms() -> u64 {
 pub fn on_virtual<F: Future>(f: F) -> F::Output {
     urdr::wait::set(virt::store_wait);
     saman::wait::set(virt::store_wait);
+    saman::wait::set_leave(virt::leaves_worker);
     let clock = virt::provider(std::sync::Arc::new(virt::Virtual::new()));
     let theirs = clock.clone();
     let rt = saman::Executor::tuned(2, |b| {
@@ -541,6 +546,7 @@ mod virt {
         urdr::wait::set(store_wait);
         // a saman blocking thread's answer too (norn's project door runs git on one): a barrier waits for it
         saman::wait::set(store_wait);
+        saman::wait::set_leave(leaves_worker);
         stund::install(provider(Arc::new(Virtual::new())));
     }
 
@@ -684,11 +690,12 @@ mod virt {
 
     type Pending = Box<dyn Fn() -> usize + Send + Sync>;
 
-    /// A runtime worker: parked now, and how many times it unparked.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// A runtime worker: it polled a tracked task since it last parked (a deferred wake of that task may be held in
+    /// its list until it parks), and how many runs polled one.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     struct Worker {
-        parked: bool,
-        unparks: u64,
+        dirty: bool,
+        runs: u64,
     }
 
     thread_local! {
@@ -716,27 +723,32 @@ mod virt {
     }
 
     /// The runtime's park hooks (PARKS: about to park; else just unparked), on the worker's own thread.  A worker
-    /// parks only once it holds no deferred wake and no task to run.
+    /// parks only once it holds no deferred wake and no task to run: it is clean from then on.
     pub(super) fn worker(parks: bool) {
-        if parks {
-            DIRTY.with(|d| d.set(false));
+        if !parks {
+            return;
         }
+        DIRTY.with(|d| d.set(false));
         let Some(v) = current() else { return };
-        {
+        let was = {
             let mut st = v.state();
-            let w = st
-                .workers
-                .entry(std::thread::current().id())
-                .or_insert(Worker {
-                    parked: false,
-                    unparks: 0,
-                });
-            w.parked = parks;
-            if !parks {
-                w.unparks += 1;
-            }
+            st.workers
+                .get_mut(&std::thread::current().id())
+                .is_some_and(|w| std::mem::replace(&mut w.dirty, false))
+        };
+        if was {
+            v.changed.notify_waiters();
         }
-        if parks {
+    }
+
+    /// [`saman::wait`]'s leave hook: this thread is about to block in place, and the runtime may give its core to a new
+    /// thread, so it may never park as a worker again.  It leaves the map (a thread that is a worker after it comes back
+    /// at its next tracked poll); the rest of the poll it blocks in is that task's, seen in the task's own flags.
+    pub(super) fn leaves_worker() {
+        DIRTY.with(|d| d.set(false));
+        let Some(v) = current() else { return };
+        let gone = v.state().workers.remove(&std::thread::current().id());
+        if gone.is_some() {
             v.changed.notify_waiters();
         }
     }
@@ -918,23 +930,34 @@ mod virt {
             st.born.retain(|t| !last.iter().any(|r| Arc::ptr_eq(r, t)));
         }
 
-        /// The workers' state, when every worker but this thread is parked and this thread has polled no tracked
-        /// task since it last parked: no wake is held back in a worker's deferred list.  A look after the tasks'
-        /// flags that gives the same state shows nothing ran in between.
-        fn workers_quiet(&self) -> Option<HashMap<ThreadId, Worker>> {
+        /// Each worker's count of runs that polled a tracked task, when no thread has polled one since it last parked:
+        /// no wake of a tracked task is held back in a worker's deferred list (a tracked task's other wakes mark its
+        /// flags at once, [`TaskWaker`]).  A worker that polls only untracked tasks, or is blocked in one, holds none,
+        /// and one that never polled a tracked task is not in the map.  A look after the tasks' flags that gives the
+        /// same counts shows no tracked poll began in between.  Parks and unparks do not count: the worker that runs a
+        /// settle parks between its looks, and its wakes unpark the others (they held a barrier for 12 s).
+        fn workers_quiet(&self) -> Option<HashMap<ThreadId, u64>> {
             if DIRTY.with(Cell::get) {
                 return None;
             }
             let me = std::thread::current().id();
-            // a worker that never parked yet is not in the map: it runs
-            let workers =
-                tokio::runtime::Handle::try_current().map_or(0, |h| h.metrics().num_workers());
             let st = self.state();
-            if st.workers.len() < workers || st.workers.iter().any(|(id, w)| *id != me && !w.parked)
-            {
+            if st.workers.iter().any(|(id, w)| *id != me && w.dirty) {
                 return None;
             }
-            Some(st.workers.clone())
+            Some(st.workers.iter().map(|(id, w)| (*id, w.runs)).collect())
+        }
+
+        /// This thread is about to poll a tracked task: the first such poll since it last parked marks its entry
+        /// dirty and counts a run.
+        fn polls_tracked(&self) {
+            if DIRTY.with(|d| d.replace(true)) {
+                return;
+            }
+            let mut st = self.state();
+            let w = st.workers.entry(std::thread::current().id()).or_default();
+            w.dirty = true;
+            w.runs += 1;
         }
     }
 
@@ -1110,11 +1133,15 @@ mod virt {
             // the origins last seen running: named if the limit passes while a deferred wake hides them
             let mut last: Vec<String> = Vec::new();
             let mut polls = HashMap::new();
+            // in the hub's log, every SLOW_SETTLE while a settle runs: which of its conditions holds it
+            let begun = real_instant();
+            let mut told = begun;
             loop {
                 let note = self.changed.notified();
                 let mut note = std::pin::pin!(note);
                 note.as_mut().enable();
                 let before = self.workers_quiet();
+                let slow = real_instant().saturating_duration_since(told) >= super::SLOW_SETTLE;
                 let (outside, waited, held) = {
                     let mut st = self.state();
                     // what is in flight outside first: what it sends wakes a task, which the look below then sees
@@ -1138,13 +1165,58 @@ mod virt {
                         .filter(mine)
                         .map(|t| t.origin.as_str().to_string())
                         .collect();
+                    if slow {
+                        let outside_now: Vec<&str> = st
+                            .outside
+                            .iter()
+                            .filter(|(_, pending)| pending() > 0)
+                            .map(|(n, _)| *n)
+                            .collect();
+                        let unsettled: Vec<&str> = st
+                            .live
+                            .iter()
+                            .filter(mine)
+                            .filter(|t| !t.settled())
+                            .map(|t| t.origin.as_str())
+                            .collect();
+                        tracing::debug!(
+                            ms = real_instant().saturating_duration_since(begun).as_millis(),
+                            outside = ?outside_now,
+                            unrun = ?unrun,
+                            unsettled = ?unsettled,
+                            running = ?running,
+                            real_waits = held,
+                            workers_quiet = before.is_some(),
+                            "a settle still runs"
+                        );
+                    }
                     if !running.is_empty() || !unrun.is_empty() {
                         last = running.into_iter().chain(unrun).collect();
                     }
                     (outside, waited, held)
                 };
-                if !outside && !waited && before.is_some() && self.workers_quiet() == before {
+                let after = self.workers_quiet();
+                if !outside && !waited && before.is_some() && after == before {
                     return self.left(ok, None);
+                }
+                if slow {
+                    let dirty_others = {
+                        let me = std::thread::current().id();
+                        let st = self.state();
+                        st.workers
+                            .iter()
+                            .filter(|(id, w)| **id != me && w.dirty)
+                            .count()
+                    };
+                    tracing::debug!(
+                        quiet_before = before.is_some(),
+                        quiet_after = after.is_some(),
+                        same = before == after,
+                        dirty_here = DIRTY.with(Cell::get),
+                        dirty_others,
+                        "a settle still runs: the runtime's workers"
+                    );
+                    told = real_instant();
                 }
                 // past the limit inside a real wait: its end (an exit from it notifies) is waited for, and the limit
                 // counts again from there for what the task then does
@@ -1333,7 +1405,7 @@ mod virt {
                     w.clone_from(cx.waker());
                 }
             }
-            DIRTY.with(|d| d.set(true));
+            this.clock.polls_tracked();
             let seen = {
                 let mut f = this.task.flags();
                 f.polling = true;

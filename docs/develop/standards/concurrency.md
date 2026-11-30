@@ -20,6 +20,9 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
 - `saman::spawn_blocking(name, f)` runs F on a blocking thread. Its caller is inside a wait for that thread until it
   has the result: `saman::wait::set` gives the hook that is told (the hub's test clock installs one, so a barrier
   waits for every blocking thread's answer; see `docs/develop/hub.md`, "The sequencer and the barrier").
+- `saman::block_in_place(f)` runs F on this thread from sync code in a task on a multi-thread runtime (the runtime moves
+  the worker's other work to a new thread). `saman::wait::set_leave` gives the hook it tells first: this thread may not be
+  a worker after it (the hub's test clock stops counting it).
 - A cancel only asks: the task's future, and what it holds, is dropped later on the runtime. Code that needs what the
   task held (a connection, a permit) calls `task.abort()` and then awaits the task, which returns once the future is
   gone. The hub's `clock::Spawned::stop()` does both.

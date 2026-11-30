@@ -380,30 +380,70 @@ async fn block_a_worker() -> (std::sync::mpsc::Sender<()>, Spawned<()>) {
     (hold, blocker)
 }
 
-/// A worker held by a blocking call never parks, and the worker that runs the settle parks between its looks, which
-/// wakes the settle each time: the limit still ends it, and the workers that never parked are named.
+/// A worker held by a blocking call in a task the clock does not track never parks, and the worker that runs the
+/// settle parks between its looks, which wakes the settle each time (and, through the runtime, the other worker). That
+/// worker polled no tracked task, so it holds no wake of one: the settle ends at once, nothing named busy (it held the
+/// settle to its limit, then to the 12 s a barrier saw in a full run).
 #[test]
-fn a_settle_ends_at_its_limit_while_a_worker_never_parks() {
+fn a_settle_ends_at_once_while_an_untracked_task_holds_a_worker() {
     on_virtual(async {
         let (hold, _blocker) = block_a_worker().await;
-        let settle = spawn_untracked("test:settle", settle_real(ms(100), &[]));
-        let out = real_timeout(Duration::from_secs(2), settle).await;
+        let began = stund::real::instant();
+        let settle = spawn_untracked("test:settle", settle_real(Duration::from_secs(2), &[]));
+        let out = real_timeout(Duration::from_secs(4), settle).await;
         hold.send(()).unwrap();
-        let settled = out.expect("the settle ends at its limit").unwrap();
-        assert_eq!(settled.busy, [WORKERS_BUSY]);
+        let settled = out.expect("the settle ends").unwrap();
+        assert!(settled.busy.is_empty(), "{settled:?}");
+        assert!(
+            stund::real::instant().saturating_duration_since(began) < Duration::from_secs(1),
+            "the settle waited for a worker that holds no tracked wake"
+        );
     });
 }
 
-/// The same for an advance: it ends after [`BUSY_AFTER`], and names the workers that never parked.
+/// The same for an advance: it ends at once, nothing named busy.
 #[test]
-fn an_advance_ends_at_its_limit_while_a_worker_never_parks() {
+fn an_advance_ends_at_once_while_an_untracked_task_holds_a_worker() {
     on_virtual(async {
         let (hold, _blocker) = block_a_worker().await;
+        let began = stund::real::instant();
         let moved = spawn_untracked("test:advance", advance(Duration::ZERO));
         let out = real_timeout(BUSY_AFTER * 2, moved).await;
         hold.send(()).unwrap();
-        let advanced = out.expect("the advance ends at its limit").unwrap();
-        assert_eq!(advanced.busy, [WORKERS_BUSY]);
+        let advanced = out.expect("the advance ends").unwrap();
+        assert!(advanced.busy.is_empty(), "{advanced:?}");
+        assert!(
+            stund::real::instant().saturating_duration_since(began) < BUSY_AFTER,
+            "the advance waited for a worker that holds no tracked wake"
+        );
+    });
+}
+
+/// A tracked task's `block_in_place` hands its worker's core to a new thread while it blocks, so its old thread may
+/// never run as a worker again: a settle after it ends at once, its old thread not named.
+#[test]
+fn a_settle_after_a_block_in_place_hand_off_ends_at_once() {
+    on_virtual(async {
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let (began, begun) = tokio::sync::oneshot::channel::<()>();
+        let blocked = spawn("test:in-place", async move {
+            saman::block_in_place(|| {
+                annall::done(began.send(()), "send");
+                annall::done(held.recv(), "recv");
+            });
+        });
+        begun.await.unwrap();
+        // the core goes to a new thread while the closure blocks
+        stund::real::sleep(ms(100)).await;
+        hold.send(()).unwrap();
+        blocked.await.unwrap();
+        let began = stund::real::instant();
+        let settled = settle_real(Duration::from_secs(2), &[]).await;
+        assert!(settled.busy.is_empty(), "{settled:?}");
+        assert!(
+            stund::real::instant().saturating_duration_since(began) < Duration::from_secs(1),
+            "the settle waited for a thread that is no worker now"
+        );
     });
 }
 

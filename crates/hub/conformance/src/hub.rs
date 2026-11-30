@@ -701,6 +701,11 @@ impl Conn {
         })
     }
 
+    /// The pid of the child this connection talks to (none: a socket's connection).
+    pub(crate) fn child_pid(&self) -> Option<u32> {
+        self.helper.as_ref().map(Child::id)
+    }
+
     /// The child's exit status, waiting up to `within` (an error when the connection is not a child's or it runs on).
     pub(crate) fn wait_exit(
         &mut self,

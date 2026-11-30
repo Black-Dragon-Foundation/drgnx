@@ -135,7 +135,7 @@ impl PluginKv {
     fn wait<T>(&self, f: impl Future<Output = Result<T, KvError>>) -> Result<T, String> {
         use tokio::runtime::{Handle, RuntimeFlavor};
         let r = match Handle::try_current().map(|h| h.runtime_flavor()) {
-            Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(|| self.hub.block_on(f)),
+            Ok(RuntimeFlavor::MultiThread) => saman::block_in_place(|| self.hub.block_on(f)),
             Err(_) => self.hub.block_on(f),
             Ok(_) => return Err("the store cannot be waited for on this thread".into()),
         };

@@ -231,6 +231,17 @@ where
     }
 }
 
+/// F on this thread, from sync code inside a task on a multi-thread runtime: the runtime moves this worker's other
+/// work to a new thread while F runs, and this thread may not be a worker after it.  Panics on a current-thread
+/// runtime, as tokio's own does.  [`wait`]'s leave hook is told first.
+pub fn block_in_place<F, R>(f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    wait::leave();
+    tokio::task::block_in_place(f)
+}
+
 /// A spawned task. Awaiting it gives its output, or an error: [`villa::Kind::Cancelled`] when it was cancelled,
 /// [`villa::Kind::Internal`] when it panicked. Dropping it cancels the task.
 pub struct Task<T> {
