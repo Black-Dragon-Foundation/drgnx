@@ -237,6 +237,17 @@ fn a_tool_call_update_changes_its_entry() {
     assert_eq!(st.entries[0].rest["id"], "t1");
 }
 
+/// ACP leaves out a new call's `pending` status (its default): the entry says it all the same.
+#[test]
+fn a_tool_call_sent_without_a_status_is_pending() {
+    let mut st = State::new();
+    st.apply(&upd(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
+            "title": "Run x", "kind": "execute"}),
+    ));
+    assert_eq!(st.entries[0].rest["status"], "pending");
+}
+
 /// F6: a tool call that completes after its entry reached the transcript file is written again, so the file says
 /// completed (a later line for an index replaces the earlier one).
 #[test]
