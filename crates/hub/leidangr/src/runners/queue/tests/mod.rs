@@ -2352,6 +2352,8 @@ fn with_artifacts(rows: Vec<(jb::ArtifactRow, String)>) -> (tempfile::TempDir, A
             let mut b = jb::testkit::job(&row.builder, &[]);
             b.kind = jb::Kind::Build;
             b.builds = Some(row.key.clone());
+            // a build is its consumer's project's, as the queue makes it: the pass holds the artifact there
+            b.spec.project = forseti::ProjectId(row.project.clone());
             st.store.put_artifact(&row).unwrap();
             st.store.submit(b, &ctx).unwrap();
             let site = if runner == LOCAL {

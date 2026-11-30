@@ -859,8 +859,15 @@ fn a_job_no_machine_can_take_ends_at_once_saying_why() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        let (mut s, art) = image_consumer("use", 'g');
+        let (mut s, _) = image_consumer("use", 'g');
         s.spec.project = ProjectId::default();
+        // the build's id names its project: this consumer's, the empty one
+        let art = artifacts::job_id(
+            &s.spec.project,
+            &forseti::ArtifactKey("g".repeat(64)),
+            s.spec.role,
+        )
+        .0;
         s.place.unregistered = Some("its tree is in no registered project".into());
         q.submit(s, 100);
         let t = q.tick(100);
