@@ -208,9 +208,9 @@ pub fn parse_plan(text: &str, view_path: &str) -> Result<PlanFields, Vec<ParsePr
             estimate_days: label_line(&t.body, "**Estimate:**").and_then(days),
             steps: t.steps.clone(),
             body: format!("{own}{}", joined(&t.after)),
-            kind: None,
-            red_rows: Vec::new(),
-            model_tier: None,
+            kind: kind_of_text(&t.body),
+            red_rows: red_rows_of(&t.body),
+            model_tier: tier_of_text(&t.body),
         });
     }
     if !problems.is_empty() {
@@ -225,26 +225,100 @@ pub fn parse_plan(text: &str, view_path: &str) -> Result<PlanFields, Vec<ParsePr
         tasks,
         waves,
         rest: joined(&doc.rest),
-        mutations: Vec::new(),
+        mutations: mutations_of(text),
     })
+}
+
+/// The first word of the line labelled LABEL in BODY, without backticks, in lower case.
+fn label_word(body: &str, label: &str) -> Option<String> {
+    let w = label_line(body, label)?
+        .split_whitespace()
+        .next()?
+        .trim_matches(|c: char| c == '`' || c == ',' || c == ';' || c == '.');
+    Some(w.to_lowercase())
 }
 
 /// The kind of work a task body says (`**Kind:**`); none when it says none.
 pub fn kind_of_text(body: &str) -> Option<WorkKind> {
-    let _unbuilt = body;
-    None
+    WorkKind::parse(&label_word(body, "**Kind:**")?)
 }
 
 /// The model tier a task body says (`**Tier:**`).
 pub fn tier_of_text(body: &str) -> Option<Tier> {
-    let _unbuilt = body;
-    None
+    Tier::parse(&label_word(body, "**Tier:**")?)
 }
 
-/// The red rows a task body names (the bullets of its `**Tests:**` step).
+/// The red rows a task body names: the bullets under its `**Tests:**` (or `**Red rows:**`) step. A bullet's name is its
+/// first code span; `(red: compile)` says its red is a compile failure.
 pub fn red_rows_of(body: &str) -> Vec<RedRow> {
-    let _unbuilt = body;
-    Vec::new()
+    let mut rows = Vec::new();
+    let mut inside = false;
+    for l in body.lines() {
+        let top = l.trim_start();
+        let indented = l.len() > top.len();
+        if !indented && (top.starts_with("- [") || top.starts_with("* [")) {
+            inside = top.contains("**Tests:**") || top.contains("**Red rows:**");
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if !indented && !top.is_empty() {
+            inside = false;
+            continue;
+        }
+        let Some(bullet) = top.strip_prefix("- ").or_else(|| top.strip_prefix("* ")) else {
+            continue;
+        };
+        let Some(open) = bullet.find('`') else {
+            continue;
+        };
+        let rest = &bullet[open + 1..];
+        let Some(close) = rest.find('`') else {
+            continue;
+        };
+        rows.push(RedRow {
+            name: rest[..close].to_owned(),
+            compile: bullet.contains("red: compile"),
+        });
+    }
+    rows
+}
+
+/// The rows of the plan's mutations table: a table whose header has `m`, `Task`, `Mutation` and a `Row…` column.
+pub fn mutations_of(text: &str) -> Vec<MutationRow> {
+    let mut out = Vec::new();
+    for t in crate::md::tables(text) {
+        let col = |name: &str| t.header.iter().position(|h| h.trim().starts_with(name));
+        let (Some(m), Some(task), Some(mutation), Some(row)) =
+            (col("m"), col("Task"), col("Mutation"), col("Row"))
+        else {
+            continue;
+        };
+        if t.header[m].trim() != "m" {
+            continue;
+        }
+        for r in &t.rows {
+            let cell = |i: usize| r.get(i).map(|c| c.trim().trim_matches('`').to_owned());
+            let (Some(m), Some(task), Some(mutation), Some(row)) =
+                (cell(m), cell(task), cell(mutation), cell(row))
+            else {
+                continue;
+            };
+            let m = if m.chars().all(|c| c.is_ascii_digit()) {
+                format!("m{m}")
+            } else {
+                m
+            };
+            out.push(MutationRow {
+                m,
+                task,
+                mutation,
+                row,
+            });
+        }
+    }
+    out
 }
 
 /// The statuses that close a task: nothing is left to do.
@@ -383,8 +457,18 @@ pub struct RulingLine {
 
 /// The plan's view with its rulings listed in a section at its end (none: the plan's text as it is).
 pub fn render_plan_with_rulings(p: &PlanFields, rulings: &[RulingLine]) -> String {
-    let _unbuilt = rulings;
-    render_plan(p)
+    let mut out = render_plan(p);
+    if rulings.is_empty() {
+        return out;
+    }
+    out.push_str("\n## Rulings\n\n");
+    for r in rulings {
+        out.push_str(&format!(
+            "- **{}** — {}. Cost if wrong: {}.\n",
+            r.what, r.why, r.cost_if_wrong
+        ));
+    }
+    out
 }
 
 /// T's text with its status and reason written in: unchanged when its text says them already.

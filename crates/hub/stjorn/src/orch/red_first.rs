@@ -138,8 +138,10 @@ pub fn test_edits_since(
     head: &str,
     pack: &Pack,
 ) -> villa::Result<Vec<vordr::package::TestEdit>> {
-    let _unbuilt = (repo, red_tree, head, pack, diff);
-    Ok(Vec::new())
+    Ok(vordr::package::test_edits(
+        pack,
+        &diff(repo, red_tree, head)?,
+    ))
 }
 
 /// Task N's body in the job's DATA (as the user approved it).

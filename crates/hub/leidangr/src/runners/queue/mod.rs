@@ -28,6 +28,7 @@ use forseti::{
     RunningJob, WaitReason, Warmth, Weight,
 };
 use place::{jobs_of, waits};
+use runstav::methods::runners::{TestRow, TestVerdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sleipnir::linux::podman::Feature;
@@ -962,8 +963,26 @@ impl St {
             )
         });
         let failed = failed.count();
+        let named: Vec<TestRow> = rows
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                let verdict = match r.get("verdict").and_then(Value::as_str)? {
+                    "pass" => TestVerdict::Pass,
+                    "skip" | "skipped" => TestVerdict::Skip,
+                    _ if r.get("class").and_then(Value::as_str) == Some("crash") => {
+                        TestVerdict::Crash
+                    }
+                    _ => TestVerdict::Fail,
+                };
+                Some(TestRow {
+                    name: r.get("name").and_then(Value::as_str)?.to_owned(),
+                    verdict,
+                })
+            })
+            .collect();
         if ran > 0
-            && let Err(e) = self.store.put_tests(id, ran as u32, failed as u32, &[])
+            && let Err(e) = self.store.put_tests(id, ran as u32, failed as u32, &named)
         {
             tracing::warn!(
                 "runners: job {id}: its test rows are not kept: {}",

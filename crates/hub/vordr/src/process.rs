@@ -3,7 +3,7 @@
 //! what an agent says. A row's class is [`forseti::RowClass`], as `redfirst` reads it: an assertion is a red; a compile
 //! error, a timeout and a crash are not (a compile error only for a row the plan marks `red: compile`).
 
-use forseti::Row;
+use forseti::{Row, RowClass, RowVerdict};
 use saga::record::{MutationRow, RedRow};
 
 /// How a stage of a run ended.
@@ -96,18 +96,124 @@ pub enum MutantVerdict {
 impl BranchTrees {
     /// The place of RUN's tree among the trees (its overlay's key is ignored); none: not of this branch.
     pub fn position(&self, run: &RunView) -> Option<usize> {
-        let _unbuilt = run;
-        None
+        let tree = run.tree.split(':').next().unwrap_or_default();
+        self.trees.iter().position(|t| t == tree)
     }
+}
+
+/// A stage that runs tests: its name says so.
+fn is_test_stage(s: &StageView) -> bool {
+    s.stage.contains("test")
+}
+
+/// The row NAME in the test stages of RUN.
+fn row_in<'a>(run: &'a RunView, name: &str) -> Option<&'a Row> {
+    run.stages
+        .iter()
+        .filter(|s| is_test_stage(s))
+        .flat_map(|s| s.rows.iter())
+        .find(|r| r.name == name)
+}
+
+/// How one red row stands in RUN: `Ok(true)` it failed on an assertion, `Ok(false)` the tests did not compile and the
+/// plan marks the row `red: compile`, else why it is not red.
+fn row_red(run: &RunView, row: &RedRow) -> Result<bool, NotRedWhy> {
+    if let Some(r) = row_in(run, &row.name) {
+        return match (r.verdict, r.class) {
+            (RowVerdict::Fail, Some(RowClass::Crash)) => Err(NotRedWhy::Crash),
+            (RowVerdict::Fail, Some(RowClass::Timeout | RowClass::Infra)) => {
+                Err(NotRedWhy::Timeout)
+            }
+            (RowVerdict::Fail, Some(RowClass::Build)) => {
+                if row.compile {
+                    Ok(false)
+                } else {
+                    Err(NotRedWhy::CompileNotMarked)
+                }
+            }
+            (RowVerdict::Fail, _) => Ok(true),
+            _ => Err(NotRedWhy::Passed),
+        };
+    }
+    let tests: Vec<&StageView> = run.stages.iter().filter(|s| is_test_stage(s)).collect();
+    if tests
+        .iter()
+        .any(|s| matches!(s.verdict, StageVerdict::Infra | StageVerdict::Stopped))
+    {
+        return Err(NotRedWhy::Timeout);
+    }
+    if tests
+        .iter()
+        .any(|s| s.verdict == StageVerdict::Fail && s.rows.is_empty())
+    {
+        return if row.compile {
+            Ok(false)
+        } else {
+            Err(NotRedWhy::CompileNotMarked)
+        };
+    }
+    if run
+        .stages
+        .iter()
+        .any(|s| !is_test_stage(s) && s.verdict != StageVerdict::Pass)
+    {
+        return Err(NotRedWhy::BuildError);
+    }
+    Err(NotRedWhy::DidNotRun)
 }
 
 /// The task's red: every one of ROWS ran and failed on an assertion in one run of RUNS whose tree is of BRANCH.
 pub fn red(rows: &[RedRow], runs: &[RunView], branch: &BranchTrees) -> RedVerdict {
-    let _unbuilt = (runs, branch);
-    RedVerdict::NotRed {
+    let first = |why| RedVerdict::NotRed {
         row: rows.first().map(|r| r.name.clone()).unwrap_or_default(),
-        why: NotRedWhy::DidNotRun,
+        why,
+    };
+    let mine: Vec<&RunView> = runs
+        .iter()
+        .filter(|r| branch.position(r).is_some())
+        .collect();
+    if mine.is_empty() {
+        return first(if runs.is_empty() {
+            NotRedWhy::DidNotRun
+        } else {
+            NotRedWhy::OtherTree
+        });
     }
+    // the run that has the most red rows is told; of equals, the later one
+    let mut best: Option<(usize, RedVerdict)> = None;
+    for run in mine {
+        let mut done = 0;
+        let mut compile = false;
+        let mut verdict = None;
+        for row in rows {
+            match row_red(run, row) {
+                Ok(c) => {
+                    done += 1;
+                    compile |= !c;
+                }
+                Err(why) => {
+                    verdict = Some(RedVerdict::NotRed {
+                        row: row.name.clone(),
+                        why,
+                    });
+                    break;
+                }
+            }
+        }
+        let v = verdict.unwrap_or(if compile {
+            RedVerdict::CompileRed {
+                run: run.id.clone(),
+            }
+        } else {
+            RedVerdict::Red {
+                run: run.id.clone(),
+            }
+        });
+        if best.as_ref().is_none_or(|(n, _)| done >= *n) {
+            best = Some((done, v));
+        }
+    }
+    best.map_or_else(|| first(NotRedWhy::DidNotRun), |(_, v)| v)
 }
 
 /// The task's green after the red run RED_RUN: the id of the first run of a later tree of BRANCH in which every one of
@@ -118,14 +224,49 @@ pub fn green(
     runs: &[RunView],
     branch: &BranchTrees,
 ) -> Result<String, GreenRefused> {
-    let _unbuilt = (rows, red_run, runs, branch);
-    Err(GreenRefused::NoLaterRun)
+    let Some(at) = branch.position(red_run) else {
+        return Err(GreenRefused::NoLaterRun);
+    };
+    let mut refused = GreenRefused::NoLaterRun;
+    for run in runs {
+        if !branch.position(run).is_some_and(|p| p > at) {
+            continue;
+        }
+        if let Some(bad) = rows
+            .iter()
+            .find(|r| row_in(run, &r.name).is_none_or(|x| x.verdict != RowVerdict::Pass))
+        {
+            if matches!(refused, GreenRefused::NoLaterRun) {
+                refused = GreenRefused::RowNotPassing(bad.name.clone());
+            }
+        } else if run.pass {
+            return Ok(run.id.clone());
+        } else {
+            refused = GreenRefused::RestNotGreen(run.id.clone());
+        }
+    }
+    Err(refused)
 }
 
 /// Each mutation of TABLE with what the runs of RUNS say of it.
 pub fn mutations(table: &[MutationRow], runs: &[RunView]) -> Vec<(String, MutantVerdict)> {
-    let _unbuilt = (table, runs);
-    Vec::new()
+    table
+        .iter()
+        .map(|m| {
+            let verdict = match runs
+                .iter()
+                .rev()
+                .find(|r| r.mutant.as_deref() == Some(m.m.as_str()))
+            {
+                None => MutantVerdict::NotRun,
+                Some(r) if row_in(r, &m.row).is_some_and(Row::failed) => {
+                    MutantVerdict::Caught { run: r.id.clone() }
+                }
+                Some(r) => MutantVerdict::Survived { run: r.id.clone() },
+            };
+            (m.m.clone(), verdict)
+        })
+        .collect()
 }
 
 #[cfg(test)]

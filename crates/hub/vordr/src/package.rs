@@ -21,8 +21,15 @@ pub struct TestEdit {
 
 /// The test edits in DIFF (the diff from the red run's tree to the head), under PACK's test paths.
 pub fn test_edits(pack: &Pack, diff: &[FileDiff]) -> Vec<TestEdit> {
-    let _unbuilt = (pack, diff);
-    Vec::new()
+    diff.iter()
+        .filter(|f| pack.is_test_path(&f.path))
+        .map(|f| TestEdit {
+            path: f.path.clone(),
+            deleted: f.deleted,
+            removed: f.removed.clone(),
+            added: f.added.iter().map(|(_, l)| l.clone()).collect(),
+        })
+        .collect()
 }
 
 #[cfg(test)]

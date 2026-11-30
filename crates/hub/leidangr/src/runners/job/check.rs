@@ -63,14 +63,25 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
             .map(|s| s.name().to_string())
             .unwrap_or_default(),
     };
-    let tests = c
+    let kept = c
         .query_row(
-            "select ran, failed from job_tests where job = ?1",
+            "select ran, failed, rows from job_tests where job = ?1",
             [id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
         )
-        .ok()
-        .map(|(a, b)| (a.max(0) as u32, b.max(0) as u32));
+        .ok();
+    let tests = kept
+        .as_ref()
+        .map(|(a, b, _)| (((*a).max(0)) as u32, ((*b).max(0)) as u32));
+    let rows: Vec<TestRow> = kept
+        .and_then(|(_, _, rows)| decode(&rows).ok())
+        .unwrap_or_default();
     Some(JobEnd {
         verdict: end.verdict.clone(),
         tests,
@@ -78,7 +89,7 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
         started,
         ended: end.at,
         log: None,
-        rows: vec![],
+        rows,
     })
 }
 

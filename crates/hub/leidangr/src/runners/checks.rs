@@ -214,11 +214,23 @@ pub fn stage_row(rec: &StageRec, end: &JobEnd) -> StageEnded {
         started: end.started,
         ended: end.ended,
         log: end.log.clone(),
-        rows: vec![],
-        command: None,
-        filter: None,
-        test_set: None,
+        rows: end.rows.clone(),
+        command: rec.command.clone(),
+        filter: rec.filter.clone(),
+        test_set: test_set(&end.rows),
     }
+}
+
+/// The hash of the names of ROWS, in any order: the same tests are one set (none: no rows).
+fn test_set(rows: &[TestRow]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if rows.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    names.sort_unstable();
+    let sum = Sha256::digest(names.join("\n").as_bytes());
+    Some(sum.iter().take(8).map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]
