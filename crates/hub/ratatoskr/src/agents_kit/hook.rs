@@ -218,14 +218,14 @@ impl Verdict {
 
 /// The MCP servers of PROJECT and the ROOTS the hub serves: the project's own folder is `drgnx-search`; a root inside
 /// it is `drgnx-code`, or `drgnx-code-NAME` (its folder's name) when there are several; a root outside it is none of
-/// this project's.
+/// this project's. A root the hub lists twice (an index store per embedding fingerprint) is one repository.
 pub fn served(project: &Path, roots: &[PathBuf]) -> Vec<Served> {
     let mut out = vec![Served {
         root: project.to_path_buf(),
         server: "drgnx-search".into(),
         worktree: false,
     }];
-    let inner: Vec<&PathBuf> = roots
+    let inner: std::collections::BTreeSet<&PathBuf> = roots
         .iter()
         .filter(|r| r.as_path() != project && r.starts_with(project))
         .collect();
