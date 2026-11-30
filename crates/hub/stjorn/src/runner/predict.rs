@@ -242,6 +242,9 @@ struct Inner {
 pub struct Live {
     front: OnceLock<Weak<dyn Host>>,
     inner: Mutex<Inner>,
+    /// One check job at a time, in the order the edits closed (tokio's lock is fair): the first clash a pair gets
+    /// names the first file edited, whatever batch each edit's step was written in.
+    turn: tokio::sync::Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -272,15 +275,22 @@ impl Live {
         lock(&self.inner).predictions.among(sessions)
     }
 
-    /// Session SID's edit step closed on FILE (absolute): check it against every other live worktree of the same
-    /// repository that has the file changed, as a hub job.
-    pub fn edited(self: &Arc<Self>, sid: &str, file: PathBuf) {
+    /// Session SID's edit steps closed on FILES (absolute, in the steps' order): check each against every other live
+    /// worktree of the same repository that has the file changed, as one hub job that checks them in that order, after
+    /// the jobs of earlier edits (the first clash a pair gets names the first file).
+    pub fn edited(self: &Arc<Self>, sid: &str, files: Vec<PathBuf>) {
         let Some(front) = self.front.get().and_then(Weak::upgrade) else {
             return;
         };
+        if files.is_empty() {
+            return;
+        }
         let (me, sid) = (self.clone(), sid.to_owned());
         crate::clock::spawn("predict:edited", async move {
-            me.run(&front, &sid, &file).await;
+            let _turn = me.turn.lock().await;
+            for file in files {
+                me.run(&front, &sid, &file).await;
+            }
         });
     }
 

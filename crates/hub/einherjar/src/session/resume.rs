@@ -45,6 +45,11 @@ pub async fn load_cell(
         None
     })?;
     let (r, fx) = life::restart(&kept, now_ms());
+    // a session its launch resumes is being restored from now on, before its cell is listed: its socket already
+    // serves, and what it writes before the launch restores its ask (`attempt`) is held for that ask, not dropped
+    if life::launch_epoch(&fx).is_some() {
+        front.asks().handle().restoring(&rec.0);
+    }
     // a worker a manager started gets back what the manager delegated once, before its cell is in the table (a list
     // that shows it shows it with its grants) and before any launch of it
     if let Ok(cell) = hub.find_cell(&rec.0) {
@@ -66,6 +71,14 @@ pub async fn load_cell(
         }
         if let Err(e) = cell.run_launch(front, epoch).await {
             tracing::warn!("session not resumed from its row: {}", e.message);
+            // no attempt restored its ask: what it wrote meanwhile stays unlinked, and its flushes answer (a later
+            // launch marks it again)
+            front
+                .asks()
+                .handle()
+                .send(crate::work::asks::AskEv::NoRestore {
+                    session: rec.0.clone(),
+                });
         }
     }
     Some(cell)
@@ -533,6 +546,15 @@ impl SessionCell {
             }
             None => None,
         };
+        // `RATATOSKR_TEST_RESTORE_DELAY_MS` (test-hooks): the restore comes that late, as on a loaded machine, while the
+        // session's socket already serves
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) = std::env::var("RATATOSKR_TEST_RESTORE_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         // the ask it goes on under: its last user message (a worker has none: it takes the ask that dispatched it),
         // told before the session can write (its first prompt, and what its jobs wake it with, come after this)
         s.asks.restoring(&sid);

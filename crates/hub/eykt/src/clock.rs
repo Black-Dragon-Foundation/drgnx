@@ -295,6 +295,11 @@ pub struct Advanced {
 #[cfg(feature = "test-hooks")]
 pub const BUSY_AFTER: Duration = Duration::from_secs(5);
 
+/// The name a settle or an advance gives in `busy` when its limit passed while a runtime worker never parked (a
+/// blocking call on a worker, a task outside the clock that keeps one running): no task of the clock is the cause.
+#[cfg(feature = "test-hooks")]
+pub const WORKERS_BUSY: &str = "runtime workers that do not park";
+
 /// The virtual clock, from now on, for the whole process (`serve --test-clock`, before any task starts).  Once.
 #[cfg(feature = "test-hooks")]
 pub fn install_virtual() {
@@ -896,6 +901,12 @@ mod virt {
                 if !running.is_empty() || !moving.is_empty() {
                     last = running.iter().chain(&moving).cloned().collect();
                 }
+                // the limit after every look, however the last wait ended: wakes that never stop (a worker that
+                // parks between this settle's looks) never hold it past the limit
+                if real_instant() >= give_up {
+                    self.gave_up(&last, busy, before.is_none());
+                    return;
+                }
                 // a deferred wake tells nobody: looked at again each millisecond until a worker parks
                 let next = if running.is_empty() {
                     give_up.min(real_instant() + Duration::from_millis(1))
@@ -907,15 +918,24 @@ mod virt {
                     .is_err()
                     && real_instant() >= give_up
                 {
-                    for t in &last {
-                        busy.insert(t.origin.as_str().to_string());
-                    }
-                    let mut st = self.state();
-                    st.fresh.retain(|t| !last.iter().any(|r| Arc::ptr_eq(r, t)));
-                    st.born.retain(|t| !last.iter().any(|r| Arc::ptr_eq(r, t)));
+                    self.gave_up(&last, busy, before.is_none());
                     return;
                 }
             }
+        }
+
+        /// A settle's end at its limit: LAST (the tasks last seen running) named in BUSY and not waited for again; with
+        /// no task to name while a runtime worker did not park (WORKERS), [`super::WORKERS_BUSY`].
+        fn gave_up(&self, last: &[Arc<Task>], busy: &mut BTreeSet<String>, workers: bool) {
+            for t in last {
+                busy.insert(t.origin.as_str().to_string());
+            }
+            if last.is_empty() && workers {
+                busy.insert(super::WORKERS_BUSY.to_string());
+            }
+            let mut st = self.state();
+            st.fresh.retain(|t| !last.iter().any(|r| Arc::ptr_eq(r, t)));
+            st.born.retain(|t| !last.iter().any(|r| Arc::ptr_eq(r, t)));
         }
 
         /// The workers' state, when every worker but this thread is parked and this thread has polled no tracked
@@ -1161,6 +1181,11 @@ mod virt {
                     give_up = real_instant() + within;
                     continue;
                 }
+                // the limit after every look, however the last wait ended: wakes that never stop (a worker that
+                // parks between this settle's looks) never hold it past the limit
+                if real_instant() >= give_up && !held {
+                    return self.gave_up_real(ok, &last, before.is_none());
+                }
                 // nothing outside, and no deferred wake, tells the clock it is done: looked at again each
                 // millisecond while one may be what is left
                 let next = if outside || !waited {
@@ -1174,9 +1199,19 @@ mod virt {
                     && real_instant() >= give_up
                     && !held
                 {
-                    return self.left(ok, Some(&last));
+                    return self.gave_up_real(ok, &last, before.is_none());
                 }
             }
+        }
+
+        /// A settle's end at its limit ([`Virtual::left`] after LAST, the origins last seen running); with no task to
+        /// name busy while a runtime worker did not park (WORKERS), [`super::WORKERS_BUSY`].
+        fn gave_up_real(&self, ok: &[String], last: &[String], workers: bool) -> super::Settled {
+            let mut out = self.left(ok, Some(last));
+            if out.busy.is_empty() && workers {
+                out.busy.push(super::WORKERS_BUSY.to_string());
+            }
+            out
         }
 
         /// What a settle leaves: the tasks inside a real wait and what is in flight outside; after its limit (LATE:

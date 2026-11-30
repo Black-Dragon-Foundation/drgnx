@@ -495,12 +495,14 @@ impl Hub for ToolHub {
         })
     }
 
-    /// A session's tool call ended: its graph writes link to its current ask before it answers.
-    fn after_tool(&self, _sid: &str, _tool: &str) -> BoxFuture<'_, ()> {
+    /// A session's tool call ended: its graph writes link to its current ask before it answers (after a restart, to
+    /// the ask its launch restores).
+    fn after_tool(&self, sid: &str, _tool: &str) -> BoxFuture<'_, ()> {
         let front = self.front.get().and_then(std::sync::Weak::upgrade);
+        let sid = sid.to_owned();
         Box::pin(async move {
             if let Some(f) = front {
-                f.core.asks.handle().flush().await;
+                f.core.asks.handle().flush(Some(&sid)).await;
             }
         })
     }

@@ -407,7 +407,11 @@ lowest pending line:
    the barrier waits for them with no limit of its own (`clock::settle_barrier`), and the 5 s count again from the
    end of the last one. One that never ends is a hang: the barrier does not answer, and the asker's own deadline
    fails the test (the gate's `drgnx-test-gate-block-secs`, "the hub did not answer the gate"). The 5 s stay for a
-   job's watcher, `gateway:requests` and tasks still running. `__test_real_wait {ms?}` (test-hooks) starts a task
+   job's watcher, `gateway:requests` and tasks still running. The limit is checked after every look, however the wait
+   before it ended, so wakes that never stop (the settle's own worker parks between its looks) never hold a settle or
+   an advance past it. When it passes with no task of the clock to name while a runtime worker never parked (a
+   blocking call on a worker, a task outside the clock that keeps one running), `busy` names
+   `runtime workers that do not park` (`clock::WORKERS_BUSY`). `__test_real_wait {ms?}` (test-hooks) starts a task
    `test:real-wait` inside a blocking wait of MS ms, or one that never ends without MS: the gate's tests use it.
 3. The tasks spawned since then are run once (an advance of 0 ms), and the held writes are released.
 4. `{"event": "__test_marker", "data": {"marker": M}}` is written on every live connection. M counts from 1 per hub.

@@ -337,8 +337,11 @@ channel, session, message_id?}`) and `asked` links from it to specs, plans, task
 - A session's tool call answers only after its writes are linked: every tool on a session's socket is wrapped
   (`sessions::AfterTool`) to call `norn::tools::Hub::after_tool`, which waits for the shell to read the log. A live
   spec (`work::specs`) goes in as the scan, so its write is sent to the shell directly.
-- Current asks are kept in memory and **rebuilt when a session is resumed after a hub restart** (`relaunch` tells the
-  shell `Restoring`, then `Restore` before the session can write; what it writes meanwhile waits, in the core's `held`).
+- Current asks are kept in memory and **rebuilt when a session is resumed after a hub restart**. `load_cell` tells the
+  shell `Restoring` before the session's cell is listed (its socket already serves), and the launch (`attempt`) tells
+  `Restore`; what the session writes meanwhile waits in the core's `held`, and its tool call's flush waits too, so it
+  answers once its writes are linked to the restored ask. A launch that fails tells `NoRestore`: the held writes stay
+  unlinked and the flushes answer (`work/a-write-while-its-session-resumes-waits-for-its-ask`).
   A session with a user message in its transcript takes the last one without an `origin` as its ask; the shell adopts the
   `ask` entity an earlier hub made for exactly that message (the same `message_id`, else the same text, of the session's
   newest ask), so a restart, a second restart or a crash in the middle never makes a second ask. A session with none
