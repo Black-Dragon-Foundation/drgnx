@@ -163,8 +163,9 @@ const STAGE_MODE: u8 = 4;
 const STAGE_CELL: u8 = 5;
 const STAGE_CLOUD: u8 = 6;
 
-/// Why trust keeps `job` off `c`, in words.
-fn trust_text(job: &Job, c: &Candidate, _ahead: u32) -> String {
+/// Why trust keeps `job` off `c`, in words. A job made private by AHEAD commits the public origin lacks says so: its
+/// project is not private.
+fn trust_text(job: &Job, c: &Candidate, ahead: u32) -> String {
     let spec = &job.spec;
     if let Some(k) = spec.keys.iter().find(|k| {
         !trust_ok(
@@ -175,6 +176,13 @@ fn trust_text(job: &Job, c: &Candidate, _ahead: u32) -> String {
         )
     }) {
         return format!("needs key `{k}`, which runner {} may not get", c.name);
+    }
+    if ahead > 0 {
+        let commits = if ahead == 1 { "commit" } else { "commits" };
+        return format!(
+            "{ahead} {commits} not on origin; runner {} is shared",
+            c.name
+        );
     }
     format!(
         "project {} is private; runner {} is shared",

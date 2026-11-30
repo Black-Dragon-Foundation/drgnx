@@ -348,7 +348,11 @@ job, in queue order, the hub builds a `Candidate` per machine (the local one wit
   and tie order, puts a warm start before the name; `pick` is it with nothing learned and no warmth known.
 - **`why_here(job, cands, ctx)`**: when trust alone keeps a job here, the hub says why, in the design's words:
   "runs here: needs key `K`, which no runner may get", "runs here: N commits not on origin" (a public project's job
-  whose commits the origin lacks), "runs here: project P is private; the only free runner is shared".
+  whose commits the origin lacks), "runs here: project P is private; the only free runner is shared". The queue no
+  longer calls it: its wait names each machine's refusal instead.
+- **`filter(job, cand, send, cell, ahead)`**: a trust refusal of a job that AHEAD commits made private (a public
+  project's job; `PlaceCtx::commits_not_on_origin`) says "N commits not on origin; runner R is shared", else "project
+  P is private; runner R is shared". AHEAD changes the words only, never whether the runner passes.
 
 Properties: `a_job_never_goes_to_a_runner_its_trust_forbids` over generated jobs, runners and modes.
 

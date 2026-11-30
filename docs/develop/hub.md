@@ -4908,7 +4908,8 @@ in the transaction that enters the job, and the job's row names them by input ke
 
 **Job trust** (`job_trust(visibility, not_on_origin, keys)`): `private+keys` when the job names keys, `public` when
 `drgnx-runners-project-visibility` is `public` and every commit is on the origin, `private` otherwise. Placement gets
-`commits_not_on_origin` for a public project, so `forseti::why_here` says "runs here: N commits not on origin".
+`commits_not_on_origin` for a public project, and the wait's refusal for each shared runner names them: "r1: N commits
+not on origin; runner r1 is shared" (`forseti::filter`'s AHEAD), never "project … is private".
 
 **The overlay** (`overlay_for(job, runner trust)`): the lock's protected files (`agents::lock::PROTECTED_RO`) are left
 out for every runner: worktrees carry stub `.envrc` and `mise.toml` routinely, and the runner gets their committed
