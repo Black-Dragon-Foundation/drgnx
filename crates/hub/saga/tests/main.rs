@@ -5,9 +5,11 @@
 mod deferred;
 mod import;
 mod ledger;
+mod memory;
 mod plan;
 mod record;
 mod records;
+mod research;
 mod round_trip;
 mod task_status_line;
 

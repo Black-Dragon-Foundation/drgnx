@@ -61,6 +61,13 @@ changed entry as drift.
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
 | `stop` | when the agent stops | asks the agents `agents.hook-stop-decisions` names, once after each of the user's messages, to record what the user decided |
 | `session-end` | when the session ends | releases the session's claims (`records/release`) |
+| `session-start` | when the session starts | prints the memory brief into the agent's context (see [memory](memory.md)) |
+| `prompt` | when the user sends a prompt | prints what memory recalls for it |
+| `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
+
+A write of a memory or research file with Edit or Write is not refused: the hub makes it a record write, and the hook
+tells the agent so (`route-memory`). Its `stop` also asks once for each correction the user made to propose a candidate
+memory.
 
 Only `pre-bash`, `pre-monitor` and `pre-edit` can refuse; the rest print nothing (`stop` prints one question). Every
 event talks to the running hub over its socket and never starts one.

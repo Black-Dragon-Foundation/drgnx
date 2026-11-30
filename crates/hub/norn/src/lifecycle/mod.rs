@@ -15,6 +15,7 @@ pub mod grant;
 pub mod lane;
 pub mod merge;
 pub mod task;
+pub mod validity;
 
 #[cfg(test)]
 mod births_tests;
@@ -37,7 +38,8 @@ pub fn on_start(tx: &mut urdr::graph::Tx<'_>, now: f64) -> Result<usize, Refused
     Ok(task::on_start(tx, now)?
         + merge::on_start(tx, now, merge::TIMEOUT_SECS)?
         + flake::on_start(tx, now, flake::PROOF_SECS)?
-        + grant::on_start(tx, now)?)
+        + grant::on_start(tx, now)?
+        + validity::on_start(tx, now)?)
 }
 
 /// Whether [`on_start`] has anything to move at NOW (a read: a tick with nothing due writes nothing).
@@ -265,6 +267,12 @@ impl From<WriteError> for Refused {
 impl From<urdr::SqliteError> for Refused {
     fn from(e: urdr::SqliteError) -> Self {
         Refused::Store(WriteError::from(e))
+    }
+}
+
+impl From<Refused> for crate::store::CoordError {
+    fn from(r: Refused) -> Self {
+        crate::store::CoordError::from(WriteError::from(r))
     }
 }
 

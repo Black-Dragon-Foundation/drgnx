@@ -688,6 +688,8 @@ mod tests {
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
                 // a `.rs` file there is a fixture's generator (`runners_like.rs`), no corpus text
                 .filter(|n| !n.ends_with(".rs"))
+                // memory and research files are adopted as records of their own (`records::memories`)
+                .filter(|n| !n.starts_with("memory-") && !n.starts_with("research-"))
                 .collect();
             names.sort();
             assert!(names.len() >= 10, "{names:?}");

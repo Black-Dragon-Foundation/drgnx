@@ -122,6 +122,8 @@ pub fn outside_tools() -> Vec<Box<dyn Tool<Ctx>>> {
     pool.extend(rw_tools());
     pool.extend(super::queue::tools());
     pool.extend(super::lanes::tools());
+    pool.extend(super::memory::tools());
+    pool.extend(super::research::tools());
     super::outside_tool_names()
         .into_iter()
         .filter_map(|name| {

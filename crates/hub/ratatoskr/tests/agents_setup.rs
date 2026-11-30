@@ -171,6 +171,9 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
         ("PostToolUse", "post-edit", json!("Edit|Write|MultiEdit")),
         ("Stop", "stop", Value::Null),
         ("SessionEnd", "session-end", Value::Null),
+        ("SessionStart", "session-start", Value::Null),
+        ("UserPromptSubmit", "prompt", Value::Null),
+        ("PreCompact", "pre-compact", Value::Null),
     ] {
         let (m, c) = entry(agent_event, event);
         assert_eq!(m, matcher, "{event}");

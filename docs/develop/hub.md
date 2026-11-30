@@ -1546,6 +1546,8 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `mcp/attach` | service | `{kind: AgentKind}` | `{identity: string}` | no |
 | `mcp/session` | user | `{agent: AgentName, cwd?: AbsPath, job?: Id, owner: natnum, profile?: Id, sid?: SessionId, task?: TaskRef, tools?: {tracker: boolean}}` | `{sid: string, socket: string}` | no |
 | `mcp/session-close` | user | `{sid: SessionId}` | `boolean` | no |
+| `memory/read` | user | `{candidates?: boolean, op: "list"} \| {id: string, op: "show"} \| {op: "check", recall?: string} \| {first_message?: string, home: string, op: "brief", task?: string} \| {home: string, k?: natnum, op: "recall", query: string, task?: string, tier?: string} \| {grade?: string, home: string, k?: natnum, op: "research-recall", query: string, since?: number} \| {id: string, op: "why"}` | `{recall_at_5?: number, rows?: [any], text?: string}` | no |
+| `memory/write` | user | `{id: string, op: "forget", reason: string} \| {id: string, op: "confirm"} \| {agent?: string, content?: string, new?: string, old?: string, op: "hook-write", path: string, replace_all?: boolean} \| {entry: natnum, op: "boundary", session: string, task?: string}` | `{id?: string, saved?: string, state?: string}` | yes |
 | `messages/mark` | user | `{id: natnum, state: "delivered" \| "read" \| "acted"}` | `{changed: boolean}` | yes |
 | `messages/retract` | user | `{id: natnum}` | `{retracted: boolean, status: string}` | yes |
 | `messages/send` | user | `{answers?: natnum, job?: Id, question?: boolean, recipient: AgentName, seen?: natnum, sender?: AgentName, text: Text}` | `SendResult` | yes |
@@ -1589,6 +1591,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `records/edited` | user | `{agent?: string, note?: Text, paths: [AbsPath], tool: "edit" \| "write" \| "shell" \| "script" \| "formatter" \| "generator"}` | `{noted?: string, touched: natnum}` | yes |
 | `records/forget-root` | user | `{root: AbsPath}` | `{files: natnum, pieces: natnum}` | yes |
 | `records/import` | user | `{adopt?: boolean, dry_run?: boolean, only?: "specs" \| "plans" \| "ledgers" \| "deferred" \| "build-board" \| "board" \| "decisions", path?: AbsPath, root: AbsPath}` | `{backup?: string, dry_run: boolean, files?: [ImportedFile], warnings?: [string]}` | yes |
+| `records/mirror-kind` | user | `{path: string}` | `{kind?: string}` | no |
 | `records/mirrors` | user | `{}` | `{mirrors?: [MirrorRow]}` | no |
 | `records/read` | user | `{record: string}` | `RecordView` | no |
 | `records/release` | user | `{agent?: string, paths?: [AbsPath]}` | `{mirrors: natnum}` | yes |

@@ -486,6 +486,37 @@ the same move as every mirror, only when its bytes change, so Hrafn indexes each
 of one is held with its bytes (`read-only`) and never applied: a decision changes through its tools. The walker never
 imports a decision's mirror.
 
+## Memories and research
+
+A memory (`kb/memory/<name>.md`) and a research (`docs/research/<repo>/<file>.md`) are records
+(`norn::write::memory`, `norn::write::research`) whose files are mirrors (`stjorn::records::memories`, rendered through
+`saga::memory` and `saga::research`, so a render of an unchanged record is byte-equal to its file).
+
+- **Kinds.** Entities `memory`, `recap`, `dead_end`, `entity`, `source`, `research`, `finding`; links `anchors`,
+  `rests_on`, `cites`, `supports`, `contradicts`, `derived_from`, `mentions`, `found_in`, `recap_of`, `dead_end_of`.
+- **One state.** `norn::lifecycle::validity` is the only writer of a memory's, source's, finding's and entity's state
+  (`candidate`, `active`, `superseded`, `invalid`; each with its typed reason; a restart changes nothing: no state is
+  timed). A memory's identity is (scope, name); its id is the hash of both when it is made, and a rename keeps it.
+- **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
+  observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
+- **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the
+  self-contained rule (`write::selfcontained`: no outside-context phrase, no bare pronoun first, 4 words at least).
+  Adoption (`adopt`) skips the last: a file written before the rule stays as it was.
+- **The index.** `kb/memory/MEMORY.md` is rendered from the active memories, rules first, then facts by section and
+  recency, at most 200 lines and 25,600 bytes; the oldest facts are cut first, never a rule, with a footer line.
+- **Research.** `head`, numbered sources (`- S<n> …`), `tail`. A source is a record keyed by its locator, so two
+  researches share one. A claim is a numbered item with an `[S1]` citation; adoption makes each cited claim a finding
+  (`first-hand`, or `secondhand` when its source was read by snippets).
+- **Hook.** `agents hook pre-edit` asks `records/mirror-kind` and sends a write of a memory or research file to
+  `memory/write hook-write`. The hub parses the text the write would have made and writes the record as the agent
+  (`stjorn::memory`); an agent's file write is never a rule.
+- **Recall** (`stjorn::recall`): Hrafn finds files under the memory and research folders, the mirror rows map them back
+  to records, and keywords and the entities' aliases add two routes; the three are fused by rank. Only `active`,
+  in scope, not `do_not_recall`. A hit pulls in the memories that share an entity or an anchor file. A task's dead ends
+  come first. The episodic tier (old sessions) answers only when no record does and carries no authority. Nothing is
+  cached.
+- **Health** (`stjorn::health`): the weekly check (the hub's timer, a stored last-run time) and `why` (`stjorn::why`).
+
 ## Estimates and actuals
 
 `work_status` adds four fields per plan (`norn::read::actuals`):

@@ -775,6 +775,17 @@ fn render_in(
         let title = e.title.clone().unwrap_or_else(|| format!("Decision {n}"));
         return Ok((super::render::decision_text(&e, &title), BTreeMap::new()));
     }
+    // a memory, a research and `MEMORY.md` are rendered from their records (`super::memories`), read-only like a decision
+    if [
+        super::memories::MEMORY,
+        super::memories::RESEARCH,
+        super::memories::MEMORY_INDEX,
+    ]
+    .contains(&row.kind.as_str())
+    {
+        let text = super::memories::text_of(tx.sql(), &row.kind, &row.head)?;
+        return Ok((text, BTreeMap::new()));
+    }
     sync_bodies_in(tx, &row.path)?;
     let ps = pieces_in(tx.sql(), &row.path)?;
     let stamps = ps

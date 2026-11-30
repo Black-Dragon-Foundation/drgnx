@@ -8,6 +8,7 @@
 pub mod adopt;
 pub mod disk;
 mod ignore;
+pub mod memories;
 pub mod mirror;
 pub mod moves;
 mod paths;
@@ -1959,6 +1960,10 @@ pub async fn pass(front: &dyn Host) {
     // the decisions' mirrors (work tracking §5.8): a recorded or changed decision is a doc Hrafn indexes
     if let Err(e) = render::render_decisions(front.records().lane(), db).await {
         tracing::warn!("records: decisions not rendered: {}", e.message());
+    }
+    // the memories' and the research's mirrors, and `MEMORY.md` (work tracking §5.12, §5.15)
+    if let Err(e) = memories::render_all(front.records().lane(), db).await {
+        tracing::warn!("records: memories not rendered: {}", e.message());
     }
     let live = match mirror::live(db).await {
         Ok(l) => l,
