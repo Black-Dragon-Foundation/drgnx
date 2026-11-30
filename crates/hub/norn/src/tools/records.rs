@@ -134,13 +134,13 @@ pub fn outside_pool() -> Vec<Box<dyn Tool<Ctx>>> {
     pool
 }
 
-/// The tools of NAMES from the pool, in that order.
-fn pick(names: impl IntoIterator<Item = &'static str>) -> Vec<Box<dyn Tool<Ctx>>> {
+/// The tools of NAMES from the pool, in that order (a name that is no pool tool, a tool of [`super::tools`], is skipped).
+pub fn pick<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> Vec<Box<dyn Tool<Ctx>>> {
     let mut pool = outside_pool();
     names
         .into_iter()
         .filter_map(|name| {
-            let at = pool.iter().position(|t| t.name() == name)?;
+            let at = pool.iter().position(|t| t.name() == name.as_ref())?;
             Some(pool.swap_remove(at))
         })
         .collect()

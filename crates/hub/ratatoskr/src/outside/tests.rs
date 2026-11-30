@@ -2058,6 +2058,9 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
 fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let w = world();
+        // the records' door the conflict tools go through (the hub opens it at start)
+        let host: Arc<dyn stjorn::host::Host> = w.f.clone();
+        stjorn::records::install_tool(&host);
         w.bind("claude", &w.root, "worker").await;
         let a = w.attach(&w.root).await;
         let id = a.who.id().unwrap().to_owned();
