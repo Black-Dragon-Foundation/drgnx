@@ -234,8 +234,12 @@ fn mcp_search_answers_with_lag_line() {
                 "index_status",
                 "outline",
                 "repo_map",
+                "scope_bases",
                 "search",
-                "symbols"
+                "searches",
+                "symbol_at",
+                "symbols",
+                "why"
             ]
         );
         let r = client

@@ -1427,3 +1427,6 @@ pub fn tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
     ];
     list.into()
 }
+
+#[cfg(test)]
+mod tests;

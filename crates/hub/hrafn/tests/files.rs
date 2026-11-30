@@ -41,6 +41,33 @@ fn run(dir: &Path, cfg: &Config) -> std::io::Result<Vec<Listed>> {
     list(dir, &GitCli, cfg, &all)
 }
 
+/// Task 36 Wave B. The globs a query narrows its files with: include, exclude, comma lists, the depth rules.
+#[test]
+fn path_globs_include_exclude_and_comma_lists() {
+    use hrafn::files::PathGlobs;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let none = PathGlobs::new(&[], &[]);
+    assert!(none.is_empty() && none.allows("any/file.rs"));
+    // a glob without a slash matches at any depth
+    let rs = PathGlobs::new(&s(&["*.rs"]), &[]);
+    assert!(!rs.is_empty());
+    assert!(rs.allows("a.rs") && rs.allows("src/deep/b.rs"));
+    assert!(!rs.allows("src/b.el"));
+    // a trailing slash is everything below; include and exclude together
+    let both = PathGlobs::new(&s(&["src/"]), &s(&["src/gen/", "*.md"]));
+    assert!(both.allows("src/a.rs"));
+    assert!(!both.allows("src/gen/b.rs"), "excluded below src/gen/");
+    assert!(!both.allows("src/notes.md"), "excluded by *.md");
+    assert!(!both.allows("tests/a.rs"), "not under an include");
+    // one string holds several globs
+    let list = PathGlobs::new(&s(&["core/*.el, tests/"]), &[]);
+    assert!(list.allows("core/hub.el") && list.allows("tests/x/y.rs"));
+    assert!(!list.allows("core/sub/hub.el"), "* stays in one component");
+    // only an exclude: everything else stays
+    let ex = PathGlobs::new(&[], &s(&["tests/"]));
+    assert!(ex.allows("src/a.rs") && !ex.allows("tests/a.rs"));
+}
+
 #[test]
 fn lists_el_and_shebang_script() {
     let d = repo(&[

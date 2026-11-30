@@ -576,6 +576,33 @@ impl Glob {
     }
 }
 
+/// The globs a query narrows its files with: a path stays when it matches one of INCLUDE (any path when there is none)
+/// and none of EXCLUDE. Each string may hold several globs, comma-separated; a glob has the configuration's depth
+/// rules (no `/`: any depth; a trailing `/`: everything below).
+pub struct PathGlobs {
+    include: Vec<Glob>,
+    exclude: Vec<Glob>,
+}
+
+impl PathGlobs {
+    pub fn new(_include: &[String], _exclude: &[String]) -> PathGlobs {
+        PathGlobs {
+            include: Vec::new(),
+            exclude: Vec::new(),
+        }
+    }
+
+    /// Whether the query has no glob at all (every path stays).
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
+    }
+
+    /// Whether PATH (relative to the root, `/`-separated) stays.
+    pub fn allows(&self, _path: &str) -> bool {
+        true
+    }
+}
+
 pub(crate) fn dot_path(path: &str) -> bool {
     path.split('/').any(|c| c.starts_with('.'))
 }

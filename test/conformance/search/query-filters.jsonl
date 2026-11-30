@@ -1,0 +1,17 @@
+{"scenario": "search/query-filters", "requires": ["v1"], "doc": "Task 36 Wave B: `search/query` takes `include` and `exclude` globs (a glob without a slash matches at any depth, a trailing slash is everything below, one string may hold several globs, comma-separated) and a git scope (`git_scope`: changed, staged or branch; `git_base` only with branch). The globs narrow the exact group and the ranked hits; `git_base` without `git_scope: branch` and a base that is no branch are the caller's error on `git_base`."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src $ROOT/p/docs && cd $ROOT/p && git init -q -b main && printf 'fn hub_call() {}\\nfn other() { hub_call(); }\\n' > src/a.rs && printf 'hub_call\\n' > docs/guide.md && git add -A && git -c user.name=t -c user.email=t@t commit -q -m one"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "search/query", "params": {"root": "$ROOT/p", "text": "hub_call", "mode": "text", "include": ["src/"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"exact": [{"path": "src/a.rs", "line": 1}, {"path": "src/a.rs", "line": 2}], "complete": true}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/query", "params": {"root": "$ROOT/p", "text": "hub_call", "mode": "text", "exclude": ["src/"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"exact": [{"path": "docs/guide.md", "line": 1}], "complete": true}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "search/query", "params": {"root": "$ROOT/p", "text": "hub_call", "mode": "text", "include": ["*.rs, *.toml"], "exclude": ["docs/"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"exact": [{"path": "src/a.rs", "line": 1}, {"path": "src/a.rs", "line": 2}]}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "search/query", "params": {"root": "$ROOT/p", "text": "hub_call", "mode": "text", "git_base": "main"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params", "path": "git_base"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "search/query", "params": {"root": "$ROOT/p", "text": "hub_call", "mode": "text", "git_scope": "branch", "git_base": "no-such-branch"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params", "path": "git_base"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "search/query", "params": {"root": "$ROOT/p", "text": "hub_call", "mode": "text", "git_scope": "nonsense"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params"}}}
