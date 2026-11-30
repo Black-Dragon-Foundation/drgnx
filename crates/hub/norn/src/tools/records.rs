@@ -133,3 +133,100 @@ pub fn outside_tools() -> Vec<Box<dyn Tool<Ctx>>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::CoordDb;
+    use crate::tools::SessionRow;
+    use mimir::ToolResult;
+    use std::sync::{Arc, Mutex};
+
+    /// A hub that keeps each conflict call it gets: the record, the keep (none for a read) and the caller.
+    type Call = (String, Option<bool>, Option<String>);
+
+    #[derive(Default)]
+    struct Proposals(Mutex<Vec<Call>>);
+    impl crate::tools::Hub for Proposals {
+        fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
+            Box::pin(async { None })
+        }
+        fn notify(&self) {}
+        fn proposal(
+            &self,
+            id: String,
+            accept: Option<bool>,
+            session: Option<String>,
+        ) -> BoxFuture<'_, Result<String, String>> {
+            saman::lock(&self.0).push((id, accept, session));
+            Box::pin(async { Ok("done".to_string()) })
+        }
+    }
+
+    /// The conflict tools name their caller to the hub: a session by its sid, a bound outside agent by its `ext:` id; an
+    /// outside agent with no binding is refused before the hub.
+    #[test]
+    fn the_conflict_tools_name_their_caller_to_the_hub() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let hub = Arc::new(Proposals::default());
+            let coord = Arc::new(Coord::new(
+                CoordDb::spawn(dir.path().join("work.db")),
+                hub.clone(),
+            ));
+            let session = Identity::Session {
+                agent: "ada".into(),
+                sid: "s1".into(),
+                profile: None,
+                job: None,
+                task: None,
+                home: dir.path().to_path_buf(),
+            };
+            let outside = |role| Identity::Outside {
+                id: "ext:claude:7-abcdef".into(),
+                kind: "claude".into(),
+                home: Some(dir.path().to_path_buf()),
+                role,
+            };
+            let all = tools();
+            let read = all
+                .iter()
+                .find(|t| t.name() == "record_conflict_read")
+                .unwrap();
+            let resolve = all
+                .iter()
+                .find(|t| t.name() == "record_conflict_resolve")
+                .unwrap();
+            let read_args = serde_json::json!({"id": "record:1"});
+            let resolve_args = serde_json::json!({"id": "record:1", "keep": "graph"});
+            for who in [session, outside(Some(crate::matrix::Role::Worker))] {
+                for (tool, args) in [(read, &read_args), (resolve, &resolve_args)] {
+                    match tool.call(&(coord.clone(), who.clone()), args.clone()).await {
+                        ToolResult::Ok { .. } => {}
+                        _ => panic!("{} refused {who:?}", tool.name()),
+                    }
+                }
+            }
+            let kept = saman::lock(&hub.0).clone();
+            let call =
+                |keep: Option<bool>, who: &str| ("record:1".to_owned(), keep, Some(who.to_owned()));
+            assert_eq!(
+                kept,
+                [
+                    call(None, "s1"),
+                    call(Some(false), "s1"),
+                    call(None, "ext:claude:7-abcdef"),
+                    call(Some(false), "ext:claude:7-abcdef"),
+                ]
+            );
+            match read.call(&(coord, outside(None)), read_args).await {
+                ToolResult::Err(t) => assert!(
+                    t.contains("record_conflict_read needs the user's binding for claude agents"),
+                    "{t}"
+                ),
+                _ => panic!("an unbound outside agent read a conflict"),
+            }
+            assert_eq!(saman::lock(&hub.0).len(), 4, "the hub was not asked again");
+        })
+    }
+}

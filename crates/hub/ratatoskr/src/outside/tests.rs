@@ -2013,3 +2013,69 @@ fn a_declined_card_changes_nothing() {
         assert_eq!(told, 1);
     })
 }
+
+/// A bound outside agent reaches the debugger through the hub as its `ext:` id: a read passes the matrix, a probe is
+/// at most an ask (a card, never a pass), and an id no bridge holds is refused with the not-bound text.
+#[test]
+fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        w.bind("claude", &w.root, "worker").await;
+        let a = w.attach(&w.root).await;
+        let id = a.who.id().unwrap().to_owned();
+        let read =
+            w.f.tool_hub
+                .debug(&id, "debug_read", json!({"what": "sessions"}))
+                .await
+                .unwrap_or_else(|e| panic!("a bound agent's read was refused: {e}"));
+        assert_eq!(read, json!({"sessions": []}).to_string());
+        let probe =
+            w.f.tool_hub
+                .debug(
+                    &id,
+                    "debug_probe",
+                    json!({"root": w.root, "op": "probe", "path": "a.rs", "line": 1, "expr": "x"}),
+                )
+                .await
+                .unwrap_err();
+        assert!(probe.contains("needs the user's yes"), "{probe}");
+        let gone =
+            w.f.tool_hub
+                .debug(
+                    "ext:claude:1-abcdef",
+                    "debug_read",
+                    json!({"what": "sessions"}),
+                )
+                .await
+                .unwrap_err();
+        assert!(gone.contains(NOT_BOUND), "{gone}");
+    })
+}
+
+/// The record-conflict tools name an `ext:` id the hub holds no bridge for: refused with the not-bound text, never read
+/// as a session the hub does not know (which would give it an empty scope).
+#[test]
+fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        w.bind("claude", &w.root, "worker").await;
+        let a = w.attach(&w.root).await;
+        let id = a.who.id().unwrap().to_owned();
+        let own =
+            w.f.tool_hub
+                .proposal("record:none".into(), None, Some(id))
+                .await
+                .unwrap_err();
+        assert!(!own.contains(NOT_BOUND), "a bound agent: {own}");
+        let gone =
+            w.f.tool_hub
+                .proposal(
+                    "record:none".into(),
+                    None,
+                    Some("ext:claude:1-abcdef".into()),
+                )
+                .await
+                .unwrap_err();
+        assert!(gone.contains(NOT_BOUND), "{gone}");
+    })
+}

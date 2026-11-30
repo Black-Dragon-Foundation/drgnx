@@ -213,6 +213,12 @@ pub trait Hub: Send + Sync {
         Box::pin(async { Err("the debugger is the hub's: none here".to_string()) })
     }
 
+    /// The role of the hub's session SID (its matrix column); `None` for an id the hub does not hold.  The default (no
+    /// hub): none.
+    fn session_role(&self, _sid: &str) -> Option<crate::matrix::Role> {
+        None
+    }
+
     /// Session SID escalated (`escalate`): the hub may open a huddle about a clash it is in.  The default: nothing.
     fn escalated(&self, _sid: &str) {}
 
@@ -534,6 +540,15 @@ pub fn outside_tools_for_tier(tier: ToolTier) -> Vec<Box<dyn mimir::Tool<Ctx>>> 
 /// its own names it here).
 pub const OUTSIDE_FULL_TOOLS: &[&str] = &[];
 
+/// The tools a hub session has and an outside agent has not, each for a reason of its own (docs/guide/outside-agents.md,
+/// "What stays hub-only"). A new session tool is either in an outside slice or on this list.
+pub const HUB_ONLY_TOOLS: &[&str] = &[];
+
+/// The tools a hub session of ROLE is served with SETS: today's list, the area slices and the role's own tools.
+pub fn session_tools(sets: ToolSets, _role: crate::matrix::Role) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    tools_for(sets)
+}
+
 /// The tools of [`CORE_TOOLS`], in that order.
 pub fn core_tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
     let mut all = jobs::tools();
@@ -600,6 +615,102 @@ mod core_tests {
         assert!(core.iter().all(|c| process.contains(c)));
         assert!(process.iter().all(|c| full.contains(c)));
         assert_ne!(core.len(), process.len());
+    }
+
+    /// The debugger's six tools and the two record-conflict tools are the `Full` tier's: not in `Core`, not in `Process`.
+    #[test]
+    fn the_full_tier_adds_the_debug_and_conflict_tools_and_no_lower_tier_has_them() {
+        let named = [
+            "debug_read",
+            "debug_probe",
+            "debug_fork",
+            "debug_live",
+            "debug_hypothesis",
+            "debug_fix",
+            "record_conflict_read",
+            "record_conflict_resolve",
+        ];
+        let (core, process, full) = (
+            tools_for_tier(ToolTier::Core),
+            tools_for_tier(ToolTier::Process),
+            tools_for_tier(ToolTier::Full),
+        );
+        for n in named {
+            assert!(!core.iter().any(|c| c == n), "{n} is in core");
+            assert!(!process.iter().any(|c| c == n), "{n} is in process");
+            assert!(full.iter().any(|c| c == n), "{n} is not in full");
+        }
+        assert_eq!(OUTSIDE_FULL_TOOLS, named);
+        // the built tools are the named ones, in the full tier only
+        let built = |t| {
+            outside_tools_for_tier(t)
+                .iter()
+                .map(|x| x.name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for n in named {
+            assert!(
+                built(ToolTier::Full).iter().any(|b| b == n),
+                "{n} not built"
+            );
+            assert!(
+                !built(ToolTier::Process).iter().any(|b| b == n),
+                "{n} built at process"
+            );
+        }
+    }
+
+    /// For every role, a hub session's list is an outside agent's `Full` list plus the hub-only tools (and the role's
+    /// own: a manager's, a chat's pair tools), and an outside agent has no tool a session lacks.
+    #[test]
+    fn a_session_list_is_the_outside_full_list_plus_the_hub_only_tools() {
+        use crate::matrix::Role;
+        let names = |v: Vec<Box<dyn Tool<Ctx>>>| {
+            let mut n: Vec<String> = v.iter().map(|t| t.name().to_owned()).collect();
+            n.sort();
+            n
+        };
+        let mut outside = tools_for_tier(ToolTier::Full);
+        outside.sort();
+        for (role, own) in [
+            (Role::Worker, Vec::<Box<dyn Tool<Ctx>>>::new()),
+            (Role::Manager, manager_tools()),
+            (Role::Chat, pair_tools()),
+        ] {
+            let sets = ToolSets {
+                tracker: true,
+                debug: true,
+            };
+            let session = names(session_tools(sets, role));
+            let mut dup = session.clone();
+            dup.dedup();
+            assert_eq!(dup, session, "{role:?}: a tool is listed twice");
+            for n in &outside {
+                assert!(
+                    session.contains(n),
+                    "{role:?}: outside has {n}, a session lacks it"
+                );
+            }
+            let mut want: Vec<String> = HUB_ONLY_TOOLS.iter().map(|n| (*n).to_owned()).collect();
+            want.extend(names(own));
+            want.extend(outside.iter().cloned());
+            want.sort();
+            assert_eq!(session, want, "{role:?}");
+        }
+        assert_eq!(
+            HUB_ONLY_TOOLS,
+            [
+                "job_start",
+                "job_result",
+                "job_log",
+                "job_stop",
+                "report_submit",
+                "procedure_get",
+                "extensions_suggest",
+                "huddle_reply",
+                "comment_reply",
+            ]
+        );
     }
 
     struct NoHub;

@@ -257,6 +257,68 @@ mod tests {
     use crate::scope::testkit::{db, user, write};
     use std::path::PathBuf;
 
+    /// A hub session writes the queue when the hub says its role is manager; a worker's call is the managers-only refusal.
+    #[test]
+    fn a_manager_session_writes_the_queue_and_a_worker_session_does_not() {
+        use crate::store::CoordDb;
+        use crate::tools::SessionRow;
+        use std::sync::Arc;
+
+        struct Roles;
+        impl crate::tools::Hub for Roles {
+            fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
+                Box::pin(async { None })
+            }
+            fn notify(&self) {}
+            fn session_role(&self, sid: &str) -> Option<Role> {
+                match sid {
+                    "m1" => Some(Role::Manager),
+                    "w1" => Some(Role::Worker),
+                    _ => None,
+                }
+            }
+        }
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let coord = Arc::new(Coord::new(
+                CoordDb::spawn(dir.path().join("work.db")),
+                Arc::new(Roles),
+            ));
+            let session = |sid: &str| Identity::Session {
+                agent: "ada".into(),
+                sid: sid.into(),
+                profile: None,
+                job: None,
+                task: None,
+                home: dir.path().to_path_buf(),
+            };
+            let write = QueueWriteTool;
+            let args = || QueueWriteArgs {
+                op: "order".into(),
+                id: Some("merge:none".into()),
+                repo: None,
+                branch: None,
+                head: None,
+                target: None,
+                tasks: None,
+                waits_for: None,
+                position: Some(1),
+                run: None,
+                reason: None,
+            };
+            let worker = write.run(&coord, &session("w1"), args()).await;
+            assert_eq!(worker, Err(MANAGERS_ONLY.to_owned()));
+            let unknown = write.run(&coord, &session("x9"), args()).await;
+            assert_eq!(unknown, Err(MANAGERS_ONLY.to_owned()));
+            // the manager passes the check: what it asked for (a merge that is not there) is what fails
+            let manager = write.run(&coord, &session("m1"), args()).await;
+            assert!(
+                manager.as_ref().is_err_and(|e| e != MANAGERS_ONLY),
+                "{manager:?}"
+            );
+        })
+    }
+
     /// Only an outside agent the user bound as manager (in its folder or one above) writes the queue.
     #[test]
     fn only_a_bound_manager_writes_the_queue() {

@@ -268,26 +268,64 @@ mod tests {
                 live.check(&serde_json::json!({"debug_session": "d1", "op": "next"}))
                     .is_err()
             );
-            let outside = Identity::Outside {
-                id: "ext:x:1".into(),
-                kind: "x".into(),
-                home: None,
-                role: None,
-            };
             let read = all.iter().find(|t| t.name() == "debug_read").unwrap();
             // a heap graph: an expression in a stopped session's frame
             read.check(&serde_json::json!({
                 "what": "heap", "debug_session": "d1", "expr": "ring", "frame": 1000
             }))
             .unwrap();
+        })
+    }
+
+    /// A bound outside agent reaches the hub's debugger as its `ext:` id (the hub reads its binding again and applies the
+    /// caps); one with no binding is refused here, before the hub, with the text that says how to be bound.
+    #[test]
+    fn an_outside_agent_reaches_the_debugger_as_its_ext_id_and_an_unbound_one_does_not() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let hub = Arc::new(Calls::default());
+            let coord = Arc::new(Coord::new(
+                CoordDb::spawn(dir.path().join("work.db")),
+                hub.clone(),
+            ));
+            let outside = |role| Identity::Outside {
+                id: "ext:claude:7-abcdef".into(),
+                kind: "claude".into(),
+                home: Some(dir.path().to_path_buf()),
+                role,
+            };
+            let all = tools();
+            let read = all.iter().find(|t| t.name() == "debug_read").unwrap();
+            let args = serde_json::json!({"what": "sessions"});
             match read
-                .call(&(coord, outside), serde_json::json!({"what": "sessions"}))
+                .call(&(coord.clone(), outside(None)), args.clone())
                 .await
             {
-                ToolResult::Err(t) => assert!(t.contains("agents drgnx runs"), "{t}"),
-                _ => panic!("an outside agent read the debugger"),
+                ToolResult::Err(t) => assert!(
+                    t.contains("debug_read needs the user's binding for claude agents"),
+                    "{t}"
+                ),
+                _ => panic!("an unbound outside agent read the debugger"),
             }
-            assert_eq!(saman::lock(&hub.0).len(), 1);
+            assert!(saman::lock(&hub.0).is_empty(), "the hub was not asked");
+            match read
+                .call(
+                    &(coord, outside(Some(crate::matrix::Role::Worker))),
+                    args.clone(),
+                )
+                .await
+            {
+                ToolResult::Ok { .. } => {}
+                _ => panic!("a bound outside agent was refused the debugger"),
+            }
+            assert_eq!(
+                *saman::lock(&hub.0),
+                [(
+                    "ext:claude:7-abcdef".to_owned(),
+                    "debug_read".to_owned(),
+                    args
+                )]
+            );
         })
     }
 }
