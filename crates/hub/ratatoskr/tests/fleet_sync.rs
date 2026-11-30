@@ -494,7 +494,7 @@ mod sync_rows {
     use super::*;
 
     /// [C] a public project's job with one commit the origin lacks is `private`, so it never goes to the shared
-    /// runner, and its row says "runs here: 1 commit not on origin". Once pushed, a new job of the project is
+    /// runner, and its row's refusal for that runner says "1 commit not on origin". Once pushed, a new job of the project is
     /// public and is offered to it; the first job's inputs stay as they were frozen.
     #[test]
     #[ignore = "fleet"]
@@ -512,7 +512,11 @@ mod sync_rows {
             let ahead = p.freeze(false);
             assert_eq!(ahead.trust(&[]), forseti::JobTrust::Private);
             q.submit(job("xahead", "true", ahead, &img), now());
-            stays_here(&q, "xahead", "runs here: 1 commit not on origin");
+            stays_here(
+                &q,
+                "xahead",
+                "r1: 1 commit not on origin; runner r1 is shared",
+            );
             p.push();
             q.submit(job("xpushed", "true", p.freeze(false), &img), now());
             let row = drive(&q, &mut events, &mut outcomes, "xpushed offered", |q, _| {
@@ -520,7 +524,11 @@ mod sync_rows {
             })
             .await;
             assert_eq!((row.machine.as_deref(), row.attempt), (Some("r1"), Some(1)));
-            stays_here(&q, "xahead", "runs here: 1 commit not on origin");
+            stays_here(
+                &q,
+                "xahead",
+                "r1: 1 commit not on origin; runner r1 is shared",
+            );
         })
     }
 

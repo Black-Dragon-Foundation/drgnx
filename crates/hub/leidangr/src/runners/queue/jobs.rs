@@ -447,11 +447,18 @@ impl Queue {
                     .unwrap_or_else(|| format!("{name} can't take it")),
             );
         };
+        let ahead = q
+            .input
+            .as_ref()
+            .and_then(|_| st.store.input(&q.id))
+            .as_ref()
+            .map_or(0, Frozen::commits_not_on_origin);
         match forseti::place::filter(
             &job,
             c,
             moved.place.send.forseti(),
             moved.place.machines_cell,
+            ahead,
         ) {
             Ok(())
             | Err(

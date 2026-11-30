@@ -664,9 +664,15 @@ impl Queue {
             SendMode::Heavy if Self::bound_to(st, job).is_some() => SendMode::All,
             s => s,
         };
+        let ahead = q
+            .input
+            .as_ref()
+            .and_then(|_| st.store.input(&q.id))
+            .as_ref()
+            .map_or(0, Frozen::commits_not_on_origin);
         let filter = |name: &str| -> Option<WaitReason> {
             let c = cands.iter().find(|c| c.name == name)?;
-            forseti::place::filter(job, c, send.forseti(), q.place.machines_cell).err()
+            forseti::place::filter(job, c, send.forseti(), q.place.machines_cell, ahead).err()
         };
         let mut each = vec![];
         if let Some(r) = off.iter().find(|r| r.machine == LOCAL) {
@@ -1099,7 +1105,8 @@ fn why_placed(
             .find(|(n, _)| *n == c.name)
             .map(|(_, w)| w.clone())
             .or_else(|| {
-                forseti::place::filter(job, c, ctx.send, ctx.machines_cell_allows)
+                let ahead = ctx.commits_not_on_origin;
+                forseti::place::filter(job, c, ctx.send, ctx.machines_cell_allows, ahead)
                     .err()
                     .map(|r| wait_text(&r))
             })
