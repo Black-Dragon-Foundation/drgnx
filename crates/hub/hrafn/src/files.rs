@@ -585,10 +585,18 @@ pub struct PathGlobs {
 }
 
 impl PathGlobs {
-    pub fn new(_include: &[String], _exclude: &[String]) -> PathGlobs {
+    pub fn new(include: &[String], exclude: &[String]) -> PathGlobs {
+        let globs = |list: &[String]| -> Vec<Glob> {
+            list.iter()
+                .flat_map(|s| s.split(','))
+                .map(str::trim)
+                .filter(|g| !g.is_empty())
+                .map(Glob::config)
+                .collect()
+        };
         PathGlobs {
-            include: Vec::new(),
-            exclude: Vec::new(),
+            include: globs(include),
+            exclude: globs(exclude),
         }
     }
 
@@ -598,8 +606,9 @@ impl PathGlobs {
     }
 
     /// Whether PATH (relative to the root, `/`-separated) stays.
-    pub fn allows(&self, _path: &str) -> bool {
-        true
+    pub fn allows(&self, path: &str) -> bool {
+        (self.include.is_empty() || self.include.iter().any(|g| g.matches(path)))
+            && !self.exclude.iter().any(|g| g.matches(path))
     }
 }
 
