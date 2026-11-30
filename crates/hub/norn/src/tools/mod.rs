@@ -531,22 +531,59 @@ pub fn tools_for_tier(tier: ToolTier) -> Vec<String> {
 pub fn outside_tools_for_tier(tier: ToolTier) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
     let names = tools_for_tier(tier);
     let mut all = tools();
-    all.extend(records::outside_tools());
+    all.extend(records::outside_pool());
     all.retain(|t| names.iter().any(|n| n == t.name()));
     all
 }
 
-/// The tools only the `Full` tier adds to the process tools: none yet (an area that gives outside agents a tool of
-/// its own names it here).
-pub const OUTSIDE_FULL_TOOLS: &[&str] = &[];
+/// The tools only the `Full` tier adds to the process tools: the debugger's six (the matrix's `debug.*` rows are at most
+/// an ask for an outside agent) and the two record-conflict tools (resolving is `graph.change`). They stay out of
+/// `Process` for the size of its list (`tools_schema.rs`).
+pub const OUTSIDE_FULL_TOOLS: &[&str] = &[
+    "debug_read",
+    "debug_probe",
+    "debug_fork",
+    "debug_live",
+    "debug_hypothesis",
+    "debug_fix",
+    "record_conflict_read",
+    "record_conflict_resolve",
+];
 
 /// The tools a hub session has and an outside agent has not, each for a reason of its own (docs/guide/outside-agents.md,
 /// "What stays hub-only"). A new session tool is either in an outside slice or on this list.
-pub const HUB_ONLY_TOOLS: &[&str] = &[];
+pub const HUB_ONLY_TOOLS: &[&str] = &[
+    "job_start",
+    "job_result",
+    "job_log",
+    "job_stop",
+    "report_submit",
+    "procedure_get",
+    "extensions_suggest",
+    "huddle_reply",
+    "comment_reply",
+];
 
-/// The tools a hub session of ROLE is served with SETS: today's list, the area slices and the role's own tools.
-pub fn session_tools(sets: ToolSets, _role: crate::matrix::Role) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
-    tools_for(sets)
+/// The tools a hub session of ROLE is served with SETS: today's list, the conflict tools, the area slices (work,
+/// memory and process) and the role's own tools (a manager's, a chat's pair tools).
+pub fn session_tools(sets: ToolSets, role: crate::matrix::Role) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    use crate::matrix::Role;
+    let mut all = match role {
+        // a manager's list does not follow its task or profile
+        Role::Manager => tools_for(ToolSets {
+            debug: sets.debug,
+            ..ToolSets::default()
+        }),
+        Role::Worker | Role::Chat => tools_for(sets),
+    };
+    match role {
+        Role::Manager => all.extend(manager_tools()),
+        Role::Chat => all.extend(pair_tools()),
+        Role::Worker => {}
+    }
+    all.extend(records::conflict_tools());
+    all.extend(records::session_area_tools());
+    all
 }
 
 /// The tools of [`CORE_TOOLS`], in that order.

@@ -13,13 +13,6 @@ use super::guard::{CoordTool, guarded};
 use super::plan::actor;
 use super::{Coord, Ctx, Identity};
 
-fn session(who: &Identity) -> Option<String> {
-    match who {
-        Identity::Session { sid, .. } => Some(sid.clone()),
-        _ => None,
-    }
-}
-
 pub struct RecordsRead;
 
 impl CoordTool for RecordsRead {
@@ -73,9 +66,13 @@ impl CoordTool for ConflictRead {
         who: &'a Identity,
         args: ById,
     ) -> BoxFuture<'a, Result<String, String>> {
-        coord
-            .hub()
-            .proposal(args.id.as_str().to_owned(), None, session(who))
+        Box::pin(async move {
+            let who = actor(who, Self::NAME)?.to_owned();
+            coord
+                .hub()
+                .proposal(args.id.as_str().to_owned(), None, Some(who))
+                .await
+        })
     }
 }
 
@@ -91,23 +88,31 @@ impl CoordTool for ConflictResolve {
         who: &'a Identity,
         args: ResolveParams,
     ) -> BoxFuture<'a, Result<String, String>> {
-        coord.hub().proposal(
-            args.id.as_str().to_owned(),
-            Some(args.keep == Keep::File),
-            session(who),
-        )
+        Box::pin(async move {
+            let who = actor(who, Self::NAME)?.to_owned();
+            coord
+                .hub()
+                .proposal(
+                    args.id.as_str().to_owned(),
+                    Some(args.keep == Keep::File),
+                    Some(who),
+                )
+                .await
+        })
     }
 }
 
 /// This file's tools: the conflict tools, then `records_read` and `records_write` (the order of
 /// [`super::CORE_TOOLS`]).
 pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
-    vec![
-        guarded(ConflictRead),
-        guarded(ConflictResolve),
-        guarded(RecordsRead),
-        guarded(RecordsWrite),
-    ]
+    let mut all = conflict_tools();
+    all.extend(rw_tools());
+    all
+}
+
+/// `record_conflict_read` and `record_conflict_resolve`.
+pub fn conflict_tools() -> Vec<Box<dyn Tool<Ctx>>> {
+    vec![guarded(ConflictRead), guarded(ConflictResolve)]
 }
 
 /// `records_read` and `records_write`, which every session gets.
@@ -115,9 +120,8 @@ pub fn rw_tools() -> Vec<Box<dyn Tool<Ctx>>> {
     vec![guarded(RecordsRead), guarded(RecordsWrite)]
 }
 
-/// The tools of [`super::outside_tool_names`], in that order: what a bound outside agent gets on top of
-/// [`super::tools`]. Each area's tools are in the pool below, and a name on the list picks its tool.
-pub fn outside_tools() -> Vec<Box<dyn Tool<Ctx>>> {
+/// Every tool an outside agent can be served on top of [`super::tools`], at any tier: each area's tools, once.
+pub fn outside_pool() -> Vec<Box<dyn Tool<Ctx>>> {
     let mut pool = super::plan::tools();
     pool.extend(rw_tools());
     pool.extend(super::queue::tools());
@@ -125,13 +129,38 @@ pub fn outside_tools() -> Vec<Box<dyn Tool<Ctx>>> {
     pool.extend(super::memory::tools());
     pool.extend(super::research::tools());
     pool.extend(super::process::tools());
-    super::outside_tool_names()
+    pool.extend(conflict_tools());
+    pool.extend(super::debug::tools());
+    pool
+}
+
+/// The tools of NAMES from the pool, in that order.
+fn pick(names: impl IntoIterator<Item = &'static str>) -> Vec<Box<dyn Tool<Ctx>>> {
+    let mut pool = outside_pool();
+    names
         .into_iter()
         .filter_map(|name| {
             let at = pool.iter().position(|t| t.name() == name)?;
             Some(pool.swap_remove(at))
         })
         .collect()
+}
+
+/// The tools of [`super::outside_tool_names`], in that order: what a bound outside agent gets on top of
+/// [`super::tools`] at the process tier.
+pub fn outside_tools() -> Vec<Box<dyn Tool<Ctx>>> {
+    pick(super::outside_tool_names())
+}
+
+/// The area slices a hub session gets too (work, memory and process; the plan and record tools it has already).
+pub fn session_area_tools() -> Vec<Box<dyn Tool<Ctx>>> {
+    pick(
+        super::OUTSIDE_WORK_TOOLS
+            .iter()
+            .chain(super::OUTSIDE_MEMORY_TOOLS)
+            .chain(super::OUTSIDE_PROCESS_TOOLS)
+            .copied(),
+    )
 }
 
 #[cfg(test)]

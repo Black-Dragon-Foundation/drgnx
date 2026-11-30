@@ -572,6 +572,12 @@ impl Hub for ToolHub {
         })
     }
 
+    /// A session's role, as the hub's session table has it now (its matrix column).
+    fn session_role(&self, sid: &str) -> Option<norn::matrix::Role> {
+        use stjorn::host::Host as _;
+        self.front()?.agents().who(sid)?.role
+    }
+
     fn escalated(&self, sid: &str) {
         if let Some(f) = self.front() {
             f.core.huddles.escalated(&f.host(), sid);

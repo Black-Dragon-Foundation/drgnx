@@ -168,12 +168,21 @@ impl CoordTool for QueueWriteTool {
                 _ => None,
             };
             let watched = integration_branches(coord);
-            let w = who.clone();
-            let ok = coord
-                .db()
-                .read(move |c| Ok(is_manager(c, &w)))
-                .await
-                .map_err(|e| e.to_string())?;
+            let ok = match who {
+                // a hub session: its role is the hub's to say
+                Identity::Session { sid, .. } => {
+                    coord.hub().session_role(sid) == Some(Role::Manager)
+                }
+                // an outside agent: the user's binding, read now
+                _ => {
+                    let w = who.clone();
+                    coord
+                        .db()
+                        .read(move |c| Ok(is_manager(c, &w)))
+                        .await
+                        .map_err(|e| e.to_string())?
+                }
+            };
             if !ok {
                 return Err(MANAGERS_ONLY.into());
             }

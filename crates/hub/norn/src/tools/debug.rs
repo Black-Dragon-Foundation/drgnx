@@ -133,9 +133,8 @@ macro_rules! debug_tool {
                 args: $args,
             ) -> BoxFuture<'a, Result<String, String>> {
                 Box::pin(async move {
-                    let Identity::Session { sid, .. } = who else {
-                        return Err("the debugger's tools are for agents drgnx runs".into());
-                    };
+                    // a session by its sid, a bound outside agent by its `ext:` id
+                    let sid = super::plan::actor(who, $name)?;
                     let args = serde_json::to_value(args).map_err(|e| e.to_string())?;
                     coord.hub().debug(sid, $name, args).await
                 })

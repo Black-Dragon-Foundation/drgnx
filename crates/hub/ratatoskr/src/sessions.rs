@@ -995,23 +995,17 @@ impl Sessions {
         let manager = saman::lock(&self.managers).contains(&row.sid);
         let hooked = saman::lock(&self.before_tool).contains(&row.sid);
         let chat = saman::lock(&self.project_chats).contains(&row.sid);
+        // one list per role (`norn::tools::session_tools`): a manager's tools, a chat in a project's pair tools (a hooked
+        // Codex chat keeps the pair tools its edits go through), and the work, memory and process slices for all
+        let role = if manager {
+            norn::matrix::Role::Manager
+        } else if chat {
+            norn::matrix::Role::Chat
+        } else {
+            norn::matrix::Role::Worker
+        };
         if hooked && let Some(front) = self.front.get().cloned() {
-            let mut all = if manager {
-                norn::tools::tools_for(norn::tools::ToolSets {
-                    debug,
-                    ..norn::tools::ToolSets::default()
-                })
-            } else {
-                norn::tools::tools_for(sets)
-            };
-            if manager {
-                all.extend(norn::tools::manager_tools());
-            }
-            // a hooked Codex chat in a project keeps the pair tools its edits go through
-            if chat {
-                all.extend(norn::tools::pair_tools());
-            }
-            let mut list: Vec<Box<dyn Tool<Ctx>>> = all
+            let mut list: Vec<Box<dyn Tool<Ctx>>> = norn::tools::session_tools(sets, role)
                 .into_iter()
                 .map(|t| Box::new(AfterTool(t)) as Box<dyn Tool<Ctx>>)
                 .collect();
@@ -1022,27 +1016,16 @@ impl Sessions {
         }
         if manager {
             return self.manager_list[usize::from(debug)]
-                .get_or_init(|| {
-                    let mut all = norn::tools::tools_for(norn::tools::ToolSets {
-                        debug,
-                        ..norn::tools::ToolSets::default()
-                    });
-                    all.extend(norn::tools::manager_tools());
-                    after_each(all)
-                })
+                .get_or_init(|| after_each(norn::tools::session_tools(sets, role)))
                 .clone();
         }
         if chat {
             return self.pair_sets[set_index(sets)]
-                .get_or_init(|| {
-                    let mut all = norn::tools::tools_for(sets);
-                    all.extend(norn::tools::pair_tools());
-                    after_each(all)
-                })
+                .get_or_init(|| after_each(norn::tools::session_tools(sets, role)))
                 .clone();
         }
         self.by_sets[set_index(sets)]
-            .get_or_init(|| after_each(norn::tools::tools_for(sets)))
+            .get_or_init(|| after_each(norn::tools::session_tools(sets, role)))
             .clone()
     }
 

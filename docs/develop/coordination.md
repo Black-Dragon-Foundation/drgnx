@@ -480,6 +480,14 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   when the connection ends). A bound bridge is served the plan and record tools as well
   (`Sessions::outside_list_at`); the role read here only picks that list, and the bridge's `--tier core|process|full`
   (`mcp/attach`'s `tier`, `process` when left out; `norn::tools::tools_for_tier`) picks its size.
+- **One list for sessions and outside agents.** A caller of a tool is one string, the actor: a session's `sid` or an
+  outside agent's `ext:` id (`tools::plan::actor`). The hub side resolves it with `outside::who_for` (a session's columns,
+  or an outside agent's binding read now with the caps) and `manager::gate_in`; `debug::agent::tool` and the
+  record-conflict door (`records::tool_call`) take both. `norn::tools::session_tools(sets, role)` is the one list a hub
+  session is served (`Sessions::list_for` calls it); the unit test
+  `a_session_list_is_the_outside_full_list_plus_the_hub_only_tools` keeps it equal to `tools_for_tier(Full)` plus
+  `HUB_ONLY_TOOLS` and the role's own tools, so a new tool is placed on purpose. The full tier adds the debugger's six
+  tools and the conflict tools (`OUTSIDE_FULL_TOOLS`).
 - **The folder is checked** (`outside::folder_check`): the bridge process (the connection's peer pid) must work in
   the folder its hello named, both as truenames (symlinks resolved). The hub reads that process's working directory
   (`peer::cwd_of`: `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS). A mismatch
