@@ -295,6 +295,10 @@ pub struct Advanced {
 #[cfg(feature = "test-hooks")]
 pub const BUSY_AFTER: Duration = Duration::from_secs(5);
 
+/// How often a settle that still runs says in the hub's log (debug) which of its conditions holds it.
+#[cfg(feature = "test-hooks")]
+const SLOW_SETTLE: Duration = Duration::from_millis(500);
+
 /// The name a settle or an advance gives in `busy` when its limit passed while a runtime worker never parked (a
 /// blocking call on a worker, a task outside the clock that keeps one running): no task of the clock is the cause.
 #[cfg(feature = "test-hooks")]
@@ -1110,11 +1114,15 @@ mod virt {
             // the origins last seen running: named if the limit passes while a deferred wake hides them
             let mut last: Vec<String> = Vec::new();
             let mut polls = HashMap::new();
+            // in the hub's log, every SLOW_SETTLE while a settle runs: which of its conditions holds it
+            let begun = real_instant();
+            let mut told = begun;
             loop {
                 let note = self.changed.notified();
                 let mut note = std::pin::pin!(note);
                 note.as_mut().enable();
                 let before = self.workers_quiet();
+                let slow = real_instant().saturating_duration_since(told) >= super::SLOW_SETTLE;
                 let (outside, waited, held) = {
                     let mut st = self.state();
                     // what is in flight outside first: what it sends wakes a task, which the look below then sees
@@ -1138,13 +1146,62 @@ mod virt {
                         .filter(mine)
                         .map(|t| t.origin.as_str().to_string())
                         .collect();
+                    if slow {
+                        let outside_now: Vec<&str> = st
+                            .outside
+                            .iter()
+                            .filter(|(_, pending)| pending() > 0)
+                            .map(|(n, _)| *n)
+                            .collect();
+                        let unsettled: Vec<&str> = st
+                            .live
+                            .iter()
+                            .filter(mine)
+                            .filter(|t| !t.settled())
+                            .map(|t| t.origin.as_str())
+                            .collect();
+                        tracing::debug!(
+                            ms = real_instant().saturating_duration_since(begun).as_millis(),
+                            outside = ?outside_now,
+                            unrun = ?unrun,
+                            unsettled = ?unsettled,
+                            running = ?running,
+                            real_waits = held,
+                            workers_parked = before.is_some(),
+                            "a settle still runs"
+                        );
+                    }
                     if !running.is_empty() || !unrun.is_empty() {
                         last = running.into_iter().chain(unrun).collect();
                     }
                     (outside, waited, held)
                 };
-                if !outside && !waited && before.is_some() && self.workers_quiet() == before {
+                let after = self.workers_quiet();
+                if !outside && !waited && before.is_some() && after == before {
                     return self.left(ok, None);
+                }
+                if slow {
+                    let unparked = {
+                        let me = std::thread::current().id();
+                        let st = self.state();
+                        let workers = tokio::runtime::Handle::try_current()
+                            .map_or(0, |h| h.metrics().num_workers());
+                        let never = workers.saturating_sub(st.workers.len());
+                        never
+                            + st.workers
+                                .iter()
+                                .filter(|(id, w)| **id != me && !w.parked)
+                                .count()
+                    };
+                    tracing::debug!(
+                        parked_before = before.is_some(),
+                        parked_after = after.is_some(),
+                        same = before == after,
+                        dirty = DIRTY.with(Cell::get),
+                        unparked,
+                        "a settle still runs: the runtime's workers"
+                    );
+                    told = real_instant();
                 }
                 // past the limit inside a real wait: its end (an exit from it notifies) is waited for, and the limit
                 // counts again from there for what the task then does

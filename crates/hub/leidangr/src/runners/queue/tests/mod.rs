@@ -2659,6 +2659,24 @@ fn the_machine_block_shows_the_guard_view_of_a_local_job() {
     })
 }
 
+/// The machine block names this machine once, with the in-process runner (registered as `local`) linked: its jobs and
+/// room join the local line, never a second `local` line (`jobs --once` showed two)
+#[test]
+fn the_machine_block_names_this_machine_once() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        local_runner(&q, &[]);
+        let block = q.machine_block(100);
+        let names: Vec<&str> = block.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names.iter().filter(|n| **n == LOCAL).count(),
+            1,
+            "{names:?}"
+        );
+    })
+}
+
 /// [D] pure (Task 33): the local machine's block shows the output pool under it, and the memory ladder's state
 #[test]
 fn the_machine_block_shows_the_pool_and_the_ladder() {

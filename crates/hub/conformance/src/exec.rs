@@ -204,6 +204,26 @@ impl Runner<'_> {
                 proc_waits(h.pid)
             ));
         }
+        // the processes the row spawned as connections (`spawn_conn`, a bridge): their stderr, which goes to the root,
+        // and what each waits on, so a child that never answered says where it stood
+        let root = self.current_root(None).ok().flatten();
+        for (name, conn) in &self.conns {
+            let Some(pid) = conn.child_pid() else {
+                continue;
+            };
+            let err = root
+                .as_ref()
+                .map(|r| r.path().join(format!("spawn-conn-{name}.err")))
+                .and_then(|p| eitri::fs::read_to_string(&p).ok())
+                .unwrap_or_default();
+            let lines: Vec<&str> = err.lines().collect();
+            let from = lines.len().saturating_sub(FAILURE_LOG_LINES);
+            notes.push_str(&format!(
+                "\nconnection {name} (pid {pid}), its stderr's last lines:\n{}\nwhat it waits on:\n{}",
+                lines[from..].join("\n"),
+                proc_waits(pid)
+            ));
+        }
         notes
     }
 
@@ -787,7 +807,12 @@ impl Runner<'_> {
         // run by the scenario: copied through hlaup, never held open for writing by another thread's fork
         hlaup::copy(&self.cfg.hub_bin, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // the copy on the disk in this step: hundreds of MB left to write back made the row's next timed step (a
+        // bridge's first fsync behind them) wait seconds under a full run's load
+        std::fs::File::open(&to)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| format!("{}: {e}", to.display()))
     }
 
     fn pid_arg(&self, step: &Step) -> R<u32> {
@@ -1750,6 +1775,24 @@ impl Runner<'_> {
                 "kill({pid}, {sig}) failed: {}",
                 std::io::Error::last_os_error()
             ));
+        }
+        // a KILLed hub cannot answer or delay: the step ends once it has exited. kill(2) returns before the kernel has
+        // ended every thread, and the hub's lock goes with the last one, so a start right after raced it ("another hub
+        // serves here"). A TERM is a request the row waits on itself (`expect_exit`).
+        if sig == libc::SIGKILL
+            && let Some(i) = self.hubs.iter().position(|h| h.pid == pid)
+        {
+            let within = Duration::from_secs(10);
+            let mut deadline = hub::Deadline::new(within, Some(pid));
+            while self.hubs[i].exited().is_none() {
+                if deadline.left().is_zero() {
+                    return Err(format!(
+                        "the hub {pid} is still running {} ms after a KILL",
+                        within.as_millis()
+                    ));
+                }
+                stund::sleep_blocking(Duration::from_millis(5));
+            }
         }
         Ok(())
     }
