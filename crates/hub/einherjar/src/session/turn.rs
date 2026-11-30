@@ -64,7 +64,8 @@ impl Session {
                     }
                     // an own extension of Antigravity CLI is no meter: it shows as a notice (the other providers'
                     // extensions are meters, or nothing a transcript shows)
-                    if !metered && self.provider.as_deref() == Some("agy") {
+                    if !metered && self.locked_as == Some(crate::settings::profiles::Provider::Agy)
+                    {
                         lock(&self.state).unrecognised(&method, &params);
                         self.schedule();
                     }
