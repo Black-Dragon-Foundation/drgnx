@@ -690,7 +690,7 @@ mod tests {
         mac.os = Os::Macos;
         mac.features = vec!["host-jobs".into()];
         assert_eq!(
-            filter(&j, &mac, Send::All, true),
+            filter(&j, &mac, Send::All, true, 0),
             Err(WaitReason::Os(Os::Linux))
         );
         assert_eq!(
@@ -701,11 +701,11 @@ mod tests {
         j.spec.features = vec!["gpu".into()];
         // the OS is reported before the missing feature
         assert_eq!(
-            filter(&j, &cand("box", RunnerTrust::Mine), Send::All, true),
+            filter(&j, &cand("box", RunnerTrust::Mine), Send::All, true, 0),
             Err(WaitReason::Os(Os::Macos))
         );
         assert_eq!(
-            filter(&j, &local(), Send::All, true),
+            filter(&j, &local(), Send::All, true, 0),
             Err(WaitReason::Os(Os::Macos))
         );
         // a Mac lacking the feature came closer than the hub's Linux machine: the job waits on the feature
@@ -714,10 +714,10 @@ mod tests {
             Pick::Wait(WaitReason::Features(vec!["gpu".into()]))
         );
         j.spec.features = vec![];
-        assert_eq!(filter(&j, &mac, Send::All, true), Ok(()));
+        assert_eq!(filter(&j, &mac, Send::All, true, 0), Ok(()));
         j.spec.keys = vec!["GH_TOKEN".into()];
         assert!(matches!(
-            filter(&j, &mac, Send::All, true),
+            filter(&j, &mac, Send::All, true, 0),
             Err(WaitReason::Trust(t)) if t.contains("Mac")
         ));
     }
@@ -753,32 +753,35 @@ mod tests {
         c.state = RunnerState::Benched("disk".into());
         c.accept = Accept::Heavy;
         assert!(matches!(
-            filter(&j, &c, Send::All, false),
+            filter(&j, &c, Send::All, false, 0),
             Err(WaitReason::Trust(_))
         ));
         c.trust = RunnerTrust::Mine;
         assert_eq!(
-            filter(&j, &c, Send::All, false),
+            filter(&j, &c, Send::All, false, 0),
             Err(WaitReason::Features(keys(&["gpu"])))
         );
         c.features.push("gpu".into());
-        assert_eq!(filter(&j, &c, Send::All, false), Err(WaitReason::Benched));
+        assert_eq!(
+            filter(&j, &c, Send::All, false, 0),
+            Err(WaitReason::Benched)
+        );
         c.state = RunnerState::Ready;
-        assert_eq!(filter(&j, &c, Send::All, false), Err(WaitReason::Mode));
+        assert_eq!(filter(&j, &c, Send::All, false, 0), Err(WaitReason::Mode));
         c.accept = Accept::All;
-        assert_eq!(filter(&j, &c, Send::Heavy, false), Err(WaitReason::Mode));
-        assert_eq!(filter(&j, &c, Send::None, false), Err(WaitReason::Mode));
-        assert_eq!(filter(&j, &c, Send::All, false), Err(WaitReason::Matrix));
-        assert_eq!(filter(&j, &c, Send::All, true), Ok(()));
+        assert_eq!(filter(&j, &c, Send::Heavy, false, 0), Err(WaitReason::Mode));
+        assert_eq!(filter(&j, &c, Send::None, false, 0), Err(WaitReason::Mode));
+        assert_eq!(filter(&j, &c, Send::All, false, 0), Err(WaitReason::Matrix));
+        assert_eq!(filter(&j, &c, Send::All, true, 0), Ok(()));
         // The local machine passes trust, the modes and the cell, but not features or its state.
         let mut l = local();
         l.trust = RunnerTrust::Shared;
         assert_eq!(
-            filter(&j, &l, Send::None, false),
+            filter(&j, &l, Send::None, false, 0),
             Err(WaitReason::Features(keys(&["gpu"])))
         );
         l.features.push("gpu".into());
-        assert_eq!(filter(&j, &l, Send::None, false), Ok(()));
+        assert_eq!(filter(&j, &l, Send::None, false, 0), Ok(()));
         // Each state's reason.
         let states = [
             (
@@ -800,7 +803,7 @@ mod tests {
         ];
         for (s, want) in states {
             c.state = s;
-            assert_eq!(filter(&j, &c, Send::All, true), Err(want));
+            assert_eq!(filter(&j, &c, Send::All, true, 0), Err(want));
         }
     }
 

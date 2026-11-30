@@ -888,7 +888,7 @@ proptest! {
         prop_assert_eq!(&pick_with(&j, &cands, &ctx, &learn(true), &warm_of), &got);
         prop_assert_eq!(&pick_with(&j, &cands, &ctx, &learned, &warm_of), &got);
         let total = |c: &Candidate| finish_with(&j, c, 0, &learned, warm_of(c)).total_s;
-        let passes = |c: &Candidate| filter(&j, c, send, cell).is_ok();
+        let passes = |c: &Candidate| filter(&j, c, send, cell, ctx.commits_not_on_origin).is_ok();
         let best_own = cands
             .iter()
             .filter(|c| c.cloud.is_none() && passes(c))
