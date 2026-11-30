@@ -26,7 +26,10 @@ A subscriber reads the owner for the rest. Nothing on the bus is state.
 
 The graph writer reads what a write changed from SQLite's update hook on its own connection, so no writer names rows by
 hand: entities by id, every other row as `row:<table>:<rowid>`. A write that touched over 2,000 rows names none; the
-store is registered at the new version and every subscriber resyncs once.
+store is registered at the new version and every subscriber resyncs once. A write with no `req` that changed no row is
+no version: the writer rolls back its savepoint, its `tx` row too, publishes nothing, and answers the store's head. (A
+start task that wrote nothing used to put an empty change on the bus, which a new subscriber read as a move.) A keyed
+write keeps its `tx` row, because a repeat replays the answer stored there, so it is a version with no ids.
 
 The stores whose truth is the hub's memory (`machines`, `runners`) are `straumr::Volatile` owners: the instance is made when the
 hub starts, so a subscriber of an earlier hub gets one resync, and the version counts changes since. `machines/list` and
