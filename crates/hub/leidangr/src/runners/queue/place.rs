@@ -640,7 +640,9 @@ impl Queue {
             .artifacts
             .iter()
             .find_map(|a| {
-                let (on, _) = st.store.present(&a.key.0, job.spec.role)?;
+                let (on, _) = st
+                    .store
+                    .present(&job.spec.project.0, &a.key.0, job.spec.role)?;
                 let here = if machine == LOCAL { "here" } else { machine };
                 (on != machine).then(|| format!("its artifact {} is on {on}, not {here}", a.name))
             })
@@ -1184,8 +1186,13 @@ fn artifact_gap(st: &St, job: &Job, on: &str) -> u64 {
         .artifacts
         .iter()
         .filter_map(|a| {
-            let (runner, built) = st.store.present(&a.key.0, job.spec.role)?;
-            (runner != on).then(|| st.store.artifact_row(&a.key.0, built).map_or(0, |r| r.size))
+            let p = &job.spec.project.0;
+            let (runner, built) = st.store.present(p, &a.key.0, job.spec.role)?;
+            (runner != on).then(|| {
+                st.store
+                    .artifact_row(p, &a.key.0, built)
+                    .map_or(0, |r| r.size)
+            })
         })
         .sum()
 }

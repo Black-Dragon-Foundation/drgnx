@@ -121,9 +121,11 @@ pub struct AttemptInfo {
     pub log_offset: u64,
 }
 
-/// One artifact a runner holds, in its `inventory`: its key and the role it was built in.
+/// One artifact a runner holds, in its `inventory`: the project it was built for, its key and the role it was built in.
+/// The project is part of its identity: the hub never lets one project's artifact serve another's job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
+    pub project: String,
     pub key: String,
     #[serde(default)]
     pub role: forseti::Role,
@@ -610,9 +612,10 @@ pub enum Frame {
         #[serde(default)]
         artifacts: Vec<Held>,
     },
-    /// runner → hub: it committed artifact KEY, built in ROLE (its build job's end says so too; this is the runner's own
-    /// word).
+    /// runner → hub: it committed PROJECT's artifact KEY, built in ROLE (its build job's end says so too; this is the
+    /// runner's own word).
     Committed {
+        project: String,
         key: String,
         #[serde(default)]
         role: forseti::Role,

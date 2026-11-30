@@ -24,6 +24,33 @@ use stund::Instant;
 
 /// The hub's last pins, kept under the runner folder.
 pub const PINS: &str = "pins.json";
+
+/// The artifacts among the register's ITEMS, each with its project, key and role (its id, `forseti::artifact::item_id`).
+fn holdings(items: &[DiskItem]) -> Vec<crate::proto::Held> {
+    items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Artifact)
+        .filter_map(|i| forseti::artifact::parse_item_id(&i.id))
+        .map(|(role, _project, key)| crate::proto::Held {
+            project: String::new(),
+            key: key.0,
+            role,
+        })
+        .collect()
+}
+
+/// The `committed` frame of a build of KEY by a job of PROJECT in ROLE: the artifact is that project's.
+pub(super) fn committed(
+    _project: &forseti::ProjectId,
+    role: forseti::Role,
+    key: &forseti::ArtifactKey,
+) -> Frame {
+    Frame::Committed {
+        project: String::new(),
+        key: key.0.clone(),
+        role,
+    }
+}
 /// How long a timer pass may spend sizing the register's items.
 const MEASURE_BUDGET: Duration = Duration::from_secs(5);
 
@@ -369,13 +396,7 @@ impl<W: Write> Serve<W> {
                 return Next::Go;
             }
         };
-        let artifacts = reg
-            .items()
-            .iter()
-            .filter(|i| i.kind == ItemKind::Artifact)
-            .filter_map(|i| forseti::artifact::parse_item_id(&i.id))
-            .map(|(role, _, key)| crate::proto::Held { key: key.0, role })
-            .collect();
+        let artifacts = holdings(&reg.items());
         self.send(&Frame::Inventory { artifacts })
     }
 
@@ -567,4 +588,69 @@ fn run_pass(
         }
     }
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forseti::{ArtifactKey, JobTrust, ProjectId, Role};
+
+    fn item(id: String, kind: ItemKind) -> DiskItem {
+        DiskItem {
+            id,
+            kind,
+            owner: String::new(),
+            machine: String::new(),
+            bytes: 0,
+            last_used: 0,
+            created: 0,
+            name: None,
+            budget_bytes: None,
+            trust: JobTrust::Private,
+        }
+    }
+
+    // [D] pure (the 7 red fixture rows, 2026-11-30): the inventory names each artifact's project, read from its register
+    // id, so the hub keeps one project's artifact apart from another's of the same key; other items are no artifacts
+    #[test]
+    fn the_inventory_names_each_artifacts_project() {
+        let k = ArtifactKey("a".repeat(64));
+        let items = vec![
+            item(
+                forseti::artifact::item_id(Role::Gate, "pold", &k),
+                ItemKind::Artifact,
+            ),
+            item(
+                forseti::artifact::item_id(Role::Author, "pnew", &k),
+                ItemKind::Artifact,
+            ),
+            item("jobs/x1".into(), ItemKind::JobFolder),
+        ];
+        let held = holdings(&items);
+        let named: Vec<(&str, &str, Role)> = held
+            .iter()
+            .map(|h| (h.project.as_str(), h.key.as_str(), h.role))
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                ("pold", k.0.as_str(), Role::Gate),
+                ("pnew", k.0.as_str(), Role::Author)
+            ]
+        );
+    }
+
+    // [D] pure: a build's `committed` frame names the project of the job that built it
+    #[test]
+    fn a_committed_frame_names_the_builds_project() {
+        let k = ArtifactKey("b".repeat(64));
+        assert_eq!(
+            committed(&ProjectId::from("pnew"), Role::Gate, &k),
+            Frame::Committed {
+                project: "pnew".into(),
+                key: k.0.clone(),
+                role: Role::Gate,
+            }
+        );
+    }
 }

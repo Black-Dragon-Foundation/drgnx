@@ -1103,7 +1103,8 @@ fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
         assert_eq!(row.status, ExecStatus::Done, "{row:?}");
         // the image's job and the stage both ran through the runner `local`, as any runner's do
         let q = r.queue().unwrap();
-        let art = crate::runners::artifacts::job_id(&key, role).0;
+        let project = q.job(&id).unwrap().spec.project;
+        let art = crate::runners::artifacts::job_id(&project, &key, role).0;
         let ran_on = |job: &str| {
             q.job(job)
                 .and_then(|j| j.phase.site())
@@ -1188,7 +1189,7 @@ fn a_queued_artifact_build_is_stopped_by_its_id() {
             route: None,
             build: Some(Box::new(bspec)),
         }];
-        let art = crate::runners::artifacts::job_id(&key, stage.role).0;
+        let art = crate::runners::artifacts::job_id(&stage.project, &key, stage.role).0;
         q.submit(
             queue::Submit {
                 id: "xuse".into(),

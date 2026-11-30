@@ -234,7 +234,11 @@ mod tests {
         let want: &[(&str, &[&str])] = &[
             // the job store (20, 21): a job's only truth, its history, its inputs and its attempts
             ("job", &["id", "phase", "ended_at", "due_at", "rev", "body"]),
-            ("job_artifact", &["key", "role", "builder", "body"]),
+            // an artifact is its project's: one key of two projects is two rows
+            (
+                "job_artifact",
+                &["project", "key", "role", "builder", "body"],
+            ),
             ("job_event", &["id", "job", "at", "phase"]),
             ("job_input", &["job", "body"]),
             // a unit-keyed stage's frozen file listing (23), beside its job: too big for the job's row
@@ -303,7 +307,7 @@ mod tests {
             // the unit list a job's stage listed, for `jobs green`
             ("job_listing", &["job", "stage", "tree", "body"]),
             // what a runner holds, as its hello and frames say (23)
-            ("job_presence", &["machine", "key", "role"]),
+            ("job_presence", &["machine", "project", "key", "role"]),
             ("job_check", &["id", "seq", "rec", "ended"]),
             // the effects a change causes (24)
             (

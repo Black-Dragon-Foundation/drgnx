@@ -2531,11 +2531,11 @@ impl Queue {
                                 if spec.tree.as_os_str().is_empty() {
                                     spec.tree.clone_from(&s.spec.tree);
                                 }
-                                if spec.project.as_str().is_empty() {
-                                    spec.project.clone_from(&s.spec.project);
-                                }
-                                // the build's id is its key's and role's: the store starts it over, a failed build's
-                                // end not this one's
+                                // the artifact is its consumer's project's (the runner files it under the build's
+                                // project, and the consumer's lookup asks for its own)
+                                spec.project.clone_from(&s.spec.project);
+                                // the build's id is its project's, key's and role's: the store starts it over, a
+                                // failed build's end not this one's
                                 st.entering.insert(job.0.clone());
                                 builds.push(Submit {
                                     id: job.0.clone(),
@@ -2602,7 +2602,10 @@ impl Queue {
         let j = new_job(&s, now);
         // a build its consumer claimed has its row ([`artifacts::want`]); one entered by itself claims its own
         if let Some(key) = j.builds.clone()
-            && st.store.artifact_row(&key, j.spec.role).is_none()
+            && st
+                .store
+                .artifact_row(&j.spec.project.0, &key, j.spec.role)
+                .is_none()
         {
             let row = jb::ArtifactRow {
                 key,

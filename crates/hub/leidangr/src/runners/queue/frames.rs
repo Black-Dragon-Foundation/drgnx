@@ -643,15 +643,21 @@ impl Queue {
             }
             // the runner owns what it holds: its word is the hub's whole knowledge of presence
             Frame::Inventory { artifacts } => {
-                let held: Vec<(String, forseti::Role)> =
-                    artifacts.into_iter().map(|h| (h.key, h.role)).collect();
+                let held: Vec<jb::Holding> = artifacts
+                    .into_iter()
+                    .map(|h| jb::Holding {
+                        project: h.project,
+                        key: h.key,
+                        role: h.role,
+                    })
+                    .collect();
                 if let Err(e) = st.store.hello_inventory(runner, &held) {
                     tracing::warn!("runners: {runner}'s inventory is not kept: {}", e.message());
                 }
                 return;
             }
-            Frame::Committed { key, role } => {
-                if let Err(e) = st.store.committed(runner, &key, role) {
+            Frame::Committed { project, key, role } => {
+                if let Err(e) = st.store.committed(runner, &project, &key, role) {
                     tracing::warn!(
                         "runners: {runner}'s artifact {key} is not kept: {}",
                         e.message()

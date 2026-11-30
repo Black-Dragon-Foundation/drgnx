@@ -2067,8 +2067,9 @@ mod artifact_rows {
             b.derived.build = Some(image_build(&k, Some(&digest)));
             let mut c = d.job("xal1", "true", &[]);
             c.spec.artifacts = vec![uses("ci", "image", "image", &k, b)];
+            let project = c.spec.project.clone();
             d.submit(c);
-            let build = ratatoskr::runners::artifacts::job_id(&k, Role::Author).0;
+            let build = ratatoskr::runners::artifacts::job_id(&project, &k, Role::Author).0;
             let why = d
                 .drive("the build job waits not allowed", |q, _, _| {
                     q.row(&build)

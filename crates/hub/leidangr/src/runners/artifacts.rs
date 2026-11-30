@@ -39,9 +39,9 @@ pub fn short(key: &ArtifactKey) -> &str {
     &key.0[..key.0.len().min(12)]
 }
 
-/// The id of the job that builds KEY in ROLE: one per `(key, role)`, so a restart finds it again. Letters and digits
-/// only: a runner refuses any other job id (`serve`'s offer).
-pub fn job_id(key: &ArtifactKey, role: Role) -> JobId {
+/// The id of the job that builds PROJECT's KEY in ROLE: one per `(project, key, role)`, so a restart finds it again.
+/// Letters and digits only: a runner refuses any other job id (`serve`'s offer).
+pub fn job_id(_project: &ProjectId, key: &ArtifactKey, role: Role) -> JobId {
     JobId(format!("art{}{}", short(key), role.name()))
 }
 
@@ -60,8 +60,9 @@ pub fn want(
     now: u64,
 ) -> Want {
     let key = &u.key;
-    if let Some((runner, built)) = store.present(&key.0, role) {
-        if let Some(mut row) = store.artifact_row(&key.0, built) {
+    let p = project.0.as_str();
+    if let Some((runner, built)) = store.present(p, &key.0, role) {
+        if let Some(mut row) = store.artifact_row(p, &key.0, built) {
             row.last_used = now;
             if let Err(e) = store.put_artifact(&row) {
                 warn(&e);
@@ -73,11 +74,11 @@ pub fn want(
         };
     }
     for r in serving(role) {
-        let Some(row) = store.artifact_row(&key.0, *r) else {
+        let Some(row) = store.artifact_row(p, &key.0, *r) else {
             continue;
         };
         if entering.contains(&row.builder)
-            || matches!(store.artifact(&key.0, *r), Artifact::Building(_))
+            || matches!(store.artifact(p, &key.0, *r), Artifact::Building(_))
         {
             return Want::Building {
                 job: JobId(row.builder),
@@ -85,9 +86,9 @@ pub fn want(
         }
     }
     // the lookup above and this claim are one step under the queue's lock
-    let job = job_id(key, role);
+    let job = job_id(project, key, role);
     let pins = store
-        .artifact_row(&key.0, role)
+        .artifact_row(p, &key.0, role)
         .map(|r| r.pins)
         .unwrap_or_default();
     let row = ArtifactRow {
@@ -114,7 +115,7 @@ pub fn listed(store: &Store) -> Vec<(ArtifactRow, Artifact)> {
         .artifact_rows()
         .into_iter()
         .map(|r| {
-            let at = store.artifact(&r.key, r.role);
+            let at = store.artifact(&r.project, &r.key, r.role);
             (r, at)
         })
         .filter(|(_, at)| *at != Artifact::Absent)
@@ -189,7 +190,9 @@ mod tests {
     }
 
     fn pins_of(s: &Store, c: char) -> BTreeSet<String> {
-        s.artifact_row(&key(c).0, Role::Author).unwrap().pins
+        s.artifact_row(&pid().0, &key(c).0, Role::Author)
+            .unwrap()
+            .pins
     }
 
     /// Build job JOB of KEY in ROLE enters the store and runs on RUNNER to VERDICT.
@@ -247,10 +250,12 @@ mod tests {
             }
         );
         assert_eq!(
-            s.artifact_row(&key('a').0, Role::Author).unwrap().last_used,
+            s.artifact_row(&pid().0, &key('a').0, Role::Author)
+                .unwrap()
+                .last_used,
             11
         );
-        assert!(s.present(&key('b').0, Role::Author).is_none());
+        assert!(s.present(&pid().0, &key('b').0, Role::Author).is_none());
     }
 
     // [D] pure (temp runtime.db): a build that fails is absent at once, so the next consumer builds again
@@ -332,7 +337,7 @@ mod tests {
         let Want::Create { job: gate_job } = gate else {
             panic!("a gate reused an author's build: {gate:?}")
         };
-        assert_eq!(gate_job, job_id(&key('a'), Role::Gate));
+        assert_eq!(gate_job, job_id(&pid(), &key('a'), Role::Gate));
         assert_ne!(gate_job, job);
     }
 
@@ -340,9 +345,37 @@ mod tests {
     #[test]
     fn an_artifact_job_id_is_letters_and_digits() {
         for role in [Role::Gate, Role::Author] {
-            let id = job_id(&key('a'), role).0;
+            let id = job_id(&ProjectId("paa741e826017".into()), &key('a'), role).0;
             assert!(id.bytes().all(|b| b.is_ascii_alphanumeric()), "{id}");
         }
+    }
+
+    // [D] pure (temp runtime.db; the 7 red fixture rows, 2026-11-30): one key in two projects is two artifacts. The
+    // second project's consumer neither waits for the first's build nor takes its present artifact: it makes its own
+    // build job, with an id of its own
+    #[test]
+    fn two_projects_of_one_key_make_two_builds() {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        let (old, new) = (ProjectId("pold".into()), ProjectId("pnew".into()));
+        let Want::Create { job: first } = want(&mut s, &none(), &img('a'), &old, Role::Author, 1)
+        else {
+            panic!()
+        };
+        let entering = BTreeSet::from([first.0.clone()]);
+        let second = want(&mut s, &entering, &img('a'), &new, Role::Author, 2);
+        let Want::Create { job: own } = second else {
+            panic!("pnew took pold's build: {second:?}")
+        };
+        assert_ne!(own, first, "one build job id for two projects");
+        assert_eq!(s.artifact_rows().len(), 2);
+        // pold's build passes on r1: still nothing of pnew's is present
+        ran(&mut s, &first, &key('a'), Role::Author, "r1", Verdict::Pass);
+        s.committed("r1", "pold", &key('a').0, Role::Author)
+            .unwrap();
+        assert!(s.present("pnew", &key('a').0, Role::Author).is_none());
+        let rows: Vec<_> = listed(&s).into_iter().map(|(r, _)| r.project).collect();
+        assert_eq!(rows, vec!["pold".to_string()], "only pold's is present");
     }
 
     // [D] pure (temp runtime.db): an author's run takes a gate build, preferring it

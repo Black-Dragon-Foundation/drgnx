@@ -17,6 +17,7 @@ pub use passes::{Evidence, StageRef, UnitResult};
 pub use phase::{
     Class, End, Held, How, Job, Kind, Phase, Proc, Refusal, Requeue, Room, Site, Stop, Why,
 };
+pub use presence::Holding;
 pub use publish::{Cmd, Outcome, STORE};
 pub use store::{Artifact, ArtifactRow, Store, Write, serving};
 pub use transition::{Ctx, Effect, Event, STOP_WAIT_S, WAIT_LIMIT_S, transition};

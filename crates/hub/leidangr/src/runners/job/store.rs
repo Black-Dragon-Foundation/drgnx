@@ -718,7 +718,7 @@ impl Store {
             ) = (&j.builds, j.phase.ended())
                 && transition::passed(verdict)
             {
-                super::presence::hold(&tx, site.name(), key, j.spec.role)?;
+                super::presence::hold(&tx, site.name(), &j.spec.project.0, key, j.spec.role)?;
             }
             // the units it ran, passed at their keys: the job's pass index, written with its end
             if let (Some(evidence), Some(stage), Some(end)) = (evidence, &j.stage, j.phase.ended())
@@ -822,8 +822,8 @@ impl Store {
         Ok(())
     }
 
-    /// Artifact KEY's row in ROLE.
-    pub fn artifact_row(&self, key: &str, role: Role) -> Option<ArtifactRow> {
+    /// The row of PROJECT's artifact KEY in ROLE.
+    pub fn artifact_row(&self, _project: &str, key: &str, role: Role) -> Option<ArtifactRow> {
         let body: String = self
             .c
             .query_row(
@@ -848,13 +848,13 @@ impl Store {
         read().unwrap_or_default()
     }
 
-    /// Where artifact KEY built in ROLE is: present where its builder passed (unless evicted there), building while its
-    /// builder lives, else absent (never built, failed, or its builder pruned).
-    pub fn artifact(&self, key: &str, role: Role) -> Artifact {
-        if let Some(m) = self.holders(key, role).into_iter().next() {
+    /// Where PROJECT's artifact KEY built in ROLE is: present where a runner holds it, building while its builder lives,
+    /// else absent (never built, failed, or its builder pruned). Another project's artifact of the same key is absent.
+    pub fn artifact(&self, project: &str, key: &str, role: Role) -> Artifact {
+        if let Some(m) = self.holders(project, key, role).into_iter().next() {
             return Artifact::Present(m);
         }
-        let Some(row) = self.artifact_row(key, role) else {
+        let Some(row) = self.artifact_row(project, key, role) else {
             return Artifact::Absent;
         };
         match self.get(&row.builder) {
@@ -863,12 +863,12 @@ impl Store {
         }
     }
 
-    /// The machine a build of KEY that serves a consumer of ROLE is present on ([`serving`]: the best role first), and the
-    /// role it was built in.
-    pub fn present(&self, key: &str, role: Role) -> Option<(String, Role)> {
+    /// The machine a build of PROJECT's KEY that serves a consumer of ROLE is present on ([`serving`]: the best role
+    /// first), and the role it was built in.
+    pub fn present(&self, project: &str, key: &str, role: Role) -> Option<(String, Role)> {
         serving(role)
             .iter()
-            .find_map(|r| Some((self.holders(key, *r).into_iter().next()?, *r)))
+            .find_map(|r| Some((self.holders(project, key, *r).into_iter().next()?, *r)))
     }
 
     /// The machines that hold every artifact JOB uses that the store has a row of for its role (no artifact moves
@@ -878,21 +878,22 @@ impl Store {
         self.hosts_for(&job.spec)
     }
 
-    /// [`Store::hosts_of`] for a job of SPEC.
+    /// [`Store::hosts_of`] for a job of SPEC: its own project's artifacts only.
     pub fn hosts_for(&self, spec: &forseti::JobSpec) -> Option<BTreeSet<String>> {
         let mut all: Option<BTreeSet<String>> = None;
         let role = spec.role;
+        let p = spec.project.0.as_str();
         for k in spec.artifacts.iter().map(|a| a.key.0.clone()) {
             // known: a runner holds it, or a build of it was claimed
-            let known = serving(role)
-                .iter()
-                .any(|r| self.artifact_row(&k, *r).is_some() || !self.holders(&k, *r).is_empty());
+            let known = serving(role).iter().any(|r| {
+                self.artifact_row(p, &k, *r).is_some() || !self.holders(p, &k, *r).is_empty()
+            });
             if !known {
                 continue;
             }
             let here: BTreeSet<String> = serving(role)
                 .iter()
-                .map(|r| self.holders(&k, *r))
+                .map(|r| self.holders(p, &k, *r))
                 .find(|h| !h.is_empty())
                 .unwrap_or_default();
             all = Some(match all {

@@ -722,7 +722,7 @@ fn image_consumer(id: &str, key: char) -> (Submit, String) {
         route: None,
         build: Some(Box::new(b)),
     }];
-    let art = artifacts::job_id(&k, s.spec.role).0;
+    let art = artifacts::job_id(&s.spec.project, &k, s.spec.role).0;
     (s, art)
 }
 
@@ -809,7 +809,7 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
         assert_eq!(
             q.lock()
                 .store
-                .present(&"d".repeat(64), forseti::Role::Author)
+                .present("p", &"d".repeat(64), forseti::Role::Author)
                 .map(|(r, _)| r),
             Some(LOCAL.to_string())
         );

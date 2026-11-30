@@ -2006,10 +2006,11 @@ fn a_reset_hub_learns_presence_from_a_runners_inventory_and_frames() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         let held = |k: &str| sleipnir::proto::Held {
+            project: "p".into(),
             key: k.into(),
             role: forseti::Role::Author,
         };
-        let present = |k: &str| q.lock().store.artifact(k, forseti::Role::Author);
+        let present = |k: &str| q.lock().store.artifact("p", k, forseti::Role::Author);
         frame(
             &q,
             "r1",
@@ -2019,10 +2020,17 @@ fn a_reset_hub_learns_presence_from_a_runners_inventory_and_frames() {
             101,
         );
         assert_eq!(present("k0"), jb::Artifact::Present("r1".into()));
+        // the frames' project is the artifact's: another project's k0 is not present
+        assert_eq!(
+            q.lock().store.artifact("q", "k0", forseti::Role::Author),
+            jb::Artifact::Absent,
+            "the frame's project was dropped"
+        );
         frame(
             &q,
             "r1",
             Frame::Committed {
+                project: "p".into(),
                 key: "k1".into(),
                 role: forseti::Role::Author,
             },
