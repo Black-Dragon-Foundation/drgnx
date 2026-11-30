@@ -474,6 +474,18 @@ fn the_servers_of_a_project() {
     );
     let names: Vec<&str> = two.iter().map(|s| s.server.as_str()).collect();
     assert_eq!(names, ["drgnx-search", "drgnx-code-app", "drgnx-code-lib"]);
+    // the hub may list one root twice (an index store per embedding fingerprint): still one repository, one server
+    let twice = served(
+        p,
+        &[
+            PathBuf::from("/w/p/app"),
+            PathBuf::from("/w/p"),
+            PathBuf::from("/w/p/app"),
+            PathBuf::from("/w/p"),
+        ],
+    );
+    let names: Vec<&str> = twice.iter().map(|s| s.server.as_str()).collect();
+    assert_eq!(names, ["drgnx-search", "drgnx-code"]);
 }
 
 /// A repository's worktrees are read from its git folder, so a worktree outside the repository counts too.
