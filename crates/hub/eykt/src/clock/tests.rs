@@ -237,6 +237,30 @@ fn a_blocking_call_is_a_real_wait() {
     });
 }
 
+/// A blocking thread of saman's (`saman::spawn_blocking`, as norn's project door runs git on) is a real wait too: a
+/// barrier that did not count it settled while the predictor's project lookup still ran its git, and the clash card
+/// it was to write came after the row read the cards (huddle/clean-merge-opens-none under a full run's load).
+#[test]
+fn a_saman_blocking_task_is_a_real_wait() {
+    on_virtual(async {
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let l = log();
+        let mine = l.clone();
+        spawn("predict:edited", async move {
+            annall::done(
+                saman::spawn_blocking("project-observe", move || held.recv()).await,
+                "spawn_blocking",
+            );
+            saman::lock(&mine).push("done");
+        });
+        advance(Duration::ZERO).await;
+        assert_eq!(waiting(ms(100), &[]).await, ["predict:edited"]);
+        hold.send(()).unwrap();
+        assert!(waiting(Duration::from_secs(30), &[]).await.is_empty());
+        assert_eq!(seen(&l), ["done"]);
+    });
+}
+
 #[test]
 fn a_real_wait_left_at_the_settle_names_its_line_and_its_time() {
     // a red at a barrier names the wait, not only its task: the line of the blocking or real call (a store wait: the
