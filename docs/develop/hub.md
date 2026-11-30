@@ -400,6 +400,11 @@ lowest pending line:
      ones against a list).
    - a store thread's answer (runtime.db, work.db's writer and read pools): urdr marks the waiting task itself
      (`urdr::wait`, with its `test-hooks`).
+   - a blocking thread's answer: `saman::spawn_blocking` marks the task that calls it until it has the result
+     (`saman::wait`, the same hook, which the virtual clock installs). `clock::blocking` uses it, and so do the crates
+     below eykt that cannot call `clock` (norn's project door runs git on one). Without this mark, a barrier ended while
+     the conflict predictor's project lookup still ran git, and a loaded machine made a clash card come after the row
+     read the cards.
    - `clock::real_long(f)`: a job's watcher (`exec:watch`), from the child's start to its recorded end.
    - outside the tasks, `gateway:requests`: the gateway's requests from their send until their `request` (and
      `budget`) event is on the channel, so a client that read its whole answer sees the event before the marker.

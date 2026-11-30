@@ -17,6 +17,9 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
   `saman::spawn_thread(name, f)`, which names it and returns the `JoinHandle` (or an `unavailable` error);
   `saman::spawn_thread_with_stack(name, Some(bytes), f)` gives it a stack of its own size.
 - `Task` cancels on drop. `task.detach("why")` lets one run on, and must say why.
+- `saman::spawn_blocking(name, f)` runs F on a blocking thread. Its caller is inside a wait for that thread until it
+  has the result: `saman::wait::set` gives the hook that is told (the hub's test clock installs one, so a barrier
+  waits for every blocking thread's answer; see `docs/develop/hub.md`, "The sequencer and the barrier").
 - A cancel only asks: the task's future, and what it holds, is dropped later on the runtime. Code that needs what the
   task held (a connection, a permit) calls `task.abort()` and then awaits the task, which returns once the future is
   gone. The hub's `clock::Spawned::stop()` does both.

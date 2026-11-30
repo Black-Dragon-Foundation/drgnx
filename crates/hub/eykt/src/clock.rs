@@ -384,7 +384,8 @@ pub fn real_long<F: Future>(f: F) -> impl Future<Output = F::Output> {
 }
 
 /// `tokio::task::spawn_blocking` of F, the task that awaits it inside a [`real`] wait from now until it has the
-/// result (test-hooks).  Every blocking call of the hub's tasks goes through here (`tests/hub_reads_its_clock.rs`).
+/// result (test-hooks: saman's wait hook, which the virtual clock installs, marks every `saman::spawn_blocking`).
+/// Every blocking call of the hub's tasks goes through here (`tests/hub_reads_its_clock.rs`).
 #[inline]
 #[track_caller]
 pub fn blocking<F, R>(f: F) -> Blocking<R>
@@ -393,7 +394,6 @@ where
     R: Send + 'static,
 {
     Blocking {
-        _inside: inside(),
         join: saman::spawn_blocking("clock:blocking", f),
     }
 }
@@ -401,25 +401,6 @@ where
 /// See [`blocking`]: the blocking task, awaited.
 pub struct Blocking<R> {
     join: saman::Task<R>,
-    /// The awaiting task inside its real wait, until the result is taken (test-hooks; nothing in a release build).
-    _inside: Option<Inside>,
-}
-
-#[cfg(feature = "test-hooks")]
-type Inside = virt::InReal;
-#[cfg(not(feature = "test-hooks"))]
-type Inside = ();
-
-#[cfg(feature = "test-hooks")]
-#[track_caller]
-fn inside() -> Option<Inside> {
-    virt::enter(false, std::panic::Location::caller())
-}
-
-#[cfg(not(feature = "test-hooks"))]
-#[inline]
-fn inside() -> Option<Inside> {
-    None
 }
 
 impl<R> Future for Blocking<R> {
@@ -429,11 +410,7 @@ impl<R> Future for Blocking<R> {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
-        let r = std::pin::Pin::new(&mut self.join).poll(cx);
-        if r.is_ready() {
-            self._inside = None;
-        }
-        r
+        std::pin::Pin::new(&mut self.join).poll(cx)
     }
 }
 
@@ -500,6 +477,7 @@ pub fn virtual_ms() -> u64 {
 #[cfg(all(any(test, feature = "test-support"), feature = "test-hooks"))]
 pub fn on_virtual<F: Future>(f: F) -> F::Output {
     urdr::wait::set(virt::store_wait);
+    saman::wait::set(virt::store_wait);
     let clock = virt::provider(std::sync::Arc::new(virt::Virtual::new()));
     let theirs = clock.clone();
     let rt = saman::Executor::tuned(2, |b| {
@@ -561,6 +539,8 @@ mod virt {
             return;
         }
         urdr::wait::set(store_wait);
+        // a saman blocking thread's answer too (norn's project door runs git on one): a barrier waits for it
+        saman::wait::set(store_wait);
         stund::install(provider(Arc::new(Virtual::new())));
     }
 
@@ -581,8 +561,8 @@ mod virt {
         Arc::new(Hub(v))
     }
 
-    /// urdr's hook: the task that waits for a store thread's answer is inside a real wait until it has it (AT: the urdr
-    /// line that waits).
+    /// urdr's and saman's hook: the task that waits for a store thread's or a blocking thread's answer is inside a real
+    /// wait until it has it (AT: the line that waits).
     pub(super) fn store_wait(at: &'static Location<'static>) -> Box<dyn std::any::Any + Send> {
         match enter(false, at) {
             Some(inside) => Box::new(inside),
