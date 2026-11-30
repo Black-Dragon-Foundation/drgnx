@@ -104,6 +104,33 @@ fn an_edit_of_a_memory_file_becomes_a_record_write() {
 
 // [D] a fake hub
 #[test]
+fn the_session_start_hook_injects_the_bootstrap_and_the_index() {
+    let s = sandbox();
+    let mut hub = FakeHub::default().answering("memory/read", json!({"text": "INDEX: slot-queue"}));
+    let input = json!({"session_id": "s1", "cwd": s.dir.path()});
+    let d = run(&s, &mut hub, HookEvent::SessionStart, input.clone()).unwrap();
+    let out: Value = serde_json::from_str(&d.out.unwrap()).unwrap();
+    let text = out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(text.starts_with(events::BOOTSTRAP), "{text}");
+    assert!(
+        text.contains("work_next") && text.contains("drgnx-review"),
+        "{text}"
+    );
+    assert!(text.ends_with("INDEX: slot-queue"), "{text}");
+    // no index: the bootstrap goes in alone
+    let mut none = FakeHub::default();
+    let d = run(&s, &mut none, HookEvent::SessionStart, input).unwrap();
+    let out: Value = serde_json::from_str(&d.out.unwrap()).unwrap();
+    assert_eq!(
+        out["hookSpecificOutput"]["additionalContext"],
+        events::BOOTSTRAP
+    );
+}
+
+// [D] a fake hub
+#[test]
 fn the_stop_hook_asks_what_was_decided_and_remembers_it_asked() {
     let s = sandbox();
     let t = transcript(

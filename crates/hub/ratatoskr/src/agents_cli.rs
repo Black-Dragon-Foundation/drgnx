@@ -230,7 +230,7 @@ fn now_ms() -> i64 {
 }
 
 /// The folder a relative path names, from this process's folder.
-fn absolute(p: &Path) -> PathBuf {
+pub(crate) fn absolute(p: &Path) -> PathBuf {
     let p = if p.is_absolute() {
         p.to_path_buf()
     } else {
@@ -515,11 +515,15 @@ fn handle_with(
                 json!({"op": "brief", "home": cwd}),
                 HOOK_CALL,
             )?;
-            let text = v["text"].as_str().unwrap_or_default();
+            // the process bootstrap first, then the memory index (the brief)
+            let text = match v["text"].as_str().filter(|t| !t.is_empty()) {
+                Some(index) => format!("{}\n\n{index}", events::BOOTSTRAP),
+                None => events::BOOTSTRAP.to_owned(),
+            };
             Ok(Done {
                 rule: "session-brief".into(),
                 fired: vec!["session-brief".into()],
-                out: (!text.is_empty()).then(|| events::context_output("SessionStart", text)),
+                out: Some(events::context_output("SessionStart", &text)),
             })
         }
         HookEvent::Prompt => {
@@ -722,7 +726,7 @@ fn stats(env: &Env, since: Option<&str>, as_json: bool) -> i32 {
 }
 
 /// `setup`: the plan shown, asked, then written; `--check` only says whether it is current (exit 1 when not).
-fn run_setup(
+pub(crate) fn run_setup(
     env: &Env,
     kind: Kind,
     project: Option<&Path>,

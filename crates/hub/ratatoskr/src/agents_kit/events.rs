@@ -183,6 +183,11 @@ pub fn recalled_text(hits: &Value) -> Option<String> {
     (!lines.is_empty()).then(|| format!("Memory recalled for this prompt:\n{}", lines.join("\n")))
 }
 
+/// What a session starts with, before the memory index: the work loop's one rule and where its skills are.
+pub const BOOTSTRAP: &str = "drgnx work loop: call `work_next` first and read the skill it names; the skills are \
+`drgnx-next`, `drgnx-brainstorm`, `drgnx-plan`, `drgnx-build`, `drgnx-debug`, `drgnx-review`, `drgnx-finish` and \
+`drgnx-remember`. The hub enforces the gates; the skills say what to do and what a refusal means.";
+
 /// The text the hook prints to give the agent the memory brief or a recall at EVENT (`SessionStart`,
 /// `UserPromptSubmit`, `PreCompact`): the agent CLI puts it in the model's context.
 pub fn context_output(event: &str, text: &str) -> String {

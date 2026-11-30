@@ -147,6 +147,9 @@ pub enum Command {
     /// `agents hook EVENT|stats` and `agents setup`: the agent kit for agent CLIs outside drgnx
     /// (`crate::agents_cli`).
     Agents(crate::agents_cli::AgentsCommand),
+    /// `setups apply drgnx-process --outside`: the process skills for the agent CLIs outside drgnx
+    /// (`crate::setups_cli`).
+    Setups(crate::setups_cli::SetupsCommand),
     /// `settings get|set`: the user's door to the settings files, a client of the running hub
     /// (`crate::settings_cli`).
     Settings(crate::settings_cli::SettingsCommand),
@@ -461,6 +464,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "graph" => crate::graph_cli::parse(p.raw_args().map_err(e)?).map(Command::Graph),
         "outside" => crate::outside_cli::parse(p.raw_args().map_err(e)?).map(Command::Outside),
         "agents" => crate::agents_cli::parse(p.raw_args().map_err(e)?).map(Command::Agents),
+        "setups" => crate::setups_cli::parse(p.raw_args().map_err(e)?).map(Command::Setups),
         "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
         group @ ("card" | "message" | "task" | "plan" | "records" | "queue" | "lane" | "flake"
         | "memory") => crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door),
