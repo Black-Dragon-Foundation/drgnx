@@ -1480,6 +1480,54 @@ pub(crate) mod tests {
         })
     }
 
+    /// A write that changes no row is no version of the store: no `tx` row stays, nothing goes on the bus (a subscriber
+    /// reads a change as "the store moved", so an empty one made a new subscriber see a change nobody made), and its
+    /// answer names the store's head. A keyed write keeps its row: its stored answer is what a repeat replays.
+    #[test]
+    fn a_write_that_changes_nothing_is_no_version() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("work.db");
+            let base = rule();
+            let with_instance: OpenRule = Arc::new(move |c: &mut Connection, p: &Path| {
+                let out = base(c, p);
+                c.execute_batch(
+                    "create table if not exists kv (key text primary key, value text);
+                     insert or ignore into kv (key, value) values ('instance', 'i1');",
+                )
+                .unwrap();
+                out
+            });
+            let bus = straumr::Bus::new(straumr::Limits::default());
+            let mut o = opts(256, 1);
+            o.bus = Some(bus.clone());
+            let (w, h) =
+                Writer::spawn_with_hooks(&path, o, with_instance, Hooks::default()).unwrap();
+            let first = h.write(meta(), put(1)).await.unwrap();
+            let mut sub = bus.subscribe(bus.heads());
+            let none = h
+                .write(meta(), |_: &mut Tx<'_>| Ok::<_, WriteError>(()))
+                .await
+                .unwrap();
+            assert_eq!(none.tx, first.tx, "the answer names the head");
+            assert_eq!(
+                count(&path, "select count(*) from tx"),
+                1,
+                "no tx row stays"
+            );
+            assert!(sub.try_next().is_none(), "nothing goes on the bus");
+            let keyed_none = h
+                .write(keyed("agent:s1", "k"), |_: &mut Tx<'_>| {
+                    Ok::<_, WriteError>(())
+                })
+                .await
+                .unwrap();
+            assert_eq!(keyed_none.tx, first.tx + 1, "a keyed write keeps its row");
+            assert_eq!(count(&path, "select count(*) from tx"), 2);
+            stop(w).await;
+        })
+    }
+
     #[test]
     fn secure_delete_is_on() {
         saman::block_on_current(async {
