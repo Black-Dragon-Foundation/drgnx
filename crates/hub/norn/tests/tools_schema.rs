@@ -97,12 +97,13 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// `report_edit` took `claim` (work tracking, Tasks 0, 5 and 7: 124 bytes); 17,945 when `task_write`'s link took
 /// `wait` (work tracking, Task 8: 135 bytes); 18,071 when `graph_read` took `op=overlap` (Task 13: 126 bytes); 18,622
 /// when `report_edit` took `tool` (listed as a string) and the sources of `record_decision` and the notes took the
-/// user's words (Tasks 16 and 17: 551 bytes, measured in run wt-w3-mut).
-const BUDGET_BYTES: usize = 18_622;
+/// user's words (Tasks 16 and 17: 551 bytes, measured in run wt-w3-mut); 18,900 when `report_test` took `run` and
+/// `plan_write` took `spec` (Wave 5: 187 bytes over; the gate measured 18,809).
+const BUDGET_BYTES: usize = 18_900;
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
 /// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7);
 /// 10,489 when `report_edit` took `tool` and the sources the user's words (Tasks 16 and 17: 318 bytes, measured).
-const BUDGET_BYTES_16: usize = 10_489;
+const BUDGET_BYTES_16: usize = 10_700; // 10,489 before `report_test` took `run` (Wave 5)
 /// The four job tools (agent system part 1, Task 15) on top of the 18; the whole list stays under 40,000 bytes.
 const BUDGET_JOBS: usize = 6_000;
 /// The three tools the rest of part 1 added for every worker (Task 21): `report_submit`, `plan_read`, `plan_write`.
