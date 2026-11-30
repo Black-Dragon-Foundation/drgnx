@@ -296,12 +296,15 @@ impl Live {
 
     async fn run(&self, front: &Arc<dyn Host>, sid: &str, file: &Path) {
         use runstav::methods::agents::SessionStatus;
+        // a check that ends without comparing two trees says why in the log: a rare missing card names its cause
+        let skip =
+            |why: &str| tracing::debug!(sid, file = %file.display(), why, "no conflict check");
         let Some(tree) = front.agents().worktree(sid) else {
-            return;
+            return skip("the session has no worktree");
         };
         let snaps = front.agents().snapshots();
         let Some(mine) = snaps.iter().find(|s| s.id == sid) else {
-            return;
+            return skip("the session has no snapshot");
         };
         let (job, task) = (mine.job.clone(), mine.task.clone());
         let others: Vec<Other> = snaps
@@ -318,7 +321,7 @@ impl Live {
             .filter(|o| o.tree != tree)
             .collect();
         if others.is_empty() {
-            return;
+            return skip("no other live session in another worktree");
         }
         let (file, tree2) = (file.to_owned(), tree.clone());
         // the checkout's top, the main checkout and the path in it, from the `.git` entries
@@ -336,25 +339,33 @@ impl Live {
         })
         .await
         else {
-            return;
+            return skip("the file is in no checkout of its worktree");
         };
         // the repository is the project norn's table says (read only: a place it does not know is none); the others
         // are those of its checkouts that are in it
         let door = norn::project::Door::new(front.writer().db.clone());
         let Ok(Some(repo)) = door.known(&top).await else {
-            return;
+            return skip("its checkout is in no project the hub knows");
         };
         let mut same: Vec<Other> = Vec::new();
         for o in others {
             let Some(their_top) = crate::checkout::checkout_top(&o.tree.join(".git")) else {
+                tracing::debug!(
+                    sid,
+                    other = o.id,
+                    "no conflict check: the other worktree is in no checkout"
+                );
                 continue;
             };
-            if door
-                .known(&their_top)
-                .await
-                .is_ok_and(|p| p.is_some_and(|p| p.id == repo.id))
+            let theirs = door.known(&their_top).await;
+            if theirs
+                .as_ref()
+                .is_ok_and(|p| p.as_ref().is_some_and(|p| p.id == repo.id))
             {
                 same.push(o);
+            } else {
+                tracing::debug!(sid, other = o.id, top = %their_top.display(), known = ?theirs.map(|p| p.map(|p| p.id)),
+                    "no conflict check: the other worktree is not of this project");
             }
         }
         let others = same;
@@ -367,7 +378,7 @@ impl Live {
                 .collect()
         };
         if others.is_empty() {
-            return;
+            return skip("no other worktree of the project is due (checked within EVERY)");
         }
         // each tree's base commit, as the hub recorded it
         let trees: Vec<PathBuf> = std::iter::once(&tree)
@@ -376,10 +387,15 @@ impl Live {
             .collect();
         let bases = bases(front, trees).await;
         let Some(my_base) = bases.get(tree.to_string_lossy().as_ref()).cloned() else {
-            return;
+            return skip("its worktree has no base commit");
         };
         for o in others {
             let Some(their_base) = bases.get(o.tree.to_string_lossy().as_ref()).cloned() else {
+                tracing::debug!(
+                    sid,
+                    other = o.id,
+                    "no conflict check: the other worktree has no base commit"
+                );
                 continue;
             };
             let (main, a, b, rel2, my_base) = (
@@ -397,8 +413,15 @@ impl Live {
             .ok()
             .flatten();
             let Some(conflicts) = n else {
+                tracing::debug!(
+                    sid,
+                    other = o.id,
+                    rel,
+                    "no conflict check: a text is unchanged or cannot be read"
+                );
                 continue;
             };
+            tracing::debug!(sid, other = o.id, rel, conflicts, "conflict check done");
             let p = Prediction {
                 a: sid.to_owned(),
                 b: o.id.clone(),
@@ -438,6 +461,12 @@ impl Live {
             g.carded.extend(found.iter().map(|c| c.key.clone()));
             found
         };
+        tracing::debug!(
+            a = a.0,
+            b = b.0,
+            clashes = found.len(),
+            "clash rules applied"
+        );
         for c in &found {
             annall::done(card(front, c).await, "card");
         }
