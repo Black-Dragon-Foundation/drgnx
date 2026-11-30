@@ -112,7 +112,7 @@ const BUDGET_JOBS: usize = 6_000;
 /// a new plan's view file, `path` (182 bytes with its description); 6,868 since every session also gets
 /// `records_read` and `records_write` (norn outside agents, Task 11: 2,420 bytes, their schemas the record methods').; 6,920 since a plan task takes a
 /// status `reason` (user doors, Task 3b: 20 bytes, no description).
-const BUDGET_PART1: usize = 6_950;
+const BUDGET_PART1: usize = 7_200; // 7,085 measured since `plan_write` names its spec (Wave 5)
 /// `extensions_suggest`, which every agent has (the Extensions view: an agent suggests, the user installs).
 const BUDGET_EXTENSIONS: usize = 800;
 /// `huddle_reply`, which every agent has (a huddle's position).
