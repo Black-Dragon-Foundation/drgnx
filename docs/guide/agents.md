@@ -98,7 +98,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | sed, awk or perl reading a project file | `deny-read` | Read |
 | sed or perl editing one in place | `deny-edit` | Read, then Edit |
 | a heredoc written into one | `deny-heredoc` | Edit or Write |
-| a loop that sleeps, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
+| a loop that sleeps, an `until` loop, a `while` loop that reads no stream, `read -t` as a timer, an interpreter's wait loop, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, `gh run watch` outside Monitor, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
 | an Edit or Write of a mirror of the hub's records | `deny-mirror` | `task_write`, `records/write` or `plans/write` |
 
@@ -107,7 +107,8 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   worktrees) count.
 - **The wait rule** refuses a sleep chain in the foreground, and lets a bare `sleep` and a chain that already runs in the
   background through. A command that forwards its work (`ssh`, or a program in `agents.remote-commands`) is not a local
-  wait or build; neither is `cargo fmt`.
+  wait or build; neither is `cargo fmt`. Prose is not read: a heredoc's body and a commit's `-m` text may say
+  "while … do", and a `while read` loop reads a stream.
 - **The relax switch.** `agents.hook-search = "relaxed"` lets the search refusals (`deny-name`, `deny-def`, `deny-body`,
   `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`) through for a session that needs grep: the command runs, and the
   log names the rule as `relaxed-RULE`. The edit, wait, build and mirror refusals stay. Default `enforce`.

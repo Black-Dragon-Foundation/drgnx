@@ -2,9 +2,11 @@
 //! rule. Each reads the command's words as the lexer of [`super::hook`] split them (quotes gone, comments gone, a run of
 //! `;&|()` a word of its own), joined by single spaces, and answers what it found in the command, or none.
 //!
-//! - **wait:** a loop that sleeps (polling), a loop on `pgrep -f`, a `timeout N tail` re-run in rounds, a wait on a PID
-//!   looked up by name, a check started detached, `sleep N` chained to a command and `watch`, the last two only in
-//!   the foreground. The run itself as ONE background command, and the Monitor tool, are the ways to wait.
+//! - **wait:** a loop that sleeps (polling), a loop on `pgrep -f`, an `until` loop, a `while` loop that reads no
+//!   stream, `read -t` as a timer, an interpreter's sleep or wait loop, a `timeout N tail` re-run in rounds, a wait on a
+//!   PID looked up by name, a check started detached, `gh run watch` outside the Monitor tool, `sleep N` chained to a
+//!   command and `watch`, the last two only in the foreground. Prose (a heredoc's body, a `-m` text) is not read. The
+//!   run itself as ONE background command, and the Monitor tool, are the ways to wait.
 //! - **build:** a build, test or compiler run on a machine whose `agents.local-builds` is `deny`: cargo (but `cargo
 //!   fmt` and `--version`), rustc and its tools, npm/pnpm/yarn installs and runs, go, make and its kin, cc, a local
 //!   container. A command that forwards its work to another machine (`agents.remote-commands`, `ssh`) is allowed.
@@ -45,6 +47,79 @@ static SLEEP_CHAIN: LazyLock<Regex> =
     LazyLock::new(|| re(r"(^|[;&|(]|\bdo|\bthen) *sleep +[0-9.]+[smhd]? *(&&|;|\|\|)"));
 static WATCH: LazyLock<Regex> =
     LazyLock::new(|| re(r"(^|[;&|(]) *watch( +-[a-zA-Z]+( +[0-9.]+)?)* "));
+static MESSAGE: LazyLock<Regex> = LazyLock::new(|| re(r#"\s-m\s+("(?:[^"\\]|\\.)*"|'[^']*')"#));
+/// A loop's start: the line's, or after a separator, `then`, `do`, `else` or `sh -c`.
+const LOOP_AT: &str = r"(^|[;&|({]|\bthen|\bdo|\belse|sh +-c +)\s*";
+static UNTIL_LOOP: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!(r"{LOOP_AT}until\s[^;]*;\s*do\b")));
+static WHILE_LOOP: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!(r"{LOOP_AT}while\s[^;]*;\s*do\b")));
+static WHILE_READ: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"\bwhile +(IFS=[^ ]* +)?read( +-[a-z]+)*( +-d +[^ ]+)?( +-[a-z]+)* +[A-Za-z_]")
+});
+static READ_TIMER: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(^|[;&|(]|\bdo|\bthen)\s*read +(-[a-zA-Z_]+ +)*-[a-zA-Z]*t *[0-9]"));
+static INTERPRETER: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\b(python3?|perl|node|ruby)( +-[A-Za-z]+)* +-[ce]\b"));
+static INTERPRETER_WAIT: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(time\.sleep|asyncio\.sleep|Time::HiRes|\bsleep *\(|setTimeout|setInterval|select *\( *undef|until +-[esf] |while +not +os\.path)",
+    )
+});
+static GH_WATCH: LazyLock<Regex> = LazyLock::new(|| re(r"\bgh +run +watch\b"));
+
+/// How the agent runs a command: the wait rule differs for a background run and for the Monitor tool.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Via {
+    Foreground,
+    Background,
+    Monitor,
+}
+
+/// CMD without its prose: each heredoc's body and each `-m` text (a commit message) gone. Prose says "while … do" or
+/// "sleep 5" without running it; a loop inside `bash -c '…'` or `python3 -c '…'` is kept.
+fn without_prose(cmd: &str) -> String {
+    let cmd = MESSAGE.replace_all(cmd, " -m MSG");
+    let mut out = String::with_capacity(cmd.len());
+    let mut lines = cmd.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        out.push_str(line);
+        let Some(delim) = heredoc_delimiter(line) else {
+            continue;
+        };
+        // the body: every line up to the one that is the delimiter alone
+        for body in lines.by_ref() {
+            if body.trim() == delim {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The delimiter of the heredoc that LINE opens (`<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`), or none; a here-string
+/// (`<<<`) opens none.
+fn heredoc_delimiter(line: &str) -> Option<String> {
+    let mut rest = line;
+    while let Some(at) = rest.find("<<") {
+        let after = &rest[at + 2..];
+        if let Some(more) = after.strip_prefix('<') {
+            rest = more;
+            continue;
+        }
+        let after = after.strip_prefix('-').unwrap_or(after).trim_start();
+        let after = after.trim_start_matches(['\'', '"']);
+        let word: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !word.is_empty() {
+            return Some(word);
+        }
+        rest = after;
+    }
+    None
+}
 
 /// The file name of the first word of COMMAND_LINE (a setting's command, with its arguments).
 fn program(command_line: &str) -> Option<String> {
@@ -84,9 +159,10 @@ pub fn runs_check(cmd: &str, cx: &Context) -> bool {
     names_regex(&remote_names(cx)).is_some_and(|r| r.is_match(&flat(cmd)))
 }
 
-/// What the wait rule found in CMD (BACKGROUND: the agent runs it in the background), or none.
-pub fn wait(cmd: &str, background: bool, cx: &Context) -> Option<String> {
-    let flat = flat(cmd);
+/// What the wait rule found in CMD, run VIA the foreground, the background or the Monitor tool, or none.
+pub fn wait(cmd: &str, via: Via, cx: &Context) -> Option<String> {
+    let flat = flat(&without_prose(cmd));
+    let background = via == Via::Background;
     if PGREP_LOOP.is_match(&flat) {
         return Some(
             "a loop on pgrep -f matches its own shell's command line and never ends".into(),
@@ -94,6 +170,32 @@ pub fn wait(cmd: &str, background: bool, cx: &Context) -> Option<String> {
     }
     if SLEEP_LOOP.is_match(&flat) {
         return Some("a loop that sleeps (polling), in the foreground or the background".into());
+    }
+    if UNTIL_LOOP.is_match(&flat) {
+        return Some(
+            "an until loop (waiting for a file, a marker or a process, with or without a delay; a busy spin burns a \
+             whole core)"
+                .into(),
+        );
+    }
+    if READ_TIMER.is_match(&flat) {
+        return Some("read -t used as a timer (a sleep by another name)".into());
+    }
+    if INTERPRETER.is_match(&flat) && INTERPRETER_WAIT.is_match(&flat) {
+        return Some(
+            "an interpreter's sleep, timer or wait loop (python, perl, node): polling by another name".into(),
+        );
+    }
+    if WHILE_LOOP.is_match(&flat) && !WHILE_READ.is_match(&flat) {
+        return Some(
+            "a while loop that doesn't read a stream (waiting on a condition, or a spin)".into(),
+        );
+    }
+    if via != Via::Monitor && GH_WATCH.is_match(&flat) {
+        return Some(
+            "gh run watch outside a Monitor (it re-asks GitHub every few seconds until the run ends: polling)"
+                .into(),
+        );
     }
     if TIMED_TAIL.is_match(&flat) {
         return Some(

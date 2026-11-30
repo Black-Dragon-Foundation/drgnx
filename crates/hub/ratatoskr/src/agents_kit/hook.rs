@@ -1023,7 +1023,12 @@ pub fn judge(cmd: &str, cwd: &Path, cx: &Context) -> Verdict {
 /// every rule judges it (search and edit, wait, local builds); the refusal of the highest rank wins.
 pub fn judge_run(cmd: &str, cwd: &Path, background: bool, cx: &Context) -> Verdict {
     let mut all = search_verdicts(cmd, &cwd.display().to_string(), cx);
-    if let Some(why) = super::shell::wait(cmd, background, cx) {
+    let via = if background {
+        super::shell::Via::Background
+    } else {
+        super::shell::Via::Foreground
+    };
+    if let Some(why) = super::shell::wait(cmd, via, cx) {
         all.push(Verdict::because("deny-wait", &why));
     }
     if let Some(why) = super::shell::build(cmd, cx) {
@@ -1251,7 +1256,7 @@ pub fn decide(input: &Value, cx: &Context) -> (Verdict, Option<String>) {
 /// command's lines, so a loop that sleeps in it is the polling the rule is about).
 pub fn decide_monitor(input: &Value, cx: &Context) -> (Verdict, Option<String>) {
     let cmd = input["tool_input"]["command"].as_str().unwrap_or_default();
-    let Some(why) = super::shell::wait(cmd, false, cx) else {
+    let Some(why) = super::shell::wait(cmd, super::shell::Via::Monitor, cx) else {
         return (Verdict::of("allow"), None);
     };
     let v = Verdict {
