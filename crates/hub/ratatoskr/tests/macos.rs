@@ -166,18 +166,18 @@ mod macos {
         let private = job(JobTrust::Private, &[]);
         for r in [&shared, &cloud, &mine] {
             assert_eq!(
-                filter(&public, r, send, c.machines_cell_allows),
+                filter(&public, r, send, c.machines_cell_allows, 0),
                 Ok(()),
                 "{}",
                 r.name
             );
         }
         assert!(matches!(
-            filter(&private, &shared, send, true),
+            filter(&private, &shared, send, true, 0),
             Err(WaitReason::Trust(_))
         ));
-        assert_eq!(filter(&private, &cloud, send, true), Ok(()));
-        assert_eq!(filter(&private, &mine, send, true), Ok(()));
+        assert_eq!(filter(&private, &cloud, send, true, 0), Ok(()));
+        assert_eq!(filter(&private, &mine, send, true, 0), Ok(()));
         let keyed = job(JobTrust::Public, &["TOKEN"]);
         assert!(!trust_ok(
             JobTrust::Public,
