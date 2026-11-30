@@ -569,6 +569,28 @@ pub async fn create_plan_core(
             interfaces: t.interfaces.as_ref().map(|i| i.as_str().to_owned()),
         })
         .collect();
+    // a plan made from a spec needs the user's approval of it first: the gate `spec_approved`
+    let spec = p.spec.as_ref().map(|s| s.as_str().to_owned());
+    if let Some(spec) = spec.clone() {
+        let id = spec.clone();
+        let status = db
+            .read(move |c| {
+                Ok(urdr::graph::entity::by_id(c, &id)?
+                    .filter(|e| e.retired_tx.is_none())
+                    .map(|e| e.status.unwrap_or_default()))
+            })
+            .await
+            .map_err(fail)?;
+        match status.as_deref() {
+            None => return Err(invalid(format!("no such spec: {spec}"))),
+            Some("done") => {}
+            Some(_) => {
+                return Err(refuse(format!(
+                    "the gate `spec_approved` is not met: {spec} is still a draft, and the user approves it first"
+                )));
+            }
+        }
+    }
     let text = saga::plan::new_text(title.as_str(), &tasks);
     let (file, tx) = create_file(mirrors.lane(), db, actor, rel, RecordKind::Plans, &text).await?;
     let ps = pieces(db, &file).await?;
@@ -577,6 +599,25 @@ pub async fn create_plan_core(
         .ok_or_else(|| invalid("the plan has no pieces"))?
         .id
         .clone();
+    if let Some(spec) = spec {
+        let (plan_id, meta) = (plan.clone(), crate::records::meta());
+        db.write(meta, move |tx| {
+            let n = |id: &str| urdr::graph::entity::by_id(tx.sql(), id).map(|e| e.map(|e| e.n));
+            if let (Some(p), Some(s)) = (n(&plan_id)?, n(&spec)?) {
+                norn::recorded::link(
+                    tx,
+                    p,
+                    "derives",
+                    s,
+                    urdr::graph::entity::Origin::Recorded,
+                    None,
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(fail)?;
+    }
     Ok(PlanWritten {
         plan,
         tx,

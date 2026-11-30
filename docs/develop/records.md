@@ -418,7 +418,33 @@ A merge-gate check that ended and a recording that finished each become one `run
 - **Finding them.** `task_read` with `{op: "find", kind: "run"}` lists them (words search their titles);
   `graph_read` `neighbors` of a commit shows the runs that ran for it.
 - **Their life.** The nightly timer, after the copy of `work.db`, drops the `stages` of runs that ended more than 90
-  days ago (`stages_dropped: true`); the run, its verdict and its links stay.
+  days ago (`stages_dropped: true`); the run, its verdict and its links stay. A run that is linked (`ran_for`) to a
+  task that is not closed keeps its stages.
+
+### Evidence and gates
+
+A test stage of a run keeps its rows: each test's `name` and `verdict` (`pass`, `fail`, `skip` or `crash`), the stage's
+`command`, its `filter` (a filtered red run) and a `test_set` (a hash of the sorted names). The run keeps the check's
+`tag` (`mut:m34` tells the run of a mutation). A stage with no rows keeps none.
+
+The process gates of a task are the hub's facts, read by `records/process_gates.rs` from the runs linked to the task, with
+the pure rules in `vordr::process`. A report (`report_test`) never meets a gate: with no `run` it is stored as a claim,
+and a `run` that is not a run record is refused (`no such run`).
+
+- `red`: every red row of the task's plan (its `**Tests:**`) ran and failed on an assertion in one run. A compile error
+  counts only for a row marked `red: compile`.
+- `green`: a later run (later tree, and later than the last fix round's start) has every red row passing and every stage
+  passing. A task with no red rows takes its last passing run.
+- `mutations`: the run of each mutation of the plan's table (`mut:mNN`) failed its row.
+
+`stage_gates` on the task keeps each gate met and the run that met it. Only the hub writes a gate (`Refused::NotOwner`
+for an agent). `lifecycle::stage` is the one writer of `data.stage`; `lifecycle::finding` is the one writer of a
+`review_finding`. The loop tools (`work_next`, `dispatch`, `impl_report`, `review_finding_add`, `review_done`,
+`ruling_add`) record the loop and move the stage only through them: a dispatch needs a model tier and the right round
+(rounds four and five go to a fresh session, one tier up); a sixth round needs a ruling; two dispatched tasks of one wave
+may not own a path in common (`data.owned`, `data.wave`, set at import); a `Done` report with no green run is refused.
+A `review_package` is built from the hub's runs and the test-file edits made after the red run, never from the
+implementer's words.
 
 ## Writing specs and decisions
 

@@ -235,15 +235,44 @@ pub fn transition(
     id: &str,
     event: Event,
     caller: &Caller,
-    now: f64,
+    _now: f64,
 ) -> Result<State, Refused> {
-    let _unbuilt = (event, caller, now);
-    read(tx.sql(), id)
+    let e = live(tx.sql(), id)?;
+    let cur = of(&e.id, e.status.as_deref().unwrap_or(""), &e.data).map_err(Refused::Corrupt)?;
+    if !cur.is_open() {
+        return Err(Refused::NoExit {
+            kind: KIND,
+            from: cur.word(),
+            event: event.word(),
+        });
+    }
+    let to = match event {
+        Event::Fix { round, run } => {
+            if caller.class != urdr::graph::Class::System {
+                return Err(Refused::NotOwner {
+                    owner: "the hub (a fix is shown by its own green run)".into(),
+                });
+            }
+            State::Fixed { round, run }
+        }
+        Event::Rule(ruling) => State::Ruled { ruling },
+        Event::Reject => State::Rejected,
+    };
+    entity::update(
+        tx,
+        e.n,
+        None,
+        Changes {
+            status: Some(Some(to.word().to_owned())),
+            data_patch: Some(json!({"state": super::state_patch(KEYS, fields(&to))})),
+            ..Changes::default()
+        },
+    )?;
+    Ok(to)
 }
 
 /// At the hub's start (read only): nothing is timed, so nothing moves.
 pub fn on_start(_tx: &mut Tx<'_>, _now: f64) -> Result<usize, Refused> {
-    let _unbuilt = Changes::default();
     Ok(0)
 }
 

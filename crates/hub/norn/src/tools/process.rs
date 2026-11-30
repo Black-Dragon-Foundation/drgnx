@@ -1,19 +1,29 @@
 //! The process tools of a bound outside agent (work tracking §5.13, "The loop as records"): `dispatch`, `impl_report`,
-//! `review_finding_add`, `review_done` and `ruling_add`. Each is a record of the loop; the task's stage moves only
-//! through [`crate::lifecycle::stage`], and a gate is never an argument (the hub records it from its own runs).
+//! `review_finding_add`, `review_done` and `ruling_add`, and `work_next`. Each is a record of the loop; the task's stage
+//! moves only through [`crate::lifecycle::stage`], and a gate is never an argument (the hub records it from its own
+//! runs). The writes are the hub's own: the tool checks who calls, the record names what was said.
 
 use mimir::{BoxFuture, Tool};
-use serde_json::json;
+use serde_json::{Value, json};
+use urdr::graph::{Class, TxMeta};
 
 use super::guard::{CoordTool, guarded};
 use super::{Coord, Identity};
-use crate::lifecycle;
 use crate::lifecycle::finding;
-use crate::lifecycle::stage::Tier;
+use crate::lifecycle::stage::{self, GateName, Stage, Tier, WorkKind};
+use crate::store::CoordError;
 use crate::write::process as proc_;
 
-fn stub() -> Result<String, String> {
-    Err("not built".into())
+fn hub_meta(name: &str) -> TxMeta {
+    TxMeta::new("hub", Class::System, name)
+}
+
+fn fail(e: CoordError) -> String {
+    e.to_string()
+}
+
+fn text(v: &Value) -> String {
+    v.to_string()
 }
 
 /// `dispatch`'s arguments.
@@ -43,9 +53,29 @@ impl CoordTool for Dispatch {
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             who.me()?;
-            let _unbuilt = (coord, &a.task, &a.session, &a.tier, &a.round);
-            let _unbuilt = (lifecycle::hub(), Tier::parse("standard"), proc_::brief);
-            stub()
+            let tier = match a.tier.as_deref() {
+                None => None,
+                Some(t) => Some(Tier::parse(t).ok_or_else(|| {
+                    format!("{t:?} is not a model tier: mechanical, standard or capable")
+                })?),
+            };
+            let d = proc_::DispatchIn {
+                task: a.task,
+                session: a.session,
+                tier,
+                round: a.round.unwrap_or(0),
+            };
+            let now = coord.now();
+            let id = coord
+                .db()
+                .write(hub_meta("mcp:dispatch"), move |tx| {
+                    let hub = crate::lifecycle::caller_of(tx);
+                    Ok(proc_::dispatch(tx, d, &hub, now)?)
+                })
+                .await
+                .map_err(fail)?;
+            coord.hub().notify();
+            Ok(text(&json!({"id": id})))
         })
     }
 }
@@ -79,8 +109,30 @@ impl CoordTool for ImplReport {
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             who.me()?;
-            let _unbuilt = (coord, &a.task, &a.status, &a.commits, &a.concerns, &a.runs);
-            stub()
+            let status = proc_::ImplStatus::parse(&a.status).ok_or_else(|| {
+                format!(
+                    "{:?} is not a status: done, done_with_concerns, needs_context or blocked",
+                    a.status
+                )
+            })?;
+            let r = proc_::ImplReportIn {
+                task: a.task,
+                status,
+                commits: a.commits.unwrap_or_default(),
+                concerns: a.concerns.unwrap_or_default(),
+                runs: a.runs.unwrap_or_default(),
+            };
+            let now = coord.now();
+            let (id, after) = coord
+                .db()
+                .write(hub_meta("mcp:impl_report"), move |tx| {
+                    let hub = crate::lifecycle::caller_of(tx);
+                    Ok(proc_::impl_report(tx, r, &hub, now)?)
+                })
+                .await
+                .map_err(fail)?;
+            coord.hub().notify();
+            Ok(text(&json!({"id": id, "stage": after.word()})))
         })
     }
 }
@@ -116,17 +168,37 @@ impl CoordTool for ReviewFindingAdd {
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             who.me()?;
-            let _unbuilt = (
-                coord,
-                &a.task,
-                &a.severity,
-                &a.at,
-                &a.verdict,
-                &a.evidence,
-                &a.text,
-            );
-            let _unbuilt = finding::Severity::parse("minor");
-            stub()
+            let severity = finding::Severity::parse(&a.severity).ok_or_else(|| {
+                format!(
+                    "{:?} is not a severity: critical, important or minor",
+                    a.severity
+                )
+            })?;
+            let verdict = finding::Verdict::parse(&a.verdict).ok_or_else(|| {
+                format!(
+                    "{:?} is not a verdict: confirmed, plausible or rejected",
+                    a.verdict
+                )
+            })?;
+            let new = finding::New {
+                task: a.task,
+                severity,
+                at: a.at,
+                verdict,
+                evidence: a.evidence,
+                text: a.text,
+            };
+            let now = coord.now();
+            let (id, after) = coord
+                .db()
+                .write(hub_meta("mcp:review_finding_add"), move |tx| {
+                    let hub = crate::lifecycle::caller_of(tx);
+                    Ok(proc_::finding_added(tx, new, &hub, now)?)
+                })
+                .await
+                .map_err(fail)?;
+            coord.hub().notify();
+            Ok(text(&json!({"id": id, "stage": after.word()})))
         })
     }
 }
@@ -152,9 +224,19 @@ impl CoordTool for ReviewDone {
         a: ReviewDoneArgs,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            who.me()?;
-            let _unbuilt = (coord, &a.task);
-            stub()
+            let me = who.me()?.to_owned();
+            let now = coord.now();
+            let after = coord
+                .db()
+                .write(hub_meta("mcp:review_done"), move |tx| {
+                    let mut by = crate::lifecycle::caller_of(tx);
+                    by.actor = me;
+                    Ok(proc_::review_done(tx, &a.task, &by, now)?)
+                })
+                .await
+                .map_err(fail)?;
+            coord.hub().notify();
+            Ok(text(&json!({"stage": after.word()})))
         })
     }
 }
@@ -188,16 +270,26 @@ impl CoordTool for RulingAdd {
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             who.me()?;
-            let _unbuilt = (
-                coord,
-                &a.plan,
-                &a.task,
-                &a.what,
-                &a.why,
-                &a.cost_if_wrong,
-                json!({}),
-            );
-            stub()
+            let r = proc_::RulingIn {
+                plan: a.plan,
+                task: a.task,
+                what: a.what,
+                why: a.why,
+                cost_if_wrong: a.cost_if_wrong,
+            };
+            let now = coord.now();
+            let (id, after) = coord
+                .db()
+                .write(hub_meta("mcp:ruling_add"), move |tx| {
+                    let hub = crate::lifecycle::caller_of(tx);
+                    Ok(proc_::ruling(tx, r, &hub, now)?)
+                })
+                .await
+                .map_err(fail)?;
+            coord.hub().notify();
+            Ok(text(
+                &json!({"id": id, "stage": after.as_ref().map(Stage::word)}),
+            ))
         })
     }
 }
@@ -205,11 +297,35 @@ impl CoordTool for RulingAdd {
 /// `work_next`'s arguments.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct WorkNextArgs {
-    /// A task's id; omitted: the task of this session, else the first ready one
+    /// A task's id; omitted: the task of this session, else the first one under way
     task: Option<String>,
 }
 
 pub struct WorkNext;
+
+/// The gate the stage CUR of a task of KIND waits on, when MET lacks it.
+fn waiting_on(
+    cur: &Stage,
+    kind: WorkKind,
+    met: &[GateName],
+    open_findings: bool,
+) -> Option<GateName> {
+    use GateName::*;
+    let first = |gates: &[GateName]| gates.iter().copied().find(|g| !met.contains(g));
+    match cur {
+        Stage::Spec => first(&[SpecApproved]),
+        Stage::Plan => first(&[PlanApproved]),
+        Stage::Debug => first(&[Red]),
+        Stage::Build => match kind {
+            WorkKind::Trivial | WorkKind::Bugfix => first(&[Green]),
+            WorkKind::Feature | WorkKind::Design => first(&[Red, Green, Mutations]),
+        },
+        Stage::Fix { .. } => first(&[Green]),
+        Stage::Review { .. } if !open_findings => first(&[ReviewClean]),
+        Stage::FinalReview => first(&[FindingsClosed, BranchGreen]),
+        _ => None,
+    }
+}
 
 impl CoordTool for WorkNext {
     type Args = WorkNextArgs;
@@ -223,8 +339,70 @@ impl CoordTool for WorkNext {
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             who.me()?;
-            let _unbuilt = (coord, &a.task);
-            stub()
+            let asked = a.task.or_else(|| who.task().map(str::to_owned));
+            let answer = coord
+                .db()
+                .read(move |c| {
+                    let id = match asked {
+                        Some(id) => id,
+                        None => c
+                            .query_row(
+                                "select id from entity where kind = 'task' and retired_tx is null \
+                                 and json_extract(data, '$.stage.word') is not null \
+                                 and json_extract(data, '$.stage.word') != 'finish' order by n limit 1",
+                                [],
+                                |r| r.get::<_, String>(0),
+                            )
+                            .map_err(|_| {
+                                CoordError::from(urdr::graph::WriteError::Refused(
+                                    "no task is under way: none has a process stage".into(),
+                                ))
+                            })?,
+                    };
+                    let cur = stage::read(c, &id)?;
+                    let kind = stage::kind_of(c, &id)?;
+                    let met: Vec<GateName> = stage::gates_met(c, &id)?
+                        .into_iter()
+                        .map(|(g, _)| g)
+                        .collect();
+                    let open = !finding::open_for(c, &id)?.is_empty();
+                    let last_run: Option<String> = c
+                        .query_row(
+                            "select r.id from link l join entity r on r.n = l.src join entity t on t.n = l.dst \
+                             where t.id = ?1 and l.kind = 'ran_for' and l.tx_to = ?2 and r.kind = 'run' \
+                             and r.retired_tx is null order by r.n desc limit 1",
+                            (&id, urdr::graph::schema::SENTINEL),
+                            |r| r.get(0),
+                        )
+                        .ok();
+                    let title: Option<String> = c
+                        .query_row("select title from entity where id = ?1", [&id], |r| r.get(0))
+                        .ok()
+                        .flatten();
+                    let round = match &cur {
+                        Stage::Review { round } | Stage::Fix { round, .. } => Some(*round),
+                        _ => None,
+                    };
+                    let word = cur.word();
+                    let recap = format!(
+                        "{}: {word}{}, kind {}",
+                        title.as_deref().unwrap_or(&id),
+                        round.map(|r| format!(" round {r}")).unwrap_or_default(),
+                        kind.word()
+                    );
+                    Ok(json!({
+                        "task": id,
+                        "stage": word,
+                        "gate_waiting": waiting_on(&cur, kind, &met, open).map(GateName::word),
+                        "last_run": last_run,
+                        "skill": format!("drgnx-{}", word.replace('_', "-")),
+                        "recap": recap,
+                        "brief": proc_::brief(c, &id)?,
+                    }))
+                })
+                .await
+                .map_err(fail)?;
+            Ok(text(&answer))
         })
     }
 }

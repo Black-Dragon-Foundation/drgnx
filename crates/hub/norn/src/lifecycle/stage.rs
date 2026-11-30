@@ -148,8 +148,10 @@ pub enum ProcessWhy {
     TierTooLow { needs: Tier },
     /// Another dispatched task of the same wave owns paths this one owns.
     Overlap { with: String, path: String },
-    /// A session holds one task at a time.
-    SessionBusy { task: String },
+    /// Round N waits for the controller's ruling.
+    NeedsRuling { round: u8 },
+    /// A review is not done while findings are open.
+    OpenFindings { count: usize },
 }
 
 impl ProcessWhy {
@@ -175,9 +177,12 @@ impl ProcessWhy {
             ProcessWhy::Overlap { with, path } => format!(
                 "{with} of the same wave owns {path}: two implementers may run at once only on tasks with no owned path in common"
             ),
-            ProcessWhy::SessionBusy { task } => {
-                format!("this session holds {task}: one task at a time per implementer")
-            }
+            ProcessWhy::OpenFindings { count } => format!(
+                "{count} review finding(s) are still open: a fix round closes them, or a ruling does"
+            ),
+            ProcessWhy::NeedsRuling { round } => format!(
+                "round {round} needs the controller's ruling first: record it with ruling_add (the task, what, why, cost if wrong)"
+            ),
         }
     }
 }
@@ -268,17 +273,84 @@ const KEYS: &[&str] = &[
     "back_fresh",
 ];
 
+/// The stored fields of a stage that is not a wait.
+fn plain_fields(s: &Stage) -> Value {
+    match s {
+        Stage::Review { round } => json!({"word": "review", "round": round}),
+        Stage::Fix { round, tier, fresh } => {
+            json!({"word": "fix", "round": round, "tier": tier.word(), "fresh": fresh})
+        }
+        other => json!({"word": other.word()}),
+    }
+}
+
 fn fields(s: &Stage) -> Value {
-    let _unbuilt = s;
-    json!({})
+    let Stage::Waiting { on, back_to } = s else {
+        return plain_fields(s);
+    };
+    let (on, arg) = match on {
+        StageWait::Gate(g) => ("gate", json!(g.word())),
+        StageWait::Question(a) => ("question", json!(a)),
+        StageWait::Ruling(n) => ("ruling", json!(n)),
+        StageWait::Architecture { failed_fixes } => ("architecture", json!(failed_fixes)),
+    };
+    let b = plain_fields(back_to);
+    json!({
+        "word": "waiting", "on": on, "arg": arg,
+        "back": b["word"], "back_round": b["round"], "back_tier": b["tier"], "back_fresh": b["fresh"],
+    })
+}
+
+/// A stage that is not a wait from its stored WORD, ROUND, TIER and FRESH.
+fn plain(word: &str, round: &Value, tier: &Value, fresh: &Value) -> Option<Stage> {
+    let round = || round.as_u64().and_then(|r| u8::try_from(r).ok());
+    Some(match word {
+        "brainstorm" => Stage::Brainstorm,
+        "spec" => Stage::Spec,
+        "plan" => Stage::Plan,
+        "debug" => Stage::Debug,
+        "build" => Stage::Build,
+        "review" => Stage::Review { round: round()? },
+        "fix" => Stage::Fix {
+            round: round()?,
+            tier: Tier::parse(tier.as_str()?)?,
+            fresh: fresh.as_bool()?,
+        },
+        "final_review" => Stage::FinalReview,
+        "finish" => Stage::Finish,
+        _ => return None,
+    })
 }
 
 fn of(v: &Value) -> Option<Stage> {
-    let _unbuilt = v;
-    None
+    let word = v["word"].as_str()?;
+    if word != "waiting" {
+        return plain(word, &v["round"], &v["tier"], &v["fresh"]);
+    }
+    let arg = &v["arg"];
+    let on = match v["on"].as_str()? {
+        "gate" => StageWait::Gate(GateName::parse(arg.as_str()?)?),
+        "question" => StageWait::Question(arg.as_str()?.to_owned()),
+        "ruling" => StageWait::Ruling(u8::try_from(arg.as_u64()?).ok()?),
+        "architecture" => StageWait::Architecture {
+            failed_fixes: u8::try_from(arg.as_u64()?).ok()?,
+        },
+        _ => return None,
+    };
+    let back_to = plain(
+        v["back"].as_str()?,
+        &v["back_round"],
+        &v["back_tier"],
+        &v["back_fresh"],
+    )?;
+    Some(Stage::Waiting {
+        on,
+        back_to: Box::new(back_to),
+    })
 }
 
-/// Start the stage of task ID of KIND: the first stage of its table. Only the first start counts.
+/// Start the stage of task ID of KIND: the first stage of its table. Only the first start counts: a task that has a
+/// stage keeps it.
 pub fn start(
     tx: &mut Tx<'_>,
     id: &str,
@@ -286,6 +358,9 @@ pub fn start(
     _caller: &Caller,
 ) -> Result<Stage, Refused> {
     let e = ent(tx.sql(), id)?;
+    if let Some(s) = of(&e.data["stage"]) {
+        return Ok(s);
+    }
     let first = initial(kind);
     entity::update(
         tx,
@@ -302,15 +377,267 @@ pub fn start(
     Ok(first)
 }
 
-/// Change the task's kind: a lighter kind is the user's call, recorded as an override.
+/// The task's stage, started now when it has none: its kind is the one it says (`data.kind`), else the one its text says
+/// (`**Kind:**`), else a feature.
+pub fn ensure(tx: &mut Tx<'_>, id: &str, caller: &Caller) -> Result<Stage, Refused> {
+    let e = ent(tx.sql(), id)?;
+    if let Some(s) = of(&e.data["stage"]) {
+        return Ok(s);
+    }
+    let kind = e.data["kind"]
+        .as_str()
+        .and_then(WorkKind::parse)
+        .or_else(|| saga::record::kind_of_text(e.body.as_deref().unwrap_or("")))
+        .unwrap_or(WorkKind::Feature);
+    start(tx, id, kind, caller)
+}
+
+fn rank(k: WorkKind) -> u8 {
+    match k {
+        WorkKind::Trivial => 0,
+        WorkKind::Bugfix => 1,
+        WorkKind::Feature => 2,
+        WorkKind::Design => 3,
+    }
+}
+
+/// Change the task's kind: a lighter kind is the user's call, recorded as an override; a heavier one is anyone's.
 pub fn set_kind(
     tx: &mut Tx<'_>,
     id: &str,
     kind: WorkKind,
     caller: &Caller,
 ) -> Result<WorkKind, Refused> {
-    let _unbuilt = (tx, id, caller);
+    let e = ent(tx.sql(), id)?;
+    let was = e.data["kind"]
+        .as_str()
+        .and_then(WorkKind::parse)
+        .ok_or_else(|| Refused::Missing {
+            kind: "stage",
+            id: id.to_owned(),
+        })?;
+    let lighter = rank(kind) < rank(was);
+    if lighter && caller.class != urdr::graph::Class::User {
+        return Err(Refused::UserOnly { event: "set_kind" });
+    }
+    let mut patch = json!({"kind": kind.word()});
+    if lighter {
+        patch["kind_override"] = json!({"by": caller.actor, "from": was.word(), "to": kind.word()});
+    }
+    entity::update(
+        tx,
+        e.n,
+        None,
+        Changes {
+            data_patch: Some(patch),
+            ..Changes::default()
+        },
+    )?;
     Ok(kind)
+}
+
+/// The tier of the task's model: its plan's `**Tier:**`, else standard.
+fn base_tier(e: &Ent) -> Tier {
+    e.data["model_tier"]
+        .as_str()
+        .and_then(Tier::parse)
+        .unwrap_or(Tier::Standard)
+}
+
+/// The stage of fix round ROUND of the task E: rounds four and five go one tier up and to a fresh implementer.
+fn fix_stage(e: &Ent, round: u8) -> Stage {
+    let late = round > 3;
+    let tier = base_tier(e);
+    Stage::Fix {
+        round,
+        tier: if late { tier.up() } else { tier },
+        fresh: late,
+    }
+}
+
+/// Write the stage TO of the task E, and EXTRA (a patch of the task's other data).
+fn set(tx: &mut Tx<'_>, e: &Ent, to: &Stage, mut extra: Value) -> Result<(), Refused> {
+    extra["stage"] = super::state_patch(KEYS, fields(to));
+    entity::update(
+        tx,
+        e.n,
+        None,
+        Changes {
+            data_patch: Some(extra),
+            ..Changes::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// The number of the newest run linked to the task E: a green run of a fix round is a later one.
+fn run_floor(tx: &Tx<'_>, e: &Ent) -> Result<i64, Refused> {
+    Ok(tx.sql().query_row(
+        "select coalesce(max(l.src), 0) from link l join entity r on r.n = l.src \
+         where l.dst = ?1 and l.kind = 'ran_for' and l.tx_to = ?2 and r.kind = 'run'",
+        (e.n, urdr::graph::schema::SENTINEL),
+        |r| r.get(0),
+    )?)
+}
+
+fn has(e: &Ent, g: GateName) -> bool {
+    e.data["stage_gates"][g.word()].is_string()
+}
+
+fn need(e: &Ent, g: GateName) -> Result<(), Refused> {
+    if has(e, g) {
+        Ok(())
+    } else {
+        Err(Refused::Gate(g))
+    }
+}
+
+/// The question to the user a third failed fix asks: an `ask` card about the task.
+fn ask_architecture(tx: &mut Tx<'_>, e: &Ent) -> Result<(), Refused> {
+    let title = format!(
+        "{}: three fixes failed in a row: is the design wrong?",
+        e.title.as_deref().unwrap_or(&e.id)
+    );
+    crate::write::cards::card_create(
+        tx,
+        crate::write::cards::NewCard {
+            task: Some(e.id.clone()),
+            kind: Some("ask".into()),
+            title: Some(runstav::text::one_line(&title, 200, false)),
+            ..Default::default()
+        },
+        tx.at(),
+    )
+    .map_err(|err| Refused::Store(urdr::graph::WriteError::Refused(err.to_string())))?;
+    Ok(())
+}
+
+/// Queue the merge of the task E, when its record names the branch (`data.git`: repo, branch, head, target): a target
+/// that is a release line or `main` only.
+fn queue_merge(tx: &mut Tx<'_>, e: &Ent, caller: &Caller) -> Result<(), Refused> {
+    let g = &e.data["git"];
+    let text = |k: &str| g[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let (Some(repo), Some(branch), Some(head), Some(target)) =
+        (text("repo"), text("branch"), text("head"), text("target"))
+    else {
+        return Ok(());
+    };
+    if target != "main" && !target.starts_with("rel/") {
+        return Ok(());
+    }
+    crate::write::merges::add(
+        tx,
+        caller,
+        crate::write::merges::NewMerge {
+            repo,
+            branch,
+            head,
+            target: target.clone(),
+            tasks: vec![e.id.clone()],
+            waits_for: Vec::new(),
+        },
+        &[target],
+    )?;
+    Ok(())
+}
+
+/// Leave the stage CUR by its exit: the next stage, or the gate that is not met.
+fn advance(
+    tx: &mut Tx<'_>,
+    e: &Ent,
+    cur: &Stage,
+    kind: WorkKind,
+    caller: &Caller,
+) -> Result<Stage, Refused> {
+    use GateName::*;
+    let noexit = || Refused::NoExit {
+        kind: "stage",
+        from: cur.word(),
+        event: "advance",
+    };
+    let to = match cur {
+        Stage::Brainstorm => Stage::Spec,
+        Stage::Spec => {
+            need(e, SpecApproved)?;
+            Stage::Plan
+        }
+        Stage::Plan => {
+            need(e, PlanApproved)?;
+            Stage::Build
+        }
+        Stage::Debug => {
+            need(e, Red)?;
+            Stage::Build
+        }
+        Stage::Build => match kind {
+            WorkKind::Trivial => {
+                need(e, Green)?;
+                Stage::Finish
+            }
+            WorkKind::Bugfix => {
+                need(e, Green)?;
+                Stage::Review { round: 1 }
+            }
+            WorkKind::Feature | WorkKind::Design => {
+                for g in [Red, Green, Mutations] {
+                    need(e, g)?;
+                }
+                Stage::Review { round: 1 }
+            }
+        },
+        Stage::Review { round } => {
+            if super::finding::open_for(tx.sql(), &e.id)?.is_empty() {
+                need(e, ReviewClean)?;
+                Stage::FinalReview
+            } else if *round > MAX_ROUNDS {
+                Stage::Waiting {
+                    on: StageWait::Ruling(*round),
+                    back_to: Box::new(cur.clone()),
+                }
+            } else {
+                fix_stage(e, *round)
+            }
+        }
+        Stage::Fix { round, .. } => {
+            need(e, Green)?;
+            Stage::Review { round: round + 1 }
+        }
+        Stage::FinalReview => {
+            if !has(e, FindingsClosed) && !super::finding::open_for(tx.sql(), &e.id)?.is_empty() {
+                return Err(Refused::Gate(FindingsClosed));
+            }
+            need(e, BranchGreen)?;
+            Stage::Finish
+        }
+        Stage::Finish | Stage::Waiting { .. } => return Err(noexit()),
+    };
+    let mut extra = json!({});
+    if matches!(to, Stage::Fix { .. }) {
+        // a new fix round needs its own green run, and its own clean review
+        extra["stage_gates"] = json!({"green": null, "review_clean": null});
+        extra["green_floor"] = json!(run_floor(tx, e)?);
+    }
+    if matches!(cur, Stage::Fix { .. }) {
+        extra["stage_failed"] = Value::Null;
+    }
+    set(tx, e, &to, extra)?;
+    if to == Stage::Finish {
+        queue_merge(tx, e, caller)?;
+    }
+    Ok(to)
+}
+
+fn write_gate(tx: &mut Tx<'_>, e: &Ent, g: GateName, evidence: &str) -> Result<(), Refused> {
+    entity::update(
+        tx,
+        e.n,
+        None,
+        Changes {
+            data_patch: Some(json!({"stage_gates": {g.word(): evidence}})),
+            ..Changes::default()
+        },
+    )?;
+    Ok(())
 }
 
 /// Task ID after EVENT by CALLER at NOW, in TX: the one writer of its stage.
@@ -319,10 +646,100 @@ pub fn transition(
     id: &str,
     event: Event,
     caller: &Caller,
-    now: f64,
+    _now: f64,
 ) -> Result<Stage, Refused> {
-    let _unbuilt = (event, caller, now);
-    read(tx.sql(), id)
+    let e = ent(tx.sql(), id)?;
+    let missing = || Refused::Missing {
+        kind: "stage",
+        id: id.to_owned(),
+    };
+    let cur = of(&e.data["stage"]).ok_or_else(missing)?;
+    let kind = e.data["kind"]
+        .as_str()
+        .and_then(WorkKind::parse)
+        .ok_or_else(missing)?;
+    let noexit = |c: &Stage| Refused::NoExit {
+        kind: "stage",
+        from: c.word(),
+        event: event.word(),
+    };
+    match &event {
+        Event::GateMet(g, evidence) => {
+            if caller.class != urdr::graph::Class::System {
+                return Err(Refused::NotOwner {
+                    owner: "the hub (a gate is the hub's record of its own runs)".into(),
+                });
+            }
+            write_gate(tx, &e, *g, evidence)?;
+            Ok(cur)
+        }
+        Event::Override { by_user, gate } => {
+            if caller.class != urdr::graph::Class::User {
+                return Err(Refused::UserOnly { event: "override" });
+            }
+            write_gate(tx, &e, *gate, &format!("waived by {by_user}"))?;
+            Ok(cur)
+        }
+        Event::Stop => {
+            if cur != Stage::Finish {
+                set(tx, &e, &Stage::Finish, json!({}))?;
+            }
+            Ok(Stage::Finish)
+        }
+        Event::Asked(ask) => match &cur {
+            Stage::Finish | Stage::Waiting { .. } => Err(noexit(&cur)),
+            _ => {
+                let to = Stage::Waiting {
+                    on: StageWait::Question(ask.clone()),
+                    back_to: Box::new(cur),
+                };
+                set(tx, &e, &to, json!({}))?;
+                Ok(to)
+            }
+        },
+        Event::Answered => match &cur {
+            Stage::Waiting { on, back_to } if !matches!(on, StageWait::Ruling(_)) => {
+                let to = (**back_to).clone();
+                set(tx, &e, &to, json!({}))?;
+                Ok(to)
+            }
+            _ => Err(noexit(&cur)),
+        },
+        Event::Ruling(_) => match &cur {
+            Stage::Waiting {
+                on: StageWait::Ruling(n),
+                ..
+            } => {
+                let to = fix_stage(&e, *n);
+                let extra = json!({
+                    "stage_gates": {"green": null, "review_clean": null},
+                    "green_floor": run_floor(tx, &e)?,
+                });
+                set(tx, &e, &to, extra)?;
+                Ok(to)
+            }
+            _ => Err(noexit(&cur)),
+        },
+        Event::FixFailed => match &cur {
+            Stage::Fix { .. } => {
+                let failed = e.data["stage_failed"].as_u64().unwrap_or(0) + 1;
+                if failed >= 3 {
+                    let to = Stage::Waiting {
+                        on: StageWait::Architecture { failed_fixes: 3 },
+                        back_to: Box::new(cur),
+                    };
+                    ask_architecture(tx, &e)?;
+                    set(tx, &e, &to, json!({"stage_failed": null}))?;
+                    Ok(to)
+                } else {
+                    set(tx, &e, &cur, json!({"stage_failed": failed}))?;
+                    Ok(cur)
+                }
+            }
+            _ => Err(noexit(&cur)),
+        },
+        Event::Advance => advance(tx, &e, &cur, kind, caller),
+    }
 }
 
 /// At the hub's start (read only): nothing is timed, so nothing moves.
