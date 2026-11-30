@@ -1051,7 +1051,7 @@ fn a_status_done_grant_lets_an_outside_agent_mark_done_under_it() {
         .tool(&a.who, "plan_write", done(&plans[0]))
         .await
         .unwrap_err();
-    assert_eq!(e, "task.done is never allowed here");
+    assert!(e.contains("marking a task done asks the user first"), "{e}");
 })
 }
 
