@@ -234,8 +234,12 @@ pub const SESSION_WEB_SOCKET: &str = "web.sock";
 /// A browser session's CDP endpoint in a session dir.
 pub const SESSION_CDP_SOCKET: &str = "cdp.sock";
 
+/// The keychain bus of a session whose CLI keeps its login in the Secret Service: a D-Bus proxy that reaches
+/// `org.freedesktop.secrets` alone (`net::SecretsBus` in einherjar).
+pub const SESSION_SECRETS_SOCKET: &str = "secrets.sock";
+
 /// The longest socket name a session dir holds (`hub.sock`, `mcp.sock`, `search.sock`, `gateway.sock`, `proxy.sock`,
-/// `trace.sock`, `web.sock`, `cdp.sock`): it sizes the fallback.
+/// `trace.sock`, `web.sock`, `cdp.sock`, `secrets.sock`): it sizes the fallback.
 const SESSION_LONGEST_SOCKET: &str = SESSION_GATEWAY_SOCKET;
 
 /// Where session dirs are made, for the hub SOCKET names: `<socket dir>/s` and `<tmp>/drgnx-hub-UID/s` (the
@@ -551,6 +555,7 @@ mod tests {
             SESSION_TRACE_SOCKET,
             SESSION_WEB_SOCKET,
             SESSION_CDP_SOCKET,
+            SESSION_SECRETS_SOCKET,
         ] {
             assert!(
                 fits.join(name).as_os_str().len() <= MAX_SOCKET_PATH,

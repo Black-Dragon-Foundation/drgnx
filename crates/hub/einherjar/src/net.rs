@@ -413,6 +413,39 @@ pub fn bind_provider(
     Ok(handle)
 }
 
+/// A session's keychain bus (`LaunchPlan::secrets_bus`): a D-Bus proxy on `DIR/secrets.sock` that reaches
+/// `org.freedesktop.secrets` alone on the session bus.  Stub (Task 41a red).
+pub struct SecretsBus {
+    socket: PathBuf,
+}
+
+impl SecretsBus {
+    /// The proxy CMD (`xdg-dbus-proxy`, or a stand-in and its first arguments) on `DIR/secrets.sock`, for UPSTREAM.
+    pub async fn start(
+        dir: &Path,
+        _cmd: &[std::ffi::OsString],
+        _upstream: &str,
+    ) -> io::Result<SecretsBus> {
+        let unbuilt = SecretsBus {
+            socket: dir.join(runstav::paths::SESSION_SECRETS_SOCKET),
+        };
+        Err(io::Error::other(format!(
+            "not built: {}",
+            unbuilt.socket.display()
+        )))
+    }
+
+    /// The socket the session connects to.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// End the proxy and wait for it.
+    pub async fn stop(self) -> io::Result<std::process::ExitStatus> {
+        Err(io::Error::other("not built"))
+    }
+}
+
 /// The proxy's events for session SID: a denied host as a store event (the proxy says each once per target), and a
 /// refusal (a private address, a malformed request) in the log only.
 async fn record(mut rx: mpsc::Receiver<ProxyEvent>, sid: String, writer: Option<Writer>) {

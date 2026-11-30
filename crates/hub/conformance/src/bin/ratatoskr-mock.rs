@@ -59,6 +59,11 @@
 //!   test ends when it chooses). `--start-hold FILE` logs the start, then prints the listening line only once FILE
 //!   exists (a model that loads slowly: a start the test can cut).
 //!
+//! - `dbus-proxy [--log FILE] --fd=N ADDRESS PATH RULES...` is `xdg-dbus-proxy` as the hub's keychain bus starts it
+//!   (`einherjar::net::SecretsBus`): it binds PATH, logs `{"args": [...]}` (all but `--log FILE`), writes one byte to
+//!   descriptor N when ready, and ends with exit 0 when the read end of that pipe closes, as the real proxy does. It
+//!   serves no connection.
+//!
 //! `llm` and `embed` end when `--parent` is gone.
 
 #[path = "../mock_acp/mod.rs"]
@@ -97,6 +102,7 @@ fn main() {
         Some("embed") => embed(&args[1..]),
         Some("http-serve") => http_serve(&args[1..]),
         Some("cdp-drive") => cdp_drive(&args[1..]),
+        Some("dbus-proxy") => dbus_proxy(&args[1..]),
         _ => die(
             "usage: ratatoskr-mock embed [--dims N] [--log FILE] [--parent PID] | embed --as llama-server [--log FILE] [--dims N] [--perturb] [--crash-once FILE] ARGS... | llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID] | llm --replay DIR [--speed N] [--misses FILE] [--parent PID] | proxy [--log FILE] | acp --as claude|codex|gemini [--script FILE] [--log FILE] [--llm URL] | cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] [--image IMG] [--network NET] [--podman PATH] [--log FILE] [--parent PID] | hf --dir DIR [--log FILE] [--cut FILE BYTES] [--bad FILE] [--location URL] [--no-range] | http-serve PORT TEXT | cdp-drive URL...",
         ),
@@ -142,6 +148,53 @@ fn parent_gone(pid: i32) -> bool {
     }
     // a zombie still answers kill 0: its parent has not reaped it
     eitri::fs::read_sys_to_string("/proc", format!("{pid}/stat")).is_ok_and(|s| s.contains(") Z"))
+}
+
+// ------------------------------------------------------------------------------------------ dbus-proxy
+
+/// `xdg-dbus-proxy`'s stand-in (the module doc): bind PATH, log the arguments, say ready on `--fd`, end when that pipe's
+/// read end closes.
+fn dbus_proxy(args: &[String]) {
+    use std::os::fd::FromRawFd;
+    let log = open_log(args);
+    let mut rest: Vec<&String> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--log" {
+            it.next();
+        } else {
+            rest.push(a);
+        }
+    }
+    let fd: i32 = rest
+        .iter()
+        .find_map(|a| a.strip_prefix("--fd="))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| die("dbus-proxy needs --fd=N"));
+    let positional: Vec<&&String> = rest.iter().filter(|a| !a.starts_with("--")).collect();
+    let path = positional
+        .get(1)
+        .unwrap_or_else(|| die("dbus-proxy needs ADDRESS PATH"));
+    let _listener = std::os::unix::net::UnixListener::bind(path.as_str())
+        .unwrap_or_else(|e| die(&format!("cannot bind {path}: {e}")));
+    log_line(&log, &json!({ "args": rest }));
+    // SAFETY: N is the pipe's write end that the starter passed to this process, owned by nothing else here
+    let mut ready = unsafe { File::from_raw_fd(fd) };
+    if let Err(e) = ready.write_all(b"x") {
+        die(&format!("cannot say ready on {fd}: {e}"));
+    }
+    let mut p = libc::pollfd {
+        fd,
+        events: 0,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: one pollfd, valid for the call; with no events asked, poll reports only POLLERR and POLLHUP
+        let n = unsafe { libc::poll(&mut p, 1, -1) };
+        if n > 0 && p.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+            std::process::exit(0);
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------ llm

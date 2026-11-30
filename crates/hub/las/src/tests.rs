@@ -553,8 +553,9 @@ fn kind_guess_finds_kimi_and_dsh() {
 }
 
 // [D] pure: Antigravity CLI (`agy acp`) is found by its program's name, never keeps its skip-permissions flag, and has
-// no proven lock yet: it may be switched to `default` only, shows only its log folder of its login dir, and a hook
-// that subscribes to a tool kind refuses its session as unhooked.
+// no proven lock yet: it may be switched to `default` only, shows its log folder (written) and its installation id
+// (read) of its login dir, gets the keychain bus (its login is in the Secret Service), and a hook that subscribes to a
+// tool kind refuses its session as unhooked.  No other CLI gets the bus.
 #[test]
 fn agy_is_found_by_name_loses_skip_permissions_and_is_not_enforced() {
     let guess = |c: &[&str]| profile(c, None, &[], None).provider();
@@ -595,8 +596,17 @@ fn agy_is_found_by_name_loses_skip_permissions_and_is_not_enforced() {
     assert_eq!(allowed_modes(Provider::Agy), [DEFAULT_MODE]);
     assert_eq!(
         login_entries(Path::new("/h/.gemini/antigravity-cli")),
-        [("log", LoginUse::Dir)]
+        [("log", LoginUse::Dir), ("installation_id", LoginUse::Read)]
     );
+    assert!(plan.secrets_bus, "agy's login is in the keychain");
+    for c in [&["claude"][..], &["codex-acp"], &["kimi", "acp"]] {
+        let other = crate::plan(
+            &profile(c, None, &[], None),
+            Role::Chat,
+            &Effective::default(),
+        );
+        assert!(!other.secrets_bus, "{c:?} gets no bus");
+    }
     let kinds = vec!["execute".to_string()];
     let h = hooked(&p, &kinds, &plan).unwrap();
     assert_eq!(h.unhooked, ["execute"], "{h:?}");

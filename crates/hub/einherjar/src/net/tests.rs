@@ -1,6 +1,6 @@
 use super::*;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -120,6 +120,84 @@ fn provider_hosts_union() {
     for p in [profile("claude", None), profile("/bin/sh", None)] {
         assert!(provider_hosts(&p, &providers, &hosts(), NetCell::Open).is_empty());
     }
+}
+
+/// Antigravity CLI reaches its model service (`daily-cloudcode-pa`, seen in a live `agy` 1.5.20 prompt) and Google's token
+/// refresh; its optional hosts (telemetry, the avatar) are not allowed.
+#[test]
+fn agy_reaches_its_model_service() {
+    let none: &[ProviderConfig] = &[];
+    let got: Vec<String> = provider_hosts(
+        &profile("agy", None),
+        none,
+        &NetHosts::new(),
+        NetCell::ProviderOnly,
+    )
+    .iter()
+    .map(Target::to_string)
+    .collect();
+    assert!(
+        got.iter()
+            .any(|h| h == "daily-cloudcode-pa.googleapis.com:443"),
+        "{got:?}"
+    );
+    assert!(
+        got.iter().any(|h| h == "oauth2.googleapis.com:443"),
+        "{got:?}"
+    );
+    for optional in ["play.googleapis.com:443", "lh3.googleusercontent.com:443"] {
+        assert!(!got.iter().any(|h| h == optional), "{got:?}");
+    }
+}
+
+/// The keychain bus: started, its proxy is ready (its socket is there) and was asked to let `org.freedesktop.secrets`
+/// alone through, from the session bus it was given; stopped, the proxy ends on its own (its pipe closed, exit 0)
+/// and the socket goes.  The proxy is `ratatoskr-mock dbus-proxy`, which stands in for `xdg-dbus-proxy`.
+#[test]
+fn the_keychain_bus_is_ready_at_start_and_ends_with_its_holder() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = d.path();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
+        let log = dir.join("bus.log");
+        let cmd: Vec<std::ffi::OsString> = vec![
+            mock.into(),
+            "dbus-proxy".into(),
+            "--log".into(),
+            log.clone().into(),
+        ];
+        let bus = SecretsBus::start(dir, &cmd, "unix:path=/run/user/0/bus")
+            .await
+            .expect("the bus starts");
+        let sock = dir.join(runstav::paths::SESSION_SECRETS_SOCKET);
+        assert_eq!(bus.socket(), sock.as_path());
+        assert!(
+            std::fs::symlink_metadata(&sock)
+                .unwrap()
+                .file_type()
+                .is_socket(),
+            "no socket at start"
+        );
+        let asked = eitri::fs::read_to_string(&log).unwrap();
+        for want in [
+            "unix:path=/run/user/0/bus",
+            "--filter",
+            "--talk=org.freedesktop.secrets",
+        ] {
+            assert!(asked.contains(want), "{want}: {asked}");
+        }
+        let status = bus.stop().await.expect("the proxy ends");
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "it was killed, not ended: {status:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&sock).is_err(),
+            "the socket stays"
+        );
+    })
 }
 
 /// Pattern D. A session's proxy pins the names the setting pins (`sandbox.proxy-pinned-addresses`).

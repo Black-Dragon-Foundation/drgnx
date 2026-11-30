@@ -385,6 +385,7 @@ fn browser_plan(env: Vec<(String, String)>) -> las::LaunchPlan {
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
     }
 }
 
@@ -451,6 +452,64 @@ fn lock_files_are_written_bound_or_refused() {
     assert!(
         refused.message.contains("/etc/codex/requirements.toml"),
         "{refused}"
+    );
+}
+
+// [D] pure: a plan with the keychain bus (`LaunchPlan::secrets_bus`, Antigravity CLI) may connect to its session's
+// `secrets.sock` and has the bus's address there; a plan without it has neither.
+#[test]
+fn the_keychain_bus_is_the_sessions_secrets_socket() {
+    let fx = Fx::new();
+    fs::create_dir_all(fx.p("wt")).unwrap();
+    let env = fx.env();
+    let ctx = context_for(&env, None);
+    let run = paths::session_dir(&env, &paths::socket_path(&env), "S3").unwrap();
+    let shape = SessionShape {
+        sid: "S3".into(),
+        cwd: fx.p("wt"),
+        write: vec![fx.p("wt")],
+        read: vec![],
+        net: crate::NetCell::ProviderOnly,
+        sockets: vec![],
+        browser: None,
+        resume: None,
+    };
+    let scratch = crate::scratch_dir(&env, "S3").unwrap();
+    let socket = run.join(paths::SESSION_SECRETS_SOCKET);
+    let address = format!("unix:path={}", socket.display());
+    let built = |secrets_bus: bool| {
+        let mut plan = browser_plan(vec![]);
+        plan.secrets_bus = secrets_bus;
+        session_spec(
+            &env,
+            &ctx,
+            &plan,
+            &shape,
+            &scratch,
+            Tier::Full,
+            Target::LinuxBwrap,
+        )
+        .unwrap_or_else(|r| panic!("refused: {r}"))
+        .spec
+    };
+    let with = built(true);
+    assert!(with.sockets.contains(&socket), "{:?}", with.sockets);
+    assert!(
+        with.env
+            .iter()
+            .any(|(k, v)| k == "DBUS_SESSION_BUS_ADDRESS" && *v == address),
+        "{:?}",
+        with.env
+    );
+    let without = built(false);
+    assert!(!without.sockets.contains(&socket), "{:?}", without.sockets);
+    assert!(
+        !without
+            .env
+            .iter()
+            .any(|(k, _)| k == "DBUS_SESSION_BUS_ADDRESS"),
+        "{:?}",
+        without.env
     );
 }
 

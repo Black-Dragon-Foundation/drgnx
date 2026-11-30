@@ -448,6 +448,7 @@ fn plan(enforced: las::Enforced) -> las::LaunchPlan {
         trace: None,
         ro_files: vec![],
         gateway_url_env: vec![],
+        secrets_bus: false,
     }
 }
 

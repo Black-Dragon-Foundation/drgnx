@@ -189,6 +189,10 @@ pub struct LaunchPlan {
     /// Variables that get the gateway's base URL beside `ANTHROPIC_BASE_URL` on a gateway plan (Kimi Code's
     /// `KIMI_MODEL_BASE_URL`, DeepSeek Harness's `DEEPSEEK_BASE_URL`).
     pub gateway_url_env: Vec<String>,
+    /// The CLI keeps its login in the OS keychain (the Secret Service, on the D-Bus session bus): the session gets a bus
+    /// that reaches `org.freedesktop.secrets` alone (`net::SecretsBus`, bound by `sandbox::session_spec`), never the
+    /// whole bus.  Antigravity CLI only.
+    pub secrets_bus: bool,
 }
 
 /// Where a session's lock puts what it writes, and what it reads of the host.
@@ -388,6 +392,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
         trace: None,
         ro_files,
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
     }
 }
 

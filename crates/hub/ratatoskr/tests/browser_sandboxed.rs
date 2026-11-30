@@ -105,6 +105,7 @@ fn the_host_starts_under_its_layer() {
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
     };
     let data = data_dir();
     let shape = SessionShape {
@@ -247,6 +248,7 @@ fn launch_with(agent: &str, probe: bool) -> Launched {
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
     };
     let data = data_dir();
     let mut read = vec![data.clone()];
