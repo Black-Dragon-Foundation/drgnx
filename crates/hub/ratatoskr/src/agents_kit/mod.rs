@@ -12,6 +12,7 @@
 pub mod events;
 pub mod hook;
 pub mod log;
+pub mod process;
 pub mod setup;
 pub mod shell;
 pub mod texts;
