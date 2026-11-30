@@ -31,8 +31,8 @@ fn text(v: &Value) -> String {
 pub struct DispatchArgs {
     /// The task's id
     task: String,
-    /// The implementer's session id
-    session: String,
+    /// The implementer's session id (the argument is not named `session`: no tool takes an identity name)
+    implementer: String,
     /// Model tier: mechanical, standard or capable (required)
     tier: Option<String>,
     /// Fix round, 0 for the first build (default 0)
@@ -61,7 +61,7 @@ impl CoordTool for Dispatch {
             };
             let d = proc_::DispatchIn {
                 task: a.task,
-                session: a.session,
+                session: a.implementer,
                 tier,
                 round: a.round.unwrap_or(0),
             };

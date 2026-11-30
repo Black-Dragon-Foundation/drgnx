@@ -139,7 +139,7 @@ async fn feature_in_build(coord: &Coord, id: &str, wave: u32, paths: &[&str]) {
 const BUILD_GATES: [GateName; 3] = [GateName::Red, GateName::Green, GateName::Mutations];
 
 fn dispatch_args(task: &str, sid: &str, tier: Option<&str>, round: u8) -> Value {
-    let mut v = json!({"task": task, "session": sid, "round": round});
+    let mut v = json!({"task": task, "implementer": sid, "round": round});
     if let Some(t) = tier {
         v["tier"] = json!(t);
     }

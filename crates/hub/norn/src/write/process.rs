@@ -342,18 +342,18 @@ pub fn review_done(
 ) -> Result<Stage, Refused> {
     task_ent(tx.sql(), task)?;
     let cur = stage::ensure(tx, task, caller)?;
+    let open = finding::open_for(tx.sql(), task)?;
+    if !open.is_empty() {
+        return Err(Refused::Process(ProcessWhy::OpenFindings {
+            count: open.len(),
+        }));
+    }
     if !matches!(cur, Stage::Review { .. }) {
         return Err(Refused::NoExit {
             kind: "stage",
             from: cur.word(),
             event: "review_done",
         });
-    }
-    let open = finding::open_for(tx.sql(), task)?;
-    if !open.is_empty() {
-        return Err(Refused::Process(ProcessWhy::OpenFindings {
-            count: open.len(),
-        }));
     }
     let hub = lifecycle::hub();
     stage::transition(

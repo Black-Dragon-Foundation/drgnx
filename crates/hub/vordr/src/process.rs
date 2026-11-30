@@ -192,11 +192,10 @@ pub fn red(rows: &[RedRow], runs: &[RunView], branch: &BranchTrees) -> RedVerdic
                     compile |= !c;
                 }
                 Err(why) => {
-                    verdict = Some(RedVerdict::NotRed {
+                    verdict.get_or_insert(RedVerdict::NotRed {
                         row: row.name.clone(),
                         why,
                     });
-                    break;
                 }
             }
         }

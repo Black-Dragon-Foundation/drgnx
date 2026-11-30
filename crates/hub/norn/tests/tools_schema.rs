@@ -140,8 +140,10 @@ const _: () = assert!(
 /// 7,559 since `lane_read`, `lane_write` and `flake_read` did (Tasks 14 and 15: 1,476 bytes more); 8,069 since the
 /// lifecycles (w5: `queue_write`'s `repo`, `lane_write`'s states and `reason`, 510 bytes more); 17,500 since the
 /// memory and research tools joined it (work tracking, Wave 4: nine write tools and the recall tools; the gate
-/// measured 17,229 bytes, in the line `the outside tools: N bytes`).
-const BUDGET_OUTSIDE: usize = 17_500;
+/// measured 17,229 bytes, in the line `the outside tools: N bytes`); 21,500 since the loop tools joined it (Wave 5:
+/// `work_next`, `dispatch`, `impl_report`, `review_finding_add`, `review_done` and `ruling_add`; the gate measured
+/// 20,853 bytes).
+const BUDGET_OUTSIDE: usize = 21_500;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",

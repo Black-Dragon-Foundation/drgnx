@@ -675,7 +675,8 @@ mod tests {
     fn plan_from_a_draft_spec_is_refused_naming_the_gate() {
         saman::block_on_current(async move {
             let f = fix();
-            let spec = created(&f).await.record;
+            let made = created(&f).await;
+            let spec = made.record.clone();
             let before = f.count(TX).await;
             let e = create_plan_core(
                 &f.db,
@@ -690,7 +691,8 @@ mod tests {
             assert_eq!(f.count(TX).await, before, "nothing was written");
             assert!(!f.root.join("docs/plans/r/p3.md").exists());
             // the user approves the spec
-            let approve = w(json!({"record": spec, "kind": "spec", "status": "approved"}));
+            let approve = w(json!({"record": spec, "kind": "spec", "status": "approved",
+                                   "base_version": made.version}));
             write_core(&f.db, &f.mirrors, &user(&f), approve)
                 .await
                 .unwrap();
