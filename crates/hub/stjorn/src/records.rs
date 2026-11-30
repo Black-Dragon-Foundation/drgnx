@@ -12,6 +12,7 @@ pub mod memories;
 pub mod mirror;
 pub mod moves;
 mod paths;
+pub mod process_gates;
 pub mod read;
 pub mod render;
 pub mod runs;
@@ -508,7 +509,20 @@ pub(super) fn data_of(op: &GraphOp, file: &Path, kind: RecordKind) -> Value {
         }
         if !t.files.is_empty() {
             d["files"] = json!(owned_files(&t.files));
+            d["owned"] = json!(owned_files(&t.files));
         }
+        d["wave"] = json!(op.wave);
+        if let Some(tier) = saga::record::tier_of_text(&op.body) {
+            d["model_tier"] = json!(tier.word());
+        }
+    }
+    if !op.mutations.is_empty() {
+        d["mutations"] = json!(
+            op.mutations
+                .iter()
+                .map(|m| json!({"m": m.m, "task": m.task, "mutation": m.mutation, "row": m.row}))
+                .collect::<Vec<_>>()
+        );
     }
     if !op.owns.is_empty() {
         let lanes: serde_json::Map<String, Value> = op

@@ -319,13 +319,19 @@ fn opencode_gets_its_servers_plugin_and_instructions() {
     let b = block(&agents);
     for t in TEXTS {
         assert!(
-            b.contains(t.body().trim()),
-            "opencode reads AGENTS.md: the block holds {}",
+            b.contains(&format!("`{}`", t.name)),
+            "opencode reads AGENTS.md: the block lists {}",
+            t.name
+        );
+        assert!(
+            !b.contains(t.body().trim()),
+            "the block lists {}, it does not paste it",
             t.name
         );
     }
     remove(&s);
     assert!(!p.proj.join("AGENTS.md").exists());
+    assert!(!p.proj.join(".agents/skills/drgnx-next").exists());
     assert_eq!(
         json_of(&conf),
         json!({"model": "x/y", "mcp": {"mine": {"type": "local", "command": ["x"]}}, "instructions": ["docs/mine.md"]})
@@ -351,8 +357,8 @@ fn zed_gets_its_context_servers_and_the_rules_in_its_instructions() {
     let b = block(&agents);
     for t in TEXTS {
         assert!(
-            b.contains(t.body().trim()),
-            "zed has no skills: the block holds {}",
+            b.contains(&format!("`{}`", t.name)),
+            "the block lists {}",
             t.name
         );
     }
@@ -382,13 +388,96 @@ fn opencode_and_zed_share_one_block_in_agents_md() {
     assert_eq!(setup::plan(&open).unwrap(), [], "opencode stays set up");
     let b = block(&first);
     for t in TEXTS {
-        assert!(b.contains(t.body().trim()), "the block holds {}", t.name);
+        assert!(
+            b.contains(&format!("`{}`", t.name)),
+            "the block lists {}",
+            t.name
+        );
     }
     remove(&open);
     assert_eq!(read(&agents), first, "Zed still reads the block");
     assert_eq!(setup::plan(&zed).unwrap(), [], "Zed stays set up");
+    assert!(
+        p.proj.join(".agents/skills/drgnx-next/SKILL.md").is_file(),
+        "Zed still reads the skills opencode shared"
+    );
     remove(&zed);
     assert_eq!(read(&agents), "# Mine\n");
+    assert!(!p.proj.join(".agents/skills/drgnx-next").exists());
+}
+
+/// opencode and Zed read `.agents/skills`: each gets the kit's texts and the eight process skills there, and the
+/// block lists them by name and description, with no body pasted.
+#[test]
+fn opencode_and_zed_get_skills_in_agents_skills_and_a_listing_block() {
+    use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
+    for kind in [Kind::Opencode, Kind::Zed] {
+        let p = place();
+        let s = project(&p, kind, BIN);
+        run(&s);
+        let skills = p.proj.join(".agents/skills");
+        for t in TEXTS.iter().chain(PROCESS) {
+            assert_eq!(
+                read(&skills.join(t.name).join("SKILL.md")),
+                t.source,
+                "{kind:?} {}",
+                t.name
+            );
+        }
+        for (skill, file, text) in EXTRAS {
+            assert_eq!(read(&skills.join(skill).join(file)), *text);
+        }
+        let agents = read(&p.proj.join("AGENTS.md"));
+        let b = block(&agents);
+        for t in PROCESS {
+            assert!(
+                b.contains(&format!("`{}`: {}", t.name, t.description())),
+                "{b}"
+            );
+            assert!(
+                !b.contains(t.body().trim()),
+                "{} is listed, not pasted",
+                t.name
+            );
+        }
+    }
+}
+
+/// `setups apply drgnx-process --outside` runs the kit's plan for a kind: the eight process skills and the files beside
+/// two of them land under the kind's skills folder, and a second apply plans nothing.
+#[test]
+fn setups_apply_outside_writes_the_eight_skills_and_a_second_apply_changes_nothing() {
+    use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
+    let p = place();
+    let s = project(&p, Kind::Claude, BIN);
+    run(&s);
+    let skills = p.proj.join(".claude/skills");
+    assert_eq!(PROCESS.len(), 8);
+    for t in PROCESS {
+        assert_eq!(
+            read(&skills.join(t.name).join("SKILL.md")),
+            t.source,
+            "{}",
+            t.name
+        );
+    }
+    for (skill, file, text) in EXTRAS {
+        assert_eq!(read(&skills.join(skill).join(file)), *text);
+    }
+    let claude_md = read(&p.proj.join("CLAUDE.md"));
+    for t in PROCESS {
+        assert!(
+            block(&claude_md).contains(&format!("`{}`", t.name)),
+            "{}",
+            t.name
+        );
+    }
+    // the hook entries carry the session and compaction events
+    let hooks = json_of(&p.proj.join(".claude/settings.json"));
+    for event in ["SessionStart", "PreCompact", "UserPromptSubmit", "Stop"] {
+        assert!(hooks["hooks"][event].is_array(), "{event} in {hooks}");
+    }
+    assert_eq!(setup::plan(&s).unwrap(), []);
 }
 
 /// The design text (one owner per state, fresh over cached, stop patching) ships in the kit: a Claude Code setup's dry
@@ -411,10 +500,10 @@ fn the_design_text_is_in_the_kit() {
     let open = setup::plan(&project(&p, Kind::Opencode, BIN)).unwrap();
     let agents = open
         .iter()
-        .find(|c| c.path.ends_with("AGENTS.md"))
+        .find(|c| c.path.ends_with(".agents/skills/drgnx-design/SKILL.md"))
         .and_then(|c| c.text.clone())
         .unwrap();
-    let b = block(&agents);
+    let b = agents.as_str();
     for want in [
         "# Design: one owner per state, fresh over cached, stop patching",
         "## One owner, one writer",

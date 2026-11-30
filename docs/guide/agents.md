@@ -28,19 +28,31 @@ What each CLI gets:
 |---|---|---|---|---|
 | Claude Code, project | `.mcp.json` | `.claude/settings.json` | `.claude/skills/drgnx-*/SKILL.md` | `CLAUDE.md` |
 | Claude Code, `--user` | `~/.claude.json` | `~/.claude/settings.json` | `~/.claude/skills/` | `~/.claude/CLAUDE.md` |
-| opencode, project | `opencode.json` | `.opencode/plugin/drgnx-hook.js` | in the block | `AGENTS.md` |
-| opencode, `--user` | `~/.config/opencode/opencode.json` | its `plugin/drgnx-hook.js` | in the block | its `AGENTS.md` |
-| Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | in the block | `AGENTS.md` |
-| Zed, `--user` | `~/.config/zed/settings.json` | none | none (Zed keeps your rules in its Rules Library) | none |
+| opencode, project | `opencode.json` | `.opencode/plugin/drgnx-hook.js` | `.agents/skills/drgnx-*/SKILL.md` | `AGENTS.md` |
+| opencode, `--user` | `~/.config/opencode/opencode.json` | its `plugin/drgnx-hook.js` | `~/.agents/skills/` | its `AGENTS.md` |
+| Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | `.agents/skills/drgnx-*/SKILL.md` | `AGENTS.md` |
+| Zed, `--user` | `~/.config/zed/settings.json` | none | `~/.agents/skills/` | none (Zed keeps your rules in its Rules Library) |
 
 - **Servers.** `drgnx-search` serves the project's folder (with `--user`, the folder the agent starts in). Each
   repository inside the project that the hub serves gets a `drgnx-code` server, named `drgnx-code-NAME` when there are
   several. `drgnx-work` is the hub's work tools (`ratatoskr mcp-bridge --outside`).
 - **The rules** are five texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait`,
   `drgnx-knowledge` and `drgnx-design`.
-- opencode and Zed both read `AGENTS.md`, so they share one block there (`<!-- drgnx:begin agents, for opencode and
-  Zed … -->`) with the same text from either setup. Setting up the second changes nothing in it, and `--remove` for
-  one leaves it while the other is still set up.
+- **The work loop's skills** are eight more: `drgnx-next`, `drgnx-brainstorm`, `drgnx-plan`, `drgnx-build`,
+  `drgnx-debug`, `drgnx-review`, `drgnx-finish` and `drgnx-remember`. Each is a folder in the open skill format
+  (`SKILL.md`, and for `drgnx-build` and `drgnx-review` the briefs for the agents they dispatch). The block lists every
+  skill by name and description; it never pastes a body. The session-start hook puts a short bootstrap (call
+  `work_next`, read the skill it names) and the memory index into the agent's context.
+- opencode and Zed both read `AGENTS.md` and `.agents/skills`, so they share one block and one set of skill files
+  (`<!-- drgnx:begin agents, for opencode and Zed … -->`) with the same text from either setup. Setting up the second
+  changes nothing in them, and `--remove` for one leaves them while the other is still set up.
+
+```sh
+ratatoskr setups apply drgnx-process --outside [--project DIR | --user] [--kind claude|opencode|zed]… [--yes]
+```
+
+`setups apply` is the same setup for the kinds already set up in the scope (or the kinds you name): it prints the plan
+for each, asks once, and writes the process skills, the block and the hook entries. A second run plans nothing.
 
 `ratatoskr doctor` says, for each CLI set up in your user files or in the folder you run it in, whether its kit is
 current, and names `ratatoskr agents setup` when none is.

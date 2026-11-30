@@ -147,6 +147,9 @@ pub enum Command {
     /// `agents hook EVENT|stats` and `agents setup`: the agent kit for agent CLIs outside drgnx
     /// (`crate::agents_cli`).
     Agents(crate::agents_cli::AgentsCommand),
+    /// `setups apply drgnx-process --outside`: the process skills for the agent CLIs outside drgnx
+    /// (`crate::setups_cli`).
+    Setups(crate::setups_cli::SetupsCommand),
     /// `settings get|set`: the user's door to the settings files, a client of the running hub
     /// (`crate::settings_cli`).
     Settings(crate::settings_cli::SettingsCommand),
@@ -200,9 +203,14 @@ pub struct BridgeArgs {
 pub enum BridgeTarget {
     /// `--socket PATH`: a session's `mcp.sock` (an absolute path); whoever connects is that session's agent.
     Socket(PathBuf),
-    /// `--outside --kind KIND [--cwd DIR]`: the hub's main socket, as the bridge of an agent drgnx did not start.
-    /// KIND is an `AgentKind`; DIR an absolute local path.
-    Outside { kind: String, cwd: Option<PathBuf> },
+    /// `--outside --kind KIND [--cwd DIR] [--tier core|process|full]`: the hub's main socket, as the bridge of an agent
+    /// drgnx did not start.  KIND is an `AgentKind`; DIR an absolute local path; TIER how many tools it serves
+    /// (`process` when left out).
+    Outside {
+        kind: String,
+        cwd: Option<PathBuf>,
+        tier: Option<runstav::methods::mcp::ToolTier>,
+    },
 }
 
 // `sandbox check`'s and `sandbox run`'s arguments live in `dromi`, which runs them
@@ -456,6 +464,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "graph" => crate::graph_cli::parse(p.raw_args().map_err(e)?).map(Command::Graph),
         "outside" => crate::outside_cli::parse(p.raw_args().map_err(e)?).map(Command::Outside),
         "agents" => crate::agents_cli::parse(p.raw_args().map_err(e)?).map(Command::Agents),
+        "setups" => crate::setups_cli::parse(p.raw_args().map_err(e)?).map(Command::Setups),
         "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
         group @ ("card" | "message" | "task" | "plan" | "records" | "queue" | "lane" | "flake"
         | "memory") => crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door),
@@ -697,12 +706,12 @@ fn sandbox_run(p: &mut lexopt::Parser) -> villa::Result<SandboxRunArgs> {
     })
 }
 
-/// `mcp-bridge --socket PATH`, or `mcp-bridge --outside --kind KIND [--cwd DIR]`; with test-hooks also
-/// `[--bridge-backoff-ms N] [--bridge-give-up-ms N]`.
+/// `mcp-bridge --socket PATH`, or `mcp-bridge --outside --kind KIND [--cwd DIR] [--tier core|process|full]`; with
+/// test-hooks also `[--bridge-backoff-ms N] [--bridge-give-up-ms N]`.
 fn mcp_bridge(p: &mut lexopt::Parser) -> villa::Result<BridgeArgs> {
     use lexopt::prelude::*;
     let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
-    let (mut socket, mut outside, mut kind, mut cwd) = (None, false, None, None);
+    let (mut socket, mut outside, mut kind, mut cwd, mut tier) = (None, false, None, None, None);
     #[cfg_attr(not(feature = "test-hooks"), allow(unused_mut))]
     let (mut backoff_ms, mut give_up_ms) = (None, None);
     while let Some(arg) = p.next().map_err(e)? {
@@ -711,6 +720,16 @@ fn mcp_bridge(p: &mut lexopt::Parser) -> villa::Result<BridgeArgs> {
             Long("outside") => outside = true,
             Long("kind") => kind = Some(p.value().map_err(e)?.string().map_err(e)?),
             Long("cwd") => cwd = Some(PathBuf::from(p.value().map_err(e)?)),
+            Long("tier") => {
+                let word = p.value().map_err(e)?.string().map_err(e)?;
+                tier = Some(
+                    serde_json::from_value(serde_json::json!(word)).map_err(|_| {
+                        villa::Error::invalid(format!(
+                            "--tier takes core, process or full, not {word:?}"
+                        ))
+                    })?,
+                );
+            }
             #[cfg(feature = "test-hooks")]
             Long("bridge-backoff-ms") => backoff_ms = Some(millis_above_0(p, "bridge-backoff-ms")?),
             #[cfg(feature = "test-hooks")]
@@ -729,8 +748,10 @@ fn mcp_bridge(p: &mut lexopt::Parser) -> villa::Result<BridgeArgs> {
                 "mcp-bridge needs --socket PATH or --outside --kind KIND",
             ));
         }
-        (Some(_), false) if kind.is_some() || cwd.is_some() => {
-            return Err(villa::Error::invalid("--kind and --cwd go with --outside"));
+        (Some(_), false) if kind.is_some() || cwd.is_some() || tier.is_some() => {
+            return Err(villa::Error::invalid(
+                "--kind, --cwd and --tier go with --outside",
+            ));
         }
         (Some(s), false) if !s.is_absolute() => {
             return Err(villa::Error::invalid(format!(
@@ -756,7 +777,7 @@ fn mcp_bridge(p: &mut lexopt::Parser) -> villa::Result<BridgeArgs> {
                     c.display()
                 )));
             }
-            BridgeTarget::Outside { kind, cwd }
+            BridgeTarget::Outside { kind, cwd, tier }
         }
     };
     Ok(BridgeArgs {
@@ -1150,9 +1171,37 @@ mod tests {
             p(&["mcp-bridge", "--outside", "--kind", "codex"]),
             bridge(BridgeTarget::Outside {
                 kind: "codex".into(),
-                cwd: None
+                cwd: None,
+                tier: None
             })
         );
+        use runstav::methods::mcp::ToolTier;
+        for (word, want) in [
+            ("core", ToolTier::Core),
+            ("process", ToolTier::Process),
+            ("full", ToolTier::Full),
+        ] {
+            assert_eq!(
+                p(&["mcp-bridge", "--outside", "--kind", "codex", "--tier", word]),
+                bridge(BridgeTarget::Outside {
+                    kind: "codex".into(),
+                    cwd: None,
+                    tier: Some(want)
+                })
+            );
+        }
+        assert!(
+            p(&[
+                "mcp-bridge",
+                "--outside",
+                "--kind",
+                "codex",
+                "--tier",
+                "all"
+            ])
+            .is_err()
+        );
+        assert!(p(&["mcp-bridge", "--socket", "/s", "--tier", "core"]).is_err());
         assert_eq!(
             p(&[
                 "mcp-bridge",
@@ -1164,7 +1213,8 @@ mod tests {
             ]),
             bridge(BridgeTarget::Outside {
                 kind: "gry-worker_2".into(),
-                cwd: Some("/w/x".into())
+                cwd: Some("/w/x".into()),
+                tier: None
             })
         );
         for bad in [

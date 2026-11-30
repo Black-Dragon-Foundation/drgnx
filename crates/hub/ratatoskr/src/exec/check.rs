@@ -502,6 +502,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                     started: at,
                     ended: at,
                     log: None,
+                    rows: vec![],
                 },
             );
             stages.push(StageStarted {
@@ -512,6 +513,8 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             recs.push(StageRec {
                 stage: pl.stage.clone(),
                 job: id,
+                command: Some(pl.argv.join(" ")),
+                filter: pl.select.clone(),
             });
             continue;
         }
@@ -525,6 +528,8 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             recs.push(StageRec {
                 stage: pl.stage.clone(),
                 job: live.id,
+                command: Some(pl.argv.join(" ")),
+                filter: pl.select.clone(),
             });
             continue;
         }
@@ -639,6 +644,8 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         recs.push(StageRec {
             stage: pl.stage.clone(),
             job: id,
+            command: Some(pl.argv.join(" ")),
+            filter: pl.select.clone(),
         });
     }
     artifacts.sort();

@@ -14,7 +14,7 @@ use super::super::checks::{CheckRec, JobEnd, all_ended, finish};
 use super::phase::Job;
 use super::store::{Store, attempt_of, db, decode, encode};
 use super::transition::Ctx;
-use runstav::methods::runners::CheckEnded;
+use runstav::methods::runners::{CheckEnded, TestRow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -63,14 +63,25 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
             .map(|s| s.name().to_string())
             .unwrap_or_default(),
     };
-    let tests = c
+    let kept = c
         .query_row(
-            "select ran, failed from job_tests where job = ?1",
+            "select ran, failed, rows from job_tests where job = ?1",
             [id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
         )
-        .ok()
-        .map(|(a, b)| (a.max(0) as u32, b.max(0) as u32));
+        .ok();
+    let tests = kept
+        .as_ref()
+        .map(|(a, b, _)| (((*a).max(0)) as u32, ((*b).max(0)) as u32));
+    let rows: Vec<TestRow> = kept
+        .and_then(|(_, _, rows)| decode(&rows).ok())
+        .unwrap_or_default();
     Some(JobEnd {
         verdict: end.verdict.clone(),
         tests,
@@ -78,6 +89,7 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
         started,
         ended: end.at,
         log: None,
+        rows,
     })
 }
 
@@ -159,12 +171,19 @@ pub enum CheckState {
 }
 
 impl Store {
-    /// Job JOB's test rows: RAN of them ran, FAILED did not pass. Kept beside the job, for its stage's row.
-    pub fn put_tests(&mut self, job: &str, ran: u32, failed: u32) -> villa::Result<()> {
+    /// Job JOB's test rows: RAN of them ran, FAILED did not pass, ROWS each by name and verdict. Kept beside the job,
+    /// for its stage's row.
+    pub fn put_tests(
+        &mut self,
+        job: &str,
+        ran: u32,
+        failed: u32,
+        rows: &[TestRow],
+    ) -> villa::Result<()> {
         self.c
             .execute(
-                "insert or replace into job_tests(job, ran, failed) values (?1, ?2, ?3)",
-                (job, ran, failed),
+                "insert or replace into job_tests(job, ran, failed, rows) values (?1, ?2, ?3, ?4)",
+                (job, ran, failed, encode(&rows)?),
             )
             .map_err(db)?;
         Ok(())
@@ -310,6 +329,8 @@ mod tests {
                 .map(|j| StageRec {
                     stage: format!("s-{j}"),
                     job: j.to_string(),
+                    command: None,
+                    filter: None,
                 })
                 .collect(),
             artifacts: vec![],
@@ -352,7 +373,7 @@ mod tests {
         end(&mut s, "xj0", Verdict::Pass, 110);
         assert_eq!(waiting(&s, "c1"), Some(vec!["xj1".to_string()]));
         assert!(s.untold().is_empty(), "not over yet");
-        s.put_tests("xj1", 5, 2).unwrap();
+        s.put_tests("xj1", 5, 2, &[]).unwrap();
         end(&mut s, "xj1", Verdict::Red, 120);
         let (_, state) = s.check("c1").unwrap();
         let CheckState::Ended(done) = state else {
@@ -375,6 +396,52 @@ mod tests {
         assert!(s.open_checks().is_empty());
     }
 
+    // [D] pure (a file): a stage's end carries each test by name, the command and the filter of the stage, and the hash
+    // of the names it listed (the same names in any order are one set)
+    #[test]
+    fn a_stage_row_carries_its_tests_by_name_its_command_and_its_filter() {
+        use runstav::methods::runners::TestVerdict;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        ready(&mut s, &["xj0", "xj1", "xj2"]);
+        let row = |n: &str, v| TestRow {
+            name: n.into(),
+            verdict: v,
+        };
+        let rows = vec![
+            row("a::b", TestVerdict::Pass),
+            row("c::d", TestVerdict::Fail),
+        ];
+        let mut r = rec("c1", &["xj0"]);
+        r.stages[0].command = Some("cargo nextest run".into());
+        r.stages[0].filter = Some("test(b)".into());
+        s.open_check(&r, &BTreeMap::new(), &ctx(101)).unwrap();
+        s.put_tests("xj0", 2, 1, &rows).unwrap();
+        end(&mut s, "xj0", Verdict::Red, 120);
+        // the same two names the other way round, and another set
+        s.open_check(&rec("c2", &["xj1"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        let reversed: Vec<TestRow> = rows.iter().rev().cloned().collect();
+        s.put_tests("xj1", 2, 1, &reversed).unwrap();
+        end(&mut s, "xj1", Verdict::Red, 121);
+        s.open_check(&rec("c3", &["xj2"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        s.put_tests("xj2", 1, 0, &rows[..1]).unwrap();
+        end(&mut s, "xj2", Verdict::Pass, 122);
+        let ended = |c: &str| match s.check(c).unwrap().1 {
+            CheckState::Ended(e) => e.stages[0].clone(),
+            CheckState::Open { .. } => panic!("{c} is open"),
+        };
+        let first = ended("c1");
+        assert_eq!(first.rows, rows);
+        assert_eq!(first.command.as_deref(), Some("cargo nextest run"));
+        assert_eq!(first.filter.as_deref(), Some("test(b)"));
+        let set = first.test_set.clone().expect("the hash of the names");
+        assert_eq!(ended("c2").test_set.as_deref(), Some(set.as_str()));
+        assert_ne!(ended("c3").test_set, Some(set));
+        assert!(ended("c3").command.is_none());
+    }
+
     // [D] pure (a file): a stage a pass answered has no job; a check of such stages only ends at once
     #[test]
     fn reused_stages_answer_without_a_job_and_a_check_of_only_those_ends_at_once() {
@@ -387,6 +454,7 @@ mod tests {
             started: 50,
             ended: 60,
             log: None,
+            rows: vec![],
         };
         let only = BTreeMap::from([("xj9".to_string(), reused(Verdict::Pass))]);
         let state = s

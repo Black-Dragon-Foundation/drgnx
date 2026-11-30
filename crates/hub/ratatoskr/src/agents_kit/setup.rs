@@ -9,19 +9,22 @@
 //! |---|---|---|---|---|
 //! | claude, P | `P/.mcp.json` | `P/.claude/settings.json` | `P/.claude/skills/NAME/SKILL.md` | `P/CLAUDE.md` |
 //! | claude, user | `~/.claude.json` | `~/.claude/settings.json` | `~/.claude/skills/…` | `~/.claude/CLAUDE.md` |
-//! | opencode, P | `P/opencode.json` | `P/.opencode/plugin/drgnx-hook.js` | in the block | `P/AGENTS.md` |
-//! | opencode, user | `~/.config/opencode/opencode.json` | `…/plugin/drgnx-hook.js` | in the block | `…/AGENTS.md` |
-//! | zed, P | `P/.zed/settings.json` | none (Zed has no hooks) | in the block | `P/AGENTS.md` |
-//! | zed, user | `~/.config/zed/settings.json` | none | none (Zed keeps user rules in its library) | none |
+//! | opencode, P | `P/opencode.json` | `P/.opencode/plugin/drgnx-hook.js` | `P/.agents/skills/NAME/SKILL.md` | `P/AGENTS.md` |
+//! | opencode, user | `~/.config/opencode/opencode.json` | `…/plugin/drgnx-hook.js` | `~/.agents/skills/…` | `…/AGENTS.md` |
+//! | zed, P | `P/.zed/settings.json` | none (Zed has no hooks) | `P/.agents/skills/…` | `P/AGENTS.md` |
+//! | zed, user | `~/.config/zed/settings.json` | none | `~/.agents/skills/…` | none (Zed keeps user rules in its library) |
 //!
-//! opencode and Zed both read `AGENTS.md`, so a project's `AGENTS.md` holds one block for both, the same text from
-//! either setup; a removal leaves it while the other kind is still set up.
+//! The texts are the kit's own and the eight process skills (with the files beside two of them); every block lists the
+//! skills by name and description. opencode and Zed both read `AGENTS.md` and `.agents/skills`, so a project holds one
+//! block and one set of skill files for both, the same text from either setup; a removal leaves them while the other
+//! kind is still set up.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
 use super::hook::Served;
+use super::process::{EXTRAS, PROCESS};
 use super::texts::TEXTS;
 
 /// How the managed block's first line in an instructions file starts; the line goes on with the block's name.
@@ -217,15 +220,7 @@ impl Setup {
                     servers: servers_of(|bin, args| json!({"command": bin, "args": args})),
                     servers_file,
                     servers_key: "mcpServers",
-                    files: TEXTS
-                        .iter()
-                        .map(|t| {
-                            (
-                                dot.join("skills").join(t.name).join("SKILL.md"),
-                                t.source.to_owned(),
-                            )
-                        })
-                        .collect(),
+                    files: skill_files(&dot.join("skills")),
                     hook: Some((
                         dot.join("settings.json"),
                         CLAUDE_HOOKS
@@ -255,7 +250,7 @@ impl Setup {
                     }),
                     servers_file,
                     servers_key: "mcp",
-                    files: vec![(
+                    files: std::iter::once((
                         dir.join("plugin").join("drgnx-hook.js"),
                         opencode_plugin(
                             &OPENCODE_HOOKS
@@ -263,9 +258,11 @@ impl Setup {
                                 .map(|e| (*e, self.hook_command(e)))
                                 .collect::<Vec<_>>(),
                         ),
-                    )],
+                    ))
+                    .chain(skill_files(&self.agents_skills()))
+                    .collect(),
                     hook: None,
-                    block: Some((block_file, block(AGENTS_BLOCK, &bodies_block()))),
+                    block: Some((block_file, block(AGENTS_BLOCK, &skills_block()))),
                 }
             }
             Kind::Zed => {
@@ -279,14 +276,46 @@ impl Setup {
                     ),
                     servers_file,
                     servers_key: "context_servers",
-                    files: Vec::new(),
+                    files: skill_files(&self.agents_skills()),
                     hook: None,
                     block: base
                         .as_ref()
-                        .map(|p| (p.join("AGENTS.md"), block(AGENTS_BLOCK, &bodies_block()))),
+                        .map(|p| (p.join("AGENTS.md"), block(AGENTS_BLOCK, &skills_block()))),
                 }
             }
         }
+    }
+
+    /// The folder of the open skill format that opencode and Zed (and the other `.agents` readers) share:
+    /// `P/.agents/skills`, or `~/.agents/skills` for the user.
+    fn agents_skills(&self) -> PathBuf {
+        match self.project() {
+            Some(p) => p.join(".agents/skills"),
+            None => self.home.join(".agents/skills"),
+        }
+    }
+
+    /// The files this kind's setup shares with the other `.agents` reader (opencode and Zed), when that one is set up
+    /// in the same scope: a removal keeps them.
+    fn files_kept_by_the_other(&self) -> villa::Result<Vec<PathBuf>> {
+        let other = match self.kind {
+            Kind::Opencode => Kind::Zed,
+            Kind::Zed => Kind::Opencode,
+            Kind::Claude => return Ok(Vec::new()),
+        };
+        let o = Setup {
+            kind: other,
+            ..self.clone()
+        };
+        if !serves(&o)? {
+            return Ok(Vec::new());
+        }
+        let ours = skill_files(&self.agents_skills());
+        Ok(ours
+            .into_iter()
+            .map(|(p, _)| p)
+            .filter(|p| o.wanted().files.iter().any(|(q, _)| q == p))
+            .collect())
     }
 
     /// The other kind that reads this one's block, when it is set up in the same scope: opencode and Zed share a
@@ -307,6 +336,39 @@ impl Setup {
         }
         serves(&o)
     }
+}
+
+/// The skill files under DIR: each of drgnx's skills (`TEXTS` and the eight process skills) as `NAME/SKILL.md`, and the
+/// files that sit beside a process skill's.
+fn skill_files(dir: &Path) -> Vec<(PathBuf, String)> {
+    TEXTS
+        .iter()
+        .chain(PROCESS.iter())
+        .map(|t| (dir.join(t.name).join("SKILL.md"), t.source.to_owned()))
+        .chain(
+            EXTRAS
+                .iter()
+                .map(|(skill, file, text)| (dir.join(skill).join(file), (*text).to_owned())),
+        )
+        .collect()
+}
+
+/// The kinds set up in SCOPE (HOME, BIN as a setup's): the ones whose servers file holds drgnx's search server.
+pub fn kinds_set_up(home: &Path, scope: &Scope, bin: &Path) -> villa::Result<Vec<Kind>> {
+    let mut out = Vec::new();
+    for kind in [Kind::Claude, Kind::Opencode, Kind::Zed] {
+        let s = Setup {
+            kind,
+            scope: scope.clone(),
+            home: home.to_path_buf(),
+            bin: bin.to_path_buf(),
+            code: Vec::new(),
+        };
+        if serves(&s)? {
+            out.push(kind);
+        }
+    }
+    Ok(out)
 }
 
 /// Whether S's kind is set up in its scope: drgnx's search server is in the kind's servers file.
@@ -339,22 +401,8 @@ fn skills_block() -> String {
         "{SERVED} A shell hook refuses a grep, sed or cat lookup that one of these tools answers better, and names the \
 call to make instead.\n\nBefore a lookup, an edit, a wait or a design, read the skill that fits:\n\n"
     );
-    for t in TEXTS {
+    for t in TEXTS.iter().chain(PROCESS) {
         s.push_str(&format!("- `{}`: {}\n", t.name, t.description()));
-    }
-    s
-}
-
-/// The shared block: the texts themselves, since Zed has no skills and opencode reads `AGENTS.md` anyway.
-fn bodies_block() -> String {
-    let mut s = format!(
-        "{SERVED} Where the agent has a shell hook (opencode's), it refuses a grep, sed or cat lookup that one of these \
-tools answers better, and names the call to make instead.\n"
-    );
-    for t in TEXTS {
-        s.push('\n');
-        s.push_str(t.body().trim());
-        s.push('\n');
     }
     s
 }
@@ -732,8 +780,9 @@ pub fn plan_remove(s: &Setup) -> villa::Result<Vec<Change>> {
         }
     }
 
+    let kept = s.files_kept_by_the_other()?;
     for ((p, _), old) in w.files.iter().zip(&files_old) {
-        if old.is_some() {
+        if old.is_some() && !kept.contains(p) {
             let name = p
                 .file_name()
                 .map(|n| n.to_string_lossy())

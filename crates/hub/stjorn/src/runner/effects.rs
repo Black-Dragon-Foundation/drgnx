@@ -792,11 +792,10 @@ async fn own_of_plan(
             .map_err(fail)?;
         return Ok(true);
     };
-    let ext = c
-        .sid
-        .as_deref()
-        .filter(|s| crate::outside::is_ext(s))
-        .map(str::to_owned);
+    let ext = match c.sid.as_deref().filter(|s| crate::outside::is_ext(s)) {
+        Some(sid) => Some(crate::outside::ownership_of(f, sid).await?),
+        None => None,
+    };
     let (plan, scope) = (plan.as_str().to_owned(), scope.clone());
     let numbers: Vec<String> = p
         .tasks
@@ -812,14 +811,14 @@ async fn own_of_plan(
                 return Err(CoordError::Refused(format!("no plan {plan}")));
             };
             scope.allows_ent(conn, &e)?;
-            let Some(actor) = ext else { return Ok(true) };
+            let Some(me) = ext else { return Ok(true) };
             let mut ns = vec![e.n];
             for n in &numbers {
                 if let Some(t) = task_by_number(conn, e.n, n)? {
                     ns.push(t.n);
                 }
             }
-            crate::outside::own_record(conn, &ns, &actor)
+            crate::outside::own_record(conn, &ns, &me)
         })
         .await
         .map_err(fail)

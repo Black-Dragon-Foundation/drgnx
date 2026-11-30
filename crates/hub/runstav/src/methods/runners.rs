@@ -495,6 +495,24 @@ pub enum CheckRole {
     Gate,
 }
 
+/// How one test row ended (`pass`, `fail`, `skip`, or `crash`: its process died).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum TestVerdict {
+    Pass,
+    Fail,
+    Skip,
+    Crash,
+}
+
+/// One test of a stage, by name: what a process gate reads (a red row ran and failed).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestRow {
+    pub name: String,
+    pub verdict: TestVerdict,
+}
+
 /// One stage's end, as `runners/check-ended` carries it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -513,6 +531,18 @@ pub struct StageEnded {
     /// Its log's path on the hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// Each test it ran, by name and verdict (a gate's red and green are read from these).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<TestRow>,
+    /// The command it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The selector of a filtered run (`STAGE=SELECTOR`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// The hash of the names of the tests it listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_set: Option<String>,
 }
 
 /// A finished check, once its rows are final in `runtime.db` (the event `runners/check-ended`; in process,

@@ -96,11 +96,19 @@ pub(crate) fn always_never(a: Action) -> bool {
     )
 }
 
-/// The rows an outside agent (Claude Code, Codex… that the user bound: `crate::bindings`) never gets, whatever any
-/// layer says (MP-2): the design's never-rows (a task done, a push), whatever starts work or spends (jobs stay
-/// drgnx's), `settings.change` (so an agent cannot widen its own rights), the rows no one gets, and acceptance (an
-/// outside agent never accepts a stream and never changes a level).
-pub const OUTSIDE_NEVER: [Action; 17] = [
+/// The rows no agent gets, an outside one included, whatever any layer says: the rows no one gets and the acceptance
+/// level (only the user changes it).  An outside agent has no other never-row: the rest are
+/// [`OUTSIDE_ASK_AT_MOST`].
+pub const OUTSIDE_NEVER: [Action; 3] = [
+    Action::Unsandboxed,
+    Action::UserPrivate,
+    Action::AcceptLevelChange,
+];
+
+/// The rows that are at most Ask for an outside agent, whatever it did (an Allow reads as Ask, its limit kept; a Never
+/// stays Never): the design's never-rows for a hub agent (a task done, a push, a merge), whatever starts work or spends,
+/// `settings.change` and the debug probes.  An ask is a card, never a prompt in a daemon path.
+pub const OUTSIDE_ASK_AT_MOST: [Action; 18] = [
     Action::TaskDone,
     Action::PushCi,
     Action::PushMain,
@@ -114,35 +122,42 @@ pub const OUTSIDE_NEVER: [Action; 17] = [
     Action::JobKeys,
     Action::Machines,
     Action::SettingsChange,
-    Action::Unsandboxed,
-    Action::UserPrivate,
     Action::StreamAccept,
-    Action::AcceptLevelChange,
+    Action::DebugProbe,
+    Action::DebugFork,
+    Action::DebugLiveEval,
+    Action::DebugDrive,
 ];
 
-/// The rows that are at most Ask for an outside agent on a record it did not create (MP-2): an Allow reads as Ask.
-pub const OUTSIDE_ASK_AT_MOST: [Action; 1] = [Action::GraphChange];
+/// The rows that are at most Ask for an outside agent only on a record it did not create (its binding's agents did not
+/// make it): on a record of its own binding the matrix's cell stands.
+pub const OUTSIDE_ASK_ON_OTHERS: [Action; 1] = [Action::GraphChange];
 
-/// An outside agent's cells: E with every [`OUTSIDE_NEVER`] row Never, and, on a record it did not create
-/// (`!own_record`), every [`OUTSIDE_ASK_AT_MOST`] row at most Ask (an Allow becomes Ask with its limit kept; Never
-/// stays Never).
+/// An outside agent's cells: E with every [`OUTSIDE_NEVER`] row Never, every [`OUTSIDE_ASK_AT_MOST`] row at most Ask,
+/// and, on a record not made under its binding (`!own_record`), every [`OUTSIDE_ASK_ON_OTHERS`] row at most Ask.
 pub fn outside_effective(e: &Effective, own_record: bool) -> Effective {
     let mut out = e.clone();
     for a in OUTSIDE_NEVER {
         out.cells.insert(a, NEVER);
     }
+    let ask = |out: &mut Effective, a: Action| {
+        let c = out.cell(a);
+        if c.verdict == Verdict::Allow {
+            out.cells.insert(
+                a,
+                Cell {
+                    verdict: Verdict::Ask,
+                    limit: c.limit,
+                },
+            );
+        }
+    };
+    for a in OUTSIDE_ASK_AT_MOST {
+        ask(&mut out, a);
+    }
     if !own_record {
-        for a in OUTSIDE_ASK_AT_MOST {
-            let c = out.cell(a);
-            if c.verdict == Verdict::Allow {
-                out.cells.insert(
-                    a,
-                    Cell {
-                        verdict: Verdict::Ask,
-                        limit: c.limit,
-                    },
-                );
-            }
+        for a in OUTSIDE_ASK_ON_OTHERS {
+            ask(&mut out, a);
         }
     }
     out

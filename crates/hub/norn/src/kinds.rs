@@ -87,6 +87,14 @@ pub const ENTITY_KINDS: &[&str] = &[
     "source",
     "research",
     "finding",
+    // work tracking §5.13: the loop as records. A `dispatch` sends a task to an implementer's session with its model
+    // tier and fix round, an `impl_report` is that implementer's report, a `review_package` is what a reviewer is
+    // given (the diff, the brief, the runs and the test-file edits), a `review_finding` is one thing the review found
+    // (`crate::lifecycle::finding`)
+    "dispatch",
+    "impl_report",
+    "review_package",
+    "review_finding",
 ];
 
 const ANY: &[&str] = &["*"];
@@ -211,6 +219,11 @@ pub const LINKS: &[LinkKind] = &[
     link("found_in", &["finding"], &["research"], false),
     link("recap_of", &["recap"], TASK, false),
     link("dead_end_of", &["dead_end"], TASK, false),
+    // the loop's records belong to a task (§5.13)
+    link("dispatch_of", &["dispatch"], TASK, false),
+    link("impl_report_of", &["impl_report"], TASK, false),
+    link("package_of", &["review_package"], TASK, false),
+    link("finding_of", &["review_finding"], TASK, false),
 ];
 
 /// Whether KIND is one of [`ENTITY_KINDS`].
@@ -291,7 +304,11 @@ mod tests {
                 "entity",
                 "source",
                 "research",
-                "finding"
+                "finding",
+                "dispatch",
+                "impl_report",
+                "review_package",
+                "review_finding"
             ]
         );
         let rows: Vec<(&str, Vec<&str>, Vec<&str>, bool)> = LINKS
@@ -413,6 +430,10 @@ mod tests {
             ("found_in", vec!["finding"], vec!["research"], false),
             ("recap_of", vec!["recap"], vec!["task"], false),
             ("dead_end_of", vec!["dead_end"], vec!["task"], false),
+            ("dispatch_of", vec!["dispatch"], vec!["task"], false),
+            ("impl_report_of", vec!["impl_report"], vec!["task"], false),
+            ("package_of", vec!["review_package"], vec!["task"], false),
+            ("finding_of", vec!["review_finding"], vec!["task"], false),
         ];
         assert_eq!(rows, expect);
         // Every named end is an entity kind, and only the two readiness links affect ready.

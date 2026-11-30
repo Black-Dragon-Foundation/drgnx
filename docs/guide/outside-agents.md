@@ -27,6 +27,9 @@ ratatoskr outside unbind binding:claude-0123456789ab
   repository cannot be bound.
 - `--role` is a column of the permissions matrix: `worker` (the usual choice), `manager` or `chat`. A chat never
   changes anything.
+- `--kind any` binds every outside agent of the project, whatever kind its bridge says (`ratatoskr outside bind --kind
+  any --root DIR --role worker`; its id is `binding:any-…`). A binding for one kind wins over the `any` binding of the
+  same project for that kind. No bridge has the kind `any`.
 - A binding is yours alone: no agent can write one, and one an agent's change touched no longer counts.
 - An unbind applies at the agent's next call; it does not need to restart.
 - `--json` prints the answer as JSON.
@@ -41,8 +44,13 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   another change and asks again; so does the same call after the window or after it went through once. Your no
   refuses that call for the same window, so a no given by mistake is undone by waiting: after the window the
   agent's retry makes a new card you can answer again.
-- It never marks a task done (unless you gave it a `status.done` write grant, below), approves a record, pushes,
-  merges, starts or steers agents, or spends, whatever the matrix says for its role.
+- Marking a task done, approving a record, pushing, merging, starting or steering agents, spending, changing a setting
+  and the debugger's probes are an Ask for it at most (a card), whatever the matrix says for its role: an Allow in any
+  layer reads as an Ask, and a Never stays a Never. Only the acceptance level and the rows no agent gets stay Never.
+  It claims a task with `claim_task` (a card, like any change to a task it did not make) unless a task of the same
+  wave that is claimed or dispatched owns a path it owns.
+- A bridge started with `--tier core|process|full` serves fewer or more tools (`process` is the default): `core` is
+  the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop.
 - It never changes a setting by itself. Its `settings_change` makes a card ("ext:claude:… asks to set fill-column to
   100") with the setting, the old and new value, the scope and its reason; nothing changes until you answer with
   `ratatoskr card settle CARD once` (the change goes to the editor as the agent's, which you can undo) or `refuse`.
@@ -143,6 +151,8 @@ ratatoskr graph settings only-user-closes on          # "only I close my tasks" 
   call, so a bridge started elsewhere, or one that moved, gets no rights and is told both folders. On other systems
   the folder is taken as the bridge names it. The kind (`--kind`) is the bridge's word: drgnx cannot check it, so a
   program running as you could start a bridge as another kind in a bound folder.
-- "Its own" records are those made by the same agent process; a new Claude Code session is a new process, so
-  yesterday's plans count as another's.
+- "Its own" records are those made under the same binding: by any outside agent that acts under that binding, whatever
+  its process, session or kind. A new Claude Code session counts as the same agent as yesterday's, and a record of
+  yours, of a drgnx agent or of an agent under another binding is another's. Messages, reports and history keep each
+  process's own `ext:` identity. An agent whose id is its pid alone (the system gave no start time) owns nothing.
 - Two MCP connections from one agent process share one identity; the folder of the latest one counts.

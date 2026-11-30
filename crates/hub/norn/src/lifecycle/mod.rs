@@ -10,10 +10,12 @@
 //!   fires the bound as an event.
 
 pub mod card;
+pub mod finding;
 pub mod flake;
 pub mod grant;
 pub mod lane;
 pub mod merge;
+pub mod stage;
 pub mod task;
 pub mod validity;
 
@@ -216,6 +218,10 @@ pub enum Refused {
     ParentClosed { parent: String },
     /// The row cannot be read.
     Corrupt(Corrupt),
+    /// A stage is left only when its gate is met: the gate that is not.
+    Gate(stage::GateName),
+    /// A process write the rules refuse (a dispatch, a claim).
+    Process(stage::ProcessWhy),
     /// The store failed.
     Store(WriteError),
 }
@@ -251,6 +257,12 @@ impl fmt::Display for Refused {
                 "{} {} cannot be read (status {:?}: {})",
                 c.kind, c.id, c.word, c.why
             ),
+            Refused::Gate(g) => write!(
+                f,
+                "the gate `{}` is not met: the hub records it from the harness's own runs, never from a report",
+                g.word()
+            ),
+            Refused::Process(why) => f.write_str(&why.text()),
             Refused::Store(e) => write!(f, "{e}"),
         }
     }

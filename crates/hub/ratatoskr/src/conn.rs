@@ -223,7 +223,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
     let rest = std::io::Cursor::new(reader.buf.to_vec());
     front
         .mcp
-        .serve_outside(a.who, a.guard, rest.chain(r), w)
+        .serve_outside(a.who, a.guard, a.tier, rest.chain(r), w)
         .await;
 }
 

@@ -97,12 +97,13 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// `report_edit` took `claim` (work tracking, Tasks 0, 5 and 7: 124 bytes); 17,945 when `task_write`'s link took
 /// `wait` (work tracking, Task 8: 135 bytes); 18,071 when `graph_read` took `op=overlap` (Task 13: 126 bytes); 18,622
 /// when `report_edit` took `tool` (listed as a string) and the sources of `record_decision` and the notes took the
-/// user's words (Tasks 16 and 17: 551 bytes, measured in run wt-w3-mut).
-const BUDGET_BYTES: usize = 18_622;
+/// user's words (Tasks 16 and 17: 551 bytes, measured in run wt-w3-mut); 18,900 when `report_test` took `run` and
+/// `plan_write` took `spec` (Wave 5: 187 bytes over; the gate measured 18,809).
+const BUDGET_BYTES: usize = 18_900;
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
 /// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7);
 /// 10,489 when `report_edit` took `tool` and the sources the user's words (Tasks 16 and 17: 318 bytes, measured).
-const BUDGET_BYTES_16: usize = 10_489;
+const BUDGET_BYTES_16: usize = 10_700; // 10,676 measured (10,489 before `report_test` took `run`, Wave 5)
 /// The four job tools (agent system part 1, Task 15) on top of the 18; the whole list stays under 40,000 bytes.
 const BUDGET_JOBS: usize = 6_000;
 /// The three tools the rest of part 1 added for every worker (Task 21): `report_submit`, `plan_read`, `plan_write`.
@@ -112,7 +113,7 @@ const BUDGET_JOBS: usize = 6_000;
 /// a new plan's view file, `path` (182 bytes with its description); 6,868 since every session also gets
 /// `records_read` and `records_write` (norn outside agents, Task 11: 2,420 bytes, their schemas the record methods').; 6,920 since a plan task takes a
 /// status `reason` (user doors, Task 3b: 20 bytes, no description).
-const BUDGET_PART1: usize = 6_950;
+const BUDGET_PART1: usize = 7_200; // 7,085 measured since `plan_write` names its spec (Wave 5)
 /// `extensions_suggest`, which every agent has (the Extensions view: an agent suggests, the user installs).
 const BUDGET_EXTENSIONS: usize = 800;
 /// `huddle_reply`, which every agent has (a huddle's position).
@@ -140,8 +141,10 @@ const _: () = assert!(
 /// 7,559 since `lane_read`, `lane_write` and `flake_read` did (Tasks 14 and 15: 1,476 bytes more); 8,069 since the
 /// lifecycles (w5: `queue_write`'s `repo`, `lane_write`'s states and `reason`, 510 bytes more); 17,500 since the
 /// memory and research tools joined it (work tracking, Wave 4: nine write tools and the recall tools; the gate
-/// measured 17,229 bytes, in the line `the outside tools: N bytes`).
-const BUDGET_OUTSIDE: usize = 17_500;
+/// measured 17,229 bytes, in the line `the outside tools: N bytes`); 21,500 since the loop tools joined it (Wave 5:
+/// `work_next`, `dispatch`, `impl_report`, `review_finding_add`, `review_done` and `ruling_add`; the gate measured
+/// 20,853 bytes).
+const BUDGET_OUTSIDE: usize = 21_500;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",

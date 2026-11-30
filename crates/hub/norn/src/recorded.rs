@@ -12,7 +12,15 @@ use urdr::graph::{Tx, WriteError, link};
 
 /// The kinds that have a lifecycle writer of their own.
 const LIFECYCLE: &[&str] = &[
-    "task", "plan", "lane", "grant", "memory", "source", "finding", "entity",
+    "task",
+    "plan",
+    "lane",
+    "grant",
+    "memory",
+    "source",
+    "finding",
+    "entity",
+    "review_finding",
 ];
 
 fn refused(t: impl Into<String>) -> WriteError {

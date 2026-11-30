@@ -30,7 +30,7 @@ use std::path::Path;
 
 /// The number of the step that makes the tables below. The general tables (outbox, version, req) are the three steps
 /// after it, so a file is of this schema at `SCHEMA_VERSION + 3`; a file of another number is deleted.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// The schema, as data: the whole of runtime.db.
 pub const SCHEMA: &str = "\
@@ -94,7 +94,8 @@ create table attempt(job text not null, n integer not null, body text not null, 
 create table job_units(job text primary key, body text not null); \
 create table job_presence(machine text not null, key text not null, role text not null, \
  primary key (machine, key, role)); \
-create table job_tests(job text primary key, ran integer not null, failed integer not null); \
+create table job_tests(job text primary key, ran integer not null, failed integer not null, \
+ rows text not null default '[]'); \
 create table job_check(id text primary key, seq integer not null, rec text not null, \
  ended text); \
 create table runner_health(name text primary key, body text not null); \

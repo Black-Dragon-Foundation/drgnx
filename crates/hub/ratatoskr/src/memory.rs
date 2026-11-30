@@ -76,6 +76,9 @@ impl Search for HrafnSearch {
     }
 }
 
+#[cfg(test)]
+mod wiring_tests;
+
 /// The project scope a folder stands for: the name of the repository folder around it (none: the org's memories only).
 fn scope_of(home: &Option<PathBuf>) -> Option<String> {
     let home = home.as_deref()?;

@@ -1,0 +1,32 @@
+{"scenario": "work/any-binding-owns-per-binding", "requires": ["v1"], "doc": "An any binding binds every kind of the project, and a record is own per binding: bridge A (kind claude) writes a plan, bridge B (kind codex, another process) changes it with no card; a plan of the user still asks a card and stays as it was."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=rel/0.1.0 init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m base"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "outside/bind", "params": {"kind": "any", "root": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"kind": "any", "role": "worker"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "tasks/write", "params": {"op": "create", "title": "registers the project", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$any"}}}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'project' order by n", "rows": [["$capture:pa"]]}
+{"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
+{"do": "spawn_conn", "conn": "a", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/work"], "cwd": "$ROOT/work", "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "plan_write", "arguments": {"title": "Mine", "project": "$pa", "path": "docs/plans/org/mine.md", "tasks": [{"number": "1", "title": "one"}]}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "$any"}]}}, "within_ms": 10000}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'plan' order by n", "rows": [["$capture:plan"]]}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "codex", "--cwd", "$ROOT/work"], "cwd": "$ROOT/work", "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "plan_write", "arguments": {"plan": "$plan", "tasks": [{"number": "1", "title": "one, by B"}]}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "$any"}]}}, "within_ms": 10000}
+{"do": "sql_expect", "sql": "select title from entity where kind = 'task' and title like '%by B%'", "rows": [["1 one, by B"]]}
+{"do": "sql_expect", "sql": "select count(*) from card where kind = 'matrix'", "rows": [[0]]}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "plans/write", "params": {"project": "$pa", "title": "The user's", "path": "docs/plans/org/users.md", "tasks": [{"number": "1", "title": "the user's one"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"plan": "$capture:users"}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "plan_write", "arguments": {"plan": "$users", "tasks": [{"number": "1", "title": "changed by B"}]}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["asks the user first"]}}], "isError": true}}, "within_ms": 10000}
+{"do": "sql_expect", "sql": "select count(*) from card where kind = 'matrix'", "rows": [[1]]}
+{"do": "sql_expect", "sql": "select title from entity where kind = 'task' and title like '%the user%'", "rows": [["1 the user's one"]]}

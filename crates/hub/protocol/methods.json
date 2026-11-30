@@ -4064,10 +4064,24 @@
             "additionalProperties": false,
             "description": "One stage's end, as `runners/check-ended` carries it.",
             "properties": {
+              "command": {
+                "description": "The command it ran.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "ended": {
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "filter": {
+                "description": "The selector of a filtered run (`STAGE=SELECTOR`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "job": {
                 "type": "string"
@@ -4083,6 +4097,13 @@
                 "description": "Where it ran (`local` or a runner's name); empty when it never started.",
                 "type": "string"
               },
+              "rows": {
+                "description": "Each test it ran, by name and verdict (a gate's red and green are read from these).",
+                "items": {
+                  "$ref": "#/$defs/TestRow"
+                },
+                "type": "array"
+              },
               "stage": {
                 "type": "string"
               },
@@ -4091,6 +4112,13 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "test_set": {
+                "description": "The hash of the names of the tests it listed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "tests": {
                 "description": "`(ran, failed)` rows its parser counted; none: the stage has no rows.",
@@ -4126,6 +4154,33 @@
               "ended"
             ],
             "type": "object"
+          },
+          "TestRow": {
+            "additionalProperties": false,
+            "description": "One test of a stage, by name: what a process gate reads (a red row ran and failed).",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "verdict": {
+                "$ref": "#/$defs/TestVerdict"
+              }
+            },
+            "required": [
+              "name",
+              "verdict"
+            ],
+            "type": "object"
+          },
+          "TestVerdict": {
+            "description": "How one test row ended (`pass`, `fail`, `skip`, or `crash`: its process died).",
+            "enum": [
+              "pass",
+              "fail",
+              "skip",
+              "crash"
+            ],
+            "type": "string"
           },
           "Verdict": {
             "description": "How a check, a stage or a job ended, in four words: the other lines (merge gates, urdr's records) read nothing finer.\n`fail` is the code's: a red. `infra` is the machine's: no result.",
@@ -31028,10 +31083,24 @@
             "additionalProperties": false,
             "description": "One stage's end, as `runners/check-ended` carries it.",
             "properties": {
+              "command": {
+                "description": "The command it ran.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "ended": {
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "filter": {
+                "description": "The selector of a filtered run (`STAGE=SELECTOR`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "job": {
                 "type": "string"
@@ -31047,6 +31116,13 @@
                 "description": "Where it ran (`local` or a runner's name); empty when it never started.",
                 "type": "string"
               },
+              "rows": {
+                "description": "Each test it ran, by name and verdict (a gate's red and green are read from these).",
+                "items": {
+                  "$ref": "#/$defs/TestRow"
+                },
+                "type": "array"
+              },
               "stage": {
                 "type": "string"
               },
@@ -31055,6 +31131,13 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "test_set": {
+                "description": "The hash of the names of the tests it listed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "tests": {
                 "description": "`(ran, failed)` rows its parser counted; none: the stage has no rows.",
@@ -31125,6 +31208,33 @@
               "state"
             ],
             "type": "object"
+          },
+          "TestRow": {
+            "additionalProperties": false,
+            "description": "One test of a stage, by name: what a process gate reads (a red row ran and failed).",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "verdict": {
+                "$ref": "#/$defs/TestVerdict"
+              }
+            },
+            "required": [
+              "name",
+              "verdict"
+            ],
+            "type": "object"
+          },
+          "TestVerdict": {
+            "description": "How one test row ended (`pass`, `fail`, `skip`, or `crash`: its process died).",
+            "enum": [
+              "pass",
+              "fail",
+              "skip",
+              "crash"
+            ],
+            "type": "string"
           },
           "Verdict": {
             "description": "How a check, a stage or a job ended, in four words: the other lines (merge gates, urdr's records) read nothing finer.\n`fail` is the code's: a red. `infra` is the machine's: no result.",
@@ -33275,12 +33385,43 @@
             "maxLength": 32,
             "pattern": "^[a-z0-9][a-z0-9_-]*$",
             "type": "string"
+          },
+          "ToolTier": {
+            "description": "How many of the outside tools a bridge serves (`mcp-bridge --tier`): the tool list's size is the agent's context.",
+            "oneOf": [
+              {
+                "const": "core",
+                "description": "The reads, the notes and the reports.",
+                "type": "string"
+              },
+              {
+                "const": "process",
+                "description": "Core and the process tools: the plans, the records, the loop, the queue, the memory and the research.",
+                "type": "string"
+              },
+              {
+                "const": "full",
+                "description": "Every tool the agent's role gets.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "kind": {
             "$ref": "#/$defs/AgentKind"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ToolTier"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tier of the tool list; `process` when left out."
           }
         },
         "required": [
@@ -36458,6 +36599,14 @@
             ]
           },
           "project": {
+            "maxLength": 4352,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "spec": {
+            "description": "The spec a new plan derives from: it must be approved (a draft spec is refused, naming the gate).",
             "maxLength": 4352,
             "type": [
               "string",

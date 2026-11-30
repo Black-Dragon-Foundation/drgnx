@@ -858,6 +858,9 @@ struct ReportTestArgs {
     failed: Option<u64>,
     /// One line
     summary: Option<String>,
+    /// The id of the run record these tests are of (the hub's own record of a check): without it, this is only
+    /// your claim, and no gate reads it
+    run: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -894,6 +897,25 @@ async fn report_test(
     if let Some(held) = coord.held_report(me, who.job()).await {
         return Ok(held);
     }
+    // a run named must be the hub's own record; without one the report is only a claim
+    let run = match line(args.run.as_deref(), 200) {
+        Some(run) => {
+            let id = run.clone();
+            let known = coord
+                .db()
+                .read(move |c| {
+                    Ok(urdr::graph::entity::by_id(c, &id)?
+                        .is_some_and(|e| e.kind == "run" && e.retired_tx.is_none()))
+                })
+                .await
+                .map_err(err)?;
+            if !known {
+                return Err(format!("no such run: {run}"));
+            }
+            Some(run)
+        }
+        None => None,
+    };
     let Some(command) = line(Some(args.command.as_str()), 200) else {
         return Err("command is required: the test command you ran".into());
     };
@@ -911,6 +933,10 @@ async fn report_test(
     }
     if let Some(f) = args.failed {
         data["failed"] = json!(f);
+    }
+    match &run {
+        Some(run) => data["run"] = json!(run),
+        None => data["claim"] = json!(true),
     }
     let e = Event {
         at: coord.now(),
@@ -1074,6 +1100,9 @@ async fn ask_user(coord: &Coord, who: &Identity, args: AskUserArgs) -> Result<St
         }
     })
 }
+
+#[cfg(test)]
+mod claim_tests;
 
 #[cfg(test)]
 mod tests {

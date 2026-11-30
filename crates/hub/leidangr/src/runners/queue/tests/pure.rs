@@ -1026,6 +1026,8 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
             stages: vec![super::super::checks::StageRec {
                 stage: "test".into(),
                 job: "x1".into(),
+                command: None,
+                filter: None,
             }],
             artifacts: vec![],
         },

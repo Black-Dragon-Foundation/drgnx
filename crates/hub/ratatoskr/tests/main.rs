@@ -34,6 +34,7 @@ mod search_tei_support;
 mod search_tools;
 mod server;
 mod session_life;
+mod skills;
 mod support;
 mod wheel;
 

@@ -28,7 +28,7 @@ use crate::front::Front;
 use crate::hello::Session;
 use crate::peer;
 use mimir::{Limits, ServerInfo, Tool};
-use norn::tools::{Coord, Ctx, Identity};
+use norn::tools::{Coord, Ctx, Identity, ToolTier};
 use runstav::methods::hub::McpStatus;
 use runstav::methods::mcp::{SessionAnswer, SessionParams};
 use runstav::paths::{self, Env};
@@ -280,8 +280,8 @@ pub struct Sessions {
     tools: Arc<Coord>,
     /// Every tool: an unbound outside bridge's.
     list: ToolList,
-    /// A bound outside bridge's: every tool and the plan and record tools (`norn::tools::outside_tool_names`).
-    outside_list: ToolList,
+    /// A bound outside bridge's, by its tier (core, process, full): `norn::tools::tools_for_tier`.
+    outside_lists: [ToolList; 3],
     /// A session's, made when first served, by [`set_index`]: with or without the tracker tools, and the debugger's.
     by_sets: [OnceLock<ToolList>; 4],
     store: OnceLock<Store>,
@@ -673,12 +673,17 @@ async fn accept<C, F, Fut>(
 
 impl Sessions {
     /// No session yet, and none until [`Sessions::open_store`] gives it `runtime.db`.
-    pub fn new(uid: u32, tools: Arc<Coord>, list: ToolList, outside_list: ToolList) -> Sessions {
+    pub fn new(
+        uid: u32,
+        tools: Arc<Coord>,
+        list: ToolList,
+        outside_lists: [ToolList; 3],
+    ) -> Sessions {
         Sessions {
             uid,
             tools,
             list,
-            outside_list,
+            outside_lists,
             by_sets: Default::default(),
             store: OnceLock::new(),
             live: Mutex::new(BTreeMap::new()),
@@ -1399,6 +1404,7 @@ impl Sessions {
         &self,
         who: Identity,
         bound: Option<crate::outside::BoundGuard>,
+        tier: ToolTier,
         r: R,
         w: W,
     ) where
@@ -1409,7 +1415,7 @@ impl Sessions {
         let _bound = bound;
         let id = who.id().unwrap_or_default().to_owned();
         tracing::info!(identity = id, "an outside agent's bridge attached");
-        let list = self.outside_list_for(&who);
+        let list = self.outside_list_at(&who, tier);
         let ctx: Arc<Ctx> = Arc::new((self.tools.clone(), who));
         let serve = mimir::serve(ctx, list, ServerInfo::default(), r, w, Limits::default());
         tokio::select! {
@@ -1422,9 +1428,20 @@ impl Sessions {
 
     /// The tools an outside bridge WHO is served: a bound one's (its role as read at `mcp/attach`) has the plan and
     /// record tools; the hub reads the binding again at each of their calls.
+    #[cfg(test)]
     pub(crate) fn outside_list_for(&self, who: &Identity) -> ToolList {
+        self.outside_list_at(who, ToolTier::Process)
+    }
+
+    /// [`Sessions::outside_list_for`] at the tier the bridge asked for (`mcp-bridge --tier`).
+    pub(crate) fn outside_list_at(&self, who: &Identity, tier: ToolTier) -> ToolList {
         if who.outside_role().is_some() {
-            self.outside_list.clone()
+            let at = match tier {
+                ToolTier::Core => 0,
+                ToolTier::Process => 1,
+                ToolTier::Full => 2,
+            };
+            self.outside_lists[at].clone()
         } else {
             self.list.clone()
         }
