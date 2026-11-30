@@ -20,7 +20,7 @@
 //!   norn's (the `project` entities of work.db): runtime.db has no table of it.
 //! - the job store (`leidangr::runners::job`): `job` (one row per job: its phase's word, when it ended, and the whole job as
 //!   JSON: its only truth), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_artifact` (one row
-//!   per key and role), `job_unit_pass` and `job_listing` (views written in the transaction that ends a job),
+//!   per project, key and role), `job_unit_pass` and `job_listing` (views written in the transaction that ends a job),
 //!   `job_presence`, `job_tests`, `job_check`, `runner_health`, `runner_allow`, `local_feature`; `graph_event` (the resource graph's edges,
 //!   pruned at 14 days) and the general outbox (data-flow design §8.1), the `version` counters (one row per store of the
 //!   file, §8.5) and `req`, the kept outcomes of `(actor, req)` commands for the stores that have no table of their own
@@ -30,7 +30,7 @@ use std::path::Path;
 
 /// The number of the step that makes the tables below. The general tables (outbox, version, req) are the three steps
 /// after it, so a file is of this schema at `SCHEMA_VERSION + 3`; a file of another number is deleted.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// The schema, as data: the whole of runtime.db.
 pub const SCHEMA: &str = "\
@@ -84,16 +84,16 @@ create table job(id text primary key, phase text not null, ended_at integer, due
  rev integer not null default 0, body text not null); \
 create index job_phase on job(phase, ended_at); \
 create index job_due on job(due_at); \
-create table job_artifact(key text not null, role text not null, builder text not null, \
- body text not null, primary key(key, role)); \
+create table job_artifact(project text not null, key text not null, role text not null, \
+ builder text not null, body text not null, primary key(project, key, role)); \
 create table job_event(id integer primary key, job text not null, at integer not null, \
  phase text not null); \
 create index job_event_job on job_event(job, id); \
 create table job_input(job text primary key, body text not null); \
 create table attempt(job text not null, n integer not null, body text not null, primary key(job, n)); \
 create table job_units(job text primary key, body text not null); \
-create table job_presence(machine text not null, key text not null, role text not null, \
- primary key (machine, key, role)); \
+create table job_presence(machine text not null, project text not null, key text not null, \
+ role text not null, primary key (machine, project, key, role)); \
 create table job_tests(job text primary key, ran integer not null, failed integer not null, \
  rows text not null default '[]'); \
 create table job_check(id text primary key, seq integer not null, rec text not null, \

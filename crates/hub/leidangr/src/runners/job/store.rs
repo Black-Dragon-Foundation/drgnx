@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 
-/// An artifact's row, one per key and role: what it is, the job that builds it, where it was evicted, its pins and
-/// when it was last used. Where it is comes from its builder's phase ([`Store::artifact`]): nothing else says it.
+/// An artifact's row, one per project, key and role (one key in two projects is two artifacts): what it is, the job that
+/// builds it, its pins and when it was last used. Where it is comes from the runners' presence and its builder's phase
+/// ([`Store::artifact`]): nothing else says it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ArtifactRow {
     pub key: String,
@@ -815,32 +816,39 @@ impl Store {
     pub fn put_artifact(&mut self, row: &ArtifactRow) -> villa::Result<()> {
         self.c
             .execute(
-                "insert or replace into job_artifact(key, role, builder, body) values (?1, ?2, ?3, ?4)",
-                (&row.key, row.role.name(), &row.builder, encode(row)?),
+                "insert or replace into job_artifact(project, key, role, builder, body) \
+                 values (?1, ?2, ?3, ?4, ?5)",
+                (
+                    &row.project,
+                    &row.key,
+                    row.role.name(),
+                    &row.builder,
+                    encode(row)?,
+                ),
             )
             .map_err(db)?;
         Ok(())
     }
 
     /// The row of PROJECT's artifact KEY in ROLE.
-    pub fn artifact_row(&self, _project: &str, key: &str, role: Role) -> Option<ArtifactRow> {
+    pub fn artifact_row(&self, project: &str, key: &str, role: Role) -> Option<ArtifactRow> {
         let body: String = self
             .c
             .query_row(
-                "select body from job_artifact where key = ?1 and role = ?2",
-                [key, role.name()],
+                "select body from job_artifact where project = ?1 and key = ?2 and role = ?3",
+                [project, key, role.name()],
                 |r| r.get(0),
             )
             .ok()?;
         decode(&body).ok()
     }
 
-    /// Every artifact's row, by key and role.
+    /// Every artifact's row, by project, key and role.
     pub fn artifact_rows(&self) -> Vec<ArtifactRow> {
         let read = || -> villa::Result<Vec<ArtifactRow>> {
             let mut st = self
                 .c
-                .prepare("select body from job_artifact order by key, role")
+                .prepare("select body from job_artifact order by project, key, role")
                 .map_err(db)?;
             let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
             rows.map(|r| decode(&r.map_err(db)?)).collect()

@@ -1,6 +1,10 @@
 //! The artifacts: which exist, where, and which job builds one. They are the job store's (`job_artifact`, one row per
-//! key and role): where an artifact is comes from its builder's phase ([`Store::artifact`]), and nothing here keeps a
-//! copy. These are the queue's rules over those rows, run under the queue's lock.
+//! project, key and role): where an artifact is comes from the runners' presence and its builder's phase
+//! ([`Store::artifact`]), and nothing here keeps a copy. These are the queue's rules over those rows, run under the
+//! queue's lock.
+//!
+//! - **Projects.** An artifact is its project's: a consumer finds, waits for or builds only its own project's, whatever
+//!   the key (the runner keeps `<project>@<role>@<kind>@<key>`). The build job's id names the project too.
 //!
 //! - **One build per key.** [`want`] answers from the store: present, building (the consumer waits through `needs`),
 //!   or create (the caller makes the job, and names it among the jobs entering until the store has it). Two consumers
@@ -41,8 +45,13 @@ pub fn short(key: &ArtifactKey) -> &str {
 
 /// The id of the job that builds PROJECT's KEY in ROLE: one per `(project, key, role)`, so a restart finds it again.
 /// Letters and digits only: a runner refuses any other job id (`serve`'s offer).
-pub fn job_id(_project: &ProjectId, key: &ArtifactKey, role: Role) -> JobId {
-    JobId(format!("art{}{}", short(key), role.name()))
+pub fn job_id(project: &ProjectId, key: &ArtifactKey, role: Role) -> JobId {
+    let p: String = project
+        .0
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    JobId(format!("art{}{}{p}", short(key), role.name()))
 }
 
 fn warn(e: &villa::Error) {

@@ -23,13 +23,13 @@ pub struct Holding {
 pub(super) fn hold(
     tx: &urdr::Connection,
     machine: &str,
-    _project: &str,
+    project: &str,
     key: &str,
     role: Role,
 ) -> villa::Result<()> {
     tx.execute(
-        "insert or ignore into job_presence(machine, key, role) values (?1, ?2, ?3)",
-        (machine, key, role.name()),
+        "insert or ignore into job_presence(machine, project, key, role) values (?1, ?2, ?3, ?4)",
+        (machine, project, key, role.name()),
     )
     .map_err(db)?;
     Ok(())
@@ -68,11 +68,11 @@ impl Store {
     }
 
     /// Runner MACHINE evicted artifact KEY of PROJECT (whichever role it holds it in): it holds it no more.
-    pub fn evict_on(&mut self, machine: &str, _project: &str, key: &str) -> villa::Result<()> {
+    pub fn evict_on(&mut self, machine: &str, project: &str, key: &str) -> villa::Result<()> {
         self.c
             .execute(
-                "delete from job_presence where machine = ?1 and key = ?2",
-                [machine, key],
+                "delete from job_presence where machine = ?1 and project = ?2 and key = ?3",
+                [machine, project, key],
             )
             .map_err(db)?;
         Ok(())
@@ -81,13 +81,13 @@ impl Store {
     /// Runner MACHINE evicted the register item ITEM (`forseti::artifact::item_id`): it holds that artifact no more. An
     /// id that is no artifact's changes nothing.
     pub fn evict_item(&mut self, machine: &str, item: &str) -> villa::Result<()> {
-        let Some((role, _project, key)) = forseti::artifact::parse_item_id(item) else {
+        let Some((role, project, key)) = forseti::artifact::parse_item_id(item) else {
             return Ok(());
         };
         self.c
             .execute(
-                "delete from job_presence where machine = ?1 and key = ?2 and role = ?3",
-                (machine, key.0.as_str(), role.name()),
+                "delete from job_presence where machine = ?1 and project = ?2 and key = ?3 and role = ?4",
+                (machine, project.as_str(), key.0.as_str(), role.name()),
             )
             .map_err(db)?;
         Ok(())
@@ -98,17 +98,24 @@ impl Store {
         let read = || -> villa::Result<Vec<Holding>> {
             let mut st = self
                 .c
-                .prepare("select key, role from job_presence where machine = ?1 order by key, role")
+                .prepare(
+                    "select project, key, role from job_presence where machine = ?1 \
+                     order by project, key, role",
+                )
                 .map_err(db)?;
             let rows = st
                 .query_map([machine], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
                 })
                 .map_err(db)?;
             rows.map(|r| {
-                let (key, role) = r.map_err(db)?;
+                let (project, key, role) = r.map_err(db)?;
                 Ok(Holding {
-                    project: String::new(),
+                    project,
                     key,
                     role: role_of(&role),
                 })
@@ -119,14 +126,16 @@ impl Store {
     }
 
     /// The machines that hold artifact KEY of PROJECT built in ROLE.
-    pub fn holders(&self, _project: &str, key: &str, role: Role) -> BTreeSet<String> {
+    pub fn holders(&self, project: &str, key: &str, role: Role) -> BTreeSet<String> {
         let read = || -> villa::Result<BTreeSet<String>> {
             let mut st = self
                 .c
-                .prepare("select machine from job_presence where key = ?1 and role = ?2")
+                .prepare(
+                    "select machine from job_presence where project = ?1 and key = ?2 and role = ?3",
+                )
                 .map_err(db)?;
             let rows = st
-                .query_map([key, role.name()], |r| r.get::<_, String>(0))
+                .query_map([project, key, role.name()], |r| r.get::<_, String>(0))
                 .map_err(db)?;
             rows.map(|r| r.map_err(db)).collect()
         };

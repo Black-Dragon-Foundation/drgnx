@@ -4690,9 +4690,11 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   (an entry, why a job was placed, an acceptance) was followed by nothing outward: the restart story holds. One fsync a
   start, where every commit at FULL made three (29 ms a start against 5). Test:
   `only_a_placing_commits_durably_and_before_its_effect` [D].
-- **Artifacts** (`job_artifact`): each key and role's row names its build job, where it was evicted, its pins and last
-  use. Where an artifact is is a view of its builder's phase: present where it passed (unless evicted there), building
-  while it lives, else absent. A job runs only where every artifact it uses is (`Store::hosts_of`, the intersection;
+- **Artifacts** (`job_artifact`): each project, key and role's row names its build job, its pins and last use. Where an
+  artifact is comes from the runners' presence (`job_presence`, keyed by machine, project, key and role: each runner's
+  `inventory` at hello, then its `committed` frames and evictions) and its builder's phase: present where a runner holds
+  it, building while its builder lives, else absent. One project's artifact never serves another project's job, whatever
+  its key. A job runs only where every artifact it uses is (`Store::hosts_of`, the intersection;
   the queue's placement reads the same rule).
 - **Checks** read the store too: a job of a stage's identity in flight is a live job of the store's with that pack
   identity and role (the oldest is joined), and a stage's row (verdict, machine, start, end, tests) is built from its
@@ -5927,21 +5929,24 @@ Events: `say-proposal {id, job, started}`, `say-message {id, text}` (agent-writt
 
 ## The artifact index (`runners::artifacts`) and the job pack (`runners::jobpack`)
 
-The artifacts are the job store's (`job_artifact`, migration 22: one row per `(key, role)` with the project, kind
-(`image` or `command`), use, size, the job that builds it, where it was evicted, pins and last use). Where one is comes
-from its builder's phase and nowhere else (`Store::artifact`): present where it passed, building while it lives, else
-absent. `artifacts::want` runs under the queue's lock, so the lookup and the claim are one step: a consumer submitted
+The artifacts are the job store's (`job_artifact`: one row per `(project, key, role)` with the kind (`image` or
+`command`), use, size, the job that builds it, pins and last use). The key is a pure content hash (also CI's image tag),
+so the project is part of the identity, as on the runner (`<project>@<role>@<kind>@<key>`): a consumer finds, waits for
+or builds only its own project's artifact. Where one is comes from the runners' presence and its builder's phase
+(`Store::artifact`): present where a runner holds it, building while its builder lives, else absent. `artifacts::want` runs under the queue's lock, so the lookup and the claim are one step: a consumer submitted
 with an artifact use gets `Present` (affinity: the runner that holds it lacks no bytes; its last use is now),
 `Building` (it needs that job: its builder lives, or was claimed and is entering the store) or `Create` (the row is
 claimed for the build job, which the queue makes from the use's `build` spec, and the consumer needs it). Two submits of
 one key make one job.
 
 - **Roles**: a gate consumer takes only a gate's build; an author consumer either, the gate's first (`job::serving`). An
-  artifact job takes its consumer's role.
+  artifact job takes its consumer's role and its consumer's project, always (the runner files the artifact under the
+  build's project).
 - **A build that fails or is cancelled** is absent at once and fails its consumers through `needs` as
   `infra: artifact KIND KEY12 failed (job J)`. A build the hub lost at a restart ends with it (the store's restart
   story), and a claim whose job never reached the store is claimed again by the next consumer. An artifact job's id is
-  fixed per `(key, role)`: entering it again clears its old end, so the rebuild's end is the one that counts.
+  fixed per `(project, key, role)` (`art<key12><role><project>`): entering it again clears its old end, so the
+  rebuild's end is the one that counts.
 - **Where a container job runs** is placement's decision alone (`Queue::no_podman_here`): a job whose
   `derived.container` is set (exec sets it from the request's container) never takes this machine without podman
   (`set_local_podman`, from exec's hooks at open); it goes to a runner (a proven one ran its canary in podman), or, when

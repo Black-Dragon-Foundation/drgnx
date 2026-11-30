@@ -16,8 +16,9 @@ pub use frame::{
 };
 
 /// The protocol's version. A hub and a runner of different versions don't talk: the hub copies its own bundle to
-/// the runner first, and the old binaries stay while their attempts run.
-pub const PROTO_VERSION: u32 = 1;
+/// the runner first, and the old binaries stay while their attempts run. 2: `inventory` and `committed` name each
+/// artifact's project.
+pub const PROTO_VERSION: u32 = 2;
 
 #[cfg(test)]
 mod tests {

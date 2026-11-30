@@ -31,8 +31,8 @@ fn holdings(items: &[DiskItem]) -> Vec<crate::proto::Held> {
         .iter()
         .filter(|i| i.kind == ItemKind::Artifact)
         .filter_map(|i| forseti::artifact::parse_item_id(&i.id))
-        .map(|(role, _project, key)| crate::proto::Held {
-            project: String::new(),
+        .map(|(role, project, key)| crate::proto::Held {
+            project,
             key: key.0,
             role,
         })
@@ -41,12 +41,12 @@ fn holdings(items: &[DiskItem]) -> Vec<crate::proto::Held> {
 
 /// The `committed` frame of a build of KEY by a job of PROJECT in ROLE: the artifact is that project's.
 pub(super) fn committed(
-    _project: &forseti::ProjectId,
+    project: &forseti::ProjectId,
     role: forseti::Role,
     key: &forseti::ArtifactKey,
 ) -> Frame {
     Frame::Committed {
-        project: String::new(),
+        project: project.0.clone(),
         key: key.0.clone(),
         role,
     }

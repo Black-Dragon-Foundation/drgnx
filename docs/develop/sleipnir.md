@@ -752,6 +752,10 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   committed again, and the job passes with `reason: already-present` in its result (`ArtifactEnd::AlreadyPresent`),
   never infra. A command build of such a key writes a spare folder of its attempt's. This is the case after the hub's
   own view was lost (an upgrade that drops it rebuilds what the runners hold), and the hub's view follows the passes.
+- **What the hub hears** (protocol 2): the `inventory` frame after `hello-ok` lists every artifact in the register as
+  `{project, key, role}` (read from its register id), and a passed build sends `committed {project, key, role}` with the
+  build job's project and role. The hub keys presence by all three, so one project's artifact never serves another's
+  job.
 - **`command`** (`artifact::command`): the steps run in order in one container job whose `{out}` is the part folder; a
   non-zero step stops the rest and nothing is committed. `keep = { from, paths }` copies only matching regular files
   (no `..`, no absolute path). The job's verdict decides: `Platform::artifact_done` commits on a pass and drops the
