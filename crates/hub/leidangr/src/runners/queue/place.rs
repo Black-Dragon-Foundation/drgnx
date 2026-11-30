@@ -333,8 +333,9 @@ impl Queue {
         let q = st.job(&head.id.0)?;
         let (cands, _, _) = Self::candidates(st, head, &q, false);
         let (mut machines, mut ends) = (vec![], HashMap::new());
+        // only whether it passes: the commits ahead change a refusal's words, never the verdict
         for c in cands.iter().filter(|c| {
-            forseti::filter(head, c, q.place.send.forseti(), q.place.machines_cell).is_ok()
+            forseti::filter(head, c, q.place.send.forseti(), q.place.machines_cell, 0).is_ok()
         }) {
             if c.local && (head.spec.local_only || !Self::is_runner_job(head, &q)) {
                 let running = st.local_running(eff);
