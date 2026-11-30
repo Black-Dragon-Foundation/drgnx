@@ -1187,7 +1187,11 @@ paths. Its git and file-watcher doors sit behind the traits `Git` and `Watch` un
 ### The code store
 
 `CodeStore::open(<state>/code/<project-id>.db)` opens one SQLite file through `urdr` (one owning thread, WAL, mode
-0600, migrations as data). Schema v12 (the store keeps keys only: the vectors are in the machine-wide cache, below):
+0600, migrations as data). urdr's open is the one rule for a reset, as for every store (`urdr::reset_unless_schema`): a
+file whose schema reads as another number is deleted and made again, and the next pass rebuilds it from the tree; a file
+whose schema cannot be read fails the open and stays, so a read that fails (a store still closing in this process, a
+disk error) never deletes the index. Schema v12 (the store keeps keys only: the vectors are in the machine-wide cache,
+below):
 
 | Table | Holds |
 |---|---|
