@@ -839,6 +839,11 @@ impl State {
                         e.rest.insert(k.into(), v);
                     }
                 }
+                // ACP leaves out the status of a new call that is pending (its default, and the typed update drops it
+                // again): the entry always says it
+                if kind == "tool_call" {
+                    e.rest.entry("status").or_insert_with(|| json!("pending"));
+                }
                 // the agent's own `_meta`, beside the provider names the hub reads (Claude's, hermod's marks)
                 if let Some(m) = u.get("_meta").and_then(Value::as_object) {
                     let own: Vec<(&String, &Value)> = m
