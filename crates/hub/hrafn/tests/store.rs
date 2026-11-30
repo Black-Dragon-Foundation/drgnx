@@ -90,6 +90,52 @@ fn reopen_is_idempotent() {
     })
 }
 
+/// A store whose schema cannot be read when it opens is kept: the open fails and says why, and the file and its rows
+/// stay. Only a schema read as another number resets a store (urdr's one rule). Here the WAL (empty after a checkpoint
+/// into the file) is a folder, so SQLite cannot read the file; a restart that opened while the store before it still
+/// closed its connection once read nothing the same way, and every row went (the snapshot epoch went back to 0).
+#[test]
+fn a_store_whose_schema_cannot_be_read_is_kept() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("p.db");
+        let s = crate::open_store(&p).unwrap();
+        s.meta_set("chunker_version", "1").await.unwrap();
+        // every row in the file itself: the WAL is empty
+        let busy: i64 = s
+            .handle()
+            .read(|c| Ok(c.query_row("pragma wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(busy, 0, "the checkpoint ran to its end");
+        saman::spawn_blocking("hrafn-test", move || s.shutdown())
+            .await
+            .unwrap();
+        // no connection is open: the empty WAL goes, and a folder in its place cannot be read
+        let wal = dir.path().join("p.db-wal");
+        if wal.exists() {
+            assert_eq!(
+                std::fs::metadata(&wal).unwrap().len(),
+                0,
+                "the WAL is empty"
+            );
+            std::fs::remove_file(&wal).unwrap();
+        }
+        std::fs::create_dir(&wal).unwrap();
+        assert!(
+            crate::open_store(&p).is_err(),
+            "an unreadable store does not open"
+        );
+        std::fs::remove_dir(&wal).unwrap();
+        let s = crate::open_store(&p).unwrap();
+        assert_eq!(
+            s.meta_get("chunker_version").await.unwrap().as_deref(),
+            Some("1"),
+            "the store's rows are kept"
+        );
+    })
+}
+
 #[test]
 fn keys_change_with_the_text_and_its_kind() {
     let a = chunk_key("text");
