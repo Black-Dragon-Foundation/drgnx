@@ -1119,7 +1119,7 @@ mod tests {
             || {},
         );
         assert!(
-            r.as_ref().is_err_and(|e| e.message.contains("still")),
+            r.as_ref().is_err_and(|e| e.to_string().contains("still")),
             "{r:?}"
         );
     }
