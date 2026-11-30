@@ -270,6 +270,7 @@ fn spawn(
         last_at: 0.0,
         status: status.clone(),
         touched: Arc::default(),
+        hooked: false,
     };
     let thread = saman::spawn_thread("urdr-writer", move || {
         state.open();
@@ -476,6 +477,8 @@ struct Ran {
     text: bool,
     /// The rows it touched, for its change on the bus.
     touched: Touched,
+    /// It changed no row and kept no `tx` row: no version, nothing on the bus.
+    noop: bool,
 }
 
 /// The writer thread's state; only the thread touches it.
@@ -493,6 +496,8 @@ struct State {
     status: Arc<Mutex<WriterStatus>>,
     /// The rows the running request touches, filled by the connection's update hook and taken after each request.
     touched: Arc<Mutex<Touched>>,
+    /// The open connection's update hook fills `touched`, so an empty `touched` means the write changed no row.
+    hooked: bool,
 }
 
 fn file_id(path: &Path) -> Option<(u64, u64)> {
@@ -542,8 +547,37 @@ pub(super) fn next_at(last_at: &mut f64, clock: Option<&Clock>) -> f64 {
     *last_at
 }
 
+/// What [`one`] did with a request.
+struct One {
+    /// `(tx, replayed)`, or the error.
+    out: Result<(i64, bool), WriteError>,
+    /// Answered from a stored answer.
+    replay: bool,
+    /// It changed no row and kept nothing (see [`one`]).
+    noop: bool,
+    /// It put an entity's text.
+    text: bool,
+}
+
+impl One {
+    fn of(out: Result<(i64, bool), WriteError>) -> One {
+        One {
+            out,
+            replay: false,
+            noop: false,
+            text: false,
+        }
+    }
+
+    fn err(e: WriteError) -> One {
+        One::of(Err(e))
+    }
+}
+
 /// One request inside the open batch: a stored answer for a repeated `(actor, req)`, else the closure in its own
-/// savepoint after its `tx` row. Answers the outcome and whether it was a replay.
+/// savepoint after its `tx` row. CHANGED (when the connection's update hook reports rows) says whether the closure
+/// changed a row: a write without a `req` that changed none is no version of the store, so its savepoint is rolled
+/// back, `tx` row and all, and it answers the store's head. A keyed one keeps its row, whose answer a repeat replays.
 fn one(
     conn: &mut Connection,
     guard: &Arc<Guard>,
@@ -551,8 +585,8 @@ fn one(
     clock: Option<&Clock>,
     meta: TxMeta,
     job: &mut dyn Job,
-    text: &mut bool,
-) -> (Result<(i64, bool), WriteError>, bool) {
+    changed: Option<&dyn Fn() -> bool>,
+) -> One {
     if let Some(req) = &meta.req {
         let hit = conn
             .query_row(
@@ -562,9 +596,12 @@ fn one(
             )
             .optional();
         match hit {
-            Err(e) => return (Err(e.into()), false),
+            Err(e) => return One::err(e.into()),
             Ok(Some((id, answer))) => {
-                return (job.replay(answer.as_deref()).map(|()| (id, true)), true);
+                return One {
+                    replay: true,
+                    ..One::of(job.replay(answer.as_deref()).map(|()| (id, true)))
+                };
             }
             Ok(None) => {}
         }
@@ -573,33 +610,47 @@ fn one(
     let keyed = meta.req.is_some();
     let mut tx = match Tx::begin(conn, meta, at, guard.clone()) {
         Ok(tx) => tx,
-        Err(e) => return (Err(e.into()), false),
+        Err(e) => return One::err(e.into()),
     };
     let id = tx.id();
     // An `Err` or a panic drops `tx`, which rolls its savepoint back: the batch's other requests stay.
     let answer = match catch_unwind(AssertUnwindSafe(|| job.run(&mut tx, keyed))) {
         Ok(Ok(answer)) => answer,
-        Ok(Err(e)) => return (Err(e), false),
+        Ok(Err(e)) => return One::err(e),
         Err(p) => {
             let text = panic_text(&*p);
-            return (
-                Err(WriteError::Sql(format!("the write panicked: {text}"))),
-                false,
-            );
+            return One::err(WriteError::Sql(format!("the write panicked: {text}")));
         }
     };
+    if !keyed && changed.is_some_and(|f| !f()) {
+        // no row changed: dropping `tx` rolls its savepoint back, the `tx` row with it, so the store has no new version
+        drop(tx);
+        let head = conn.query_row("select coalesce(max(id), 0) from tx", [], |r| {
+            r.get::<_, i64>(0)
+        });
+        return match head {
+            Ok(head) => One {
+                noop: true,
+                ..One::of(Ok((head, false)))
+            },
+            Err(e) => One::err(e.into()),
+        };
+    }
     if let Some(answer) = answer
         && let Err(e) = tx.sql().execute(
             "update tx set answer = ?1 where id = ?2",
             params![answer, id],
         )
     {
-        return (Err(e.into()), false);
+        return One::err(e.into());
     }
-    *text = tx.wrote_text();
+    let text = tx.wrote_text();
     match tx.release() {
-        Ok(()) => (Ok((id, false)), false),
-        Err(e) => (Err(e.into()), false),
+        Ok(()) => One {
+            text,
+            ..One::of(Ok((id, false)))
+        },
+        Err(e) => One::err(e.into()),
     }
 }
 
@@ -623,6 +674,7 @@ impl State {
     /// Open the file at the path and run the rule; keep the connection only when it answers `Ready`.
     fn open(&mut self) {
         self.conn = None;
+        self.hooked = false;
         let outcome = match open_conn(&self.path, self.opts.synchronous_full) {
             Err(e) => {
                 self.id = None;
@@ -646,7 +698,7 @@ impl State {
                     {
                         self.last_at = self.last_at.max(max);
                     }
-                    self.watch_rows(&mut conn);
+                    self.hooked = self.watch_rows(&mut conn);
                     self.conn = Some(conn);
                 }
                 out
@@ -667,10 +719,10 @@ impl State {
     }
 
     /// The file is open: its owner is registered on the bus at the instance and the newest `tx` it holds, and the
-    /// connection reports the rows each write touches ([`super::publish`]).
-    fn watch_rows(&self, conn: &mut Connection) {
+    /// connection reports the rows each write touches ([`super::publish`]). Answers whether it does.
+    fn watch_rows(&self, conn: &mut Connection) -> bool {
         let Some(bus) = &self.opts.bus else {
-            return;
+            return false;
         };
         let touched = self.touched.clone();
         let hook = conn.update_hook(Some(
@@ -680,9 +732,13 @@ impl State {
                 }
             },
         ));
-        if let Err(e) = hook {
-            tracing::warn!("work.db's writes are not published on the bus: {e}");
-        }
+        let hooked = match hook {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("work.db's writes are not published on the bus: {e}");
+                false
+            }
+        };
         if let Some(instance) = super::publish::instance(conn) {
             bus.register(
                 straumr::StoreId::from(super::publish::STORE),
@@ -690,6 +746,7 @@ impl State {
                 super::publish::head(conn),
             );
         }
+        hooked
     }
 
     /// The schema tick: re-run the rule while not ready (never after `Failed`), re-open a replaced file.
@@ -802,20 +859,26 @@ impl State {
         let mut ran: Vec<Ran> = Vec::with_capacity(n);
         let mut items = items.into_iter();
         for Item { meta, mut job } in items.by_ref() {
-            let mut text = false;
             saman::lock(&self.touched).rows.clear();
-            let (out, replay) = one(
+            let touched_now = || !saman::lock(&self.touched).rows.is_empty();
+            let changed: Option<&dyn Fn() -> bool> = self.hooked.then_some(&touched_now);
+            let One {
+                out,
+                replay,
+                noop,
+                text,
+            } = one(
                 conn,
                 &guard,
                 &mut self.last_at,
                 clock.as_ref(),
                 meta,
                 &mut *job,
-                &mut text,
+                changed,
             );
             // what a failed request touched was rolled back with its savepoint: it publishes nothing
             let touched = match out {
-                Ok((_, false)) => std::mem::take(&mut *saman::lock(&self.touched)),
+                Ok((_, false)) if !noop => std::mem::take(&mut *saman::lock(&self.touched)),
                 _ => Touched::default(),
             };
             ran.push(Ran {
@@ -824,6 +887,7 @@ impl State {
                 replay,
                 text,
                 touched,
+                noop,
             });
             if conn.is_autocommit() {
                 // SQLite rolled the whole transaction back (a full disk, an I/O error): nothing of the batch stays.
@@ -834,6 +898,7 @@ impl State {
                         replay: true,
                         text: false,
                         touched: Touched::default(),
+                        noop: false,
                     });
                 }
                 fail(ran, "SQLite rolled the batch back");
@@ -856,7 +921,7 @@ impl State {
         }
         let writes = ran
             .iter()
-            .filter(|r| matches!(r.out, Ok((_, false))))
+            .filter(|r| !r.noop && matches!(r.out, Ok((_, false))))
             .count() as u64;
         let texts = ran
             .iter()
@@ -878,7 +943,7 @@ impl State {
         if let Some(bus) = &self.opts.bus
             && let Some(conn) = self.conn.as_ref()
         {
-            for r in &ran {
+            for r in ran.iter().filter(|r| !r.noop) {
                 if let Ok((tx, false)) = r.out {
                     super::publish::transition(bus, conn, tx, &r.touched);
                 }
