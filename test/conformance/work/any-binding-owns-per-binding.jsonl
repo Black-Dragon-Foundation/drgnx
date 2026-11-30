@@ -22,11 +22,11 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "plan_write", "arguments": {"plan": "$plan", "tasks": [{"number": "1", "title": "one, by B"}]}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "$any"}]}}, "within_ms": 10000}
-{"do": "sql_expect", "sql": "select title from entity where kind = 'task' and title like '%by B%'", "rows": [["one, by B"]]}
+{"do": "sql_expect", "sql": "select title from entity where kind = 'task' and title like '%by B%'", "rows": [["1 one, by B"]]}
 {"do": "sql_expect", "sql": "select count(*) from card where kind = 'matrix'", "rows": [[0]]}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "plans/write", "params": {"project": "$pa", "title": "The user's", "path": "docs/plans/org/users.md", "tasks": [{"number": "1", "title": "the user's one"}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"plan": "$capture:users"}}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "plan_write", "arguments": {"plan": "$users", "tasks": [{"number": "1", "title": "changed by B"}]}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["asks the user first"]}}], "isError": true}}, "within_ms": 10000}
 {"do": "sql_expect", "sql": "select count(*) from card where kind = 'matrix'", "rows": [[1]]}
-{"do": "sql_expect", "sql": "select title from entity where kind = 'task' and title like '%the user%'", "rows": [["the user's one"]]}
+{"do": "sql_expect", "sql": "select title from entity where kind = 'task' and title like '%the user%'", "rows": [["1 the user's one"]]}

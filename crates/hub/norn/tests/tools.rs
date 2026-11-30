@@ -241,17 +241,17 @@ fn outside_is_refused_the_job_tools() {
             (
                 "claim_task",
                 json!({"task": "j1#1", "seen_version": 0}),
-                "claim_task is for drgnx's own job agents",
+                "claim_task needs the user's binding for claude agents in this folder",
             ),
             (
                 "update_task",
                 json!({"task": "j1#1", "status": "running", "seen_version": 0}),
-                "update_task is for drgnx's own job agents",
+                "update_task needs the user's binding for claude agents in this folder",
             ),
             (
                 "complete_task",
                 json!({"task": "j1#1", "seen_version": 0}),
-                "complete_task is for drgnx's own job agents",
+                "complete_task needs the user's binding for claude agents in this folder",
             ),
             (
                 "escalate",
@@ -1754,16 +1754,17 @@ fn a_worker_cannot_record_needs_user() {
     })
 }
 
-/// [MP-3] Binding opens no job tool: `claim_task`, `update_task`, `complete_task` and `report_submit` refuse a bound
-/// outside agent as an unbound one, and write nothing.
+/// A bound outside agent's `claim_task`, `update_task` and `complete_task` ask the matrix first and write nothing when
+/// it refuses; `report_submit` still refuses it as an unbound one.
 #[test]
-fn the_job_tools_still_refuse_a_bound_outside_agent() {
+fn the_task_tools_of_a_bound_outside_agent_ask_the_matrix_first() {
     saman::block_on_current(async {
         let w = World::new(&[
             "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
             "insert into jtask (id, job, n, title, role, status) values ('j1#1', 'j1', 1, 'One', 'implement', 'ready')",
         ]);
-        let hub = GateHub::new(Ok(()));
+        let asks = "the matrix asks the user first (card 7)";
+        let hub = GateHub::new(Err(asks.into()));
         let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
         let me = bound(w.dir.path(), norn::matrix::Role::Manager);
         for (name, args) in [
@@ -1775,15 +1776,7 @@ fn the_job_tools_still_refuse_a_bound_outside_agent() {
             ("complete_task", json!({"task": "j1#1", "seen_version": 0})),
         ] {
             let (error, text) = call_on(&coord, &me, name, args).await;
-            assert_eq!(
-                (error, text),
-                (
-                    true,
-                    format!(
-                        "{name} is for drgnx's own job agents: the user starts jobs; report your work with report_edit and report_test"
-                    )
-                )
-            );
+            assert_eq!((error, text), (true, asks.to_owned()), "{name}");
         }
         let reports = norn::tools::reports::tools();
         let (error, text) = call_in(
@@ -1799,7 +1792,8 @@ fn the_job_tools_still_refuse_a_bound_outside_agent() {
             "{text}"
         );
         assert_eq!(w.written(), 0);
-        assert!(hub.calls().is_empty(), "{:?}", hub.calls());
+        // each of the three asked the matrix first
+        assert_eq!(hub.calls().len(), 3, "{:?}", hub.calls());
     })
 }
 

@@ -1735,7 +1735,8 @@ fn a_project_layer_narrows_an_outside_agent() {
         assert_eq!(e.cell(Action::GraphChange).verdict, Verdict::Never);
         // an Allow of the project's layer opens no more than an Ask for an outside agent
         assert_eq!(e.cell(Action::TaskDone).verdict, Verdict::Ask);
-        assert_eq!(e.cell(Action::PushMain).verdict, Verdict::Ask);
+        // and an agent column never widens its role's Never
+        assert_eq!(e.cell(Action::PushMain).verdict, Verdict::Never);
         // elsewhere the worker column stands
         let free = cells_of(&db, &g, outside(Some(Role::Worker)), outside_ctx(true)).await;
         assert_eq!(free.cell(Action::GraphChange).verdict, Verdict::Allow);

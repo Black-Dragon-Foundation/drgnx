@@ -1018,7 +1018,7 @@ fn a_status_done_grant_lets_an_outside_agent_mark_done_under_it() {
         .tool(&a.who, "plan_write", done(&plans[0]))
         .await
         .unwrap_err();
-    assert_eq!(e, "task.done is never allowed here");
+    assert!(e.contains("marking a task done asks the user first"), "{e}");
     let id = plans[0].clone();
     w.write_grant("claude", norn::grants::What::Plan(id), &["status.done"])
         .await;
@@ -1028,7 +1028,7 @@ fn a_status_done_grant_lets_an_outside_agent_mark_done_under_it() {
         .tool(&a.who, "plan_write", done(&plans[1]))
         .await
         .unwrap_err();
-    assert_eq!(e, "task.done is never allowed here");
+    assert!(e.contains("marking a task done asks the user first"), "{e}");
     let status: String = {
         let p = plans[0].clone();
         w.f.writer
