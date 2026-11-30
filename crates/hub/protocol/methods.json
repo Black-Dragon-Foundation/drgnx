@@ -45140,6 +45140,26 @@
             "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
             "type": "string"
           },
+          "GitScopeKind": {
+            "description": "The git scopes `search/query` takes (the Search view's `changed`, `staged` and `branch`).",
+            "oneOf": [
+              {
+                "const": "changed",
+                "description": "The working tree's modified, added and untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The files whose index entry differs from HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "branch",
+                "description": "The files changed since the merge base of HEAD and the base, and the working tree's changes.",
+                "type": "string"
+              }
+            ]
+          },
           "Prompt": {
             "description": "a prompt or a message: at most 1 MiB (1048576 characters)",
             "maxLength": 1048576,
@@ -45239,6 +45259,44 @@
               }
             ],
             "description": "Default `smart`."
+          },
+          "exclude": {
+            "description": "Never the files that match one of these globs (same form as `include`).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "git_base": {
+            "description": "`branch`'s base (none: the upstream, else `main`, else `master`). Only with `git_scope: branch`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "git_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GitScopeKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only the files of a git scope: the working tree's changes, the staged files or the branch's changes."
+          },
+          "include": {
+            "description": "Only the files that match one of these globs (each string may hold several, comma-separated). A glob without\n`/` matches at any depth; a trailing `/` means everything below. Applies to the exact group and the ranked hits.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "include_ignored": {
             "description": "Ignored files too: gitignored files and dot paths. A secret-looking file is never answered on the wire.",
@@ -47797,6 +47855,26 @@
             "description": "The `next` of the page before: the page after it, read at the same epoch. A cursor of an older epoch is\nrefused (`invalid-params`, `cursor`): ask again from the first page.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "exclude": {
+            "description": "Never the usages in files that match one of these globs.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "include": {
+            "description": "Only the usages in files that match one of these globs (as `search/query`'s `include`).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
