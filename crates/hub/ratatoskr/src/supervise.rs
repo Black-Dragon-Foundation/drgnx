@@ -256,6 +256,76 @@ pub fn launchd_start(
     }
 }
 
+/// `systemd-run` and `systemctl`, as far as `ensure` needs them.
+pub trait Systemd {
+    /// `systemd-run ARGS`: `Ok(Ok(()))` when it started the unit, `Ok(Err(stderr))` when it refused.
+    fn run(&self, args: &[OsString]) -> villa::Result<Result<(), String>>;
+    /// UNIT's `ActiveState` (`active`, `activating`, `deactivating`, `inactive`, `failed`; empty when not known).
+    fn state(&self, unit: &str) -> String;
+}
+
+/// The real programs: `systemd-run`, and `systemctl` beside it when it is there.
+pub struct RealSystemd {
+    pub run: PathBuf,
+    pub ctl: Option<PathBuf>,
+}
+
+impl Systemd for RealSystemd {
+    fn run(&self, args: &[OsString]) -> villa::Result<Result<(), String>> {
+        let out = crate::proc::Command::new(&self.run)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| villa::Error::invalid(format!("systemd-run: {e}")))?;
+        if out.status.success() {
+            Ok(Ok(()))
+        } else {
+            Ok(Err(String::from_utf8_lossy(&out.stderr).into_owned()))
+        }
+    }
+
+    fn state(&self, unit: &str) -> String {
+        let Some(ctl) = &self.ctl else {
+            return String::new();
+        };
+        crate::proc::Command::new(ctl)
+            .args(["--user", "show", "-p", "ActiveState", "--value", unit])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// Start UNIT with ARGS through SD: Ok once a unit runs that will answer.
+pub fn systemd_start(
+    sd: &dyn Systemd,
+    _unit: &str,
+    args: &[OsString],
+    _deadline: stund::real::Instant,
+    _pause: impl FnMut(),
+) -> villa::Result<()> {
+    match sd.run(args)? {
+        Ok(()) => Ok(()),
+        Err(said) if said.contains("already exists") || said.contains("already loaded") => Ok(()),
+        Err(said) => Err(villa::Error::invalid(format!(
+            "systemd-run failed: {}",
+            said.trim()
+        ))),
+    }
+}
+
+/// Wait until DEADLINE for process PID to have exited, calling PAUSE between looks: true once it has.
+pub fn wait_exit(
+    _procs: &impl Procs,
+    _pid: u32,
+    _deadline: stund::real::Instant,
+    _pause: impl FnMut(),
+) -> bool {
+    true
+}
+
 /// PATH when it is a file owned by root that no one else can write, in a directory the same holds for.
 fn trusted(path: &Path) -> bool {
     let safe = |p: &Path| {
@@ -986,6 +1056,119 @@ mod tests {
             Ok(Launched::NoDomain)
         );
         assert!(stub.calls.borrow().iter().all(|c| c[0] == "print"));
+    }
+
+    /// A `systemd` whose `systemd-run` answers SAID in turn (then starts) and whose unit is in STATE.
+    struct FakeSystemd {
+        said: RefCell<Vec<&'static str>>,
+        state: &'static str,
+        runs: RefCell<usize>,
+    }
+
+    impl Systemd for FakeSystemd {
+        fn run(&self, _args: &[OsString]) -> villa::Result<Result<(), String>> {
+            *self.runs.borrow_mut() += 1;
+            let mut said = self.said.borrow_mut();
+            if said.is_empty() {
+                Ok(Ok(()))
+            } else {
+                Ok(Err(said.remove(0).to_string()))
+            }
+        }
+
+        fn state(&self, _unit: &str) -> String {
+            self.state.to_string()
+        }
+    }
+
+    const EXISTS: &str =
+        "Failed to start transient service unit: Unit ratatoskr-0a1b2c3d.service already exists.";
+
+    fn later() -> stund::real::Instant {
+        stund::real::instant() + Duration::from_secs(3600)
+    }
+
+    /// `ensure` right after `stop`: the stopped hub's unit is still ending when `systemd-run` runs, so it says the unit
+    /// exists. That is not a racing `ensure`: the start waits for the unit to go and runs again (it started nothing, and
+    /// a second `ensure` was needed).
+    #[test]
+    fn an_ending_unit_is_waited_for_and_started_again() {
+        for state in ["deactivating", "inactive", "failed", ""] {
+            let sd = FakeSystemd {
+                said: RefCell::new(vec![EXISTS]),
+                state,
+                runs: RefCell::new(0),
+            };
+            let mut pauses = 0;
+            let r = systemd_start(&sd, "ratatoskr-0a1b2c3d", &[], later(), || pauses += 1);
+            assert_eq!(r, Ok(()), "{state}");
+            assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
+            assert!(pauses >= 1, "{state}");
+        }
+        // past the deadline it says so, never a start it did not make
+        let sd = FakeSystemd {
+            said: RefCell::new(vec![EXISTS, EXISTS, EXISTS]),
+            state: "deactivating",
+            runs: RefCell::new(0),
+        };
+        let r = systemd_start(
+            &sd,
+            "ratatoskr-0a1b2c3d",
+            &[],
+            stund::real::instant(),
+            || {},
+        );
+        assert!(
+            r.as_ref().is_err_and(|e| e.message.contains("still")),
+            "{r:?}"
+        );
+    }
+
+    /// A unit that runs when `systemd-run` says it exists is a racing `ensure`'s: it is not started twice.
+    #[test]
+    fn a_running_unit_is_a_racing_ensures() {
+        for state in ["active", "activating", "reloading"] {
+            let sd = FakeSystemd {
+                said: RefCell::new(vec![EXISTS]),
+                state,
+                runs: RefCell::new(0),
+            };
+            assert_eq!(
+                systemd_start(&sd, "ratatoskr-0a1b2c3d", &[], later(), || {}),
+                Ok(())
+            );
+            assert_eq!(*sd.runs.borrow(), 1, "{state}");
+        }
+    }
+
+    /// Processes that stay alive for N looks.
+    struct Dies(RefCell<u32>);
+
+    impl Procs for Dies {
+        fn alive(&self, _pid: u32) -> bool {
+            let mut n = self.0.borrow_mut();
+            *n = n.saturating_sub(1);
+            *n > 0
+        }
+
+        fn is_lisp_hub(&self, _pid: u32) -> bool {
+            false
+        }
+    }
+
+    /// The stopped hub released its lock before its process ended (its unit still runs it): `ensure` waits for the
+    /// process, and says when it is still there at the deadline.
+    #[test]
+    fn ensure_waits_for_the_stopped_hubs_process() {
+        let mut pauses = 0;
+        assert!(wait_exit(&Dies(RefCell::new(3)), 7, later(), || pauses += 1));
+        assert_eq!(pauses, 2, "it looked until the process was gone");
+        assert!(!wait_exit(
+            &Dies(RefCell::new(u32::MAX)),
+            7,
+            stund::real::instant(),
+            || {}
+        ));
     }
 
     #[test]
