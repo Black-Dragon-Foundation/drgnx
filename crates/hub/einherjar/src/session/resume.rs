@@ -69,16 +69,9 @@ pub async fn load_cell(
         if rec.3 == "manager" {
             restart_manager_from_graph(front, &rec, &cell).await;
         }
+        // a launch that fails tells NoRestore itself (run_launch): what it wrote meanwhile stays unlinked
         if let Err(e) = cell.run_launch(front, epoch).await {
             tracing::warn!("session not resumed from its row: {}", e.message);
-            // no attempt restored its ask: what it wrote meanwhile stays unlinked, and its flushes answer (a later
-            // launch marks it again)
-            front
-                .asks()
-                .handle()
-                .send(crate::work::asks::AskEv::NoRestore {
-                    session: rec.0.clone(),
-                });
         }
     }
     Some(cell)
@@ -354,10 +347,21 @@ impl SessionCell {
         epoch: u64,
     ) -> Result<Option<RestoreLevel>, Error> {
         let mut epoch = epoch;
+        // the session is being restored from here, whatever door launched it (a restart's row, a send, a wake, a retry):
+        // its socket serves while the launch runs, and what it writes before the attempt restores its ask is held for
+        // that ask, not dropped. Every attempt that succeeds restores it; when none does, nothing will (NoRestore)
+        let asks = front.asks().handle();
+        asks.restoring(&self.id);
+        let failed = |e: Error| {
+            asks.send(crate::work::asks::AskEv::NoRestore {
+                session: self.id.clone(),
+            });
+            Err(e)
+        };
         loop {
             let (why, err) = match self.attempt(front, epoch).await {
                 Ok(level) => return Ok(level),
-                Err(Failed::Gone(e)) => return Err(e),
+                Err(Failed::Gone(e)) => return failed(e),
                 Err(Failed::Attempt(why, e)) => (why, e),
             };
             let fx = self.apply(life::Event::LaunchFailed { epoch, why });
@@ -366,7 +370,7 @@ impl SessionCell {
             self.clean_up(&fx, Going::Exited).await;
             match life::launch_epoch(&fx) {
                 Some(next) => epoch = next,
-                None => return Err(err),
+                None => return failed(err),
             }
         }
     }

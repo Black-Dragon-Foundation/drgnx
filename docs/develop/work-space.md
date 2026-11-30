@@ -340,8 +340,12 @@ channel, session, message_id?}`) and `asked` links from it to specs, plans, task
 - Current asks are kept in memory and **rebuilt when a session is resumed after a hub restart**. `load_cell` tells the
   shell `Restoring` before the session's cell is listed (its socket already serves), and the launch (`attempt`) tells
   `Restore`; what the session writes meanwhile waits in the core's `held`, and its tool call's flush waits too, so it
-  answers once its writes are linked to the restored ask. A launch that fails tells `NoRestore`: the held writes stay
-  unlinked and the flushes answer (`work/a-write-while-its-session-resumes-waits-for-its-ask`).
+  answers once its writes are linked to the restored ask. Every launch tells `Restoring` too, before its first attempt
+  (`run_launch`), whatever door started it: a send or a wake to an exited session, a retry. A launch that fails tells
+  `NoRestore`: the held writes stay unlinked and the flushes answer
+  (`work/a-write-while-its-session-resumes-waits-for-its-ask`, `work/a-write-while-a-fresh-started-session-resumes-waits-for-its-ask`,
+  `work/a-write-while-a-send-resumes-an-exited-session-waits-for-its-ask`). The hub's log (debug) names the event that
+  ended a restore without its ask, and a restore it ignored.
   A session with a user message in its transcript takes the last one without an `origin` as its ask; the shell adopts the
   `ask` entity an earlier hub made for exactly that message (the same `message_id`, else the same text, of the session's
   newest ask), so a restart, a second restart or a crash in the middle never makes a second ask. A session with none
