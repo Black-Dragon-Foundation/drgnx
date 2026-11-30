@@ -976,6 +976,27 @@ pub(super) async fn launch_steps(
     let env = runstav::paths::Env::process();
     let run = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
         .map_err(|e| internal(format!("session dir: {e}")))?;
+    // the keychain bus the spec's `DBUS_SESSION_BUS_ADDRESS` names (a sandboxed Linux launch whose plan asks for it),
+    // served before the spawn and gone with the session's network
+    if prep.plan.secrets_bus && SANDBOXED_LAUNCH && cfg!(target_os = "linux") {
+        use super::super::net::{SECRETS_PROXY, SecretsBus, on_path, session_bus};
+        let n = net
+            .as_mut()
+            .ok_or_else(|| internal("a session with the keychain bus needs its network"))?;
+        let shell = front.shell_env();
+        let upstream = session_bus(|k| shell.var_os(k).and_then(|v| v.into_string().ok()))
+            .map_err(|e| refuse(&e.to_string()))?;
+        let program = on_path(shell.var_os("PATH"), SECRETS_PROXY).ok_or_else(|| {
+            refuse(&format!(
+                "{} keeps its login in the keychain, which a session reaches through {SECRETS_PROXY}: install it (Fedora, Debian and Ubuntu: the package xdg-dbus-proxy)",
+                profile.name
+            ))
+        })?;
+        let bus = SecretsBus::start(&run, &[program.into()], &upstream)
+            .await
+            .map_err(|e| refuse(&e.to_string()))?;
+        n.set_secrets(bus);
+    }
     front
         .traces()
         .open(front, sid, cwd, &run, prep.trace.clone())

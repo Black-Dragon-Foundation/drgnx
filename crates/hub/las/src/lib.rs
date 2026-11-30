@@ -392,7 +392,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
         trace: None,
         ro_files,
         gateway_url_env: Vec::new(),
-        secrets_bus: false,
+        secrets_bus: p.provider() == Some(Provider::Agy),
     }
 }
 
@@ -924,9 +924,10 @@ pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
             ("profiles", Read),
             ("cordis.patch.yml", Read),
         ],
-        // Antigravity CLI: only the folder its docs name as where it writes (`log/acp-*.log`); no source names its
-        // token file (the OS keychain keeps the login), so none is shown
-        Some(AGY_LOGIN) => &[("log", Dir)],
+        // Antigravity CLI: the folder it writes its logs in (`log/acp-*.log`) and its installation id, which
+        // `session/new` opens (agy 1.5.20 refuses to start without it). The login is in the OS keychain, not here: the
+        // session reaches it through its keychain bus (`LaunchPlan::secrets_bus`)
+        Some(AGY_LOGIN) => &[("log", Dir), ("installation_id", Read)],
         _ => &[],
     }
 }

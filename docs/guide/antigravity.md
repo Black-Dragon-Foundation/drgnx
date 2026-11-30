@@ -18,14 +18,25 @@ command = ["agy", "acp"]
 
 ## Sign in
 
-Sign in yourself, outside drgnx: run `agy acp --login` once in a terminal, or set `GEMINI_API_KEY` (or Google
+Sign in yourself, outside drgnx: run `agy` once in a terminal and sign in, or set `GEMINI_API_KEY` (or Google
 application default credentials) in the profile's environment. The hub never calls the agent's `authenticate`
 method and never signs in for you. The agent's list of sign-in methods is in the session snapshot, field
 `agent.authMethods`.
 
-drgnx opens the network for `generativelanguage.googleapis.com:443` and `oauth2.googleapis.com:443`. The host of the
-Antigravity service itself is not confirmed. If a sandboxed `agy` cannot reach it, add the host in the profile's
-network setting.
+`agy` keeps a Google sign-in in your system keychain (the Secret Service: GNOME Keyring or KWallet), not in a file.
+On Linux, each `agy` session gets its own keychain bus: drgnx starts `xdg-dbus-proxy` for the session, and the proxy
+lets the session reach the keychain service only. The session cannot reach systemd or any other service on your
+session bus. The bus stops when the session stops.
+
+- Install `xdg-dbus-proxy` (Fedora, Debian and Ubuntu: the package `xdg-dbus-proxy`). If it is missing, drgnx refuses
+  to start the session and says why.
+- The session sees two entries of `~/.gemini/antigravity-cli`: `log` (it writes its logs there) and `installation_id`
+  (read only).
+
+drgnx opens the network for `generativelanguage.googleapis.com:443`, `oauth2.googleapis.com:443` and
+`daily-cloudcode-pa.googleapis.com:443` (the Antigravity model service). `agy` also tries some optional hosts
+(`aicode.googleapis.com`, `www.googleapis.com`, `play.googleapis.com` and `lh3.googleusercontent.com`). drgnx refuses
+them, and a prompt works without them. Each refusal shows as a `proxy-denied` event.
 
 ## Modes
 

@@ -58,14 +58,16 @@ pub const CLI_HOSTS: &[(Provider, &[&str])] = &[
             "cloudcode-pa.googleapis.com:443",
         ],
     ),
-    // agy: only the hosts that its auth methods name (the Gemini API for `gemini-api-key`, Google's token refresh);
-    // the host of the Antigravity service itself is not stated by any source (not confirmed): a profile adds it
-    // through `agents-net-hosts`
+    // agy: the Gemini API (for `gemini-api-key`), Google's token refresh, and the Antigravity model service a Google
+    // login talks to (`daily-cloudcode-pa`, seen in a live `agy` 1.5.20 prompt). Its optional hosts (`aicode`,
+    // `www.googleapis.com`, telemetry on `play.googleapis.com`, the avatar on `lh3.googleusercontent.com`) are
+    // denied: a prompt ends without them
     (
         Provider::Agy,
         &[
             "generativelanguage.googleapis.com:443",
             "oauth2.googleapis.com:443",
+            "daily-cloudcode-pa.googleapis.com:443",
         ],
     ),
 ];
@@ -167,8 +169,9 @@ fn base_target(url: &str) -> Option<Target> {
 
 /// One session's network: its provider proxy, the socket it listens on, and the task that records what it denies;
 /// for a session with the browser ([`start_browser`]) also its web proxy, its CDP broker on `cdp.sock`, the broker's
-/// end of the browser host's socketpair and the memory watch.  Dropping it closes the listeners, every connection and
-/// the socketpair (so the browser host stops Chromium and exits), and removes the sockets (when they are still this
+/// end of the browser host's socketpair and the memory watch; for a session whose CLI keeps its login in the keychain,
+/// its keychain bus ([`SecretsBus`]).  Dropping it closes the listeners, every connection and the socketpair (so the
+/// browser host stops Chromium and exits), ends the keychain bus, and removes the sockets (when they are still this
 /// one's).
 pub struct SessionNet {
     provider: ProxyHandle,
@@ -183,6 +186,8 @@ pub struct SessionNet {
     /// A test launch's far end of the socketpair, held so its broker's host never ends (no browser is behind it).
     #[allow(dead_code, reason = "held for the session's life; dropped with it")]
     held: Option<std::os::unix::net::UnixStream>,
+    /// The keychain bus on `secrets.sock`, for a session whose plan asks for it (`LaunchPlan::secrets_bus`).
+    secrets: Option<SecretsBus>,
 }
 
 /// What a session with the browser brings from its launch to [`start_browser`]: the hub's end of the browser host's
@@ -357,7 +362,13 @@ impl SessionNet {
             web: None,
             broker: None,
             held: None,
+            secrets: None,
         })
+    }
+
+    /// The session's keychain bus, which goes with the session from now on.
+    pub fn set_secrets(&mut self, bus: SecretsBus) {
+        self.secrets = Some(bus);
     }
 
     /// The socket the session's relay reaches.
@@ -413,26 +424,112 @@ pub fn bind_provider(
     Ok(handle)
 }
 
-/// A session's keychain bus (`LaunchPlan::secrets_bus`): a D-Bus proxy on `DIR/secrets.sock` that reaches
-/// `org.freedesktop.secrets` alone on the session bus.  Stub (Task 41a red).
+/// The program of a session's keychain bus.
+pub const SECRETS_PROXY: &str = "xdg-dbus-proxy";
+
+/// How long a keychain bus proxy has to say it is ready.
+const SECRETS_READY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A session's keychain bus (`LaunchPlan::secrets_bus`): `xdg-dbus-proxy` on `DIR/secrets.sock`, which lets the
+/// session talk to `org.freedesktop.secrets` alone on the user's session bus (its CLI keeps its login in the Secret
+/// Service), never to systemd or another user service.  It holds the read end of the proxy's ready pipe: the proxy
+/// exits when that end closes, so the bus lives exactly as long as this value (its drop, or a hub that dies).  No
+/// state of its own beside that: `SessionNet` owns it.
 pub struct SecretsBus {
+    child: Option<draugr::Child>,
+    held: Option<std::os::fd::OwnedFd>,
     socket: PathBuf,
+    /// The socket's (dev, inode), so a drop never removes a later session's socket on the same path.
+    bound: (u64, u64),
 }
 
 impl SecretsBus {
-    /// The proxy CMD (`xdg-dbus-proxy`, or a stand-in and its first arguments) on `DIR/secrets.sock`, for UPSTREAM.
+    /// The proxy CMD (`[SECRETS_PROXY]`, or a stand-in and its first arguments) on `DIR/secrets.sock` (a stale file
+    /// removed first), for the session bus UPSTREAM (an address: `unix:path=…`); ready once it wrote its byte.  A
+    /// proxy that ends first, or says nothing within 10 s, is an error with its stderr.
     pub async fn start(
         dir: &Path,
-        _cmd: &[std::ffi::OsString],
-        _upstream: &str,
+        cmd: &[std::ffi::OsString],
+        upstream: &str,
     ) -> io::Result<SecretsBus> {
-        let unbuilt = SecretsBus {
-            socket: dir.join(runstav::paths::SESSION_SECRETS_SOCKET),
+        const READY_FD: i32 = 3;
+        let socket = dir.join(runstav::paths::SESSION_SECRETS_SOCKET);
+        let stale = socket.clone();
+        crate::clock::blocking(move || match std::fs::remove_file(&stale) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        })
+        .await
+        .map_err(|e| io::Error::other(e.to_string()))??;
+        let (program, first) = cmd
+            .split_first()
+            .ok_or_else(|| io::Error::other("the keychain bus has no program"))?;
+        let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+        let mut args: Vec<std::ffi::OsString> = first.to_vec();
+        args.extend([
+            format!("--fd={READY_FD}").into(),
+            upstream.into(),
+            socket.clone().into(),
+            "--filter".into(),
+            "--talk=org.freedesktop.secrets".into(),
+        ]);
+        let spec = draugr::Spec {
+            program: PathBuf::from(program),
+            args,
+            env: Vec::new(),
+            cwd: None,
+            stdin_null: true,
+            pass_fds: vec![draugr::PassFd {
+                fd: Arc::new(write),
+                target: READY_FD,
+            }],
+            new_session: false,
         };
-        Err(io::Error::other(format!(
-            "not built: {}",
-            unbuilt.socket.display()
-        )))
+        let opts = draugr::Opts {
+            stdout: draugr::Redirect::Null,
+            ..Default::default()
+        };
+        let mut child = draugr::spawn_with(spec, &opts).await?;
+        // the spec's write end is gone with the spawn: a proxy that ends before it is ready gives an end of file
+        let reading = read.try_clone()?;
+        let said = stund::real::timeout(
+            SECRETS_READY,
+            crate::clock::blocking(move || {
+                let mut b = [0u8; 1];
+                rustix::io::read(&reading, &mut b).map_err(io::Error::from)
+            }),
+        )
+        .await;
+        let ready = matches!(said, Ok(Ok(Ok(1))));
+        if !ready {
+            // its whole group killed now (a deadline that passed) and waited for
+            let status = child
+                .wait_deadline(std::time::Duration::ZERO)
+                .await
+                .ok()
+                .flatten();
+            let why = match said {
+                Err(_) => "it said nothing within 10 s".to_string(),
+                Ok(Ok(Ok(_))) => format!("it ended first ({status:?})"),
+                Ok(Ok(Err(e))) => format!("its ready pipe: {e}"),
+                Ok(Err(e)) => format!("its ready pipe: {e}"),
+            };
+            return Err(io::Error::other(format!(
+                "the keychain bus ({}) did not start: {why}; {}",
+                program.to_string_lossy(),
+                child.stderr_tail()
+            )));
+        }
+        let made = socket.clone();
+        let m = crate::clock::blocking(move || std::fs::symlink_metadata(&made))
+            .await
+            .map_err(|e| io::Error::other(e.to_string()))??;
+        Ok(SecretsBus {
+            child: Some(child),
+            held: Some(read),
+            socket,
+            bound: (m.dev(), m.ino()),
+        })
     }
 
     /// The socket the session connects to.
@@ -440,9 +537,61 @@ impl SecretsBus {
         &self.socket
     }
 
-    /// End the proxy and wait for it.
-    pub async fn stop(self) -> io::Result<std::process::ExitStatus> {
-        Err(io::Error::other("not built"))
+    /// Close the ready pipe and wait (at most 10 s) for the proxy to end on its own; its status.  The socket goes too.
+    pub async fn stop(mut self) -> io::Result<std::process::ExitStatus> {
+        drop(self.held.take());
+        let mut child = self
+            .child
+            .take()
+            .ok_or_else(|| io::Error::other("the keychain bus has no process"))?;
+        match stund::real::timeout(SECRETS_READY, child.wait()).await {
+            Ok(Ok(Some(status))) => Ok(status),
+            Ok(Ok(None)) => Err(io::Error::other("the keychain bus was waited for already")),
+            Ok(Err(e)) => Err(e),
+            Err(_) => {
+                annall::done(
+                    child.wait_deadline(std::time::Duration::ZERO).await,
+                    "end a keychain bus proxy that stays",
+                );
+                Err(io::Error::other(
+                    "the keychain bus did not end within 10 s of its pipe closing",
+                ))
+            }
+        }
+    }
+}
+
+impl Drop for SecretsBus {
+    fn drop(&mut self) {
+        // the proxy exits when its pipe's read end closes; tokio reaps it
+        drop(self.held.take());
+        if std::fs::symlink_metadata(&self.socket).is_ok_and(|m| (m.dev(), m.ino()) == self.bound) {
+            annall::done(std::fs::remove_file(&self.socket), "std::fs::remove_file");
+        }
+    }
+}
+
+/// NAME's file in the first folder of PATH (a `PATH` value) that has it, as the shell would find it; none: not there.
+pub fn on_path(path: Option<std::ffi::OsString>, name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&path?)
+        .map(|d| d.join(name))
+        .find(|p| p.is_absolute() && p.is_file())
+}
+
+/// The address of the user's session bus a keychain bus proxies: `DBUS_SESSION_BUS_ADDRESS` of the hub's shell
+/// environment (VARS), else `unix:path=$XDG_RUNTIME_DIR/bus` when that socket is there; none: the error says so.
+pub fn session_bus(vars: impl Fn(&str) -> Option<String>) -> io::Result<String> {
+    if let Some(a) = vars("DBUS_SESSION_BUS_ADDRESS").filter(|a| !a.is_empty()) {
+        return Ok(a);
+    }
+    let run = vars(stig::Xdg::Runtime.var()).filter(|r| !r.is_empty());
+    match run.map(|r| PathBuf::from(r).join("bus")) {
+        Some(bus) if std::fs::symlink_metadata(&bus).is_ok() => {
+            Ok(format!("unix:path={}", bus.display()))
+        }
+        _ => Err(io::Error::other(
+            "no session bus: Antigravity CLI keeps its login in the keychain, which a session reaches over the D-Bus session bus",
+        )),
     }
 }
 

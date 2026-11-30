@@ -3775,6 +3775,26 @@ an identity from the agent: not from a tool's arguments, and never from `DRGNX_A
 
 Rows: `test/conformance/mcp/`.
 
+### The session's keychain bus (`secrets.sock`)
+
+A CLI that keeps its login in the OS keychain (the Secret Service, on the D-Bus session bus) gets a bus of its own:
+the lock sets `LaunchPlan::secrets_bus` (Antigravity CLI only). On a sandboxed Linux launch:
+
+- **The spec** (`dromi::session_spec`) lists `secrets.sock` in the session directory
+  (`runstav::paths::SESSION_SECRETS_SOCKET`) among the sockets the program may connect to, and sets
+  `DBUS_SESSION_BUS_ADDRESS=unix:path=<that socket>`. A profile's own value of that variable is dropped.
+- **The proxy** (`einherjar::net::SecretsBus`) is `xdg-dbus-proxy --fd=3 UPSTREAM SOCKET --filter
+  --talk=org.freedesktop.secrets`, started by `launch()` before the spawn. UPSTREAM is the session bus of the hub's
+  shell environment (`DBUS_SESSION_BUS_ADDRESS`, else `$XDG_RUNTIME_DIR/bus`). The hub reads one ready byte on the pipe
+  of `--fd` (at most 10 s) and holds the pipe's read end.
+- **Its life** is the session network's: `SessionNet` owns it. When the read end closes (the session's end, or a hub that
+  dies), the proxy exits by itself, and the drop removes the socket. There is no other state.
+- **Refusals:** no session bus, or no `xdg-dbus-proxy` on the shell's `PATH`, refuses the session with the reason. macOS
+  has no session bus: there the plan's flag does nothing.
+
+Rows: `einherjar` `net::tests::the_keychain_bus_is_ready_at_start_and_ends_with_its_holder` (with `ratatoskr-mock
+dbus-proxy` in place of the real proxy), `dromi` `tests::the_keychain_bus_is_the_sessions_secrets_socket`.
+
 ### The session's provider proxy (`proxy.sock`)
 
 A sandboxed session whose network cell is provider-only or provider-and-packages (every session `agents/start`
@@ -3793,7 +3813,9 @@ makes: the hub never grants `Open`) has no network but its sandbox's relay port,
   - the hosts of the CLI it starts (`net::CLI_HOSTS`): claude → `api.anthropic.com:443`, `platform.claude.com:443`
     (the OAuth token refresh); codex → `api.openai.com:443`, `chatgpt.com:443`, `auth.openai.com:443` (the ChatGPT
     login's token refresh); gemini → `generativelanguage.googleapis.com:443`, `oauth2.googleapis.com:443`,
-    `cloudcode-pa.googleapis.com:443` (the Code Assist API of a Google login);
+    `cloudcode-pa.googleapis.com:443` (the Code Assist API of a Google login); agy →
+    `generativelanguage.googleapis.com:443`, `oauth2.googleapis.com:443`, `daily-cloudcode-pa.googleapis.com:443` (the
+    Antigravity model service, seen in a live `agy` 1.5.20 prompt; its optional hosts are denied);
   - the `agents-net-hosts` tier of the cell (`provider-only`, or `packages` for provider-and-packages).
 - **A denied host is an event, never a card.** The proxy says each denied `host:port` once per session; the hub writes
   it to work.db's `event` table: kind `status`, the session as `agent`, data
