@@ -461,30 +461,8 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.set_schema(front.work_db.schema().await.unwrap_or(0));
     note_store_marks(&front).await;
     // what the schema manager did to a store file at this start: a notice for each file made again or refused
-    for o in crate::doctor::store_outcomes() {
-        let (key, text) = match o.outcome.as_str() {
-            "rebuilt" => (
-                "store-rebuilt",
-                format!(
-                    "{} was made again ({}); the old file is in the backup folder",
-                    o.file,
-                    o.why.as_deref().unwrap_or("schema")
-                ),
-            ),
-            "refused" => (
-                "store-refused",
-                format!(
-                    "{} is refused and left as it is: `ratatoskr doctor` names the fix",
-                    o.file
-                ),
-            ),
-            _ => continue,
-        };
-        front.broadcast(
-            "notice",
-            serde_json::json!({"source": "hub", "level": "warning", "key": key,
-                               "life": "event", "text": text}),
-        );
+    for notice in crate::doctor::store_notices(&crate::doctor::store_outcomes()) {
+        front.broadcast("notice", notice);
     }
     crate::clock::spawn("server:watch-schema", watch_schema(front.clone()));
     crate::clock::spawn(
