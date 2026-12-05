@@ -343,9 +343,9 @@ impl Front {
         }
     }
 
-    /// work.db's `kv.instance` and `kv.reset` (none: the file has none yet): `status.store`'s `instance` and `reset`.
-    pub fn note_store_marks(&self, instance: Option<String>, reset: Option<String>) {
-        *saman::lock(&self.store_marks) = (instance, reset);
+    /// work.db's `kv.instance` and `kv.rebuilt` (none: the file has none yet): `status.store`'s `instance` and `rebuilt`.
+    pub fn note_store_marks(&self, instance: Option<String>, rebuilt: Option<String>) {
+        *saman::lock(&self.store_marks) = (instance, rebuilt);
     }
 
     /// Wait until `shutdown` or `restart` (or restart-when-idle) asks the hub to stop: how it should end.
@@ -588,13 +588,15 @@ impl Front {
     /// `status.store`: with the hub's graph writer, its opening rule's last answer (why the file could not be made, in
     /// `failed`) and the WAL's size. Whether it is ready is the writer's own answer, never the schema read at the tick.
     fn store_status(&self, schema: u32) -> StoreStatus {
-        let (instance, reset) = saman::lock(&self.store_marks).clone();
+        let (instance, rebuilt) = saman::lock(&self.store_marks).clone();
         let mut st = StoreStatus {
             schema: u64::from(schema),
             writer: WriterState::NotReady,
             writes: self.writer.signals.writes(),
             instance,
-            reset,
+            rebuilt,
+            not_ready: None,
+            stores: crate::doctor::store_outcomes(),
             failed: None,
             wal_bytes: None,
             last_backup: None,
@@ -620,8 +622,10 @@ impl Front {
                 Some(OpenOutcome::Ready { .. }) => WriterState::Ready,
                 _ => WriterState::NotReady,
             };
-            if let Some(OpenOutcome::Failed(why)) = open {
-                st.failed = Some(why);
+            match open {
+                Some(OpenOutcome::Failed(why)) => st.failed = Some(why),
+                Some(OpenOutcome::NotReady(why)) => st.not_ready = Some(why),
+                _ => {}
             }
             let mut wal = w.path().as_os_str().to_owned();
             wal.push("-wal");

@@ -104,7 +104,7 @@ fn open(path: &Path) -> Open {
     let ro = StoreSpec {
         path: path.to_path_buf(),
         mode: Mode::ReadOnly,
-        migrations: &[],
+        schema: None,
     };
     match Store::spawn(ro) {
         Ok((store, handle)) => Open {
@@ -379,23 +379,27 @@ pub(crate) mod tests {
             use urdr::graph::{Writer, WriterOpts};
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
-            // a file of schema 5 with a row: deleted at start, made again with a new instance and the reset note
+            // a file of schema 5 with a row, opened by `ratatoskr update` with the user's answer: backed up, made again
+            // with a new instance and the rebuilt note
             make(&file, 5);
             job_task(&urdr::Connection::open(&file).unwrap(), "j#1");
             let (writer, handle) = Writer::spawn(
                 &file,
                 WriterOpts::default(),
-                crate::schema::open_rule(&file),
+                crate::schema::open_rule_with(&file, &accepting(dir.path())),
             )
             .unwrap();
             handle.tick().await;
             let db = CoordDb::with_graph(handle.clone());
             assert!(jtasks(&db).await.is_empty(), "the old rows are gone");
-            let reset: Option<String> = db
-                .read(|c| urdr::meta(c, "reset").map_err(|e| CoordError::Sql(e.to_string())))
+            let rebuilt: Option<String> = db
+                .read(|c| urdr::meta(c, "rebuilt").map_err(|e| CoordError::Sql(e.to_string())))
                 .await
                 .unwrap();
-            assert_eq!(reset, Some(format!("schema 5 to {SCHEMA}")));
+            assert!(
+                rebuilt.is_some_and(|r| r.contains("\"from\":5")),
+                "the rebuilt note says what the file was"
+            );
             db.write(hub_meta(), |tx| {
                 Ok(tx
                     .sql()
@@ -444,8 +448,18 @@ pub(crate) mod tests {
         })
     }
 
+    /// The install of `ratatoskr update --accept-loss`: a source store that a rebuild would empty is rebuilt.
+    fn accepting(dir: &Path) -> urdr::schema::Install {
+        urdr::schema::Install {
+            commit: "test",
+            backup_root: dir.join("backup"),
+            log: urdr::schema::Log::default(),
+            by: urdr::schema::By::Update { accept_loss: true },
+        }
+    }
+
     #[test]
-    fn spawn_makes_a_missing_file_whole_and_a_file_of_another_schema_again() {
+    fn spawn_makes_a_missing_file_whole_and_refuses_a_file_of_another_schema() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
@@ -473,9 +487,14 @@ pub(crate) mod tests {
             std::fs::create_dir_all(other.parent().unwrap()).unwrap();
             make(&other, 6);
             job_task(&urdr::Connection::open(&other).unwrap(), "j#1");
+            let before = std::fs::read(&other).unwrap();
             let db = CoordDb::spawn(&other);
-            assert_eq!(jtasks(&db).await.len(), 0);
-            db.write(hub_meta(), |_| Ok(())).await.unwrap();
+            let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
+            assert!(
+                e.to_string().contains("ratatoskr store reset work.db"),
+                "a source store of another schema is refused, with the fix: {e}"
+            );
+            assert_eq!(std::fs::read(&other).unwrap(), before, "and left as it is");
         })
     }
 
@@ -499,7 +518,7 @@ pub(crate) mod tests {
                     guard: Arc::new(guard),
                     ..WriterOpts::default()
                 },
-                crate::schema::open_rule(&file),
+                crate::schema::open_rule_with(&file, &accepting(dir.path())),
             )
             .unwrap();
             handle.tick().await;

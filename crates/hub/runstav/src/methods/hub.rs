@@ -112,6 +112,27 @@ pub enum WriterState {
     NotReady,
 }
 
+/// One store file's end at open (`urdr::schema::Outcome`), for the doctor and the editor's notices.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreOutcome {
+    /// The file kind (`work.db`, `runtime.db`, `history/<project>/history.db`).
+    pub file: String,
+    /// `migrated`, `rebuilt` or `refused`.
+    pub outcome: String,
+    /// The number the file had (none: unreadable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
+    /// The number this binary makes.
+    pub to: u64,
+    /// Why, for a rebuilt or refused file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The folder of the backup made first (none for a derived store, or a refusal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+}
+
 /// work.db as the front's writer has it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -125,10 +146,16 @@ pub struct StoreStatus {
     /// subscriber resyncs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
-    /// What the file was made again from (`kv.reset`, e.g. "schema 19 to 20"): no migrations before launch, a file of
-    /// another schema is deleted and the records are imported again. None for a file that was not reset.
+    /// What the file was made again from (`kv.rebuilt`, JSON with the old number and the reason): the schema manager
+    /// backed it up and made it again, and the records are imported again. None for a file that was not rebuilt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reset: Option<String>,
+    pub rebuilt: Option<String>,
+    /// Why work.db is not ready and will not be until the user acts (a refused file: the text names the fix).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_ready: Option<String>,
+    /// What the schema manager did to each store file this hub opened and did not find current.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<StoreOutcome>,
     /// Why the file could not be made (it is not tried again until the hub restarts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,

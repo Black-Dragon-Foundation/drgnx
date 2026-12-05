@@ -43,6 +43,8 @@ pub fn instance(c: &Connection) -> Result<String> {
 mod tests {
     use super::*;
 
+    static VERSIONED: crate::Schema = crate::Schema::once("x.db", || SCHEMA.to_string());
+
     fn conn() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(SCHEMA).unwrap();
@@ -74,7 +76,7 @@ mod tests {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
-            migrations: &[(1, SCHEMA)],
+            schema: Some(&VERSIONED),
         };
         let c = crate::open_store(&spec).unwrap();
         let first = instance(&c).unwrap();

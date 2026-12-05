@@ -69,6 +69,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20          (Hrafn's embed worker; run by the hub only)\n\
     \x20      ratatoskr recording lint DIR...   (the secret lint over recorded runs: bin/drgnx record lint)\n\
     \x20      ratatoskr recording list --root DIR [--sizes] [--json] | pin NAME | unpin NAME   (the recordings the disk register counts)\n\
+    \x20      ratatoskr store reset NAME [--yes] | restore NAME FILE [--yes]   (a store file: back it up, then make it again or put a copy in place; no hub may run)\n\
     \x20      ratatoskr sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH]\n\
     \x20          [--pause-before-spawn FIFO] [--landlock-omit PATH]... [--landlock-abi-cap N] [--settings-guards]\n\
     \x20          [--browser-probe ARG]... -- CMD...   (test builds only)";
@@ -186,6 +187,9 @@ pub enum Command {
     },
     /// `recording lint DIR…`: the secret lint over recorded runs (`crate::recording_cli`).
     Recording(crate::recording_cli::RecordingCommand),
+    /// `store reset|restore …`: the user's door to a store file, with a backup first, never while a hub runs
+    /// (`crate::store_cli`).
+    Store(crate::store_cli::StoreCommand),
 }
 
 /// `mcp-bridge`'s arguments.
@@ -509,6 +513,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "recording" => {
             crate::recording_cli::parse(p.raw_args().map_err(e)?).map(Command::Recording)
         }
+        "store" => crate::store_cli::parse(p.raw_args().map_err(e)?).map(Command::Store),
         other => Err(villa::Error::invalid(format!("unknown command {other:?}"))),
     }
 }

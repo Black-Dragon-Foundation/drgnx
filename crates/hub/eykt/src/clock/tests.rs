@@ -483,6 +483,8 @@ fn a_task_woken_by_another_tasks_real_wait_is_waited_for() {
     });
 }
 
+static TABLE_T: urdr::Schema = urdr::Schema::once("a.db", || "create table t(x);".into());
+
 #[test]
 fn a_store_threads_answer_is_a_real_wait() {
     // Pattern C: a task waits on the store thread, which the test holds: the task is inside a real wait (named after
@@ -495,7 +497,7 @@ fn a_store_threads_answer_is_a_real_wait() {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
-            migrations: &[(1, "create table t(x);")],
+            schema: Some(&TABLE_T),
         })
         .unwrap();
         let (hold, held) = std::sync::mpsc::channel::<()>();
@@ -568,7 +570,7 @@ fn a_barrier_waits_for_a_store_answer_that_takes_longer_than_busy_after() {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
-            migrations: &[(1, "create table t(x);")],
+            schema: Some(&TABLE_T),
         })
         .unwrap();
         let l = log();

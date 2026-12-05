@@ -21,6 +21,7 @@ villa.workspace = true
 annall.workspace = true
 saman.workspace = true
 tracing.workspace = true
+inventory.workspace = true  # runtime.db's `Schema` in urdr's registry
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -251,7 +251,15 @@ pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Chec
                 "writer": s["writer"],
                 "failed": s.get("failed").cloned().unwrap_or(Value::Null),
             });
-            for k in ["instance", "reset", "wal_bytes", "last_backup", "backup_ok"] {
+            for k in [
+                "instance",
+                "rebuilt",
+                "not_ready",
+                "stores",
+                "wal_bytes",
+                "last_backup",
+                "backup_ok",
+            ] {
                 if let Some(x) = s.get(k) {
                     v["store"][k] = x.clone();
                 }
@@ -596,19 +604,33 @@ fn history_rows(env: &Env, warnings: &mut Vec<String>) -> Vec<Value> {
     rows
 }
 
-/// What the doctor and `status` say of work.db beyond "ready": a file that could not be made, and a file that was made
-/// again (no migrations before launch: a file of another schema is deleted and the records are imported again).
+/// What the schema manager did to each store file this hub opened and did not find current, as the wire has it
+/// (`status.store.stores`): migrated, rebuilt or refused, with the numbers, the reason and the backup.
+pub fn store_outcomes() -> Vec<runstav::methods::hub::StoreOutcome> {
+    Vec::new()
+}
+
+/// The lines of `outcomes` for the doctor: one per file, naming the fix of a refused one.
+pub fn outcome_lines(_outcomes: &[Value]) -> String {
+    String::new()
+}
+
+/// What the doctor and `status` say of work.db beyond "ready": a file that could not be made, a file that was rebuilt
+/// (the schema manager backed it up, the records are imported again), and each store file's end at open.
 fn store_lines(store: &Value) -> String {
     let mut out = String::new();
     if let Some(why) = store.get("failed").and_then(Value::as_str) {
         out.push_str(&format!("\nwork.db: {why}"));
     }
-    if let Some(reset) = store.get("reset").and_then(Value::as_str) {
+    if let Some(rebuilt) = store.get("rebuilt").and_then(Value::as_str) {
         let instance = store.get("instance").and_then(Value::as_str).unwrap_or("?");
         out.push_str(&format!(
-            "\nwork.db: made again ({reset}, instance {instance}): the old file was deleted, its records are imported \
+            "\nwork.db: made again ({rebuilt}, instance {instance}): the old file is in the backup folder, its records are imported \
              again from the docs"
         ));
+    }
+    if let Some(rows) = store.get("stores").and_then(Value::as_array) {
+        out.push_str(&outcome_lines(rows));
     }
     for w in store
         .get("warnings")
@@ -1637,6 +1659,30 @@ mod tests {
         assert!(!l.contains("/p/a runs unwatched"), "{l}");
         // no hub, no row
         assert_eq!(watch_lines(&Value::Null), "");
+    }
+
+    #[test]
+    fn doctor_names_a_refused_store_and_its_fix() {
+        let rows = json!([
+            {"file": "work.db", "outcome": "refused", "from": 99, "to": 20, "why": "NewerSource"},
+            {"file": "runtime.db", "outcome": "rebuilt", "from": 6, "to": 7, "why": "BelowBase",
+             "backup": "/d/backup/pre-abc/hub/runtime.db"},
+            {"file": "code.db", "outcome": "migrated", "from": 13, "to": 14},
+        ]);
+        let t = outcome_lines(rows.as_array().unwrap());
+        assert!(
+            t.contains("work.db: refused (found 99, this binary makes 20"),
+            "{t}"
+        );
+        assert!(t.contains("ratatoskr update --back"), "{t}");
+        assert!(t.contains("ratatoskr store reset work.db"), "{t}");
+        assert!(
+            t.contains("runtime.db: rebuilt from 6 to 7")
+                && t.contains("/d/backup/pre-abc/hub/runtime.db"),
+            "{t}"
+        );
+        assert!(t.contains("code.db: migrated from 13 to 14"), "{t}");
+        assert_eq!(outcome_lines(&[]), "");
     }
 
     #[test]

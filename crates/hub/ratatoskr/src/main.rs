@@ -97,6 +97,8 @@ fn main() -> ExitCode {
         Command::EmbedWorker(args) => return code(ratatoskr::search::worker::run(args)),
         // No hub, no runtime: the lint reads files.
         Command::Recording(r) => return code(ratatoskr::recording_cli::run(&r)),
+        // No hub either: the file's one writer must not run, and the command backs the file up first.
+        Command::Store(s) => return code(ratatoskr::store_cli::run(&Env::process(), s)),
         // Test builds only: one command under the sandbox, judged by its --result file.
         #[cfg(feature = "test-hooks")]
         Command::SandboxRun(args) => return code(ratatoskr::sandbox::run(args)),

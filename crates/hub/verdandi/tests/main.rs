@@ -12,6 +12,7 @@ mod merge;
 mod privacy;
 mod revert;
 mod revert_hunk;
+mod schema;
 mod store;
 mod threeway;
 mod vacuum;

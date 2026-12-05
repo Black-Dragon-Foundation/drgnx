@@ -33,6 +33,7 @@ mod rerank;
 mod rules;
 mod saves;
 mod scan;
+mod schema;
 mod shared_content;
 mod snapshot;
 mod speed;

@@ -156,7 +156,8 @@ pub struct History {
 }
 
 impl History {
-    /// `DIR/history.db`, made at the current schema or moved to it; a newer file is refused untouched.
+    /// `DIR/history.db`, made at the current schema or moved forward to it (after a backup, through `urdr::schema`); a
+    /// newer file, and a file a rebuild would empty, is refused untouched (`urdr::Error::Refused`).
     pub fn open(dir: &Path) -> Result<History> {
         History::open_with(dir, true)
     }
@@ -175,7 +176,7 @@ impl History {
                 file_mode: 0o600,
                 synchronous_full,
             },
-            migrations: crate::schema::MIGRATIONS,
+            schema: Some(&crate::schema::SCHEMA_CHAIN),
         })?;
         conn.pragma_update(None, "foreign_keys", "on")?;
         Ok(History {

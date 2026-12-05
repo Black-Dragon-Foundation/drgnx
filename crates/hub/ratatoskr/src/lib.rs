@@ -147,6 +147,7 @@ pub mod records;
 pub mod runner;
 pub mod runner_cli;
 pub mod runners;
+pub mod store_cli;
 pub use dromi as sandbox;
 pub use dromi::sandbox_settings;
 pub use vitni::runtime_db;

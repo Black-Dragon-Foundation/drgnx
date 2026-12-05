@@ -1,5 +1,6 @@
 //! Opening connections: read-only (never writes, never checkpoints) and read-write (created, WAL, migrated).
 
+use crate::schema::{self, Cfg, Schema};
 use crate::{Error, Result, migrate};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
@@ -24,8 +25,9 @@ pub enum Mode {
 pub struct StoreSpec {
     pub path: PathBuf,
     pub mode: Mode,
-    /// `(version, sql)` in ascending version order; each batch runs once, under `BEGIN IMMEDIATE`.
-    pub migrations: &'static [(u32, &'static str)],
+    /// The file's schema chain (`schema::open` makes, keeps or migrates the file by it). `None` only for
+    /// `Mode::ReadOnly` and `Mode::ReadWriteExisting`, which never write a schema.
+    pub schema: Option<&'static Schema>,
 }
 
 /// Percent-encode what a SQLite URI filename treats specially.
@@ -115,76 +117,24 @@ pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
             synchronous_full,
         } => (file_mode, synchronous_full),
     };
-    let known = spec.migrations.last().map_or(0, |m| m.0);
-    // No migrations before launch: a file of another schema is deleted before it is opened (the one decision, here, for
-    // every store), and made again below
-    let reset = reset_on_mismatch(&spec.path, known)?;
-    if !spec.path.exists() {
-        // a taken name is fine: another opener made it first
-        eitri::create_new(&spec.path, file_mode)?;
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(&spec.path, flags)?;
-    conn.busy_timeout(BUSY)?;
-    conn.pragma_update(None, "journal_mode", "wal")?;
-    conn.pragma_update(
-        None,
-        "synchronous",
-        if synchronous_full { "FULL" } else { "NORMAL" },
-    )?;
-    migrate::run(&conn, spec.migrations)?;
-    if let Some(found) = reset {
-        // what `ratatoskr doctor` names: the store was made again, and from which schema
-        conn.execute(
-            "insert or replace into meta(key, value) values ('reset', ?1)",
-            [format!("schema {found} to {known}")],
-        )?;
-    }
-    Ok(conn)
-}
-
-fn reset_on_mismatch(path: &Path, known: u32) -> Result<Option<u32>> {
-    reset_unless_schema(path, known, "meta")
-}
-
-/// The file at PATH of a schema other than KNOWN, older or newer, is deleted with its `-wal` and `-shm` (never opened for
-/// writing, never kept aside); the schema it had is returned. The schema is the `schema` row of the key-value table
-/// VERSIONS (`meta`; `work.db` keeps it in `kv`). A missing file, an empty one and one of KNOWN are left. The one place
-/// that decides a reset, for `open_store` and for the graph writer's file (`norn::schema::open_rule`).
-pub fn reset_unless_schema(path: &Path, known: u32, versions: &str) -> Result<Option<u32>> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let conn = open_readonly(path)?;
-    let found = match conn.query_row(
-        &format!("select value from {versions} where key = 'schema'"),
-        [],
-        |r| r.get::<_, String>(0),
-    ) {
-        Ok(v) => v.trim().parse().unwrap_or(0),
-        Err(rusqlite::Error::QueryReturnedNoRows) => 0,
-        Err(rusqlite::Error::SqliteFailure(_, Some(m))) if m.starts_with("no such table") => 0,
-        Err(e) => return Err(e.into()),
+    let Some(chain) = spec.schema else {
+        return Err(Error::Io(std::io::Error::other(
+            "a read-write store needs its schema",
+        )));
     };
-    drop(conn);
-    if found == 0 || found == known {
-        return Ok(None);
+    let install = schema::install(&spec.path);
+    let cfg = Cfg {
+        file_mode,
+        synchronous_full,
+    };
+    match schema::open_with(chain, &spec.path, &install, cfg)? {
+        (Some(conn), _) => Ok(conn),
+        (None, opened) => Err(Error::Refused(format!(
+            "{} at {}: {opened:?}",
+            chain.file,
+            spec.path.display()
+        ))),
     }
-    for ext in ["", "-wal", "-shm"] {
-        let mut name = path.as_os_str().to_owned();
-        name.push(ext);
-        match std::fs::remove_file(&name) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
-    }
-    tracing::warn!(
-        path = %path.display(),
-        found,
-        known,
-        "a database of another schema was deleted and is made again (no migrations before launch)"
-    );
-    Ok(Some(found))
 }
 
 /// An existing file, read-write, of exactly schema `expect`. Nothing is created, migrated or written: the schema is
@@ -230,54 +180,17 @@ mod tests {
                 expect_schema,
                 synchronous_full: false,
             },
-            migrations: &[],
+            schema: None,
         }
     }
 
-    /// The step of a read-write open (`open_store`'s own order) that failed, and how: none when every step passed.
-    fn open_steps(path: &Path, migrations: &[(u32, &str)]) -> Option<(&'static str, String)> {
-        let code = |e: &rusqlite::Error| match e {
-            rusqlite::Error::SqliteFailure(f, m) => {
-                format!("{} {:?} {m:?}", f.extended_code, f.code)
-            }
-            e => e.to_string(),
-        };
-        let err = |step: &'static str, e: &rusqlite::Error| Some((step, code(e)));
-        let ro = match open_readonly(path) {
-            Ok(c) => c,
-            Err(Error::Sqlite(e)) => return err("read-only open", &e),
-            Err(e) => return Some(("read-only open", e.to_string())),
-        };
-        if let Err(e) = migrate::schema(&ro) {
-            return Some(("read-only schema read", format!("{e:?}")));
-        }
-        drop(ro);
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let rw = match Connection::open_with_flags(path, flags) {
-            Ok(c) => c,
-            Err(e) => return err("read-write open", &e),
-        };
-        if let Err(e) = rw.busy_timeout(BUSY) {
-            return err("busy timeout", &e);
-        }
-        if let Err(e) = rw.pragma_update(None, "journal_mode", "wal") {
-            return err("journal_mode", &e);
-        }
-        if let Err(e) = rw.pragma_update(None, "synchronous", "FULL") {
-            return err("synchronous", &e);
-        }
-        if let Err(e) = migrate::run(&rw, migrations) {
-            return Some(("migrate", format!("{e:?}")));
-        }
-        None
-    }
+    static R: Schema = Schema::once("r.db", || "create table t(x);".into());
 
     /// A store opened while the last connection to it is still closing (a hub started while the old one ends: the old
     /// store thread is told to stop and not waited for). Every step of the open waits on the busy timeout; none fails
     /// with "database is locked" (the install proptest's reopen in mrg-h6).
     #[test]
     fn an_open_while_the_last_connection_closes_waits_for_it() {
-        const M: &[(u32, &str)] = &[(1, "create table t(x);")];
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("r.db");
         let spec = || StoreSpec {
@@ -286,7 +199,7 @@ mod tests {
                 file_mode: 0o600,
                 synchronous_full: true,
             },
-            migrations: M,
+            schema: Some(&R),
         };
         saman::block_on_current(async {
             for round in 0..200 {
@@ -297,8 +210,8 @@ mod tests {
                 drop(h);
                 // stopped, not joined: its thread closes the connection (checkpoint, WAL removed) while we open
                 drop(store);
-                if let Some((step, e)) = open_steps(&file, M) {
-                    panic!("round {round}: {step} failed: {e}");
+                if let Err(e) = open_store(&spec()) {
+                    panic!("round {round}: the open failed: {e}");
                 }
             }
         });

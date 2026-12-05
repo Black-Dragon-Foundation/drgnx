@@ -54,7 +54,10 @@ use std::fmt;
 use std::path::Path;
 
 /// The schema `history.db` is at once opened.
-pub const SCHEMA_VERSION: u32 = schema::MIGRATIONS[schema::MIGRATIONS.len() - 1].0;
+pub const SCHEMA_VERSION: u32 = schema::SCHEMA_CHAIN.target();
+
+/// The edit history's schema chain (urdr's registry holds it too).
+pub use schema::SCHEMA_CHAIN;
 
 /// A tracked file's document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -223,7 +223,7 @@ mod tests {
                     file_mode: 0o600,
                     synchronous_full: false,
                 },
-                migrations: &[(1, "create table t(x);")],
+                schema: Some(&TABLE_T),
             };
             let (store, h) = Store::spawn(spec).unwrap();
             assert!(h.running().is_none(), "idle at first");
@@ -263,7 +263,14 @@ mod tests {
         })
     }
 
-    use crate::{Mode, Store, StoreSpec};
+    use crate::{Mode, Schema, Store, StoreSpec};
+
+    static TABLE_T: Schema = Schema::once("t.db", || "create table t(x);".into());
+    static DEFERRED: Schema = Schema::once("a.db", || {
+        "create table p(id integer primary key);
+         create table c(p integer references p(id) deferrable initially deferred);"
+            .into()
+    });
 
     #[test]
     fn reads_never_run_on_the_caller_thread() {
@@ -275,7 +282,7 @@ mod tests {
                     file_mode: 0o600,
                     synchronous_full: false,
                 },
-                migrations: &[(1, "create table t(x);")],
+                schema: Some(&TABLE_T),
             };
             let (store, handle) = Store::spawn(spec).unwrap();
             let me = std::thread::current().id();
@@ -329,11 +336,7 @@ mod tests {
                     file_mode: 0o600,
                     synchronous_full: false,
                 },
-                migrations: &[(
-                    1,
-                    "create table p(id integer primary key);
-                     create table c(p integer references p(id) deferrable initially deferred);",
-                )],
+                schema: Some(&DEFERRED),
             };
             let (store, handle) = Store::spawn(spec).unwrap();
             handle
