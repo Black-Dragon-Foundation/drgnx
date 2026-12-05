@@ -92,8 +92,12 @@ pub fn classify(ev: &ExitEvidence) -> Verdict {
 
 /// The infra reason of an attempt that could not start because of E: [`infra::PACK`] when E says the pack asked for
 /// what it may not (its detail), else [`infra::SETUP`].
-pub fn cant_start(_e: &villa::Error) -> &'static str {
-    infra::SETUP
+pub fn cant_start(e: &villa::Error) -> &'static str {
+    if e.detail() == Some(infra::PACK) {
+        infra::PACK
+    } else {
+        infra::SETUP
+    }
 }
 
 #[cfg(test)]

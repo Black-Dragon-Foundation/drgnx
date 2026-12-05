@@ -5,7 +5,8 @@
 //! `{deadline}` (epoch seconds), `{island}` (the timing island's CPUs), `{gate:NAME}` (an author's read-only view of the
 //! gate's partition of a cache) and `{key:NAME}` (a key, in an environment only).
 //!
-//! - An unknown or unset placeholder is an error that names it; nothing expands to an empty string.
+//! - An unknown or unset placeholder is an error that names it; nothing expands to an empty string. The error is the
+//!   pack's refusal (its detail is `infra::PACK`): the attempt ends `infra: pack`, which never strikes the runner.
 //! - `{{` and `}}` are a literal brace. A brace pair that is not a lowercase word (`{}`, `${HOME}`, `{1,2}`) is literal
 //!   text and stays.
 //! - **A key's value never gets here.** `{key:NAME}` is the whole value of an environment entry, and what comes back is
@@ -172,13 +173,19 @@ pub fn expand(argv: &[String], ctx: &Ctx) -> villa::Result<Vec<String>> {
             Ok(e)
         })
         .collect::<Result<Vec<_>, String>>()
-        .map_err(villa::Error::invalid)
+        .map_err(pack_refusal)
+}
+
+/// WHY as the pack's refusal: the job's spec asked for what it may not, never the runner's fault
+/// ([`forseti::classify::cant_start`] reads the detail).
+fn pack_refusal(why: String) -> villa::Error {
+    villa::Error::invalid(why).with_detail(forseti::classify::infra::PACK)
 }
 
 /// ENV (`(variable, value)`) with its placeholders expanded; a value that is exactly `{key:NAME}` becomes the key `NAME`
 /// for that variable.
 pub fn expand_env(env: &[(String, String)], ctx: &Ctx) -> villa::Result<Expanded> {
-    expand_env_text(env, ctx).map_err(villa::Error::invalid)
+    expand_env_text(env, ctx).map_err(pack_refusal)
 }
 
 fn expand_env_text(env: &[(String, String)], ctx: &Ctx) -> Result<Expanded, String> {

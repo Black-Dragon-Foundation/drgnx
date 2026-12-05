@@ -1,7 +1,7 @@
 //! Strikes, the bench and the health check (docs/develop/hub.md, "Runners: health"; design §6.9).
 //!
 //! A **strike** is an infrastructure failure that is the runner's ([`is_strike`]); reds, crashes, a job's own OOM,
-//! timeouts, preemptions and evictions never are. Two consecutive strikes, or two within an hour, take the runner out
+//! timeouts, preemptions, evictions and the pack's own refusals (`infra: pack`) never are. Two consecutive strikes, or two within an hour, take the runner out
 //! of rotation (benched: [`Strikes`]). Every 5 minutes the hub checks each runner ([`judge`] over [`Facts`]: the probe
 //! and the contract, a canary `true` in its image under the caps, disk above the guard, its clock within 2 s); a pass
 //! returns it with zero strikes.

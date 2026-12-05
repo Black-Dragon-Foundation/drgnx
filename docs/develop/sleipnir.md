@@ -773,7 +773,9 @@ An artifact is a build output a later job uses; the runner builds it itself and 
 - **Placeholders** (`artifact::expand`), expanded on the runner where the paths are: `{src}`, `{out}`, `{build}` (an
   artifact build's build folder), `{out:NAME}` (a declared output's path inside), `{art:NAME}` (`/art/NAME`, read-only), `{cache:NAME}`, `{gate:NAME}`, `{input.NAME}`, `{jobs}`, `{deadline}`,
   `{island}` and `{key:NAME}`. An unknown or unset one is refused by name and nothing expands to an empty string; `{{`
-  and `}}` are literal braces. A key is only the whole value of an environment entry and goes through
+  and `}}` are literal braces. The refusal is the pack's (its error's detail is `infra::PACK`): the attempt ends
+  `infra: pack` (`forseti::classify::cant_start`), which is never a strike against the runner. `vordr`'s pack lint
+  refuses `{build}` and a bare `{out}` in a stage before any job is made: a stage writes to its preset's outputs. A key is only the whole value of an environment entry and goes through
   `drgnx-key exec NAME=VAR`: its value is in no argv, stamp, evidence or log.
 
 ## Disk and caches

@@ -1751,8 +1751,14 @@ impl<W: Write> Serve<W> {
                 })
             }
             Err(why) => {
-                // never run some other way: the attempt ends `infra: setup`, with the reason in its log
-                self.setup_failed(&dir, &meta, &why.to_string());
+                // never run some other way: the attempt ends `infra: setup` (or `infra: pack`, the pack's own refusal,
+                // which is never a strike), with the reason in its log
+                self.setup_failed(
+                    &dir,
+                    &meta,
+                    &why.to_string(),
+                    forseti::classify::cant_start(&why),
+                );
                 if let Some(l) = self.live.get_mut(&(r.job.clone(), r.attempt)) {
                     l.pump = Some(0);
                 }
@@ -1952,8 +1958,8 @@ impl<W: Write> Serve<W> {
         }
     }
 
-    /// Ends an attempt that couldn't start: `infra: setup`, the reason in its log.
-    fn setup_failed(&self, dir: &Path, meta: &Meta, why: &str) {
+    /// Ends an attempt that couldn't start: `infra: REASON` (setup, or the pack's refusal), WHY in its log.
+    fn setup_failed(&self, dir: &Path, meta: &Meta, why: &str, reason: &str) {
         annall::eline!("sleipnir serve: {}: {why}", meta.r.job);
         note(
             "attempt log",
@@ -1961,7 +1967,7 @@ impl<W: Write> Serve<W> {
                 .map_err(io::Error::from)
                 .and_then(|mut f| writeln!(f, "sleipnir serve: the attempt can't start: {why}")),
         );
-        self.write_result(dir, meta, Verdict::Infra(infra::SETUP.into()));
+        self.write_result(dir, meta, Verdict::Infra(reason.into()));
     }
 
     fn write_result(&self, dir: &Path, meta: &Meta, verdict: Verdict) {
@@ -2395,7 +2401,7 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         };
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
-        self.setup_failed(&dir, &meta, &format!("its inputs: {why}"));
+        self.setup_failed(&dir, &meta, &format!("its inputs: {why}"), infra::SETUP);
         if let Some(l) = self.live.get_mut(key) {
             l.pump = Some(0);
             l.bundle = None;

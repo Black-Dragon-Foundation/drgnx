@@ -377,6 +377,26 @@ fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool)
     }
 }
 
+/// `{build}` and a bare `{out}` in S, a stage's string: only an artifact build has a build folder and an output; the
+/// runner would refuse the job, so the pack is refused here, at the stage's line.
+fn artifact_only(cx: &mut Cx, span: Option<Range<usize>>, s: &str) {
+    for name in ["build", "out"] {
+        let p = format!("{{{name}}}");
+        let used = s
+            .match_indices(&p)
+            .any(|(i, _)| i == 0 || s.as_bytes()[i - 1] != b'$');
+        if used {
+            cx.err(
+                span.clone(),
+                format!(
+                    "`{p}` is an artifact build's folder: a stage writes its build output to the outputs its preset \
+                     declares (`{{out:NAME}}`, with `preset = \"NAME\"`)"
+                ),
+            );
+        }
+    }
+}
+
 /// A program name the toolcheck can look up: letters, digits and `._+-`.
 pub fn tool_name(t: &str) -> bool {
     !t.is_empty()
@@ -622,6 +642,24 @@ fn entry(
     let env_item = t.get("env");
     if let Some(e) = env_item {
         env_pairs(cx, e, "env");
+    }
+    if !artifact {
+        for k in ["run", "dir"] {
+            if let Some(v) = t.get(k) {
+                let mut all = vec![];
+                collect_strings(v, &mut all);
+                for s in all {
+                    artifact_only(cx, v.span(), &s);
+                }
+            }
+        }
+        if let Some(e) = env_item.and_then(|e| e.as_table_like()) {
+            for (_, v) in e.iter() {
+                if let Some(s) = v.as_str() {
+                    artifact_only(cx, v.span(), s);
+                }
+            }
+        }
     }
     let uses = match t.get("uses") {
         Some(u) => uses_of(cx, u),
