@@ -124,6 +124,11 @@ the tool rebuilds only what changed (a gate never borrows an author's folder, an
 reused only for the same lock files). When every folder is in use the job waits, and `jobs why` says which output.
 A stage that must always build from scratch sets `outputs-pool = false`. A job with keys always gets fresh folders.
 
+A stage reaches its output folders through its preset (the `cargo` preset sets `CARGO_TARGET_DIR`), or by name with
+`{out:NAME}`. `{build}` and a bare `{out}` are an artifact build's own folders: a stage that names one is refused with
+its line. If a runner still meets a placeholder that is not set for the job, the job ends `infra: pack`, which never
+counts against the runner.
+
 ## Pass records
 
 A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go package, a
@@ -177,7 +182,10 @@ reserved: a pack that uses one is refused with "not built yet (after launch)" an
 
 drgnx builds and tests itself with this file: `.drgnx/jobs.toml` in this repository. Its toolchain is an `image` artifact
 (the container `test/container/Containerfile.rust` builds, keyed by the files its tag hashes), `CARGO_HOME` and sccache
-are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser and `select = "args:--filterset=binary_id(={class}) & test(={test})"`), `doctest`, `deny`, `xtask` and `measure` (the timing lane). Two pipelines: `quick` (`fmt clippy build`) and
+are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser, its report from nextest's
+`ci` profile in `.config/nextest.toml`, and `select = "args:--filterset=binary_id(={class}) & test(={test})"`),
+`doctest`, `deny`, `xtask` and `measure` (the timing lane). Every stage that runs cargo names the `cargo` preset, so its
+`target` folder is a pooled output that stays warm between runs. Two pipelines: `quick` (`fmt clippy build`) and
 `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).
