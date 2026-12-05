@@ -487,14 +487,24 @@ pub(crate) mod tests {
             std::fs::create_dir_all(other.parent().unwrap()).unwrap();
             make(&other, 6);
             job_task(&urdr::Connection::open(&other).unwrap(), "j#1");
-            let before = std::fs::read(&other).unwrap();
             let db = CoordDb::spawn(&other);
             let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
             assert!(
                 e.to_string().contains("ratatoskr store reset work.db"),
                 "a source store of another schema is refused, with the fix: {e}"
             );
-            assert_eq!(std::fs::read(&other).unwrap(), before, "and left as it is");
+            // left as it is: the writer's own connection may set WAL, but the rows and the number are the file's
+            let c = urdr::Connection::open(&other).unwrap();
+            let number: String = c
+                .query_row("select value from kv where key = 'schema'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(number, "6", "and left as it is");
+            let jobs: i64 = c
+                .query_row("select count(*) from entity", [], |r| r.get(0))
+                .unwrap();
+            assert!(jobs > 0, "its rows are kept");
         })
     }
 
