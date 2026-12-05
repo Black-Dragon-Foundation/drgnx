@@ -2082,3 +2082,66 @@ fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
         assert!(gone.contains(NOT_BOUND), "{gone}");
     })
 }
+
+/// The names in LIST.
+fn tool_names(list: &[Box<dyn mimir::Tool<norn::tools::Ctx>>]) -> Vec<String> {
+    list.iter().map(|t| t.name().to_owned()).collect()
+}
+
+/// A `full` bridge gets the debugger's tools only where its project has something to debug, the hub sessions' rule
+/// (the user, 2026-12-05: option (c)): none in a project without a launch configuration, all six once it has one. The
+/// conflict tools need no condition, and a `process` bridge never gets the debugger's.
+#[test]
+fn a_full_bridge_gets_the_debug_tools_only_where_there_is_something_to_debug() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        use norn::tools::{OUTSIDE_DEBUG_TOOLS, ToolTier};
+        let w = world();
+        w.bind("claude", &w.root, "worker").await;
+        let a = w.attach(&w.root).await;
+        let bare = tool_names(&w.f.mcp.outside_list_at(&a.who, ToolTier::Full));
+        assert!(bare.iter().any(|n| n == "record_conflict_read"), "{bare:?}");
+        for n in OUTSIDE_DEBUG_TOOLS {
+            assert!(!bare.iter().any(|b| b == n), "{n} with nothing to debug");
+        }
+        let vscode = w.root.join(".vscode");
+        std::fs::create_dir_all(&vscode).unwrap();
+        eitri::replace_file(&vscode.join("launch.json"), b"{\"configurations\": []}\n").unwrap();
+        let debugging = tool_names(&w.f.mcp.outside_list_at(&a.who, ToolTier::Full));
+        let process = tool_names(&w.f.mcp.outside_list_at(&a.who, ToolTier::Process));
+        for n in OUTSIDE_DEBUG_TOOLS {
+            assert!(
+                debugging.iter().any(|b| b == n),
+                "{n} missing under a launch configuration"
+            );
+            assert!(!process.iter().any(|b| b == n), "{n} at process");
+        }
+    })
+}
+
+/// When a connected `full` bridge's project begins to debug, the hub adds the debugger's tools to its live list (its
+/// client is told `tools/list_changed`), as it does for its own sessions; a `process` bridge's list stays as it was.
+#[test]
+fn a_live_full_bridge_gets_the_debug_tools_when_its_project_begins_to_debug() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        use norn::tools::{OUTSIDE_DEBUG_TOOLS, ToolTier};
+        let w = world();
+        w.bind("claude", &w.root, "worker").await;
+        let a = w.attach(&w.root).await;
+        let (_full_seat, full) = w.f.mcp.outside_watch(&a.who, ToolTier::Full);
+        let (_process_seat, process) = w.f.mcp.outside_watch(&a.who, ToolTier::Process);
+        let before = tool_names(&full.borrow());
+        assert!(!before.iter().any(|n| n == "debug_read"), "{before:?}");
+        let process_before = tool_names(&process.borrow());
+        w.f.mcp
+            .debug_seen(vec![w.root.to_string_lossy().into_owned()])
+            .await;
+        let after = tool_names(&full.borrow());
+        for n in OUTSIDE_DEBUG_TOOLS {
+            assert!(
+                after.iter().any(|b| b == n),
+                "{n} not added to the live bridge"
+            );
+        }
+        assert_eq!(tool_names(&process.borrow()), process_before);
+    })
+}

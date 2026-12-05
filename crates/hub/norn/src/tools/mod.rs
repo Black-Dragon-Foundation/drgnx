@@ -534,6 +534,23 @@ pub fn outside_tools_for_tier(tier: ToolTier) -> Vec<Box<dyn mimir::Tool<Ctx>>> 
     all
 }
 
+/// The tools a bound outside agent is served at TIER, with the debugger's ([`OUTSIDE_DEBUG_TOOLS`]) only when DEBUG: its
+/// folder's project has something to debug (the hub's `Sessions::debug_wanted`, the hub sessions' rule).
+pub fn outside_tools_at(tier: ToolTier, _debug: bool) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    outside_tools_for_tier(tier)
+}
+
+/// The debugger's six of [`OUTSIDE_FULL_TOOLS`]: a `Full` bridge gets them only where there is something to debug, and
+/// the hub adds them to a live bridge when its project begins to debug.
+pub const OUTSIDE_DEBUG_TOOLS: &[&str] = &[
+    "debug_read",
+    "debug_probe",
+    "debug_fork",
+    "debug_live",
+    "debug_hypothesis",
+    "debug_fix",
+];
+
 /// The tools only the `Full` tier adds to the process tools: the debugger's six (the matrix's `debug.*` rows are at most
 /// an ask for an outside agent) and the two record-conflict tools (resolving is `graph.change`). They stay out of
 /// `Process` for the size of its list (`tools_schema.rs`).
@@ -693,6 +710,34 @@ mod core_tests {
                 "{n} built at process"
             );
         }
+    }
+
+    /// The debugger's six are the `Full` tier's only where there is something to debug (the user, 2026-12-05: option
+    /// (c), the hub sessions' rule): `Full` without the condition keeps the conflict tools and has no debug tool; a lower
+    /// tier never has one, whatever the condition.
+    #[test]
+    fn the_full_tier_has_the_debug_tools_only_under_the_debug_condition() {
+        let names = |tier, debug| {
+            outside_tools_at(tier, debug)
+                .iter()
+                .map(|t| t.name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let (bare, debugging) = (names(ToolTier::Full, false), names(ToolTier::Full, true));
+        for n in OUTSIDE_DEBUG_TOOLS {
+            assert!(!bare.iter().any(|b| b == n), "{n} without the condition");
+            assert!(
+                debugging.iter().any(|b| b == n),
+                "{n} not under the condition"
+            );
+            for t in [ToolTier::Core, ToolTier::Process] {
+                assert!(!names(t, true).iter().any(|b| b == n), "{n} below full");
+            }
+        }
+        for n in ["record_conflict_read", "record_conflict_resolve"] {
+            assert!(bare.iter().any(|b| b == n), "{n} needs no condition");
+        }
+        assert_eq!(debugging.len(), bare.len() + OUTSIDE_DEBUG_TOOLS.len());
     }
 
     /// For every role, a hub session's list is an outside agent's `Full` list plus the hub-only tools (and the role's

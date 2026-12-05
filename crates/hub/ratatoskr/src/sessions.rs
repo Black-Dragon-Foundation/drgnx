@@ -274,6 +274,9 @@ struct Live {
     changed: Arc<AtomicBool>,
 }
 
+/// A live outside bridge's place among the ones the hub follows ([`Sessions::outside_watch`]).
+pub(crate) struct OutsideSeat;
+
 /// The front's MCP hosting.
 pub struct Sessions {
     uid: u32,
@@ -1428,6 +1431,17 @@ impl Sessions {
         } else {
             self.list.clone()
         }
+    }
+
+    /// A live outside bridge's seat: the list WHO is served at TIER now, as a channel the hub changes when its project
+    /// begins to debug ([`Sessions::debug_seen`]); the seat holds its place among the live bridges until it is dropped.
+    pub(crate) fn outside_watch(
+        &self,
+        who: &Identity,
+        tier: ToolTier,
+    ) -> (OutsideSeat, tokio::sync::watch::Receiver<ToolList>) {
+        let (_tx, rx) = tokio::sync::watch::channel(self.outside_list_at(who, tier));
+        (OutsideSeat, rx)
     }
 
     /// The tools' shared state (tests call a tool as a connection would).
