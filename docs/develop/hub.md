@@ -76,11 +76,11 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
      rename), and the socket is bound and made 0600.
   5. `<state>/hub/runtime.db` is opened through urdr (0600, WAL, `synchronous=FULL`; schema 2: the `proc` table the
      orphan reaper fills, and `msession`, the session sockets of
-     [Sessions and their sockets](#sessions-and-their-sockets)). No migrations before launch: a file of any other
-     schema, older or newer (after `update --back`), is deleted with its `-wal` and `-shm`, never opened and no copy
-     kept, and a new file is made (`vitni::runtime_db::reset_on_mismatch`, the one function that decides it). The
-     sessions it kept are lost (their bridges fail and their editors open them again), which is accepted because
-     installs are disposable. The job store's queue and history start empty with it.
+     [Sessions and their sockets](#sessions-and-their-sockets)). The schema manager (`urdr::schema`, one door for every
+     store file) opens it: runtime.db is a live store, so a file of another schema, older than the base or newer
+     (after `update --back`), is backed up under `<data>/backup/pre-<commit>/` and made again (`doctor` names it and the
+     hub says `store-rebuilt`). The sessions it kept are lost (their bridges fail and their editors open them again).
+     The job store's queue and history start empty with it. See [stores](../guide/stores.md).
   6. The process groups `runtime.db` recorded are reaped ([The reaper](#the-reaper): a crashed run's, or the Emacs
      child an older hub ran).
   7. The session sockets whose owners still run are bound again. No child Emacs is
@@ -660,7 +660,9 @@ request sees the current schema. The records are imported again from the docs. T
 (`norn::store::CoordDb`) and the coordination tools' graph store run on the same file.
 
 **`work.db` reads.** The front reads work.db through `urdr::open_readonly` on a thread of its own (`store.rs`), at the
-start and on each 2 s tick, and the hub knows no read-only mode: the file has the schema or it is made again.
+start and on each 2 s tick, and the hub knows no read-only mode: the file has the schema, or the schema manager has
+refused it (a source store that a rebuild would empty, at hub start: `status.store.not_ready` and `doctor` say so and name
+`ratatoskr store reset work.db`), or it has made it again after a backup (`status.store.rebuilt`).
 
 **No way back.** There is no pre-migration copy and no `store restore-pre7` or `store migrate-check`: before launch a
 store is disposable, and `graph/backup` (the daily copies) is the only copy.

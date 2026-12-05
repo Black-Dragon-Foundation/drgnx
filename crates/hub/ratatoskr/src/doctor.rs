@@ -607,12 +607,54 @@ fn history_rows(env: &Env, warnings: &mut Vec<String>) -> Vec<Value> {
 /// What the schema manager did to each store file this hub opened and did not find current, as the wire has it
 /// (`status.store.stores`): migrated, rebuilt or refused, with the numbers, the reason and the backup.
 pub fn store_outcomes() -> Vec<runstav::methods::hub::StoreOutcome> {
-    Vec::new()
+    use urdr::schema::Opened;
+    urdr::schema::outcomes()
+        .into_iter()
+        .map(|o| {
+            let (why, backup) = match &o.opened {
+                Opened::Migrated { backup, .. } => (None, backup.as_ref()),
+                Opened::Rebuilt { why, backup, .. } => (Some(format!("{why:?}")), backup.as_ref()),
+                Opened::Refused { why, .. } => (Some(format!("{why:?}")), None),
+                Opened::Fresh | Opened::Current => (None, None),
+            };
+            runstav::methods::hub::StoreOutcome {
+                file: o.file.to_string(),
+                outcome: o.opened.word().to_string(),
+                from: o.from.map(u64::from),
+                to: u64::from(o.to),
+                why,
+                backup: backup.map(|b| b.path.display().to_string()),
+            }
+        })
+        .collect()
 }
 
 /// The lines of `outcomes` for the doctor: one per file, naming the fix of a refused one.
-pub fn outcome_lines(_outcomes: &[Value]) -> String {
-    String::new()
+pub fn outcome_lines(outcomes: &[Value]) -> String {
+    let mut out = String::new();
+    for row in outcomes {
+        let file = row["file"].as_str().unwrap_or("?");
+        let (from, to) = (row["from"].as_u64(), row["to"].as_u64().unwrap_or(0));
+        let from = from.map_or_else(|| "an unreadable file".to_string(), |n| n.to_string());
+        let why = row["why"].as_str().unwrap_or("");
+        let backup = row["backup"]
+            .as_str()
+            .map(|b| format!("; the old file is kept in {b}"))
+            .unwrap_or_default();
+        match row["outcome"].as_str().unwrap_or("") {
+            "refused" => out.push_str(&format!(
+                "\n{file}: refused (found {from}, this binary makes {to}: {why}); it does not serve. \
+                 `ratatoskr update --back` restores the older install; `ratatoskr store reset {file}` \
+                 backs the file up and makes it again"
+            )),
+            "rebuilt" => out.push_str(&format!(
+                "\n{file}: rebuilt from {from} to {to} ({why}){backup}"
+            )),
+            "migrated" => out.push_str(&format!("\n{file}: migrated from {from} to {to}{backup}")),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// What the doctor and `status` say of work.db beyond "ready": a file that could not be made, a file that was rebuilt
@@ -1138,7 +1180,7 @@ mod tests {
                     "warnings": [{"provider": "lan", "text": "lan's key travels in clear text over http://192.0.2.10; use https"}]}),
                 ),
                 store: Some(json!({"schema": 6, "writer": "not-ready", "writes": 0,
-                    "failed": "work.db: cannot make the schema: x", "instance": "i1", "reset": "schema 19 to 20"})),
+                    "failed": "work.db: cannot make the schema: x", "instance": "i1", "rebuilt": "{\"from\":19}"})),
                 watch: Some(watch_json()),
             }),
             &working(),
@@ -1149,7 +1191,7 @@ mod tests {
             ("writer", json!("not-ready")),
             ("failed", json!("work.db: cannot make the schema: x")),
             ("instance", json!("i1")),
-            ("reset", json!("schema 19 to 20")),
+            ("rebuilt", json!("{\"from\":19}")),
             ("warnings", json!([])),
         ] {
             assert_eq!(up["store"][k], want, "{k}");
@@ -1161,7 +1203,7 @@ mod tests {
         let lines = store_lines(&up["store"]);
         assert!(lines.contains("cannot make the schema: x"), "{lines}");
         assert!(
-            lines.contains("made again (schema 19 to 20, instance i1)"),
+            lines.contains("made again ({\"from\":19}, instance i1)"),
             "{lines}"
         );
         assert_eq!(up["running"], json!({"pid": 7, "commit": "abc"}));

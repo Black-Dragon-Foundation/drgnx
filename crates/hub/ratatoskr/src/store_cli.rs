@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use runstav::paths::Env;
+use runstav::paths::{self, Env};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreCommand {
@@ -21,13 +21,155 @@ pub enum StoreCommand {
 }
 
 /// `reset NAME [--yes]` or `restore NAME FILE [--yes]`.
-pub fn parse(_args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand> {
-    Err(villa::Error::invalid("store: not written yet"))
+pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand> {
+    let mut words = Vec::new();
+    let mut yes = false;
+    for a in args {
+        let a = a
+            .into_string()
+            .map_err(|_| villa::Error::invalid("store: an argument is not text"))?;
+        match a.as_str() {
+            "--yes" => yes = true,
+            w if w.starts_with("--") => {
+                return Err(villa::Error::invalid(format!("store: unknown option {w}")));
+            }
+            _ => words.push(a),
+        }
+    }
+    let mut words = words.into_iter();
+    match (
+        words.next().as_deref(),
+        words.next(),
+        words.next(),
+        words.next(),
+    ) {
+        (Some("reset"), Some(name), None, None) => Ok(StoreCommand::Reset { name, yes }),
+        (Some("restore"), Some(name), Some(file), None) => Ok(StoreCommand::Restore {
+            name,
+            file: PathBuf::from(file),
+            yes,
+        }),
+        _ => Err(villa::Error::invalid(
+            "store takes `reset NAME [--yes]` or `restore NAME FILE [--yes]`",
+        )),
+    }
+}
+
+/// The file kind NAME names, and where its one file is under ENV.
+fn locate(env: &Env, name: &str) -> Result<(&'static urdr::Schema, PathBuf), String> {
+    let Some(s) = urdr::schema::all().find(|s| s.file == name) else {
+        let known: Vec<&str> = urdr::schema::all().map(|s| s.file).collect();
+        return Err(format!(
+            "store {name}: no such store file kind; the kinds are {}",
+            known.join(", ")
+        ));
+    };
+    match s.place {
+        urdr::schema::Place::One(root, rel) => {
+            let base = match root {
+                urdr::schema::Root::Data => paths::data_dir(env),
+                urdr::schema::Root::State => paths::state_dir(env),
+            };
+            Ok((s, base.join(rel)))
+        }
+        urdr::schema::Place::Pattern(..) => Err(format!(
+            "store {name}: one file for each project; this command takes a store with one file"
+        )),
+    }
+}
+
+/// An error line on stderr and exit 1.
+fn failed(text: &str) -> i32 {
+    annall::err_line(&format!("ratatoskr: {text}"));
+    1
+}
+
+/// Whether the user said yes: `--yes`, or the answer on a terminal; never a prompt off a terminal.
+fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
+    use spurn::terminal::{Confirm, ask, confirm};
+    match confirm(yes, terminal) {
+        Confirm::Go => true,
+        Confirm::Refuse => {
+            annall::err_line("ratatoskr: not a terminal to ask; run it with --yes");
+            false
+        }
+        Confirm::Ask => ask(
+            question,
+            &mut std::io::stdin().lock(),
+            &mut annall::raw_out(),
+        ),
+    }
 }
 
 /// Run COMMAND for ENV. TERMINAL is whether the user can be asked. Exit codes: 0 done, 1 refused or failed.
-pub fn run_with(_env: &Env, _command: &StoreCommand, _terminal: bool) -> i32 {
-    2
+pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
+    let (name, yes) = match command {
+        StoreCommand::Reset { name, yes } | StoreCommand::Restore { name, yes, .. } => (name, *yes),
+    };
+    let (schema, path) = match locate(env, name) {
+        Ok(found) => found,
+        Err(why) => return failed(&why),
+    };
+    // the hub is the file's one writer: a running hub holds the lock
+    let lock = paths::lock_path(&paths::socket_path(env));
+    match crate::lock::holder(&lock, &crate::lock::System) {
+        Ok(crate::lock::Holder::Nobody) => {}
+        Ok(_) => {
+            return failed(&format!(
+                "a hub runs: `ratatoskr stop` first, then change {name}"
+            ));
+        }
+        Err(e) => return failed(&format!("cannot tell whether a hub runs: {e}")),
+    }
+    let install = urdr::schema::Install {
+        commit: crate::version::COMMIT,
+        backup_root: paths::data_dir(env).join("backup"),
+        by: urdr::schema::By::StoreReset,
+        log: urdr::schema::Log::default(),
+    };
+    let cfg = urdr::schema::Cfg::default();
+    match command {
+        StoreCommand::Reset { .. } => {
+            let question = format!(
+                "Make {name} again at schema {}? It is backed up first.",
+                schema.target()
+            );
+            if !agreed(yes, terminal, &question) {
+                return 1;
+            }
+            match urdr::schema::reset(schema, &path, &install, cfg) {
+                Ok((conn, opened)) => {
+                    drop(conn);
+                    annall::out_line(&format!("{name}: {opened:?}"));
+                    0
+                }
+                Err(e) => failed(&format!("{name}: {e}")),
+            }
+        }
+        StoreCommand::Restore { file, .. } => {
+            let question = format!(
+                "Replace {name} with {}? The file is backed up first.",
+                file.display()
+            );
+            if !agreed(yes, terminal, &question) {
+                return 1;
+            }
+            if path.exists() {
+                let copied = urdr::open_readonly(&path)
+                    .and_then(|c| urdr::schema::backup(&c, schema, &path, &install));
+                if let Err(e) = copied {
+                    return failed(&format!("{name}: the backup failed, nothing changed: {e}"));
+                }
+            }
+            match urdr::schema::restore(file, &path) {
+                Ok(()) => {
+                    annall::out_line(&format!("{name}: replaced with {}", file.display()));
+                    0
+                }
+                Err(e) => failed(&format!("{name}: {e}")),
+            }
+        }
+    }
 }
 
 /// [`run_with`] on the process's own terminal.
