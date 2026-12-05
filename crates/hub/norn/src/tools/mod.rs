@@ -536,8 +536,12 @@ pub fn outside_tools_for_tier(tier: ToolTier) -> Vec<Box<dyn mimir::Tool<Ctx>>> 
 
 /// The tools a bound outside agent is served at TIER, with the debugger's ([`OUTSIDE_DEBUG_TOOLS`]) only when DEBUG: its
 /// folder's project has something to debug (the hub's `Sessions::debug_wanted`, the hub sessions' rule).
-pub fn outside_tools_at(tier: ToolTier, _debug: bool) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
-    outside_tools_for_tier(tier)
+pub fn outside_tools_at(tier: ToolTier, debug: bool) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    let mut all = outside_tools_for_tier(tier);
+    if !debug {
+        all.retain(|t| !OUTSIDE_DEBUG_TOOLS.contains(&t.name()));
+    }
+    all
 }
 
 /// The debugger's six of [`OUTSIDE_FULL_TOOLS`]: a `Full` bridge gets them only where there is something to debug, and

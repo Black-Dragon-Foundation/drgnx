@@ -53,9 +53,11 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop, and
   `full` adds the debugger's six tools (`debug_read`, `debug_probe`, `debug_fork`, `debug_live`, `debug_hypothesis`,
   `debug_fix`) and the two record-conflict tools. A debugger call goes through the matrix as the agent's `ext:` id: a
-  read is as the matrix says for its role, a probe, a fork or a live step is an Ask at most (a card). The `full` tier has
-  no condition: the debugger's tools are there whether or not the project has a launch configuration (a hub session gets
-  them only when it has one).
+  read is as the matrix says for its role, a probe, a fork or a live step is an Ask at most (a card). The debugger's
+  tools follow the same rule as a hub session's: a `full` bridge gets them only when its project has something to debug
+  (a `.vscode/launch.json` in its folder or a folder above, a live debug session or a recorded run). If the project
+  begins to debug while the bridge is connected, the hub adds them and tells the client (`tools/list_changed`). A client
+  that does not read that message gets them when its bridge connects again. The conflict tools need no condition.
 - Some tools of the agents drgnx runs stay theirs, each for a reason: the job tools (`job_start` and the other three: a
   job ends the agent's turn and wakes the session with its result, and runs in the session's own worktree; an outside
   agent has its shell and `ratatoskr jobs`), `report_submit` (it ends a job's task: report with `report_edit` and

@@ -274,8 +274,29 @@ struct Live {
     changed: Arc<AtomicBool>,
 }
 
-/// A live outside bridge's place among the ones the hub follows ([`Sessions::outside_watch`]).
-pub(crate) struct OutsideSeat;
+/// A live outside bridge the hub follows: where it works, and its list as each of its lines is served.
+struct OutsideLive {
+    home: Option<PathBuf>,
+    /// A bound `full` bridge without the debugger's tools: they come when its project begins to debug.
+    awaits_debug: bool,
+    tx: tokio::sync::watch::Sender<ToolList>,
+}
+
+/// The live outside bridges, by a number of their own.
+type OutsideTable = Arc<Mutex<BTreeMap<u64, OutsideLive>>>;
+
+/// A live outside bridge's place among the ones the hub follows ([`Sessions::outside_watch`]): dropped when its
+/// connection ends, which takes it off the table.
+pub(crate) struct OutsideSeat {
+    n: u64,
+    table: OutsideTable,
+}
+
+impl Drop for OutsideSeat {
+    fn drop(&mut self) {
+        saman::lock(&self.table).remove(&self.n);
+    }
+}
 
 /// The front's MCP hosting.
 pub struct Sessions {
@@ -283,8 +304,12 @@ pub struct Sessions {
     tools: Arc<Coord>,
     /// Every tool: an unbound outside bridge's.
     list: ToolList,
-    /// A bound outside bridge's, by its tier (core, process, full): `norn::tools::tools_for_tier`.
-    outside_lists: [ToolList; 3],
+    /// A bound outside bridge's, by its tier (core, process, full, full with the debugger's):
+    /// `norn::tools::outside_tools_at`.
+    outside_lists: [ToolList; 4],
+    /// The outside bridges connected now, each with its live list ([`Sessions::debug_seen`] adds to a `full` one).
+    outside_live: OutsideTable,
+    outside_next: std::sync::atomic::AtomicU64,
     /// A session's, made when first served, by [`set_index`]: with or without the tracker tools, and the debugger's.
     by_sets: [OnceLock<ToolList>; 4],
     store: OnceLock<Store>,
@@ -680,13 +705,15 @@ impl Sessions {
         uid: u32,
         tools: Arc<Coord>,
         list: ToolList,
-        outside_lists: [ToolList; 3],
+        outside_lists: [ToolList; 4],
     ) -> Sessions {
         Sessions {
             uid,
             tools,
             list,
             outside_lists,
+            outside_live: OutsideTable::default(),
+            outside_next: std::sync::atomic::AtomicU64::new(0),
             by_sets: Default::default(),
             store: OnceLock::new(),
             live: Mutex::new(BTreeMap::new()),
@@ -959,6 +986,19 @@ impl Sessions {
                     sid = row.sid,
                     "the debugger's tools came to a running session"
                 );
+            }
+        }
+        // a bound `full` outside bridge working there gets them too, told to its client the same way
+        let debugging = self.outside_lists[3].clone();
+        for (n, l) in saman::lock(&self.outside_live).iter_mut() {
+            let there = l
+                .home
+                .as_deref()
+                .is_some_and(|h| roots.iter().any(|r| related(h, Path::new(r))));
+            if l.awaits_debug && there {
+                l.awaits_debug = false;
+                l.tx.send_replace(debugging.clone());
+                tracing::info!(bridge = n, "the debugger's tools came to an outside bridge");
             }
         }
     }
@@ -1401,9 +1441,10 @@ impl Sessions {
         let _bound = bound;
         let id = who.id().unwrap_or_default().to_owned();
         tracing::info!(identity = id, "an outside agent's bridge attached");
-        let list = self.outside_list_at(&who, tier);
+        // a live list: the debugger's tools come to a `full` bridge when its project begins to debug
+        let (_seat, tools) = self.outside_watch(&who, tier);
         let ctx: Arc<Ctx> = Arc::new((self.tools.clone(), who));
-        let serve = mimir::serve(ctx, list, ServerInfo::default(), r, w, Limits::default());
+        let serve = mimir::serve_live(ctx, tools, ServerInfo::default(), r, w, Limits::default());
         tokio::select! {
             end = serve => tracing::info!(identity = id, ?end, "an outside agent's bridge ended"),
             () = self.outside_end.cancelled() => {
@@ -1419,18 +1460,20 @@ impl Sessions {
         self.outside_list_at(who, ToolTier::Process)
     }
 
-    /// [`Sessions::outside_list_for`] at the tier the bridge asked for (`mcp-bridge --tier`).
+    /// [`Sessions::outside_list_for`] at the tier the bridge asked for (`mcp-bridge --tier`). A `full` one has the
+    /// debugger's tools only where its folder's project has something to debug ([`Sessions::debug_wanted`], the hub
+    /// sessions' rule; the user, 2026-12-05: option (c)).
     pub(crate) fn outside_list_at(&self, who: &Identity, tier: ToolTier) -> ToolList {
-        if who.outside_role().is_some() {
-            let at = match tier {
-                ToolTier::Core => 0,
-                ToolTier::Process => 1,
-                ToolTier::Full => 2,
-            };
-            self.outside_lists[at].clone()
-        } else {
-            self.list.clone()
+        if who.outside_role().is_none() {
+            return self.list.clone();
         }
+        let at = match tier {
+            ToolTier::Core => 0,
+            ToolTier::Process => 1,
+            ToolTier::Full if self.debug_wanted(who.home().and_then(Path::to_str)) => 3,
+            ToolTier::Full => 2,
+        };
+        self.outside_lists[at].clone()
     }
 
     /// A live outside bridge's seat: the list WHO is served at TIER now, as a channel the hub changes when its project
@@ -1440,8 +1483,25 @@ impl Sessions {
         who: &Identity,
         tier: ToolTier,
     ) -> (OutsideSeat, tokio::sync::watch::Receiver<ToolList>) {
-        let (_tx, rx) = tokio::sync::watch::channel(self.outside_list_at(who, tier));
-        (OutsideSeat, rx)
+        let now = self.outside_list_at(who, tier);
+        let awaits_debug = who.outside_role().is_some()
+            && tier == ToolTier::Full
+            && !Arc::ptr_eq(&now, &self.outside_lists[3]);
+        let (tx, rx) = tokio::sync::watch::channel(now);
+        let n = self.outside_next.fetch_add(1, Ordering::Relaxed);
+        saman::lock(&self.outside_live).insert(
+            n,
+            OutsideLive {
+                home: who.home().map(Path::to_path_buf),
+                awaits_debug,
+                tx,
+            },
+        );
+        let seat = OutsideSeat {
+            n,
+            table: self.outside_live.clone(),
+        };
+        (seat, rx)
     }
 
     /// The tools' shared state (tests call a tool as a connection would).
