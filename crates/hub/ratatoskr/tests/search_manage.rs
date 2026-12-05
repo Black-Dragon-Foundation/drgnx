@@ -358,6 +358,11 @@ fn resume_redoes_nothing() {
         p.pause().await.unwrap();
         permits.add_permits(1000);
         until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
+        // the status says the pause at once; count only when the loop itself holds, its batch in flight written
+        skuld::wait_until_async("the loop holds", 30, || async {
+            (p.tier2_loop() == Tier2::Waiting(Wait::User)).then_some(())
+        })
+        .await;
         let done = e.texts().len();
         let left = missing(&p, &id).await;
         assert!(done > 0 && left > 0, "{done} done, {left} left");

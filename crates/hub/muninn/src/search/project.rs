@@ -617,6 +617,13 @@ impl Project {
         self.inner.status.subscribe()
     }
 
+    /// Test-hooks: what tier 2's loop itself last did. The status says a user's pause at once; the loop says it only
+    /// when it reaches its gates, after the batch in flight is written.
+    #[cfg(feature = "test-hooks")]
+    pub fn tier2_loop(&self) -> Tier2 {
+        saman::lock(&self.inner.pass).clone()
+    }
+
     /// The watcher's events from now on; `tick` feeds them to the settle core, and tier 2 takes them while it waits. A
     /// tier 2 already waiting with no watcher waits for a wake alone (no timer), so the watcher wakes it: it looks
     /// again and settles the saves from now on.
