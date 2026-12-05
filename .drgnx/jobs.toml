@@ -173,7 +173,7 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 key-paths = { records = ["test/conformance/records"] }
 needs = ["build"]
 run = [
-  "bash", "-c", 'cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && exec "$CARGO_TARGET_DIR"/debug/domr --hub-bin "$CARGO_TARGET_DIR"/debug/ratatoskr--scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && exec "$CARGO_TARGET_DIR"/debug/domr --hub-bin "$CARGO_TARGET_DIR"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
   "conformance", "{rows}",
 ]
 caches = ["cargo-home", "sccache"]
