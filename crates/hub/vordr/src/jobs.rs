@@ -1566,6 +1566,26 @@ max-age = { everything = "24h" }
         assert!(refused(&add("run = [\"sh\", \"-c\", \"echo ${HOME} {rows}\"]")).is_empty());
     }
 
+    /// [D] pure: only an artifact build has a build folder and an output: a stage that names `{build}` or `{out}` (in
+    /// its `run` or its `env`) is refused at its line, pointing at its preset's outputs; `{out:NAME}` stays allowed, and
+    /// the artifact's own `{build}` (hello-c's) passes
+    #[test]
+    fn a_stage_may_not_use_the_build_folder() {
+        let add = |extra: &str| hello_c() + &format!("\n[[stage]]\nname = \"p\"\n{extra}\n");
+        for extra in [
+            "run = [\"make\", \"O={build}\"]",
+            "run = [\"echo\", \"{out}\"]",
+            "run = [\"true\"]\nenv = { CARGO_TARGET_DIR = \"{build}\" }",
+        ] {
+            let e = refused(&add(extra));
+            assert_eq!(e.len(), 1, "{extra}: {e:?}");
+            assert!(e[0].msg.contains("{out:NAME}"), "{extra}: {e:?}");
+            assert!(e[0].line >= 46, "{extra}: the stage's own line: {e:?}");
+        }
+        assert!(refused(&add("run = [\"true\"]\nenv = { T = \"{out:target}\" }")).is_empty());
+        assert!(refused(&hello_c()).is_empty());
+    }
+
     /// [D] pure: the pack's accepted parsers are the registry's names
     #[test]
     fn an_unknown_parser_is_refused() {

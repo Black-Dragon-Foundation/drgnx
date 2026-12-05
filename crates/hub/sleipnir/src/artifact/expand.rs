@@ -242,6 +242,24 @@ mod tests {
         a.iter().map(|s| s.to_string()).collect()
     }
 
+    /// A placeholder the job's spec may not use here is the pack's refusal, never the runner's: the error says so in its
+    /// detail ([`forseti::classify::infra::PACK`]), in an argv and in an environment alike.
+    #[test]
+    fn an_unset_placeholder_is_the_packs_refusal() {
+        let stage = Ctx {
+            build: String::new(),
+            out: None,
+            ..ctx()
+        };
+        for e in [
+            expand(&v(&["make", "O={build}"]), &stage).unwrap_err(),
+            expand(&v(&["echo", "{out:nope}"]), &stage).unwrap_err(),
+            expand_env(&[("CARGO_TARGET_DIR".into(), "{build}".into())], &stage).unwrap_err(),
+        ] {
+            assert_eq!(e.detail(), Some(forseti::classify::infra::PACK), "{e:?}");
+        }
+    }
+
     #[test]
     fn every_placeholder_expands_where_it_stands() {
         let c = Ctx {
