@@ -1,6 +1,7 @@
 //! The registry of every file kind's schema, and the read-only plan of what an open would do.
 
-use super::{Refill, Schema};
+use super::policy::{self, By, Decision, Probe};
+use super::{Class, Refill, RefuseWhy, Schema};
 use crate::Result;
 use std::path::Path;
 
@@ -50,13 +51,30 @@ pub struct PlanRow {
 
 /// What opening the file at PATH under S would do, as `ratatoskr update` runs it. Opens read-only; migrates nothing.
 pub fn plan(s: &Schema, path: &Path) -> Result<PlanRow> {
+    let probe = policy::probe(s, path)?;
+    let found = match &probe {
+        Probe::Found { number, .. } => Some(*number),
+        _ => None,
+    };
+    let (action, backup) = match policy::decide(s, &probe, By::Update { accept_loss: true }) {
+        Decision::Make => (Action::Make, false),
+        Decision::Keep => (Action::Keep, false),
+        Decision::Migrate { from } => (Action::Migrate(from), s.class != Class::Derived),
+        Decision::Rebuild { backup, .. } if backup => (Action::RebuildLosesData, true),
+        Decision::Rebuild { .. } => (Action::RebuildDerived, false),
+        Decision::Refuse {
+            why: RefuseWhy::NotOurs(_),
+            ..
+        } => (Action::RefusedForeign, false),
+        Decision::Refuse { .. } => (Action::RefusedNewer, false),
+    };
     Ok(PlanRow {
-        file: path.display().to_string(),
-        found: None,
+        file: s.file.to_string(),
+        found,
         target: s.target(),
-        action: Action::Make,
-        backup: false,
-        refill: Refill::None,
-        bytes: 0,
+        action,
+        backup,
+        refill: s.refill,
+        bytes: std::fs::metadata(path).map_or(0, |m| m.len()),
     })
 }

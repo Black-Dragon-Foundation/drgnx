@@ -176,6 +176,18 @@ pub(super) fn probe(s: &Schema, path: &Path) -> Result<Probe> {
     Ok(Probe::Found { app_id, number })
 }
 
+/// The schema number CONN's file keeps (0: none, or none that reads).
+pub(super) fn number_in(conn: &crate::Connection, s: &Schema) -> u32 {
+    let sql = format!(
+        "select value from {} where key = 'schema'",
+        s.number.table()
+    );
+    conn.query_row(&sql, [], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// What to do with the file.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Decision {

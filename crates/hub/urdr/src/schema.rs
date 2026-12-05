@@ -10,6 +10,7 @@ mod backup;
 mod check;
 mod policy;
 mod registry;
+mod run;
 pub mod testing;
 mod tests_macro;
 
@@ -239,14 +240,7 @@ pub fn open_with(
     install: &Install,
     cfg: Cfg,
 ) -> Result<(Option<Connection>, Opened)> {
-    // STUB (red run): reads the file and decides, then answers wrongly; the real opening replaces this body
-    let probe = policy::probe(s, path)?;
-    let decision = policy::decide(s, &probe, install.by);
-    let scratch = crate::Connection::open_in_memory()?;
-    let same = check::matches_create(&scratch, s)?;
-    tracing::trace!(?decision, ?same, mode = cfg.file_mode, "the stub opening");
-    policy::record(&install.log, s, path, None, &Opened::Current);
-    Ok((None, Opened::Current))
+    run::open_with(s, path, install, cfg)
 }
 
 /// The schema S at its target on CONN, an empty database (a fixture's, a unit test's, a file put in place while the hub
@@ -271,18 +265,20 @@ pub fn make_on(conn: &mut Connection, s: &Schema) -> Result<()> {
         )
     };
     put("schema", &s.target().to_string())?;
-    put("instance", &crate::new_instance())?;
+    // an owner whose `create` made the instance itself (hrafn: a UUID) keeps it
+    tx.execute(
+        &format!(
+            "insert or ignore into {}(key, value) values ('instance', ?1)",
+            s.number.table()
+        ),
+        [crate::new_instance()],
+    )?;
     put("applied", "[]")?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     Ok(tx.commit()?)
 }
 
 /// `ratatoskr store reset`: back up (source and live), drop and make the store again, whatever it holds.
-pub fn reset(
-    _s: &Schema,
-    _path: &Path,
-    _install: &Install,
-    _cfg: Cfg,
-) -> Result<(Connection, Opened)> {
-    Err(crate::Error::Closed)
+pub fn reset(s: &Schema, path: &Path, install: &Install, cfg: Cfg) -> Result<(Connection, Opened)> {
+    run::reset(s, path, install, cfg)
 }
