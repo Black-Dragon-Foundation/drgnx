@@ -25,6 +25,7 @@ villa.workspace = true  # the errors of the public functions
 annall.workspace = true  # the worker process prints its failure through it
 stig.workspace = true  # the names of the environment a child sees
 tracing.workspace = true
+inventory.workspace = true  # the code index's and the vector cache's `Schema` in urdr's registry
 tokio = { workspace = true, features = ["io-util"] }  # the searchers' output, read line by line
 serde.workspace = true
 serde_json.workspace = true

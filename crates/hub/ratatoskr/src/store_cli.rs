@@ -1,0 +1,362 @@
+//! `ratatoskr store reset NAME [--yes]` and `ratatoskr store restore NAME FILE [--yes]`: the user's two ways to change a
+//! store file the schema manager refused or that a copy should replace (docs/guide/stores.md). Both back the file up first,
+//! both refuse while a hub runs (the hub is the file's one writer), and both ask only on a terminal (`spurn`).
+//! No hub, no runtime.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use runstav::paths::{self, Env};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum StoreCommand {
+    /// `reset NAME`: back the file up, then make it again at this binary's number.
+    Reset { name: String, yes: bool },
+    /// `restore NAME FILE`: back the file up, then replace it with the copy FILE.
+    Restore {
+        name: String,
+        file: PathBuf,
+        yes: bool,
+    },
+}
+
+/// `reset NAME [--yes]` or `restore NAME FILE [--yes]`.
+pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand> {
+    let mut words = Vec::new();
+    let mut yes = false;
+    for a in args {
+        let a = a
+            .into_string()
+            .map_err(|_| villa::Error::invalid("store: an argument is not text"))?;
+        match a.as_str() {
+            "--yes" => yes = true,
+            w if w.starts_with("--") => {
+                return Err(villa::Error::invalid(format!("store: unknown option {w}")));
+            }
+            _ => words.push(a),
+        }
+    }
+    let mut words = words.into_iter();
+    match (
+        words.next().as_deref(),
+        words.next(),
+        words.next(),
+        words.next(),
+    ) {
+        (Some("reset"), Some(name), None, None) => Ok(StoreCommand::Reset { name, yes }),
+        (Some("restore"), Some(name), Some(file), None) => Ok(StoreCommand::Restore {
+            name,
+            file: PathBuf::from(file),
+            yes,
+        }),
+        _ => Err(villa::Error::invalid(
+            "store takes `reset NAME [--yes]` or `restore NAME FILE [--yes]`",
+        )),
+    }
+}
+
+/// The file kind NAME names, and where its one file is under ENV.
+fn locate(env: &Env, name: &str) -> Result<(&'static urdr::Schema, PathBuf), String> {
+    let Some(s) = urdr::schema::all().find(|s| s.file == name) else {
+        let known: Vec<&str> = urdr::schema::all().map(|s| s.file).collect();
+        return Err(format!(
+            "store {name}: no such store file kind; the kinds are {}",
+            known.join(", ")
+        ));
+    };
+    match s.place {
+        urdr::schema::Place::One(root, rel) => {
+            let base = match root {
+                urdr::schema::Root::Data => paths::data_dir(env),
+                urdr::schema::Root::State => paths::state_dir(env),
+            };
+            Ok((s, base.join(rel)))
+        }
+        urdr::schema::Place::Pattern(..) => Err(format!(
+            "store {name}: one file for each project; this command takes a store with one file"
+        )),
+    }
+}
+
+/// An error line on stderr and exit 1.
+fn failed(text: &str) -> i32 {
+    annall::err_line(&format!("ratatoskr: {text}"));
+    1
+}
+
+/// Whether the user said yes: `--yes`, or the answer on a terminal; never a prompt off a terminal.
+fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
+    use spurn::terminal::{Confirm, ask, confirm};
+    match confirm(yes, terminal) {
+        Confirm::Go => true,
+        Confirm::Refuse => {
+            annall::err_line("ratatoskr: not a terminal to ask; run it with --yes");
+            false
+        }
+        Confirm::Ask => ask(
+            question,
+            &mut std::io::stdin().lock(),
+            &mut annall::raw_out(),
+        ),
+    }
+}
+
+/// Run COMMAND for ENV. TERMINAL is whether the user can be asked. Exit codes: 0 done, 1 refused or failed.
+pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
+    let (name, yes) = match command {
+        StoreCommand::Reset { name, yes } | StoreCommand::Restore { name, yes, .. } => (name, *yes),
+    };
+    let (schema, path) = match locate(env, name) {
+        Ok(found) => found,
+        Err(why) => return failed(&why),
+    };
+    // the hub is the file's one writer: a running hub holds the lock
+    let lock = paths::lock_path(&paths::socket_path(env));
+    match crate::lock::holder(&lock, &crate::lock::System) {
+        Ok(crate::lock::Holder::Nobody) => {}
+        Ok(_) => {
+            return failed(&format!(
+                "a hub runs: `ratatoskr stop` first, then change {name}"
+            ));
+        }
+        Err(e) => return failed(&format!("cannot tell whether a hub runs: {e}")),
+    }
+    let install = urdr::schema::Install {
+        commit: crate::version::COMMIT,
+        backup_root: paths::data_dir(env).join("backup"),
+        by: urdr::schema::By::StoreReset,
+        log: urdr::schema::Log::default(),
+    };
+    let cfg = urdr::schema::Cfg::default();
+    match command {
+        StoreCommand::Reset { .. } => {
+            let question = format!(
+                "Make {name} again at schema {}? It is backed up first.",
+                schema.target()
+            );
+            if !agreed(yes, terminal, &question) {
+                return 1;
+            }
+            match urdr::schema::reset(schema, &path, &install, cfg) {
+                Ok((conn, opened)) => {
+                    drop(conn);
+                    annall::out_line(&format!("{name}: {opened:?}"));
+                    0
+                }
+                Err(e) => failed(&format!("{name}: {e}")),
+            }
+        }
+        StoreCommand::Restore { file, .. } => {
+            let question = format!(
+                "Replace {name} with {}? The file is backed up first.",
+                file.display()
+            );
+            if !agreed(yes, terminal, &question) {
+                return 1;
+            }
+            if path.exists() {
+                let copied = urdr::open_readonly(&path)
+                    .and_then(|c| urdr::schema::backup(&c, schema, &path, &install));
+                if let Err(e) = copied {
+                    return failed(&format!("{name}: the backup failed, nothing changed: {e}"));
+                }
+            }
+            match urdr::schema::restore(file, &path) {
+                Ok(()) => {
+                    annall::out_line(&format!("{name}: replaced with {}", file.display()));
+                    0
+                }
+                Err(e) => failed(&format!("{name}: {e}")),
+            }
+        }
+    }
+}
+
+/// [`run_with`] on the process's own terminal.
+pub fn run(env: &Env, command: StoreCommand) -> i32 {
+    run_with(
+        env,
+        &command,
+        std::io::IsTerminal::is_terminal(&std::io::stdin()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data_env(dir: &std::path::Path) -> Env {
+        let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        Env::new(
+            &[
+                ("DRGNX_DATA_DIR", &path(&dir.join("data"))),
+                ("DRGNX_STATE_DIR", &path(&dir.join("state"))),
+                ("DRGNX_CONFIG_DIR", &path(&dir.join("config"))),
+                (stig::Xdg::Runtime.var(), &path(&dir.join("run"))),
+            ],
+            1000,
+        )
+    }
+
+    fn work_db_at_19(env: &Env) -> PathBuf {
+        let data = runstav::paths::data_dir(env);
+        std::fs::create_dir_all(&data).unwrap();
+        let file = data.join("work.db");
+        norn::schema::make_file(&file).unwrap();
+        let c = urdr::Connection::open(&file).unwrap();
+        c.execute_batch(
+            "update kv set value = '19' where key = 'schema'; insert into event (at, kind) values (1.0, 'old');",
+        )
+        .unwrap();
+        file
+    }
+
+    fn words(args: &[&str]) -> villa::Result<StoreCommand> {
+        parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn the_two_commands_parse_and_a_bad_line_is_a_usage_error() {
+        assert_eq!(
+            words(&["reset", "work.db", "--yes"]).unwrap(),
+            StoreCommand::Reset {
+                name: "work.db".into(),
+                yes: true
+            }
+        );
+        assert_eq!(
+            words(&["restore", "work.db", "/b/work.db"]).unwrap(),
+            StoreCommand::Restore {
+                name: "work.db".into(),
+                file: "/b/work.db".into(),
+                yes: false
+            }
+        );
+        for bad in [&["reset"][..], &["restore", "work.db"], &["wipe", "x"], &[]] {
+            assert!(words(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn store_reset_backs_up_then_makes_the_store() {
+        let d = tempfile::tempdir().unwrap();
+        let env = data_env(d.path());
+        let file = work_db_at_19(&env);
+        let code = run_with(
+            &env,
+            &StoreCommand::Reset {
+                name: "work.db".into(),
+                yes: true,
+            },
+            false,
+        );
+        assert_eq!(code, 0);
+        let backups: Vec<_> = std::fs::read_dir(runstav::paths::data_dir(&env).join("backup"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(backups.len(), 1, "one snapshot folder");
+        let copy = backups[0].path().join("work.db");
+        let old = urdr::Connection::open(&copy).unwrap();
+        let n: i64 = old
+            .query_row("select count(*) from event", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "the backup holds the old rows");
+        let c = urdr::Connection::open(&file).unwrap();
+        let (n, schema, rebuilt): (i64, String, String) = c
+            .query_row(
+                "select (select count(*) from event), (select value from kv where key = 'schema'), \
+                 (select value from kv where key = 'rebuilt')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(schema, norn::schema::CHAIN.base.to_string());
+        assert!(rebuilt.contains("\"from\":19"), "{rebuilt}");
+    }
+
+    #[test]
+    fn a_reset_without_yes_off_a_terminal_changes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let env = data_env(d.path());
+        let file = work_db_at_19(&env);
+        let before = std::fs::read(&file).unwrap();
+        let code = run_with(
+            &env,
+            &StoreCommand::Reset {
+                name: "work.db".into(),
+                yes: false,
+            },
+            false,
+        );
+        assert_eq!(code, 1);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert!(!runstav::paths::data_dir(&env).join("backup").exists());
+    }
+
+    #[test]
+    fn store_restore_refuses_while_a_hub_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let env = data_env(d.path());
+        let file = work_db_at_19(&env);
+        let copy = d.path().join("copy.db");
+        std::fs::copy(&file, &copy).unwrap();
+        let socket = runstav::paths::socket_path(&env);
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        std::fs::set_permissions(
+            socket.parent().unwrap(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let _hub = crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
+            .expect("the lock of a running hub");
+        let before = std::fs::read(&file).unwrap();
+        let code = run_with(
+            &env,
+            &StoreCommand::Restore {
+                name: "work.db".into(),
+                file: copy,
+                yes: true,
+            },
+            false,
+        );
+        assert_eq!(code, 1);
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            before,
+            "the file is untouched"
+        );
+        assert!(!runstav::paths::data_dir(&env).join("backup").exists());
+    }
+
+    #[test]
+    fn store_restore_backs_up_then_puts_the_copy_in_place() {
+        let d = tempfile::tempdir().unwrap();
+        let env = data_env(d.path());
+        let file = work_db_at_19(&env);
+        let copy = d.path().join("copy.db");
+        std::fs::copy(&file, &copy).unwrap();
+        {
+            let c = urdr::Connection::open(&copy).unwrap();
+            c.execute("insert into event (at, kind) values (2.0, 'copy')", [])
+                .unwrap();
+        }
+        let code = run_with(
+            &env,
+            &StoreCommand::Restore {
+                name: "work.db".into(),
+                file: copy,
+                yes: true,
+            },
+            false,
+        );
+        assert_eq!(code, 0);
+        let c = urdr::Connection::open(&file).unwrap();
+        let n: i64 = c
+            .query_row("select count(*) from event", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2, "the copy is in place");
+        assert!(runstav::paths::data_dir(&env).join("backup").exists());
+    }
+}

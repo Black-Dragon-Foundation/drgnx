@@ -1,7 +1,7 @@
-//! `work.db`'s schema: one, made whole (docs/develop/store.md). No migrations before launch: a file of another schema
-//! is deleted before it is opened ([`open_rule`], through `urdr::reset_unless_schema`, the one decision for every store)
-//! and made again here, with a new `instance` (data-flow design §8.5) and a `reset` note saying what it was. The
-//! records are imported again from the org folder's docs.
+//! `work.db`'s schema chain (docs/develop/store.md), run by `urdr::schema` ([`open_rule`]): made whole, kept, moved
+//! forward after a backup, or refused. work.db is a source store: at hub start a file that a rebuild would empty is
+//! refused (`ratatoskr store reset work.db`), never rebuilt. A rebuilt file has a new `instance` (data-flow design
+//! §8.5) and a `rebuilt` note saying what it was; its records are imported again from the org folder's docs.
 //!
 //! The tables: the graph's (`urdr::graph::schema::GRAPH_DDL`), the coordination tables (`agent`, `card`, `event`, `job`,
 //! `message`, `review_mark`, `spend`, each with the `tx` that wrote the row), `parsed_file` and `kv` behind the
@@ -222,26 +222,100 @@ where e.retired_tx is null and e.kind = 'decision';
     )
 }
 
-/// The writer's opening rule for the file at PATH. A file of another schema is deleted now (before the writer opens
-/// it); the rule then makes the schema on an empty file, with the new `instance` and, after a reset, the `reset` note;
-/// a file of this schema is ready as it is.
+/// work.db's `create`: the graph's tables, the coordination tables and the views, then the read level (`compat-read`).
+/// The manager adds `schema`, `instance`, `applied` and (after a rebuild) `rebuilt` to `kv`.
+fn create() -> String {
+    format!(
+        "{GRAPH_DDL}\n{TABLES}\n{}\ninsert into kv (key, value) values ('compat-read', '{COMPAT_READ}');",
+        views()
+    )
+}
+
+/// work.db's schema chain: a source store (the records, notes, reports, steps and spend), the number in `kv.schema`.
+/// At hub start a file that a rebuild would empty is refused, never rebuilt (`ratatoskr store reset work.db`); a
+/// rebuilt file takes its records again from the org folder's docs.
+pub static CHAIN: urdr::Schema = urdr::Schema {
+    file: "work.db",
+    place: urdr::schema::Place::One(urdr::schema::Root::Data, "work.db"),
+    class: urdr::schema::Class::Source,
+    number: urdr::schema::NumberIn::WorkKv,
+    base: SCHEMA,
+    create,
+    steps: &[],
+    refill: urdr::schema::Refill::Records,
+};
+
+inventory::submit!(urdr::schema::Registered(&CHAIN));
+
+/// The text a refused work.db gives (the writer's `NotReady` text, and `doctor`'s): what was found and the fix.
+fn refused_text(found: u32, why: &urdr::schema::RefuseWhy) -> String {
+    format!(
+        "work.db is refused (found schema {found}, this binary makes {SCHEMA}: {why:?}); it does not serve. \
+         `ratatoskr update --back` restores the older install; `ratatoskr store reset work.db` backs it up and makes it again"
+    )
+}
+
+/// The writer's opening rule for the file at PATH. The schema manager opens the file now (before the writer does): it
+/// makes it, keeps it, moves it forward after a backup, or refuses it. The rule then answers for what the writer's own
+/// connection finds: a file of this schema is ready; an empty one (a file put in place while the hub runs) is made.
 pub fn open_rule(path: &Path) -> OpenRule {
-    let reset = urdr::reset_unless_schema(path, SCHEMA, "kv").map_err(|e| e.to_string());
-    Arc::new(move |conn: &mut Connection, _path: &Path| match &reset {
-        Err(e) => OpenOutcome::Failed(format!(
-            "work.db: cannot reset a file of another schema: {e}"
-        )),
-        Ok(found) => open(conn, *found),
+    open_rule_with(path, &urdr::schema::install(path))
+}
+
+/// [`open_rule`] under INSTALL (who opens the file, and where the snapshots go): `ratatoskr update` and the tests that
+/// rebuild a source store.
+pub fn open_rule_with(path: &Path, install: &urdr::schema::Install) -> OpenRule {
+    // run now (the refusal is known before the writer opens the file); a file that cannot be opened yet (its folder is
+    // not there) is tried again at the next call of the rule
+    let first = manage(path, install);
+    let opened: Arc<std::sync::Mutex<Option<urdr::schema::Opened>>> =
+        Arc::new(std::sync::Mutex::new(first.ok()));
+    let (path, install) = (path.to_path_buf(), install.clone());
+    Arc::new(move |conn: &mut Connection, _path: &Path| {
+        let mut held = saman::lock(&opened);
+        if held.is_none() {
+            match manage(&path, &install) {
+                Ok(o) => *held = Some(o),
+                Err(e) => {
+                    return OpenOutcome::NotReady(format!(
+                        "work.db: cannot open the schema yet: {e}"
+                    ));
+                }
+            }
+        }
+        match held.as_ref() {
+            Some(urdr::schema::Opened::Refused { found, why }) => {
+                OpenOutcome::NotReady(refused_text(*found, why))
+            }
+            _ => {
+                drop(held);
+                open(conn)
+            }
+        }
     })
 }
 
-fn open(conn: &mut Connection, reset: Option<u32>) -> OpenOutcome {
+/// The schema manager's opening of the file at PATH, its connection closed again.
+fn manage(path: &Path, install: &urdr::schema::Install) -> Result<urdr::schema::Opened, String> {
+    let cfg = urdr::schema::Cfg {
+        file_mode: 0o600,
+        synchronous_full: false,
+    };
+    urdr::schema::open_with(&CHAIN, path, install, cfg)
+        .map(|(conn, opened)| {
+            drop(conn);
+            opened
+        })
+        .map_err(|e| e.to_string())
+}
+
+fn open(conn: &mut Connection) -> OpenOutcome {
     let tables: i64 = match conn.query_row("select count(*) from sqlite_master", [], |r| r.get(0)) {
         Ok(n) => n,
         Err(e) => return OpenOutcome::NotReady(format!("work.db cannot be read: {e}")),
     };
     if tables == 0 {
-        return match make(conn, reset) {
+        return match make(conn) {
             Ok(()) => OpenOutcome::Ready { schema: SCHEMA },
             Err(Stop::Busy(t)) => OpenOutcome::NotReady(t),
             Err(Stop::Failed(r)) => {
@@ -252,9 +326,9 @@ fn open(conn: &mut Connection, reset: Option<u32>) -> OpenOutcome {
     match schema_of(conn) {
         Err(e) => OpenOutcome::NotReady(format!("work.db cannot be read: {e}")),
         Ok(SCHEMA) => OpenOutcome::Ready { schema: SCHEMA },
-        // only a file made between the reset and this open (another process, another version)
+        // only a file put in place after the manager opened the path (another process, another version)
         Ok(s) => OpenOutcome::NotReady(format!(
-            "work.db is schema {s}, not {SCHEMA}: it is deleted and made again when the hub starts"
+            "work.db is schema {s}, not {SCHEMA}: it is refused at the next start (`ratatoskr store reset work.db`)"
         )),
     }
 }
@@ -290,39 +364,15 @@ fn schema_of(conn: &Connection) -> Result<u32, String> {
     Ok(v.and_then(|s| s.trim().parse().ok()).unwrap_or(0))
 }
 
-/// The schema on an empty file, in one transaction: the tables, the views, `kv`'s `schema`, `compat-read`, `instance`
-/// and (after a reset) `reset`.
-fn make(conn: &mut Connection, reset: Option<u32>) -> Result<(), Stop> {
-    conn.execute_batch("begin immediate")?;
-    let out = (|| {
-        let tables: i64 = conn.query_row("select count(*) from sqlite_master", [], |r| r.get(0))?;
-        if tables != 0 {
-            return Err(Stop::Busy(CHANGED_TEXT.into()));
-        }
-        conn.execute_batch(GRAPH_DDL)?;
-        conn.execute_batch(TABLES)?;
-        conn.execute_batch(&views())?;
-        let put = |key: &str, value: String| {
-            conn.execute("insert into kv (key, value) values (?1, ?2)", (key, value))
-        };
-        put("schema", SCHEMA.to_string())?;
-        put("compat-read", COMPAT_READ.to_string())?;
-        put("instance", urdr::new_instance())?;
-        if let Some(found) = reset {
-            put("reset", format!("schema {found} to {SCHEMA}"))?;
-        }
-        Ok(())
-    })();
-    match out {
-        Ok(()) => conn.execute_batch("commit").map_err(|e| {
-            crate::rollback(conn);
-            e.into()
-        }),
-        Err(e) => {
-            crate::rollback(conn);
-            Err(e)
-        }
-    }
+/// The schema on an empty database, in one transaction, by the schema manager (`urdr::schema::make_on`): the tables,
+/// the views, `kv`'s `schema`, `compat-read`, `instance`.
+fn make(conn: &mut Connection) -> Result<(), Stop> {
+    urdr::schema::make_on(conn, &CHAIN).map_err(|e| match e {
+        // not empty any more: another process made it first
+        urdr::Error::Refused(_) => Stop::Busy(CHANGED_TEXT.into()),
+        urdr::Error::Sqlite(e) => e.into(),
+        e => Stop::Failed(e.to_string()),
+    })
 }
 
 /// A file at PATH made whole as the opening of a missing file makes it (no writer started): for tests that put a
@@ -331,7 +381,7 @@ pub fn make_file(path: &Path) -> villa::Result<()> {
     // a name already taken is fine: the file is made whole below either way
     eitri::create_new(path, 0o600).map_err(|e| villa::Error::io(e.to_string()))?;
     let mut conn = urdr::open_scratch(path).map_err(|e| villa::Error::io(e.to_string()))?;
-    make(&mut conn, None).map_err(|s| match s {
+    make(&mut conn).map_err(|s| match s {
         Stop::Busy(t) => villa::Error::unavailable(t),
         Stop::Failed(t) => villa::Error::internal(t),
     })
@@ -340,7 +390,7 @@ pub fn make_file(path: &Path) -> villa::Result<()> {
 /// A fresh database on CONN (an empty one), as the opening of a missing file leaves it: the writers' unit tests run on it.
 #[cfg(test)]
 pub(crate) fn make_fresh(conn: &mut Connection) -> Result<(), String> {
-    make(conn, None).map_err(|s| match s {
+    make(conn).map_err(|s| match s {
         Stop::Busy(t) | Stop::Failed(t) => t,
     })
 }
@@ -369,7 +419,7 @@ mod tests {
     #[test]
     fn the_fixture_is_the_schema() {
         let mut made = Connection::open_in_memory().unwrap();
-        assert!(make(&mut made, None).is_ok(), "the schema is made");
+        assert!(make(&mut made).is_ok(), "the schema is made");
         let fixture = Connection::open_in_memory().unwrap();
         fixture
             .execute_batch(include_str!("../../../../test/fixtures/work-db.sql"))
@@ -381,10 +431,10 @@ mod tests {
         );
     }
 
-    /// No migrations before launch: a file of another schema, older or newer, is deleted and made again, with a new
-    /// `instance` and the `reset` note; a file of this schema is kept.
+    /// work.db is a source store: a file of another schema, older or newer, is refused at hub start and left as it is
+    /// (the doctor names `ratatoskr store reset work.db`); a file of this schema is kept.
     #[test]
-    fn a_file_of_another_schema_is_made_again_and_one_of_this_schema_is_kept() {
+    fn a_work_db_that_fails_at_hub_start_is_refused_and_not_ready() {
         for found in [19_u32, 99] {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
@@ -394,23 +444,20 @@ mod tests {
                 .unwrap();
             c.execute("insert into event (at, kind) values (1.0, 'old')", [])
                 .unwrap();
-            let old = urdr::meta(&c, "instance").unwrap().unwrap();
             drop(c);
+            let before = std::fs::read(&file).unwrap();
             let rule = open_rule(&file);
             let mut conn = Connection::open(&file).unwrap();
+            let OpenOutcome::NotReady(text) = rule(&mut conn, &file) else {
+                panic!("schema {found}: the store must not be ready");
+            };
+            assert!(text.contains("ratatoskr store reset work.db"), "{text}");
+            drop(conn);
             assert_eq!(
-                rule(&mut conn, &file),
-                OpenOutcome::Ready { schema: SCHEMA }
+                std::fs::read(&file).unwrap(),
+                before,
+                "schema {found}: untouched"
             );
-            assert_eq!(
-                urdr::meta(&conn, "reset").unwrap(),
-                Some(format!("schema {found} to {SCHEMA}"))
-            );
-            assert_ne!(urdr::meta(&conn, "instance").unwrap().unwrap(), old);
-            let n: i64 = conn
-                .query_row("select count(*) from event", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(n, 0, "the old rows are gone");
         }
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("work.db");
@@ -423,6 +470,6 @@ mod tests {
             OpenOutcome::Ready { schema: SCHEMA }
         );
         assert_eq!(urdr::meta(&conn, "instance").unwrap(), before);
-        assert_eq!(urdr::meta(&conn, "reset").unwrap(), None);
+        assert_eq!(urdr::meta(&conn, "rebuilt").unwrap(), None);
     }
 }

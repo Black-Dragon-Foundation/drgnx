@@ -48948,6 +48948,55 @@
             ],
             "type": "object"
           },
+          "StoreOutcome": {
+            "additionalProperties": false,
+            "description": "One store file's end at open (`urdr::schema::Outcome`), for the doctor and the editor's notices.",
+            "properties": {
+              "backup": {
+                "description": "The folder of the backup made first (none for a derived store, or a refusal).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "file": {
+                "description": "The file kind (`work.db`, `runtime.db`, `history/<project>/history.db`).",
+                "type": "string"
+              },
+              "from": {
+                "description": "The number the file had (none: unreadable).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "outcome": {
+                "description": "`migrated`, `rebuilt` or `refused`.",
+                "type": "string"
+              },
+              "to": {
+                "description": "The number this binary makes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "why": {
+                "description": "Why, for a rebuilt or refused file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "file",
+              "outcome",
+              "to"
+            ],
+            "type": "object"
+          },
           "StoreStatus": {
             "additionalProperties": false,
             "description": "work.db as the front's writer has it.",
@@ -48996,12 +49045,26 @@
                   "null"
                 ]
               },
+              "not_ready": {
+                "description": "Why work.db is not ready and will not be until the user acts (a refused file: the text names the fix).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "readers": {
                 "description": "The read pool's connections in use now.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
                   "integer",
+                  "null"
+                ]
+              },
+              "rebuilt": {
+                "description": "What the file was made again from (`kv.rebuilt`, JSON with the old number and the reason): the schema manager\nbacked it up and made it again, and the records are imported again. None for a file that was not rebuilt.",
+                "type": [
+                  "string",
                   "null"
                 ]
               },
@@ -49014,18 +49077,18 @@
                   "null"
                 ]
               },
-              "reset": {
-                "description": "What the file was made again from (`kv.reset`, e.g. \"schema 19 to 20\"): no migrations before launch, a file of\nanother schema is deleted and the records are imported again. None for a file that was not reset.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "schema": {
                 "description": "`meta.schema` at the last look (0: no file).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "stores": {
+                "description": "What the schema manager did to each store file this hub opened and did not find current.",
+                "items": {
+                  "$ref": "#/$defs/StoreOutcome"
+                },
+                "type": "array"
               },
               "wal_bytes": {
                 "description": "The size of `work.db-wal` (0 without one).",

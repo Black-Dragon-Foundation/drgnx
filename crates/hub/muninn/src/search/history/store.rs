@@ -12,12 +12,7 @@ use hrafn::KeyKind;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// The schema, one step (no migrations: a file of another schema is deleted and the history is read again from git). Its
-/// number is above the two steps it replaced.
-pub(super) const MIGRATIONS: &[(u32, &str)] = &[
-    (
-    3,
-    "create table tip(name text primary key, sha text not null) without rowid;
+const TABLES: &str = "create table tip(name text primary key, sha text not null) without rowid;
      create table commits(sha text primary key, parents text not null, time integer not null,
                           author text not null, subject text not null, body text not null,
                           merge integer not null, cut integer not null, msg_key blob not null,
@@ -34,9 +29,25 @@ pub(super) const MIGRATIONS: &[(u32, &str)] = &[
      create table syms(sha text not null, path text not null, name text not null, change text not null,
                        primary key(sha, path, name)) without rowid;
      create index syms_name on syms(name);
-     create virtual table fts using fts5(text, sha unindexed, hunk unindexed);",
-    ),
-];
+     create virtual table fts using fts5(text, sha unindexed, hunk unindexed);";
+
+fn create() -> String {
+    TABLES.to_string()
+}
+
+/// The commit history's schema chain: derived (the history is read again from git, no backup), base 3.
+pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
+    file: "history/<id>.db",
+    place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "history/*.db"),
+    class: urdr::schema::Class::Derived,
+    number: urdr::schema::NumberIn::Meta,
+    base: 3,
+    create,
+    steps: &[],
+    refill: urdr::schema::Refill::OwnerPass,
+};
+
+inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));
 
 /// A file row: `(path, old_path, status, treat)`.
 pub(super) type FileRow = (String, Option<String>, String, i64);
@@ -564,3 +575,8 @@ pub(super) fn message_keys(c: &Connection) -> rusqlite::Result<Vec<(String, [u8;
 
 /// The kind every history key is of.
 pub(super) const KIND: KeyKind = KeyKind::Chunk;
+
+#[cfg(test)]
+mod schema_chain {
+    urdr::schema_tests!(super::SCHEMA_CHAIN);
+}

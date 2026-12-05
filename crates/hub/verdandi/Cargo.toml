@@ -24,6 +24,7 @@ annall.workspace = true
 draugr.workspace = true
 eitri.workspace = true
 stund.workspace = true
+inventory.workspace = true   # history.db's `Schema` in urdr's registry
 
 
 # every tests/*.rs not named below, as modules of one binary: `cargo test -p verdandi --test it <file>::`

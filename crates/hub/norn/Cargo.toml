@@ -36,6 +36,7 @@ schemars.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 sha1.workspace = true
+inventory.workspace = true  # work.db's `Schema` in urdr's registry
 
 [dev-dependencies]
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)

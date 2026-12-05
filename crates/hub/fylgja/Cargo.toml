@@ -29,6 +29,7 @@ saman.workspace = true
 villa.workspace = true
 annall.workspace = true
 tracing.workspace = true
+inventory.workspace = true  # the past sessions' `Schema` in urdr's registry
 
 [dev-dependencies]
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }

@@ -8,6 +8,7 @@ use stofn::proc::Command;
 use serde::Deserialize;
 
 use super::Finding;
+use super::schema;
 use super::stores::{self, RawGraph, Store};
 
 /// The rule ids the scanner implements (`scan.rs`).
@@ -339,6 +340,7 @@ pub fn check(root: &Path, table: &Table, members: &[Member], separate: &[Member]
         }
     }
     out.extend(stores::check(root, &table.store, &table.raw_graph, &names));
+    out.extend(schema::check(root, &table.store));
     out
 }
 
@@ -571,7 +573,7 @@ pub fn clippy_files(root: &Path, table: &Table, members: &[Member]) -> Vec<(Path
     if !table.store.is_empty() {
         files.push((
             root.join("docs/develop/store-map.md"),
-            stores::doc(&table.store, &table.raw_graph),
+            stores::doc(&table.store, &table.raw_graph, &schema::targets(root)),
         ));
     }
     files

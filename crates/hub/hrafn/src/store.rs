@@ -6,7 +6,6 @@
 //! is for reads: its closures run with `query_only` set, so a read that tries to write fails. The methods below that
 //! write (`put_file`, `write_file`, `tree_mark`, …) are shapes of one [`Change`] each.
 
-use crate::schema::MIGRATIONS;
 use crate::snapshot::{Change, Content, Outcome};
 use crate::tree::View;
 use rusqlite::Connection;
@@ -310,7 +309,7 @@ impl CodeStore {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
-            migrations: MIGRATIONS,
+            schema: Some(&crate::schema::SCHEMA_CHAIN),
         };
         // a merge a kill cut left a `building` segment: it was never live, and it is gone before anything reads
         {

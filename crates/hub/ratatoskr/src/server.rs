@@ -191,6 +191,14 @@ pub async fn run(args: ServeArgs) -> Exit {
             }
         }
     }
+    // every store file is opened through the schema manager (`urdr::schema`): this install's commit names the snapshots it
+    // makes (`<data>/backup/pre-<commit>/`), and the hub's own start never empties a source store
+    urdr::schema::set_install(urdr::schema::Install {
+        commit: crate::version::COMMIT,
+        backup_root: paths::data_dir(&env).join("backup"),
+        log: urdr::schema::Log::default(),
+        by: urdr::schema::By::HubStart,
+    });
     let (store, runtime) = match runtime_db::open(&hub_dir) {
         Ok(x) => x,
         Err(e) => {
@@ -452,6 +460,10 @@ pub async fn run(args: ServeArgs) -> Exit {
     // read-only at start and at each tick while work.db is newer than this hub
     front.set_schema(front.work_db.schema().await.unwrap_or(0));
     note_store_marks(&front).await;
+    // what the schema manager did to a store file at this start: a notice for each file made again or refused
+    for notice in crate::doctor::store_notices(&crate::doctor::store_outcomes()) {
+        front.broadcast("notice", notice);
+    }
     crate::clock::spawn("server:watch-schema", watch_schema(front.clone()));
     crate::clock::spawn(
         "coord:broadcast-events",
@@ -1003,13 +1015,13 @@ async fn open_store(
     Ok((writer, graph, db, home))
 }
 
-/// work.db's `instance` and `reset` into `status.store`; a read that fails keeps the last ones.
+/// work.db's `instance` and `rebuilt` into `status.store`; a read that fails keeps the last ones.
 async fn note_store_marks(front: &Front) {
-    if let (Ok(instance), Ok(reset)) = (
+    if let (Ok(instance), Ok(rebuilt)) = (
         front.work_db.meta("instance").await,
-        front.work_db.meta("reset").await,
+        front.work_db.meta("rebuilt").await,
     ) {
-        front.note_store_marks(instance, reset);
+        front.note_store_marks(instance, rebuilt);
     }
 }
 

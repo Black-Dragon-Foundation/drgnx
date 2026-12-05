@@ -251,7 +251,15 @@ pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Chec
                 "writer": s["writer"],
                 "failed": s.get("failed").cloned().unwrap_or(Value::Null),
             });
-            for k in ["instance", "reset", "wal_bytes", "last_backup", "backup_ok"] {
+            for k in [
+                "instance",
+                "rebuilt",
+                "not_ready",
+                "stores",
+                "wal_bytes",
+                "last_backup",
+                "backup_ok",
+            ] {
                 if let Some(x) = s.get(k) {
                     v["store"][k] = x.clone();
                 }
@@ -596,19 +604,111 @@ fn history_rows(env: &Env, warnings: &mut Vec<String>) -> Vec<Value> {
     rows
 }
 
-/// What the doctor and `status` say of work.db beyond "ready": a file that could not be made, and a file that was made
-/// again (no migrations before launch: a file of another schema is deleted and the records are imported again).
+/// What the schema manager did to each store file this hub opened and did not find current, as the wire has it
+/// (`status.store.stores`): migrated, rebuilt or refused, with the numbers, the reason and the backup.
+pub fn store_outcomes() -> Vec<runstav::methods::hub::StoreOutcome> {
+    store_outcomes_of(urdr::schema::outcomes())
+}
+
+/// The notices of the hub's start, one for each store file made again or refused: what the editors are told at once
+/// (`key` is `store-rebuilt` or `store-refused`; the text names the file, the outcome and the reason).
+pub fn store_notices(outcomes: &[runstav::methods::hub::StoreOutcome]) -> Vec<Value> {
+    outcomes
+        .iter()
+        .filter_map(|o| {
+            let why = o.why.as_deref().unwrap_or("schema");
+            let (key, text) = match o.outcome.as_str() {
+                "rebuilt" => (
+                    "store-rebuilt",
+                    format!(
+                        "{} was rebuilt ({why}); the old file is in the backup folder",
+                        o.file
+                    ),
+                ),
+                "refused" => (
+                    "store-refused",
+                    format!(
+                        "{} is refused ({why}) and left as it is: `ratatoskr doctor` names the fix",
+                        o.file
+                    ),
+                ),
+                _ => return None,
+            };
+            Some(json!({"source": "hub", "level": "warning", "key": key,
+                        "life": "event", "text": text, "file": o.file, "outcome": o.outcome}))
+        })
+        .collect()
+}
+
+/// [`store_outcomes`] of the outcomes OUTS.
+pub fn store_outcomes_of(
+    outs: Vec<urdr::schema::Outcome>,
+) -> Vec<runstav::methods::hub::StoreOutcome> {
+    use urdr::schema::Opened;
+    outs.into_iter()
+        .map(|o| {
+            let (why, backup) = match &o.opened {
+                Opened::Migrated { backup, .. } => (None, backup.as_ref()),
+                Opened::Rebuilt { why, backup, .. } => (Some(format!("{why:?}")), backup.as_ref()),
+                Opened::Refused { why, .. } => (Some(format!("{why:?}")), None),
+                Opened::Fresh | Opened::Current => (None, None),
+            };
+            runstav::methods::hub::StoreOutcome {
+                file: o.file.to_string(),
+                outcome: o.opened.word().to_string(),
+                from: o.from.map(u64::from),
+                to: u64::from(o.to),
+                why,
+                backup: backup.map(|b| b.path.display().to_string()),
+            }
+        })
+        .collect()
+}
+
+/// The lines of `outcomes` for the doctor: one per file, naming the fix of a refused one.
+pub fn outcome_lines(outcomes: &[Value]) -> String {
+    let mut out = String::new();
+    for row in outcomes {
+        let file = row["file"].as_str().unwrap_or("?");
+        let (from, to) = (row["from"].as_u64(), row["to"].as_u64().unwrap_or(0));
+        let from = from.map_or_else(|| "an unreadable file".to_string(), |n| n.to_string());
+        let why = row["why"].as_str().unwrap_or("");
+        let backup = row["backup"]
+            .as_str()
+            .map(|b| format!("; the old file is kept in {b}"))
+            .unwrap_or_default();
+        match row["outcome"].as_str().unwrap_or("") {
+            "refused" => out.push_str(&format!(
+                "\n{file}: refused (found {from}, this binary makes {to}: {why}); it does not serve. \
+                 `ratatoskr update --back` restores the older install; `ratatoskr store reset {file}` \
+                 backs the file up and makes it again"
+            )),
+            "rebuilt" => out.push_str(&format!(
+                "\n{file}: rebuilt from {from} to {to} ({why}){backup}"
+            )),
+            "migrated" => out.push_str(&format!("\n{file}: migrated from {from} to {to}{backup}")),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What the doctor and `status` say of work.db beyond "ready": a file that could not be made, a file that was rebuilt
+/// (the schema manager backed it up, the records are imported again), and each store file's end at open.
 fn store_lines(store: &Value) -> String {
     let mut out = String::new();
     if let Some(why) = store.get("failed").and_then(Value::as_str) {
         out.push_str(&format!("\nwork.db: {why}"));
     }
-    if let Some(reset) = store.get("reset").and_then(Value::as_str) {
+    if let Some(rebuilt) = store.get("rebuilt").and_then(Value::as_str) {
         let instance = store.get("instance").and_then(Value::as_str).unwrap_or("?");
         out.push_str(&format!(
-            "\nwork.db: made again ({reset}, instance {instance}): the old file was deleted, its records are imported \
+            "\nwork.db: made again ({rebuilt}, instance {instance}): the old file is in the backup folder, its records are imported \
              again from the docs"
         ));
+    }
+    if let Some(rows) = store.get("stores").and_then(Value::as_array) {
+        out.push_str(&outcome_lines(rows));
     }
     for w in store
         .get("warnings")
@@ -1116,7 +1216,7 @@ mod tests {
                     "warnings": [{"provider": "lan", "text": "lan's key travels in clear text over http://192.0.2.10; use https"}]}),
                 ),
                 store: Some(json!({"schema": 6, "writer": "not-ready", "writes": 0,
-                    "failed": "work.db: cannot make the schema: x", "instance": "i1", "reset": "schema 19 to 20"})),
+                    "failed": "work.db: cannot make the schema: x", "instance": "i1", "rebuilt": "{\"from\":19}"})),
                 watch: Some(watch_json()),
             }),
             &working(),
@@ -1127,7 +1227,7 @@ mod tests {
             ("writer", json!("not-ready")),
             ("failed", json!("work.db: cannot make the schema: x")),
             ("instance", json!("i1")),
-            ("reset", json!("schema 19 to 20")),
+            ("rebuilt", json!("{\"from\":19}")),
             ("warnings", json!([])),
         ] {
             assert_eq!(up["store"][k], want, "{k}");
@@ -1139,7 +1239,7 @@ mod tests {
         let lines = store_lines(&up["store"]);
         assert!(lines.contains("cannot make the schema: x"), "{lines}");
         assert!(
-            lines.contains("made again (schema 19 to 20, instance i1)"),
+            lines.contains("made again ({\"from\":19}, instance i1)"),
             "{lines}"
         );
         assert_eq!(up["running"], json!({"pid": 7, "commit": "abc"}));
@@ -1637,6 +1737,94 @@ mod tests {
         assert!(!l.contains("/p/a runs unwatched"), "{l}");
         // no hub, no row
         assert_eq!(watch_lines(&Value::Null), "");
+    }
+
+    #[test]
+    fn doctor_names_a_refused_store_and_its_fix() {
+        let rows = json!([
+            {"file": "work.db", "outcome": "refused", "from": 99, "to": 20, "why": "NewerSource"},
+            {"file": "runtime.db", "outcome": "rebuilt", "from": 6, "to": 7, "why": "BelowBase",
+             "backup": "/d/backup/pre-abc/hub/runtime.db"},
+            {"file": "code.db", "outcome": "migrated", "from": 13, "to": 14},
+        ]);
+        let t = outcome_lines(rows.as_array().unwrap());
+        assert!(
+            t.contains("work.db: refused (found 99, this binary makes 20"),
+            "{t}"
+        );
+        assert!(t.contains("ratatoskr update --back"), "{t}");
+        assert!(t.contains("ratatoskr store reset work.db"), "{t}");
+        assert!(
+            t.contains("runtime.db: rebuilt from 6 to 7")
+                && t.contains("/d/backup/pre-abc/hub/runtime.db"),
+            "{t}"
+        );
+        assert!(t.contains("code.db: migrated from 13 to 14"), "{t}");
+        assert_eq!(outcome_lines(&[]), "");
+    }
+
+    /// A start where one store file is rebuilt (a derived one of a newer number) and one is refused (work.db, a source
+    /// store, of a newer number): the real opens end in two outcomes, and each is one notice that names the file, the
+    /// outcome and the reason.
+    #[test]
+    fn a_start_with_a_rebuilt_and_a_refused_store_sends_each_notice_once() {
+        use urdr::schema::{By, Cfg, Install, Log, Schema, open_with};
+        static DERIVED: Schema = Schema::once("n.db", || "create table t(x);".into());
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::default();
+        let install = Install {
+            commit: "test",
+            backup_root: dir.path().join("backup"),
+            by: By::HubStart,
+            log: log.clone(),
+        };
+        let derived = dir.path().join("n.db");
+        urdr::Connection::open(&derived)
+            .unwrap()
+            .execute_batch(
+                "create table meta(key text primary key, value text not null); \
+                 insert into meta values ('schema', '9'); create table t(x);",
+            )
+            .unwrap();
+        let (_c, opened) = open_with(&DERIVED, &derived, &install, Cfg::default()).unwrap();
+        assert_eq!(opened.word(), "rebuilt", "{opened:?}");
+        let work = dir.path().join("work.db");
+        norn::schema::make_file(&work).unwrap();
+        urdr::Connection::open(&work)
+            .unwrap()
+            .execute("update kv set value = '99' where key = 'schema'", [])
+            .unwrap();
+        let (none, opened) =
+            open_with(&norn::schema::CHAIN, &work, &install, Cfg::default()).unwrap();
+        assert!(none.is_none(), "{opened:?}");
+
+        let notices = store_notices(&store_outcomes_of(log.outcomes()));
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        let by_key =
+            |key: &str| -> Vec<&Value> { notices.iter().filter(|n| n["key"] == key).collect() };
+        let (rebuilt, refused) = (by_key("store-rebuilt"), by_key("store-refused"));
+        assert_eq!((rebuilt.len(), refused.len()), (1, 1), "{notices:?}");
+        let (r, f) = (rebuilt[0], refused[0]);
+        assert_eq!(
+            (r["file"].as_str(), r["outcome"].as_str()),
+            (Some("n.db"), Some("rebuilt"))
+        );
+        let text = r["text"].as_str().unwrap();
+        assert!(
+            text.contains("n.db") && text.contains("rebuilt") && text.contains("Newer"),
+            "{text}"
+        );
+        assert_eq!(
+            (f["file"].as_str(), f["outcome"].as_str()),
+            (Some("work.db"), Some("refused"))
+        );
+        let text = f["text"].as_str().unwrap();
+        assert!(
+            text.contains("work.db") && text.contains("refused") && text.contains("NewerSource"),
+            "{text}"
+        );
+        // a store that was only migrated or kept says nothing
+        assert!(store_notices(&[]).is_empty());
     }
 
     #[test]

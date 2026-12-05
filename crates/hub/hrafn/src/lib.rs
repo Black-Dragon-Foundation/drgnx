@@ -62,7 +62,7 @@ pub use watch::{
 #[cfg(feature = "host")]
 pub use watch::{Adder, HostWatch, Walker};
 
-pub use schema::{MIGRATIONS, encode_symbol};
+pub use schema::{SCHEMA_CHAIN, encode_symbol};
 pub use snapshot::{Applied, Content, Entry, Outcome, Snapshot};
 pub use store::{
     ChunkIn, CodeStore, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError, SymbolIn,

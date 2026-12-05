@@ -44,10 +44,8 @@ pub fn default_cap(live_bytes: u64) -> u64 {
     live_bytes.saturating_mul(2).max(MIN_CAP)
 }
 
-/// The cache file's schema. A row's bytes, for the cap, are its key's 32 and its stored vector's.
-pub const CACHE_MIGRATIONS: &[(u32, &str)] = &[(
-    1,
-    "create table chunk_vec(key blob primary key, bits integer not null, vec blob not null, scale real not null,
+/// The cache file's tables. A row's bytes, for the cap, are its key's 32 and its stored vector's.
+const CACHE_TABLES: &str = "create table chunk_vec(key blob primary key, bits integer not null, vec blob not null, scale real not null,
                             last_used integer not null) without rowid;
      create index chunk_vec_used on chunk_vec(last_used);
      create table path_vec(key blob primary key, bits integer not null, vec blob not null, scale real not null,
@@ -57,8 +55,26 @@ pub const CACHE_MIGRATIONS: &[(u32, &str)] = &[(
                          last_refresh integer not null);
      create table held(holder text not null, kind integer not null, key blob not null,
                        primary key(holder, kind, key)) without rowid;
-     create index held_key on held(kind, key);",
-)];
+     create index held_key on held(kind, key);";
+
+fn cache_create() -> String {
+    CACHE_TABLES.to_string()
+}
+
+/// The cache file's schema chain: derived (content-keyed; the embedder fills it again), number 1 in `meta.schema`,
+/// beside the `fingerprint` and `record` rows the writer adds.
+pub static CACHE_SCHEMA: urdr::Schema = urdr::Schema {
+    file: "vectors/<fingerprint>.db",
+    place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "vectors/*.db"),
+    class: urdr::schema::Class::Derived,
+    number: urdr::schema::NumberIn::Meta,
+    base: 1,
+    create: cache_create,
+    steps: &[],
+    refill: urdr::schema::Refill::OwnerPass,
+};
+
+inventory::submit!(urdr::schema::Registered(&CACHE_SCHEMA));
 
 /// How many chunk vectors the centre is the mean of: the first this many written to a fingerprint's cache.
 pub const CENTRE_SAMPLE: usize = 256;
@@ -233,7 +249,7 @@ impl VectorCache {
         let (store, handle) = Store::spawn(StoreSpec {
             path: path.clone(),
             mode: Mode::ReadOnly,
-            migrations: CACHE_MIGRATIONS,
+            schema: None,
         })?;
         Ok(VectorCache {
             store: Some(store),
@@ -266,7 +282,7 @@ impl VectorCache {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
-            migrations: CACHE_MIGRATIONS,
+            schema: Some(&CACHE_SCHEMA),
         };
         // a new file's identity, from the caller (no runtime needed), before the store thread has the file
         {

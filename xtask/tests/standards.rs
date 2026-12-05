@@ -1012,7 +1012,7 @@ fn the_store_page_is_generated_from_the_store_map() {
     let page = ws.path().join("docs/develop/store-map.md");
     let text = get(&page).unwrap();
     assert!(
-        text.contains("| `jobs` | `owner` | source | `runtime.db` | 1 | `job` |"),
+        text.contains("| `jobs` | `owner` | source | `runtime.db` |  | `job` |"),
         "{text}"
     );
     put(&page, "stale\n").unwrap();

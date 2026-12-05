@@ -227,7 +227,7 @@ impl Store {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
-            migrations: vitni::runtime_db::MIGRATIONS,
+            schema: Some(&vitni::runtime_db::SCHEMA),
         })
         .map_err(db)?;
         let found = urdr::outbox::on_start(&c, super::publish::STORE).map_err(db)?;

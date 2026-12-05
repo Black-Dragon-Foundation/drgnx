@@ -1,9 +1,9 @@
 //! urdr: a small SQLite store.
 //!
 //! One thread owns the connection(s) and runs closures sent over a bounded channel, so SQLite never runs on an async
-//! worker (`thread`). Read-only connections never checkpoint (`open`). A store has one schema, as data (`migrate`): a
-//! file of another schema is deleted and made again with a new `meta.instance`, never opened (no migrations before
-//! launch). The public API carries no application types.
+//! worker (`thread`). Read-only connections never checkpoint (`open`). A store has one schema chain (`schema`): a file
+//! is made, kept, migrated forward after a backup, or made again with a new `meta.instance`; a source store that a
+//! rebuild would empty is refused at hub start. The public API carries no application types.
 //!
 //! [`graph`] is the graph store of `work.db` schema 7 (docs/develop/store.md). The graph layer is generic: kinds, link
 //! names and policy are the caller's.
@@ -13,6 +13,7 @@ mod migrate;
 mod open;
 pub mod outbox;
 pub mod req;
+pub mod schema;
 mod thread;
 pub mod version;
 #[cfg(feature = "test-hooks")]
@@ -22,10 +23,10 @@ use std::fmt;
 
 pub use migrate::new_instance;
 pub use open::{
-    Mode, StoreSpec, open_fixture, open_readonly, open_scratch, open_store, query_json,
-    reset_unless_schema, run_script,
+    Mode, StoreSpec, open_fixture, open_readonly, open_scratch, open_store, query_json, run_script,
 };
 pub use rusqlite::{Connection, Transaction};
+pub use schema::Schema;
 pub use thread::{Handle, Store};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -53,6 +54,8 @@ pub enum Error {
     },
     /// A write closure asked for a rollback with an error of its own, which the caller keeps.
     Aborted,
+    /// The schema manager refused the store: it does not serve, nothing was written (`schema::Opened::Refused`).
+    Refused(String),
 }
 
 impl fmt::Display for Error {
@@ -71,6 +74,7 @@ impl fmt::Display for Error {
                 write!(f, "the database is schema {found}, not the expected one")
             }
             Error::Aborted => write!(f, "the write was rolled back"),
+            Error::Refused(why) => write!(f, "the store is refused: {why}"),
         }
     }
 }

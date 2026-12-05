@@ -288,6 +288,25 @@ create table if not exists session (
 create virtual table if not exists turn using fts5(key unindexed, idx unindexed, text);
 ";
 
+fn create() -> String {
+    SCHEMA.to_string()
+}
+
+/// The past sessions' index: derived (read again from the transcripts, no backup). Number 2: the first schema 1 had no
+/// format-drift columns, so a file of that number is below the base and is made again.
+pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
+    file: "hub/history.db",
+    place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/history.db"),
+    class: urdr::schema::Class::Derived,
+    number: urdr::schema::NumberIn::Meta,
+    base: 2,
+    create,
+    steps: &[],
+    refill: urdr::schema::Refill::OwnerPass,
+};
+
+inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));
+
 /// The index at PATH, made with mode 0600 when missing (and set back to it when it is not).
 pub fn open_db(path: &Path) -> villa::Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -304,29 +323,9 @@ pub fn open_db(path: &Path) -> villa::Result<Connection> {
             file_mode: 0o600,
             synchronous_full: false,
         },
-        migrations: &[(1, SCHEMA)],
+        schema: Some(&SCHEMA_CHAIN),
     })
     .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
-    // the index is a cache: one from before the format-drift columns is dropped and read again
-    let old: bool = c
-        .query_row(
-            "select count(*) = 0 from pragma_table_info('session') where name = 'unknown'",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| villa::Error::invalid(e.to_string()))?
-        && c.query_row(
-            "select count(*) > 0 from pragma_table_info('session')",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    if old {
-        c.execute_batch("drop table session; drop table turn;")
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    }
-    c.execute_batch(SCHEMA)
-        .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
     Ok(c)
 }
 
@@ -946,3 +945,8 @@ pub mod fixture {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod schema_chain {
+    urdr::schema_tests!(super::SCHEMA_CHAIN);
+}

@@ -1,0 +1,384 @@
+//! Backup, refuse, drop and rebuild: one test per row of the failure table (design §4.4 with §9 answer 3).
+
+use crate::common::*;
+use std::path::Path;
+use urdr::schema::{
+    Backup, By, Class, Opened, RebuildWhy, RefuseWhy, backup, open, restore, sweep,
+};
+
+fn bad(class: Class) -> urdr::schema::Schema {
+    with(class, BAD, 1, create)
+}
+
+fn assert_backup_at(b: &Backup, number: u32, rows_in: i64) {
+    assert!(b.path.exists(), "{}", b.path.display());
+    assert!(
+        b.path.to_string_lossy().contains("pre-test"),
+        "{:?}",
+        b.path
+    );
+    assert_eq!(b.from, number);
+    assert!(b.bytes > 0);
+    let c = urdr::open_readonly(&b.path).unwrap();
+    let ok: String = c
+        .query_row("pragma integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ok, "ok");
+    assert_eq!(
+        urdr::meta(&c, "schema").unwrap().as_deref(),
+        Some(number.to_string().as_str())
+    );
+    let n: i64 = c
+        .query_row("select count(*) from a", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, rows_in);
+}
+
+fn no_temp_files(root: &Path) {
+    if !root.exists() {
+        return;
+    }
+    for e in std::fs::read_dir(root).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            no_temp_files(&p);
+        } else {
+            assert!(
+                !p.to_string_lossy().ends_with(".tmp"),
+                "a temporary file is left: {}",
+                p.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_migration_backs_up_first_and_the_backup_checks() {
+    for class in [Class::Source, Class::Live] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        file_at(&path, 1);
+        let (_c, opened) = open(&t(class), &path, &install(dir.path(), By::HubStart)).unwrap();
+        let Opened::Migrated {
+            from: 1,
+            to: 3,
+            backup: Some(b),
+        } = opened
+        else {
+            panic!("{class:?}: {opened:?}");
+        };
+        assert_backup_at(&b, 1, 1);
+        no_temp_files(&dir.path().join("backup"));
+    }
+}
+
+#[test]
+fn a_step_that_fails_rolls_back_to_found_for_a_live_store_then_rebuilds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(dir.path());
+    file_at(&path, 1);
+    let (conn, opened) =
+        open(&bad(Class::Live), &path, &install(dir.path(), By::HubStart)).unwrap();
+    assert!(conn.is_some());
+    let Opened::Rebuilt {
+        from: 1,
+        why: RebuildWhy::StepFailed { to: 3, .. },
+        backup: Some(b),
+    } = opened
+    else {
+        panic!("{opened:?}");
+    };
+    assert_backup_at(&b, 1, 1);
+    drop(conn);
+    assert_eq!(meta(&path, "schema").as_deref(), Some("3"), "made again");
+    assert_eq!(rows(&path), 0, "the rows are gone from the live file");
+    assert!(meta(&path, "rebuilt").is_some());
+}
+
+#[test]
+fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
+    // a failed step
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(dir.path());
+    file_at(&path, 1);
+    let before = std::fs::read(&path).unwrap();
+    let (conn, opened) = open(
+        &bad(Class::Source),
+        &path,
+        &install(dir.path(), By::HubStart),
+    )
+    .unwrap();
+    assert!(conn.is_none());
+    assert!(
+        matches!(
+            opened,
+            Opened::Refused {
+                found: 1,
+                why: RefuseWhy::WouldLoseData(RebuildWhy::StepFailed { .. })
+            }
+        ),
+        "{opened:?}"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "the live file is unchanged"
+    );
+    assert!(
+        dir.path().join("backup").join("pre-test").exists(),
+        "the backup is kept"
+    );
+
+    // below base
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(dir.path());
+    file_at(&path, 1);
+    let before = std::fs::read(&path).unwrap();
+    let s = with(Class::Source, GOOD_FROM_TWO, 2, create);
+    let (conn, opened) = open(&s, &path, &install(dir.path(), By::HubStart)).unwrap();
+    assert!(conn.is_none());
+    assert!(
+        matches!(
+            opened,
+            Opened::Refused {
+                why: RefuseWhy::WouldLoseData(RebuildWhy::BelowBase),
+                ..
+            }
+        ),
+        "{opened:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    // unreadable
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(dir.path());
+    eitri::replace_file(
+        &path,
+        b"this is not a database, it is a long enough text to be read as a header",
+    )
+    .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (conn, opened) =
+        open(&t(Class::Source), &path, &install(dir.path(), By::HubStart)).unwrap();
+    assert!(conn.is_none());
+    assert!(
+        matches!(
+            opened,
+            Opened::Refused {
+                why: RefuseWhy::WouldLoseData(RebuildWhy::Unreadable(_)),
+                ..
+            }
+        ),
+        "{opened:?}"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "never moved, never deleted"
+    );
+}
+
+const GOOD_FROM_TWO: &[urdr::schema::Step] = &[GOOD[1]];
+
+#[test]
+fn under_update_with_accept_loss_a_source_store_is_rebuilt_and_refilled() {
+    let s = bad(Class::Source);
+    assert_eq!(s.refill, urdr::schema::Refill::Records);
+    // without the user's answer: refused
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(dir.path());
+    file_at(&path, 1);
+    let (conn, opened) = open(
+        &s,
+        &path,
+        &install(dir.path(), By::Update { accept_loss: false }),
+    )
+    .unwrap();
+    assert!(
+        conn.is_none() && matches!(opened, Opened::Refused { .. }),
+        "{opened:?}"
+    );
+    // with it, and under `store reset`: rebuilt, with the backup
+    for by in [By::Update { accept_loss: true }, By::StoreReset] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        file_at(&path, 1);
+        let (conn, opened) = open(&s, &path, &install(dir.path(), by)).unwrap();
+        assert!(conn.is_some(), "{by:?}");
+        assert!(
+            matches!(
+                opened,
+                Opened::Rebuilt {
+                    backup: Some(_),
+                    why: RebuildWhy::StepFailed { .. },
+                    ..
+                }
+            ),
+            "{by:?}: {opened:?}"
+        );
+    }
+}
+
+#[test]
+fn a_newer_source_is_never_written_or_deleted() {
+    for by in [
+        By::HubStart,
+        By::Update { accept_loss: true },
+        By::Update { accept_loss: false },
+        By::StoreReset,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        file_at(&path, 9);
+        let before = std::fs::read(&path).unwrap();
+        let (conn, opened) = open(&t(Class::Source), &path, &install(dir.path(), by)).unwrap();
+        assert!(conn.is_none(), "{by:?}");
+        assert!(
+            matches!(
+                opened,
+                Opened::Refused {
+                    found: 9,
+                    why: RefuseWhy::NewerSource
+                }
+            ),
+            "{by:?}: {opened:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{by:?}");
+    }
+}
+
+#[test]
+fn a_newer_live_store_is_backed_up_and_rebuilt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(dir.path());
+    file_at(&path, 9);
+    let (_c, opened) = open(&t(Class::Live), &path, &install(dir.path(), By::HubStart)).unwrap();
+    let Opened::Rebuilt {
+        from: 9,
+        why: RebuildWhy::Newer,
+        backup: Some(b),
+    } = opened
+    else {
+        panic!("{opened:?}");
+    };
+    assert!(b.path.exists());
+    assert_eq!(b.from, 9);
+    assert_eq!(meta(&path, "schema").as_deref(), Some("3"));
+}
+
+#[test]
+fn a_derived_store_rebuilds_without_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(dir.path());
+    file_at(&path, 9);
+    let (_c, opened) = open(
+        &t(Class::Derived),
+        &path,
+        &install(dir.path(), By::HubStart),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            opened,
+            Opened::Rebuilt {
+                from: 9,
+                why: RebuildWhy::Newer,
+                backup: None
+            }
+        ),
+        "{opened:?}"
+    );
+    assert!(!dir.path().join("backup").exists(), "no backup folder");
+}
+
+#[test]
+fn a_backup_that_cannot_finish_refuses_and_leaves_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(dir.path());
+    file_at(&path, 1);
+    let before = std::fs::read(&path).unwrap();
+    // `pre-test` is a regular file: the folder cannot be made
+    let root = dir.path().join("backup");
+    std::fs::create_dir_all(&root).unwrap();
+    eitri::replace_file(&root.join("pre-test"), b"in the way").unwrap();
+    let (conn, opened) =
+        open(&t(Class::Source), &path, &install(dir.path(), By::HubStart)).unwrap();
+    assert!(conn.is_none());
+    assert!(
+        matches!(
+            opened,
+            Opened::Refused {
+                why: RefuseWhy::BackupFailed(_) | RefuseWhy::DiskFull,
+                ..
+            }
+        ),
+        "{opened:?}"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "the file is unchanged"
+    );
+    no_temp_files(&root);
+}
+
+#[test]
+fn restore_deletes_wal_and_shm_before_the_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = path_in(dir.path());
+    let snap = dir.path().join("snap.db");
+    file_at(&snap, 1);
+    file_at(&live, 1);
+    // the live file changed after the snapshot, and has a WAL and a shm that are not the snapshot's
+    rusqlite::Connection::open(&live)
+        .unwrap()
+        .execute("insert into a(x) values (8)", [])
+        .unwrap();
+    let wal = dir.path().join("t.db-wal");
+    let shm = dir.path().join("t.db-shm");
+    eitri::replace_file(&wal, b"old wal").unwrap();
+    eitri::replace_file(&shm, b"old shm").unwrap();
+    restore(&snap, &live).unwrap();
+    assert!(!wal.exists() && !shm.exists());
+    assert_eq!(rows(&live), 1, "the snapshot's rows");
+    assert_eq!(meta(&live, "schema").as_deref(), Some("1"));
+    no_temp_files(dir.path());
+}
+
+#[test]
+fn an_install_snapshot_is_not_made_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(dir.path());
+    file_at(&path, 1);
+    let s = t(Class::Source);
+    let inst = install(dir.path(), By::HubStart);
+    let conn = urdr::open_readonly(&path).unwrap();
+    let first = backup(&conn, &s, &path, &inst).unwrap();
+    let bytes = std::fs::read(&first.path).unwrap();
+    drop(conn);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("insert into a(x) values (8)", [])
+        .unwrap();
+    let conn = urdr::open_readonly(&path).unwrap();
+    let second = backup(&conn, &s, &path, &inst).unwrap();
+    assert_eq!(second.path, first.path);
+    assert_eq!(
+        std::fs::read(&second.path).unwrap(),
+        bytes,
+        "not made again"
+    );
+    assert_eq!(second.from, 1);
+}
+
+#[test]
+fn sweep_deletes_the_temporary_files_of_an_earlier_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let pre = dir.path().join("backup").join("pre-old");
+    std::fs::create_dir_all(&pre).unwrap();
+    eitri::replace_file(&pre.join("t.db.tmp"), b"half").unwrap();
+    eitri::replace_file(&pre.join("t.db"), b"whole").unwrap();
+    assert_eq!(sweep(&dir.path().join("backup")).unwrap(), 1);
+    assert!(!pre.join("t.db.tmp").exists());
+    assert!(pre.join("t.db").exists());
+}

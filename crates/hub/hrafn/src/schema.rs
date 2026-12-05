@@ -1,11 +1,11 @@
-//! The code store's schema: one batch for `urdr`, at [`SCHEMA_VERSION`].
+//! The code store's schema: one chain for `urdr::schema`, at [`SCHEMA_VERSION`].
 //!
 //! `urdr` owns the `meta(key, value)` table and its `schema` row; the store's own facts (`chunker_version`,
 //! `built_from`, `instruction:<model>:<scope>`, the corpus mean, the epoch and the instance) live in the same table.
 //!
-//! **No migrations before the launch.** The schema changes in place and its version moves up; a store of another
-//! version is not migrated but rebuilt from the tree ([`crate::CodeStore::open`] removes it first). Everything in it is
-//! derived from the checkout (the vectors live in the machine-wide cache, `cache::VectorCache`, keyed by content).
+//! The store is derived: a store of another version is rebuilt from the tree with no backup (`urdr::schema`). Everything
+//! in it is derived from the checkout (the vectors live in the machine-wide cache, `cache::VectorCache`, keyed by
+//! content).
 
 /// The schema's version. Bump it with every change to [`SCHEMA`]: a store of another version is rebuilt.
 /// 10: Hrafn h6 (the snapshot owner and the one admission): `file.parsed`, `tree.why`, the `instance` meta row.
@@ -273,8 +273,24 @@ insert or replace into meta(key, value) values ('instance', ",
 "
 );
 
-/// The one batch for `urdr::StoreSpec`.
-pub const MIGRATIONS: &[(u32, &str)] = &[(SCHEMA_VERSION, SCHEMA)];
+fn create() -> String {
+    SCHEMA.to_string()
+}
+
+/// The code index's schema chain: derived (rebuilt from the tree, no backup), base [`SCHEMA_VERSION`], the number in
+/// `meta.schema`. The next change adds a step here, or moves the base up.
+pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
+    file: "code.db",
+    place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "code/*.db"),
+    class: urdr::schema::Class::Derived,
+    number: urdr::schema::NumberIn::Meta,
+    base: SCHEMA_VERSION,
+    create,
+    steps: &[],
+    refill: urdr::schema::Refill::OwnerPass,
+};
+
+inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));
 
 /// A Lisp symbol made one `unicode61` token. `unicode61` splits on every character that is not a letter, a number or
 /// a private-use character (category Co), so `drgnx-timer--fire` would be three tokens. Each ASCII punctuation

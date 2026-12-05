@@ -1,6 +1,5 @@
-//! `history.db`'s schema, as data: one schema, no migrations (a file of another schema is deleted and made again by
-//! urdr's `open_store`; the user, 2026-11-29: "wipe all data, reimport till this system becomes stable"). urdr runs it once
-//! under `BEGIN IMMEDIATE` and keeps the number in `meta.schema`.
+//! `history.db`'s schema, as data: one chain for the file, run by `urdr::schema` (a backup first, forward steps in one
+//! transaction, a refusal for a newer file). The number is in `meta.schema`.
 
 /// The records and their parents, the documents with their updates and snapshots per branch, the peers, the branches (with
 /// the folder a worktree's branch was made for, so a sweep can freeze the branch of a worktree that is gone), the pending
@@ -40,13 +39,29 @@ create table doc_cut(
   primary key (doc, branch)) without rowid;
 ";
 
-/// The schema's number: above the migrations it replaced, so a file they made is of another schema and is deleted. After
-/// the records' tables come urdr's general ones: the outbox (§8.1 of the data-flow design: the effects a record causes),
-/// the version counter (§8.5: `put_op` bumps it in its transaction) and the kept outcomes of `(actor, req)` commands
-/// (§8.2).
-pub(crate) const MIGRATIONS: &[(u32, &str)] = &[
-    (7, SCHEMA),
-    (8, urdr::outbox::SCHEMA),
-    (9, urdr::version::SCHEMA),
-    (10, urdr::req::SCHEMA),
-];
+/// The records' tables, then urdr's general ones: the outbox (§8.1 of the data-flow design: the effects a record
+/// causes), the version counter (§8.5: `put_op` bumps it in its transaction) and the kept outcomes of `(actor, req)`
+/// commands (§8.2). One chain for the file.
+fn create() -> String {
+    format!(
+        "{SCHEMA}\n{}\n{}\n{}",
+        urdr::outbox::SCHEMA,
+        urdr::version::SCHEMA,
+        urdr::req::SCHEMA
+    )
+}
+
+/// The edit history's schema chain: a source store (the user's edit history), the number in `meta.schema`. A file below
+/// 10 or unreadable is refused at hub start; a newer one is never touched.
+pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
+    file: "history/<project>/history.db",
+    place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "hub/history/*/history.db"),
+    class: urdr::schema::Class::Source,
+    number: urdr::schema::NumberIn::Meta,
+    base: 10,
+    create,
+    steps: &[],
+    refill: urdr::schema::Refill::None,
+};
+
+inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));

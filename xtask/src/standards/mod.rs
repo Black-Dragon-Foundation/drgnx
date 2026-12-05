@@ -13,6 +13,7 @@
 mod allows;
 mod deps;
 mod scan;
+mod schema;
 mod state;
 mod stores;
 mod table;

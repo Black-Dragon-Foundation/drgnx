@@ -28,12 +28,12 @@
 
 use std::path::Path;
 
-/// The number of the step that makes the tables below. The general tables (outbox, version, req) are the three steps
-/// after it, so a file is of this schema at `SCHEMA_VERSION + 3`; a file of another number is deleted.
-pub const SCHEMA_VERSION: u32 = 4;
+/// The number runtime.db's chain starts at: the tables below, then the general ones (outbox, version, req), made as one
+/// schema. A file of a lower number is rebuilt (with a backup); forward steps go in [`SCHEMA`]'s `steps`.
+pub const BASE: u32 = 7;
 
-/// The schema, as data: the whole of runtime.db.
-pub const SCHEMA: &str = "\
+/// The tables of runtime.db, as data (the general ones follow in [`create`]).
+const TABLES: &str = "\
 create table proc(id integer primary key, purpose text not null, pid integer, start_time integer, \
  pgid integer, boot_id text, at real); \
 create table msession(sid text primary key, agent text not null, job text, task text, cwd text, \
@@ -103,18 +103,31 @@ create table runner_allow(project text not null, class text not null, body text 
  primary key (project, class)); \
 create table local_feature(project text primary key, body text not null);";
 
-/// The schema as the one step urdr's store applies to an empty file, followed by the general outbox (data-flow design
-/// §8.1: the effects the job store's changes cause).
-pub const MIGRATIONS: &[(u32, &str)] = &[(SCHEMA_VERSION, SCHEMA), OUTBOX, VERSION, REQ];
+/// The whole of runtime.db: its tables, then the general outbox (data-flow design §8.1: the effects the job store's
+/// changes cause), the version counters (one row per store of the file, §8.5) and the kept outcomes of `(actor, req)`
+/// commands (§8.2). One chain for the file; each step names its store in a comment.
+fn create() -> String {
+    format!(
+        "{TABLES}\n{}\n{}\n{}",
+        urdr::outbox::SCHEMA,
+        urdr::version::SCHEMA,
+        urdr::req::SCHEMA
+    )
+}
 
-/// The outbox's own step (urdr owns its schema).
-const OUTBOX: (u32, &str) = (SCHEMA_VERSION + 1, urdr::outbox::SCHEMA);
+/// runtime.db's schema chain: live (backed up, then rebuilt), the number in `meta.schema`.
+pub static SCHEMA: urdr::Schema = urdr::Schema {
+    file: "runtime.db",
+    place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/runtime.db"),
+    class: urdr::schema::Class::Live,
+    number: urdr::schema::NumberIn::Meta,
+    base: BASE,
+    create,
+    steps: &[],
+    refill: urdr::schema::Refill::None,
+};
 
-/// The version counters' step: one row per store of the file (data-flow design §8.5; `urdr::version`).
-const VERSION: (u32, &str) = (SCHEMA_VERSION + 2, urdr::version::SCHEMA);
-
-/// The kept outcomes of `(actor, req)` commands (data-flow design §8.2; `urdr::req`).
-const REQ: (u32, &str) = (SCHEMA_VERSION + 3, urdr::req::SCHEMA);
+inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
 pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
@@ -125,7 +138,7 @@ pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
             file_mode: 0o600,
             synchronous_full: true,
         },
-        migrations: MIGRATIONS,
+        schema: Some(&SCHEMA),
     };
     let fail = |e: urdr::Error| villa::Error::io(format!("cannot open {}: {e}", path.display()));
     urdr::Store::spawn(spec()).map_err(fail)
@@ -136,11 +149,11 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// [D] pure (a file): no migrations before launch: a file of another schema, older or newer, is deleted (no copy kept)
-    /// and a new one made at the newest, with the session row's columns.
+    /// [D] pure (a file): a live store below its base (6) or newer than the binary (99) is backed up, dropped and made
+    /// again at the newest, with the session row's columns.
     #[test]
-    fn a_file_of_another_schema_is_deleted_and_a_new_one_made() {
-        for found in ["19", "99"] {
+    fn a_runtime_db_at_6_is_rebuilt_with_a_backup() {
+        for found in ["6", "99"] {
             check_reset(found);
         }
     }
@@ -165,10 +178,19 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(
-            names
-                .iter()
-                .all(|n| ["runtime.db", "runtime.db-wal", "runtime.db-shm"].contains(&n.as_str())),
-            "schema {found}: no copy is kept: {names:?}"
+            names.iter().all(
+                |n| ["runtime.db", "runtime.db-wal", "runtime.db-shm", "backup"]
+                    .contains(&n.as_str())
+            ),
+            "schema {found}: only the file and its backup folder: {names:?}"
+        );
+        let backup = dir.path().join("backup").join("pre-dev").join("runtime.db");
+        let old = urdr::open_readonly(&backup).unwrap();
+        old.prepare("select x from gone").unwrap();
+        assert_eq!(
+            urdr::meta(&old, "schema").unwrap().as_deref(),
+            Some(found),
+            "the backup is the file as it was"
         );
         let fresh = urdr::open_readonly(&file).unwrap();
         assert!(
@@ -183,7 +205,7 @@ mod tests {
             fresh.prepare("select state from wake").is_err(),
             "a wake row has no state"
         );
-        let newest = MIGRATIONS.last().expect("a migration").0.to_string();
+        let newest = SCHEMA.target().to_string();
         assert_eq!(
             urdr::meta(&fresh, "schema").unwrap().as_deref(),
             Some(newest.as_str())

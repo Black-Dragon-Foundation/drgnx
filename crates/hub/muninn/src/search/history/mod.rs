@@ -294,7 +294,7 @@ impl History {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
-            migrations: store::MIGRATIONS,
+            schema: Some(&store::SCHEMA_CHAIN),
         })
         .map_err(db)?;
         let stem = db_path

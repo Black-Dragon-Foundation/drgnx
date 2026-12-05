@@ -6,6 +6,7 @@ mod canary;
 mod parity;
 mod parsed;
 mod plugin_hooks;
+mod schema;
 mod tools;
 mod tools_schema;
 mod tracker_tools;

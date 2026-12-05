@@ -730,10 +730,11 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_another_schema_is_made_again_and_the_first_write_goes_through() {
+    fn a_file_of_another_schema_is_refused_and_no_write_goes_through() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            // a file of another schema is there when the hub starts: it is deleted and made again, never opened
+            // a file of another schema is there when the hub starts: work.db is a source store, so the schema manager
+            // refuses it (a rebuild would empty it) and the first write says how to go on
             let file = dir.path().join("work.db");
             norn::schema::make_file(&file).unwrap();
             urdr::Connection::open(&file)
@@ -748,15 +749,18 @@ mod tests {
                     .await
                     .is_err()
             );
-            let sent = call(
+            let refused = call(
                 &w,
                 "messages/send",
                 json!({"recipient": "a1", "text": "hi"}),
             )
             .await
-            .unwrap();
-            assert_eq!(sent["ok"], json!(true), "{sent}");
-            assert_eq!(w.signals.writes(), 1);
+            .unwrap_err();
+            assert!(
+                refused.message.contains("ratatoskr store reset work.db"),
+                "{refused:?}"
+            );
+            assert_eq!(w.signals.writes(), 0);
         })
     }
 
