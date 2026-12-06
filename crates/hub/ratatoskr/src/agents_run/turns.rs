@@ -102,8 +102,69 @@ pub struct End {
 }
 
 /// The script in TEXT; its `cwd` is read from BASE (the script's own folder).
-pub fn parse(_text: &str, _base: &Path) -> villa::Result<Script> {
-    Ok(Script::default())
+pub fn parse(text: &str, base: &Path) -> villa::Result<Script> {
+    let bad = |e: String| villa::Error::invalid(format!("the turns file: {e}"));
+    let doc: toml_edit::DocumentMut = text.parse().map_err(|e| bad(format!("{e}")))?;
+    let mut script: Script =
+        serde_json::from_value(json_of_item(doc.as_item())).map_err(|e| bad(e.to_string()))?;
+    if script.turns.is_empty() {
+        return Err(bad("it has no turn".into()));
+    }
+    for t in &script.turns {
+        if t.send.is_some() == t.compact {
+            return Err(bad(format!(
+                "turn {:?} needs send or compact, not both and not neither",
+                t.name
+            )));
+        }
+    }
+    script.cwd = if script.cwd == Path::new(".") {
+        base.to_path_buf()
+    } else {
+        base.join(&script.cwd)
+    };
+    Ok(script)
+}
+
+fn json_of_item(item: &toml_edit::Item) -> serde_json::Value {
+    use serde_json::Value;
+    match item {
+        toml_edit::Item::None => Value::Null,
+        toml_edit::Item::Value(v) => json_of_value(v),
+        toml_edit::Item::Table(t) => Value::Object(
+            t.iter()
+                .map(|(k, v)| (k.to_owned(), json_of_item(v)))
+                .collect(),
+        ),
+        toml_edit::Item::ArrayOfTables(a) => Value::Array(
+            a.iter()
+                .map(|t| {
+                    Value::Object(
+                        t.iter()
+                            .map(|(k, v)| (k.to_owned(), json_of_item(v)))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn json_of_value(v: &toml_edit::Value) -> serde_json::Value {
+    use serde_json::{Value, json};
+    match v {
+        toml_edit::Value::String(s) => Value::String(s.value().clone()),
+        toml_edit::Value::Integer(i) => json!(*i.value()),
+        toml_edit::Value::Float(f) => json!(*f.value()),
+        toml_edit::Value::Boolean(b) => json!(*b.value()),
+        toml_edit::Value::Datetime(d) => Value::String(d.value().to_string()),
+        toml_edit::Value::Array(a) => Value::Array(a.iter().map(json_of_value).collect()),
+        toml_edit::Value::InlineTable(t) => Value::Object(
+            t.iter()
+                .map(|(k, v)| (k.to_owned(), json_of_value(v)))
+                .collect(),
+        ),
+    }
 }
 
 #[cfg(test)]
