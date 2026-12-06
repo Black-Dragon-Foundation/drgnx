@@ -6,7 +6,9 @@ tools = ["sh"]
 project = "drgnx"
 
 # The toolchain is the image test/container/Containerfile.rust builds: an `image` artifact whose key follows the files
-# `test/container/image-tag.sh` hashes, so a change to any of them is a new image on every runner.
+# `test/container/image-tag.sh` hashes, so a change to any of them is a new image on every runner. mise installs every
+# developer tool of it (Rust with the musl targets, sccache, cargo-deny, cargo-nextest, zig) at the exact versions of
+# `test/container/mise.toml`, locked by `mise.lock`; Fedora gives only system packages.
 [toolchains.ci-rust]
 image = { artifact = "ci-rust-image" }
 
@@ -31,9 +33,11 @@ path = "test/container/Containerfile.rust"
 inputs = [
   "test/container/Containerfile.rust",
   "test/container/rust-packages.sh",
-  "test/container/rust-version",
+  "test/container/mise.sh",
+  "test/container/mise-tools.sh",
+  "test/container/mise.toml",
+  "test/container/mise.lock",
   "test/container/nidhogg.sh",
-  "test/container/zig.sh",
 ]
 
 # What the jobs fetch, each by a job with a network and no secret (docs/guide/job-packs.md, "Fetching what a job needs"):

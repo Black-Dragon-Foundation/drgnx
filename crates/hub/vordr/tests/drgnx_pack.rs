@@ -123,13 +123,28 @@ fn every_drgnx_check_stage_has_a_stage() {
         t.image,
         vordr::jobs::ImageSrc::Artifact("ci-rust-image".into())
     );
-    assert!(
-        p.entry("ci-rust-image")
-            .unwrap()
-            .inputs
-            .iter()
-            .any(|i| i.ends_with("rust-packages.sh"))
-    );
+    // the image's inputs: the system packages, mise and its tools file and lock (the one place that names each version),
+    // and no `rust-version` file or Fedora Rust any more
+    let inputs = &p.entry("ci-rust-image").unwrap().inputs;
+    for want in [
+        "rust-packages.sh",
+        "mise.sh",
+        "mise-tools.sh",
+        "mise.toml",
+        "mise.lock",
+        "nidhogg.sh",
+    ] {
+        assert!(
+            inputs.iter().any(|i| i.ends_with(want)),
+            "ci-rust-image does not name {want}"
+        );
+    }
+    for gone in ["rust-version", "zig.sh"] {
+        assert!(
+            !inputs.iter().any(|i| i.ends_with(gone)),
+            "ci-rust-image still names {gone}"
+        );
+    }
 }
 
 /// [D] pure (pack fetch Task 11): the stages that build read their crates from one `deps-cargo` fetch (made by `deps = true`,
