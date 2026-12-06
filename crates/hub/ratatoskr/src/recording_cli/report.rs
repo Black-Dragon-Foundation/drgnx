@@ -22,13 +22,76 @@ pub(super) struct Facts {
 
 /// The counts of the streams in RUN: `llm.jsonl` lines, `acp/*.jsonl` files and their lines; the caps and the stall from
 /// the manifest.  The rest of the facts are the caller's.
-pub(super) fn gather(_run: &Path) -> Facts {
-    Facts::default()
+pub(super) fn gather(run: &Path) -> Facts {
+    let lines = |p: &Path| {
+        eitri::fs::read_to_string(p)
+            .map_or(0, |t| t.lines().filter(|l| !l.is_empty()).count() as u64)
+    };
+    let exchanges = lines(&run.join("llm.jsonl"));
+    let mut connections = 0;
+    let mut acp_lines = 0;
+    if let Ok(dir) = std::fs::read_dir(run.join("acp")) {
+        for e in dir.filter_map(Result::ok) {
+            if e.path().extension().is_some_and(|x| x == "jsonl") {
+                connections += 1;
+                acp_lines += lines(&e.path());
+            }
+        }
+    }
+    let manifest: Value = eitri::fs::read_to_string(run.join("manifest.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    Facts {
+        exchanges,
+        connections,
+        lines: acp_lines,
+        caps: manifest.get("caps").filter(|c| c.is_object()).cloned(),
+        worst_stall_ms: manifest["stats"]["worst_effects_stall_ms"]
+            .as_f64()
+            .map(|ms| ms.round() as u64),
+        ..Facts::default()
+    }
 }
 
 /// The report as Markdown.
-pub(super) fn render(_f: &Facts) -> String {
-    String::new()
+pub(super) fn render(f: &Facts) -> String {
+    let mut out = format!("# Recording {}\n\nstatus: {}\n", f.name, f.status);
+    out.push_str(&format!("exchanges: {}\n", f.exchanges));
+    out.push_str(&format!("connections: {}\n", f.connections));
+    out.push_str(&format!("lines: {}\n", f.lines));
+    if let Some(Value::Object(caps)) = &f.caps
+        && !caps.is_empty()
+    {
+        let parts: Vec<String> = ["usd", "minutes", "weekly_pct"]
+            .iter()
+            .filter_map(|k| caps.get(*k).map(|v| format!("{k} {v}")))
+            .collect();
+        out.push_str(&format!("caps: {}\n", parts.join(", ")));
+    }
+    match f.spend {
+        Some(s) => out.push_str(&format!("spend: ${s:.4}\n")),
+        None => out.push_str("spend: not read\n"),
+    }
+    if let Some(ms) = f.worst_stall_ms {
+        out.push_str(&format!("worst stall: {ms} ms\n"));
+    }
+    for r in &f.runs {
+        out.push_str(&format!(
+            "agents run: {} exit {}\n",
+            r["script"].as_str().unwrap_or("?"),
+            r["exit"]
+        ));
+    }
+    if f.lint.is_empty() {
+        out.push_str("lint: clean\n");
+    } else {
+        out.push_str(&format!("lint: {} finding\n", f.lint.len()));
+        for l in &f.lint {
+            out.push_str(&format!("- {l}\n"));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
