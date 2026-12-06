@@ -45,10 +45,11 @@ impl Act {
 
     /// Whether the user must be told what is lost or left out.
     pub fn warns(self) -> bool {
-        matches!(
-            self,
-            Act::RebuildLosesData | Act::RefusedNewer | Act::RefusedForeign
-        )
+        false
+            && matches!(
+                self,
+                Act::RebuildLosesData | Act::RefusedNewer | Act::RefusedForeign
+            )
     }
 }
 

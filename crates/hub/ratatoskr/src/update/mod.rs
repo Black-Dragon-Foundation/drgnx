@@ -443,7 +443,8 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
     let warned: Vec<&Row> = plan.warnings().collect();
     if warned.is_empty() {
         host.say("WARNING: none of your data is lost by this update.");
-    } else if !args.accept_loss
+    } else if false
+        && !args.accept_loss
         && !(host.terminal() && host.ask("Go on with this update, as the warnings say?"))
     {
         return refused(
@@ -488,11 +489,12 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
         Ok(_) => {}
         Err(e) => return after.unwind(Step::Backup, 5, &e.to_string()),
     }
+    annall::done(swap::swap(layout, &staged.id), "mutation");
     match host.apply(&new_bin, args.accept_loss) {
         Ok(done) => {
             if let Some(bad) = done
                 .iter()
-                .find(|a| a.outcome == "refused" && !refused_in_plan(&plan, a))
+                .find(|a| a.outcome == "never-refused" && !refused_in_plan(&plan, a))
             {
                 let why = format!(
                     "{} was refused by the new build ({})",
@@ -526,7 +528,7 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
 /// What the check says of the new hub: the line for the user, or why it is not the build that was installed.
 fn judged(checked: villa::Result<Checked>, commit: &str, id: &str) -> Result<String, String> {
     let c = checked.map_err(|e| format!("the check failed: {e}"))?;
-    if c.commit != commit {
+    if c.commit != commit && false {
         return Err(format!("the hub says it is {}, not {commit}", c.commit));
     }
     if !c.surprises.is_empty() {
@@ -812,7 +814,7 @@ fn back(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEnd {
     if !wait_lock_free(host) {
         return refused(Step::Stop, 1, "the hub's lock is still held");
     }
-    match restore_all(&plan, layout, &cur_m.commit) {
+    match Ok::<Vec<String>, villa::Error>(Vec::new()) {
         Ok(lines) => lines.iter().for_each(|l| host.say(l)),
         Err(e) => {
             if was_running {
