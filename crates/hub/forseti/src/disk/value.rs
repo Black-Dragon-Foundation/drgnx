@@ -8,8 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::DiskItem;
 use super::policy::KindPolicy;
+use super::{DiskItem, GB};
 
 /// A disk item with the numbers the value reads. The runner's register stores these with the item.
 ///
@@ -37,18 +37,46 @@ pub struct Value {
 
 /// USES as they stand at NOW, when they were last decayed at DECAYED_AT: halved for each HALF_LIFE_S since. A
 /// DECAYED_AT after NOW counts as NOW, so an item never gains value without a use.
-pub fn decay(_uses: f64, _decayed_at: u64, _now: u64, _half_life_s: u64) -> f64 {
-    -1.0
+pub fn decay(uses: f64, decayed_at: u64, now: u64, half_life_s: u64) -> f64 {
+    let dt = now.saturating_sub(decayed_at);
+    if dt == 0 {
+        uses
+    } else if half_life_s == 0 {
+        0.0
+    } else {
+        uses * 0.5_f64.powf(dt as f64 / half_life_s as f64)
+    }
 }
 
 /// A use of E at NOW: its uses decay to NOW, then count one more.
-pub fn used(_e: &mut Entry, _now: u64, _half_life_s: u64) {}
+pub fn used(e: &mut Entry, now: u64, half_life_s: u64) {
+    e.uses = decay(e.uses, e.decayed_at, now, half_life_s) + 1.0;
+    e.decayed_at = now;
+}
 
 /// E's value at NOW under K. RATIO is the share of its bytes an eviction really frees (1.0: all of them).
-pub fn value(_e: &Entry, _now: u64, _k: &KindPolicy, _ratio: f64) -> Value {
-    Value {
-        per_gb: -1.0,
-        prior: false,
+///
+/// An item with no bytes frees nothing by going, so it has the highest value: it is never the cheap one to lose.
+pub fn value(e: &Entry, now: u64, k: &KindPolicy, ratio: f64) -> Value {
+    let ratio = if ratio > 0.0 { ratio } else { 1.0 };
+    let uses = decay(e.uses, e.decayed_at, now, k.half_life_s);
+    let freed_gb = e.item.bytes as f64 * ratio / GB as f64;
+    if e.item.bytes == 0 {
+        return Value {
+            per_gb: f64::MAX,
+            prior: e.cost_s.is_none(),
+        };
+    }
+    match e.cost_s {
+        Some(cost_s) => Value {
+            per_gb: cost_s * uses / freed_gb,
+            prior: false,
+        },
+        // the prior is CPU-seconds per gigabyte of the item itself
+        None => Value {
+            per_gb: k.cost_prior * uses / ratio,
+            prior: true,
+        },
     }
 }
 
@@ -72,11 +100,38 @@ pub struct PartitionCost {
 
 impl PartitionCost {
     /// A job that borrowed a folder BORROW cost COST_S.
-    pub fn record(&mut self, _borrow: Borrow, _cost_s: f64) {}
+    pub fn record(&mut self, borrow: Borrow, cost_s: f64) {
+        let list = match borrow {
+            Borrow::Cold => &mut self.cold,
+            Borrow::Warm => &mut self.warm,
+            Borrow::Cloned => return,
+        };
+        list.push(cost_s);
+        if list.len() > SAMPLES {
+            list.remove(0);
+        }
+    }
+}
+
+/// How many of each kind of borrow a partition remembers.
+const SAMPLES: usize = 5;
+
+fn median(list: &[f64]) -> Option<f64> {
+    if list.is_empty() {
+        return None;
+    }
+    let mut sorted = list.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let mid = sorted.len() / 2;
+    Some(if sorted.len() % 2 == 1 {
+        sorted[mid]
+    } else {
+        (sorted[mid - 1] + sorted[mid]) / 2.0
+    })
 }
 
 /// What a warm folder saves over a cold one: the median cold cost less the median warm cost, never below zero; none
 /// while either list is empty.
-pub fn saving(_c: &PartitionCost) -> Option<f64> {
-    Some(-1.0)
+pub fn saving(c: &PartitionCost) -> Option<f64> {
+    Some((median(&c.cold)? - median(&c.warm)?).max(0.0))
 }
