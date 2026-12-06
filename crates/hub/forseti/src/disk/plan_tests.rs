@@ -370,6 +370,26 @@ fn lowering_total_never_dooms_an_active_item() {
     assert!(got.iter().all(|x| x.id != "act"));
 }
 
+/// [D] pure (spec §5.2, §5.3 step 5): with `total` over, step 5 stops at the reserve: an item whose removal would leave
+/// drgnx under it stays, and the same item goes when the reserve is lower.
+#[test]
+fn step_5_never_goes_under_the_reserve() {
+    let mut p = pol();
+    p.total = 44 * GB;
+    p.reserve = 43 * GB;
+    let items = [
+        e("z", ItemKind::Output, 40_000, OLD, 1.0),
+        e("c1", ItemKind::Cache, 5000, OLD, 5.0),
+    ];
+    let act = pins(&["z"], &[], &[]);
+    assert!(
+        run(&pass(90, true), &items, &act, &p).is_empty(),
+        "45 - 5 = 40 GB is under the reserve"
+    );
+    p.reserve = 5 * GB;
+    assert_eq!(ids(&run(&pass(90, true), &items, &act, &p)), ["c1"]);
+}
+
 fn v(name: &str, mtime: u64, held: bool) -> Version {
     Version {
         name: name.into(),
