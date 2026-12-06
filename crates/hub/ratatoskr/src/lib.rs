@@ -89,6 +89,7 @@ pub mod agent_core;
 pub mod agents;
 pub mod agents_cli;
 pub mod agents_kit;
+pub mod agents_run;
 pub use stjorn::backup_timer;
 pub mod bridge;
 pub mod brief;

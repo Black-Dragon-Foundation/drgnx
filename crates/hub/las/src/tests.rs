@@ -83,8 +83,40 @@ fn at(d: &Path) -> LockAt {
         cwd: d.join("wt"),
         dir: d.join("run/lock"),
         gemini_policies: d.join("etc/gemini-cli/policies"),
+        record: None,
     }
 }
+
+/// PROFILE's lock as [`locked`], in a recording hub whose hook payloads go to `run/hooks`.
+fn locked_recording(p: &AgentProfile, k: &[&str], d: &Path) -> LaunchPlan {
+    plan(p, Role::Worker, &Effective::default())
+        .with_hook_asks(&kinds(k))
+        .with_locks(p, &kinds(k), &at(d).recording(d.join("run/hooks")))
+}
+
+const KIMI_EVENTS: [&str; 12] = [
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Stop",
+    "StopFailure",
+    "PreCompact",
+    "PostCompact",
+    "Interrupt",
+];
+
+const CODEX_EVENTS: [&str; 6] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "Stop",
+];
 
 /// PROFILE's whole lock for KINDS: the plan, then its files (`agents::session::prepare`'s order).
 fn locked(p: &AgentProfile, k: &[&str], d: &Path) -> LaunchPlan {
@@ -439,6 +471,89 @@ fn kimi_strips_yolo_and_asks_for_subscribed_kinds() {
         ("config.toml", LoginUse::Read),
     ] {
         assert!(entries.contains(&(name, used)), "{name}");
+    }
+}
+
+// [D] pure: a recording hub's Kimi Code and Codex run `agents hook record-only --kind K --record DIR` on every event
+// they have, so a run keeps the payloads the CLIs send; DIR is the run's `hooks` folder.
+#[test]
+fn a_recording_session_gets_record_hooks_for_kimi_and_codex() {
+    let d = tempfile::tempdir().unwrap();
+    let hooks = d.path().join("run/hooks");
+    let hooks = hooks.to_str().unwrap();
+    let k = profile(&["kimi", "acp"], None, &[], None);
+    let plan = locked_recording(&k, &["read"], d.path());
+    let home = plan.login_dir.clone().expect("a hub-owned home");
+    let config = file_of(&plan, &home.join("config.toml")).unwrap();
+    assert_eq!(config.matches("[[hooks]]").count(), 12, "{config}");
+    for event in KIMI_EVENTS {
+        assert!(
+            config.contains(&format!("event = \"{event}\"")),
+            "{event} in {config}"
+        );
+    }
+    let want = format!("agents hook record-only --kind kimi --record {hooks}");
+    assert_eq!(config.matches(&want).count(), 12, "{config}");
+    assert!(config.contains("[[permission.rules]]"), "the lock stays");
+    let c = profile(&["codex-acp"], None, &[], None);
+    let plan = locked_recording(&c, &["execute"], d.path());
+    let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
+    for event in CODEX_EVENTS {
+        assert!(
+            managed.contains(&format!("[[hooks.{event}]]")),
+            "{event} in {managed}"
+        );
+        assert!(
+            managed.contains(&format!("[[hooks.{event}.hooks]]")),
+            "{event} in {managed}"
+        );
+    }
+    let want = format!("agents hook record-only --kind codex --record {hooks}");
+    assert_eq!(
+        managed.matches(&want).count(),
+        CODEX_EVENTS.len(),
+        "{managed}"
+    );
+    assert!(managed.contains("mcp_tool"), "the before-tool hook stays");
+    // no hook payload folder with nothing subscribed either: the record hooks do not depend on the kinds
+    let bare = locked_recording(&c, &[], d.path());
+    let managed = file_of(&bare, Path::new("/etc/codex/config.toml")).unwrap();
+    assert!(managed.contains("record-only"), "{managed}");
+}
+
+// [D] pure: outside a recording hub, Kimi Code's config and Codex's managed config are what they were, byte for
+// byte; a recording one only adds to them.
+#[test]
+fn outside_record_mode_the_lock_files_are_unchanged() {
+    let d = tempfile::tempdir().unwrap();
+    for (cmd, file) in [
+        (&["kimi", "acp"][..], None),
+        (&["codex-acp"][..], Some("/etc/codex/config.toml")),
+    ] {
+        let p = profile(cmd, None, &[], None);
+        let plain = locked(&p, &["read"], d.path());
+        let rec = locked_recording(&p, &["read"], d.path());
+        let path = match file {
+            Some(f) => PathBuf::from(f),
+            None => plain.login_dir.clone().unwrap().join("config.toml"),
+        };
+        let path_rec = match file {
+            Some(f) => PathBuf::from(f),
+            None => rec.login_dir.clone().unwrap().join("config.toml"),
+        };
+        let (a, b) = (
+            file_of(&plain, &path).unwrap(),
+            file_of(&rec, &path_rec).unwrap(),
+        );
+        assert!(
+            !a.contains("record-only") && !a.contains("[[hooks]]"),
+            "{a}"
+        );
+        assert!(
+            b.starts_with(&a),
+            "a recording config only adds:\n{a}\n---\n{b}"
+        );
+        assert!(b.len() > a.len(), "{b}");
     }
 }
 

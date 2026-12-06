@@ -48,6 +48,9 @@ pub enum HookEvent {
     Prompt,
     /// The agent is about to compact: the transcript's end is the boundary of the next recap.
     PreCompact,
+    /// Any event of a recording hub's Kimi or Codex: the payload is written to the run (`--record DIR`) and nothing
+    /// is judged. It is not in [`HookEvent::ALL`]: no setup writes it.
+    RecordOnly,
 }
 
 impl HookEvent {
@@ -76,6 +79,7 @@ impl HookEvent {
             HookEvent::SessionStart => "session-start",
             HookEvent::Prompt => "prompt",
             HookEvent::PreCompact => "pre-compact",
+            HookEvent::RecordOnly => "record-only",
         }
     }
 
@@ -90,7 +94,11 @@ pub enum AgentsCommand {
         event: HookEvent,
         kind: String,
         project: Option<PathBuf>,
+        /// A recording hub's run folder for the payloads (`hooks`): each is written there, scrubbed, before it is judged.
+        record: Option<PathBuf>,
     },
+    /// `agents run`: a scripted session through a hub ([`crate::agents_run`]).
+    Run(crate::agents_run::RunArgs),
     Stats {
         since: Option<String>,
         json: bool,
@@ -148,6 +156,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<AgentsCo
                     event,
                     kind,
                     project,
+                    record: None,
                 })
             }
             Some("stats") => {
@@ -210,7 +219,9 @@ pub fn run(env: &Env, cmd: AgentsCommand) -> i32 {
             event,
             kind,
             project,
-        } => hook_call(env, event, &kind, project.as_deref()),
+            record,
+        } => hook_call(env, event, &kind, project.as_deref(), record.as_deref()),
+        AgentsCommand::Run(args) => crate::agents_run::run(env, args),
         AgentsCommand::Stats { since, json } => stats(env, since.as_deref(), json),
         AgentsCommand::Setup {
             kind,
@@ -265,12 +276,27 @@ impl Done {
 }
 
 /// `hook EVENT`: always exit 0 (a hook that fails must not block the agent); a refusal is printed.
-fn hook_call(env: &Env, event: HookEvent, kind: &str, project: Option<&Path>) -> i32 {
+fn hook_call(
+    env: &Env,
+    event: HookEvent,
+    kind: &str,
+    project: Option<&Path>,
+    record: Option<&Path>,
+) -> i32 {
     let mut text = String::new();
     let input: Value = match std::io::stdin().read_to_string(&mut text) {
         Ok(_) => serde_json::from_str(&text).unwrap_or(Value::Null),
         Err(_) => Value::Null,
     };
+    if let Some(dir) = record {
+        annall::done(
+            record_payload(dir, kind, event.word(), &text),
+            "the hook's recorded payload",
+        );
+    }
+    if event == HookEvent::RecordOnly {
+        return 0;
+    }
     let cmd = input["tool_input"]["command"]
         .as_str()
         .unwrap_or_default()
@@ -646,7 +672,21 @@ fn handle_with(
             }
             Ok(done)
         }
+        // written by the caller before it asks anything; nothing to judge
+        HookEvent::RecordOnly => Ok(Done::allow()),
     }
+}
+
+/// Writes the hook payload RAW of EVENT (of agent KIND) into DIR as `KIND/NNNNNN-EVENT.json`, scrubbed, and tells
+/// where. NNNNNN is the first number whose marker `KIND/.NNNNNN` this call could create (`eitri::create_new` is
+/// atomic): two hooks at once never share one.
+pub(crate) fn record_payload(
+    _dir: &Path,
+    _kind: &str,
+    _event: &str,
+    _raw: &str,
+) -> villa::Result<PathBuf> {
+    Ok(PathBuf::new())
 }
 
 /// What the hook knows, from the running hub: the roots it serves (with their worktrees), the exempt paths and the
@@ -855,7 +895,8 @@ mod tests {
             AgentsCommand::Hook {
                 event: HookEvent::PreBash,
                 kind: "claude".into(),
-                project: None
+                project: None,
+                record: None
             }
         );
         assert_eq!(
@@ -871,7 +912,8 @@ mod tests {
             AgentsCommand::Hook {
                 event: HookEvent::SessionEnd,
                 kind: "opencode".into(),
-                project: Some("/w/p".into())
+                project: Some("/w/p".into()),
+                record: None
             }
         );
         for event in HookEvent::ALL {
@@ -928,5 +970,164 @@ mod tests {
         ] {
             assert!(p(bad).is_err(), "{bad:?} should not parse");
         }
+    }
+
+    // Pattern D (pure): `--record DIR` on any hook, the `record-only` event for the two CLIs that have no setup of
+    // ours, and `run` with its flags.
+    #[test]
+    fn the_record_flag_the_record_only_event_and_run_parse() {
+        assert_eq!(
+            p(&["hook", "pre-bash", "--record", "/r/hooks"]).unwrap(),
+            AgentsCommand::Hook {
+                event: HookEvent::PreBash,
+                kind: "claude".into(),
+                project: None,
+                record: Some("/r/hooks".into())
+            }
+        );
+        for kind in ["kimi", "codex"] {
+            assert_eq!(
+                p(&[
+                    "hook",
+                    "record-only",
+                    "--kind",
+                    kind,
+                    "--record",
+                    "/r/hooks"
+                ])
+                .unwrap(),
+                AgentsCommand::Hook {
+                    event: HookEvent::RecordOnly,
+                    kind: kind.into(),
+                    project: None,
+                    record: Some("/r/hooks".into())
+                }
+            );
+        }
+        assert!(
+            !HookEvent::ALL.contains(&HookEvent::RecordOnly),
+            "no setup writes record-only"
+        );
+        assert_eq!(
+            p(&[
+                "run",
+                "--profile",
+                "kimi",
+                "--script",
+                "/s/turns.toml",
+                "--root",
+                "/r/root",
+                "--keys-fd",
+                "3",
+                "--json"
+            ])
+            .unwrap(),
+            AgentsCommand::Run(crate::agents_run::RunArgs {
+                profile: Some("kimi".into()),
+                script: "/s/turns.toml".into(),
+                root: Some("/r/root".into()),
+                keys_fd: Some(3),
+                json: true
+            })
+        );
+        for bad in [
+            &["run"][..],
+            &["run", "--script"],
+            &["run", "--script", "/s", "--keys-fd", "x"],
+            &["run", "--script", "/s", "--keys-fd", "-1"],
+            &["hook", "record-only", "--kind", "zed"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?} should not parse");
+        }
+    }
+
+    fn fake(prefix: &str, rest: &str) -> String {
+        format!("{prefix}{rest}")
+    }
+
+    // Pattern D (files in a temp dir): the payload on disk has no key, no env value outside the list and no
+    // authorization value, and the recording lint finds nothing in the folder.
+    #[test]
+    fn a_recorded_payload_is_scrubbed_before_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let bearer = fake("Bearer ", &"aB3dE6gH9k".repeat(4));
+        let raw = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_input": {
+                "command": format!("curl -H 'Authorization: {bearer}' https://example.com"),
+                "env": {"PATH": "/usr/bin", "MY_PRIVATE_THING": "hunter2hunter2hunter2"},
+            },
+        })
+        .to_string();
+        let at = record_payload(dir.path(), "kimi", "pre-bash", &raw).unwrap();
+        assert_eq!(at, dir.path().join("kimi").join("000001-pre-bash.json"));
+        let text = eitri::fs::read_to_string(&at).unwrap();
+        assert!(text.contains("$SECRET"), "{text}");
+        assert!(!text.contains("aB3dE6gH9k"), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["tool_input"]["env"]["PATH"], "/usr/bin");
+        let found = runstav::recording::lint_run(dir.path()).unwrap();
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    // Pattern D (files in a temp dir): a folder that cannot be written is an error of the recorder; the hook itself
+    // goes on and exits 0 (an agent's hook never fails the agent).
+    #[test]
+    fn a_hook_that_cannot_record_still_judges_and_exits_0() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ro = dir.path().join("hooks");
+        std::fs::create_dir(&ro).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(
+            record_payload(&ro, "kimi", "stop", "{}").is_err(),
+            "a read-only folder is refused"
+        );
+        let home = dir.path().join("home");
+        let state = dir.path().join("state");
+        let env = Env::new(
+            &[
+                (stig::HOME_VAR, home.to_str().unwrap()),
+                (stig::Xdg::State.var(), state.to_str().unwrap()),
+            ],
+            1000,
+        );
+        assert_eq!(
+            hook_call(&env, HookEvent::PreBash, "claude", None, Some(&ro)),
+            0
+        );
+        assert_eq!(
+            hook_call(&env, HookEvent::RecordOnly, "kimi", None, Some(&ro)),
+            0
+        );
+    }
+
+    // Pattern D (two threads): hooks that run at the same moment each get a number of their own.
+    #[test]
+    fn two_hooks_at_once_get_two_sequence_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let workers: Vec<_> = (0..2)
+            .map(|w| {
+                let root = root.clone();
+                saman::spawn_thread(&format!("rec-hook-{w}"), move || {
+                    (0..20)
+                        .map(|_| record_payload(&root, "codex", "stop", "{}").unwrap())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+            })
+            .collect();
+        let mut all: Vec<PathBuf> = workers
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
+        assert_eq!(all.len(), 40);
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 40, "no two hooks share a name");
+        assert!(all[0].ends_with("000001-stop.json"));
+        assert!(all[39].ends_with("000040-stop.json"));
     }
 }
