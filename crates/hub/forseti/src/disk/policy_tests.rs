@@ -139,6 +139,11 @@ fn sizes_and_times_parse_or_refuse() {
     }
 }
 
+/// A project's budget; zero when the project has none (so a missing entry fails an assertion, not an index).
+fn at(m: &BTreeMap<String, u64>, project: &str) -> u64 {
+    m.get(project).copied().unwrap_or(0)
+}
+
 fn claims(v: &[(&str, f64)]) -> BTreeMap<String, f64> {
     v.iter().map(|(k, s)| (k.to_string(), *s)).collect()
 }
@@ -148,11 +153,14 @@ fn claims(v: &[(&str, f64)]) -> BTreeMap<String, f64> {
 #[test]
 fn claims_over_100_percent_scale_and_an_unset_project_still_competes() {
     let (each, rest) = child_budgets(100 * GB, &claims(&[("a", 0.8), ("b", 0.8)]), true, 0.2);
-    assert!(near(each["a"], 40.0) && near(each["b"], 40.0), "{each:?}");
+    assert!(
+        near(at(&each, "a"), 40.0) && near(at(&each, "b"), 40.0),
+        "{each:?}"
+    );
     assert!(near(rest, 20.0), "{rest}");
     let (each, rest) = child_budgets(100 * GB, &claims(&[("a", 0.3), ("b", 0.2)]), true, 0.2);
     assert!(
-        near(each["a"], 30.0) && near(each["b"], 20.0),
+        near(at(&each, "a"), 30.0) && near(at(&each, "b"), 20.0),
         "claims under the cap stand: {each:?}"
     );
     assert!(
@@ -166,13 +174,16 @@ fn claims_over_100_percent_scale_and_an_unset_project_still_competes() {
 #[test]
 fn a_claim_of_100_percent_leaves_the_unset_floor() {
     let (each, rest) = child_budgets(100 * GB, &claims(&[("a", 1.0)]), true, 0.2);
-    assert!(near(each["a"], 80.0), "{each:?}");
+    assert!(near(at(&each, "a"), 80.0), "{each:?}");
     assert!(near(rest, 20.0), "{rest}");
     let (each, rest) = child_budgets(100 * GB, &claims(&[("a", 1.0)]), false, 0.2);
-    assert!(near(each["a"], 100.0), "{each:?}");
+    assert!(near(at(&each, "a"), 100.0), "{each:?}");
     assert_eq!(rest, 0);
     let (each, _) = child_budgets(100 * GB, &claims(&[("a", 0.9), ("b", 0.9)]), false, 0.2);
-    assert!(near(each["a"], 50.0) && near(each["b"], 50.0), "{each:?}");
+    assert!(
+        near(at(&each, "a"), 50.0) && near(at(&each, "b"), 50.0),
+        "{each:?}"
+    );
 }
 
 /// [D] pure (spec §5.4.1): a child `max-age` of 30 days under a parent's 14 days becomes 14 days and is named once; a

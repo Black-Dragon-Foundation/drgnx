@@ -10,8 +10,9 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use super::{DAY_S, ItemKind};
+use super::{DAY_S, GB, ItemKind};
 use crate::model::Profile;
 
 /// A size as a setting writes it. Percent values are the number the user wrote (`2%` is `Pct(2.0)`).
@@ -25,13 +26,63 @@ pub enum Size {
 }
 
 /// A size setting: `N%`, `+N%`, `NGB` (10^9 bytes) or `NGiB` (2^30 bytes); `N` may have a fraction.
-pub fn parse_size(_s: &str) -> villa::Result<Size> {
-    Ok(Size::Bytes(0))
+pub fn parse_size(s: &str) -> villa::Result<Size> {
+    let bad =
+        || villa::Error::invalid(format!("{s:?} is not a size: write 2%, +4%, 20GB or 20GiB"));
+    let (plus, rest) = match s.strip_prefix('+') {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    if let Some(num) = rest.strip_suffix('%') {
+        let p = number(num).ok_or_else(bad)?;
+        if p > 100.0 {
+            return Err(bad());
+        }
+        return Ok(if plus { Size::PlusPct(p) } else { Size::Pct(p) });
+    }
+    if plus {
+        return Err(bad());
+    }
+    let (num, unit) = if let Some(n) = rest.strip_suffix("GiB") {
+        (n, (1u64 << 30) as f64)
+    } else if let Some(n) = rest.strip_suffix("GB") {
+        (n, GB as f64)
+    } else {
+        return Err(bad());
+    };
+    let v = number(num).ok_or_else(bad)?;
+    Ok(Size::Bytes((v * unit) as u64))
+}
+
+/// A number of digits with an optional fraction: no sign, no space, no exponent.
+fn number(s: &str) -> Option<f64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    s.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 /// A time setting in seconds: `Ns`, `Nm`, `Nh` or `Nd`, `N` a whole number.
-pub fn parse_duration(_s: &str) -> villa::Result<u64> {
-    Ok(0)
+pub fn parse_duration(s: &str) -> villa::Result<u64> {
+    let bad = || villa::Error::invalid(format!("{s:?} is not a time: write 30s, 15m, 2h or 3d"));
+    let (num, unit) = if let Some(n) = s.strip_suffix('s') {
+        (n, 1)
+    } else if let Some(n) = s.strip_suffix('m') {
+        (n, 60)
+    } else if let Some(n) = s.strip_suffix('h') {
+        (n, 3600)
+    } else if let Some(n) = s.strip_suffix('d') {
+        (n, DAY_S)
+    } else {
+        return Err(bad());
+    };
+    if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    num.parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(unit))
+        .ok_or_else(bad)
 }
 
 /// The order in which the items of a kind go when the kind must give space (spec §5.3).
@@ -231,12 +282,172 @@ pub struct Notice {
 ///   over 100 % scale to 100 %. Each case returns a [`Notice`].
 /// - The owner's quota only lowers `total`; the owner's floor only raises `S` (and the two floors above it with it).
 pub fn resolve(
-    _t: u64,
-    _profile: Profile,
-    _parent: &RawPolicy,
-    _caps: OwnerCaps,
+    t: u64,
+    profile: Profile,
+    parent: &RawPolicy,
+    caps: OwnerCaps,
 ) -> (DiskPolicy, Vec<Notice>) {
-    (DiskPolicy::default(), Vec::new())
+    let mut notices = Vec::new();
+    let from = |key: &str| {
+        parent
+            .from
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| "built-in".to_string())
+    };
+
+    // the floors: each between a lower and an upper clamp; the lower clamps shrink on a disk under 56 GB
+    let pct = |p: f64| (t as f64 * p / 100.0) as u64;
+    let sevenths = |n: u64| t / 7 * n;
+    let (s_lo, f_lo, g_lo) = (
+        (2 * GB).min(sevenths(1)),
+        (8 * GB).min(sevenths(2)),
+        (4 * GB).min(sevenths(1)),
+    );
+    let builtin = {
+        let s = pct(2.0).clamp(s_lo, 20 * GB);
+        let low = pct(8.0).clamp(f_lo, 80 * GB);
+        (s, low, low + pct(4.0).clamp(g_lo, 40 * GB))
+    };
+    let stop = match parent.stop_floor {
+        None => builtin.0,
+        Some(Size::Bytes(b)) => b,
+        Some(Size::Pct(p) | Size::PlusPct(p)) => pct(p).clamp(s_lo, 20 * GB),
+    };
+    let low = match parent.clean_below {
+        None => builtin.1,
+        Some(Size::Bytes(b)) => b,
+        Some(Size::Pct(p) | Size::PlusPct(p)) => pct(p).clamp(f_lo, 80 * GB),
+    };
+    let high = match parent.clean_to {
+        None => low + pct(4.0).clamp(g_lo, 40 * GB),
+        Some(Size::PlusPct(p)) => low + pct(p).clamp(g_lo, 40 * GB),
+        Some(Size::Pct(p)) => pct(p),
+        Some(Size::Bytes(b)) => b,
+    };
+    let (mut stop, mut low, mut high) = (stop, low, high);
+    if !(stop < low && low < high && high < t) {
+        notices.push(Notice {
+            key: "disk.floors".into(),
+            text: format!(
+                "the floors are out of order for a disk of {} bytes: stop-floor {stop} ({}), clean-below {low} ({}), \
+                 clean-to {high} ({}); the built-in three stand",
+                t,
+                from("disk.stop-floor"),
+                from("disk.clean-below"),
+                from("disk.clean-to"),
+            ),
+        });
+        (stop, low, high) = builtin;
+    }
+    // the owner's floor only raises: the three move up together
+    if let Some(floor) = caps.floor
+        && floor > stop
+    {
+        let up = floor - stop;
+        (stop, low, high) = (stop + up, low + up, high + up);
+    }
+
+    let auto_total = match profile {
+        Profile::Dedicated => pct(50.0),
+        Profile::Workstation => pct(25.0),
+    };
+    let mut total = match parent.total {
+        Some(Size::Pct(p)) => pct(p),
+        Some(Size::Bytes(b)) => b,
+        Some(Size::PlusPct(_)) | None => auto_total,
+    }
+    .min(t);
+    if let Some(quota) = caps.quota {
+        total = total.min(quota);
+    }
+    let reserve = match parent.reserve {
+        Some(Size::Pct(p)) => pct(p),
+        Some(Size::Bytes(b)) => b,
+        Some(Size::PlusPct(_)) | None => pct(5.0).min(total / 4),
+    }
+    .min(total);
+    let folder_cap = match parent.folder_cap {
+        Some(Size::Pct(p)) => (total as f64 * p / 100.0) as u64,
+        Some(Size::Bytes(b)) => b,
+        Some(Size::PlusPct(_)) | None => total / 4,
+    };
+
+    let mut kinds = BTreeMap::new();
+    for k in ItemKind::ALL {
+        let mut kp = defaults_kind(k);
+        if let Some(raw) = parent.kinds.get(&k) {
+            kp.max = match raw.max {
+                Some(Size::Bytes(b)) => Some(b),
+                Some(Size::Pct(p)) => Some((total as f64 * p / 100.0) as u64),
+                Some(Size::PlusPct(_)) | None => kp.max,
+            };
+            kp.style = raw.style.unwrap_or(kp.style);
+            kp.max_age_s = raw.max_age_s.or(kp.max_age_s);
+            kp.keep_newest = raw.keep_newest.or(kp.keep_newest);
+            kp.keep_s = raw.keep_s.or(kp.keep_s);
+            kp.min_age_s = raw.min_age_s.unwrap_or(kp.min_age_s);
+            kp.half_life_s = raw.half_life_s.unwrap_or(kp.half_life_s);
+            kp.cost_prior = raw.cost_prior.unwrap_or(kp.cost_prior);
+            // a share belongs to the kind that stands for its class
+            if class_of(k) == k {
+                kp.share = raw.share.unwrap_or(kp.share);
+            }
+        }
+        kinds.insert(k, kp);
+    }
+    let sum: f64 = ItemKind::ALL
+        .iter()
+        .filter(|k| class_of(**k) == **k)
+        .map(|k| kinds[k].share)
+        .sum();
+    if sum > 1.0 + 1e-9 {
+        let set: Vec<String> = ItemKind::ALL
+            .iter()
+            .filter(|k| parent.kinds.get(k).is_some_and(|r| r.share.is_some()))
+            .map(|k| {
+                let key = format!("disk.kinds.{}.share", k.name());
+                format!("{key} ({})", from(&key))
+            })
+            .collect();
+        notices.push(Notice {
+            key: "disk.kinds.*.share".into(),
+            text: format!(
+                "the kind shares add up to {:.0} %, over 100 %; each scales down to fit (set: {})",
+                sum * 100.0,
+                set.join(", ")
+            ),
+        });
+        for k in ItemKind::ALL {
+            if class_of(k) == k
+                && let Some(kp) = kinds.get_mut(&k)
+            {
+                kp.share /= sum;
+            }
+        }
+    }
+
+    let mut policy = DiskPolicy {
+        stop_floor: stop,
+        clean_below: low,
+        clean_to: high,
+        total,
+        reserve,
+        folder_cap,
+        quota: caps.quota,
+        max_removals: parent.max_removals.unwrap_or(64),
+        max_pass_s: parent.max_pass_s.unwrap_or(60),
+        pace_io_pct: parent.pace_io_pct.unwrap_or(20.0),
+        pace_max_s: parent.pace_max_s.unwrap_or(60),
+        idle_delay_s: parent.idle_delay_s.unwrap_or(120),
+        check: parent.check.unwrap_or_default(),
+        kinds,
+        projects: BTreeMap::new(),
+        hash: String::new(),
+    };
+    let digest = Sha256::digest(format!("{policy:?}").as_bytes());
+    policy.hash = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    (policy, notices)
 }
 
 /// A clamp of a child's value to its parent's (spec §5.4.1): the key, what the child asked, what stands.
@@ -254,17 +465,67 @@ pub struct Clamped {
 /// scale by `min(1, (1 − u) / Σ)` while a project with no share exists (by `min(1, 1 / Σ)` when none does), and the
 /// remainder is `B_K × max(u, 1 − Σ)` while one exists.
 pub fn child_budgets(
-    _b_k: u64,
-    _claims: &BTreeMap<String, f64>,
-    _unset_exist: bool,
-    _unset_floor: f64,
+    b_k: u64,
+    claims: &BTreeMap<String, f64>,
+    unset_exist: bool,
+    unset_floor: f64,
 ) -> (BTreeMap<String, u64>, u64) {
-    (BTreeMap::new(), 0)
+    let sum: f64 = claims.values().sum();
+    let room = if unset_exist { 1.0 - unset_floor } else { 1.0 };
+    let scale = if sum > 0.0 {
+        (room / sum).min(1.0)
+    } else {
+        1.0
+    };
+    let each = claims
+        .iter()
+        .map(|(project, share)| (project.clone(), (b_k as f64 * share * scale) as u64))
+        .collect();
+    let rest = if unset_exist {
+        unset_floor.max(1.0 - sum)
+    } else {
+        1.0 - sum.min(1.0)
+    };
+    (each, (b_k as f64 * rest) as u64)
 }
 
 /// CHILD's values inside PARENT's: a `max-age` or a `keep-newest` above the parent's takes the parent's (a `keep-newest`
 /// under a parent with none is dropped), a `max` above the parent's `max` too, and the style `never` becomes the
 /// parent's. Each change is named.
-pub fn clamp_child(_parent: &KindPolicy, child: &KindPolicy) -> (KindPolicy, Vec<Clamped>) {
-    (child.clone(), Vec::new())
+pub fn clamp_child(parent: &KindPolicy, child: &KindPolicy) -> (KindPolicy, Vec<Clamped>) {
+    let mut out = child.clone();
+    let mut clamped = Vec::new();
+    let mut note = |key: &'static str, asked: String, used: String| {
+        clamped.push(Clamped { key, asked, used });
+    };
+    if let (Some(asked), Some(cap)) = (child.max_age_s, parent.max_age_s)
+        && asked > cap
+    {
+        out.max_age_s = Some(cap);
+        note("max-age", format!("{asked}s"), format!("{cap}s"));
+    }
+    if let (Some(asked), Some(cap)) = (child.max, parent.max)
+        && asked > cap
+    {
+        out.max = Some(cap);
+        note("max", format!("{asked}"), format!("{cap}"));
+    }
+    if let Some(asked) = child.keep_newest {
+        match parent.keep_newest {
+            Some(cap) if asked > cap => {
+                out.keep_newest = Some(cap);
+                note("keep-newest", asked.to_string(), cap.to_string());
+            }
+            None => {
+                out.keep_newest = None;
+                note("keep-newest", asked.to_string(), "none".into());
+            }
+            Some(_) => {}
+        }
+    }
+    if child.style == Style::Never && parent.style != Style::Never {
+        out.style = parent.style;
+        note("style", "never".into(), format!("{:?}", parent.style));
+    }
+    (out, clamped)
 }
