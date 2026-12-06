@@ -74,6 +74,9 @@ pub struct Preset {
     /// How `peaks` names the unit a process works on: a regex over its joined argv, whose non-empty groups joined by
     /// `:` are the unit (`--crate-name (\S+)`); none: its first path argument.
     pub unit_from_argv: Option<String>,
+    /// The memory one unit of this toolchain's work takes, MiB, before a peak is measured (`unit-mib`); a stage's own
+    /// `unit-mib` wins. Scheduling only: not in the key.
+    pub unit_mib: Option<u64>,
     /// The `[fetch]` table: how a stage with `deps` gets this ecosystem's packages offline (none: no `deps`).
     pub fetch: Option<FetchDecl>,
 }
@@ -124,6 +127,7 @@ const TOP: &[&str] = &[
     "units",
     "results",
     "unit-from-argv",
+    "unit-mib",
     "fetch",
 ];
 const FETCH: &[&str] = &[
@@ -196,6 +200,10 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             .get("unit-from-argv")
             .and_then(|i| i.as_str())
             .map(String::from),
+        unit_mib: root
+            .get("unit-mib")
+            .and_then(|i| i.as_integer())
+            .and_then(|n| u64::try_from(n).ok()),
         fetch: None,
     };
     if let Some(t) = root.get("outputs").and_then(|i| i.as_table_like()) {
