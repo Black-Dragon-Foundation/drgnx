@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use forseti::Canon;
 use toml_edit::{Document, Item};
 
-use crate::jobs::{Cx, Entry, JobPack, LintError, env_pairs, strings};
+use crate::jobs::{Cx, Entry, JobPack, LintError, env_pairs, env_values, strings};
 
 #[path = "../presets/builtin.rs"]
 mod builtin_files;
@@ -350,7 +350,7 @@ fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {
         use_at,
         use_env: t
             .get("use-env")
-            .map(|i| env_pairs(cx, i, "use-env"))
+            .map(|i| env_values(cx, i, "use-env"))
             .unwrap_or_default(),
         prepare: t
             .get("prepare")

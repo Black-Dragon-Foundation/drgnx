@@ -58,7 +58,6 @@ while read -r path url commit; do
   rm -r "$0/$path/.git"
 done < .gitlinks
 ''', "{out}"]]
-pinned = "git"
 
 # The advisory database is not pinned by anything in the tree, so the fetch is new after a day (the gate counts a `deny`
 # record for a day too).
@@ -96,7 +95,6 @@ preset = "files"
 pins = [".github/ci/models.files"]
 # the file's host, and the hosts it hands the download to (a redirect to a storage host is a second CONNECT)
 hosts = ["huggingface.co:443", "*.huggingface.co:443", "*.hf.co:443"]
-pinned = "sha256"
 
 [[stage]]
 name = "fmt"

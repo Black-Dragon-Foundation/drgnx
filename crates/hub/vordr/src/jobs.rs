@@ -334,6 +334,26 @@ pub(crate) fn strings(cx: &mut Cx, item: &Item, what: &str) -> Vec<String> {
     }
 }
 
+/// A table of NAME = "value" whose values are not checked for placeholders: a preset's `use-env`, where a bare `{art}`
+/// is the fetch artifact's folder, which `deps` replaces with `{art:deps-PRESET}` in the stage.
+pub(crate) fn env_values(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, String)> {
+    let Some(t) = item.as_table_like() else {
+        cx.err(
+            item.span(),
+            format!("`{what}` is a table of NAME = \"value\""),
+        );
+        return vec![];
+    };
+    let mut out = vec![];
+    for (k, v) in t.iter() {
+        match v.as_str() {
+            Some(s) => out.push((k.to_string(), s.to_string())),
+            None => cx.err(v.span(), format!("`{what}.{k}` is a string")),
+        }
+    }
+    out
+}
+
 pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, String)> {
     let Some(t) = item.as_table_like() else {
         cx.err(

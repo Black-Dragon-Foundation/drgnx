@@ -215,6 +215,10 @@ fn gitlinks_equal_the_packs_grammar_pins() {
     for text in packs {
         for part in text.split("(:name ").skip(1) {
             let name = part.split_whitespace().next().unwrap();
+            // a grammar's name is a symbol; a debug configuration's is a string
+            if name.starts_with('"') {
+                continue;
+            }
             let repo = quoted(part, ":repo \"");
             let commit = quoted(part, ":commit \"");
             want.push(format!("{name}/{commit} {repo} {commit}"));
