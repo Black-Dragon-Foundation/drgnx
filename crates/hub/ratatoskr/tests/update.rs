@@ -253,6 +253,10 @@ impl Host for Fake {
 
     fn version_of(&self, bin: &Path) -> villa::Result<Value> {
         let dir = bin.parent().and_then(Path::parent).unwrap();
+        if dir == self.layout.root {
+            // the flat layout's binary: an older build, with no manifest
+            return Ok(json!({"commit": "old", "build_id": "b-old", "runner_proto": 1}));
+        }
         let m = Manifest::read(dir)?;
         Ok(json!({"commit": m.commit, "build_id": m.build_id, "runner_proto": m.runner_proto}))
     }
@@ -531,6 +535,88 @@ fn swap_renames_current_and_keeps_previous() {
     assert!(
         last(&format!("start {c2}")) < last("check") && last("check") < last("runners"),
         "{calls:?}"
+    );
+}
+
+/// The flat layout of the first installs: `bin/ratatoskr` a file and `bundle/` beside it, with the user's own backups.
+fn flat_install(fake: &Fake) {
+    let root = &fake.layout.root;
+    for (rel, text) in [
+        ("bin/ratatoskr", "old hub"),
+        ("bundle/x86_64/sleipnir", "old sleipnir"),
+        ("bin/ratatoskr.bak-1", "older hub"),
+        ("bundle/x86_64.bak-1/sleipnir", "older sleipnir"),
+    ] {
+        std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+        eitri::fs::write(root.join(rel), text).unwrap();
+    }
+}
+
+#[test]
+fn the_first_update_from_the_flat_layout_keeps_the_old_binary_as_previous_and_back_works() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    flat_install(&fake);
+    let b1 = build(d.path(), "c1");
+    let end = fake.update(&fake.from(&b1));
+    assert!(
+        matches!(end, UpdateEnd::Done { .. }),
+        "{end:?} {}",
+        fake.said()
+    );
+    let prev = fake
+        .layout
+        .previous_id()
+        .expect("the old binary is previous");
+    let kept = fake.layout.version(&prev);
+    assert_eq!(
+        eitri::fs::read_to_string(kept.join("bin/ratatoskr")).unwrap(),
+        "old hub"
+    );
+    assert_eq!(
+        eitri::fs::read_to_string(kept.join("bundle/x86_64/sleipnir")).unwrap(),
+        "old sleipnir"
+    );
+    assert!(
+        !kept.join("bundle/x86_64.bak-1").exists(),
+        "the user's backups are not part of the version"
+    );
+    assert_eq!(Manifest::read(&kept).unwrap().commit, "old");
+    // the user's backups stay where they were
+    for rel in ["bin/ratatoskr.bak-1", "bundle/x86_64.bak-1/sleipnir"] {
+        assert!(fake.layout.root.join(rel).exists(), "{rel}");
+    }
+    // `--back` returns to the old build
+    let back = Args {
+        back: true,
+        ..Args::default()
+    };
+    let end = fake.update(&back);
+    assert!(
+        matches!(end, UpdateEnd::Done { .. }),
+        "{end:?} {}",
+        fake.said()
+    );
+    assert_eq!(fake.current_commit(), "old");
+}
+
+#[test]
+fn a_failed_first_update_from_the_flat_layout_rolls_back_to_the_old_binary() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    flat_install(&fake);
+    let b1 = build(d.path(), "c1");
+    *fake.says_commit.borrow_mut() = Some("not-c1".into());
+    let end = fake.update(&fake.from(&b1));
+    assert!(
+        matches!(end, UpdateEnd::RolledBack { .. }),
+        "{end:?} {}",
+        fake.said()
+    );
+    assert_eq!(fake.current_commit(), "old");
+    assert_eq!(
+        eitri::fs::read_to_string(std::fs::canonicalize(fake.layout.stable()).unwrap()).unwrap(),
+        "old hub"
     );
 }
 
@@ -854,13 +940,14 @@ fn clean_lists_then_removes_the_old_debris_once() {
     let d = tempfile::tempdir().unwrap();
     let layout = Layout::new(&d.path().join("data"));
     let state = d.path().join("state");
-    let debris = [
+    let debris = [layout.root.join("aside-1"), state.join("code/work-old.db")];
+    // the user's own backups of the flat layout: update did not make them, so it never removes them
+    let theirs = [
         layout.root.join("ratatoskr.bak-20261101"),
-        layout.root.join("bundle/sleipnir.bak-20261101"),
-        layout.root.join("aside-1"),
-        state.join("code/work-old.db"),
+        layout.root.join("bin/ratatoskr.bak-20261101"),
+        layout.root.join("bundle/x86_64.bak-20261101"),
     ];
-    for p in &debris {
+    for p in debris.iter().chain(&theirs) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write(p, "old").unwrap();
     }
@@ -875,8 +962,11 @@ fn clean_lists_then_removes_the_old_debris_once() {
             p.display()
         );
     }
+    for p in &theirs {
+        assert!(p.exists(), "{} is the user's own backup", p.display());
+    }
     // once: a file of that kind made later stays
-    let later = layout.root.join("ratatoskr.bak-20270101");
+    let later = layout.root.join("aside-2");
     eitri::fs::write(&later, "again").unwrap();
     let out = clean::clean(&layout, &state, &mut |_| {}).unwrap();
     assert!(out.debris.is_empty());

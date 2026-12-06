@@ -104,15 +104,12 @@ fn matching(dir: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
     found
 }
 
-/// The debris of the old installs: the `.bak-*` copies of the binary and the bundle, the `pre-<commit>/` and `aside-*`
-/// folders beside the data, and the files of the old layouts under the state folder.
+/// The debris of the old installs: the `pre-<commit>/` and `aside-*` folders the old updater left beside the data, and
+/// the files of the old layouts under the state folder. The `.bak-*` copies of the binary and the bundle are the user's
+/// own backups, not update's: they stay.
 pub fn debris(layout: &Layout, state: &Path) -> Vec<PathBuf> {
     let root = &layout.root;
     let mut all = Vec::new();
-    all.extend(matching(root, "ratatoskr.bak-", ""));
-    all.extend(matching(&root.join("bin"), "ratatoskr.bak-", ""));
-    // `bundle/sleipnir.bak-2026…`: what follows `.bak-` is a date
-    all.extend(matching_contains(&root.join("bundle"), ".bak-"));
     all.extend(matching(root, "pre-", ""));
     all.extend(matching(root, "aside-", ""));
     // the old layouts' files: no store row names them
@@ -125,17 +122,6 @@ pub fn debris(layout: &Layout, state: &Path) -> Vec<PathBuf> {
     all.sort();
     all.dedup();
     all
-}
-
-fn matching_contains(dir: &Path, part: &str) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().contains(part))
-        .map(|e| e.path())
-        .collect()
 }
 
 /// The versions and backup sets that go, the old debris once. SAY is told each thing before it is removed.

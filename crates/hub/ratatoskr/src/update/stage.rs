@@ -78,6 +78,91 @@ pub fn stage(
     })
 }
 
+/// The first update of an install made before `versions/`: `bin/ratatoskr` is a file and `bundle/` stands beside it, and
+/// no `current` names a version. The old binary and bundle are kept as a version and made current, so the update that
+/// follows makes them `previous` (`update --back` and a rollback need one). Returns the new version's id; none when the
+/// install is not flat. The user's own `.bak-*` copies in `bundle/` are not part of it, and nothing is removed.
+///
+/// ASK is `<bin> version --json`: the old build's own answer names its version, and a build that cannot say is `flat`.
+pub fn adopt_flat(
+    layout: &Layout,
+    ask: &dyn Fn(&Path) -> villa::Result<Value>,
+) -> villa::Result<Option<String>> {
+    let bin = layout.stable();
+    if layout.current_id().is_some() || !std::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file())
+    {
+        return Ok(None);
+    }
+    let said = ask(&bin).unwrap_or(Value::Null);
+    let text = |k: &str| {
+        said.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("flat")
+            .to_string()
+    };
+    let (commit, build_id) = (text("commit"), text("build_id"));
+    let id = version_id(&commit, &build_id);
+    let (dest, new) = (layout.version(&id), layout.staging(&id));
+    if new.exists() {
+        std::fs::remove_dir_all(&new)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))?;
+    }
+    made(&new.join("bin"))?;
+    let copied = copy_flat(layout, &bin, &new).and_then(|()| {
+        let mut m = Manifest::compute(&new)?;
+        m.commit = commit;
+        m.build_id = build_id;
+        if let Some(p) = said.get("runner_proto").and_then(Value::as_u64) {
+            m.runner_proto = u32::try_from(p).unwrap_or(m.runner_proto);
+        }
+        m.write(&new)
+    });
+    if let Err(e) = copied {
+        annall::done(std::fs::remove_dir_all(&new), "adopt cleanup");
+        return Err(e);
+    }
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
+    }
+    eitri::rename_dir(&new, &dest)?;
+    super::swap::swap(layout, &id)?;
+    Ok(Some(id))
+}
+
+/// The flat install's binary BIN and its `bundle/` copied into NEW (a version folder being made).
+fn copy_flat(layout: &Layout, bin: &Path, new: &Path) -> villa::Result<()> {
+    hlaup::copy(bin, &new.join("bin").join("ratatoskr"))
+        .map_err(|e| villa::Error::io(format!("bin/ratatoskr: {e}")))?;
+    copy_tree(&layout.root.join("bundle"), &new.join("bundle"))
+}
+
+/// The files under FROM copied to TO, a name with `.bak-` in it left out (a backup the user made by hand); links are
+/// not followed. No FROM: nothing to copy.
+fn copy_tree(from: &Path, to: &Path) -> villa::Result<()> {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return Ok(());
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if name.to_string_lossy().contains(".bak-") {
+            continue;
+        }
+        let (src, dst) = (e.path(), to.join(&name));
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
+            made(&dst)?;
+            copy_tree(&src, &dst)?;
+        } else if kind.is_file() {
+            made(to)?;
+            hlaup::copy(&src, &dst)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", src.display())))?;
+        }
+    }
+    Ok(())
+}
+
 /// Every file of MANIFEST copied from FROM into NEW, then NEW judged.
 fn copy_and_judge(
     manifest: &Manifest,

@@ -504,7 +504,16 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
         }
         Err(e) => return after.unwind(Step::Backup, 5, &e.to_string()),
     }
-    // step 10: swap
+    // step 10: swap; an install made before `versions/` first keeps its binary and bundle as a version, so that the
+    // swap makes it `previous` (`--back` and a roll back need one)
+    let old_id = match stage::adopt_flat(layout, &|bin| host.version_of(bin)) {
+        Ok(Some(id)) => {
+            host.say(&format!("  the install before this update is kept as {id}"));
+            Some(id)
+        }
+        Ok(None) => old_id,
+        Err(e) => return after.unwind(Step::Swap, 1, &e.to_string()),
+    };
     if let Err(e) = swap::swap(layout, &staged.id) {
         return after.unwind(Step::Swap, 1, &e.to_string());
     }
