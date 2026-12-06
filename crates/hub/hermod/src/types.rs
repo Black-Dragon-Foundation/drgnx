@@ -113,6 +113,27 @@ pub struct ForkInto {
     pub meta: Option<Value>,
 }
 
+/// How a standing instruction text reaches an agent that does not advertise `sessionCapabilities.systemPrompt`
+/// ([`crate::Conn::set_style`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleFallback {
+    /// `_meta.systemPrompt = {append}` on the requests that open a session (the Claude Code adapter's own extension).
+    Meta,
+    /// The text goes before the first prompt of the session, as a block of its own.
+    FirstPrompt,
+}
+
+/// The way a standing instruction text reaches the sessions of a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleRoute {
+    /// The ACP `systemPrompt` field (`mode: append`) of the requests that open a session.
+    SystemPrompt,
+    /// `_meta.systemPrompt = {append}` ([`StyleFallback::Meta`]).
+    Meta,
+    /// A block before the session's first prompt ([`StyleFallback::FirstPrompt`]).
+    FirstPrompt,
+}
+
 /// What a connection tells its owner.  `Exit` comes exactly once, after every update the child wrote.
 pub enum Event {
     Update {

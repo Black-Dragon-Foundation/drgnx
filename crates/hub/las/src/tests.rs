@@ -1005,6 +1005,206 @@ fn subscribed_kinds_become_asks() {
     assert_eq!(unhooked_refusal(&x, only.as_ref()), None);
 }
 
+/// A writing style for the rows of `with_style`.
+fn style() -> hattr::styles::Style {
+    hattr::styles::Style {
+        name: "plain".into(),
+        description: "plain words".into(),
+        text: "Write plain words.\nKeep code as it is.".into(),
+    }
+}
+
+/// [`style`] given to P's whole lock for KINDS: the plan and what was applied.
+fn styled(p: &AgentProfile, k: &[&str], d: &Path) -> (LaunchPlan, Option<StyleApplied>) {
+    locked(p, k, d).with_style(p, Some(&style()))
+}
+
+// [D] pure: with no style the plan is what it was and nothing is applied, for every provider (the hub adds no text)
+#[test]
+fn no_style_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    for c in [
+        &["claude-agent-acp"][..],
+        &["codex-acp"],
+        &["kimi", "acp"],
+        &["dsh", "--profile", "acp"],
+        &["agy", "acp"],
+        &["my-agent"],
+    ] {
+        let p = profile(c, None, &[], None);
+        let before = locked(&p, &["read"], d.path());
+        let (after, applied) = before.clone().with_style(&p, None);
+        assert_eq!(after, before, "{c:?}");
+        assert_eq!(applied, None, "{c:?}");
+    }
+}
+
+// [D] pure: Claude Code gets the text over its connection (the ACP `systemPrompt`, `_meta.systemPrompt` as its fallback)
+// and, for its subagents, as the `append-subagent-system-prompt` flag in `extraArgs` beside the lock's other options;
+// the lock's options stay as they were
+#[test]
+fn claude_gets_the_style_on_its_connection_and_in_its_subagents() {
+    let d = tempfile::tempdir().unwrap();
+    let p = profile(&["claude-agent-acp"], None, &[], None);
+    let plain = locked(&p, &["read"], d.path());
+    let (plan, applied) = styled(&p, &["read"], d.path());
+    let applied = applied.expect("applied");
+    assert_eq!(applied.name, "plain");
+    assert_eq!(applied.via, StyleVia::SystemPrompt);
+    assert_eq!(
+        applied.acp,
+        Some((style().text, hermod::StyleFallback::Meta))
+    );
+    assert!(applied.subagents);
+    let options = &plan.session_meta.as_ref().unwrap()["claudeCode"]["options"];
+    assert_eq!(
+        options["extraArgs"]["append-subagent-system-prompt"],
+        style().text
+    );
+    let mut without = plan.clone();
+    without.session_meta.as_mut().unwrap()["claudeCode"]["options"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extraArgs");
+    assert_eq!(without, plain, "only extraArgs differs");
+}
+
+// [D] pure: Codex gets the text over its connection (`systemPrompt`; the first prompt when the adapter has none), and
+// its lock's environment and files stay as they were (never `developer_instructions` beside the ACP text)
+#[test]
+fn codex_gets_the_style_on_its_connection_only() {
+    let d = tempfile::tempdir().unwrap();
+    let p = profile(&["codex-acp"], None, &[], None);
+    let plain = locked(&p, &["read"], d.path());
+    let (plan, applied) = styled(&p, &["read"], d.path());
+    let applied = applied.expect("applied");
+    assert_eq!(applied.via, StyleVia::SystemPrompt);
+    assert_eq!(
+        applied.acp,
+        Some((style().text, hermod::StyleFallback::FirstPrompt))
+    );
+    assert!(!applied.subagents);
+    assert_eq!(plan, plain);
+    assert!(
+        !env_of(&plan, "CODEX_CONFIG")
+            .unwrap()
+            .contains("developer_instructions")
+    );
+}
+
+// [D] pure: Kimi Code gets a per-session read-only `AGENTS.md` in its hub-owned home (as `config.toml` is bound), with
+// the text and nothing else; its config stays as it was and the connection adds nothing
+#[test]
+fn kimi_gets_an_agents_file_in_its_home() {
+    let d = tempfile::tempdir().unwrap();
+    let p = profile(&["kimi", "acp"], None, &[], None);
+    let plain = locked(&p, &["read"], d.path());
+    let (plan, applied) = styled(&p, &["read"], d.path());
+    let applied = applied.expect("applied");
+    assert_eq!((applied.via, applied.acp.clone()), (StyleVia::File, None));
+    let home = plan.login_dir.clone().expect("a hub-owned home");
+    assert_eq!(
+        file_of(&plan, &home.join("AGENTS.md")).as_deref(),
+        Some(style().text.as_str())
+    );
+    let config = home.join("config.toml");
+    assert_eq!(file_of(&plan, &config), file_of(&plain, &config));
+    assert_eq!(plan.ro_files.len(), plain.ro_files.len() + 1);
+}
+
+// [D] pure: DeepSeek Harness gets one more entry in its overlay, `system-prompt` with the text as `personaSuffix` (a
+// JSON string, which YAML reads as the same string); the entries of the lock stay, and the text is in one entry only
+#[test]
+fn dsh_gets_a_persona_suffix_in_its_overlay() {
+    let d = tempfile::tempdir().unwrap();
+    let p = profile(&["dsh", "--profile", "acp"], None, &[], None);
+    let plain = locked(&p, &["read"], d.path());
+    let (plan, applied) = styled(&p, &["read"], d.path());
+    let applied = applied.expect("applied");
+    assert_eq!(
+        (applied.via, applied.acp.clone()),
+        (StyleVia::Overlay, None)
+    );
+    let overlay = d.path().join("run/lock/dsh-overlay.yml");
+    let text = file_of(&plan, &overlay).unwrap();
+    let old = file_of(&plain, &overlay).unwrap();
+    assert!(
+        text.starts_with(&old),
+        "the lock's entries stay first: {text}"
+    );
+    let added = &text[old.len()..];
+    let lines: Vec<&str> = added.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines.len(), 3, "{added}");
+    assert_eq!(&lines[..2], ["- id: system-prompt", "  config:"]);
+    let value = lines[2].strip_prefix("    personaSuffix: ").unwrap();
+    let back: String = serde_json::from_str(value).unwrap();
+    assert_eq!(back, style().text);
+    assert!(!text.contains("{{"));
+}
+
+// [D] pure: Antigravity CLI gets a read-only global rule with `trigger: always_on` at
+// `~/.gemini/config/rules/drgnx-writing-style.md` (bound inside its sandbox only), and nothing on its connection
+#[test]
+fn agy_gets_an_always_on_rule_file() {
+    let d = tempfile::tempdir().unwrap();
+    let p = profile(&["agy", "acp"], None, &[], None);
+    let (plan, applied) = styled(&p, &["read"], d.path());
+    let applied = applied.expect("applied");
+    assert_eq!((applied.via, applied.acp.clone()), (StyleVia::File, None));
+    let home = PathBuf::from(std::env::var_os(stig::HOME_VAR).expect("a home"));
+    let rule = file_of(&plan, &home.join(AGY_STYLE_RULE)).expect("the rule file");
+    assert!(rule.starts_with("---\ntrigger: always_on\n---\n"), "{rule}");
+    assert!(rule.contains(&style().text));
+    assert!(
+        rule.len() < 24_000,
+        "Antigravity cuts a rule file at 24,000 bytes"
+    );
+}
+
+// [D] pure: a CLI the hub has no standing instruction for (an unknown one, Gemini CLI) gets the text before its first
+// prompt, and the plan stays as it was
+#[test]
+fn a_cli_with_no_mechanism_gets_the_first_prompt() {
+    let d = tempfile::tempdir().unwrap();
+    for c in [&["my-agent"][..], &["gemini", "--experimental-acp"]] {
+        let p = profile(c, None, &[], None);
+        let plain = locked(&p, &["read"], d.path());
+        let (plan, applied) = styled(&p, &["read"], d.path());
+        let applied = applied.expect("applied");
+        assert_eq!(applied.via, StyleVia::FirstPrompt, "{c:?}");
+        assert_eq!(
+            applied.acp,
+            Some((style().text, hermod::StyleFallback::FirstPrompt)),
+            "{c:?}"
+        );
+        assert_eq!(plan, plain, "{c:?}");
+    }
+}
+
+// [D] pure: the words the wire and the card use for a way are fixed, and the way a connection took the text maps to them
+#[test]
+fn the_ways_have_one_word_each() {
+    let all = [
+        (StyleVia::SystemPrompt, "system-prompt"),
+        (StyleVia::Meta, "meta"),
+        (StyleVia::File, "file"),
+        (StyleVia::Overlay, "overlay"),
+        (StyleVia::FirstPrompt, "first-prompt"),
+    ];
+    for (via, word) in all {
+        assert_eq!(via.as_str(), word);
+    }
+    assert_eq!(StyleVia::of_route(hermod::StyleRoute::Meta), StyleVia::Meta);
+    assert_eq!(
+        StyleVia::of_route(hermod::StyleRoute::FirstPrompt),
+        StyleVia::FirstPrompt
+    );
+    assert_eq!(
+        StyleVia::of_route(hermod::StyleRoute::SystemPrompt),
+        StyleVia::SystemPrompt
+    );
+}
+
 #[test]
 fn a_profile_without_a_lock_is_not_enforced() {
     let p = profile(&["my-agent", "--flag"], None, &[], None);

@@ -495,6 +495,8 @@ pub struct Session {
     hooked: Option<runstav::methods::agents::Hooked>,
     /// The MCP servers the hub gave it at `session/new` (their names: the coordination tools, the search tool, the plugins').
     mcp_servers: Vec<String>,
+    /// The writing style its process runs with and how it reached the agent (none: no style).
+    style: Option<runstav::methods::agents::SessionStyle>,
     /// Its agent's `_drgnx/panel` extension: what it offers, its context breakdown.
     panel: panel::Panel,
     /// The projects' edit histories: every write the hub serves for the agent is recorded there (none: the hub has no
@@ -587,6 +589,8 @@ pub struct Launched {
     browser_why: Option<String>,
     hooked: Option<runstav::methods::agents::Hooked>,
     mcp_servers: Vec<String>,
+    /// The writing style the agent runs with, and how it reached it.
+    style: Option<runstav::methods::agents::SessionStyle>,
 }
 
 async fn insert_row(db: &urdr::Handle, s: &Session) {
@@ -1133,6 +1137,7 @@ impl Session {
             caused: st.causes.list.clone(),
             proto: self.proto.clone(),
             v2_fallback: self.v2_fallback.clone(),
+            style: self.style.clone(),
             since: Some(row.since as f64 / 1000.0),
             ended: life::ended_of(&row.life),
             closed: life::closed_of(&row.life),

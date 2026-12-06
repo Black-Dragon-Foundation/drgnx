@@ -17,6 +17,9 @@
 //! The provider-specific files that depend on the session (its worktree, its subscribed kinds) are added by
 //! [`LaunchPlan::with_locks`]; [`hooked`] says which subscribed kinds reach the hooks, and [`unhooked_refusal`]
 //! refuses a session that would run a subscribed kind unhooked.
+//!
+//! [`LaunchPlan::with_style`] adds the writing style (`ai.writing-style`, `docs/guide/writing-style.md`) the same way,
+//! per provider, and says in a [`StyleApplied`] how it reaches the agent.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -889,6 +892,164 @@ impl LaunchPlan {
             }
         }
         Ok(())
+    }
+}
+
+/// How a writing style reaches a session of a provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleVia {
+    /// The ACP `systemPrompt` field (Claude Code, Codex), when the agent advertises it.
+    SystemPrompt,
+    /// `_meta.systemPrompt.append`: the Claude Code adapter's own field, for an adapter that has no `systemPrompt` yet.
+    Meta,
+    /// A hub-written read-only instruction file the CLI reads (Kimi Code's `AGENTS.md`, Antigravity's global rule).
+    File,
+    /// An entry of the overlay the CLI boots with (DeepSeek Harness's persona suffix).
+    Overlay,
+    /// A block before the first prompt of the session: the provider has no standing instruction the hub can set.
+    FirstPrompt,
+}
+
+impl StyleVia {
+    /// The word the wire and the session card use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StyleVia::SystemPrompt => "system-prompt",
+            StyleVia::Meta => "meta",
+            StyleVia::File => "file",
+            StyleVia::Overlay => "overlay",
+            StyleVia::FirstPrompt => "first-prompt",
+        }
+    }
+
+    /// The way a connection took the text ([`hermod::Conn::style_route`]).
+    pub fn of_route(route: hermod::StyleRoute) -> StyleVia {
+        match route {
+            hermod::StyleRoute::SystemPrompt => StyleVia::SystemPrompt,
+            hermod::StyleRoute::Meta => StyleVia::Meta,
+            hermod::StyleRoute::FirstPrompt => StyleVia::FirstPrompt,
+        }
+    }
+}
+
+/// A writing style in a session's launch: its name, how it reaches the CLI, and what the connection still has to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyleApplied {
+    pub name: String,
+    pub via: StyleVia,
+    /// The text for the ACP connection ([`hermod::Conn::set_style`]) with the fallback for an agent that has no
+    /// `systemPrompt`; none when the style goes in a file or an overlay.
+    pub acp: Option<(String, hermod::StyleFallback)>,
+    /// The style text is also in Claude Code's subagents' system prompt (`append-subagent-system-prompt`).
+    pub subagents: bool,
+}
+
+/// Claude Code's flag for the system prompt of its subagents, as `extraArgs` carries it.
+pub const CLAUDE_SUBAGENT_FLAG: &str = "append-subagent-system-prompt";
+
+/// Antigravity CLI's global rule file of the style, relative to the home: an `always_on` rule is in the system prompt on
+/// every turn (antigravity.google/docs/rules).
+pub const AGY_STYLE_RULE: &str = ".gemini/config/rules/drgnx-writing-style.md";
+
+/// The overlay entry that gives DeepSeek Harness's system prompt the style as its persona suffix (a JSON string is a
+/// YAML string).
+fn dsh_persona(text: &str) -> String {
+    format!(
+        "\n- id: system-prompt\n  config:\n    personaSuffix: {}\n",
+        Value::String(text.to_string())
+    )
+}
+
+impl LaunchPlan {
+    /// The plan with the writing STYLE (none: the plan as it is, and nothing is added) in the way P's CLI takes a standing
+    /// instruction, and what was done.  Call it after [`LaunchPlan::with_locks`] (DeepSeek Harness's entry joins the lock's
+    /// overlay).
+    /// - Claude Code and Codex: the connection sends the text as the ACP `systemPrompt` ([`StyleApplied::acp`]);
+    ///   Claude Code adds `_meta.systemPrompt.append` for an adapter that has no `systemPrompt`, and its subagents get the
+    ///   text through `extraArgs`; Codex falls back to the first prompt.
+    /// - Kimi Code: a read-only `AGENTS.md` in its hub-owned home.
+    /// - DeepSeek Harness: a `personaSuffix` in the `system-prompt` entry of its overlay.
+    /// - Antigravity CLI: a read-only global rule bound inside its sandbox only ([`AGY_STYLE_RULE`]).
+    /// - Any other CLI: a block before the first prompt.
+    pub fn with_style(
+        mut self,
+        p: &AgentProfile,
+        style: Option<&hattr::styles::Style>,
+    ) -> (Self, Option<StyleApplied>) {
+        let Some(style) = style else {
+            return (self, None);
+        };
+        let text = style.text.as_str();
+        let done = |via, acp, subagents| {
+            Some(StyleApplied {
+                name: style.name.clone(),
+                via,
+                acp,
+                subagents,
+            })
+        };
+        let first_prompt = || {
+            done(
+                StyleVia::FirstPrompt,
+                Some((text.to_string(), hermod::StyleFallback::FirstPrompt)),
+                false,
+            )
+        };
+        let applied = match p.provider() {
+            Some(Provider::Claude) => {
+                if let Some(options) = self
+                    .session_meta
+                    .as_mut()
+                    .and_then(|m| m.pointer_mut("/claudeCode/options"))
+                {
+                    let mut args = serde_json::Map::new();
+                    args.insert(CLAUDE_SUBAGENT_FLAG.to_string(), Value::String(text.into()));
+                    options["extraArgs"] = Value::Object(args);
+                }
+                done(
+                    StyleVia::SystemPrompt,
+                    Some((text.to_string(), hermod::StyleFallback::Meta)),
+                    true,
+                )
+            }
+            Some(Provider::Codex) => done(
+                StyleVia::SystemPrompt,
+                Some((text.to_string(), hermod::StyleFallback::FirstPrompt)),
+                false,
+            ),
+            Some(Provider::Kimi) => match self.login_dir.clone() {
+                Some(home) => {
+                    self.put_file(home.join("AGENTS.md"), text.as_bytes().to_vec());
+                    done(StyleVia::File, None, false)
+                }
+                None => first_prompt(),
+            },
+            Some(Provider::DeepSeek) => {
+                let overlay = self
+                    .ro_files
+                    .iter_mut()
+                    .find(|(path, _)| path.file_name().is_some_and(|n| n == "dsh-overlay.yml"));
+                match overlay {
+                    Some((_, bytes)) => {
+                        bytes.extend_from_slice(dsh_persona(text).as_bytes());
+                        done(StyleVia::Overlay, None, false)
+                    }
+                    None => first_prompt(),
+                }
+            }
+            Some(Provider::Agy) => {
+                match std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty()) {
+                    Some(home) => {
+                        let rule = format!("---\ntrigger: always_on\n---\n\n{text}\n");
+                        self.put_file(PathBuf::from(home).join(AGY_STYLE_RULE), rule.into_bytes());
+                        done(StyleVia::File, None, false)
+                    }
+                    None => first_prompt(),
+                }
+            }
+            Some(Provider::Gemini) | None => first_prompt(),
+        };
+        (self, applied)
     }
 }
 
