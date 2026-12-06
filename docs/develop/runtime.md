@@ -82,8 +82,10 @@ Only `Cargo.lock` regeneration (`cargo generate-lockfile`, `cargo update -w`) ru
 
 The terminal's engine (`ghostty-vt-sys`, libghostty-vt) is built from pinned sources with **Zig 0.17.x**, a build tool
 only: nothing Zig is shipped, installed or fetched by a build script. The build uses a `zig` 0.17.x on PATH (or `ZIG`).
-CI gets the same pinned Zig from `test/container/zig.sh` (in the Rust job's image, and on the macOS runner). Bump
-`ZIG_VERSION` and the sha256 lines in `zig.sh` from `https://ziglang.org/download/index.json`.
+The Rust job's image gets its Zig from mise (`zig` in `test/container/mise.toml`, locked in `mise.lock`; bump it there
+and run `mise lock`, [CI](ci.md#the-rust-toolchain)). The other CI hosts (the macOS runner, the Ubuntu jobs) get it
+from `test/container/zig.sh`: bump `ZIG_VERSION` and the sha256 lines there from `https://ziglang.org/download/index.json`,
+and keep both at the same version.
 
 ### Platforms
 
