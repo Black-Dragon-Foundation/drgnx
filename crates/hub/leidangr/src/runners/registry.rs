@@ -2440,7 +2440,8 @@ mod tests {
                     .into(),
             );
             let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
+            let linked = r.reg.connect(&rec).await;
+            assert!(linked.is_ok(), "the runner stays linked: {linked:?}");
             assert_eq!(stored(&r).await.bundle, "b", "the record is as it was");
             assert_eq!(serves(&r), vec!["/r/bin/b/sleipnir".to_string()]);
             let v = bundle_version(b"the new sleipnir");
