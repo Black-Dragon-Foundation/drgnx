@@ -24,7 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use super::active::Active;
-use super::host::{AllowEntry, Host, Target, TargetError, is_public, parse_target};
+use super::host::{AllowEntry, Host, Target, TargetError, is_public, name_under, parse_target};
 use super::policy::{
     Class, HostAddrs, Judgement, NeverSet, Pre, PrivateGrant, WebCtx, judge, pre_resolve,
 };
@@ -317,6 +317,8 @@ fn tcp_connect(a: SocketAddr) -> Connecting {
 struct Shared {
     policy: Policy,
     allow: Mutex<HashSet<Target>>,
+    /// Suffix entries `(suffix, port)` in normal form; never for a pinned name.
+    suffix: Vec<(String, u16)>,
     /// Names in normal form (lower case, no trailing dot).
     pinned: Vec<(String, IpAddr)>,
     max_head: usize,
@@ -376,6 +378,7 @@ fn start_with(
         shared: Arc::new(Shared {
             policy: cfg.policy,
             allow: Mutex::new(cfg.allow.into_iter().collect()),
+            suffix: cfg.allow_suffix,
             pinned,
             max_head: cfg.max_head,
             head_timeout: cfg.head_timeout,
@@ -963,6 +966,20 @@ async fn stop(sh: &Shared, client: Box<dyn Client>, s: Stop) {
     }
 }
 
+/// Whether a suffix entry lets `target` through: a name under the suffix on its port, and not a pinned name (a pinned
+/// name reaches an address that is not public, so only an exact entry may open it).
+fn suffix_allows(sh: &Shared, target: &Target) -> bool {
+    let Host::Name(name) = &target.host else {
+        return false;
+    };
+    if sh.pinned.iter().any(|(n, _)| n == name) {
+        return false;
+    }
+    sh.suffix
+        .iter()
+        .any(|(s, p)| *p == target.port && name_under(name, s))
+}
+
 /// [`Policy::Allowlist`]: where to connect, decided once: the literal, the pin, or the public part of one DNS answer,
 /// always on the target's port. Nothing is resolved again.
 async fn allowlisted(sh: &Shared, tag: u64, target: &Target) -> Result<Vec<SocketAddr>, Stop> {
@@ -980,7 +997,7 @@ async fn allowlisted(sh: &Shared, tag: u64, target: &Target) -> Result<Vec<Socke
     if literal.is_some_and(|ip| !is_public(ip)) {
         return Err(private());
     }
-    if !lock(&sh.allow).contains(target) {
+    if !lock(&sh.allow).contains(target) && !suffix_allows(sh, target) {
         let target = target.clone();
         return Err(Stop::Say(ProxyEvent::Denied { tag, target }, FORBIDDEN));
     }

@@ -172,25 +172,196 @@ pub enum AllowEntry {
 }
 
 /// `entry` as an allow-list entry, by the one rule set for every allow path.
+///
+/// - `NAME:PORT`, `A.B.C.D:PORT` and `[V6]:PORT` are exact. A metadata name or address, and an address that is not
+///   public, are refused.
+/// - `*.SUFFIX:PORT` is a suffix: at least two labels (`*.com` is refused), one `*` at the start, no address. A suffix
+///   that covers a metadata name, or is a public suffix of [`PUBLIC_SUFFIXES`], is refused.
 pub fn parse_allow(entry: &str) -> villa::Result<AllowEntry> {
-    Err(villa::Error::invalid(format!("{entry}: not read yet")))
+    if entry.starts_with('*') {
+        return parse_suffix(entry);
+    }
+    let t = parse_target(entry).map_err(|e| villa::Error::invalid(format!("{entry:?}: {e}")))?;
+    let never = match &t.host {
+        Host::Name(n) => METADATA_NAMES.contains(&n.as_str()),
+        Host::V4(a) => {
+            !is_public(IpAddr::V4(*a)) || METADATA_ADDRS.contains(&a.to_string().as_str())
+        }
+        Host::V6(a) => {
+            !is_public(IpAddr::V6(*a)) || METADATA_ADDRS.contains(&a.to_string().as_str())
+        }
+    };
+    if never {
+        return Err(villa::Error::refused(format!(
+            "{entry:?}: a metadata service or an address that isn't public is never reached"
+        )));
+    }
+    Ok(AllowEntry::Exact(t))
 }
 
+fn parse_suffix(entry: &str) -> villa::Result<AllowEntry> {
+    let bad = |why: &str| villa::Error::invalid(format!("{entry:?}: {why}"));
+    let rest = entry
+        .strip_prefix("*.")
+        .ok_or_else(|| bad("a suffix entry is `*.SUFFIX:PORT`"))?;
+    if rest.contains('*') {
+        return Err(bad("one `*` only, at the start"));
+    }
+    let (name, port) = rest
+        .rsplit_once(':')
+        .ok_or_else(|| bad("no port, `*.SUFFIX:PORT`"))?;
+    let port = parse_port(port).map_err(|e| bad(&e.to_string()))?;
+    if name.contains([':', '[', ']']) {
+        return Err(bad("a suffix is a name, never an address"));
+    }
+    let suffix = parse_name(name).map_err(|e| bad(&e.to_string()))?;
+    if suffix.split('.').count() < 2 {
+        return Err(bad(
+            "a suffix needs two labels at least (`*.com` covers the world)",
+        ));
+    }
+    if METADATA_NAMES
+        .iter()
+        .any(|m| *m == suffix || m.ends_with(&format!(".{suffix}")))
+    {
+        return Err(villa::Error::refused(format!(
+            "{entry:?}: this suffix covers a metadata service, which is never reached"
+        )));
+    }
+    if PUBLIC_SUFFIXES.contains(&suffix.as_str()) {
+        return Err(villa::Error::refused(format!(
+            "{entry:?}: {suffix} is a public suffix: it covers names of other owners"
+        )));
+    }
+    Ok(AllowEntry::Suffix { suffix, port })
+}
+
+/// Public suffixes under which unrelated owners register names (a built-in subset of the public suffix list: the
+/// multi-label registries and the hosting domains that hand out names). A suffix entry equal to one is refused.
+pub const PUBLIC_SUFFIXES: &[&str] = &[
+    "co.uk",
+    "org.uk",
+    "ac.uk",
+    "gov.uk",
+    "me.uk",
+    "ltd.uk",
+    "plc.uk",
+    "net.uk",
+    "sch.uk",
+    "com.au",
+    "net.au",
+    "org.au",
+    "edu.au",
+    "gov.au",
+    "co.nz",
+    "org.nz",
+    "net.nz",
+    "co.jp",
+    "or.jp",
+    "ne.jp",
+    "ac.jp",
+    "co.kr",
+    "or.kr",
+    "co.in",
+    "net.in",
+    "org.in",
+    "co.za",
+    "org.za",
+    "com.br",
+    "net.br",
+    "org.br",
+    "com.cn",
+    "net.cn",
+    "org.cn",
+    "com.mx",
+    "org.mx",
+    "com.tr",
+    "com.tw",
+    "com.hk",
+    "com.sg",
+    "com.ar",
+    "com.co",
+    "co.il",
+    "co.id",
+    "co.th",
+    "com.ua",
+    "github.io",
+    "gitlab.io",
+    "githubusercontent.com",
+    "herokuapp.com",
+    "appspot.com",
+    "cloudfront.net",
+    "amazonaws.com",
+    "s3.amazonaws.com",
+    "compute.amazonaws.com",
+    "compute-1.amazonaws.com",
+    "elb.amazonaws.com",
+    "execute-api.amazonaws.com",
+    "blogspot.com",
+    "azurewebsites.net",
+    "azureedge.net",
+    "cloudapp.azure.com",
+    "web.app",
+    "firebaseapp.com",
+    "pages.dev",
+    "workers.dev",
+    "netlify.app",
+    "vercel.app",
+    "fly.dev",
+    "onrender.com",
+    "repl.co",
+    "glitch.me",
+    "ngrok.io",
+    "trycloudflare.com",
+    "myshopify.com",
+    "wordpress.com",
+    "weebly.com",
+    "wixsite.com",
+    "bitbucket.io",
+    "surge.sh",
+    "now.sh",
+    "readthedocs.io",
+    "r2.dev",
+];
+
 impl AllowEntry {
-    /// Whether this entry lets `t` through.
-    pub fn matches(&self, _t: &Target) -> bool {
-        false
+    /// Whether this entry lets `t` through: an exact one the same target; a suffix a name that ends in `.SUFFIX` (a dot
+    /// boundary, never the suffix alone, never an address) on its port.
+    pub fn matches(&self, t: &Target) -> bool {
+        match self {
+            AllowEntry::Exact(e) => e == t,
+            AllowEntry::Suffix { suffix, port } => match &t.host {
+                Host::Name(n) => t.port == *port && name_under(n, suffix),
+                Host::V4(_) | Host::V6(_) => false,
+            },
+        }
     }
 
     /// The text that is stored and compared: lower case, no trailing dot.
     pub fn normal(&self) -> String {
-        String::new()
+        match self {
+            AllowEntry::Exact(t) => t.to_string(),
+            AllowEntry::Suffix { suffix, port } => format!("*.{suffix}:{port}"),
+        }
     }
 }
 
+/// Whether the name `n` (normal form) is a name under `suffix`: it ends in `.suffix`.
+pub fn name_under(n: &str, suffix: &str) -> bool {
+    n.len() > suffix.len() + 1
+        && n.ends_with(suffix)
+        && n.as_bytes()[n.len() - suffix.len() - 1] == b'.'
+}
+
 /// A warning for a suffix of fewer than three labels, which covers a whole organisation's names.
-pub fn suffix_warning(_e: &AllowEntry) -> Option<String> {
-    None
+pub fn suffix_warning(e: &AllowEntry) -> Option<String> {
+    match e {
+        AllowEntry::Suffix { suffix, .. } if suffix.split('.').count() < 3 => Some(format!(
+            "{}: this suffix covers every name of {suffix}'s owner; list the hosts or a longer suffix if you can",
+            e.normal()
+        )),
+        _ => None,
+    }
 }
 
 /// Whether `ip` is a public address: not private, shared, loopback, link-local, documentation, benchmarking,
