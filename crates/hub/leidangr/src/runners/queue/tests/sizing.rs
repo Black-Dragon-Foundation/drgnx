@@ -6,24 +6,26 @@ use super::*;
 #[test]
 fn the_oom_ceiling_follows_what_the_machine_gives() {
     use super::super::frames::ceiling_mib;
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
-    assert_eq!(q.lock().machine_mib("r1"), None, "no such runner");
-    assert_eq!(ceiling_mib(22_528, q.lock().machine_mib("r1")), 22_528);
-    add(&q, "r1", 30);
-    ready(&q, "r1", 16_000, &[], &[], 100);
-    let figure = q.lock().machine_mib("r1");
-    assert_eq!(figure, Some(16_000));
-    assert_eq!(
-        ceiling_mib(22_528, figure),
-        16_000,
-        "the machine is the bound"
-    );
-    assert_eq!(
-        ceiling_mib(8_000, figure),
-        8_000,
-        "the job's own bound is lower"
-    );
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        assert_eq!(q.lock().machine_mib("r1"), None, "no such runner");
+        assert_eq!(ceiling_mib(22_528, q.lock().machine_mib("r1")), 22_528);
+        add(&q, "r1", 30);
+        ready(&q, "r1", 16_000, &[], &[], 100);
+        let figure = q.lock().machine_mib("r1");
+        assert_eq!(figure, Some(16_000));
+        assert_eq!(
+            ceiling_mib(22_528, figure),
+            16_000,
+            "the machine is the bound"
+        );
+        assert_eq!(
+            ceiling_mib(8_000, figure),
+            8_000,
+            "the job's own bound is lower"
+        );
+    });
 }
 
 /// [D] pure (job-sizing design §10): `jobs why` lists the sizing of a job's key: its estimate (unknown at first, then
