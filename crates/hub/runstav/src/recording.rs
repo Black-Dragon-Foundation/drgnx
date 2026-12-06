@@ -842,6 +842,16 @@ impl Scrub {
         }
     }
 
+    /// A hook payload scrubbed: JSON text goes through [`Scrub::value`] (every string, every `env` by name) and is
+    /// written pretty; any other text through [`Scrub::text`].
+    pub fn payload(&self, raw: &str) -> String {
+        match serde_json::from_str::<Value>(raw) {
+            Ok(v) => serde_json::to_string_pretty(&self.value(&v))
+                .unwrap_or_else(|_| self.text(raw).into_owned()),
+            Err(_) => self.text(raw).into_owned(),
+        }
+    }
+
     /// An argv scrubbed: a `NAME=VALUE` word keeps its value only when NAME is in [`ENV_NAMES`].
     pub fn argv(&self, argv: &[String]) -> Vec<String> {
         argv.iter()
