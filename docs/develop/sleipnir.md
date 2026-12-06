@@ -472,7 +472,10 @@ hub's `JobNetwork` (docs/develop/hub.md). A sidecar's image is imported from the
 
 `bin/drgnx build runner-bundle [--arch x86_64|aarch64]` builds `sleipnir`, `drgnx-key` and the relay sidecar `drgnx-px` (kept in the bundle as `drgnx-px-<arch>-linux-musl`) static (Rust's
 self-contained musl targets, release) into `target/bundle/<arch>/`, and checks each with `file`. The host's
-architecture is the default; `install.sh` builds that one, and CI's container lane builds both. `tests/bundle_host.rs`
+architecture is the default; `install.sh` builds that one, and CI's container lane builds both. `ring` (the TLS of
+`bifrost`'s client, which `sleipnir` downloads with) compiles C for the musl target: when no `CC_<triple>` is set and
+no `<arch>-linux-musl-gcc` is installed, `xtask/runner-bundle.sh` uses zig's C compiler through a small wrapper in
+`target/` (it drops cc-rs's `--target=<rust triple>`, which zig does not know). `tests/bundle_host.rs`
 (`#[ignore = "bundle"]`, with `DRGNX_TEST_BUNDLE` and a musl image in `DRGNX_TEST_FOREIGN_IMAGE`) checks each binary
 is static and runs `drgnx-key` in an image of another libc.
 

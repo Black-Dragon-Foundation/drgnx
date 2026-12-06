@@ -24,6 +24,21 @@ if [ "$arch" != "$(uname -m)" ]; then
   if [ "$arch" = aarch64 ]; then l=AARCH64; else l=X86_64; fi
   export "CARGO_TARGET_${l}_UNKNOWN_LINUX_MUSL_LINKER=rust-lld"
 fi
+# ring (the TLS of bifrost's client, which sleipnir downloads with) compiles C for the musl target. With no musl C
+# compiler named or installed, zig's builds it (zig is in the CI image and mise.toml): a small wrapper, because cc-rs
+# passes clang a `--target=<rust triple>` that zig does not know.
+tv=${triple//-/_}
+cc_var=CC_$tv
+if [ -z "${!cc_var:-}" ] && ! command -v "$arch-linux-musl-gcc" >/dev/null && command -v zig >/dev/null; then
+  mkdir -p "$target"
+  zcc=$(cd "$target" && pwd)/zig-cc-$arch
+  printf '%s\n' '#!/usr/bin/env bash' 'a=()' \
+    'for x in "$@"; do case $x in --target=*) ;; *) a+=("$x") ;; esac; done' \
+    "exec zig cc -target $arch-linux-musl \"\${a[@]}\"" > "$zcc.new"
+  printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' > "$zcc-ar.new"
+  chmod 755 "$zcc.new" "$zcc-ar.new" && mv -f "$zcc.new" "$zcc" && mv -f "$zcc-ar.new" "$zcc-ar"
+  export "$cc_var=$zcc" "AR_$tv=$zcc-ar"
+fi
 CARGO_TARGET_DIR=$target/bundle-build cargo build --release --locked --target "$triple" --manifest-path "$manifest" \
   -p sleipnir -p ferja --bins
 dir=$target/bundle/$arch
