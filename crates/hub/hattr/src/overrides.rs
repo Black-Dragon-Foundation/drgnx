@@ -807,6 +807,7 @@ mod tests {
                 assert_eq!(
                     validate(&one, true).is_ok(),
                     name == "ai.roles"
+                        || name == "ai.writing-style"
                         || name.starts_with("runners.")
                         || [
                             "search.rules",
