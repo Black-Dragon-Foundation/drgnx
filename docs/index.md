@@ -46,6 +46,7 @@ grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the down
 [memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `ratatoskr memory`);
 [store files](guide/stores.md) (updates, backups, a refused file, `ratatoskr store reset` and `restore`);
 [installing and updating](guide/update.md) (`ratatoskr update`, `update --back`, `store plan`, what is kept);
+[when the hub stops answering](guide/hub-stops-answering.md) (`ratatoskr debug stacks`);
 [runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`ratatoskr jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
 (`.drgnx/jobs.toml`: a project's builds and tests as data).
 

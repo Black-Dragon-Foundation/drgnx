@@ -291,6 +291,30 @@ fn an_ended_runner_job_keeps_its_machine() {
     );
 }
 
+// [D] pure (the switch's proof run, 2026-12-06): a job id is content-keyed, so a job the user submits again is the same
+// id. Its attempt number never goes back: a runner keeps the folder of every attempt it ran, and an offer of attempt 1
+// again was refused there ("already holds that job's attempt from another placement") twice a second.
+#[test]
+fn a_job_submitted_again_never_reuses_an_attempt_number() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    s.submit(job("xs", &[]), &ctx(100)).unwrap();
+    running_on(&mut s, "xs", "r1", 101);
+    s.apply("xs", Event::Verdict(Verdict::Pass), &ctx(150))
+        .unwrap();
+    assert_eq!(s.get("xs").unwrap().attempt, 1);
+    s.submit(job("xs", &[]), &ctx(200)).unwrap();
+    assert_eq!(
+        s.get("xs").unwrap().attempt,
+        1,
+        "the next placement is attempt 2, never 1 again"
+    );
+    // and a restart reads the same
+    drop(s);
+    let again = reload(t.path());
+    assert_eq!(again.get("xs").unwrap().attempt, 1);
+}
+
 // [D] pure (review finding 11): when every machine refuses until the user acts (a bench) or for good (a pin
 // elsewhere), the job ends at once, naming each machine with its command
 #[test]

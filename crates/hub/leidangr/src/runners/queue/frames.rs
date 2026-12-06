@@ -370,6 +370,7 @@ impl Queue {
     }
 
     fn frame(&self, st: &mut St, runner: &str, f: Frame, now: u64, out: &mut Vec<Outcome>) {
+        self.watch.frame(runner, &f, now);
         let ev = match f {
             Frame::HelloOk {
                 version,

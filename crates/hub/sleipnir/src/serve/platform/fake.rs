@@ -133,7 +133,12 @@ impl Platform for Fake {
         })
     }
     fn limits(&self, profile: Profile) -> Limits {
-        Limits::for_profile(profile, 32_768, 8)
+        // the start gap lets a real machine's memory show after a start; the fake's shows none, so it has no gap, and a
+        // test with several jobs in a row never waits for one in real time
+        Limits {
+            start_gap_s: 0,
+            ..Limits::for_profile(profile, 32_768, 8)
+        }
     }
     fn boot_id(&self) -> String {
         self.boot_id.clone()

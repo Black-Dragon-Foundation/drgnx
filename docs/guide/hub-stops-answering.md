@@ -1,0 +1,43 @@
+# When the hub stops answering
+
+If `ratatoskr status` or any other command hangs or times out, the hub may be stuck. Do not kill it first. Ask it for its
+state, then decide.
+
+## Ask the hub for its state
+
+Run:
+
+```
+ratatoskr debug stacks
+```
+
+The command finds the running hub, checks that the process is the one that holds the hub lock, and sends it the signal
+`SIGUSR2`. The hub handles that signal on a thread of its own. It does not use its socket, so it works when the socket
+does not answer. In under 15 seconds the command prints the file that holds the answer:
+
+```
+hub pid 4242: its state is in <log folder>/stacks-<time>.txt
+```
+
+The file is plain text. Read it, and send it with a bug report: it holds no secret.
+
+If the command prints that no new file came, the hub does not run a thread of its own for the signal (a hub from before
+this command, or one that is stopped by the system). Then stop it with `ratatoskr stop`, or as the last step, with
+`kill` on the pid in the hub lock.
+
+## What the file holds
+
+- **Threads**: every thread of the hub, with its name, its state and the kernel call it waits in. A thread that waits
+  in a lock call for a long time is the first thing to look at.
+- **Accept loop**: when the hub last accepted a connection, and how many connections it serves now. A loop that has
+  not accepted for a long time while clients wait points at a stuck loop.
+- **Runners queue lock**: whether the queue is free. If a thread holds it, the file says which thread and for how long.
+- **Runners queue frames**: the last 64 frames the queue handled, each with the runner it came from. A key frame shows
+  as `key (not shown)`.
+- **Tasks**: each async task and where it waits. This part is only in Linux builds. A part that does not answer in 2
+  seconds is named "no answer within N ms", and the other parts are still written.
+
+## Notes
+
+- The file is in the hub's log folder. Old files stay until you remove them.
+- On macOS the hub writes every part but the task list, which says `task dump: not built in`.

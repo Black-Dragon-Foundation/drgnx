@@ -15,6 +15,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr status [--json]\n\
     \x20      ratatoskr doctor [--json]\n\
     \x20      ratatoskr restart\n\
+    \x20      ratatoskr debug stacks   (a hub that stopped answering: it writes its threads, lock and tasks to a file in its log folder)\n\
     \x20      ratatoskr version [--json] | --manifest DIR   (the build's numbers; write DIR/manifest.json)\n\
     \x20      ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--runners now|later] [--json]\n\
     \x20      ratatoskr update --back [--accept-loss] [--wait MIN] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
@@ -123,6 +124,9 @@ pub enum Command {
     SandboxCheck(SandboxCheckArgs),
     /// Ask the running hub to restart (the editor's Hub: Restart Now).
     Restart,
+    /// `debug stacks`: ask the running hub, by a signal and never its socket, to write a dump of its own state
+    /// (`crate::stacks_cli`).
+    DebugStacks,
     /// The sandbox's inner helper (`gleipnir::inner::inner_main`): every argument after the command is its own,
     /// untouched. `main` runs it before any thread or runtime exists.
     SandboxInner {
@@ -422,6 +426,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "restart" => match p.next().map_err(e)? {
             None => Ok(Command::Restart),
             Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
+        },
+        // `debug stacks` (the test-hooks `debug-mock` and `debug-lsp-mock` are their own commands)
+        "debug" => match p.next().map_err(e)? {
+            Some(Value(v)) if v == "stacks" => match p.next().map_err(e)? {
+                None => Ok(Command::DebugStacks),
+                Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
+            },
+            Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
+            None => Err(villa::Error::invalid(
+                "debug stacks is the one debug command",
+            )),
         },
         "version" => {
             let mut json = false;
@@ -922,6 +937,9 @@ mod tests {
         assert_eq!(p(&["doctor", "--json"]), Ok(Command::Doctor { json: true }));
         assert_eq!(p(&["doctor"]), Ok(Command::Doctor { json: false }));
         assert_eq!(p(&["restart"]), Ok(Command::Restart));
+        assert_eq!(p(&["debug", "stacks"]), Ok(Command::DebugStacks));
+        assert!(p(&["debug"]).is_err());
+        assert!(p(&["debug", "stacks", "now"]).is_err());
         assert_eq!(p(&["version"]), Ok(Command::Version { json: false }));
         assert_eq!(
             p(&["version", "--json"]),

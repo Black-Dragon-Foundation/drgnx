@@ -163,6 +163,8 @@ pub mod settings;
 pub mod settings_cli;
 pub mod setups_cli;
 pub use stofn::shape;
+pub mod stacks;
+pub mod stacks_cli;
 pub mod stages;
 pub mod stall;
 pub use stjorn::store;

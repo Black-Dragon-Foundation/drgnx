@@ -1,0 +1,182 @@
+//! `ratatoskr debug stacks`: asks the running hub for a dump of its own state ([`crate::stacks`]) and says where the file
+//! is. It never uses the hub's socket: a hub that stopped answering has a full accept queue, and that is the case this
+//! command is for. It finds the hub by the lock (`hub-HASH.sock.lock` names the pid and its start time), checks that the
+//! process still has that start time, and sends `SIGUSR2`; the hub's dump thread writes `stacks-<unix ms>.txt` into the hub's
+//! log folder, and this command waits for the file to appear.
+
+use crate::lock::{self, Holder};
+use crate::stacks::{PREFIX, SIGNAL, SUFFIX};
+use runstav::paths::{self, Env};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long the command waits for the dump's file.
+pub const WAIT: Duration = Duration::from_secs(15);
+
+/// The dumps in DIR now, by name.
+fn dumps_in(dir: &Path) -> BTreeSet<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                n.starts_with(PREFIX) && n.ends_with(SUFFIX)
+            })
+        })
+        .collect()
+}
+
+/// Signal SIGNAL to the process PID, which must still have started at START (the lock's word is never enough to signal
+/// what it names): through a pidfd on Linux, so the signal reaches that process or none.
+fn send(pid: u32, start: u64) -> villa::Result<()> {
+    let p = libc::pid_t::try_from(pid)
+        .map_err(|_| villa::Error::invalid(format!("pid {pid} is not a process id")))?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        // SAFETY: pidfd_open(2) takes a pid and flags and returns a descriptor or -1.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, p, 0) };
+        if fd < 0 {
+            return Err(villa::Error::unavailable(format!(
+                "pid {pid}: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: the descriptor was just made here and is owned by no one else.
+        let fd = unsafe { OwnedFd::from_raw_fd(i32::try_from(fd).unwrap_or(-1)) };
+        check_start(p, pid, start)?;
+        // SAFETY: pidfd_send_signal(2) with a live pidfd, a signal number, no siginfo and no flags.
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                std::os::fd::AsRawFd::as_raw_fd(&fd),
+                SIGNAL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        if sent != 0 {
+            return Err(villa::Error::unavailable(format!(
+                "signal to pid {pid}: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        check_start(p, pid, start)?;
+        // SAFETY: kill(2) of a process whose start time was just compared (the residual window `stop` states too).
+        if unsafe { libc::kill(p, SIGNAL) } != 0 {
+            return Err(villa::Error::unavailable(format!(
+                "signal to pid {pid}: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn check_start(p: libc::pid_t, pid: u32, start: u64) -> villa::Result<()> {
+    match draugr::start_time(p) {
+        Ok(now) if now == start => Ok(()),
+        Ok(now) => Err(villa::Error::invalid(format!(
+            "the lock names pid {pid} started at {start}, but that pid started at {now} (another process): not signalling it"
+        ))),
+        Err(e) => Err(villa::Error::invalid(format!(
+            "the lock names pid {pid}, which cannot be read ({e}): not signalling it"
+        ))),
+    }
+}
+
+/// The command: the exit code (0 a dump was written, 1 none).
+pub fn run(env: &Env) -> i32 {
+    let socket = paths::socket_path(env);
+    let lock_path = paths::lock_path(&socket);
+    let log_dir = paths::state_dir(env).join("hub").join("log");
+    let (pid, start) = match lock::holder(&lock_path, &lock::System) {
+        Err(e) => {
+            annall::err_line(&format!(
+                "ratatoskr debug stacks: cannot look at {}: {e}",
+                lock_path.display()
+            ));
+            return 1;
+        }
+        Ok(Holder::Nobody) => {
+            annall::err_line("ratatoskr debug stacks: no hub runs here");
+            return 1;
+        }
+        Ok(Holder::Lisp { .. }) => {
+            annall::err_line("ratatoskr debug stacks: a Lisp hub serves here; it has no dump");
+            return 1;
+        }
+        Ok(Holder::Ratatoskr {
+            pid: Some(pid),
+            start: Some(start),
+            ..
+        }) => (pid, start),
+        Ok(Holder::Ratatoskr { .. }) => {
+            annall::err_line(
+                "ratatoskr debug stacks: the lock is held but does not name a process: signal the hub yourself",
+            );
+            return 1;
+        }
+    };
+    let before = dumps_in(&log_dir);
+    if let Err(e) = send(pid, start) {
+        annall::err_line(&format!("ratatoskr debug stacks: {e}"));
+        return 1;
+    }
+    // nothing announces a file from a hub that cannot answer on its socket: a stated schedule, up to WAIT
+    let waited = crate::clock::real_now();
+    loop {
+        let now = dumps_in(&log_dir);
+        if let Some(new) = now.difference(&before).max() {
+            annall::out_line(&format!("hub pid {pid}: its state is in {}", new.display()));
+            return 0;
+        }
+        if waited.elapsed() >= WAIT {
+            break;
+        }
+        stund::real::sleep_blocking(Duration::from_millis(100));
+    }
+    annall::err_line(&format!(
+        "ratatoskr debug stacks: signalled pid {pid}, but no dump appeared in {} within {} s: the hub's dump thread did not answer (a hub older than this command has no handler: it may have ended on the signal)",
+        log_dir.display(),
+        WAIT.as_secs()
+    ));
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [D] the dumps this command waits for are the new `stacks-*.txt` files of the log folder, and nothing else
+    #[test]
+    fn only_new_stacks_files_count() {
+        let dir = tempfile::tempdir().unwrap();
+        eitri::fs::write(dir.path().join("hub.log"), b"x").unwrap();
+        eitri::fs::write(dir.path().join("stacks-1.txt"), b"old").unwrap();
+        let before = dumps_in(dir.path());
+        assert_eq!(before.len(), 1);
+        eitri::fs::write(dir.path().join("stacks-2.txt"), b"new").unwrap();
+        let after = dumps_in(dir.path());
+        let new: Vec<_> = after.difference(&before).collect();
+        assert_eq!(new.len(), 1);
+        assert!(new[0].ends_with("stacks-2.txt"));
+    }
+
+    // [D] a lock that names another process than the one with that pid now signals nothing
+    #[test]
+    fn a_pid_that_started_at_another_time_is_not_signalled() {
+        let me = std::process::id();
+        let real = draugr::start_time(i32::try_from(me).unwrap()).unwrap();
+        let e = send(me, real + 1).unwrap_err();
+        assert!(e.message().contains("not signalling"), "{}", e.message());
+    }
+}

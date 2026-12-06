@@ -2879,3 +2879,45 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
         "{g:?}"
     );
 }
+
+// [D] (the hub that stopped accepting connections, 2026-12-06): `debug stacks` finds the queue's lock held, names the
+// thread that took it and how long ago, and is not itself held up by it; the frames are read with the lock held
+#[test]
+fn the_lock_report_names_the_holder_while_the_queue_is_held() {
+    // `spawn_thread` joins through the runtime it is called in
+    saman::block_on_current(async { the_lock_is_held_and_reported() })
+}
+
+fn the_lock_is_held_and_reported() {
+    let t = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(t.path(), None, false);
+    assert!(q.lock_report(Duration::from_millis(50)).free);
+    add(&q, "r1", 600);
+    frame(&q, "r1", Frame::Unknown, 100);
+    let (taken_tx, taken_rx) = std::sync::mpsc::channel();
+    let (let_go_tx, let_go_rx) = std::sync::mpsc::channel::<()>();
+    let held = q.clone();
+    let holder = saman::spawn_thread("lock-holder", move || {
+        let _g = held.lock();
+        taken_tx.send(()).unwrap();
+        // held until the report has been read
+        let_go_rx.recv().unwrap();
+    })
+    .unwrap();
+    taken_rx.recv().unwrap();
+    let report = q.lock_report(Duration::from_millis(100));
+    assert!(!report.free, "{report:?}");
+    assert_ne!(report.holder_tid, 0, "{report:?}");
+    assert!(report.waited_ms >= 100, "{report:?}");
+    // the ring is not behind the lock
+    assert!(
+        q.recent_frames()
+            .last()
+            .is_some_and(|l| l.starts_with("100 r1 ")),
+        "{:?}",
+        q.recent_frames()
+    );
+    let_go_tx.send(()).unwrap();
+    holder.join().unwrap();
+    assert!(q.lock_report(Duration::from_millis(50)).free);
+}
