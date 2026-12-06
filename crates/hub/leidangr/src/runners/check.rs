@@ -761,6 +761,8 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         Some(_) => Some(vordr::preset::resolve(&found.pack, &e, canon.clone())?.preset),
         None => None,
     };
+    // the stage's own `unit-mib`, else its preset's (a rustc of the `cargo` preset peaks near 2.5 GiB)
+    let preset_unit_mib = preset.as_ref().and_then(|p| p.unit_mib);
     let mut derived = Derived {
         outputs: preset
             .as_ref()
@@ -778,7 +780,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         git_ro: str_of(&canon, "git").as_deref() == Some("ro"),
         unit_mib: match canon.get("unit-mib") {
             Some(Canon::Int(n)) => u64::try_from(*n).ok(),
-            _ => None,
+            _ => preset_unit_mib,
         },
         stall_s: seconds(&canon, "stall"),
         silent_s: seconds(&canon, "silent"),
@@ -976,9 +978,12 @@ pub fn apply(job: &PackJob, spec: &mut JobSpec) {
     if let Some((min, max)) = job.mem_mib {
         spec.mem_mib = Range { min, max };
     }
-    if let Some((min, max)) = job.cores {
-        spec.cores = Range { min, max };
-    }
+    // the default range is 1 up to the cores the machine can give: the grant's `cores` and `{jobs}` follow the machine
+    // (job-sizing design §5.3); a pack that names a range keeps it
+    spec.cores = match job.cores {
+        Some((min, max)) => Range { min, max },
+        None => Range { min: 1, max: 1024 },
+    };
     if let Some(t) = job.timeout_s {
         spec.timeout_s = t;
     }

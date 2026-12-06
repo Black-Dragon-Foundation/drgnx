@@ -241,7 +241,7 @@ impl Queue {
             st.keep_counts(id, &result);
             st.apply(id, jb::Event::Exited(e.exit), now);
             let ev = Self::evidence_of(&st, id, &result, None);
-            let fx = st.apply_ended(id, e.verdict.clone(), &ev, now);
+            let fx = st.apply_ended(id, e.verdict.clone(), &ev, None, now);
             let mut out = vec![];
             self.carry(&mut st, fx, Some(id), now, &mut out);
             st.outbox.extend(out);

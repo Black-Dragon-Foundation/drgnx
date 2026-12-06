@@ -2729,6 +2729,9 @@ impl<W: Write> Serve<W> {
         let disk_gib = self.measured_gib(dir, meta.slot.as_deref());
         if let Some(o) = result.as_object_mut() {
             o.insert("disk_gib".into(), serde_json::json!(disk_gib));
+            // the sizing facts of the run, for the hub's history (job-sizing design §5.1)
+            o.insert("jobs".into(), serde_json::json!(meta.jobs));
+            o.insert("probe".into(), serde_json::json!(meta.probe));
         }
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
         for row in rows {

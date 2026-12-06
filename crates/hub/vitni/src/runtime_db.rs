@@ -52,7 +52,10 @@ create table wake(job text primary key, session text not null, at real not null)
 create table delegation(sid text primary key, cells text not null, at real not null); \
 create table rq_history(key text not null, machine text not null, warm integer not null, \
  wall real not null, cpu real not null, peak_mib integer, verdict text not null, at real not null, \
- io_mib integer not null default 0); \
+ io_mib integer not null default 0, censored_mem integer not null default 0, cap_mib integer, \
+ reserve_mib integer, cores integer, jobs integer not null default 0, reuse text not null default 'same-epoch', \
+ predicted text, warm_figure_mib integer not null default 0, censored_cpu integer not null default 0, \
+ units text not null default '[]'); \
 create index rq_history_key on rq_history(key, machine, at); \
 create table rq_rows(job text not null, attempt integer not null, row text not null, \
  verdict text not null, machine text not null, primary key(job, attempt, row)); \
@@ -103,6 +106,20 @@ create table runner_allow(project text not null, class text not null, body text 
  primary key (project, class)); \
 create table local_feature(project text primary key, body text not null);";
 
+/// 7 to 8 (the queue's history, job-sizing design §5.1): the facts a row keeps for the memory estimate. An old row is
+/// uncensored, at the same epoch, of no known jobs, and says nothing of a prediction.
+const STEP_8: &str = "\
+alter table rq_history add column censored_mem integer not null default 0; \
+alter table rq_history add column cap_mib integer; \
+alter table rq_history add column reserve_mib integer; \
+alter table rq_history add column cores integer; \
+alter table rq_history add column jobs integer not null default 0; \
+alter table rq_history add column reuse text not null default 'same-epoch'; \
+alter table rq_history add column predicted text; \
+alter table rq_history add column warm_figure_mib integer not null default 0; \
+alter table rq_history add column censored_cpu integer not null default 0; \
+alter table rq_history add column units text not null default '[]';";
+
 /// The whole of runtime.db: its tables, then the general outbox (data-flow design §8.1: the effects the job store's
 /// changes cause), the version counters (one row per store of the file, §8.5) and the kept outcomes of `(actor, req)`
 /// commands (§8.2). One chain for the file; each step names its store in a comment.
@@ -123,7 +140,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
     number: urdr::schema::NumberIn::Meta,
     base: BASE,
     create,
-    steps: &[],
+    steps: &[urdr::schema::Step {
+        to: 8,
+        up: urdr::schema::Up::Sql(STEP_8),
+        foreign_keys_off: false,
+    }],
     refill: urdr::schema::Refill::None,
 };
 
@@ -269,7 +290,25 @@ mod tests {
             (
                 "rq_history",
                 &[
-                    "key", "machine", "warm", "wall", "cpu", "peak_mib", "verdict", "at", "io_mib",
+                    "key",
+                    "machine",
+                    "warm",
+                    "wall",
+                    "cpu",
+                    "peak_mib",
+                    "verdict",
+                    "at",
+                    "io_mib",
+                    "censored_mem",
+                    "cap_mib",
+                    "reserve_mib",
+                    "cores",
+                    "jobs",
+                    "reuse",
+                    "predicted",
+                    "warm_figure_mib",
+                    "censored_cpu",
+                    "units",
                 ],
             ),
             ("rq_rows", &["job", "attempt", "row", "verdict", "machine"]),
