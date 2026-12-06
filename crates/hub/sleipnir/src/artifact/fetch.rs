@@ -1,0 +1,150 @@
+//! The `fetch` kind: an artifact made by a job with a network, whose steps download what a later stage uses offline
+//! (docs/develop/sleipnir.md, "Artifacts").
+//!
+//! - **Out.** The steps write the job's `{out}`, the artifact's `.part` folder, as a `command` artifact's do. The job's
+//!   tree holds only the entry's `pins`, `tree` paths and `config` (the hub's freeze).
+//! - **Record.** [`finish`] writes [`RECORD`] beside what was fetched, then commits: the files with their SHA-256, the
+//!   hosts the job's proxy was open to, the bytes and the root over the files. A fetch is a kind of its own in the
+//!   store, so a `command` use never finds it.
+//! - A fetch that did not pass commits nothing.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::store::PartDir;
+use crate::sync::register::Register;
+
+/// The record's file in a committed fetch.
+pub const RECORD: &str = "fetch.json";
+
+/// What a fetch made: the key, its files (`path` to SHA-256 hex), the hosts its proxy was open to, the bytes and the
+/// root: the SHA-256 (hex) over the sorted `path sha256` lines, one a line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchRecord {
+    pub key: String,
+    pub inputs: BTreeMap<String, String>,
+    pub hosts_opened: Vec<String>,
+    pub bytes: u64,
+    pub root: String,
+}
+
+/// The root over INPUTS: the SHA-256 (hex) of the lines `path sha256\n`, in path order.
+pub fn root_of(_inputs: &BTreeMap<String, String>) -> String {
+    String::new()
+}
+
+/// The regular files under DIR (but [`RECORD`] at its top): `path` (relative, `/`-separated) to SHA-256 hex, and their
+/// bytes together. A link is recorded by its target's text, never followed.
+pub fn inputs_of(_dir: &Path) -> villa::Result<(BTreeMap<String, String>, u64)> {
+    Ok((BTreeMap::new(), 0))
+}
+
+impl FetchRecord {
+    /// The record of the fetch KEY that made INPUTS (BYTES in all) with its proxy open to HOSTS.
+    pub fn new(
+        key: &str,
+        inputs: BTreeMap<String, String>,
+        hosts_opened: Vec<String>,
+        bytes: u64,
+    ) -> FetchRecord {
+        FetchRecord {
+            key: key.to_string(),
+            root: root_of(&inputs),
+            inputs,
+            hosts_opened,
+            bytes,
+        }
+    }
+}
+
+/// Ends a fetch's build: PASSED (the job's verdict) writes the record of what the part holds (HOSTS: what the proxy
+/// was open to) and commits PART into REG at NOW, returning its folder; a job that did not pass drops the part.
+pub fn finish(
+    part: PartDir,
+    passed: bool,
+    _key: &str,
+    _hosts: &[String],
+    reg: &mut Register,
+    now: u64,
+) -> villa::Result<Option<PathBuf>> {
+    if !passed {
+        return Ok(None);
+    }
+    part.commit(reg, now).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::artifact::store::Store;
+    use forseti::{ArtifactKey, Role};
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    fn sha(bytes: &[u8]) -> String {
+        hex(&Sha256::digest(bytes))
+    }
+
+    /// [D] tmpfs root: the record names every file with its SHA-256, the hosts and the bytes, and its root is the SHA-256
+    /// over the sorted `path sha256` lines; a fetch that did not pass commits nothing.
+    #[test]
+    fn fetch_json_records_the_inputs_hosts_and_root() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::at(t.path());
+        let key = ArtifactKey("c".repeat(64));
+        let part = store
+            .begin("p", Role::Gate, "fetch", &key)
+            .unwrap()
+            .part()
+            .unwrap();
+        fs::create_dir_all(part.path().join("vendor/a")).unwrap();
+        eitri::fs::write(part.path().join("vendor/a/lib.rs"), b"pub fn a() {}").unwrap();
+        eitri::fs::write(part.path().join("Cargo.lock"), b"lock").unwrap();
+        let mut reg = Register::open(t.path()).unwrap();
+        let hosts = ["crates.io:443".to_string()];
+        let at = finish(part, true, &key.0, &hosts, &mut reg, 5)
+            .unwrap()
+            .expect("committed");
+        let text = eitri::fs::read_to_string(at.join(RECORD)).expect("a record beside the files");
+        let rec: FetchRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(rec.key, key.0);
+        assert_eq!(rec.hosts_opened, hosts);
+        assert_eq!(rec.bytes, (b"pub fn a() {}".len() + b"lock".len()) as u64);
+        let want: BTreeMap<String, String> = [
+            ("Cargo.lock".to_string(), sha(b"lock")),
+            ("vendor/a/lib.rs".to_string(), sha(b"pub fn a() {}")),
+        ]
+        .into();
+        assert_eq!(rec.inputs, want);
+        let lines: String = want.iter().map(|(p, h)| format!("{p} {h}\n")).collect();
+        assert_eq!(rec.root, sha(lines.as_bytes()));
+        // a fetch that did not pass leaves nothing the store answers
+        let k2 = ArtifactKey("d".repeat(64));
+        let part = store
+            .begin("p", Role::Gate, "fetch", &k2)
+            .unwrap()
+            .part()
+            .unwrap();
+        assert_eq!(finish(part, false, &k2.0, &[], &mut reg, 6).unwrap(), None);
+        assert_eq!(store.path("p", Role::Gate, "fetch", &k2), None);
+    }
+
+    /// [D] The root depends on the files and the paths: one byte or one name changed is another root; the order the
+    /// map holds them in is the path order.
+    #[test]
+    fn the_root_changes_with_a_file_or_a_name() {
+        let a: BTreeMap<String, String> = [("a".to_string(), sha(b"1"))].into();
+        let b: BTreeMap<String, String> = [("a".to_string(), sha(b"2"))].into();
+        let c: BTreeMap<String, String> = [("b".to_string(), sha(b"1"))].into();
+        assert_eq!(root_of(&a).len(), 64);
+        assert_ne!(root_of(&a), root_of(&b));
+        assert_ne!(root_of(&a), root_of(&c));
+        assert_eq!(root_of(&a), root_of(&a.clone()));
+    }
+}

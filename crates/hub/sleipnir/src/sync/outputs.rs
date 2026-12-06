@@ -1182,4 +1182,18 @@ mod tests {
             "no declared output, nothing to pool"
         );
     }
+
+    /// [D] A stage with a network (an entry with `hosts`) leases no pooled output: what it writes is its attempt's own,
+    /// and nothing of a networked run is kept for another job.
+    #[test]
+    fn a_networked_stage_leases_no_pooled_output() {
+        let mut d = forseti::Derived {
+            outputs: vec![target()],
+            ..Default::default()
+        };
+        assert!(pooled(&d, JobTrust::Private));
+        d.hosts = vec!["crates.io:443".into()];
+        assert!(!pooled(&d, JobTrust::Private));
+        assert!(!pooled(&d, JobTrust::Public));
+    }
 }

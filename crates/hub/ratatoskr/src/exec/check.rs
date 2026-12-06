@@ -244,6 +244,7 @@ pub(crate) async fn green(
         &TreeFacts {
             tree_key: &tree_key,
             listing: files.listing(),
+            base_listing: None,
             overlay: &frozen.pack_overlay,
             env_stamp: &env,
             project: project.as_str(),
@@ -456,6 +457,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         let facts = TreeFacts {
             tree_key: &format!("{}:{}", frozen.tree, tree_key),
             listing: files.listing(),
+            base_listing: None,
             overlay: &frozen.pack_overlay,
             env_stamp: &env,
             project: project.as_str(),

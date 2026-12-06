@@ -16,10 +16,19 @@ use ferja::owner::{AnswerFuture, KeyAnswer, KeySource};
 
 use super::keys::{self, KeyStore};
 
-use gleipnir::net::host::Target;
+use gleipnir::net::host::AllowEntry;
 use gleipnir::net::proxy::{self, Listener, ProxyEvent, Resolver, SystemResolver};
 
 pub use crate::net::{METADATA_ADDRS, METADATA_NAMES, allow_list, proxy_config};
+
+/// The file in the attempt's folder where the proxy appends each target it refused (`Denied` or `Refused`), one a line.
+pub const REFUSED_FILE: &str = "net-refused";
+
+/// What a job that was refused targets says on its failure: each target (the lines of REFUSED, the file's text, each
+/// once) and the command that opens it for PROJECT. Empty for no target.
+pub fn refusal_why(_project: &str, _refused: &str) -> String {
+    String::new()
+}
 
 /// Where the sidecar listens inside the job's namespace (its `READY` names it).
 pub const LISTEN: std::net::SocketAddr =
@@ -28,7 +37,7 @@ pub const LISTEN: std::net::SocketAddr =
 /// Starts the proxy for ALLOW on the relayed STREAMS, resolving with RESOLVER (the system's when none). Refusals are
 /// said on stderr, which is the helper's log. Inside a tokio runtime.
 pub fn start_proxy(
-    allow: Vec<Target>,
+    allow: Vec<AllowEntry>,
     resolver: Option<Arc<dyn Resolver>>,
     streams: tokio::sync::mpsc::Receiver<proxy::Relayed>,
 ) -> proxy::ProxyHandle {
@@ -116,7 +125,7 @@ impl Relay {
     /// sidecar.
     pub fn start(
         dir: &Path,
-        allow: Vec<Target>,
+        allow: Vec<AllowEntry>,
         sidecar_argv: &[String],
         name: &str,
         container: Option<String>,
@@ -290,6 +299,33 @@ mod tests {
                 assert!(answer.starts_with("HTTP/1.1 403"), "{answer:?}");
             }
         });
+    }
+
+    /// [D] A job the proxy refused a target (a redirect to a host off the list, a name no entry covers) names each target
+    /// once and the command that opens it; a target twice is one line; nothing refused says nothing.
+    #[test]
+    fn a_refused_target_is_named_in_the_failure_text() {
+        let why = refusal_why(
+            "drgnx",
+            "cdn.example.org:443\nmirror.example.net:443\ncdn.example.org:443\n",
+        );
+        for t in ["cdn.example.org:443", "mirror.example.net:443"] {
+            assert!(
+                why.contains(&format!("drgnx jobs allow drgnx net {t}")),
+                "{why}"
+            );
+        }
+        assert_eq!(why.matches("net cdn.example.org:443").count(), 1, "{why}");
+        assert!(refusal_why("drgnx", "").is_empty());
+    }
+
+    /// [D] A fetch whose proxy refused a redirect fails with the host named, so the user can allow it: the text says
+    /// that the artifact was not made.
+    #[test]
+    fn a_refused_redirect_names_the_host_and_commits_nothing() {
+        let why = refusal_why("drgnx", "objects.githubusercontent.com:443\n");
+        assert!(why.contains("objects.githubusercontent.com:443"), "{why}");
+        assert!(why.contains("refused"), "{why}");
     }
 
     /// [D] The helper's proxy takes twice the relay's streams before it holds a connection back.

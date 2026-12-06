@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::ProjectId;
+use gleipnir::net::host::{AllowEntry, Target};
 
 /// The classes of an allow-list.
 pub const CLASSES: [&str; 4] = ["image", "tool", "host", "fetch"];
@@ -92,6 +93,26 @@ impl Allow {
     pub fn image_allowed(&self, project: &ProjectId, platform: &str, index: Option<&str>) -> bool {
         forseti::image_allowed(|e| self.allowed(project, "image", e), platform, index)
     }
+
+    /// Whether PROJECT's `net` list lets a job reach TARGET: an exact entry, or a suffix entry that matches.
+    pub fn net_allowed(&self, _project: &ProjectId, _target: &Target) -> bool {
+        false
+    }
+
+    /// PROJECT's `net` entries that are hosts (exact or suffix), as the proxy reads them; a `NAME@HASH` entry is not one.
+    pub fn net_entries(&self, _project: &ProjectId) -> Vec<AllowEntry> {
+        Vec::new()
+    }
+
+    /// The warning that `jobs allow` prints for a `net` VALUE that is a suffix of fewer than three labels.
+    pub fn net_warning(_value: &str) -> Option<String> {
+        None
+    }
+}
+
+/// The `net` entry that lets a changed networked entry NAME run: `NAME@HASH`, HASH the full SHA-256 in lower-case hex.
+pub fn entry_value(_name: &str, _hash: &str) -> String {
+    String::new()
 }
 
 #[cfg(test)]
@@ -159,5 +180,144 @@ mod tests {
         assert_eq!(back, Allow::default());
         assert!(a.set(&p("drgnx"), "bogus", "x", true).is_err());
         assert!(a.set(&p("drgnx"), "host", "", true).is_err());
+    }
+
+    fn at(s: &str) -> Target {
+        gleipnir::net::host::parse_target(s).unwrap()
+    }
+
+    // [D] pure: a `net` entry is one allow entry (exact or suffix) or `NAME@HASH`; each refusal names the formats
+    #[test]
+    fn a_net_entry_is_a_host_port_or_a_suffix_or_a_name_at_hash() {
+        let mut a = Allow::default();
+        let full = "a".repeat(64);
+        for good in [
+            "index.crates.io:443".to_string(),
+            "*.hf.co:443".to_string(),
+            format!("deny-data@{full}"),
+        ] {
+            assert!(a.set(&p("drgnx"), "net", &good, true).is_ok(), "{good}");
+        }
+        for bad in [
+            "index.crates.io",
+            "*.com:443",
+            "*.google.internal:80",
+            "metadata.google.internal:80",
+            "10.0.0.1:443",
+            "https://index.crates.io",
+            "@aaaa",
+            "x@",
+            "x@zz",
+            "bad name@aaaa",
+        ] {
+            let e = a.set(&p("drgnx"), "net", bad, true).unwrap_err();
+            assert!(e.message().contains("NAME@HASH"), "{bad}: {e}");
+        }
+        assert_eq!(a.list(&p("drgnx"), "net").len(), 3);
+    }
+
+    // [D] pure: the old reserved class is not read as a list
+    #[test]
+    fn a_fetch_row_is_dropped_on_read() {
+        assert_eq!(CLASSES, ["image", "tool", "host", "net"]);
+        let back =
+            Allow::from_rows([("drgnx".to_string(), "fetch".to_string(), vec!["x:1".into()])]);
+        assert_eq!(back, Allow::default());
+        let mut a = Allow::default();
+        assert!(a.set(&p("drgnx"), "fetch", "x.test:443", true).is_err());
+    }
+
+    // [D] pure
+    #[test]
+    fn another_projects_net_list_does_not_apply() {
+        let mut a = Allow::default();
+        a.set(&p("drgnx"), "net", "index.crates.io:443", true)
+            .unwrap();
+        a.set(&p("drgnx"), "net", "*.hf.co:443", true).unwrap();
+        assert!(a.net_allowed(&p("drgnx"), &at("index.crates.io:443")));
+        assert!(!a.net_allowed(&p("other"), &at("index.crates.io:443")));
+        assert!(!a.net_allowed(&p("other"), &at("x.hf.co:443")));
+        assert!(a.net_entries(&p("other")).is_empty());
+        assert_eq!(a.net_entries(&p("drgnx")).len(), 2);
+    }
+
+    // [D] pure
+    #[test]
+    fn net_allowed_matches_suffix_entries() {
+        let mut a = Allow::default();
+        a.set(&p("drgnx"), "net", "*.hf.co:443", true).unwrap();
+        assert!(a.set(&p("drgnx"), "net", "deny-data@", true).is_err());
+        a.set(
+            &p("drgnx"),
+            "net",
+            &format!("deny-data@{}", "b".repeat(64)),
+            true,
+        )
+        .unwrap();
+        for yes in ["cas-bridge.xethub.hf.co:443", "A.B.hf.co.:443"] {
+            assert!(a.net_allowed(&p("drgnx"), &at(yes)), "{yes}");
+        }
+        for no in ["hf.co:443", "evilhf.co:443", "x.hf.co:80"] {
+            assert!(!a.net_allowed(&p("drgnx"), &at(no)), "{no}");
+        }
+        // a `NAME@HASH` entry is no host
+        assert_eq!(a.net_entries(&p("drgnx")).len(), 1);
+    }
+
+    // [D] pure: `*.HF.co.:443` and `*.hf.co:443` are one row, and either spelling removes it
+    #[test]
+    fn a_net_entry_is_stored_and_removed_in_normal_form() {
+        let mut a = Allow::default();
+        a.set(&p("drgnx"), "net", "*.HF.co.:443", true).unwrap();
+        let list = a.set(&p("drgnx"), "net", "*.hf.co:443", true).unwrap();
+        assert_eq!(list, vec!["*.hf.co:443".to_string()]);
+        let list = a.set(&p("drgnx"), "net", "*.HF.CO:443", false).unwrap();
+        assert!(list.is_empty(), "{list:?}");
+        assert!(Allow::net_warning("*.HF.co.:443").is_some());
+        assert_eq!(Allow::net_warning("*.cdn.hf.co:443"), None);
+    }
+
+    // [D] pure: the full 64-digit SHA-256 only
+    #[test]
+    fn a_name_at_hash_needs_the_full_digest() {
+        let mut a = Allow::default();
+        let full = "0123456789abcdef".repeat(4);
+        assert_eq!(entry_value("deny-data", &full), format!("deny-data@{full}"));
+        assert!(
+            a.set(
+                &p("drgnx"),
+                "net",
+                &format!("deny-data@{}", &full[..12]),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            a.set(
+                &p("drgnx"),
+                "net",
+                &format!("deny-data@{}", &full[..63]),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            a.set(&p("drgnx"), "net", &format!("deny-data@{full}0"), true)
+                .is_err()
+        );
+        assert!(
+            a.set(
+                &p("drgnx"),
+                "net",
+                &format!("deny-data@{}", full.to_uppercase()),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            a.set(&p("drgnx"), "net", &format!("deny-data@{full}"), true)
+                .is_ok()
+        );
+        assert!(a.allowed(&p("drgnx"), "net", &entry_value("deny-data", &full)));
     }
 }

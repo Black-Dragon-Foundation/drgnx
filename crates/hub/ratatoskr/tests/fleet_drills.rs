@@ -1783,6 +1783,7 @@ mod artifact_rows {
             name: name.into(),
             kind: kind.into(),
             use_: use_.into(),
+            at: None,
             key: key.clone(),
             route: None,
             build: Some(Box::new(build)),

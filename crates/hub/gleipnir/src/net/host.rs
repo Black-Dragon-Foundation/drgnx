@@ -154,6 +154,45 @@ fn parse_name(s: &str) -> Result<String, TargetError> {
     }
 }
 
+/// Names that reach a cloud's metadata service (the design's list; the agent browser's `METADATA_NEVER` replaces it
+/// once both are on one line).
+pub const METADATA_NAMES: &[&str] = &["metadata.google.internal"];
+/// The metadata services' addresses.
+pub const METADATA_ADDRS: &[&str] = &["169.254.169.254", "fd00:ec2::254"];
+
+/// One entry of a job's allow-list: an exact target, or `*.SUFFIX:PORT` (a name that ends in `.SUFFIX`, at any depth).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AllowEntry {
+    Exact(Target),
+    /// `suffix` is in lower case, with no leading dot and no trailing dot.
+    Suffix {
+        suffix: String,
+        port: u16,
+    },
+}
+
+/// `entry` as an allow-list entry, by the one rule set for every allow path.
+pub fn parse_allow(entry: &str) -> villa::Result<AllowEntry> {
+    Err(villa::Error::invalid(format!("{entry}: not read yet")))
+}
+
+impl AllowEntry {
+    /// Whether this entry lets `t` through.
+    pub fn matches(&self, _t: &Target) -> bool {
+        false
+    }
+
+    /// The text that is stored and compared: lower case, no trailing dot.
+    pub fn normal(&self) -> String {
+        String::new()
+    }
+}
+
+/// A warning for a suffix of fewer than three labels, which covers a whole organisation's names.
+pub fn suffix_warning(_e: &AllowEntry) -> Option<String> {
+    None
+}
+
 /// Whether `ip` is a public address: not private, shared, loopback, link-local, documentation, benchmarking,
 /// multicast or reserved. An IPv6 address that carries an IPv4 one (mapped, IPv4-compatible, NAT64, 6to4) is judged
 /// by the IPv4 address inside it.
@@ -650,6 +689,112 @@ mod tests {
         ];
         for (a, public) in rows {
             assert_eq!(is_public(v6(a)), public, "{a}");
+        }
+    }
+
+    fn allow(s: &str) -> AllowEntry {
+        match parse_allow(s) {
+            Ok(e) => e,
+            Err(why) => panic!("{s} was refused: {why}"),
+        }
+    }
+
+    #[test]
+    fn suffix_matches_names_as_the_proxy_reads_them() {
+        let e = parse_allow("*.hf.co:443");
+        assert!(e.is_ok(), "{e:?}");
+        let e = allow("*.hf.co:443");
+        for yes in [
+            "x.hf.co:443",
+            "a.b.hf.co:443",
+            "CAS-Bridge.XetHub.HF.co.:443",
+        ] {
+            assert!(e.matches(&parse_target(yes).unwrap()), "{yes}");
+        }
+        for no in [
+            "hf.co:443",
+            "evilhf.co:443",
+            "hf.co.evil.example:443",
+            "x.hf.co:80",
+            "1.2.3.4:443",
+        ] {
+            assert!(!e.matches(&parse_target(no).unwrap()), "{no}");
+        }
+        let exact = allow("hf.co:443");
+        assert!(exact.matches(&parse_target("hf.co:443").unwrap()));
+        assert!(!exact.matches(&parse_target("x.hf.co:443").unwrap()));
+    }
+
+    #[test]
+    fn bad_suffix_entries_are_refused() {
+        for bad in [
+            "*",
+            "*:443",
+            "*.com:443",
+            "*.co:443",
+            "a.*.b:443",
+            "**.x.y:443",
+            "*.x.y",
+            "*.x.y:0",
+            "*.1.2.3.4:443",
+            "*.-x.y:443",
+            "*.x-.y:443",
+        ] {
+            assert!(parse_allow(bad).is_err(), "{bad} was read");
+        }
+        assert!(parse_allow("*.x.y:443").is_ok());
+    }
+
+    #[test]
+    fn a_suffix_that_covers_a_metadata_name_is_refused() {
+        for bad in ["*.google.internal:80", "*.metadata.google.internal:80"] {
+            assert!(parse_allow(bad).is_err(), "{bad} was read");
+        }
+        assert!(parse_allow("metadata.google.internal:80").is_err());
+        assert!(parse_allow("*.example.internal:80").is_ok());
+    }
+
+    #[test]
+    fn a_public_suffix_is_refused() {
+        for bad in ["*.co.uk:443", "*.github.io:443", "*.s3.amazonaws.com:443"] {
+            assert!(parse_allow(bad).is_err(), "{bad} was read");
+        }
+        let two = allow("*.hf.co:443");
+        assert!(suffix_warning(&two).is_some());
+        let three = allow("*.cdn.hf.co:443");
+        assert_eq!(suffix_warning(&three), None);
+        assert_eq!(suffix_warning(&allow("hf.co:443")), None);
+    }
+
+    #[test]
+    fn the_normal_form_is_lower_case_without_a_trailing_dot() {
+        assert_eq!(allow("*.HF.co.:443").normal(), "*.hf.co:443");
+        assert_eq!(allow("*.hf.co:443").normal(), "*.hf.co:443");
+        assert_eq!(
+            allow("Index.Crates.IO.:443").normal(),
+            "index.crates.io:443"
+        );
+        assert_eq!(allow("[::1]:443").normal(), "[::1]:443");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn suffix_match_is_a_dot_boundary(
+            label in "[a-z][a-z0-9]{0,10}",
+            s1 in "[a-z][a-z0-9]{0,10}",
+            port in 1u16..,
+        ) {
+            // `example` is no public suffix, so every such entry is read
+            let suffix = format!("{s1}.example");
+            let e = parse_allow(&format!("*.{suffix}:{port}"));
+            proptest::prop_assert!(e.is_ok(), "{e:?}");
+            let e = e.unwrap();
+            let at = |name: String| parse_target(&format!("{name}:{port}")).unwrap();
+            let under = format!("{}.{}", label, suffix);
+            let glued = format!("{}{}", label, suffix);
+            proptest::prop_assert!(e.matches(&at(under)));
+            proptest::prop_assert!(!e.matches(&at(suffix.clone())));
+            proptest::prop_assert!(!e.matches(&at(glued)));
         }
     }
 }

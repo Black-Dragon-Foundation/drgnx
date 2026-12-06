@@ -1518,6 +1518,14 @@ pub fn host_value(spec: &JobSpec) -> String {
     format!("{}@{}", spec.name, &hash[..hash.len().min(12)])
 }
 
+/// What a project's `net` allow-list holds for the networked entry of SPEC when the entry is new or changed from the
+/// base's: `NAME@HASH`, the name of the stage (or of the artifact, for a fetch build) and the full SHA-256 (64 hex
+/// digits) of the entry as it is now ([`forseti::Derived::net_hash`]), so a changed entry is not the one the user
+/// allowed.
+pub fn net_value(_spec: &JobSpec) -> String {
+    String::new()
+}
+
 /// Why JOB may not be placed for its project's allow-lists, with the command that allows it: the digest it pulls is on
 /// no `image` list of its project (an index entry allows the platforms it lists). A job that pulls nothing is allowed.
 fn not_allowed(allow: &super::allow::Allow, job: &Job) -> Option<WaitReason> {

@@ -191,6 +191,21 @@ pub enum UseMount {
     Dir { host: PathBuf, name: String },
     /// An `image` artifact used `ro`: the image mounted read-only at `/art/NAME` (`--mount type=image`), by ID.
     Image { id: String, name: String },
+    /// A `command` or `fetch` artifact used `ro` under the job's tree: a read-only bind at `/work/AT`.
+    At {
+        host: PathBuf,
+        name: String,
+        at: String,
+    },
+    /// A `fetch` or `command` artifact used `cow`: an overlay volume over the committed folder (never written), its
+    /// changes in UPPER (with WORK, both folders of the attempt's own), at `/art/NAME`, or `/work/AT` when AT is given.
+    Cow {
+        host: PathBuf,
+        name: String,
+        at: Option<String>,
+        upper: PathBuf,
+        work: PathBuf,
+    },
 }
 
 /// Where a `git = "ro"` job sees its git dir.
@@ -907,6 +922,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                         a.push("--mount".into());
                         a.push(format!("type=image,source={id},destination={at},rw=false").into());
                     }
+                    UseMount::At { .. } | UseMount::Cow { .. } => {}
                 }
             }
             if let Some(out) = &m.out {
@@ -2514,6 +2530,78 @@ mod tests {
             });
             assert!(on_runner(&r, &rcaps()).is_err(), "{bad:?}");
         }
+    }
+
+    /// [D] A `cow` use is an overlay volume over the committed folder with its upper and work folders of the attempt's
+    /// own: the artifact is never mounted writable, so a write lands in the upper folder and the artifact stays as it
+    /// was. A path the option string cannot hold safely is refused.
+    #[test]
+    fn cow_leaves_the_artifact_unchanged() {
+        let cow = |upper: &str, at: Option<&str>| {
+            with_runner(|m| {
+                m.uses = vec![UseMount::Cow {
+                    host: "/r/artifacts/p@gate@fetch@k".into(),
+                    name: "deps".into(),
+                    at: at.map(String::from),
+                    upper: upper.into(),
+                    work: "/r/jobs/j.1/cow/deps/work".into(),
+                }]
+            })
+        };
+        let a = on_runner(&cow("/r/jobs/j.1/cow/deps/upper", None), &rcaps()).unwrap();
+        let want = "/r/artifacts/p@gate@fetch@k:/art/deps:O,upperdir=/r/jobs/j.1/cow/deps/upper,workdir=/r/jobs/j.1/cow/deps/work";
+        assert!(a.iter().any(|s| s == want), "{a:?}");
+        assert!(
+            !a.iter()
+                .any(|s| s.starts_with("/r/artifacts/p@gate@fetch@k:") && s.contains(":rw")),
+            "the artifact is never a writable bind: {a:?}"
+        );
+        for bad in ["/r/a,b", "/r/a:b", "rel/upper"] {
+            assert!(
+                on_runner(&cow(bad, None), &rcaps()).is_err(),
+                "upper {bad:?}"
+            );
+        }
+    }
+
+    /// [D] An `at` use is mounted at its path under the job's tree (`/work/AT`), read-only or `cow`; an `at` that leaves
+    /// the tree, or holds a character the mount option cannot, is refused.
+    #[test]
+    fn at_mounts_inside_the_tree() {
+        let ro = |at: &str| {
+            with_runner(|m| {
+                m.uses = vec![UseMount::At {
+                    host: "/r/artifacts/p@gate@fetch@k".into(),
+                    name: "deps".into(),
+                    at: at.into(),
+                }]
+            })
+        };
+        let a = on_runner(&ro("vendor/crates"), &rcaps()).unwrap();
+        assert!(
+            a.iter()
+                .any(|s| s == "/r/artifacts/p@gate@fetch@k:/work/vendor/crates:ro,z"),
+            "{a:?}"
+        );
+        for bad in ["..", "a/../b", "/abs", "a:b", "a,b", "", "a//b"] {
+            assert!(on_runner(&ro(bad), &rcaps()).is_err(), "{bad:?}");
+        }
+        let cow = with_runner(|m| {
+            m.uses = vec![UseMount::Cow {
+                host: "/r/artifacts/p@gate@fetch@k".into(),
+                name: "deps".into(),
+                at: Some("vendor".into()),
+                upper: "/r/u".into(),
+                work: "/r/w".into(),
+            }]
+        });
+        let a = on_runner(&cow, &rcaps()).unwrap();
+        assert!(
+            a.iter()
+                .any(|s| s
+                    == "/r/artifacts/p@gate@fetch@k:/work/vendor:O,upperdir=/r/u,workdir=/r/w"),
+            "{a:?}"
+        );
     }
 
     /// [D] (`tmp = "disk"`) A job's `/tmp` is a tmpfs unless its pack puts it on disk: then a host folder is mounted

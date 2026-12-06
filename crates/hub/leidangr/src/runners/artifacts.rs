@@ -183,6 +183,7 @@ mod tests {
             name: format!("a-{c}"),
             kind: kind.into(),
             use_: use_.into(),
+            at: None,
             key: key(c),
             route: None,
             build: None,

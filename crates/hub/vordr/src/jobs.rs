@@ -154,6 +154,8 @@ pub struct CacheDef {
 pub struct Use {
     pub artifact: String,
     pub how: String,
+    /// Where under the job's tree the artifact is mounted (`at`); none: its own place.
+    pub at: Option<String>,
 }
 
 /// A stage or an artifact: the typed fields the hub reads, and the whole entry as data under TOML's names (`raw`).
@@ -179,6 +181,14 @@ pub struct Entry {
     pub split: Option<String>,
     pub parser: Option<String>,
     pub select: Option<String>,
+    /// `hosts` (`host:port`): the network a stage or a fetch artifact gets; none: no network.
+    pub hosts: Vec<String>,
+    /// A fetch artifact's `pins`, `config` and `tree` (globs) and its `refresh` and `pinned` words.
+    pub pins: Vec<String>,
+    pub config: Vec<String>,
+    pub tree: Vec<String>,
+    pub refresh: Option<String>,
+    pub pinned: Option<String>,
     /// The entry as the file wrote it.
     pub raw: Canon,
     /// The line it starts on.
@@ -697,6 +707,12 @@ fn entry(
         split: t.get("split").and_then(str_of).map(String::from),
         parser,
         select,
+        hosts: vec![],
+        pins: vec![],
+        config: vec![],
+        tree: vec![],
+        refresh: None,
+        pinned: None,
         raw: like_canon(cx, t),
         line: cx.line(span),
     };
@@ -761,6 +777,7 @@ fn uses_of(cx: &mut Cx, item: &Item) -> Vec<Use> {
             (Some(a), Some(h @ ("ro" | "seed" | "image" | "toolchain"))) => out.push(Use {
                 artifact: a.to_string(),
                 how: h.to_string(),
+                at: None,
             }),
             (Some(_), Some(h)) => cx.err(
                 v.span(),
@@ -1322,7 +1339,8 @@ check = ["unit", "fuzz-smoke"]
             unit.uses,
             [Use {
                 artifact: "build".into(),
-                how: "ro".into()
+                how: "ro".into(),
+                at: None,
             }]
         );
         assert_eq!(p.pipelines[0].stages, ["unit", "fuzz-smoke"]);
@@ -1398,8 +1416,6 @@ check = ["unit", "fuzz-smoke"]
             );
         }
         let e = refused(&hello_c().replace("parser = \"tap\"", "parser = \"ktap\""));
-        assert!(e[0].msg.contains("not built yet"), "{e:?}");
-        let e = refused(&hello_c().replace("kind = \"command\"", "kind = \"fetch\""));
         assert!(e[0].msg.contains("not built yet"), "{e:?}");
         let top = refused(&format!("{}\n[matrices]\narch = [\"x\"]\n", hello_c()));
         assert!(
@@ -1516,6 +1532,7 @@ run = ["true"]
                 used: vec![],
                 inputs: vec![],
                 recipe_files: vec![],
+                period: 0,
             })
         };
         assert_eq!(key(&text), key(&text.replace("io-heavy", "light")));
@@ -1671,6 +1688,102 @@ max-age = { everything = "24h" }
         assert!(!tmp(&with("memory")));
         let e = refused(&with("ram"));
         assert!(e[0].msg.contains("`tmp` is \"disk\""), "{e:?}");
+    }
+
+    /// A pack with a fetch artifact `pull` (extra lines EXTRA) and a stage `online` with `hosts`.
+    fn networked(extra: &str) -> String {
+        hello_c()
+            + &format!(
+                "\n[[artifact]]\nname = \"pull\"\nkind = \"fetch\"\ntoolchain = \"gcc\"\n{extra}\nsteps = [[\"get\"]]\n"
+            )
+    }
+
+    /// [D] pure: a stage and a fetch artifact read their `hosts`, `pins`, `config`, `tree`, `refresh` and `pinned`,
+    /// and a use reads `cow` and `at`
+    #[test]
+    fn a_networked_stage_and_a_fetch_parse_with_their_hosts() {
+        let text = networked(
+            "hosts = [\"crates.io:443\", \"*.crates.io:443\"]\npins = [\"Cargo.lock\"]\nconfig = [\".cargo/config.toml\"]\ntree = [\"src/lib.rs\"]\nrefresh = \"24h\"\npinned = \"none\"",
+        ) + "\n[[stage]]\nname = \"online\"\ntoolchain = \"gcc\"\nhosts = [\"example.org:443\"]\nrun = [\"x\"]\nuses = [{ artifact = \"pull\", use = \"cow\", at = \"vendor\" }]\n";
+        let p = load(&text, FILE).unwrap();
+        let pull = p.entry("pull").unwrap();
+        assert_eq!(pull.hosts, ["crates.io:443", "*.crates.io:443"]);
+        assert_eq!(pull.pins, ["Cargo.lock"]);
+        assert_eq!(pull.config, [".cargo/config.toml"]);
+        assert_eq!(pull.tree, ["src/lib.rs"]);
+        assert_eq!(pull.refresh.as_deref(), Some("24h"));
+        assert_eq!(pull.pinned.as_deref(), Some("none"));
+        let online = p.entry("online").unwrap();
+        assert_eq!(online.hosts, ["example.org:443"]);
+        assert_eq!(
+            online.uses,
+            [Use {
+                artifact: "pull".into(),
+                how: "cow".into(),
+                at: Some("vendor".into())
+            }]
+        );
+    }
+
+    /// [D] pure: a fetch with no `hosts` is refused unless its preset is `files`
+    #[test]
+    fn a_fetch_without_hosts_is_refused_unless_files() {
+        let e = refused(&networked(""));
+        assert!(
+            e.iter().any(|e| e.msg.contains("hosts")),
+            "a fetch without hosts: {e:?}"
+        );
+        let ok = refused(&networked("preset = \"files\""));
+        assert!(ok.is_empty(), "{ok:?}");
+    }
+
+    /// [D] pure: an entry with hosts or of kind fetch holds no key, no `host = true` and no `features`; each refusal
+    /// names its line
+    #[test]
+    fn hosts_with_keys_or_host_or_features_is_refused() {
+        for (bad, word) in [
+            ("env = { T = \"{key:token}\" }", "key"),
+            ("host = true", "host"),
+            ("features = [\"udmabuf\"]", "features"),
+        ] {
+            let text = networked(&format!("hosts = [\"crates.io:443\"]\n{bad}"));
+            let e = refused(&text);
+            let line = text.lines().position(|l| l.starts_with(bad)).unwrap() as u32 + 1;
+            assert!(
+                e.iter().any(|e| e.line == line
+                    && e.msg.contains("a networked entry")
+                    && e.msg.contains(word)),
+                "{bad}: {e:?}"
+            );
+        }
+    }
+
+    /// [D] pure: only a stage and a fetch artifact may declare `hosts`
+    #[test]
+    fn hosts_on_a_command_or_image_artifact_is_refused() {
+        let text = hello_c().replace(
+            "kind = \"command\"",
+            "kind = \"command\"\nhosts = [\"crates.io:443\"]",
+        );
+        let e = refused(&text);
+        let line = text.lines().position(|l| l.starts_with("hosts")).unwrap() as u32 + 1;
+        assert!(
+            e.iter()
+                .any(|e| e.line == line && e.msg.contains("only a stage or a fetch artifact")),
+            "{e:?}"
+        );
+    }
+
+    /// [D] pure: `pinned = "none"` (or a fetch with no pins that is not `files`) without a `refresh` is a finding
+    #[test]
+    fn pinned_none_without_refresh_is_a_lint_finding() {
+        let none = networked("hosts = [\"crates.io:443\"]\npinned = \"none\"");
+        let e = refused(&none);
+        assert!(e.iter().any(|e| e.msg.contains("refresh")), "{e:?}");
+        let with = networked("hosts = [\"crates.io:443\"]\npinned = \"none\"\nrefresh = \"7d\"");
+        assert!(refused(&with).is_empty());
+        let pinned = networked("hosts = [\"crates.io:443\"]\npins = [\"Cargo.lock\"]");
+        assert!(refused(&pinned).is_empty());
     }
 
     /// [D] pure: every field a table takes is in `FIELDS`, the list the key's property row walks

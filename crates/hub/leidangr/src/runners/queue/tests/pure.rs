@@ -718,6 +718,7 @@ fn image_consumer(id: &str, key: char) -> (Submit, String) {
         name: "ci".into(),
         kind: "image".into(),
         use_: "toolchain".into(),
+        at: None,
         key: k.clone(),
         route: None,
         build: Some(Box::new(b)),
@@ -1095,4 +1096,151 @@ fn a_stage_whose_artifacts_runner_is_gone_ends_at_once() {
         end.contains("gone") && end.contains("ci"),
         "it ends at once, saying why: {end:?}"
     );
+}
+
+/// A job of stage `lint` of project `drgnx` that declares HOSTS; its identity is `hash` (64 hex digits of C), the base's
+/// is `base`.
+fn networked(hosts: &[&str], c: char, base: Option<char>) -> Submit {
+    let mut s = job("x1", Priority::P3, 64);
+    s.spec.project = ProjectId::from("drgnx");
+    s.spec.name = "lint".into();
+    s.spec.derived.hosts = hosts.iter().map(|h| h.to_string()).collect();
+    s.spec.derived.net_hash = c.to_string().repeat(64);
+    s.spec.derived.net_base = base.map(|b| b.to_string().repeat(64));
+    s
+}
+
+// [D] pure (pack fetch): a job whose hosts are not all on its project's `net` list waits `not allowed`, one line per
+// host that is not, each with the command that allows it; another project's list does not help; the last host placed it
+#[test]
+fn a_host_off_the_list_waits_with_one_line_per_host() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        q.submit(
+            networked(&["crates.io:443", "*.crates.io:443"], 'a', Some('a')),
+            100,
+        );
+        assert_eq!(placed(&q, 100), None);
+        let why = q.row("x1").unwrap().waiting.unwrap();
+        for h in ["crates.io:443", "*.crates.io:443"] {
+            assert!(
+                why.contains(&format!("drgnx jobs allow drgnx net {h}")),
+                "{why}"
+            );
+        }
+        q.set_allow(&ProjectId::from("other"), "net", "crates.io:443", true)
+            .unwrap();
+        assert_eq!(placed(&q, 101), None, "another project's list");
+        q.set_allow(&ProjectId::from("drgnx"), "net", "crates.io:443", true)
+            .unwrap();
+        assert_eq!(placed(&q, 102), None, "one host is still off the list");
+        let why = q.row("x1").unwrap().waiting.unwrap();
+        assert!(
+            !why.contains("net crates.io:443") && why.contains("net *.crates.io:443"),
+            "{why}"
+        );
+        q.set_allow(&ProjectId::from("drgnx"), "net", "*.crates.io:443", true)
+            .unwrap();
+        assert_eq!(placed(&q, 103).as_deref(), Some("r1"));
+    })
+}
+
+// [D] pure: the same wait names exact entries for a check an agent started (the card carries the exact `host:port`, never
+// a wider one than the entry asks for)
+#[test]
+fn an_agents_check_gets_the_card_with_an_exact_entry() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        let mut s = networked(&["registry.npmjs.org:443"], 'a', Some('a'));
+        s.session = Some("sess".into());
+        q.submit(s, 100);
+        assert_eq!(placed(&q, 100), None);
+        let why = q.row("x1").unwrap().waiting.unwrap();
+        assert!(
+            why.contains("drgnx jobs allow drgnx net registry.npmjs.org:443"),
+            "{why}"
+        );
+        assert!(!why.contains("*."), "no wider entry is offered: {why}");
+    })
+}
+
+// [D] pure: an author's networked entry that the base lacks or has changed waits for `NAME@HASH` as well as its hosts;
+// allowing the name at that hash places it, and a bare name allows nothing
+#[test]
+fn an_authors_changed_networked_entry_waits_for_name_at_hash() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        let p = ProjectId::from("drgnx");
+        q.set_allow(&p, "net", "crates.io:443", true).unwrap();
+        q.submit(networked(&["crates.io:443"], 'b', Some('a')), 100);
+        assert_eq!(placed(&q, 100), None);
+        let value = format!("lint@{}", "b".repeat(64));
+        let why = q.row("x1").unwrap().waiting.unwrap();
+        assert!(
+            why.contains(&format!("drgnx jobs allow drgnx net {value}")),
+            "{why}"
+        );
+        assert!(q.set_allow(&p, "net", "lint", true).is_err(), "a bare name");
+        assert_eq!(placed(&q, 101), None);
+        q.set_allow(&p, "net", &value, true).unwrap();
+        assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
+    })
+}
+
+// [D] pure: an entry the base has as it is (a new lock file changes no identity) needs only its hosts
+#[test]
+fn an_unchanged_entry_with_a_new_lock_does_not_wait() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        q.set_allow(&ProjectId::from("drgnx"), "net", "crates.io:443", true)
+            .unwrap();
+        q.submit(networked(&["crates.io:443"], 'a', Some('a')), 100);
+        assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+    })
+}
+
+// [D] pure: a job with no hosts is never held by the `net` list
+#[test]
+fn a_job_with_no_hosts_does_not_wait_on_the_net_list() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        q.submit(networked(&[], 'a', None), 100);
+        assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+    })
+}
+
+// [D] pure: a build job gets the hosts of its own entry, never its consumer's
+#[test]
+fn a_fetch_build_job_gets_its_own_hosts_not_its_consumers() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        let (mut s, art) = image_consumer("use", 'i');
+        s.place.net_hosts = vec!["consumer.example:443".into()];
+        s.spec.artifacts[0].build.as_mut().unwrap().derived.hosts = vec!["crates.io:443".into()];
+        q.submit(s, 100);
+        let mut got = vec![];
+        q.lock()
+            .store
+            .edit(&art, |j| got.clone_from(&j.place.net_hosts))
+            .unwrap();
+        assert_eq!(got, vec!["crates.io:443".to_string()]);
+    })
 }

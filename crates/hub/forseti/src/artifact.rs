@@ -192,6 +192,19 @@ pub struct KeyInputs {
     pub inputs: Vec<(String, String)>,
     /// `(path, sha256)` of the pack overlay's recipe files it reads.
     pub recipe_files: Vec<(String, String)>,
+    /// `floor(now_utc / period)` of the entry's `refresh` ([`period_index`]); 0 for an entry with none. A fetch of data
+    /// that no pin fixes gets a new key each period.
+    pub period: u64,
+}
+
+/// The seconds in REFRESH (`30m`, `24h`, `7d`: digits and one of `s`, `m`, `h`, `d`), never 0.
+pub fn period_of(_refresh: &str) -> villa::Result<u64> {
+    Ok(0)
+}
+
+/// `floor(NOW / period)` for REFRESH, NOW in seconds since the epoch (UTC): the number a refreshing entry's key holds.
+pub fn period_index(_refresh: &str, _now: u64) -> villa::Result<u64> {
+    Ok(0)
 }
 
 fn pairs(f: &mut Feed, v: &[(String, String)]) {
@@ -218,6 +231,7 @@ pub fn artifact_key(k: &KeyInputs) -> ArtifactKey {
     f.list(&used);
     pairs(&mut f, &k.inputs);
     pairs(&mut f, &k.recipe_files);
+    f.0.update(k.period.to_le_bytes());
     ArtifactKey(f.0.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -459,6 +473,7 @@ mod tests {
             used: vec![],
             inputs: vec![],
             recipe_files: vec![],
+            period: 0,
         })
     }
 
@@ -513,6 +528,7 @@ mod tests {
             used: vec![ArtifactKey("k1".into()), ArtifactKey("k2".into())],
             inputs: vec![],
             recipe_files: vec![("r1".into(), "h1".into()), ("r2".into(), "h2".into())],
+            period: 0,
         };
         let mut b = a.clone();
         b.entry = pl(&[("kind", s("command")), ("env", s("A=1"))]);
@@ -544,7 +560,7 @@ mod tests {
                 entry: pl(&[("inputs", Canon::List(globs.iter().map(|g| s(g)).collect()))]),
                 toolchain: "t".into(),
                 blobs: listed(tree),
-                overlay: vec![], used: vec![], inputs: vec![], recipe_files: vec![],
+                overlay: vec![], used: vec![], inputs: vec![], recipe_files: vec![], period: 0,
             });
             let path = files.keys().nth(pick % files.len()).unwrap().clone();
             let mut changed = files.clone();
@@ -655,6 +671,7 @@ mod tests {
                 used: vec![],
                 inputs: vec![],
                 recipe_files: vec![],
+                period: 0,
             })
         };
         let base = tree("l1", "t1", "c1");
@@ -681,6 +698,7 @@ mod tests {
                 used: vec![],
                 inputs: vec![],
                 recipe_files: vec![],
+                period: 0,
             })
         };
         let (id1, id2) = (
@@ -717,5 +735,77 @@ mod tests {
             ]
         );
         assert_ne!(item_ids("p1", &k), item_ids("p2", &k));
+    }
+
+    fn refreshing(period: u64) -> ArtifactKey {
+        artifact_key(&KeyInputs {
+            entry: pl(&[("refresh", s("24h")), ("kind", s("fetch"))]),
+            toolchain: "t".into(),
+            blobs: vec![],
+            overlay: vec![],
+            used: vec![],
+            inputs: vec![],
+            recipe_files: vec![],
+            period,
+        })
+    }
+
+    #[test]
+    fn a_refresh_is_a_count_of_seconds() {
+        // [D] pure
+        assert_eq!(period_of("24h").unwrap(), 86_400);
+        assert_eq!(period_of("7d").unwrap(), 7 * 86_400);
+        assert_eq!(period_of("90s").unwrap(), 90);
+        for bad in [
+            "",
+            "h",
+            "0h",
+            "24",
+            "24x",
+            "-1h",
+            "1.5h",
+            "1h30m",
+            "99999999999999999999d",
+        ] {
+            assert!(period_of(bad).is_err(), "{bad:?} was read");
+        }
+        assert_eq!(period_index("24h", 3 * 86_400 + 5).unwrap(), 3);
+    }
+
+    proptest! {
+        /// [D] pure: `refresh` puts `floor(now_utc / period)` into the key: one key in a period, a new one in the next
+        #[test]
+        fn refresh_gives_one_key_per_period(
+            day in 0u64..40_000,
+            a in 0u64..86_400,
+            b in 0u64..86_400,
+            later in 1u64..5,
+        ) {
+            let at = |t: u64| refreshing(period_index("24h", t).unwrap());
+            prop_assert_eq!(at(day * 86_400 + a), at(day * 86_400 + b));
+            prop_assert_ne!(at(day * 86_400 + a), at((day + later) * 86_400 + b));
+        }
+    }
+
+    #[test]
+    fn hosts_pins_config_and_refresh_change_the_key() {
+        // [D] pure: each new field is a schema field, and a change of it is another key (at the top, in a toolchain and
+        // in a cache, as the row over `FIELDS` has it)
+        for f in ["hosts", "pins", "config", "refresh", "tree", "pinned"] {
+            assert!(FIELDS.contains(&f), "{f} is not in FIELDS");
+            assert!(!SCHEDULING_ONLY.contains(&f), "{f} is scheduling-only");
+        }
+        assert_eq!(SCHEMA, "artifact/4");
+        let with = |f: &str, v: &str| {
+            key_of(pl(&[
+                ("kind", s("fetch")),
+                ("steps", Canon::List(vec![s("get")])),
+                (f, Canon::List(vec![s(v)])),
+            ]))
+        };
+        for f in ["hosts", "pins", "config", "tree"] {
+            assert_ne!(with(f, "a"), with(f, "b"), "{f}");
+        }
+        assert_ne!(refreshing(1), refreshing(2));
     }
 }

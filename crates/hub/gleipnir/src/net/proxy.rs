@@ -23,7 +23,8 @@ use tokio::net::{TcpListener, TcpStream, UnixListener};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
-use super::host::{Host, Target, TargetError, is_public, parse_target};
+use super::active::Active;
+use super::host::{AllowEntry, Host, Target, TargetError, is_public, parse_target};
 use super::policy::{
     Class, HostAddrs, Judgement, NeverSet, Pre, PrivateGrant, WebCtx, judge, pre_resolve,
 };
@@ -142,6 +143,9 @@ pub struct ProxyConfig {
     pub policy: Policy,
     /// The allowlist at the start: exact targets, no wildcards.
     pub allow: Vec<Target>,
+    /// Suffix entries, `(suffix, port)`: a name that ends in `.suffix` on that port is allowed, unless it is pinned
+    /// (a pinned name needs an exact entry). `suffix` is in normal form, as [`super::host::AllowEntry::Suffix`] has it.
+    pub allow_suffix: Vec<(String, u16)>,
     /// Names resolved to a fixed address instead of asking DNS. Only a pinned name reaches an address that is not
     /// public; the name must still be on the allowlist.
     pub pinned: Vec<(String, IpAddr)>,
@@ -162,6 +166,7 @@ impl Default for ProxyConfig {
         ProxyConfig {
             policy: Policy::Allowlist,
             allow: Vec::new(),
+            allow_suffix: Vec::new(),
             pinned: Vec::new(),
             max_head: 8192,
             head_timeout: Duration::from_secs(10),
@@ -169,6 +174,20 @@ impl Default for ProxyConfig {
             connect_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(15 * 60),
         }
+    }
+}
+
+impl ProxyConfig {
+    /// This config with ENTRIES as its allow-list: the exact ones in `allow`, the suffix ones in `allow_suffix`.
+    #[must_use]
+    pub fn with_allow(mut self, entries: Vec<AllowEntry>) -> Self {
+        for e in entries {
+            match e {
+                AllowEntry::Exact(t) => self.allow.push(t),
+                AllowEntry::Suffix { suffix, port } => self.allow_suffix.push((suffix, port)),
+            }
+        }
+        self
     }
 }
 
@@ -926,68 +945,6 @@ async fn handle(sh: Arc<Shared>, mut client: Box<dyn Client>, tag: u64, _slot: S
     }
 }
 
-/// A stream that notes, in `last` (milliseconds since `began`, on `stund`'s reading), when a byte last moved through it.
-struct Active<T> {
-    inner: T,
-    last: Arc<AtomicU64>,
-    began: Duration,
-}
-
-impl<T> Active<T> {
-    fn new(inner: T, last: Arc<AtomicU64>, began: Duration) -> Self {
-        Active { inner, last, began }
-    }
-
-    fn touch(&self) {
-        let ms =
-            u64::try_from(stund::now().saturating_sub(self.began).as_millis()).unwrap_or(u64::MAX);
-        self.last.fetch_max(ms, Ordering::Relaxed);
-    }
-}
-
-impl<T: AsyncRead + Unpin> AsyncRead for Active<T> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let r = Pin::new(&mut self.inner).poll_read(cx, buf);
-        if matches!(r, std::task::Poll::Ready(Ok(()))) && buf.filled().len() > before {
-            self.touch();
-        }
-        r
-    }
-}
-
-impl<T: AsyncWrite + Unpin> AsyncWrite for Active<T> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<io::Result<usize>> {
-        let r = Pin::new(&mut self.inner).poll_write(cx, buf);
-        if matches!(r, std::task::Poll::Ready(Ok(n)) if n > 0) {
-            self.touch();
-        }
-        r
-    }
-
-    fn poll_flush(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
 /// How a request ends without an upstream.
 enum Stop {
     /// Say the event (once), then answer the status.
@@ -1105,6 +1062,8 @@ mod tests {
     use stund::real::timeout;
     use tokio::net::UnixStream;
     use tokio::sync::oneshot;
+
+    mod suffix;
 
     /// Stands for a public answer: the test connector sends it to a fixture on loopback, so nothing leaves the host.
     const PUBLIC: Ipv4Addr = Ipv4Addr::new(93, 184, 215, 14);
