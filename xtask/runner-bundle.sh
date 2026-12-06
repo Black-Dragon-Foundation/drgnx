@@ -46,10 +46,10 @@ mkdir -p "$dir"
 for b in sleipnir drgnx-key drgnx-px; do
   n=$b; [ "$b" != drgnx-px ] || n=drgnx-px-$arch-linux-musl   # the name the hub looks for (image::binary_for)
   cp "$target/bundle-build/$triple/release/$b" "$dir/$n.new" && chmod 755 "$dir/$n.new" && mv -f "$dir/$n.new" "$dir/$n"
-  case $(file -b -L "$dir/$n") in
-    *"statically linked"* | *"static-pie linked"*) ;;
-    *) echo "runner-bundle: $dir/$n is not a static binary" >&2; exit 1 ;;
-  esac
+  # static: an ELF file with no program interpreter (PT_INTERP); readelf is in binutils, which gcc brings in
+  if ! ph=$(readelf -lW "$dir/$n" 2>/dev/null) || printf '%s\n' "$ph" | grep -q 'INTERP'; then
+    echo "runner-bundle: $dir/$n is not a static binary" >&2; exit 1
+  fi
 done
 echo "runner-bundle: $arch in $dir"
 # --install: the build `ratatoskr update --from target/install` takes: bin/ratatoskr, bundle/<arch>/ and manifest.json,
