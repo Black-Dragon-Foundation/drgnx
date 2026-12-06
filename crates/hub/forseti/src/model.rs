@@ -646,6 +646,11 @@ pub enum WaitReason {
     OutputBusy {
         output: String,
     },
+    /// A heavy job whose key has no cold row waits for the machine's probe slot (the job-sizing design §5.4): KEY is
+    /// the history key of the probe that runs.
+    Probe {
+        key: String,
+    },
     /// btrfs has under 4 GiB unallocated: an `io_heavy` job waits (Task 28).
     DiskAlloc,
     /// The work disk is a network filesystem: an `io_heavy` job never places there.

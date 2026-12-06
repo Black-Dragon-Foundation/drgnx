@@ -7,8 +7,11 @@
 use crate::admit::Budget;
 
 /// What the pool's size is read from, on every admission tick.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PoolInput {
+    /// The biggest measured unit peaks of the pool's jobs, MiB, biggest first ([`crate::estimate::Estimate`]'s
+    /// `units`, all the jobs' together). Empty: every token is worth `unit_mib`.
+    pub units: Vec<u64>,
     /// What the machine can still give ([`crate::admit::budget`]).
     pub budget: Budget,
     /// The CPU the jobs of the pool hold now, which the budget has already taken out (they get it back as tokens).
@@ -37,6 +40,7 @@ mod tests {
 
     fn input(cpu: f64, mem_mib: i64) -> PoolInput {
         PoolInput {
+            units: vec![],
             budget: Budget { mem_mib, cpu },
             pool_cpu: 0.0,
             pool_mib: 0,
@@ -66,6 +70,29 @@ mod tests {
         // a rise of the budget is a rise of the pool, and a fall a fall
         assert!(tokens(&input(12.0, 65_536)) > tokens(&input(6.0, 65_536)));
         assert!(tokens(&input(6.0, 65_536)) > tokens(&input(2.0, 65_536)));
+    }
+
+    /// [D] pure (job sizing §5.7): with the biggest units measured, the pool holds the most tokens whose biggest units
+    /// fit the memory the pool may use, not one token per mean unit.
+    #[test]
+    fn tokens_follow_the_biggest_units() {
+        let units = vec![
+            4813, 4096, 2765, 2355, 2048, 1843, 1500, 1200, 900, 700, 500, 300,
+        ];
+        let pool = PoolInput {
+            units,
+            ..input(24.0, 22_528)
+        };
+        assert_eq!(
+            tokens(&pool),
+            10,
+            "256 + the ten biggest = 22476 MiB; the eleventh passes 22528"
+        );
+        let small = PoolInput {
+            units: vec![4813, 4096],
+            ..input(24.0, 3000)
+        };
+        assert_eq!(tokens(&small), 1, "a build always progresses");
     }
 
     /// [D] pure (Task 10a): the cores a waiting P1–P2 job needs come off the pool first; one token stays.

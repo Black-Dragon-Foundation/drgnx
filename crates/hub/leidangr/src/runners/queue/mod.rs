@@ -854,7 +854,7 @@ impl St {
             .entry(row.machine.clone())
             .or_default();
         runs.push(row);
-        if runs.len() > forseti::history::MEMORY_RUNS {
+        if runs.len() > forseti::history::KEEP_ROWS {
             runs.remove(0);
         }
     }
@@ -1122,6 +1122,7 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
         // the runner measures the job's folder at its end (build dir and outputs)
         disk_gib: result["disk_gib"].as_u64(),
         io_mib: result["io_mib"].as_u64().unwrap_or(0),
+        sz: Default::default(),
     })
 }
 
@@ -1234,6 +1235,7 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
                 warm,
                 disk_gib: None,
                 io_mib: io_mib.max(0) as u64,
+                sz: Default::default(),
             })
         })
         .collect();
@@ -1505,6 +1507,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::OutputBusy { output } => {
             format!("every build folder of its `{output}` output is held by a running job")
         }
+        WaitReason::Probe { key } => format!(
+            "a heavy job with no measured cold run is running ({key}): only one runs on a machine at a time"
+        ),
         WaitReason::DiskAlloc => {
             "btrfs has under 4 GiB unallocated: a heavy job waits (`runner disk` shows the balance command)".into()
         }

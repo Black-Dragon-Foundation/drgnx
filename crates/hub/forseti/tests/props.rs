@@ -775,6 +775,7 @@ fn hist(machine: &str, wall_s: f64, warm: bool, at: u64, disturbed: bool) -> His
         warm,
         disk_gib: None,
         io_mib: 0,
+        sz: Default::default(),
     }
 }
 
