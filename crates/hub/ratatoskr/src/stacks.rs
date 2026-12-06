@@ -60,7 +60,11 @@ pub fn accepted() -> Serving {
 /// FUT, the serving of a connection the accept loop took just now: counted from this call until FUT ends (the dump's
 /// counters, `debug stacks`). Every accept loop of the hub spawns its connections through this.
 pub fn counted<F: std::future::Future>(fut: F) -> impl std::future::Future<Output = F::Output> {
-    fut
+    let serving = accepted();
+    async move {
+        let _serving = serving;
+        fut.await
+    }
 }
 
 impl Drop for Serving {
