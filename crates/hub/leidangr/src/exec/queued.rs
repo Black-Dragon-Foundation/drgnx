@@ -753,6 +753,7 @@ pub(super) fn status_of(end: &crate::runners::job::End) -> ExecStatus {
         | How::NoMachine(_)
         | How::WaitedPast { .. }
         | How::Denied(_)
+        | How::Oom(_)
         | How::HubRestarted => ExecStatus::Infra,
     }
 }

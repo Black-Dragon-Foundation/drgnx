@@ -72,10 +72,16 @@ impl Store {
         id: &str,
         verdict: Verdict,
         ev: &Evidence,
+        oom: Option<super::transition::OomRun>,
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
+        // an `oom` with its re-run facts is the re-run rule's event: back to the queue larger, or ended for its reason
+        let event = match (&verdict, oom) {
+            (Verdict::Oom, Some(run)) => Event::Oom(run),
+            _ => Event::Verdict(verdict),
+        };
         Ok(self
-            .apply_cmd(id, Event::Verdict(verdict), ctx, None, None, Some(ev))?
+            .apply_cmd(id, event, ctx, None, None, Some(ev))?
             .effects)
     }
 
@@ -295,7 +301,7 @@ mod tests {
                 },
             ],
         };
-        s.apply_ended(j, verdict, &ev, &ctx(now)).unwrap();
+        s.apply_ended(j, verdict, &ev, None, &ctx(now)).unwrap();
     }
 
     // [D] pure (a file)
@@ -336,7 +342,8 @@ mod tests {
             }],
         };
         assert!(
-            s.apply_ended("xj0", Verdict::Pass, &ev, &ctx(300)).is_err(),
+            s.apply_ended("xj0", Verdict::Pass, &ev, None, &ctx(300))
+                .is_err(),
             "the job has ended"
         );
         assert_eq!(s.pass(&id.digest(), "b", &keys["b"]), None);
