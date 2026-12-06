@@ -31,6 +31,11 @@ fn main() -> ExitCode {
     match command {
         Command::Version { json: true } => annall::out_line(&(version::json()).to_string()),
         Command::Version { json: false } => annall::out_line(&(version::text()).to_string()),
+        Command::VersionManifest { dir } => {
+            return code(ratatoskr::update::run_manifest(&dir));
+        }
+        // No runtime: the update drives the hub and the runners through the commands the user would type.
+        Command::Update(args) => return code(ratatoskr::update::host::run(&Env::process(), &args)),
         Command::Methods { markdown: false } => {
             annall::out_text(&runstav::registry::methods_json_text())
         }

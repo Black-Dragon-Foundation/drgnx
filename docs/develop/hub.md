@@ -113,7 +113,7 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   logged), a resume reads the session's meta, transcript, queue and wheel there, a folder an agent works in is looked
   at there, an MCP session's owner is looked up in `/proc` and its sockets and directory removed there, and stderr's warnings go through a queue of their own that drops lines when full and says how many. The
   tests make the file a FIFO nobody reads (`attach_tests.rs`, `log_tests.rs`). The
-  cargo feature `test-hooks` (off in the binary install.sh builds) holds the test-only surfaces: the `__test_flood`
+  cargo feature `test-hooks` (off in the binary `xtask/runner-bundle.sh --install` builds) holds the test-only surfaces: the `__test_flood`
   method, `__test_matrix_ask {action, who, session?, plan?, facts?}` (the matrix gate asked as the hub's own callers
   ask it, answered `{gate, card?, why?}`: the browser card rows raise their cards with it), `--idle-tick-ms N` (the
   restart-when-idle tick), `--embed-idle-ms N` (the entity embedder's quiet time before a round, 60 s otherwise: a
@@ -291,6 +291,35 @@ shutdown the user starts is unchanged: it does not wait.
   own group (pgid = that pid) and exited while members of its group lived on, all between the crash and the next
   start. Rule 6 would then kill that unrelated group. It needs a pid reuse plus a leader that exits before its
   children within that interval; a start-time check cannot catch it, because the group's leader is gone.
+
+## Installing and updating
+
+User page: `docs/guide/update.md`. Code: `crates/hub/ratatoskr/src/update/`.
+
+- **Layout** (`update::swap::Layout`, under the data folder): `versions/<commit>-<build_id>/{bin/, bundle/<arch>/,
+  manifest.json}`, the links `current` and `previous`, `bin/ratatoskr -> ../current/bin/ratatoskr`, `backup/pre-<commit>/`
+  and `update.lock`. A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
+  an install.
+- **Manifest** (`update::manifest::Manifest`): the commit, build id, hub and runner protocol, record count, each store's
+  schema number, and a sha256 per file. `ratatoskr version --manifest DIR` writes it; `xtask/runner-bundle.sh --install`
+  builds a whole install folder and calls it. `Manifest::verify` fails on one changed byte.
+- **The bundle is the hub's own.** `runners::methods::bundles()` follows the `current` link to the version's `bundle/`.
+  When that manifest names another commit or runner protocol than the running hub (`own_bundle_reason`),
+  `Cfg.bundle_foreign` is set: the registry logs an error once, copies nothing, and the stale row says to run
+  `ratatoskr update`. A runner whose `hello-ok` names another runner protocol is `RunnerState::OldProtocol`
+  (`WaitReason::OldProtocol`): it stays linked, gets no job and no health check.
+- **The engine** (`update::run`) takes a `Host` (every effect: the green record, the build, the new binary's `store plan`
+  and `store apply`, the hub's status and lock, stop and start, the check, the runners, the terminal, time). The real one
+  is `update::host::RealHost`; the tests play it with real temp files. Steps: Lock, Choose, Build, Stage, Plan, Warn,
+  WaitIdle, Stop, Backup, Swap, Start, Check, (RollBack), Runners, Clean, Report. Every step before Stop leaves the
+  install unchanged. Exit codes: 2 refused, 3 another update runs, 4 not idle in time, 5 space or backup problem, 6
+  rolled back.
+- **`store apply`** is run by the new binary after the backup and before the swap, so the migration is the new build's
+  own code. `HubStatus.busy` lists the sessions in a turn, for the idle wait.
+- **The idle watch** (`idle::watch_path`) watches the stable path when it resolves to the running executable, so a swap
+  of `current` is seen as a change of the binary.
+- **Clean** (`update::clean`): keeps `current`, `previous` and 3 more versions, 3 backup sets, and drops the oldest set
+  while the sets use more than 5 GiB; a one-time debris sweep is marked by `.debris-cleaned`.
 
 ## Test hooks
 

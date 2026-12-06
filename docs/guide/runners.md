@@ -18,6 +18,11 @@ project file and gets a private copy whose changes come back.
 
 ## Upgrades
 
+`ratatoskr update` ([installing and updating](update.md)) upgrades the runners one at a time at its end, or leaves them
+to their next link with `--runners later`. A runner that cannot be upgraded is named, and takes no jobs until
+`drgnx runner upgrade NAME` works. A runner on another runner protocol than the hub stays linked, takes no job, and its
+row says `old protocol N (hub M): drgnx runner upgrade NAME`.
+
 A runner runs the hub's own build of its program (the bundle). After you upgrade the hub, the hub copies its bundle to
 each runner the next time it links it, checks every file, and starts the runner's service from it. The runner's
 trust, profile, features, island and IO limit stay as they were, and nothing needs adding again. If the copy fails

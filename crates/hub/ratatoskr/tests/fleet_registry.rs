@@ -101,6 +101,7 @@ fn hub(hub_boot: &str, images: Vec<String>) -> Hub {
         hub_boot_id: hub_boot.into(),
         runtime_dir: run,
         bundles: dir.path().join("bundles"),
+        bundle_foreign: None,
         images: Arc::new(move || images.clone()),
         toolchains: Arc::new(Vec::new),
     });

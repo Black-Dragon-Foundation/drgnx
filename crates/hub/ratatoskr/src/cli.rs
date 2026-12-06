@@ -15,7 +15,9 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr status [--json]\n\
     \x20      ratatoskr doctor [--json]\n\
     \x20      ratatoskr restart\n\
-    \x20      ratatoskr version [--json]\n\
+    \x20      ratatoskr version [--json] | --manifest DIR   (the build's numbers; write DIR/manifest.json)\n\
+    \x20      ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--runners now|later] [--json]\n\
+    \x20      ratatoskr update --back [--accept-loss] [--wait MIN] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
     \x20      ratatoskr methods --json|--markdown\n\
     \x20      ratatoskr sandbox-inner --spec-fd 3 -- CMD...   (the sandbox's inner helper; run by the sandbox only)\n\
     \x20      ratatoskr relay --parent-pid PID [--ready-fd N] PORT=SOCKET...   (the sandbox's relay; run by the sandbox only)\n\
@@ -70,6 +72,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr recording lint DIR...   (the secret lint over recorded runs: bin/drgnx record lint)\n\
     \x20      ratatoskr recording list --root DIR [--sizes] [--json] | pin NAME | unpin NAME   (the recordings the disk register counts)\n\
     \x20      ratatoskr store reset NAME [--yes] | restore NAME FILE [--yes]   (a store file: back it up, then make it again or put a copy in place; no hub may run)\n\
+    \x20      ratatoskr store plan [--json] | apply [--accept-loss] [--json]   (what each store file does at this build: read-only; apply is the update's step)\n\
     \x20      ratatoskr sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH]\n\
     \x20          [--pause-before-spawn FIFO] [--landlock-omit PATH]... [--landlock-abi-cap N] [--settings-guards]\n\
     \x20          [--browser-probe ARG]... -- CMD...   (test builds only)";
@@ -86,6 +89,13 @@ pub enum Command {
     Version {
         json: bool,
     },
+    /// `version --manifest DIR`: write `manifest.json` for the build in DIR (`bin/`, `bundle/`), from this binary's own
+    /// numbers (`crate::update::manifest`).
+    VersionManifest {
+        dir: PathBuf,
+    },
+    /// `update …`: the install of a new build (`crate::update`).
+    Update(crate::update::Args),
     /// The registry: `runtime/protocol/methods.json`'s content, or the docs' Markdown table.
     Methods {
         markdown: bool,
@@ -411,14 +421,23 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         },
         "version" => {
             let mut json = false;
+            let mut manifest = None;
             while let Some(arg) = p.next().map_err(e)? {
                 match arg {
                     Long("json") => json = true,
+                    Long("manifest") => manifest = Some(PathBuf::from(p.value().map_err(e)?)),
                     other => return Err(villa::Error::invalid(other.unexpected().to_string())),
                 }
             }
-            Ok(Command::Version { json })
+            match manifest {
+                Some(dir) if !json => Ok(Command::VersionManifest { dir }),
+                Some(_) => Err(villa::Error::invalid(
+                    "version --manifest DIR takes no --json",
+                )),
+                None => Ok(Command::Version { json }),
+            }
         }
+        "update" => crate::update::parse(p.raw_args().map_err(e)?).map(Command::Update),
         "methods" => {
             let mut markdown = None;
             while let Some(arg) = p.next().map_err(e)? {

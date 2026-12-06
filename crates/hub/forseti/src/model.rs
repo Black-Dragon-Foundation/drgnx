@@ -584,6 +584,8 @@ pub enum WaitReason {
     NeedsKeys,
     CloudCap(String),
     Benched,
+    /// Its runner speaks another runner protocol than the hub: it gets no job until `runner upgrade`.
+    OldProtocol,
     /// Its runner's bundle has not passed a health check yet (added, or upgraded): its canary runs first.
     Unproven,
     /// The project's send mode or the runner's accept mode keeps it off.

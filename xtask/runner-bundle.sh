@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # The runner bundle (sleipnir, drgnx-key, drgnx-px): static musl binaries, into target/bundle/<arch>/
 # (docs/develop/sleipnir.md). Run from the repository root:  bash xtask/runner-bundle.sh [--arch x86_64|aarch64]
+# [--install [DIR]]  (DIR: the whole build for `ratatoskr update --from DIR`; target/install without one)
 # Needs the Rust target <arch>-unknown-linux-musl (rustup target add …); another architecture links with rust-lld.
 set -euo pipefail
 manifest=Cargo.toml
 target=target
 arch=$(uname -m)
+install=
 while (($#)); do
   case $1 in
     --arch) arch=${2:?--arch needs x86_64 or aarch64}; shift ;;
+    --install)
+      install=$target/install
+      case ${2:-} in "" | --*) ;; *) install=$2; shift ;; esac ;;
     *) echo "runner-bundle: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -32,3 +37,15 @@ for b in sleipnir drgnx-key drgnx-px; do
   esac
 done
 echo "runner-bundle: $arch in $dir"
+# --install: the build `ratatoskr update --from target/install` takes: bin/ratatoskr, bundle/<arch>/ and manifest.json,
+# the manifest written by the binary itself (`ratatoskr version --manifest`: its commit, build id, protocols, schemas
+# and the sha256 of every file)
+if [ -n "$install" ]; then
+  cargo build --release --locked --manifest-path "$manifest" -p ratatoskr --bin ratatoskr
+  rm -rf "${install:?}"
+  mkdir -p "$install/bin" "$install/bundle"
+  cp "$target/release/ratatoskr" "$install/bin/ratatoskr" && chmod 755 "$install/bin/ratatoskr"
+  cp -R "$dir" "$install/bundle/$arch"
+  "$install/bin/ratatoskr" version --manifest "$install"
+  echo "runner-bundle: the build to install is in $install"
+fi

@@ -234,6 +234,10 @@ pub struct HubStatus {
     /// What the hub read of `settings.el` and the shipped defaults (none from a Lisp hub).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsStatus>,
+    /// The sessions in a turn, or with a closed step still to be written (what `ratatoskr update` waits for); empty
+    /// when none is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub busy: Vec<String>,
     /// The run this hub records or replays (`DRGNX_RECORD`, `DRGNX_REPLAY`); absent for a hub that does neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<RecordingStatus>,

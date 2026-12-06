@@ -14,7 +14,7 @@ mod run;
 pub mod testing;
 mod tests_macro;
 
-pub use backup::{Backup, backup, restore, sweep};
+pub use backup::{Backup, backup, backup_at, restore, snapshot_path, sweep};
 pub use check::{dump_of, normalized};
 pub use policy::{By, Install, Log, Outcome, install, outcomes, set_install};
 pub use registry::{Action, PlanRow, Registered, all, plan};

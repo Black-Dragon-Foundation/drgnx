@@ -44,6 +44,7 @@ to a role); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: prof
 grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
 [memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `ratatoskr memory`);
 [store files](guide/stores.md) (updates, backups, a refused file, `ratatoskr store reset` and `restore`);
+[installing and updating](guide/update.md) (`ratatoskr update`, `update --back`, `store plan`, what is kept);
 [runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`ratatoskr jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
 (`.drgnx/jobs.toml`: a project's builds and tests as data).
 

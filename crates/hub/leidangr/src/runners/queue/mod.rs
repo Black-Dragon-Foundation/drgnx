@@ -525,6 +525,7 @@ fn requeue_of(reason: &str) -> jb::Requeue {
 fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>) -> Class {
     match r {
         WaitReason::Benched => Class::NeedsUser(format!("ratatoskr runner unbench {runner}")),
+        WaitReason::OldProtocol => Class::NeedsUser(format!("drgnx runner upgrade {runner}")),
         // a check that failed runs again by itself every 5 minutes; `runner check` runs it now
         WaitReason::Unproven => match state {
             Some(RunnerState::Unproven { failed: Some(_) }) => {
@@ -1464,6 +1465,7 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::NeedsKeys => "its runner needs keys".into(),
         WaitReason::CloudCap(why) => why.clone(),
         WaitReason::Benched => "its runner is benched".into(),
+        WaitReason::OldProtocol => "its runner speaks an old protocol".into(),
         WaitReason::Unproven => "its runner's health check has not passed yet".into(),
         WaitReason::Mode => "the project's send mode keeps it on this machine".into(),
         WaitReason::Os(Os::Macos) => "needs a Mac runner".into(),
@@ -1808,6 +1810,9 @@ impl Queue {
                 format!("unproven: its health check failed: {why}")
             }
             RunnerState::Ready => "ready".to_string(),
+            RunnerState::OldProtocol { theirs, ours } => {
+                format!("old protocol {theirs} (hub {ours}): drgnx runner upgrade {name}")
+            }
             RunnerState::Benched(why) => r
                 .strikes
                 .text()

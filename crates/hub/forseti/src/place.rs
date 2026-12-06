@@ -28,6 +28,12 @@ pub enum RunnerState {
     },
     Draining,
     Preempting,
+    /// Its `hello-ok` names another runner protocol than the hub's: linked, but offered no job and checked no more
+    /// until `runner upgrade` gives it a bundle of the hub's protocol.
+    OldProtocol {
+        theirs: u32,
+        ours: u32,
+    },
     /// Added, or given a new bundle, and no health check has passed on it yet: offered no job until its canary passes.
     /// FAILED: why its last check failed.
     Unproven {
@@ -231,6 +237,7 @@ fn check(
     let state = match &c.state {
         RunnerState::Ready => None,
         RunnerState::Benched(_) => Some(WaitReason::Benched),
+        RunnerState::OldProtocol { .. } => Some(WaitReason::OldProtocol),
         RunnerState::NeedsLogin(_) => Some(WaitReason::NeedsLogin),
         RunnerState::NeedsKeys => Some(WaitReason::NeedsKeys),
         RunnerState::AwaitingConfirm => Some(WaitReason::AwaitingConfirm),

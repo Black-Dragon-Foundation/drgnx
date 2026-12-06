@@ -426,6 +426,7 @@ impl Front {
             gateway_port: None,
             registrations: None,
             settings: Some(self.settings.current().status()),
+            busy: self.core.agents.busy_ids(),
             recording: crate::recording::status(),
             watch: Some(self.search.watch_status()),
         }

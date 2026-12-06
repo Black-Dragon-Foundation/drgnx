@@ -17,7 +17,12 @@ pub struct Backup {
 /// The snapshot's path for the file at PATH: `<backup_root>/pre-<commit>/<PATH under the backup root's parent>`, else the
 /// last three components of PATH.
 pub(super) fn dest_of(path: &Path, install: &Install) -> PathBuf {
-    let base = install.backup_root.parent();
+    snapshot_path(path, &install.backup_root, install.commit)
+}
+
+/// [`dest_of`] for a commit that is not this binary's: `ratatoskr update` backs up for the build it installs.
+pub fn snapshot_path(path: &Path, backup_root: &Path, commit: &str) -> PathBuf {
+    let base = backup_root.parent();
     let rel: PathBuf = match base.and_then(|b| path.strip_prefix(b).ok()) {
         Some(r) if !r.as_os_str().is_empty() => r.to_path_buf(),
         _ => {
@@ -26,10 +31,7 @@ pub(super) fn dest_of(path: &Path, install: &Install) -> PathBuf {
             parts[start..].iter().collect()
         }
     };
-    install
-        .backup_root
-        .join(format!("pre-{}", install.commit))
-        .join(rel)
+    backup_root.join(format!("pre-{commit}")).join(rel)
 }
 
 fn tmp_of(dest: &Path) -> PathBuf {
@@ -59,7 +61,18 @@ fn fsync(path: &Path) -> Result<()> {
 /// Snapshot the file at PATH, read through CONN, into `<backup_root>/pre-<commit>/<path under the data or state root>`.
 /// A snapshot already there for this commit is kept: one per install.
 pub fn backup(conn: &Connection, s: &Schema, path: &Path, install: &Install) -> Result<Backup> {
-    let dest = dest_of(path, install);
+    backup_at(conn, s, path, &install.backup_root, install.commit)
+}
+
+/// [`backup`] into `<backup_root>/pre-<commit>/…` for any COMMIT (the build an update installs).
+pub fn backup_at(
+    conn: &Connection,
+    s: &Schema,
+    path: &Path,
+    backup_root: &Path,
+    commit: &str,
+) -> Result<Backup> {
+    let dest = snapshot_path(path, backup_root, commit);
     let from = super::policy::number_in(conn, s);
     if let Ok(m) = std::fs::metadata(&dest) {
         return Ok(Backup {

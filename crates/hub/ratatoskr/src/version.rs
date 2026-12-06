@@ -25,6 +25,13 @@ pub fn sqlite() -> String {
     format!("{}.{}.{}", n / 1_000_000, n / 1000 % 1000, n % 1000)
 }
 
+/// The schema number each store file kind has in this build.
+pub fn schemas() -> std::collections::BTreeMap<String, u32> {
+    urdr::schema::all()
+        .map(|s| (s.file.to_string(), s.target()))
+        .collect()
+}
+
 /// `version --json`.
 pub fn json() -> Value {
     json!({
@@ -33,6 +40,8 @@ pub fn json() -> Value {
         "build_id": BUILD_ID,
         "proto": PROTO,
         "records": RECORDS,
+        "runner_proto": sleipnir::proto::PROTO_VERSION,
+        "schemas": schemas(),
         "sqlite": sqlite(),
         "test_hooks": cfg!(feature = "test-hooks"),
     })
@@ -54,6 +63,8 @@ mod tests {
             "build_id",
             "proto",
             "records",
+            "runner_proto",
+            "schemas",
             "sqlite",
             "test_hooks",
         ] {

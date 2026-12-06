@@ -149,6 +149,7 @@ impl Hub {
             hub_boot_id: "a-hub-elsewhere".into(),
             runtime_dir: run,
             bundles,
+            bundle_foreign: None,
             images: Arc::new(Vec::new),
             toolchains: Arc::new(Vec::new),
         });

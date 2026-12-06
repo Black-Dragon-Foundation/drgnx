@@ -109,10 +109,11 @@ pub(crate) fn bundles() -> std::path::PathBuf {
     if let Some(p) = std::env::var_os("DRGNX_RUNNER_BUNDLES") {
         return p.into();
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent()?.parent().map(|d| d.join("bundle")))
-        .unwrap_or_else(|| std::path::PathBuf::from("bundle"))
+    // the link is followed: the install's stable path leads into `versions/<id>/bin/`, so the bundle is the version's
+    std::env::current_exe().map_or_else(
+        |_| std::path::PathBuf::from("bundle"),
+        |e| crate::update::manifest::own_bundle_set(&e).dir,
+    )
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
@@ -194,6 +195,7 @@ mod on {
                 hub_boot_id: boot_id,
                 runtime_dir,
                 bundles: bundles(),
+                bundle_foreign: crate::update::manifest::own_bundle_reason(),
                 images: Arc::new(move || {
                     settings
                         .effective("runners.image", None)

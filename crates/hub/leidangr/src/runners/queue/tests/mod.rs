@@ -2,6 +2,7 @@ use super::*;
 
 mod cross_path;
 mod local_runner;
+mod old_protocol;
 mod pure;
 
 use super::super::transport::{Channel, Channels, LinkError, Login, Transport};
