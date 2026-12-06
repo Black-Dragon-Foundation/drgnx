@@ -465,7 +465,12 @@ impl Inner {
             }
             sync::freeze(&tree, &[], visibility, overlay, &store)
         };
-        freeze().map_err(|e| e.to_string())
+        // one walk at a time: the gate is held while the blocking thread works
+        let _one_at_a_time = self.freezing.lock().await;
+        match crate::clock::blocking(freeze).await {
+            Ok(r) => r.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     /// Job ID's placement as submit takes it from SPEC, of project WHO.

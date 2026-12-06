@@ -199,26 +199,42 @@ pub(crate) async fn green(
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
     let files = FrozenFiles::new(&frozen).map_err(villa_err)?;
-    let at = base_commit(&top, &frozen.commit);
-    let base = sync::show_file(&top, &at, vordr::jobs::FILE).map_err(villa_err)?;
-    let mut presets_base = Vec::new();
-    for n in preset_names(files.listing()) {
-        if let Some(t) =
-            sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml")).map_err(villa_err)?
-        {
-            presets_base.push((n, t));
-        }
+    // every read of the base commit is git: blocking work, on a blocking thread
+    let role = match p.role {
+        Some(CheckRole::Author) => forseti::Role::Author,
+        _ => forseti::Role::Gate,
+    };
+    let (base, presets_base, base_listing) = {
+        let (top, commit, names) = (
+            top.clone(),
+            frozen.commit.clone(),
+            preset_names(files.listing()),
+        );
+        crate::clock::blocking(move || -> villa::Result<_> {
+            let at = base_commit(&top, &commit);
+            let base = sync::show_file(&top, &at, vordr::jobs::FILE)?;
+            let mut presets_base = Vec::new();
+            for n in names {
+                if let Some(t) = sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml"))? {
+                    presets_base.push((n, t));
+                }
+            }
+            let listing = match role {
+                forseti::Role::Author => None,
+                forseti::Role::Gate => Some(sync::tree_listing(&top, &at)?),
+            };
+            Ok((base, presets_base, listing))
+        })
+        .await
     }
+    .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
+    .map_err(villa_err)?;
     let texts = gate_texts(
         files.text(vordr::jobs::FILE),
         base,
         overlay_text,
         presets_base,
     );
-    let role = match p.role {
-        Some(CheckRole::Author) => forseti::Role::Author,
-        _ => forseti::Role::Gate,
-    };
     let found = jobpack::discover(role, &texts)
         .map_err(villa_err)?
         .ok_or_else(|| no_answer("no project file at the base: there is no gate".into()))?;
@@ -238,11 +254,6 @@ pub(crate) async fn green(
         image: None,
     };
     let tree_key = format!("{}:{}", frozen.tree, frozen.input_key);
-    // the keys a gate's fetches have in a check: their `config` is read from the base commit
-    let base_listing = match role {
-        forseti::Role::Author => None,
-        forseti::Role::Gate => Some(sync::tree_listing(&top, &at).map_err(villa_err)?),
-    };
     let now = crate::clock::wall_secs() as u64;
     let planned = graph::graph(
         &found,
@@ -401,8 +412,6 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         .map_err(villa_err)?;
     let files = FrozenFiles::new(&frozen).map_err(villa_err)?;
     // the base's pack is read for an author too: his networked entries are compared with the base's (`jobpack::discover`)
-    let at = base_commit(&top, &frozen.commit);
-    let base = sync::show_file(&top, &at, vordr::jobs::FILE).map_err(villa_err)?;
     // the project's own presets: an author's from the tree, a gate's from the base (a branch cannot loosen its gate
     // through a preset; a preset the base lacks is not read)
     let names = preset_names(files.listing());
@@ -414,14 +423,29 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 .map(|t| (n.clone(), t))
         })
         .collect();
-    let mut presets_base = Vec::new();
-    for n in &names {
-        if let Some(t) =
-            sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml")).map_err(villa_err)?
-        {
-            presets_base.push((n.clone(), t));
-        }
+    // every read of the base commit is git: blocking work, on a blocking thread (a gate's fetch reads its `config`
+    // from the base commit, so a gate lists its tree too)
+    let (at, base, presets_base, base_listing) = {
+        let (top, commit, names) = (top.clone(), frozen.commit.clone(), names);
+        crate::clock::blocking(move || -> villa::Result<_> {
+            let at = base_commit(&top, &commit);
+            let base = sync::show_file(&top, &at, vordr::jobs::FILE)?;
+            let mut presets_base = Vec::new();
+            for n in &names {
+                if let Some(t) = sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml"))? {
+                    presets_base.push((n.clone(), t));
+                }
+            }
+            let listing = match role {
+                forseti::Role::Author => None,
+                forseti::Role::Gate => Some(sync::tree_listing(&top, &at)?),
+            };
+            Ok((at, base, presets_base, listing))
+        })
+        .await
     }
+    .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
+    .map_err(villa_err)?;
     let texts = Texts {
         tree: files.text(vordr::jobs::FILE),
         base,
@@ -451,11 +475,6 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         image: p.image.as_ref().map(|i| i.as_str()),
     };
     let allow = q.allow_list(&who.0, "image");
-    // a gate's fetch reads its `config` from the base commit
-    let base_listing = match role {
-        forseti::Role::Author => None,
-        forseti::Role::Gate => Some(sync::tree_listing(&top, &at).map_err(villa_err)?),
-    };
     // the graph reads the frozen tree and nothing else; no await while it does
     let planned = {
         let facts = TreeFacts {
