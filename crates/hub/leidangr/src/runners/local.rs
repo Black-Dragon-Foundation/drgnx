@@ -45,7 +45,7 @@ pub fn ladder_on(
     limits: &Limits,
     s: &forseti::SizingSettings,
     now: u64,
-) -> (forseti::Ladder, Vec<String>, forseti::Level) {
+) -> (forseti::Ladder, Vec<String>, forseti::StepOut) {
     let jobs: Vec<forseti::LadderJob> = m
         .running
         .iter()
@@ -82,13 +82,13 @@ pub fn ladder_on(
     );
     let ids = out
         .act
-        .into_iter()
+        .iter()
         .filter_map(|(a, _)| match a {
-            forseti::Action::Kill(id) | forseti::Action::Evict(id) => Some(id.0),
+            forseti::Action::Kill(id) | forseti::Action::Evict(id) => Some(id.0.clone()),
             _ => None,
         })
         .collect();
-    (next, ids, out.level)
+    (next, ids, out)
 }
 
 /// The memory ladder's state as `jobs --once` shows it under the machine: its level and how many of our jobs run.
@@ -545,14 +545,14 @@ impl LocalRunner {
         None
     }
 
-    /// The memory ladder's level on this machine now, with RUNNING the queue's jobs here; none when it admits by
-    /// count or the probe can't read it.
+    /// The memory ladder's state on this machine now (what it did last) and what a tick reads of the machine (its
+    /// level and trigger), with RUNNING the queue's jobs here; none when it admits by count or the probe can't read it.
     pub fn ladder_state(
         &self,
         running: &[RunningJob],
         last: LastStart,
         now: u64,
-    ) -> Option<forseti::Level> {
+    ) -> Option<(forseti::Ladder, forseti::StepOut)> {
         #[cfg(target_os = "linux")]
         if let (Admission::Live, Some(p)) = (self.admission, &self.probe) {
             let cores = p.cpus_usable().map(|c| c.len() as u32).unwrap_or(1);
@@ -561,7 +561,8 @@ impl LocalRunner {
             m.running = running.to_vec();
             m.last_start = last.at;
             let state = saman::lock(&self.ladder_state).clone();
-            return Some(ladder_on(&state, &m, &limits, &self.sizing, now).2);
+            let out = ladder_on(&state, &m, &limits, &self.sizing, now).2;
+            return Some((state, out));
         }
         let _only_when_used_elsewhere = (&running, &last, &now);
         None

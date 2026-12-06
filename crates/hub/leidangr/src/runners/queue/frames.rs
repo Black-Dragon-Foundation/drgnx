@@ -1470,14 +1470,15 @@ impl Queue {
             return None;
         }
         let j = st.job(id)?;
-        let basis = st.basis_on(&j.spec, runner.unwrap_or(LOCAL));
+        let machine = runner.unwrap_or(LOCAL);
+        let basis = st.basis_on(&j.spec, j.place.sizing.as_ref(), machine);
         let jobs = result["jobs"].as_u64().unwrap_or(1).max(1) as u32;
         let cap_mib = result["grant"]["mem_cap_mib"].as_u64().unwrap_or(0);
         let want = forseti::grant::need(&basis.estimate, jobs, basis.settings.unit_mib);
         Some(jb::OomRun {
             grant: forseti::OomGrant { cap_mib, jobs },
             want_mib: (want as f64 * basis.settings.cap_margin).ceil() as u64,
-            ceiling_mib: j.spec.mem_mib.max,
+            ceiling_mib: ceiling_mib(j.spec.mem_mib.max, st.machine_mib(machine)),
             mode: basis.settings.oom_rerun,
             max: basis.settings.oom_rerun_max,
         })
@@ -1811,4 +1812,10 @@ struct Ran {
     evidence: jb::Evidence,
     /// For an `oom` attempt: what the re-run rule needs ([`Queue::oom_run`]).
     oom: Option<jb::OomRun>,
+}
+
+/// The most memory an `oom` re-run may ask (design §5.6): the job's own `mem.max`, and no more than the machine gives
+/// jobs when the hub knows that figure (MACHINE_MIB, [`St::machine_mib`]).
+pub(super) fn ceiling_mib(job_max_mib: u64, machine_mib: Option<u64>) -> u64 {
+    machine_mib.map_or(job_max_mib, |m| m.min(job_max_mib))
 }

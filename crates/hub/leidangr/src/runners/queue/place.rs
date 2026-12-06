@@ -865,7 +865,7 @@ impl Queue {
                     let e = expect(c);
                     let running = st.local_running(effs);
                     let exp = st.expected_on(&job.spec, LOCAL);
-                    let basis = st.basis_on(&job.spec, LOCAL);
+                    let basis = st.basis_on(&job.spec, q.place.sizing.as_ref(), LOCAL);
                     match self.local.admit_with(
                         job,
                         eff,
@@ -1073,7 +1073,11 @@ impl Queue {
                 grant_hint: None,
                 // the runner sizes the grant and its start gap from the job's history there
                 expected: Some(st.expected_on(&job.spec, name)).filter(Expected::known),
-                sizing: Some(Box::new(st.basis_on(&job.spec, name))),
+                sizing: Some(Box::new(st.basis_on(
+                    &job.spec,
+                    q.place.sizing.as_ref(),
+                    name,
+                ))),
             });
         }
         Self::put_attempts(st, &id);

@@ -158,6 +158,22 @@ pub fn for_machine(v: &Value, machine: &str) -> villa::Result<SizingSettings> {
     }
 }
 
+/// The settings of MACHINE from the user's table USER, then a project's table PROJECT (its own settings file) for what
+/// makes the rules safer only ([`SizingSettings::only_safer`]): the project's keys are read over the machine's settings,
+/// so a key it leaves out stays, and a key that is less safe is refused. The names of the refused keys come back.
+pub fn resolve(
+    user: &Value,
+    project: Option<&Value>,
+    machine: &str,
+) -> villa::Result<(SizingSettings, Vec<&'static str>)> {
+    let base = for_machine(user, machine)?;
+    let Some(project) = project.filter(|p| !p.is_null()) else {
+        return Ok((base, vec![]));
+    };
+    let asked = from_value(&base, project).map_err(villa::Error::invalid)?;
+    Ok(base.only_safer(&asked))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,6 +208,38 @@ mod tests {
         let e = for_machine(&json!({"cap-margn": 1}), "x").unwrap_err();
         assert!(e.to_string().contains("cap-margn"), "{e}");
         let e = for_machine(&json!({"oom-rerun": "often"}), "x").unwrap_err();
+        assert!(e.to_string().contains("oom-rerun"), "{e}");
+    }
+
+    // [D] pure: a project's table may make the rules safer and never looser than the user's or the machine's own
+    // (design §5.9): a lower `cap-margin`, fewer `cold-runs`, a shorter `settle` and more `probes` are refused by name; a
+    // higher `cap-margin` and more `cold-runs` hold; a key the project leaves out is the machine's
+    #[test]
+    fn a_project_table_cannot_loosen_the_machines() {
+        let user = json!({
+            "cap-margin": 1.3,
+            "machine": {"desktop": {"cap-margin": 1.5, "settle": "30s", "probes": 1}},
+        });
+        // the desktop asks 1.5; the project asks less, and a shorter settle, and more probes: all refused
+        let loose = json!({"cap-margin": 1.2, "settle": "10s", "probes": 4, "cold-runs": 5});
+        let (s, refused) = resolve(&user, Some(&loose), "desktop").unwrap();
+        assert_eq!(s.cap_margin, 1.5, "the machine's own value holds");
+        assert_eq!(s.settle_s, 30);
+        assert_eq!(s.probes, 1);
+        assert_eq!(s.cold_runs, 5, "more cold runs is safer: taken");
+        assert_eq!(refused, ["cap-margin", "settle", "probes"]);
+        // the same table on another machine: the user's 1.3 is the bar
+        let (s, refused) = resolve(&user, Some(&json!({"cap-margin": 1.4})), "laptop").unwrap();
+        assert_eq!(s.cap_margin, 1.4);
+        assert!(refused.is_empty(), "{refused:?}");
+        // no project table, or a null one: the machine's own
+        for none in [None, Some(&Value::Null)] {
+            let (s, refused) = resolve(&user, none, "desktop").unwrap();
+            assert_eq!(s.cap_margin, 1.5);
+            assert!(refused.is_empty());
+        }
+        // a table that does not read is an error naming its key
+        let e = resolve(&user, Some(&json!({"oom-rerun": "often"})), "desktop").unwrap_err();
         assert!(e.to_string().contains("oom-rerun"), "{e}");
     }
 }

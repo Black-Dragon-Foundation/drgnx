@@ -40,6 +40,7 @@ pub mod stage;
 pub mod toolcheck;
 pub mod trigger;
 pub mod warm;
+pub mod why;
 
 #[cfg(test)]
 mod testkit;

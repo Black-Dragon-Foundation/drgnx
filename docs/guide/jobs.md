@@ -121,6 +121,15 @@ for = "10s"
 up-to = "pressure"
 ```
 
+`jobs why J` shows the sizing of a job's key: `estimate: known from this machine: envelope 17000 MiB over the last 3 cold
+runs …` (or `unknown`, `partial`, and a source on another machine or tree-size bucket), the `need` at one job and at the
+`{jobs}` of its last run, the `probe` line while it has no cold run, the `warm mode` with each warm run as a hit or a
+miss, and one `oom re-run` line for each attempt that ended `oom`. Under this machine, `jobs` shows the ladder's trigger
+and its last step (`ladder: pressure by psi-full; last step: evicted a job 10 s ago, settling for 15 s`).
+
+A project's own `.drgnx/settings.toml` may set `jobs.sizing` too, but only to make the rules safer; a lower `cap-margin`,
+for one, is ignored and the hub's log names it.
+
 The signals are `mem-available`, `mem-fall`, `psi-full`, `psi-some` and `app-psi`. A trigger that may evict (`up-to`
 pressure or danger) needs `for` above 0. A key the hub does not know, or a value it cannot read, is named in the
 hub's log and the defaults hold.

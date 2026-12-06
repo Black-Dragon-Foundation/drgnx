@@ -201,6 +201,10 @@ pub struct Placement {
     /// ([`forseti::stage::StageId::arch`]). Placement takes a machine of that arch and no other; none: any.
     #[serde(default)]
     pub arch: Option<String>,
+    /// The project's own `jobs.sizing` table, when its settings set one (job-sizing design §5.9): the queue lets it make
+    /// the rules safer, never looser ([`forseti::SizingSettings::only_safer`]).
+    #[serde(default)]
+    pub sizing: Option<Value>,
 }
 
 /// The argv item that stands for the selector of the rows an attempt runs: the whole item is replaced by the dialect's
@@ -273,6 +277,7 @@ impl Default for Placement {
             pack_overlay: false,
             pack: None,
             arch: None,
+            sizing: None,
         }
     }
 }
@@ -853,7 +858,7 @@ impl St {
     /// Learns from ROW, then keeps it among the rows of its key on its machine that [`forseti::estimate::keep`] keeps
     /// (two sets: the newest warm rows, and the newest cold ones). The `at` of every row it dropped is returned: the
     /// table drops them with the same call ([`Queue::record_run`]).
-    fn learn(&mut self, row: HistRow) -> Vec<u64> {
+    fn learn(&mut self, row: HistRow, settings: &forseti::SizingSettings) -> Vec<u64> {
         let all = self.history_of(&row.key);
         self.learned.observe_run(&row, &all);
         let now = row.at;
@@ -864,7 +869,7 @@ impl St {
             .entry(row.machine.clone())
             .or_default();
         runs.push(row);
-        let keep = forseti::estimate::keep(runs, now, &forseti::SizingSettings::default());
+        let keep = forseti::estimate::keep(runs, now, settings);
         let mut dropped = vec![];
         let mut kept = keep.into_iter();
         runs.retain(|r| {
@@ -1076,24 +1081,50 @@ impl St {
         forseti::expected(&here, &other, 1.0, None)
     }
 
-    /// The sizing settings of MACHINE as the settings say now: the user's table, then the machine's own keys over it.
-    /// A table that does not decode is said once per call in the log and the defaults hold: sizing never stops for a
-    /// typo.
-    fn settings_of(&self, machine: &str) -> forseti::SizingSettings {
-        let Some(read) = self.sizing.as_ref() else {
-            return forseti::SizingSettings::default();
-        };
-        super::sizing_table::for_machine(&read(), machine).unwrap_or_else(|e| {
-            tracing::warn!("runners: {e}; the sizing defaults hold");
-            forseti::SizingSettings::default()
-        })
+    /// What MACHINE gives jobs in all, MiB, as its runner reported at its last `ready`: the room it has for a job now
+    /// and what the jobs the hub placed there hold. None: no runner of that name, or none has reported.
+    fn machine_mib(&self, machine: &str) -> Option<u64> {
+        let ready = self.runners.get(machine)?.ready.as_ref()?;
+        let held: u64 = self
+            .on
+            .values()
+            .filter(|o| o.machine == machine)
+            .map(|o| o.reserve_mib)
+            .sum();
+        Some(
+            u64::try_from(ready.budget.mem_mib)
+                .unwrap_or(0)
+                .saturating_add(held),
+        )
+    }
+
+    /// The sizing settings of MACHINE as the settings say now: the user's table, then the machine's own keys over it,
+    /// then PROJECT's table (the job's project, when it sets one) for what makes the rules safer. A table that does not
+    /// decode is said in the log and the defaults hold: sizing never stops for a typo.
+    fn settings_of(&self, machine: &str, project: Option<&Value>) -> forseti::SizingSettings {
+        let user = self.sizing.as_ref().map_or(Value::Null, |read| read());
+        match super::sizing_table::resolve(&user, project, machine) {
+            Ok((s, refused)) => {
+                if !refused.is_empty() {
+                    tracing::warn!(
+                        "runners: a project's jobs.sizing may only make the rules safer; ignored: {}",
+                        refused.join(", ")
+                    );
+                }
+                s
+            }
+            Err(e) => {
+                tracing::warn!("runners: {e}; the sizing defaults hold");
+                forseti::SizingSettings::default()
+            }
+        }
     }
 
     /// What the hub knows of SPEC's key for its sizing on MACHINE ([`forseti::Basis`]): the estimate from the key's rows
     /// there (the other machines' rows when there are none), the warm mode, and the key's settings. A pure read of
     /// the history: nothing is kept.
-    fn basis_on(&self, spec: &JobSpec, machine: &str) -> forseti::Basis {
-        let settings = self.settings_of(machine);
+    fn basis_on(&self, spec: &JobSpec, project: Option<&Value>, machine: &str) -> forseti::Basis {
+        let settings = self.settings_of(machine, project);
         let (here, elsewhere): (Vec<HistRow>, Vec<HistRow>) = self
             .history_of(&forseti::history_key(spec))
             .into_iter()
@@ -2508,7 +2539,8 @@ impl Queue {
             }),
         );
         // the row and the prune of its key on its machine are one write: the table keeps what the list keeps
-        let dropped = st.learn(row);
+        let settings = st.settings_of(&machine, None);
+        let dropped = st.learn(row, &settings);
         self.persist(Box::new(move |c| {
             c.execute(
                 "insert into rq_history(key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib) \
@@ -2565,7 +2597,8 @@ impl Queue {
                 .record(r.attempt, &r.row, &r.verdict, &r.machine);
         }
         for h in k.history {
-            st.learn(h);
+            let settings = st.settings_of(&h.machine, None);
+            st.learn(h, &settings);
         }
         for (sid, machine) in k.prefs {
             st.prefs.insert(sid, Machine::parse(Some(&machine)));

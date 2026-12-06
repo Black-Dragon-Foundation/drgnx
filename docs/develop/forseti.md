@@ -238,7 +238,23 @@ a timer or a count of runs.
   `OomRerunsUsed` when the mode's count is used. The job store carries it out (`Event::Oom`, `Requeue::Oom`,
   `Job::oom_grants`): its own counter, apart from `Job::attempt`.
 - **The settings** are `sizing::SizingSettings` (`jobs.sizing.*`), with `only_safer` for a repository's file. The
-  triggers are `trigger::Triggers`.
+  triggers are `trigger::Triggers`. The hub reads the user's table (and the machine's keys under it) and puts the
+  project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: a higher `cap-margin` or
+  `oom-bump`, more `cold-runs`, a longer `settle` and fewer `probes` hold; any other change is refused by name in the
+  hub's log (`leidangr::runners::sizing_table::resolve`).
+- **A job with no history is a probe** (decided with the design's accepted doubts): a heavy job whose key has no cold row
+  reserves its whole cap, not `mem_min`, and waits until the budget holds it. A job below the heavy bar (a light one)
+  reserves its `mem_max`. Both cost room until one cold run is in the history; the alternative, a small first reservation,
+  made the first run of a build end `oom` at a cap taught to nobody.
+- **Paused jobs resume at once when a `serve` starts**: an attempt whose `disturbed` mark says `paused` (an earlier
+  `serve` left it frozen) is unpaused at the start, not one per calm tick: a frozen job never waits for a ladder that
+  is gone. The one-per-tick resume is for jobs this `serve` paused.
+- **The `oom` ceiling** is the job's `mem.max`, and no more than what the machine gives jobs when its runner has
+  reported (`St::machine_mib`: the room of its last `ready` and what the hub's jobs hold there); with no figure it is
+  `mem.max`.
+- **`why`** (`forseti::why`) words the sizing for `jobs why`: the estimate's state and source, the need at one job and
+  at the run's `{jobs}`, the grant and why, the probe slot, the warm mode with its record (each prediction a hit or a
+  miss), the ladder's trigger and last step (in the machine block), and each `oom` attempt with its end.
 - **The jobserver** (`jobserver::tokens(&PoolInput)`): the smaller of the CPU and the memory the machine can give the
   pool, where the memory counts the biggest unit peaks (`PoolInput::units`), less the cores a waiting P1-P2 job needs, at
   least 1. `sleipnir` keeps the fifo (`Derived::jobserver` jobs take part).
