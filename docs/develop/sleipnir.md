@@ -652,13 +652,14 @@ Every job gets `GIT_NO_LAZY_FETCH=1`.
 
 ### The jobserver and IO as budgets (`linux::jobserver`, `linux::io`)
 
-A job's parallelism is sized twice: once at its start (`{jobs}` = `forseti::admit::jobs_for(cores, cap_mib, unit_mib)`,
-the smaller of the cores and the cap over the pack's `unit_mib`, 1024 by default), and while it runs by the machine's
+A job's parallelism is sized twice: once at its start (`{jobs}` is the largest `n` whose need at `n` units fits the
+room, from the job's history: `forseti::grant::size_for`, run on the runner's own machine from the offer's `sizing`
+basis; `Attempt::jobs` expands `{jobs}`, and `result.json` carries it back as `jobs`), and while it runs by the machine's
 jobserver. The jobserver is one fifo (`<root>/jobserver/pool`) that a job whose pack says `jobserver` gets mounted at
 `/jobserver`, with `MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). On every `ready`
-`serve` sizes the pool with `forseti::jobserver::tokens`: the smaller of the CPU and the memory over `unit_mib` that the
-machine can give the pool (its budget plus what the pool's jobs hold), less the cores a refused P1-P2 offer needs, at
-least 1. A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
+`serve` sizes the pool with `forseti::jobserver::tokens`: the smaller of the CPU and the memory that the machine can
+give the pool (its budget plus what the pool's jobs hold; each token counts the next biggest unit peak of the pool's
+jobs, `PoolInput::units`, else `unit_mib`), less the cores a refused P1-P2 offer needs, at least 1. A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
 return them, so no work is killed. `tests/jobserver_cargo.rs` runs a real build against a pool that grows mid-build.
 The tokens that exist are written beside the fifo (`pool.total`) at every change. A `serve` started again while jobs
 of the one before still run (`Pool::open(dir, alive)`) drains the fifo and counts the recorded total less what it
@@ -1075,10 +1076,16 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   would climb to a repository above it. `serve` refuses to start otherwise, naming the work tree.
 - **An island needs cpuset.** `Probe::island_cpuset` reads the manager's `cgroup.controllers`; without `cpuset`
   `serve` refuses `--island` and says to add it to `Delegate=` (never a timing job on the whole machine).
-- **The ladder pauses, then resumes one job per tick.** A paused job goes on after 3 calm ticks in a row (the ladder
-  at Normal and memory pressure under half its limit, `forseti::calm`), the oldest pause first (`forseti::Resume`).
-  Everything paused also resumes when `serve` starts (an attempt whose `disturbed` file says `paused`) and when it
-  stops (`Drop`).
+- **The ladder takes one step, then settles.** `serve::ladder_link` reads the machine each tick (`MemAvailable`, its fall,
+  the PSI files, the user's apps) and calls `forseti::ladder::step` with the jobs it runs; it keeps the `Ladder`
+  state (the level, the held facts, the settle) in `Serve`. The level state applies at once (no admissions at tight and
+  above; the pool at its floor at pressure and above); then one pause or one eviction (a workstation: one kill), and
+  the next step only after the settle. A trigger and its settle are settings per machine (`jobs.sizing.*`).
+  An evicted job above its reservation leaves a censored row, so its next attempt reserves more.
+- **The ladder resumes one job per tick.** A paused job goes on after 3 calm ticks in a row (the ladder at Normal and
+  memory pressure under half its limit, `forseti::calm`), the oldest pause first (`forseti::Resume`). Everything paused
+  also resumes when `serve` starts (an attempt whose `disturbed` file says `paused`; a job found paused is the ladder's
+  again) and when it stops (`Drop`).
 - **`tmp = "disk"`** (a scheduling-only stage field) mounts the attempt's own `tmp` folder at `/tmp` (`rw,Z`) in place
   of the memory tmpfs. **`host` stages** run with no container (`Plan::Host`: argv, env and cwd expanded with the
   host's paths), in their own scope under the same guard; the hub places them only on `mine` runners whose project
