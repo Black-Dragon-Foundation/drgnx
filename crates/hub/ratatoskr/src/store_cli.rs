@@ -18,18 +18,26 @@ pub enum StoreCommand {
         file: PathBuf,
         yes: bool,
     },
+    /// `plan [--json]`: what each store file would do at this binary's numbers; writes nothing.
+    Plan { json: bool },
+    /// `apply [--accept-loss] [--json]`: open every store file as the update does (the update's step; no hub may run).
+    Apply { accept_loss: bool, json: bool },
 }
 
-/// `reset NAME [--yes]` or `restore NAME FILE [--yes]`.
+/// `reset NAME [--yes]`, `restore NAME FILE [--yes]`, `plan [--json]` or `apply [--accept-loss] [--json]`.
 pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand> {
     let mut words = Vec::new();
     let mut yes = false;
+    let mut json = false;
+    let mut accept_loss = false;
     for a in args {
         let a = a
             .into_string()
             .map_err(|_| villa::Error::invalid("store: an argument is not text"))?;
         match a.as_str() {
             "--yes" => yes = true,
+            "--json" => json = true,
+            "--accept-loss" => accept_loss = true,
             w if w.starts_with("--") => {
                 return Err(villa::Error::invalid(format!("store: unknown option {w}")));
             }
@@ -43,6 +51,8 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
         words.next(),
         words.next(),
     ) {
+        (Some("plan"), None, None, None) => Ok(StoreCommand::Plan { json }),
+        (Some("apply"), None, None, None) => Ok(StoreCommand::Apply { accept_loss, json }),
         (Some("reset"), Some(name), None, None) => Ok(StoreCommand::Reset { name, yes }),
         (Some("restore"), Some(name), Some(file), None) => Ok(StoreCommand::Restore {
             name,
@@ -50,7 +60,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
             yes,
         }),
         _ => Err(villa::Error::invalid(
-            "store takes `reset NAME [--yes]` or `restore NAME FILE [--yes]`",
+            "store takes `reset NAME [--yes]`, `restore NAME FILE [--yes]`, `plan [--json]` or `apply [--accept-loss] [--json]`",
         )),
     }
 }
@@ -105,6 +115,10 @@ fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
 pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
     let (name, yes) = match command {
         StoreCommand::Reset { name, yes } | StoreCommand::Restore { name, yes, .. } => (name, *yes),
+        StoreCommand::Plan { json } => return crate::update::plan::run_plan(env, *json),
+        StoreCommand::Apply { accept_loss, json } => {
+            return crate::update::plan::run_apply(env, *accept_loss, *json);
+        }
     };
     let (schema, path) = match locate(env, name) {
         Ok(found) => found,
@@ -168,6 +182,10 @@ pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
                 }
                 Err(e) => failed(&format!("{name}: {e}")),
             }
+        }
+        // answered before the file kind is looked up
+        StoreCommand::Plan { .. } | StoreCommand::Apply { .. } => {
+            failed("plan and apply name no file")
         }
     }
 }
@@ -235,6 +253,22 @@ mod tests {
         for bad in [&["reset"][..], &["restore", "work.db"], &["wipe", "x"], &[]] {
             assert!(words(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn plan_and_apply_parse_with_their_flags() {
+        assert_eq!(
+            words(&["plan", "--json"]).unwrap(),
+            StoreCommand::Plan { json: true }
+        );
+        assert_eq!(
+            words(&["apply", "--accept-loss"]).unwrap(),
+            StoreCommand::Apply {
+                accept_loss: true,
+                json: false
+            }
+        );
+        assert!(words(&["plan", "work.db"]).is_err());
     }
 
     #[test]
