@@ -2,7 +2,8 @@
 # `ratatoskr agents run --profile P --script test/recordings/turns/standard.toml`
 profile = "kimi"
 cwd = "."
-role = "chat"
+# a chat never allows a code edit; a worker asks (the matrix cell code.edit of the worker column must be `ask`)
+role = "worker"
 
 [limits]
 turn_s = 240
