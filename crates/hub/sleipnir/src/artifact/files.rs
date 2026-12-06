@@ -12,9 +12,65 @@ use std::path::{Path, PathBuf};
 use gleipnir::net::host::{AllowEntry, parse_allow, parse_target};
 use sha2::{Digest, Sha256};
 
-/// What downloads a URL's bytes.
+/// What downloads a URL: its body, a piece at a time, into SINK (a file is never held whole in memory).
 pub trait Get {
-    fn get(&self, url: &str) -> villa::Result<Vec<u8>>;
+    fn get(&self, url: &str, sink: &mut dyn std::io::Write) -> villa::Result<()>;
+}
+
+/// The files download over HTTP through the job's proxy (`http://host:port`, a CONNECT tunnel for each URL, redirects
+/// followed up to [`REDIRECTS`]; each host it leads to is the proxy's to allow or refuse). It runs the client on a
+/// runtime of its own, so it is called from a thread that is in none.
+pub struct ProxyGet {
+    client: bifrost::upstream::Upstream,
+    runtime: saman::Executor,
+}
+
+/// The most redirects one download follows.
+pub const REDIRECTS: u8 = 5;
+
+impl ProxyGet {
+    /// A getter through the proxy at PROXY (`http://host:port`).
+    pub fn new(proxy: &str) -> villa::Result<ProxyGet> {
+        let client =
+            bifrost::upstream::Upstream::through(bifrost::upstream::UpstreamOpts::default(), proxy)
+                .map_err(|e| villa::Error::unavailable(format!("the http client: {e}")))?;
+        let runtime = saman::Executor::new(1)
+            .map_err(|e| villa::Error::unavailable(format!("the http client's runtime: {e}")))?;
+        Ok(ProxyGet { client, runtime })
+    }
+}
+
+impl Get for ProxyGet {
+    fn get(&self, url: &str, sink: &mut dyn std::io::Write) -> villa::Result<()> {
+        let client = &self.client;
+        self.runtime
+            .block_on(async {
+                client
+                    .download(url, REDIRECTS, &mut |piece| sink.write_all(piece))
+                    .await
+            })
+            .map_err(|e| villa::Error::unavailable(format!("{url}: {e}")))
+    }
+}
+
+/// A file being written: every byte goes to the file and into the sum.
+struct Summing {
+    file: std::fs::File,
+    sum: Sha256,
+    bytes: u64,
+}
+
+impl std::io::Write for Summing {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(buf)?;
+        self.sum.update(&buf[..n]);
+        self.bytes += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 /// What a download made: each file's name and size.
@@ -58,8 +114,23 @@ pub fn fetch(
     let mut parts: Vec<(PathBuf, PathBuf, u64)> = vec![];
     let made = (|| -> villa::Result<()> {
         for l in &lines {
-            let bytes = get.get(&l.url)?;
-            let sum: String = Sha256::digest(&bytes)
+            let part = out.join(format!(".{}.part", l.name));
+            remove(&part);
+            let file = eitri::fs::append(&part, true)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())))?;
+            // listed before it is written, so that a failure removes it
+            parts.push((part.clone(), out.join(&l.name), 0));
+            let mut w = Summing {
+                file,
+                sum: Sha256::new(),
+                bytes: 0,
+            };
+            get.get(&l.url, &mut w)?;
+            std::io::Write::flush(&mut w)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())))?;
+            let sum: String = w
+                .sum
+                .finalize()
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
@@ -69,10 +140,9 @@ pub fn fetch(
                     l.name, l.url, l.sha256
                 )));
             }
-            let part = out.join(format!(".{}.part", l.name));
-            eitri::fs::write(&part, &bytes)
-                .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())))?;
-            parts.push((part, out.join(&l.name), bytes.len() as u64));
+            if let Some(last) = parts.last_mut() {
+                last.2 = w.bytes;
+            }
         }
         Ok(())
     })();
@@ -200,12 +270,14 @@ mod tests {
     }
 
     impl Get for Fake {
-        fn get(&self, url: &str) -> villa::Result<Vec<u8>> {
+        fn get(&self, url: &str, sink: &mut dyn std::io::Write) -> villa::Result<()> {
             self.asked.set(self.asked.get() + 1);
-            self.bodies
+            let body = self
+                .bodies
                 .get(url)
-                .cloned()
-                .ok_or_else(|| villa::Error::not_found(format!("{url}: no such file")))
+                .ok_or_else(|| villa::Error::not_found(format!("{url}: no such file")))?;
+            sink.write_all(body)
+                .map_err(|e| villa::Error::io(e.to_string()))
         }
     }
 
@@ -274,5 +346,85 @@ mod tests {
         let sub = vec!["*.example.org:443".to_string()];
         let ok = fetch(&format!("{URL} {}\n", sha(b"a")), t.path(), &sub, &fake);
         assert!(ok.is_ok(), "{ok:?}");
+    }
+
+    /// [D] a local proxy: the real getter asks it for a CONNECT to the URL's host and reads the file through the tunnel; a
+    /// redirect to a second host is a second CONNECT, and the sum of what arrives is checked.
+    #[test]
+    fn the_getter_goes_through_the_proxy_and_follows_a_redirect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let body = b"tool bytes through a tunnel";
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let server = saman::Executor::new(1).unwrap();
+        let log = seen.clone();
+        let port = server.block_on(async move {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            saman::spawn("files-test-proxy", async move {
+                loop {
+                    let Ok((mut s, _)) = l.accept().await else {
+                        return;
+                    };
+                    let log = log.clone();
+                    saman::spawn("files-test-tunnel", async move {
+                        async fn head(s: &mut tokio::net::TcpStream) -> String {
+                            let mut buf = Vec::new();
+                            let mut b = [0u8; 512];
+                            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                let n = s.read(&mut b).await.unwrap_or(0);
+                                if n == 0 {
+                                    break;
+                                }
+                                buf.extend_from_slice(&b[..n]);
+                            }
+                            String::from_utf8_lossy(&buf).into_owned()
+                        }
+                        let connect = head(&mut s).await;
+                        let target = connect.split_whitespace().nth(1).unwrap_or("").to_string();
+                        saman::lock(&log).push(format!("CONNECT {target}"));
+                        drop(
+                            s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                                .await,
+                        );
+                        let request = head(&mut s).await;
+                        let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                        let answer = match (target.as_str(), path.as_str()) {
+                            ("dl.example.test:80", "/old") => {
+                                b"HTTP/1.1 302 Found\r\nLocation: http://cdn.example.test/new\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                            }
+                            ("cdn.example.test:80", "/new") => {
+                                let mut a = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    27
+                                )
+                                .into_bytes();
+                                a.extend_from_slice(b"tool bytes through a tunnel");
+                                a
+                            }
+                            _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                        };
+                        drop(s.write_all(&answer).await);
+                    })
+                    .detach("a test tunnel ends with its connection");
+                }
+            })
+            .detach("a test proxy ends with its runtime");
+            port
+        });
+        let t = tempfile::tempdir().unwrap();
+        let get = ProxyGet::new(&format!("http://127.0.0.1:{port}")).unwrap();
+        let list = format!("http://dl.example.test/old {} tool.bin\n", sha(body));
+        let r = fetch(&list, t.path(), &["dl.example.test:80".to_string()], &get).unwrap();
+        assert_eq!(r.files, [("tool.bin".to_string(), body.len() as u64)]);
+        assert_eq!(std::fs::read(t.path().join("tool.bin")).unwrap(), body);
+        assert_eq!(
+            *saman::lock(&seen),
+            ["CONNECT dl.example.test:80", "CONNECT cdn.example.test:80"]
+        );
+        // a body that is not the listed file fails, whatever the tunnel said
+        let bad = format!("http://dl.example.test/old {} other.bin\n", sha(b"else"));
+        let r = fetch(&bad, t.path(), &["dl.example.test:80".to_string()], &get);
+        assert!(r.is_err(), "a wrong sum passed through the proxy");
+        assert!(!t.path().join("other.bin").exists());
     }
 }
