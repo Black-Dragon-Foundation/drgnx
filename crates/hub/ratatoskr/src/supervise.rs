@@ -517,6 +517,13 @@ fn log_reason(env: &Env) -> Option<(String, PathBuf)> {
     reason.map(|r| (r, file))
 }
 
+/// The path a supervisor starts the hub at: a hub of the install runs at its stable path (`bin/ratatoskr`, through
+/// `current`), so a supervisor that restarts it after a swap of `current` starts the new build, not the folder of the old
+/// one. EXE is the running binary as resolved; any other binary (a development build) keeps its own path.
+pub fn unit_exe(env: &Env, exe: &Path) -> PathBuf {
+    crate::idle::watch_target(exe, &paths::data_dir(env))
+}
+
 /// `ensure`: the exit code (0 running, 1 not started, 3 a Lisp hub serves).
 pub fn ensure(env: &Env, timeout: Duration) -> i32 {
     ensure_say(env, timeout, true)
@@ -567,7 +574,8 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
             return 1;
         }
     };
-    let mut child = match start(env, &socket, exe, deadline) {
+    let exe = unit_exe(env, exe);
+    let mut child = match start(env, &socket, &exe, deadline) {
         Ok(c) => c,
         Err(e) => {
             annall::err_line(&format!("ratatoskr ensure: cannot start a hub: {e}"));

@@ -79,6 +79,13 @@ const fn schema(
 static AT_1: Schema = schema("t.db", 1, &[], Class::Source);
 /// `t.db` at 2: one step forward from 1.
 static AT_2: Schema = schema("t.db", 1, &TO_2, Class::Source);
+static BAD_STEP: [SchemaStep; 1] = [SchemaStep {
+    to: 2,
+    up: Up::Sql("alter table nosuch add column b integer;"),
+    foreign_keys_off: false,
+}];
+/// `t.db` at 2 whose one step cannot run.
+static FAILS: Schema = schema("t.db", 1, &BAD_STEP, Class::Source);
 /// `t.db` at 2 with nothing older known: a file at 1 is too old, and a source store cannot be rebuilt unasked.
 static TOO_OLD: Schema = schema("t.db", 2, &[], Class::Source);
 
@@ -259,7 +266,8 @@ impl Host for Fake {
     }
 
     fn apply(&self, _: &Path, accept_loss: bool) -> villa::Result<Vec<Applied>> {
-        self.note("apply");
+        // which install is current while the new build migrates the stores
+        self.note(format!("apply current={:?}", self.layout.current_id()));
         let commit = leak(self.staged.borrow().clone());
         plan::apply_with(&self.env, &self.schemas.borrow(), commit, accept_loss)
     }
@@ -592,6 +600,42 @@ fn every_step_before_stop_leaves_the_install_unchanged() {
     }
 }
 
+#[test]
+fn store_apply_runs_before_the_swap() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, _) = installed_twice(d.path());
+    // the second update migrated the stores while the first build was still current
+    let applies: Vec<String> = fake
+        .called()
+        .into_iter()
+        .filter(|c| c.starts_with("apply"))
+        .collect();
+    assert_eq!(
+        applies.last().map(String::as_str),
+        Some(format!("apply current=Some({:?})", version_id("c1", "b-c1")).as_str()),
+        "{applies:?}"
+    );
+}
+
+#[test]
+fn a_failed_step_keeps_the_old_store_and_the_old_install() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    assert!(matches!(
+        fake.update(&fake.from(&build(d.path(), "c1"))),
+        UpdateEnd::Done { .. }
+    ));
+    *fake.schemas.borrow_mut() = vec![&FAILS];
+    let file = old_file(&fake.env);
+    match fake.update(&fake.from(&build(d.path(), "c2"))) {
+        UpdateEnd::Refused { at, code, why } => assert_eq!((at, code), (Step::Backup, 5), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fake.current_commit(), "c1", "the old build is current");
+    assert!(fake.running.get(), "and its hub runs again");
+    assert_eq!(look(&file), (Some(1), 1), "the store is as it was");
+}
+
 // ---- update --back
 
 /// An install at c1, then updated to c2 (which migrates `t.db` from 1 to 2).
@@ -861,11 +905,53 @@ fn bundles_follows_a_symlinked_current() {
     eitri::fs::write(layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
     swap(&layout, "v1").unwrap();
     // the stable path is a link through `current`: the bundle is the version's, not one beside the link
-    let found = manifest::bundle_beside(&layout.stable());
+    let found = manifest::bundle_set(&layout.stable(), "c1", 2).dir;
     assert_eq!(
         found,
         std::fs::canonicalize(layout.version("v1").join("bundle")).unwrap()
     );
+}
+
+#[test]
+fn a_bundle_of_another_build_is_foreign_to_the_hub() {
+    let d = tempfile::tempdir().unwrap();
+    let layout = Layout::new(&d.path().join("data"));
+    // the version `current` names was built at c1 (a manifest beside its bin and bundle)
+    let built = build(d.path(), "c1");
+    std::fs::create_dir_all(layout.versions()).unwrap();
+    eitri::fs::rename(&built, layout.version("v1")).unwrap();
+    swap(&layout, "v1").unwrap();
+    let proto = Manifest::read(&layout.version("v1")).unwrap().runner_proto;
+    // the hub that runs c1 has its own bundle; one that runs c2, or another runner protocol, has not
+    assert_eq!(
+        manifest::bundle_set(&layout.stable(), "c1", proto).foreign,
+        None
+    );
+    for (commit, proto) in [("c2", proto), ("c1", proto + 1)] {
+        let why = manifest::bundle_set(&layout.stable(), commit, proto)
+            .foreign
+            .unwrap_or_default();
+        assert!(
+            why.contains("run ratatoskr update"),
+            "{commit} {proto}: {why}"
+        );
+    }
+}
+
+#[test]
+fn a_hub_started_by_ensure_runs_the_stable_path() {
+    let d = tempfile::tempdir().unwrap();
+    let env = env_in(d.path());
+    let layout = Layout::new(&paths::data_dir(&env));
+    std::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
+    eitri::fs::write(layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
+    swap(&layout, "v1").unwrap();
+    // the supervisor's unit names the stable path, so a swap of `current` is what its restart starts
+    let exe = std::fs::canonicalize(layout.stable()).unwrap();
+    assert_eq!(ratatoskr::supervise::unit_exe(&env, &exe), layout.stable());
+    // a binary outside the install keeps its own path
+    let dev = d.path().join("target/ratatoskr");
+    assert_eq!(ratatoskr::supervise::unit_exe(&env, &dev), dev);
 }
 
 #[test]

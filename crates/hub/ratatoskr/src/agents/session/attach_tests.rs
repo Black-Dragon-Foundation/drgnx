@@ -295,6 +295,31 @@ fn the_queue_is_kept_in_the_sessions_row() {
     })
 }
 
+/// `status` names the busy sessions (`ratatoskr update` waits on them and names them when it gives up).
+#[test]
+fn the_status_names_the_busy_sessions() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let p: runstav::methods::agents::StartParams =
+            serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
+        let sid = fx
+            .front
+            .core
+            .agents
+            .start(&fx.front, p, &crate::runner::user())
+            .await
+            .expect("a session")
+            .id;
+        let s = fx.front.core.agents.find_process(&sid).unwrap();
+        s.steps_written().await;
+        assert!(fx.front.status().busy.is_empty(), "an idle session");
+        s.flow.sent.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(fx.front.status().busy, vec![sid.clone()]);
+        s.flow.written.send_modify(|w| *w += 1);
+        assert!(fx.front.status().busy.is_empty(), "written: idle again");
+    })
+}
+
 /// A turn counts as busy until its last step is written: restart-when-idle asks [`Agents::busy_count`], and a restart that
 /// began while the step writer still held a closed step lost its anchors ("the store is closed").  A step handed to the
 /// writer and not yet written (`sent` ahead of `written`) is busy; once the row is written the session is idle again.

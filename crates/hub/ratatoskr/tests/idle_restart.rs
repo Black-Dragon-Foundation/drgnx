@@ -1,7 +1,7 @@
 //! The idle watch and an update's swap of `current`: the hub runs `versions/<id>/bin/ratatoskr`, a file no swap changes,
 //! so the watch takes the install's stable path, whose target the swap moves.
 
-use ratatoskr::idle::{ExeWatch, watch_path};
+use ratatoskr::idle::{ExeWatch, watch_path, watch_target};
 use ratatoskr::update::swap::{Layout, swap};
 
 fn version(layout: &Layout, id: &str) {
@@ -39,6 +39,20 @@ fn a_swap_of_current_is_seen_by_the_watch() {
     // the resolved path alone would have missed it: that file is the old version's and did not change
     let alone = ExeWatch::new(&exe).unwrap();
     assert!(!alone.changed());
+}
+
+#[test]
+fn the_watch_target_is_the_stable_path_of_the_data_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+    let layout = Layout::new(&data);
+    version(&layout, "v1");
+    swap(&layout, "v1").unwrap();
+    // what the running hub knows: its resolved executable and its data folder
+    let exe = std::fs::canonicalize(layout.stable()).unwrap();
+    assert_eq!(watch_target(&exe, &data), layout.stable());
+    let dev = d.path().join("target/debug/ratatoskr");
+    assert_eq!(watch_target(&dev, &data), dev);
 }
 
 #[test]

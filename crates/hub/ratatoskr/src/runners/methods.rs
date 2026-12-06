@@ -112,7 +112,7 @@ pub(crate) fn bundles() -> std::path::PathBuf {
     // the link is followed: the install's stable path leads into `versions/<id>/bin/`, so the bundle is the version's
     std::env::current_exe().map_or_else(
         |_| std::path::PathBuf::from("bundle"),
-        |e| crate::update::manifest::bundle_beside(&e),
+        |e| crate::update::manifest::own_bundle_set(&e).dir,
     )
 }
 

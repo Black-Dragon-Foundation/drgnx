@@ -161,15 +161,30 @@ pub fn foreign_reason(
     None
 }
 
+/// What the runners' registry is given for the hub that runs the binary EXE (build COMMIT, runner protocol
+/// RUNNER_PROTO): where its bundle is, and why that bundle is not its own (none when it is, or there is no manifest).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundleSet {
+    pub dir: PathBuf,
+    pub foreign: Option<String>,
+}
+
+pub fn bundle_set(exe: &Path, commit: &str, runner_proto: u32) -> BundleSet {
+    let dir = bundle_beside(exe);
+    let manifest = dir.parent().and_then(|d| Manifest::read(d).ok());
+    BundleSet {
+        foreign: foreign_reason(manifest.as_ref(), commit, runner_proto),
+        dir,
+    }
+}
+
+/// [`bundle_set`] for this process.
+pub fn own_bundle_set(exe: &Path) -> BundleSet {
+    bundle_set(exe, crate::version::COMMIT, sleipnir::proto::PROTO_VERSION)
+}
+
 /// [`foreign_reason`] for this process: the manifest beside the running binary.
 pub fn own_bundle_reason() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
-    let bundle = bundle_beside(&exe);
-    let dir = bundle.parent()?;
-    let manifest = Manifest::read(dir).ok();
-    foreign_reason(
-        manifest.as_ref(),
-        crate::version::COMMIT,
-        sleipnir::proto::PROTO_VERSION,
-    )
+    own_bundle_set(&exe).foreign
 }

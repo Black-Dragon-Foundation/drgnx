@@ -273,16 +273,26 @@ pub fn watch_path(exe: &Path, stable: &Path) -> PathBuf {
     }
 }
 
+/// The install's stable path in the data folder DATA: `bin/ratatoskr`, the link through `current`.
+pub fn stable_path(data: &Path) -> PathBuf {
+    data.join("bin").join("ratatoskr")
+}
+
+/// What the idle watch of the hub that runs EXE (resolved at start) looks at, with its data folder DATA.
+pub fn watch_target(exe: &Path, data: &Path) -> PathBuf {
+    watch_path(exe, &stable_path(data))
+}
+
 /// The task: every TICK, look; send the notice; ask the front for a restart when idle.  Ends when it has.
 pub async fn run(front: Arc<Front>, tick: Duration) {
     let Some(path) = start_exe() else {
         tracing::warn!("no resolved executable path: restart-when-idle is off");
         return;
     };
-    let stable = runstav::paths::data_dir(&runstav::paths::Env::process())
-        .join("bin")
-        .join("ratatoskr");
-    let path = watch_path(path, &stable);
+    let path = watch_target(
+        path,
+        &runstav::paths::data_dir(&runstav::paths::Env::process()),
+    );
     let watch = match ExeWatch::new(&path) {
         Ok(w) => w,
         Err(e) => {
