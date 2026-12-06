@@ -390,7 +390,9 @@ impl Store {
                 None => left.push(n.0.clone()),
             }
         }
-        job.attempt = 0;
+        // a job id is content-keyed: the same job submitted again is the same id, and a runner keeps the folder of each
+        // attempt it ran, so the number only goes up (an offer of attempt 1 again was refused there)
+        job.attempt = self.get(&job.id).map_or(0, |j| j.attempt);
         job.submitted = ctx.now;
         job.input = inputs.map(|f| f.input_key.clone());
         let mut fx = vec![];
@@ -462,7 +464,7 @@ impl Store {
             &id,
             Event::Placed {
                 site: super::phase::Site::Local,
-                attempt: 1,
+                attempt: self.get(&id).map_or(0, |j| j.attempt) + 1,
                 room: None,
             },
             ctx,
@@ -488,7 +490,7 @@ impl Store {
             &id,
             Event::Placed {
                 site: super::phase::Site::Runner(runner.into()),
-                attempt: 1,
+                attempt: self.get(&id).map_or(0, |j| j.attempt) + 1,
                 room: None,
             },
             ctx,
@@ -507,7 +509,7 @@ impl Store {
         }
         let at = end.at;
         let fx = vec![(job.id.clone(), Effect::Ended(end.verdict.clone()))];
-        job.attempt = 0;
+        job.attempt = self.get(&job.id).map_or(0, |j| j.attempt);
         job.submitted = at;
         job.phase = Phase::Ended(end);
         let tx = self.c.unchecked_transaction().map_err(db)?;

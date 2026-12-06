@@ -249,6 +249,32 @@ not count) and none with a closed step still to be written (`Session::steps_pend
 row not yet in the `step` table), so a busy hub is never restarted and a restart never loses a turn's last anchors. A
 shutdown the user starts is unchanged: it does not wait.
 
+### Debug: the hub's own state (`ratatoskr debug stacks`)
+
+A hub that has stopped answering cannot say why through its socket, so it can write its state on request.
+`ratatoskr debug stacks` finds the hub's pid (the lock holder), checks its start time, and sends it `SIGUSR2` (a pidfd
+on Linux, so the pid cannot be another process by then). The hub handles the signal on a thread of its own (`hub-stacks`,
+`ratatoskr::stacks`) that reads a self-pipe, so the dump never waits for the socket, the accept loop or the runtime. The
+dump is one text file, `stacks-<time>.txt` in the hub's log folder, written atomically through `eitri`; the command
+waits 15 s for a new file and prints its path. Each part runs on a thread of its own with a shared 2 s limit: a part
+that does not answer is named ("no answer within N ms"), and the other parts are written. Parts:
+- every thread of the process (`/proc/self/task`: name, state, kernel wait channel);
+- the accept loop: the time of the last accept and the connections being served;
+- the runners queue's lock: whether it is free, which thread holds it and for how long (a 500 ms probe);
+- the last 64 frames the queue handled (the runner and the frame; a key's value is never in the ring);
+- the tokio tasks (`Handle::dump`), each with its trace.
+
+No secret is in the dump: frames are named by their `loggable` form, `Key` frames are "key (not shown)" and the hub's
+keys never reach a part (tested: `ratatoskr::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).
+
+**The tokio task dump needs an unstable cfg.** tokio's `Handle::dump` is behind `--cfg tokio_unstable` (and its
+`taskdump` feature, which `saman` turns on for Linux). `.cargo/config.toml` sets `--cfg tokio_unstable` for every Linux
+target, so each Linux build carries it; macOS builds are unchanged and the dump says `task dump: not built in`. `saman`
+is the only crate that calls the dump API (`Handle::task_dump`); no other unstable tokio API is used, and none may be
+added without a note here. A `RUSTFLAGS` in the environment replaces the config's flags, and the build then has no task
+dump (the other parts still work). The tokio version in use (1.54) names only `tokio_unstable` for the dump; an older
+`tokio_taskdump` cfg is gone.
+
 ### Ratatoskr's children (`draugr`)
 
 `crates/hub/draugr` is how the Rust runtime starts and ends processes.
@@ -4801,7 +4827,8 @@ yet is offered as before. A runner's `admit` is answered with `start`; a `refuse
 reason. A `refuse` for the gap between starts (`WaitReason::Gap { secs }`) is a timed wait on that runner: the queue
 keeps `gap_until` (now + secs) on it, and until then it is a machine kept off before placement (`Gap`, `Transient`), so
 the job is offered nothing there at every tick, waits saying when the next start is, and is offered again when the gap
-ends (a restart forgets the time; the runner says it once more). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
+ends. The `gap_until` hold is in memory only, by design: a hub restart forgets it, and the runner then says the gap
+once more (one extra `refuse`, no more). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
 through the attempt state machine, whose verdicts, losses and late results become `Outcome`s: the job layer writes the
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
@@ -4861,6 +4888,20 @@ process lives; one the store ended has its end recorded. The user's servers (no 
 `Kind::Server`, running here at once (`Store::serve`): never placed and taking no room, their running a wait on the
 user ("the user stops it"), stopped and ended by the same transition as any job; a restart keeps one whose process
 lives and ends the rest `hub restarted: the server … was gone`.
+
+**The attempt number only goes up.** A job id is made from its content, so the same job submitted again is the same id.
+`Store::enter` (and `submit_ended`) keep the attempt the job had, and a placement is the next number (`Store::serve`
+and the canary place with the prior number plus one). A runner keeps the folder of each attempt it ran, and refuses an
+offer for a (job, attempt) it holds from another placement (`this runner already holds that job's attempt from another
+placement`); with a reset number, a resubmitted job was refused there for good. Test:
+`runners::job::tests::a_job_submitted_again_never_reuses_an_attempt_number`.
+
+**Git that does not answer is not "no project".** `Projects::resolve` gives `Resolved::GitUnanswered` when `norn`'s
+door could not read the tree's git (its 3 s bound over, git not started, not trusted). `Inner::start` refuses the start
+with the words "ask again when the machine is less busy"; the job is never stored with the reason
+`WaitReason::NotRegistered` (class `Never`), which a job that may not leave the machine would wait on for good. A tree
+that is really not in a clone still resolves `NotRegistered`. Tests: `runners::projects::tests::a_git_that_does_not_answer_is_never_read_as_a_tree_in_no_project`
+(norn's `test-hooks` feature gives the door a fake git).
 
 Tests: `runners::queue::`, `runners::local::`, `runtime_db::`, `exec::tests::` [D] (`a_queued_job_can_be_stopped_and_survives_a_restart`,
 `the_users_servers_leave_the_agents_slots_free`), `runners::job::props` (invariant 9: servers);

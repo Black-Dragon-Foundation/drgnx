@@ -18,6 +18,12 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 
+# `Handle::task_dump` (`ratatoskr debug stacks`). Linux only: tokio refuses the feature elsewhere, and the cfg
+# `tokio_unstable` that makes `runtime::Handle::dump` exist is set for Linux builds by `.cargo/config.toml`. The feature
+# brings tokio's `backtrace` dependency.
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio = { workspace = true, features = ["taskdump"] }
+
 [dev-dependencies]
 stund = { workspace = true, features = ["test-hooks"] }
 annall = { workspace = true, features = ["test-support"] }  # the conformance test's log capture (annall depends on saman: a dev-dependency cycle)
