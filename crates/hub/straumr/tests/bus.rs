@@ -236,6 +236,54 @@ fn a_change_waits_for_its_cause_and_a_subscriber_that_does_not_follow_the_cause_
     assert!(both.waiting().is_empty());
 }
 
+// [D] pure (the property test's case: records 2 waits for history 1, history 2 for records 2; history's ring goes over
+// its bound and joins its oldest two)
+#[test]
+fn a_join_never_gives_an_older_change_a_cause_it_did_not_have() {
+    let bus = Bus::new(Limits {
+        max_changes: 3,
+        ..Limits::default()
+    });
+    bus.register(store("records"), "r1", 0);
+    bus.register(store("history"), "h1", 0);
+    let mut sub = bus.subscribe([at("records", "r1", 0), at("history", "h1", 0)]);
+    let cause = |s: &str, version| {
+        Some(Cause {
+            store: store(s),
+            version,
+        })
+    };
+    let rec = |v: u64, cause| {
+        let delta = Delta::Records {
+            ids: ids(&[&format!("t{v}")]),
+        };
+        Change::new(store("records"), "r1".into(), v, cause, delta)
+    };
+    let hist = |v: u64, cause| {
+        let delta = Delta::History {
+            docs: ids(&[&format!("d{v}")]),
+        };
+        Change::new(store("history"), "h1".into(), v, cause, delta)
+    };
+    bus.publish(hist(1, None));
+    bus.publish(rec(1, None));
+    bus.publish(rec(2, cause("history", 1)));
+    bus.publish(hist(2, cause("records", 2)));
+    bus.publish(hist(3, None));
+    bus.publish(hist(4, None));
+    drain(&mut sub);
+    assert!(
+        sub.waiting().is_empty(),
+        "nothing waits: {:?}",
+        sub.waiting()
+    );
+    assert!(
+        sub.lag().iter().all(|(_, a)| *a == 0),
+        "caught up: {:?}",
+        sub.lag()
+    );
+}
+
 // [D] pure
 #[test]
 fn a_subscriber_piled_up_behind_a_cause_resyncs() {
