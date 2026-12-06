@@ -915,7 +915,7 @@ pub async fn launch(
     sid: &str,
     cwd: &Path,
     attach: &Attach,
-    plan: LaunchFor,
+    plan: LaunchFor<'_>,
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
     // the session's MCP session is opened first (below) and is the session's, not the attempt's: it stays through a
     // failed attempt and the Resume-to-New fallback, and closes at the session's end
@@ -958,7 +958,7 @@ pub(super) async fn launch_once(
     sid: &str,
     cwd: &Path,
     attach: &Attach,
-    plan: LaunchFor,
+    plan: LaunchFor<'_>,
     v2: bool,
     fallback: Option<String>,
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
@@ -979,7 +979,7 @@ pub(super) async fn launch_steps(
     sid: &str,
     cwd: &Path,
     attach: &Attach,
-    (task, job, module_env, style): LaunchFor,
+    (task, job, module_env, style): LaunchFor<'_>,
     opened: bool,
     v2: bool,
     fallback: Option<String>,
