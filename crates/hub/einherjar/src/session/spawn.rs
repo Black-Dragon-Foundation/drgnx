@@ -19,6 +19,8 @@ pub(crate) struct Prepared {
     pub(super) trace: crate::work::trace::TraceMode,
     pub(super) browser: BrowserLaunch,
     pub(super) hooked: Option<runstav::methods::agents::Hooked>,
+    /// The writing style the plan carries, and the ways it reaches the agent (none: no style).
+    pub(super) style: Option<plock::StyleApplied>,
 }
 
 /// What a session's browser came to at its launch: the hub's side of it (the session has one), or why it has none
@@ -400,15 +402,41 @@ pub(super) fn kept_env(front: &dyn Host, sid: &str, meta: &Value) -> Vec<(String
         .collect()
 }
 
+/// The writing style of a session: OVER (the session's own choice: a style's name, `""` for none) else the setting
+/// `ai.writing-style` in effect for PROJECT.  A name that no style has is refused and names the styles that exist.
+pub(super) fn resolve_style(
+    front: &dyn Host,
+    project: Option<&str>,
+    over: Option<&str>,
+) -> Result<Option<hattr::styles::Style>, Error> {
+    let name = match over {
+        Some(n) => n.to_string(),
+        None => front
+            .settings()
+            .effective("ai.writing-style", project)
+            .and_then(|(v, _)| v.as_str().map(str::to_string))
+            .unwrap_or_default(),
+    };
+    hattr::styles::of_setting(&name).map_err(|e| invalid("style", e.message()))
+}
+
+/// What a session's start kept of its style: the session's own choice (`style` of `agents/start`), in its notes.
+pub(super) fn style_of_meta(meta: &Value) -> Option<String> {
+    meta.get("style")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
 /// Everything before the process: the matrix's cells, the provider's lock plan, the refusal of a lock that is not
-/// enforced for a worker or a manager under any preset but the autonomous one, and the spawn spec.
+/// enforced for a worker or a manager under any preset but the autonomous one, and the spawn spec.  STYLE is the
+/// session's own choice of writing style (see [`resolve_style`]).
 pub(crate) async fn prepare(
     front: &dyn Host,
     profile: &AgentProfile,
     role: Role,
     sid: &str,
     cwd: &Path,
-    job: Option<&str>,
+    (job, style): (Option<&str>, Option<&str>),
     module_env: &[(String, String)],
 ) -> Result<Prepared, Error> {
     // while replaying a run, the agent is the ACP replayer of the recording (the rest of the launch is as live)
@@ -460,6 +488,10 @@ pub(crate) async fn prepare(
         .with_hook_asks(&kinds)
         .with_locks(profile, &kinds, &at)
         .with_gateway_env(profile);
+    // the writing style: the session's own choice, else the setting of its project
+    let style_text = resolve_style(front, project.as_deref(), style)?;
+    let (styled, style_applied) = plan.with_style(profile, style_text.as_ref());
+    plan = styled;
     plan.make_home()
         .map_err(|e| internal(format!("{}'s home: {e}", profile.name)))?;
     let hooked = plock::hooked(profile, &kinds, &plan);
@@ -525,6 +557,7 @@ pub(crate) async fn prepare(
         trace,
         browser,
         hooked,
+        style: style_applied,
     })
 }
 
@@ -702,6 +735,7 @@ pub async fn open_with(
             p.task.as_ref().map(|t| t.as_str()),
             p.job.as_ref().map(|j| j.as_str()),
             &module_env,
+            p.style.as_ref().map(|s| s.as_str()),
         ),
     )
     .await;
@@ -758,7 +792,9 @@ pub async fn open_with(
             .iter()
             .map(|(name, value)| json!({"name": name, "value": value}))
             .collect();
-        let meta = json!({"about": s.about, "document": s.document, "env": env});
+        // and its own choice of writing style, which a resume reads again (the setting is read again too)
+        let meta = json!({"about": s.about, "document": s.document, "env": env,
+            "style": p.style.as_ref().map(|s| s.as_str())});
         if let Err(e) = store::write_meta(db, &s.id, &meta).await {
             tracing::warn!(sid = s.id, "the session's notes not kept: {e}");
         }
@@ -859,6 +895,15 @@ pub(super) async fn bridge(
         .collect()
 }
 
+/// What a launch is for: its task, its job, the editor modules' environment and the session's own writing style (a
+/// style's name, `""` for none; none: the setting decides).
+pub type LaunchFor<'a> = (
+    Option<&'a str>,
+    Option<&'a str>,
+    &'a [(String, String)],
+    Option<&'a str>,
+);
+
 /// PROFILE's agent in CWD: started in its sandbox, initialized, on a conversation ATTACH names (a new one; the
 /// recorded one by `session/resume`, else `session/load` when the agent can only load; or a fork, which falls back to a
 /// new conversation at Summary level when the agent cannot fork or the fork fails) and its lock verified, after a fork
@@ -870,7 +915,7 @@ pub async fn launch(
     sid: &str,
     cwd: &Path,
     attach: &Attach,
-    plan: (Option<&str>, Option<&str>, &[(String, String)]),
+    plan: LaunchFor<'_>,
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
     // the session's MCP session is opened first (below) and is the session's, not the attempt's: it stays through a
     // failed attempt and the Resume-to-New fallback, and closes at the session's end
@@ -913,7 +958,7 @@ pub(super) async fn launch_once(
     sid: &str,
     cwd: &Path,
     attach: &Attach,
-    plan: (Option<&str>, Option<&str>, &[(String, String)]),
+    plan: LaunchFor<'_>,
     v2: bool,
     fallback: Option<String>,
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
@@ -934,7 +979,7 @@ pub(super) async fn launch_steps(
     sid: &str,
     cwd: &Path,
     attach: &Attach,
-    (task, job, module_env): (Option<&str>, Option<&str>, &[(String, String)]),
+    (task, job, module_env, style): LaunchFor<'_>,
     opened: bool,
     v2: bool,
     fallback: Option<String>,
@@ -961,7 +1006,7 @@ pub(super) async fn launch_steps(
     let mcp = bridge(front, profile, who_of(role, profile), sid, cwd, task, job).await;
     stages.at("the MCP bridge");
     let mcp_servers = mcp_names(&mcp);
-    let prep = match prepare(front, profile, role, sid, cwd, job, module_env).await {
+    let prep = match prepare(front, profile, role, sid, cwd, (job, style), module_env).await {
         Ok(p) => p,
         Err(e) => return Err(e),
     };
@@ -1047,6 +1092,10 @@ pub(super) async fn launch_steps(
         }
     }
     let meta = prep.plan.session_meta.clone();
+    let style_acp = prep
+        .style
+        .as_ref()
+        .and_then(|s| s.acp.as_ref().map(|(t, f)| (t.as_str(), f)));
     // what `initialize` settled (its version, why it is v1 when v2 was asked), and whether the agent exited there
     let settled = Mutex::new((None::<hermod::Proto>, None::<String>));
     let exited_at_init = AtomicBool::new(false);
@@ -1063,6 +1112,10 @@ pub(super) async fn launch_steps(
             r => r?,
         };
         *lock(&settled) = (Some(info.proto), info.v2_fallback.clone());
+        // the writing style for every session this connection opens: by the ACP field when the agent has it
+        if let Some((text, fallback)) = style_acp {
+            conn.set_style(text, *fallback);
+        }
         stages.at("the agent initialized");
         let caps = serde_json::to_value(&info.caps).ok();
         // who the agent said it is, and how it may be signed in (`authMethods`, as it listed them; the hub never calls
@@ -1155,8 +1208,19 @@ pub(super) async fn launch_steps(
         kill().await;
         return Err(refuse(&format!("{}: {e}", profile.name)));
     }
+    // how the style reached the agent: by the way the connection took it, else the way the plan made
+    let style = prep.style.map(|s| runstav::methods::agents::SessionStyle {
+        name: s.name,
+        via: conn
+            .style_route()
+            .map_or(s.via, plock::StyleVia::of_route)
+            .as_str()
+            .to_string(),
+        subagents: s.subagents,
+    });
     Ok((
         Launched {
+            style,
             conn,
             acp,
             level,
@@ -1279,6 +1343,7 @@ pub(super) fn assemble(
     let panel = panel::Panel::new(l.caps.as_ref());
     let hooked = l.hooked;
     let mcp_servers = l.mcp_servers;
+    let style = l.style;
     let s = Arc::new(Session {
         id: i.id,
         started: i.started,
@@ -1347,6 +1412,7 @@ pub(super) fn assemble(
         project: std::sync::OnceLock::new(),
         hooked,
         mcp_servers,
+        style,
         panel,
         history: front.edit_history(),
         identities,

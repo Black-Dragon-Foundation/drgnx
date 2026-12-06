@@ -1100,6 +1100,7 @@ async fn agent_start(
                 about: None,
                 document: None,
                 env: None,
+                style: None,
             },
             sid,
             &wsid,

@@ -53,6 +53,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.history-providers` | no | chooses whose sessions are read |
 | `ai.providers` | no | where requests, and your keys, go |
 | `ai.roles` | no | which provider answers a role |
+| `ai.writing-style` | yes | picks one of the styles that exist; it adds no text ([writing style](writing-style.md)) |
 | `agents.matrix` | no | the grants matrix: what an agent may do unasked |
 | `agents.away-after`, `agents.wait-refusals`, `agents.close-idle-after`, `agents.checkpoint-cap`, `agents.silent-after` | yes | pacing of the project's own agents |
 | `agents.after-exit` | no | a spend guard: relaunch starts agents unasked |

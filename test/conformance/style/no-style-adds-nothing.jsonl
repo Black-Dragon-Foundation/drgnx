@@ -1,0 +1,13 @@
+{"scenario": "style/no-style-adds-nothing", "requires": ["v1", "test-hooks"], "doc": "[C] With no style (the setting is empty and the start names none) the hub adds no text: the agent logs no style and the session reports none. An empty style name at start means none too."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\", \"--system-prompt\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock", "cwd": "$ROOT/work", "style": ""}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "claude_options", "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(grep -c '\"style\"' $ROOT/acp.log)\" -eq 0"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/get", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"session": {"style": "$absent"}}}, "within_ms": 10000}

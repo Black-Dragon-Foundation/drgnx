@@ -24,10 +24,13 @@ pub mod overrides;
 pub mod profiles;
 pub mod providers;
 mod store;
+pub mod styles;
 pub mod trust;
 
 #[cfg(test)]
 mod projects;
+#[cfg(test)]
+mod styles_tests;
 #[cfg(test)]
 mod tests;
 
@@ -477,6 +480,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         S,
         "The agent types whose stop asks for the user's decisions (`main` is the main session).",
     ),
+    setting(
+        "ai.writing-style",
+        S,
+        "The writing style every agent session and the chat role gets: a style's name, or empty for none.",
+    ),
 ];
 
 /// `search.rules`: the table `{include = [GLOB…], ignore = [GLOB…], no-embed = [GLOB…]}` as a layer; any other key is
@@ -670,6 +678,8 @@ pub struct RuntimeValues {
     /// `agents.hook-stop-decisions`: the agent types whose stop asks for the user's decisions; `main` is the main
     /// session.
     pub agents_hook_stop_decisions: Vec<String>,
+    /// `ai.writing-style`: the name of the writing style every agent session and the chat role gets (empty: none).
+    pub ai_writing_style: String,
 }
 
 /// A hook rule list as the settings hold it, checked by `norn::hooks::parse_rules` (a rule's keys may be written with
@@ -704,6 +714,12 @@ pub(crate) fn check_browser_program(p: &Option<String>) -> villa::Result<()> {
         ))),
         _ => Ok(()),
     }
+}
+
+/// The writing style setting: empty (none), or the name of a style that exists (the shipped ones, and the files of the
+/// user's `styles` folder); another name is refused with the names that exist.
+pub(crate) fn check_style(name: &str) -> villa::Result<()> {
+    styles::of_setting(name).map(drop)
 }
 
 /// The local ports setting: each 1 to 65535 (a u16 already holds the upper bound).

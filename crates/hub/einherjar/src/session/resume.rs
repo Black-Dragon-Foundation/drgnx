@@ -448,8 +448,10 @@ impl SessionCell {
         let role_of = serde_json::from_value(json!(role)).unwrap_or(Role::Chat);
         // what the editor's modules added at its start goes again
         let env = kept_env(front, &sid, &meta);
+        // and the session's own choice of writing style (none: the setting in effect now)
+        let style = super::spawn::style_of_meta(&meta);
         let again = |attach: Attach| {
-            let (front, profile, sid, cwd, task, job, env) = (
+            let (front, profile, sid, cwd, task, job, env, style) = (
                 front,
                 profile.clone(),
                 sid.clone(),
@@ -457,6 +459,7 @@ impl SessionCell {
                 task.clone(),
                 job.clone(),
                 env.clone(),
+                style.clone(),
             );
             async move {
                 launch(
@@ -466,7 +469,7 @@ impl SessionCell {
                     &sid,
                     Path::new(&cwd),
                     &attach,
-                    (task.as_deref(), job.as_deref(), &env),
+                    (task.as_deref(), job.as_deref(), &env, style.as_deref()),
                 )
                 .await
             }

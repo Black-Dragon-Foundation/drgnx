@@ -280,6 +280,11 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "agents.remote-commands" => values.agents_remote_commands = de(v)?,
         "agents.hook-generators" => values.agents_hook_generators = de(v)?,
         "agents.hook-stop-decisions" => values.agents_hook_stop_decisions = de(v)?,
+        "ai.writing-style" => {
+            let s: String = de(v)?;
+            super::check_style(&s).map_err(|m| refused("", m.message()))?;
+            values.ai_writing_style = s;
+        }
         "agents.browser-program" => {
             let p = de(v)?;
             super::check_browser_program(&p).map_err(|m| refused("", m.message()))?;
@@ -462,6 +467,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "agents.remote-commands" => json!(values.agents_remote_commands),
         "agents.hook-generators" => json!(values.agents_hook_generators),
         "agents.hook-stop-decisions" => json!(values.agents_hook_stop_decisions),
+        "ai.writing-style" => json!(values.ai_writing_style),
         "agents.browser-program" => json!(values.agents_browser_program),
         "agents.browser-local-ports" => json!(values.agents_browser_local_ports),
         "agents.browser-deny-hosts" => json!(values.agents_browser_deny_hosts),
@@ -514,6 +520,8 @@ pub const PER_PROJECT: &[&str] = &[
     "agents.hook-rules-off",
     // a project's own logs and scratch files
     "agents.hook-exempt",
+    // a project's choice of the writing style its agents use
+    "ai.writing-style",
 ];
 
 /// The first override of LIST that cannot be one: its index and why (a name not in [`RUNTIME_NAMES`], one not in
@@ -799,6 +807,7 @@ mod tests {
                 assert_eq!(
                     validate(&one, true).is_ok(),
                     name == "ai.roles"
+                        || name == "ai.writing-style"
                         || name.starts_with("runners.")
                         || [
                             "search.rules",

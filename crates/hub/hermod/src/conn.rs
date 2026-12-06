@@ -5,14 +5,14 @@ use crate::schema::v1 as acp;
 use crate::stamp;
 use crate::types::{
     AgentInfo, ClientCaps, ConnOpts, ContentBlock, Dir, Error, Event, ForkInto, LineTap, McpServer,
-    PromptOutcome, Proto, SessionId,
+    PromptOutcome, Proto, SessionId, StyleFallback, StyleRoute,
 };
 use crate::v2;
 use bytes::BytesMut;
 use runstav::jsonrpc::{self, Id, Message};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -48,6 +48,33 @@ pub(crate) struct Shared {
     mode_opts: Mutex<HashMap<String, String>>,
     /// The v2 translation's state (unused on v1).
     v2: Mutex<v2::V2>,
+    /// The standing instruction text of this connection's sessions ([`Conn::set_style`]).
+    style: Mutex<Style>,
+}
+
+/// The standing instruction text of a connection and what decides how it reaches the agent.
+#[derive(Default)]
+struct Style {
+    text: Option<String>,
+    fallback: Option<StyleFallback>,
+    /// `initialize` said the agent takes `systemPrompt` on the requests that open a session.
+    supported: bool,
+    /// The sessions whose first prompt still carries the text ([`StyleRoute::FirstPrompt`]).
+    first: HashSet<String>,
+}
+
+impl Style {
+    /// The route the text takes now: none without a text (or, with no `systemPrompt` support, without a fallback).
+    fn route(&self) -> Option<StyleRoute> {
+        self.text.as_ref()?;
+        if self.supported {
+            return Some(StyleRoute::SystemPrompt);
+        }
+        self.fallback.map(|f| match f {
+            StyleFallback::Meta => StyleRoute::Meta,
+            StyleFallback::FirstPrompt => StyleRoute::FirstPrompt,
+        })
+    }
 }
 
 impl Shared {
@@ -141,6 +168,7 @@ impl Conn {
             proto: AtomicU8::new(1),
             mode_opts: Mutex::new(HashMap::new()),
             v2: Mutex::new(v2::V2::default()),
+            style: Mutex::new(Style::default()),
         });
         let (tx, mut wrx) = mpsc::unbounded_channel::<String>();
         let (etx, erx) = mpsc::channel(EVENT_QUEUE);
@@ -345,10 +373,17 @@ impl Conn {
         };
         if v.get("protocolVersion").and_then(Value::as_u64) != Some(2) {
             // a v1 agent read a v2 request without the v1 fields: what it answered is a v1 answer
+            self.note_style_support(
+                v.pointer("/agentCapabilities/sessionCapabilities/systemPrompt"),
+            );
             return self.settle_v1(decode(v)?);
         }
         self.shared.proto.store(2, Ordering::SeqCst);
         let caps = v.get("capabilities").cloned().unwrap_or(Value::Null);
+        self.note_style_support(
+            caps.pointer("/session/systemPrompt")
+                .or_else(|| caps.pointer("/sessionCapabilities/systemPrompt")),
+        );
         let info = v.get("info");
         let text = |k: &str| {
             info.and_then(|i| i.get(k))
@@ -372,8 +407,72 @@ impl Conn {
             "clientCapabilities": caps,
             "clientInfo": {"name": "hermod", "version": env!("CARGO_PKG_VERSION")},
         });
-        let r: acp::InitializeResponse = self.typed("initialize", params).await?;
-        self.settle_v1(r)
+        // read as the agent sent it first: the schema crate in use may not know `systemPrompt`
+        let v: Value = self.typed("initialize", params).await?;
+        self.note_style_support(v.pointer("/agentCapabilities/sessionCapabilities/systemPrompt"));
+        self.settle_v1(decode(v)?)
+    }
+
+    /// `initialize` advertised SUPPORT (`sessionCapabilities.systemPrompt`: `{}` or an object, never null or false).
+    fn note_style_support(&self, support: Option<&Value>) {
+        saman::lock(&self.shared.style).supported =
+            support.is_some_and(|v| !v.is_null() && *v != json!(false));
+    }
+
+    /// TEXT is the standing instruction of every session this connection opens from now on, written by the first
+    /// prompt of each when the agent has no `systemPrompt` (FALLBACK says how).  Set it after `initialize`, before
+    /// the requests that open sessions.
+    pub fn set_style(&self, text: &str, fallback: StyleFallback) {
+        let mut st = saman::lock(&self.shared.style);
+        st.text = Some(text.to_string());
+        st.fallback = Some(fallback);
+    }
+
+    /// The way the text of [`Conn::set_style`] reaches a session opened now: none when no text was set (or the agent has
+    /// no `systemPrompt` and a fallback was not set either).
+    pub fn style_route(&self) -> Option<StyleRoute> {
+        saman::lock(&self.shared.style).route()
+    }
+
+    /// The text of the style, put in PARAMS (a request that opens a session) the way its route says.
+    fn style_into(&self, params: &mut Value) -> Option<StyleRoute> {
+        let st = saman::lock(&self.shared.style);
+        let route = st.route()?;
+        let text = st.text.as_deref()?;
+        match route {
+            StyleRoute::SystemPrompt => {
+                params["systemPrompt"] =
+                    json!({"mode": "append", "content": [{"type": "text", "text": text}]});
+            }
+            StyleRoute::Meta => {
+                let mut meta = params.get("_meta").cloned().unwrap_or_else(|| json!({}));
+                merge(&mut meta, json!({"systemPrompt": {"append": text}}));
+                params["_meta"] = meta;
+            }
+            StyleRoute::FirstPrompt => {}
+        }
+        Some(route)
+    }
+
+    /// SID is open, by a request whose style route was ROUTE: with the first-prompt route, its first prompt carries the text.
+    fn style_opened(&self, sid: &SessionId, route: Option<StyleRoute>) {
+        if route == Some(StyleRoute::FirstPrompt) {
+            saman::lock(&self.shared.style)
+                .first
+                .insert(sid.0.to_string());
+        }
+    }
+
+    /// The block that goes before SID's first prompt, once (the text of the style; none when it went another way).
+    fn style_first(&self, sid: &SessionId) -> Option<ContentBlock> {
+        let mut st = saman::lock(&self.shared.style);
+        if !st.first.remove(&*sid.0) {
+            return None;
+        }
+        let text = st.text.as_deref()?;
+        Some(ContentBlock::Text(acp::TextContent::new(format!(
+            "Standing instruction for all your replies in this session:\n\n{text}"
+        ))))
     }
 
     fn settle_v1(&self, r: acp::InitializeResponse) -> Result<AgentInfo, Error> {
@@ -466,6 +565,7 @@ impl Conn {
         let mut params =
             json!({"cwd": cwd, "mcpServers": if v2 { v2_mcp(&mcp) } else { json!(mcp) }});
         set_meta(&mut params, meta);
+        let route = self.style_into(&mut params);
         let v: Value = self.typed("session/new", params).await?;
         if v2 {
             let sid = v
@@ -474,9 +574,11 @@ impl Conn {
                 .map(|s| SessionId::new(s.to_string()))
                 .ok_or_else(|| Error::Decode("session/new: no sessionId".into()))?;
             self.note_opened(&sid, cwd, &v);
+            self.style_opened(&sid, route);
             return Ok(sid);
         }
         let r: acp::NewSessionResponse = decode(v.clone())?;
+        self.style_opened(&r.session_id, route);
         self.note_setup(&r.session_id, &v);
         self.note_model(&r.session_id, reported_model(&v));
         self.remember(&r.session_id, cwd);
@@ -501,7 +603,9 @@ impl Conn {
         }
         let mut params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp});
         set_meta(&mut params, meta);
+        let route = self.style_into(&mut params);
         let r = self.typed::<Value>("session/load", params).await?;
+        self.style_opened(sid, route);
         self.note_setup(sid, &r);
         self.remember(sid, cwd);
         self.note_mode(sid, reported_mode(&r));
@@ -522,7 +626,9 @@ impl Conn {
         }
         let mut params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp});
         set_meta(&mut params, meta);
+        let route = self.style_into(&mut params);
         let r = self.typed::<Value>("session/resume", params).await?;
+        self.style_opened(sid, route);
         self.note_setup(sid, &r);
         self.remember(sid, cwd);
         self.note_mode(sid, reported_mode(&r));
@@ -544,7 +650,9 @@ impl Conn {
             params["replayFrom"] = json!({"type": "start"});
         }
         set_meta(&mut params, meta);
+        let route = self.style_into(&mut params);
         let v = self.typed::<Value>("session/resume", params).await?;
+        self.style_opened(sid, route);
         self.note_opened(sid, cwd, &v);
         Ok(())
     }
@@ -667,6 +775,10 @@ impl Conn {
         blocks: Vec<ContentBlock>,
         meta: Option<Value>,
     ) -> Result<impl Future<Output = Result<PromptOutcome, Error>> + '_, Error> {
+        let mut blocks = blocks;
+        if let Some(style) = self.style_first(sid) {
+            blocks.insert(0, style);
+        }
         let mut params = json!({"sessionId": sid, "prompt": blocks});
         set_meta(&mut params, meta);
         // v2: the answer only says the message was inserted; the turn ends at the agent's `idle`, which may come
@@ -747,8 +859,10 @@ impl Conn {
         }
         let mut params = json!({"sessionId": f.source, "cwd": f.cwd, "mcpServers": f.mcp});
         set_meta(&mut params, meta);
+        let route = self.style_into(&mut params);
         let v: Value = self.typed("session/fork", params).await?;
         let r: acp::ForkSessionResponse = decode(v.clone())?;
+        self.style_opened(&r.session_id, route);
         self.note_setup(&r.session_id, &v);
         self.note_model(&r.session_id, reported_model(&v));
         self.remember(&r.session_id, &f.cwd);

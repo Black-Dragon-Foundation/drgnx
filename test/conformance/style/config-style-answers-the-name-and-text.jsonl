@@ -1,0 +1,7 @@
+{"scenario": "style/config-style-answers-the-name-and-text", "requires": ["v1", "test-hooks"], "doc": "[C] config/style answers the writing style in effect for the editor's chat request: the setting names ste100, and the answer has its name and its text."}
+{"do": "root"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "ai.writing-style = \"ste100\"\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "config/style", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"name": "ste100", "text": "$string"}}, "within_ms": 10000}

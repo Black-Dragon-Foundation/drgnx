@@ -80,6 +80,7 @@ mod gemini;
 mod kimi;
 mod panel;
 mod replay;
+mod style;
 mod v2;
 
 use serde_json::{Value, json};
@@ -495,7 +496,43 @@ impl Agent {
         sid
     }
 
+    /// The standing instruction the session got, in whatever way its CLI takes one: the ACP `systemPrompt`, the Claude
+    /// adapter's `_meta.systemPrompt`, its subagents' flag, Kimi's `AGENTS.md`, DeepSeek Harness's persona suffix,
+    /// Antigravity's rule file.  Null when it got none.
+    fn style_seen(&self, params: &Value) -> Value {
+        let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
+        let blocks = params
+            .pointer("/systemPrompt/content")
+            .and_then(Value::as_array)
+            .map(|b| {
+                b.iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        let seen = json!({
+            "systemPrompt": blocks,
+            "mode": params.pointer("/systemPrompt/mode"),
+            "meta": text(params.pointer("/_meta/systemPrompt/append")),
+            "subagents": text(params.pointer(
+                "/_meta/claudeCode/options/extraArgs/append-subagent-system-prompt")),
+            "file": style::file_text(&self.kind, &self.argv),
+        });
+        if seen
+            .as_object()
+            .is_some_and(|o| o.values().all(Value::is_null))
+        {
+            Value::Null
+        } else {
+            seen
+        }
+    }
+
     fn personality_log(&mut self, params: &Value) {
+        let seen = self.style_seen(params);
+        if !seen.is_null() {
+            self.log("style", seen);
+        }
         match self.kind {
             Kind::Claude => self.log("claude_options", claude::options(params)),
             Kind::Codex => {
@@ -585,6 +622,11 @@ impl Agent {
                         "sessionCapabilities": self.session_caps()}});
                 if self.kind == Kind::Agy {
                     agy::tune_init(&mut answer);
+                }
+                // `--system-prompt`: the adapter advertises `sessionCapabilities.systemPrompt` (ACP's standing text)
+                if self.argv.iter().any(|a| a == "--system-prompt") {
+                    answer["agentCapabilities"]["sessionCapabilities"]["systemPrompt"] =
+                        json!({"mode": {"override": {}}});
                 }
                 if let Some(meta) = panel::caps_meta(&self.argv) {
                     answer["agentCapabilities"]["_meta"] = meta;

@@ -61,6 +61,7 @@
   "config/changed": ["user"],
   "config/settings": ["user"],
   "config/settings-confirm": ["user"],
+  "config/style": ["user"],
   "coord/notify": ["user", "agent", "service"],
   "debug/bisect": ["user"],
   "debug/bisect/cancel": ["user"],
