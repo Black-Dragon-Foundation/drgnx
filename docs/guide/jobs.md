@@ -94,6 +94,37 @@ ratatoskr runner switch --max-job-mib 12288               # the most memory one 
 Only your own connection changes them (an agent's session may read). The laptop keeps its 2 GiB for you in laptop-only
 mode, and every try reads the current switches, so a change reaches jobs already waiting.
 
+## How a job is sized
+
+A job is given the memory, the cores and the `{jobs}` its own earlier runs showed it needs ([job packs](job-packs.md),
+"Memory, cores and `{jobs}`"). A stage with no cold run yet (a run that built from nothing) is a *probe*: it reserves its
+whole cap and waits until the machine holds all of it (`jobs why` says `probe`); one probe runs at a time per machine. A
+run that ends `oom` goes back to the queue with a larger cap, or fewer `{jobs}`; it ends `oom` for good when the machine
+cannot give more (`needs more than the machine gives`) or the re-runs the setting allows are used.
+
+The setting `jobs.sizing` is one table (user level; a repository's `.drgnx/settings.toml` may only make the rules
+safer: a higher `cap-margin` or `oom-bump`, more `cold-runs`, a longer `settle`, fewer `probes`). Every key is optional,
+and `[jobs.sizing.machine.NAME]` puts the same keys over the table for one machine:
+
+```toml
+[jobs.sizing]
+cap-margin = 1.2        # the cap is the need times this
+warm-reserve = "auto"   # "cold", "typical" or "auto": a key earns the smaller warm figure after `warm-hits` hits
+oom-rerun = "smart"     # "off", "once" or "smart"; `oom-rerun-max = 3` bounds smart
+probes = 1              # stages with no cold run, at a time, on one machine
+settle = "15s"          # the wait after a pause or an eviction; `danger-settle = "2s"` after a memory fact
+
+[jobs.sizing.triggers.psi-full]   # each signal: value, window, for, up-to ("off", "tight", "pressure" or "danger")
+value = "50%"
+window = "avg10"
+for = "10s"
+up-to = "pressure"
+```
+
+The signals are `mem-available`, `mem-fall`, `psi-full`, `psi-some` and `app-psi`. A trigger that may evict (`up-to`
+pressure or danger) needs `for` above 0. A key the hub does not know, or a value it cannot read, is named in the
+hub's log and the defaults hold.
+
 ## Who holds what
 
 The hub keeps a graph of the runners' resources: runner, slot, job, stage, reservation, output-folder lease, cache,

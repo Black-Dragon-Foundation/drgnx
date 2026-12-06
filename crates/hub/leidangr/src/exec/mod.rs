@@ -341,6 +341,8 @@ pub struct Hooks {
     pub history: Option<Arc<dyn ReturnedHistory>>,
     /// `jobs.wait-limit` as the settings say now, read at each of the queue's transitions; none: the default (an hour).
     pub wait_limit: Option<queue::WaitLimit>,
+    /// `jobs.sizing` as the settings say now, read at each sizing; none: the defaults.
+    pub sizing: Option<queue::SizingRead>,
     /// The hub's built runner bundles (`<bundles>/<arch>/sleipnir`): the in-process runner's `serve` is installed from
     /// there ([`crate::runners::here`]); none: it runs this process's own binary (tests).
     pub bundles: Option<PathBuf>,
@@ -410,6 +412,7 @@ impl Default for Hooks {
             guard_read: None,
             history: None,
             wait_limit: None,
+            sizing: None,
             bundles: None,
             // tests (this crate's and the ones that enable `test-support`) never start the machine's own platform: the
             // double of the OS, with podman
@@ -971,6 +974,9 @@ impl Runner {
             }
             if let Some(read) = hooks.wait_limit.clone() {
                 queue.read_wait_limit(read);
+            }
+            if let Some(read) = hooks.sizing.clone() {
+                queue.read_sizing(read);
             }
             // this machine as a runner, for every job that can be placed (its probe says podman, a confined login, kvm)
             if let Err(e) = crate::runners::here::start(

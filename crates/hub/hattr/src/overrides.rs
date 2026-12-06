@@ -208,6 +208,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             }
             values.jobs_wait_limit = n;
         }
+        "jobs.sizing" => {
+            // the keys and values are checked by the queue's decoder (`forseti::SizingSettings`); here it must be a table
+            if !v.is_object() {
+                return Err(refused("", "a table (job-sizing design §5.9)"));
+            }
+            values.jobs_sizing = v.clone();
+        }
         "recordings.root" => values.recordings_root = de(v)?,
         "records.adopt" => values.records_adopt = de(v)?,
         "work.only-user-closes" => values.work_only_user_closes = de(v)?,
@@ -419,6 +426,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "runners.origin-key" => json!(values.runners_origin_key),
         "runners.jobs-overlay" => json!(values.runners_jobs_overlay),
         "jobs.wait-limit" => json!(values.jobs_wait_limit),
+        "jobs.sizing" => values.jobs_sizing.clone(),
         "recordings.root" => json!(values.recordings_root),
         "records.adopt" => json!(values.records_adopt),
         "work.only-user-closes" => json!(values.work_only_user_closes),

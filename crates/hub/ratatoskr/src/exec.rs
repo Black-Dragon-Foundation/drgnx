@@ -146,6 +146,10 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
         hooks.wait_limit = Some(Arc::new(move || {
             settings.current().loaded.values.jobs_wait_limit
         }));
+        let settings = f.settings.clone();
+        hooks.sizing = Some(Arc::new(move || {
+            settings.current().loaded.values.jobs_sizing.clone()
+        }));
         hooks.history = Some(Arc::new(Histories {
             hubs: f.core.history.clone(),
             state: dirs.hub.clone(),

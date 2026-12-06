@@ -125,6 +125,17 @@ impl Default for Triggers {
 }
 
 impl Triggers {
+    /// The trigger of S, to change.
+    pub fn of_mut(&mut self, s: Signal) -> &mut Trigger {
+        match s {
+            Signal::MemAvailable => &mut self.mem_available,
+            Signal::MemFall => &mut self.mem_fall,
+            Signal::PsiFull => &mut self.psi_full,
+            Signal::PsiSome => &mut self.psi_some,
+            Signal::AppPsi => &mut self.app_psi,
+        }
+    }
+
     pub fn get(&self, s: Signal) -> &Trigger {
         match s {
             Signal::MemAvailable => &self.mem_available,

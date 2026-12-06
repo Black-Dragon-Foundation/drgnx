@@ -314,6 +314,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How long a job may wait, in seconds, for what may never come (a machine, a gap, a priority ahead); a wait behind other jobs has none.",
     ),
     setting(
+        "jobs.sizing",
+        S,
+        "How the runners size a job: the memory margin, the cold window, the `oom` re-run, the probes and the ladder's triggers, as one table (per machine under `machine.NAME`).",
+    ),
+    setting(
         "recordings.root",
         S,
         "The folder of recorded runs the disk register counts.",
@@ -602,6 +607,9 @@ pub struct RuntimeValues {
     /// `jobs.wait-limit`: how long a job may wait for what may never come, seconds (a wait behind other jobs has no
     /// limit: each of them has its own time box).
     pub jobs_wait_limit: u64,
+    /// `jobs.sizing`: the sizing table of the runners' jobs (job-sizing design §5.9) as the user (and a repository,
+    /// which may only make the rules safer) wrote it; the queue decodes it (`forseti::SizingSettings::for_machine`).
+    pub jobs_sizing: serde_json::Value,
     /// The folder of recorded runs the disk register counts (an absolute path; none: no recordings are counted).
     pub recordings_root: Option<String>,
     /// Whether a folder's record files are adopted (`records/forget-root` turns it off for a project).
