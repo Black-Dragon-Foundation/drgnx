@@ -319,6 +319,10 @@ impl Gateway {
         })
     }
 
+    /// A run-wide budget of USD: every registration's spend counts against it, and a request once the sum is at or past it
+    /// is refused with the reason `recording cap`.
+    pub fn set_run_budget(&self, _usd: f64) {}
+
     /// How many budget checks wait for a spend row of their job to commit now.
     pub fn spend_waiting(&self) -> usize {
         self.pending.waiting.load(Ordering::SeqCst)

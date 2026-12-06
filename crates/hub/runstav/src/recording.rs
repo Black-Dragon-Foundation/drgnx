@@ -505,7 +505,7 @@ fn times(s: &str) -> String {
 }
 
 /// `127.0.0.1:PORT` and `localhost:PORT` → `$PORT`.
-fn ports(s: &str) -> String {
+pub fn ports(s: &str) -> String {
     let mut t = s.to_owned();
     for host in ["127.0.0.1:", "localhost:"] {
         let mut out = String::with_capacity(t.len());
@@ -1314,6 +1314,12 @@ pub fn lint_run(dir: &Path) -> villa::Result<Vec<Finding>> {
     Ok(out)
 }
 
+/// TEXT with each path of MAP replaced by its name (`$STATE`, `$WT`, …): the longest path first, and only where the path
+/// ends at a boundary (`/a/run` in `/a/runx` stays).
+pub fn neutral_paths(text: &str, _map: &[(&Path, &str)]) -> String {
+    text.to_owned()
+}
+
 /// Whether DIR lies under a `test/fixtures/recordings/` directory: a repository's fixtures, which only the mocks make.
 pub fn under_fixtures(dir: &Path) -> bool {
     let parts: Vec<String> = dir
@@ -1726,6 +1732,22 @@ mod tests {
         let e = lint_run(&dir.path().join("none")).unwrap_err();
         assert_eq!(e.kind(), villa::Kind::NotFound);
         assert!(e.message().starts_with("cannot read "), "{e}");
+    }
+
+    // Pattern D (pure): the longest root wins, and a root is replaced only at a path boundary.
+    #[test]
+    fn neutral_paths_name_the_longest_root_first_at_a_boundary() {
+        let (state, wt, home) = (
+            Path::new("/h/me/run/state"),
+            Path::new("/h/me/run/state/wt"),
+            Path::new("/h/me"),
+        );
+        let map = [(state, "$STATE"), (home, "$HOME"), (wt, "$WT")];
+        let text = "cd /h/me/run/state/wt/x; ls /h/me/run/state/y /h/me/.cfg /h/medal /h/me";
+        assert_eq!(
+            neutral_paths(text, &map),
+            "cd $WT/x; ls $STATE/y $HOME/.cfg /h/medal $HOME"
+        );
     }
 
     // Pattern D (pure): a recording made under one root and build replays from another root and build.
