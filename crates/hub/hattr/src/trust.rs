@@ -276,6 +276,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         D,
         "whether dot paths and secret-looking names are left out of the index",
     ),
+    (
+        "ai.writing-style",
+        A,
+        "a team's choice among the styles that exist: it adds no text",
+    ),
 ];
 
 /// The settings a repository's file may not set, or only to a path inside the project (`TRUST_KEYS`).

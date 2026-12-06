@@ -534,6 +534,7 @@ pub async fn start(
                 about: None,
                 document: None,
                 env: None,
+                style: None,
             },
             &user(),
         )

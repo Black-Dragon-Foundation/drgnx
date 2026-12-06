@@ -244,6 +244,10 @@ pub struct Snapshot {
     /// was started again as v1).  Absent: no fallback (the agent answered 1, or v2 was not asked).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v2_fallback: Option<String>,
+    /// The writing style the session runs (the one it started with, or its process started with after a resume), and
+    /// how it reached the agent.  Absent: no style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<SessionStyle>,
     /// When it entered its current state (seconds since the epoch), as its row keeps it: the same after a hub restart
     /// that keeps the state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,6 +259,21 @@ pub struct Snapshot {
     /// while a process runs (and once it has ended).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<Closed>,
+}
+
+/// The writing style a session runs (`ai.writing-style`, docs/guide/writing-style.md).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionStyle {
+    /// The style's name.
+    pub name: String,
+    /// How the style reached the agent: `system-prompt` (the ACP field), `meta` (`_meta.systemPrompt`, an adapter with no
+    /// `systemPrompt`), `file` (a read-only instruction file the CLI reads), `overlay` (the CLI's boot overlay) or
+    /// `first-prompt` (a block before the session's first prompt: the CLI has no standing instruction the hub can set).
+    pub via: String,
+    /// Claude Code's subagents got the style too (`extraArgs`, as the adapter forwards it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagents: bool,
 }
 
 /// Why a live session has no agent process.
@@ -742,6 +761,11 @@ pub struct StartParams {
     /// on `agents.start-env-names` and must not look like a credential, else `invalid-params` at `env[i].name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Bounded<Vec<EnvVar>, 8>>,
+    /// The writing style of this session: a style's name, or `""` for none.  Absent: the setting `ai.writing-style`
+    /// (the project's, else the user's).  A name that no style has is `invalid-params` at `style`, naming the styles
+    /// that exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Bounded<String, 64>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
