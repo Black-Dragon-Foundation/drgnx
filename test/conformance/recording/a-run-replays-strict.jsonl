@@ -1,0 +1,14 @@
+{"scenario": "recording/a-run-replays-strict", "requires": ["v1", "test-hooks"], "doc": "Pattern B (gates on the command's exit and the replay's scratch). A recording hub (DRGNX_RECORD, mock) is driven by `agents run` with the standard script's shape; then (connection 1 is the probe's, connection 2 the session's) the hub ends and a second hub replays the run with DRGNX_REPLAY and DRGNX_REPLAY_STRICT=1; the same `agents run` exits 0 on it (a miss in strict mode fails a turn) and no miss is written."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
+{"do": "start", "hub": "live", "env": {"DRGNX_RECORD": "$ROOT/rec", "DRGNX_RECORD_PROVENANCE": "mock"}}
+{"do": "run", "hub": "live", "args": ["agents", "run", "--profile", "mock-claude", "--script", "$SCENARIOS/fixtures/turns/standard-mock.toml"], "expect_code": 0}
+{"do": "file", "path": "$ROOT/rec/acp/2.jsonl", "contains": "\"stopReason\"", "within_ms": 15000}
+{"do": "kill", "hub": "live", "signal": "TERM"}
+{"do": "expect_exit", "hub": "live", "code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mv $DATA/work.db $ROOT/live.db && rm -f $DATA/work.db-wal $DATA/work.db-shm"], "expect_code": 0}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "start", "hub": "replay", "env": {"DRGNX_REPLAY": "$ROOT/rec", "DRGNX_REPLAY_STRICT": "1"}}
+{"do": "run", "hub": "replay", "args": ["agents", "run", "--profile", "mock-claude", "--script", "$SCENARIOS/fixtures/turns/standard-mock.toml"], "expect_code": 0}
+{"do": "file", "path": "$ROOT/tmp/replay/misses.jsonl", "exists": false}

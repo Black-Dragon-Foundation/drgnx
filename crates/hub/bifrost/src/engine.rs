@@ -196,6 +196,33 @@ pub struct Gateway {
     in_flight: InFlight,
     /// The spend rows being committed, by job ([`Pending`]).
     pending: Arc<Pending>,
+    /// A recording's cap over every registration ([`Gateway::set_run_budget`]).
+    run_budget: Arc<RunBudget>,
+}
+
+/// A run-wide cap and what the requests sent have cost: one writer of the sum ([`Spend`]'s drop), added at once and not
+/// in the commit task, so the next request finds it.
+#[derive(Default)]
+struct RunBudget {
+    limit: std::sync::OnceLock<f64>,
+    /// The sum, in millionths of a USD.
+    spent_micro: AtomicU64,
+}
+
+impl RunBudget {
+    fn add(&self, usd: f64) {
+        if self.limit.get().is_some() && usd > 0.0 {
+            self.spent_micro
+                .fetch_add((usd * 1e6).round() as u64, Ordering::SeqCst);
+        }
+    }
+
+    /// The cap and the sum, when the cap is reached.
+    fn reached(&self) -> Option<f64> {
+        let limit = *self.limit.get()?;
+        let spent = self.spent_micro.load(Ordering::SeqCst) as f64 / 1e6;
+        budget::over(spent, limit).then_some(limit)
+    }
 }
 
 /// How many requests the gateway sent whose [`GatewayEvent::Request`] (and [`GatewayEvent::Budget`]) is not sent yet
@@ -311,12 +338,21 @@ impl Gateway {
             upstream,
             told: Mutex::new(HashMap::new()),
             pending: Arc::new(Pending::default()),
+            run_budget: Arc::new(RunBudget::default()),
             bytes_in: AtomicU64::new(0),
             bytes_out: Arc::new(AtomicU64::new(0)),
             tap: std::sync::OnceLock::new(),
             #[cfg(feature = "test-hooks")]
             in_flight: InFlight::default(),
         })
+    }
+
+    /// A run-wide budget of USD: every registration's spend counts against it, and a request once the sum is at or past it
+    /// is refused with the reason `recording cap`.
+    pub fn set_run_budget(&self, usd: f64) {
+        if self.run_budget.limit.set(usd).is_err() {
+            tracing::warn!("gateway: the run budget is set already; the second is ignored");
+        }
     }
 
     /// How many budget checks wait for a spend row of their job to commit now.
@@ -408,6 +444,15 @@ impl Gateway {
             Err(r) => return refuse(&r, &parts, incoming),
         };
         let reg = admitted.registration;
+
+        if let Some(limit) = self.run_budget.reached() {
+            let r = Refusal::new(
+                429,
+                "budget_exceeded",
+                format!("the recording cap ({limit} USD) is spent"),
+            );
+            return refuse(&r, &parts, incoming);
+        }
 
         if let (Some(job), Some(limit)) = (&reg.job, reg.budget) {
             // a row of this job still being committed counts: the request that comes between an answer and its row
@@ -683,6 +728,7 @@ impl Gateway {
             ledger: self.ledger.clone(),
             events: self.events.clone(),
             pending: self.pending.clone(),
+            run_budget: self.run_budget.clone(),
             armed: true,
             #[cfg(feature = "test-hooks")]
             counted: Some(self.in_flight.count()),
@@ -943,6 +989,7 @@ struct Spend {
     ledger: Arc<dyn Ledger>,
     events: mpsc::UnboundedSender<GatewayEvent>,
     pending: Arc<Pending>,
+    run_budget: Arc<RunBudget>,
     armed: bool,
     /// Counted in flight until its events are sent, or until it is dropped disarmed (test-hooks).
     #[cfg(feature = "test-hooks")]
@@ -962,10 +1009,12 @@ impl Drop for Spend {
             return;
         }
         let usage = self.scanner.usage();
+        let cost = budget::cost(&usage, self.price.as_ref());
+        self.run_budget.add(cost);
         let row = SpendRow {
             input: usage.input,
             output: usage.output,
-            cost: budget::cost(&usage, self.price.as_ref()),
+            cost,
             status: self.status,
             ..std::mem::take(&mut self.row)
         };

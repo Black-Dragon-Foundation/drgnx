@@ -1,0 +1,62 @@
+# The standard recording script: one session, eight turns, a rejected permission, a cancel and a compaction.
+# `ratatoskr agents run --profile P --script test/recordings/turns/standard.toml`
+profile = "kimi"
+cwd = "."
+# a chat never allows a code edit; a worker asks (the matrix cell code.edit of the worker column must be `ask`)
+role = "worker"
+
+[limits]
+turn_s = 240
+usd = 0.8
+
+[session]
+config = { thinking = "off" }
+
+[[turn]]
+name = "prompt"
+send = "Hello. In a few words, tell me what this folder is for. Do not call any tool."
+expect = { permissions = 0, stop = "end_turn" }
+
+[[turn]]
+name = "read"
+send = "Read the file README.md and tell me its first heading."
+answers = ["allow"]
+expect = { tool = "Read" }
+
+[[turn]]
+name = "shell"
+send = "Run the shell command: git rev-parse HEAD"
+answers = ["allow"]
+expect = { tool = "Bash" }
+
+[[turn]]
+name = "perm-no"
+send = "Run the shell command: git status --short"
+answers = ["reject"]
+expect = { tool = "Bash", permissions = 1 }
+
+[[turn]]
+name = "edit"
+send = "Create the file notes.txt with one line of text."
+answers = ["allow"]
+expect = { tool = "Write" }
+
+[[turn]]
+name = "cancel"
+send = "Use your Bash tool to run exactly this command and wait for it: sleep 60"
+answers = ["allow"]
+cancel_after_s = 20
+expect = { stop = "cancelled" }
+
+[[turn]]
+name = "compact"
+compact = true
+wait_after_s = 45
+
+[[turn]]
+name = "after-compact"
+send = "What was my first question to you?"
+expect = { stop = "end_turn" }
+
+[end]
+close = true

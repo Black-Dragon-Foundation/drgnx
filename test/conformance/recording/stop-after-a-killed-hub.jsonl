@@ -1,0 +1,9 @@
+{"scenario": "recording/stop-after-a-killed-hub", "requires": ["v1", "test-hooks"], "doc": "Pattern B (gates on the files of the run). The hub of a recording is killed with SIGKILL (the laptop's OOM kill): `recording stop` still ends the run. The manifest gets status incomplete, ended and the lint, and report.md is written from the prefix the streams hold."}
+{"do": "root"}
+{"do": "run", "args": ["recording", "start", "2026-12-06-killed", "--mock", "--root", "$ROOT/hr"], "env": {"DRGNX_RECORDINGS": "$ROOT/recs"}, "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "kill -KILL $(cat $ROOT/recs/2026-12-06-killed/hub.pid)"], "expect_code": 0}
+{"do": "run", "args": ["recording", "stop", "2026-12-06-killed"], "env": {"DRGNX_RECORDINGS": "$ROOT/recs"}, "expect_code": 0}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-killed/manifest.json", "contains": "\"status\": \"incomplete\""}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-killed/manifest.json", "lacks": "\"ended\": null"}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-killed/manifest.json", "contains": "\"lint\": []"}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-killed/report.md", "contains": "status: incomplete"}

@@ -449,9 +449,16 @@ pub(crate) async fn prepare(
     let env = runstav::paths::Env::process();
     let run = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
         .map_err(|e| internal(format!("session dir: {e}")))?;
+    // a recording hub: Kimi Code's and Codex's hook payloads go to the run's `hooks` folder
+    let mut at = plock::LockAt::new(cwd, &run);
+    if let Some(rec) = spegill::status()
+        && rec.mode == runstav::methods::hub::RecordingMode::Record
+    {
+        at = at.recording(PathBuf::from(rec.dir).join("hooks"));
+    }
     plan = plan
         .with_hook_asks(&kinds)
-        .with_locks(profile, &kinds, &plock::LockAt::new(cwd, &run))
+        .with_locks(profile, &kinds, &at)
         .with_gateway_env(profile);
     plan.make_home()
         .map_err(|e| internal(format!("{}'s home: {e}", profile.name)))?;

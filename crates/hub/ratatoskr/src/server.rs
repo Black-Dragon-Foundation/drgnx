@@ -535,6 +535,14 @@ pub async fn run(args: ServeArgs) -> Exit {
     });
     // real time on any clock: it watches a real process, and on the test clock it is no task's timer
     let mut parent = parent_pid.map(|p| (p, crate::clock::real_interval(Duration::from_secs(1))));
+    // a recording's `minutes` cap: the hub ends itself when they are over, on the hub's clock
+    let record_minutes = crate::recording::caps().and_then(|c| c.minutes);
+    let mut out_of_minutes = std::pin::pin!(async {
+        match record_minutes {
+            Some(m) => crate::clock::sleep(Duration::from_secs(m * 60)).await,
+            None => std::future::pending().await,
+        }
+    });
     let exit = loop {
         let parent_gone = async {
             match &mut parent {
@@ -561,6 +569,10 @@ pub async fn run(args: ServeArgs) -> Exit {
             how = front.stopped() => {
                 tracing::info!(exit = how as u8, "shutdown or restart asked: stopping");
                 break how;
+            }
+            () = &mut out_of_minutes => {
+                tracing::info!(minutes = record_minutes, "the recording's minutes are over: stopping");
+                break Exit::Stopped;
             }
             _ = term.recv() => {
                 tracing::info!("SIGTERM: stopping");

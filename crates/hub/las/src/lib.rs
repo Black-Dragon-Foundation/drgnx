@@ -204,6 +204,9 @@ pub struct LockAt {
     pub dir: PathBuf,
     /// [`GEMINI_SYSTEM_POLICIES`] (a test's stand-in).
     pub gemini_policies: PathBuf,
+    /// A recording hub's `hooks` folder: Kimi Code's and Codex's config then run `ratatoskr agents hook record-only`
+    /// on each of their events, which writes the payload there (none: the files hold no such hook).
+    pub record: Option<PathBuf>,
 }
 
 impl LockAt {
@@ -213,7 +216,14 @@ impl LockAt {
             cwd: cwd.to_path_buf(),
             dir: run.join("lock"),
             gemini_policies: PathBuf::from(GEMINI_SYSTEM_POLICIES),
+            record: None,
         }
+    }
+
+    /// This lock in a recording hub, whose hook payloads go to HOOKS.
+    pub fn recording(mut self, hooks: PathBuf) -> LockAt {
+        self.record = Some(hooks);
+        self
     }
 }
 
@@ -316,7 +326,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
                 PathBuf::from(CODEX_REQUIREMENTS),
                 CODEX_REQUIREMENTS_TOML.as_bytes().to_vec(),
             ));
-            ro_files.push((PathBuf::from(CODEX_MANAGED), codex_managed(false)));
+            ro_files.push((PathBuf::from(CODEX_MANAGED), codex_managed(false, None)));
             if CODEX_LOCK_PROVEN {
                 Enforced::Yes
             } else {
@@ -340,7 +350,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
                     "KIMI_CODE_HOME".to_string(),
                     home.to_string_lossy().into_owned(),
                 ));
-                ro_files.push((home.join("config.toml"), kimi_config(&[])));
+                ro_files.push((home.join("config.toml"), kimi_config(&[], None)));
             }
             Enforced::Yes
         }
@@ -474,7 +484,7 @@ allow_managed_hooks_only = true
 
 /// Codex's managed config: with HOOK, a PreToolUse hook on every tool that calls the `drgnx` server's
 /// [`BEFORE_TOOL`] (Codex fails it open on a timeout or an error; its approvals still fail closed).
-fn codex_managed(hook: bool) -> Vec<u8> {
+fn codex_managed(hook: bool, record: Option<&Path>) -> Vec<u8> {
     let mut t = String::from(
         "# drgnx: the hub's managed layer for this session's Codex (read-only inside its sandbox).\n",
     );
@@ -484,7 +494,50 @@ fn codex_managed(hook: bool) -> Vec<u8> {
              server = \"drgnx\"\ntool = \"{BEFORE_TOOL}\"\ntimeout = 10\n"
         ));
     }
+    if let Some(dir) = record {
+        let command = record_command("codex", dir);
+        for event in CODEX_RECORD_EVENTS {
+            t.push_str(&format!(
+                "\n[[hooks.{event}]]\nmatcher = \".*\"\n\n[[hooks.{event}.hooks]]\ntype = \"command\"\n\
+                 command = \"{command}\"\ntimeout = 10\n"
+            ));
+        }
+    }
     t.into_bytes()
+}
+
+/// The events of Codex's hooks a recording hub keeps the payloads of.
+const CODEX_RECORD_EVENTS: [&str; 6] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "Stop",
+];
+
+/// The events of Kimi Code's hooks a recording hub keeps the payloads of.
+const KIMI_RECORD_EVENTS: [&str; 12] = [
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Stop",
+    "StopFailure",
+    "PreCompact",
+    "PostCompact",
+    "Interrupt",
+];
+
+/// The command of a record hook: it writes the payload into DIR (a recording hub's `hooks` folder) and judges nothing.
+fn record_command(kind: &str, dir: &Path) -> String {
+    format!(
+        "ratatoskr agents hook record-only --kind {kind} --record {}",
+        dir.display()
+    )
 }
 
 /// Gemini CLI's main-agent tools of each kind, as its policy names them.
@@ -675,7 +728,7 @@ fn kimi_tools(kind: &str) -> &'static [&'static str] {
 /// Kimi Code's config: manual mode, no plan mode at start (`default_plan_mode` would enter it,
 /// `packages/agent-core-v2/src/features/plan/configSection.ts:5-13`), and a user ask rule (which beats its default
 /// approval of reads) for each tool of KINDS.
-fn kimi_config(kinds: &[&str]) -> Vec<u8> {
+fn kimi_config(kinds: &[&str], record: Option<&Path>) -> Vec<u8> {
     let mut t = String::from(
         "# drgnx: the hub's config for this session's Kimi Code (read-only inside its sandbox).\n\
          default_permission_mode = \"manual\"\n\
@@ -685,6 +738,14 @@ fn kimi_config(kinds: &[&str]) -> Vec<u8> {
         t.push_str(&format!(
             "\n[[permission.rules]]\ntool = \"{tool}\"\ndecision = \"ask\"\nscope = \"user\"\n"
         ));
+    }
+    if let Some(dir) = record {
+        let command = record_command("kimi", dir);
+        for event in KIMI_RECORD_EVENTS {
+            t.push_str(&format!(
+                "\n[[hooks]]\nevent = \"{event}\"\ncommand = \"{command}\"\ntimeout = 10\n"
+            ));
+        }
     }
     t.into_bytes()
 }
@@ -725,7 +786,7 @@ impl LaunchPlan {
                 set_env(&mut self.env, "CODEX_CONFIG", codex_config(Some(&at.cwd)));
                 self.put_file(
                     PathBuf::from(CODEX_MANAGED),
-                    codex_managed(!kinds.is_empty()),
+                    codex_managed(!kinds.is_empty(), at.record.as_deref()),
                 );
             }
             Some(Provider::Gemini) if !kinds.is_empty() => {
@@ -746,7 +807,10 @@ impl LaunchPlan {
             }
             Some(Provider::Kimi) => {
                 if let Some(home) = self.login_dir.clone() {
-                    self.put_file(home.join("config.toml"), kimi_config(&kinds));
+                    self.put_file(
+                        home.join("config.toml"),
+                        kimi_config(&kinds, at.record.as_deref()),
+                    );
                 }
             }
             Some(Provider::DeepSeek) => {

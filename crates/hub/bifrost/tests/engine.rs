@@ -828,6 +828,47 @@ fn budget_event_after_the_crossing_request() {
         });
 }
 
+/// A recording's budget is the run's: two registrations that spend 0.6 each pass a 1.0 cap one request each, and the
+/// third request, whoever sends it, is refused with the cap named.
+#[test]
+fn a_run_budget_refuses_past_its_sum_over_two_registrations() {
+    saman::Executor::new(2).unwrap().block_on(async {
+        let mock = Mock::start(json!([
+            {"path": "/a/", "body": "{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"cost\":0.6}}"}
+        ]));
+        let mut gw = Gw::start(
+            vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
+            vec![
+                (AGENT, agent(&["a"], None)),
+                (OTHER, agent(&["a"], None)),
+            ],
+            &[],
+            0.0,
+        )
+        .await;
+        gw.gw.set_run_budget(1.0);
+        assert_eq!(gw.call(AGENT, "/v1/messages", "{}").await.status, 200);
+        gw.row().await;
+        assert_eq!(
+            gw.call(OTHER, "/v1/messages", "{}").await.status,
+            200,
+            "0.6 is under the cap"
+        );
+        gw.row().await;
+        let third = gw.call(AGENT, "/v1/messages", "{}").await;
+        assert_eq!(third.status, 429, "{}", third.body);
+        let error = third.json();
+        assert_eq!(error["error"]["type"], "budget_exceeded");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("recording cap")),
+            "{error}"
+        );
+        assert_eq!(mock.requests().len(), 2, "the third never reached the provider");
+    });
+}
+
 /// The spend row is committed after the answer: a request that comes before that commit lands is judged against the
 /// budget with it (the check waits for the job's pending rows), so the budget is not exceeded by a request that raced the
 /// commit.

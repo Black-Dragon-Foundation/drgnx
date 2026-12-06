@@ -1,0 +1,14 @@
+# One turn in the words of `ratatoskr-mock acp`: the smallest script `agents run` plays.
+cwd = "."
+role = "worker"
+
+[limits]
+turn_s = 60
+
+[[turn]]
+name = "prompt"
+send = "say hello"
+expect = { permissions = 0, stop = "end_turn" }
+
+[end]
+close = true

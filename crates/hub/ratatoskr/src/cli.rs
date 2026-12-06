@@ -71,6 +71,10 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20          (Hrafn's embed worker; run by the hub only)\n\
     \x20      ratatoskr recording lint DIR...   (the secret lint over recorded runs: bin/drgnx record lint)\n\
     \x20      ratatoskr recording list --root DIR [--sizes] [--json] | pin NAME | unpin NAME   (the recordings the disk register counts)\n\
+    \x20      ratatoskr recording start NAME [--cap-usd N] [--cap-weekly P] [--max-minutes M] [--root DIR] [--mock]\n\
+    \x20          (a hub on a fresh root in record mode; the run is in the recordings folder)\n\
+    \x20      ratatoskr recording stop NAME   (end that hub: the manifest, the lint and report.md)\n\
+    \x20      ratatoskr recording export NAME --to DIR [--hooks SRC]   (a run, or a folder of hook payloads, as a repository fixture)\n\
     \x20      ratatoskr store reset NAME [--yes] | restore NAME FILE [--yes]   (a store file: back it up, then make it again or put a copy in place; no hub may run)\n\
     \x20      ratatoskr store plan [--json] | apply [--accept-loss] [--json]   (what each store file does at this build: read-only; apply is the update's step)\n\
     \x20      ratatoskr sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH]\n\
@@ -83,7 +87,7 @@ pub const ENSURE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long `stop` waits for the lock to be released.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Command {
     Serve(ServeArgs),
     Version {

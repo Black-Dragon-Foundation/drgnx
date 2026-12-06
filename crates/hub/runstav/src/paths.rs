@@ -24,6 +24,8 @@ pub enum PathError {
     TooLong(PathBuf),
     /// A session id that is not a file name of letters, digits, `-` and `_`.
     BadName(String),
+    /// A folder of a rooted hub that could not be made.
+    Unmade(PathBuf),
 }
 
 impl fmt::Display for PathError {
@@ -38,6 +40,7 @@ impl fmt::Display for PathError {
                 f,
                 "the session id {n:?} is not a name of letters, digits, - and _"
             ),
+            PathError::Unmade(p) => write!(f, "cannot make the folder {}", p.display()),
         }
     }
 }
@@ -190,6 +193,54 @@ pub fn socket_path(env: &Env) -> PathBuf {
         return PathBuf::from(path);
     }
     PathBuf::from(expand_in(&name, &private_tmp(env)))
+}
+
+/// BASE with every directory of a hub derived from ROOT, so nothing of the user's own hub is read or written: the
+/// runtime dir `ROOT/run` (made 0700), state, cache, XDG data and config, `DRGNX_DATA_DIR` and `DRGNX_CONFIG_DIR`,
+/// `TMPDIR`, and no supervisor.  `HOME`, `PATH` and `LANG` come from BASE; so does `MISE_DATA_DIR`, else it names
+/// BASE's own mise folder (a moved `XDG_DATA_HOME` must not hide the mise installs).  A ROOT whose socket would be over
+/// [`MAX_SOCKET_PATH`] is refused before anything is made.
+pub fn rooted(root: &Path, base: &Env) -> Result<Env, PathError> {
+    let longest = "/run/drgnx/hub-00000000.sock";
+    if root.as_os_str().len() + longest.len() > MAX_SOCKET_PATH {
+        return Err(PathError::TooLong(
+            root.join(longest.trim_start_matches('/')),
+        ));
+    }
+    let run = root.join("run");
+    for dir in [run.clone(), root.join("tmp")] {
+        private_dir(&dir).map_err(|_| PathError::Unmade(dir.clone()))?;
+    }
+    let at = |d: &str| root.join(d).to_string_lossy().into_owned();
+    let mise = match base.get("MISE_DATA_DIR") {
+        Some(m) => m.to_owned(),
+        None => match (base.xdg(Xdg::Data), base.home()) {
+            (Some(d), _) => format!("{}/mise", d.trim_end_matches('/')),
+            (None, Some(h)) => format!("{}/.local/share/mise", h.trim_end_matches('/')),
+            (None, None) => String::new(),
+        },
+    };
+    let mut vars: Vec<(&str, String)> = vec![
+        (Xdg::Runtime.var(), run.to_string_lossy().into_owned()),
+        (Xdg::State.var(), at("state")),
+        (Xdg::Cache.var(), at("cache")),
+        (Xdg::Data.var(), at("xdg-data")),
+        (Xdg::Config.var(), at("xdg-config")),
+        ("DRGNX_DATA_DIR", at("data")),
+        ("DRGNX_CONFIG_DIR", at("config")),
+        ("TMPDIR", at("tmp")),
+        ("RATATOSKR_SUPERVISOR", "none".to_owned()),
+    ];
+    if !mise.is_empty() {
+        vars.push(("MISE_DATA_DIR", mise));
+    }
+    for keep in [stig::HOME_VAR, "PATH", "LANG"] {
+        if let Some(v) = base.get(keep) {
+            vars.push((keep, v.to_owned()));
+        }
+    }
+    let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    Ok(Env::new(&pairs, base.uid))
 }
 
 /// `hub-HASH.cap` beside SOCKET.
@@ -496,6 +547,59 @@ mod tests {
         let s = Path::new("/r/drgnx/hub-546b5fa5.sock");
         assert_eq!(cap_path(s), Path::new("/r/drgnx/hub-546b5fa5.cap"));
         assert_eq!(lock_path(s), Path::new("/r/drgnx/hub-546b5fa5.sock.lock"));
+    }
+
+    #[test]
+    fn a_root_derives_every_hub_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let base = Env::new(&[(HOME, "/hm/u"), ("PATH", "/bin"), ("LANG", "C")], 4242);
+        let env = rooted(root.path(), &base).unwrap();
+        assert_eq!(env.home(), Some("/hm/u"));
+        assert_eq!(env.get("PATH"), Some("/bin"));
+        assert_eq!(env.get("RATATOSKR_SUPERVISOR"), Some("none"));
+        for (what, dir) in [
+            ("data", data_dir(&env)),
+            ("config", config_dir(&env)),
+            ("state", state_dir(&env)),
+            ("cache", cache_dir(&env)),
+            ("socket", socket_path(&env)),
+        ] {
+            assert!(dir.starts_with(root.path()), "{what}: {}", dir.display());
+        }
+        let run = root.path().join("run");
+        assert_eq!(env.get(Xdg::Runtime.var()), run.to_str());
+        assert_eq!(
+            std::fs::metadata(&run).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert!(
+            Path::new(env.get("TMPDIR").unwrap()).starts_with(root.path()),
+            "the temp dir is the root's"
+        );
+    }
+
+    #[test]
+    fn a_root_keeps_the_callers_mise_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let moved = Env::new(&[(HOME, "/hm/u"), (Xdg::Data.var(), "/d")], 1);
+        let env = rooted(root.path(), &moved).unwrap();
+        assert_eq!(env.get("MISE_DATA_DIR"), Some("/d/mise"));
+        let set = Env::new(&[(HOME, "/hm/u"), ("MISE_DATA_DIR", "/m")], 1);
+        let root2 = tempfile::tempdir().unwrap();
+        let env = rooted(root2.path(), &set).unwrap();
+        assert_eq!(env.get("MISE_DATA_DIR"), Some("/m"));
+        let plain = Env::new(&[(HOME, "/hm/u")], 1);
+        let root3 = tempfile::tempdir().unwrap();
+        let env = rooted(root3.path(), &plain).unwrap();
+        assert_eq!(env.get("MISE_DATA_DIR"), Some("/hm/u/.local/share/mise"));
+    }
+
+    #[test]
+    fn a_root_too_deep_for_a_socket_is_refused() {
+        let deep = PathBuf::from(format!("/{}", "r".repeat(119)));
+        let base = Env::new(&[(HOME, "/hm/u")], 1);
+        assert!(matches!(rooted(&deep, &base), Err(PathError::TooLong(_))));
+        assert!(!deep.exists(), "nothing was made for a refused root");
     }
 
     /// An agent session's sockets are in `s/SID/`, within 103 bytes.

@@ -62,6 +62,38 @@ struct Replay {
 
 static MODE: OnceLock<Mode> = OnceLock::new();
 
+/// What `DRGNX_RECORD_CAPS` asked for, once, when this run records.
+static CAPS: OnceLock<Caps> = OnceLock::new();
+
+/// A recording's limits (`DRGNX_RECORD_CAPS`, a JSON object): `usd` and `minutes` are enforced by the hub;
+/// `weekly_pct` stays a note in the manifest, for a subscription run read by hand (`pace/get` before and after).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Caps {
+    pub usd: Option<f64>,
+    pub minutes: Option<u64>,
+    pub weekly_pct: Option<f64>,
+}
+
+impl Caps {
+    /// The caps a JSON object names; anything else (a bad text, a negative or zero number) is no cap.
+    pub fn parse(text: &str) -> Caps {
+        let Ok(Value::Object(o)) = serde_json::from_str::<Value>(text) else {
+            return Caps::default();
+        };
+        let positive = |k: &str| o.get(k).and_then(Value::as_f64).filter(|n| *n > 0.0);
+        Caps {
+            usd: positive("usd"),
+            minutes: o.get("minutes").and_then(Value::as_u64).filter(|n| *n > 0),
+            weekly_pct: positive("weekly_pct"),
+        }
+    }
+}
+
+/// The caps of this run, when it records.
+pub fn caps() -> Option<Caps> {
+    CAPS.get().copied()
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     saman::lock(m)
 }
@@ -90,11 +122,14 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
             let r = Recorder::start(Path::new(dir), Roots::of_env(env), provenance, commit)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             // the caps `bin/drgnx record start` was given, for the manifest and the report (the run enforces them)
-            if let Some(caps) = var(env, "DRGNX_RECORD_CAPS")
-                .and_then(|c| serde_json::from_str::<Value>(c).ok())
-                .filter(Value::is_object)
-            {
-                r.manifest(|m| m["caps"] = caps);
+            if let Some(text) = var(env, "DRGNX_RECORD_CAPS") {
+                if let Some(caps) = serde_json::from_str::<Value>(text)
+                    .ok()
+                    .filter(Value::is_object)
+                {
+                    r.manifest(|m| m["caps"] = caps);
+                }
+                annall::done(CAPS.set(Caps::parse(text)), "recording caps");
             }
             tracing::info!(dir, provenance, "recording this run (DRGNX_RECORD)");
             annall::done(MODE.set(Mode::Record(r)), "recording");
@@ -995,6 +1030,22 @@ mod tests {
             speed: "0".into(),
             strict,
         }
+    }
+
+    // Pattern D (pure): the caps the commands set, and nothing wrong taken for a cap.
+    #[test]
+    fn caps_come_from_the_json_object_and_a_bad_one_is_none() {
+        assert_eq!(
+            Caps::parse(r#"{"usd":1.5,"weekly_pct":3,"minutes":20}"#),
+            Caps {
+                usd: Some(1.5),
+                minutes: Some(20),
+                weekly_pct: Some(3.0)
+            }
+        );
+        assert_eq!(Caps::parse(r#"{"usd":0,"minutes":-4}"#), Caps::default());
+        assert_eq!(Caps::parse("not json"), Caps::default());
+        assert_eq!(Caps::parse(r#"{"usd":"5"}"#), Caps::default());
     }
 
     // Pattern D (pure): `DRGNX_REPLAY_STRICT=1` puts `--strict` on every replayed agent's command, and only then.

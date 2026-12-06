@@ -1,0 +1,6 @@
+{"scenario": "recording/agents-run-plays-the-standard-script", "requires": ["v1", "test-hooks"], "doc": "Pattern B (gates on the command's exit and its JSON). `ratatoskr agents run` plays the standard script's shape in the mock's words through the harness hub: eight turns (a plain one, an allowed permission, a rejected one, a plain one, a cancel after 1 s, a compaction, one more, a last). Exit 0, eight turns reported, the rejected turn shows its answer `reject` and one permission, the cancelled turn says `cancelled`."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "run", "args": ["agents", "run", "--profile", "mock-claude", "--script", "$SCENARIOS/fixtures/turns/standard-mock.toml", "--json"], "expect_code": 0, "expect_stdout": {"exit": 0, "turn_count": 8, "turns": {"$contains": [{"name": "perm-no", "permissions": 1, "answers": ["reject"]}, {"name": "cancel", "stop": "cancelled"}, {"name": "compact"}, {"name": "last"}]}}}

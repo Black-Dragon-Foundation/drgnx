@@ -23,7 +23,9 @@ use crate::agents_kit::log::{self, Entry};
 use crate::agents_kit::setup::{self, Kind, Scope, Setup};
 use crate::client::Client;
 
-pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR]\n\
+pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
+    \x20      ratatoskr agents hook record-only --kind kimi|codex --record DIR\n\
+    \x20      ratatoskr agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]\n\
     \x20      ratatoskr agents hook stats [--since DAY|Nh|Nd] [--json]\n\
     \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]";
 
@@ -48,6 +50,9 @@ pub enum HookEvent {
     Prompt,
     /// The agent is about to compact: the transcript's end is the boundary of the next recap.
     PreCompact,
+    /// Any event of a recording hub's Kimi or Codex: the payload is written to the run (`--record DIR`) and nothing
+    /// is judged. It is not in [`HookEvent::ALL`]: no setup writes it.
+    RecordOnly,
 }
 
 impl HookEvent {
@@ -76,6 +81,7 @@ impl HookEvent {
             HookEvent::SessionStart => "session-start",
             HookEvent::Prompt => "prompt",
             HookEvent::PreCompact => "pre-compact",
+            HookEvent::RecordOnly => "record-only",
         }
     }
 
@@ -90,7 +96,11 @@ pub enum AgentsCommand {
         event: HookEvent,
         kind: String,
         project: Option<PathBuf>,
+        /// A recording hub's run folder for the payloads (`hooks`): each is written there, scrubbed, before it is judged.
+        record: Option<PathBuf>,
     },
+    /// `agents run`: a scripted session through a hub ([`crate::agents_run`]).
+    Run(crate::agents_run::RunArgs),
     Stats {
         since: Option<String>,
         json: bool,
@@ -127,27 +137,32 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<AgentsCo
     };
     match word(&mut p)?.as_deref() {
         Some("hook") => match word(&mut p)?.as_deref() {
-            Some(w) if HookEvent::parse(w).is_some() => {
-                let event = HookEvent::parse(w).expect("checked");
-                let (mut kind, mut project) = ("claude".to_owned(), None);
+            Some(w) if HookEvent::parse(w).is_some() || w == "record-only" => {
+                let event = HookEvent::parse(w).unwrap_or(HookEvent::RecordOnly);
+                let (mut kind, mut project, mut record) = ("claude".to_owned(), None, None);
                 while let Some(arg) = p.next().map_err(e)? {
                     match arg {
                         Long("kind") => {
                             kind = value(&mut p)?;
-                            if kind != "claude" && kind != "opencode" {
+                            if !["claude", "opencode", "kimi", "codex"].contains(&kind.as_str()) {
                                 return Err(usage(format!(
-                                    "the hook's --kind is claude or opencode, not {kind:?}"
+                                    "the hook's --kind is claude, opencode, kimi or codex, not {kind:?}"
                                 )));
                             }
                         }
                         Long("project") => project = Some(PathBuf::from(value(&mut p)?)),
+                        Long("record") => record = Some(PathBuf::from(value(&mut p)?)),
                         other => return Err(usage(other.unexpected())),
                     }
+                }
+                if event == HookEvent::RecordOnly && record.is_none() {
+                    return Err(usage("record-only needs --record DIR"));
                 }
                 Ok(AgentsCommand::Hook {
                     event,
                     kind,
                     project,
+                    record,
                 })
             }
             Some("stats") => {
@@ -198,8 +213,34 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<AgentsCo
                 yes,
             })
         }
+        Some("run") => {
+            let (mut profile, mut script, mut root, mut keys_fd, mut json) =
+                (None, None, None, None, false);
+            while let Some(arg) = p.next().map_err(e)? {
+                match arg {
+                    Long("profile") => profile = Some(value(&mut p)?),
+                    Long("script") => script = Some(PathBuf::from(value(&mut p)?)),
+                    Long("root") => root = Some(PathBuf::from(value(&mut p)?)),
+                    Long("keys-fd") => {
+                        let text = value(&mut p)?;
+                        keys_fd = Some(text.parse::<i32>().ok().filter(|n| *n >= 0).ok_or_else(
+                            || usage(format!("--keys-fd is a descriptor number, not {text:?}")),
+                        )?);
+                    }
+                    Long("json") => json = true,
+                    other => return Err(usage(other.unexpected())),
+                }
+            }
+            Ok(AgentsCommand::Run(crate::agents_run::RunArgs {
+                profile,
+                script: script.ok_or_else(|| usage("agents run needs --script FILE"))?,
+                root,
+                keys_fd,
+                json,
+            }))
+        }
         Some(other) => Err(usage(format!("unknown agents subcommand {other:?}"))),
-        None => Err(usage("agents needs a subcommand (hook, setup)")),
+        None => Err(usage("agents needs a subcommand (hook, setup, run)")),
     }
 }
 
@@ -210,7 +251,9 @@ pub fn run(env: &Env, cmd: AgentsCommand) -> i32 {
             event,
             kind,
             project,
-        } => hook_call(env, event, &kind, project.as_deref()),
+            record,
+        } => hook_call(env, event, &kind, project.as_deref(), record.as_deref()),
+        AgentsCommand::Run(args) => crate::agents_run::run(env, args),
         AgentsCommand::Stats { since, json } => stats(env, since.as_deref(), json),
         AgentsCommand::Setup {
             kind,
@@ -265,12 +308,32 @@ impl Done {
 }
 
 /// `hook EVENT`: always exit 0 (a hook that fails must not block the agent); a refusal is printed.
-fn hook_call(env: &Env, event: HookEvent, kind: &str, project: Option<&Path>) -> i32 {
+fn hook_call(
+    env: &Env,
+    event: HookEvent,
+    kind: &str,
+    project: Option<&Path>,
+    record: Option<&Path>,
+) -> i32 {
     let mut text = String::new();
     let input: Value = match std::io::stdin().read_to_string(&mut text) {
         Ok(_) => serde_json::from_str(&text).unwrap_or(Value::Null),
         Err(_) => Value::Null,
     };
+    if let Some(dir) = record {
+        let word = if event == HookEvent::RecordOnly {
+            payload_event(&input)
+        } else {
+            event.word().to_owned()
+        };
+        annall::done(
+            record_payload(dir, kind, &word, &text),
+            "the hook's recorded payload",
+        );
+    }
+    if event == HookEvent::RecordOnly {
+        return 0;
+    }
     let cmd = input["tool_input"]["command"]
         .as_str()
         .unwrap_or_default()
@@ -646,6 +709,51 @@ fn handle_with(
             }
             Ok(done)
         }
+        // written by the caller before it asks anything; nothing to judge
+        HookEvent::RecordOnly => Ok(Done::allow()),
+    }
+}
+
+/// Writes the hook payload RAW of EVENT (of agent KIND) into DIR as `KIND/NNNNNN-EVENT.json`, scrubbed, and tells
+/// where. NNNNNN is the first number whose marker `KIND/.NNNNNN` this call could create (`eitri::create_new` is
+/// atomic): two hooks at once never share one.
+pub(crate) fn record_payload(
+    dir: &Path,
+    kind: &str,
+    event: &str,
+    raw: &str,
+) -> villa::Result<PathBuf> {
+    let word = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect()
+    };
+    let folder = dir.join(word(kind));
+    std::fs::create_dir_all(&folder)?;
+    let mut n = 1u32;
+    while !eitri::create_new(&folder.join(format!(".{n:06}")), 0o600)
+        .map_err(|e| villa::Error::invalid(e.to_string()))?
+    {
+        n += 1;
+        if n > 999_999 {
+            return Err(villa::Error::invalid("a hook folder holds 999999 payloads"));
+        }
+    }
+    let at = folder.join(format!("{n:06}-{}.json", word(event)));
+    eitri::fs::write(&at, runstav::recording::Scrub::default().payload(raw))?;
+    Ok(at)
+}
+
+/// The event a `record-only` payload names (`hook_event_name`, or `event`), as a file-name word.
+fn payload_event(input: &Value) -> String {
+    let named = ["hook_event_name", "event"]
+        .into_iter()
+        .find_map(|k| input[k].as_str())
+        .unwrap_or_default();
+    if named.is_empty() {
+        HookEvent::RecordOnly.word().to_owned()
+    } else {
+        named.to_owned()
     }
 }
 
@@ -855,7 +963,8 @@ mod tests {
             AgentsCommand::Hook {
                 event: HookEvent::PreBash,
                 kind: "claude".into(),
-                project: None
+                project: None,
+                record: None
             }
         );
         assert_eq!(
@@ -871,7 +980,8 @@ mod tests {
             AgentsCommand::Hook {
                 event: HookEvent::SessionEnd,
                 kind: "opencode".into(),
-                project: Some("/w/p".into())
+                project: Some("/w/p".into()),
+                record: None
             }
         );
         for event in HookEvent::ALL {
@@ -928,5 +1038,163 @@ mod tests {
         ] {
             assert!(p(bad).is_err(), "{bad:?} should not parse");
         }
+    }
+
+    // Pattern D (pure): `--record DIR` on any hook, the `record-only` event for the two CLIs that have no setup of
+    // ours, and `run` with its flags.
+    #[test]
+    fn the_record_flag_the_record_only_event_and_run_parse() {
+        assert_eq!(
+            p(&["hook", "pre-bash", "--record", "/r/hooks"]).unwrap(),
+            AgentsCommand::Hook {
+                event: HookEvent::PreBash,
+                kind: "claude".into(),
+                project: None,
+                record: Some("/r/hooks".into())
+            }
+        );
+        for kind in ["kimi", "codex"] {
+            assert_eq!(
+                p(&[
+                    "hook",
+                    "record-only",
+                    "--kind",
+                    kind,
+                    "--record",
+                    "/r/hooks"
+                ])
+                .unwrap(),
+                AgentsCommand::Hook {
+                    event: HookEvent::RecordOnly,
+                    kind: kind.into(),
+                    project: None,
+                    record: Some("/r/hooks".into())
+                }
+            );
+        }
+        assert!(
+            !HookEvent::ALL.contains(&HookEvent::RecordOnly),
+            "no setup writes record-only"
+        );
+        assert_eq!(
+            p(&[
+                "run",
+                "--profile",
+                "kimi",
+                "--script",
+                "/s/turns.toml",
+                "--root",
+                "/r/root",
+                "--keys-fd",
+                "3",
+                "--json"
+            ])
+            .unwrap(),
+            AgentsCommand::Run(crate::agents_run::RunArgs {
+                profile: Some("kimi".into()),
+                script: "/s/turns.toml".into(),
+                root: Some("/r/root".into()),
+                keys_fd: Some(3),
+                json: true
+            })
+        );
+        for bad in [
+            &["run"][..],
+            &["run", "--script"],
+            &["run", "--script", "/s", "--keys-fd", "x"],
+            &["run", "--script", "/s", "--keys-fd", "-1"],
+            &["hook", "record-only", "--kind", "zed"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?} should not parse");
+        }
+    }
+
+    fn fake(prefix: &str, rest: &str) -> String {
+        format!("{prefix}{rest}")
+    }
+
+    // Pattern D (files in a temp dir): the payload on disk has no key, no env value outside the list and no
+    // authorization value, and the recording lint finds nothing in the folder.
+    #[test]
+    fn a_recorded_payload_is_scrubbed_before_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let bearer = fake("Bearer ", &"aB3dE6gH9k".repeat(4));
+        let raw = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_input": {
+                "command": format!("curl -H 'Authorization: {bearer}' https://example.com"),
+                "env": {"PATH": "/usr/bin", "MY_PRIVATE_THING": "hunter2hunter2hunter2"},
+            },
+        })
+        .to_string();
+        let at = record_payload(dir.path(), "kimi", "pre-bash", &raw).unwrap();
+        assert_eq!(at, dir.path().join("kimi").join("000001-pre-bash.json"));
+        let text = eitri::fs::read_to_string(&at).unwrap();
+        assert!(text.contains("$SECRET"), "{text}");
+        assert!(!text.contains("aB3dE6gH9k"), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["tool_input"]["env"]["PATH"], "/usr/bin");
+        let found = runstav::recording::lint_run(dir.path()).unwrap();
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    // Pattern D (files in a temp dir): a folder that cannot be written is an error of the recorder; the hook itself
+    // goes on and exits 0 (an agent's hook never fails the agent).
+    #[test]
+    fn a_hook_that_cannot_record_still_judges_and_exits_0() {
+        let dir = tempfile::tempdir().unwrap();
+        // a file where the folder should be: no folder can be made under it, whoever runs the test
+        let ro = dir.path().join("hooks");
+        eitri::fs::write(&ro, "not a folder").unwrap();
+        assert!(
+            record_payload(&ro, "kimi", "stop", "{}").is_err(),
+            "a folder that cannot be made is refused"
+        );
+        let home = dir.path().join("home");
+        let state = dir.path().join("state");
+        let env = Env::new(
+            &[
+                (stig::HOME_VAR, home.to_str().unwrap()),
+                (stig::Xdg::State.var(), state.to_str().unwrap()),
+            ],
+            1000,
+        );
+        assert_eq!(
+            hook_call(&env, HookEvent::PreBash, "claude", None, Some(&ro)),
+            0
+        );
+        assert_eq!(
+            hook_call(&env, HookEvent::RecordOnly, "kimi", None, Some(&ro)),
+            0
+        );
+    }
+
+    // Pattern D (two threads): hooks that run at the same moment each get a number of their own.
+    #[test]
+    fn two_hooks_at_once_get_two_sequence_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let workers: Vec<_> = (0..2)
+            .map(|w| {
+                let root = root.clone();
+                saman::spawn_thread(&format!("rec-hook-{w}"), move || {
+                    (0..20)
+                        .map(|_| record_payload(&root, "codex", "stop", "{}").unwrap())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+            })
+            .collect();
+        let mut all: Vec<PathBuf> = workers
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
+        assert_eq!(all.len(), 40);
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 40, "no two hooks share a name");
+        assert!(all[0].ends_with("000001-stop.json"));
+        assert!(all[39].ends_with("000040-stop.json"));
     }
 }
