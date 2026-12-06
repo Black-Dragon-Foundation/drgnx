@@ -3480,6 +3480,7 @@ dependencies = [
  "sha2 0.11.1",
  "skipan",
  "sleipnir",
+ "stig",
  "stofn",
  "straumr",
  "stund",
