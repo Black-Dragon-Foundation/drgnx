@@ -188,10 +188,25 @@ impl Inner {
     /// SPEC's project, by the clone its tree is in: the registry's id, or none and why.
     pub async fn who(&self, spec: &ExecSpec) -> Who {
         let tree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
-        let p = self.projects().await;
-        let r = p.resolve(&tree).await;
-        let known = p.list().await;
-        r.for_job(&tree, &|i| {
+        let r = self.projects().await.resolve(&tree).await;
+        self.who_of(&tree, &r).await
+    }
+
+    /// [`Inner::who`] for a start: a tree git did not answer for is refused (the words say to ask again), never put in
+    /// no project, which a job that may not leave this machine would wait on for good.
+    async fn who_for_start(&self, spec: &ExecSpec) -> Result<Who, Refusal> {
+        let tree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
+        let r = self.projects().await.resolve(&tree).await;
+        if let crate::runners::projects::Resolved::GitUnanswered(_) = &r {
+            let (_, why) = r.for_job(&tree, &|i| i.0.clone());
+            return Err(refusal(why.unwrap_or_default()));
+        }
+        Ok(self.who_of(&tree, &r).await)
+    }
+
+    async fn who_of(&self, tree: &std::path::Path, r: &crate::runners::projects::Resolved) -> Who {
+        let known = self.projects().await.list().await;
+        r.for_job(tree, &|i| {
             known
                 .iter()
                 .find(|x| x.id == *i)
@@ -255,7 +270,13 @@ impl Inner {
         // running here, start at once and count only in the memory the machine shows.  Every other job enters the
         // queue.
         if spec.starter == Starter::User && spec.user.no_timebox {
-            let who = self.who(&spec).await;
+            let who = match self.who_for_start(&spec).await {
+                Ok(w) => w,
+                Err(e) => {
+                    annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                    return Err(e);
+                }
+            };
             // it runs here only: nothing is frozen for a runner
             let mut here = spec.clone();
             here.place.local_only = true;
@@ -283,8 +304,14 @@ impl Inner {
         }
         // this start owns the job until its own tick: a tick of the queue's in between (its first, before this start
         // runs) leaves it claimed for this start rather than launching it on another task
+        let who = match self.who_for_start(&spec).await {
+            Ok(w) => w,
+            Err(e) => {
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Err(e);
+            }
+        };
         saman::lock(&self.admit).owned.insert(id.clone());
-        let who = self.who(&spec).await;
         if let Err(e) = self.enqueue(&id, &spec, &who) {
             saman::lock(&self.admit).owned.remove(&id);
             annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");

@@ -706,11 +706,39 @@ fn coord(e: crate::store::CoordError) -> villa::Error {
 #[derive(Clone)]
 pub struct Door {
     db: CoordDb,
+    /// The git [`Door::place`] reads with, in a test: none is the trusted git ([`git`]).
+    #[cfg(feature = "test-hooks")]
+    git: Option<TestGit>,
 }
+
+/// A git a test supplies: the answer for git ARGS in DIR, as [`git`] gives it.
+#[cfg(feature = "test-hooks")]
+pub type TestGit = std::sync::Arc<dyn Fn(&Path, &[&str]) -> GitAnswer + Send + Sync>;
 
 impl Door {
     pub fn new(db: CoordDb) -> Door {
-        Door { db }
+        Door {
+            db,
+            #[cfg(feature = "test-hooks")]
+            git: None,
+        }
+    }
+
+    /// The same door reading git through GIT: a test's git that answers, or does not, when the test says (a real git
+    /// under load takes the 3 s bound of [`git`], which a row about what the door does with a silent git cannot wait on).
+    #[cfg(feature = "test-hooks")]
+    pub fn with_git(mut self, git: TestGit) -> Door {
+        self.git = Some(git);
+        self
+    }
+
+    /// [`observe`] DIR with this door's git.
+    fn observe_here(&self, dir: &Path) -> villa::Result<Observed> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(g) = &self.git {
+            return observe_by(dir, |d, a| g(d, a));
+        }
+        observe(dir)
     }
 
     /// A door to a project table of its own, in DIR (`work.db`, made whole when first used): what a test opens its
@@ -734,8 +762,9 @@ impl Door {
     /// [`identify`](Self::identify), with a folder that matches two projects answered as a value (their ids).
     pub async fn place(&self, dir: &Path) -> villa::Result<Placed> {
         let at = dir.to_path_buf();
+        let door = self.clone();
         let observed = saman::spawn_blocking("project-observe", move || {
-            observe(&at).map_err(|e| {
+            door.observe_here(&at).map_err(|e| {
                 // the folder as git could not read it: its real path, so a known place still matches
                 (e, std::fs::canonicalize(&at).unwrap_or(at))
             })

@@ -47,6 +47,9 @@ pub enum Resolved {
     NotRegistered,
     Shallow,
     Ambiguous(Vec<ProjectId>),
+    /// Git did not answer in time for the tree (the words say which call): the tree may well be in a registered project, so
+    /// this is never "not registered". A start is refused with it, and asking again resolves.
+    GitUnanswered(String),
 }
 
 impl Resolved {
@@ -72,6 +75,12 @@ impl Resolved {
                     "its clone is shallow (a graft point looks like a root): `git fetch --unshallow` there, and it maps"
                         .into(),
                 ),
+            ),
+            Resolved::GitUnanswered(why) => (
+                ProjectId::default(),
+                Some(format!(
+                    "git did not answer for its tree ({why}): ask again when the machine is less busy"
+                )),
             ),
             Resolved::Ambiguous(ids) => (
                 ProjectId::default(),
@@ -229,6 +238,9 @@ impl Projects {
         match door.place(worktree).await {
             Ok(Placed::In(who)) => match who.state {
                 State::Provisional(Why::Shallow) => Resolved::Shallow,
+                State::Provisional(Why::GitUnavailable) => {
+                    Resolved::GitUnanswered(Why::GitUnavailable.words().into())
+                }
                 State::Provisional(_) => Resolved::NotRegistered,
                 State::Bound => {
                     let id = ProjectId(who.id);
@@ -242,7 +254,7 @@ impl Projects {
             Ok(Placed::Ambiguous(ids)) => {
                 Resolved::Ambiguous(ids.into_iter().map(ProjectId).collect())
             }
-            Err(_) => Resolved::NotRegistered,
+            Err(e) => Resolved::GitUnanswered(e.to_string()),
         }
     }
 
@@ -270,6 +282,8 @@ mod tests {
     use super::*;
     use crate::proc::Command;
     use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
@@ -311,11 +325,40 @@ mod tests {
         r
     }
 
-    /// A registry over a project table of its own, in TEMP.
+    /// A registry over a project table of its own, in TEMP, that reads git through a git with no time bound: the hub's
+    /// own gives up after 3 s, and a row about what the registry maps must not depend on how busy the machine is.
     fn registry(temp: &Path) -> Projects {
-        Projects::new(Some(Door::new(norn::store::CoordDb::spawn(
-            temp.join("work.db"),
-        ))))
+        registry_silenced(temp, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// [`registry`] whose git answers nothing in time (as the hub's does at its bound) while SILENT is set.
+    fn registry_silenced(temp: &Path, silent: Arc<AtomicBool>) -> Projects {
+        let git: norn::project::TestGit = Arc::new(move |dir, args| {
+            if silent.load(Ordering::SeqCst) {
+                return Err(villa::Error::timeout(format!(
+                    "git {} in {}: no answer within 3000 ms, git was killed",
+                    args.join(" "),
+                    dir.display()
+                )));
+            }
+            if !dir.is_dir() {
+                return Ok(None);
+            }
+            let out = Command::new("git")
+                .current_dir(dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args)
+                .output()
+                .map_err(|e| villa::Error::unavailable(format!("git: {e}")))?;
+            Ok(out
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
+        });
+        Projects::new(Some(
+            Door::new(norn::store::CoordDb::spawn(temp.join("work.db"))).with_git(git),
+        ))
     }
 
     fn id(r: &Resolved) -> ProjectId {
@@ -498,6 +541,38 @@ mod tests {
             git(t.path(), &["clone", "-q", other.to_str().unwrap(), "c"]);
             git(&c, &["remote", "set-url", "origin", "o"]);
             assert_eq!(id(&p.resolve(&c).await), added.id);
+        });
+    }
+
+    #[test]
+    fn a_git_that_does_not_answer_is_never_read_as_a_tree_in_no_project() {
+        // [D] the switch's proof run, 2026-12-06: the 3 s bound of the hub's git ended under load, and the clone was
+        // "not registered" (a wait that never ends) instead of a tree whose project is not known yet. The row's git
+        // answers or stays silent when the row says, so it never waits on a real git.
+        saman::block_on_current(async {
+            let t = tempfile::tempdir().unwrap();
+            let silent = Arc::new(AtomicBool::new(false));
+            let p = registry_silenced(t.path(), silent.clone());
+            let r = repo(t.path(), "r", "a", Some("o"));
+            let added = p.add(&r, None).await.unwrap();
+            let c = t.path().join("c");
+            git(t.path(), &["clone", "-q", r.to_str().unwrap(), "c"]);
+            git(&c, &["remote", "set-url", "origin", "o"]);
+            silent.store(true, Ordering::SeqCst);
+            assert!(
+                matches!(p.resolve(&c).await, Resolved::GitUnanswered(_)),
+                "a clone git cannot read yet"
+            );
+            silent.store(false, Ordering::SeqCst);
+            assert_eq!(id(&p.resolve(&c).await), added.id, "git answers: it maps");
+            // a place the table knows keeps its project while git is silent
+            silent.store(true, Ordering::SeqCst);
+            assert_eq!(id(&p.resolve(&c).await), added.id);
+            silent.store(false, Ordering::SeqCst);
+            // a folder that is no repository is a tree in no project
+            let plain = t.path().join("plain");
+            std::fs::create_dir_all(&plain).unwrap();
+            assert_eq!(p.resolve(&plain).await, Resolved::NotRegistered);
         });
     }
 
