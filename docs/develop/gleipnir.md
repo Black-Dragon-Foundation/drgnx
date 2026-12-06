@@ -1761,3 +1761,11 @@ The builder is `sleipnir::linux::podman::argv`, shared with the runners ([sleipn
   the never-set under any grant, a killed sidecar ends the job, the job can't take the relay port. The mutations in
   `test/mutations/container-net/` (`test/mutations/run.sh --list`) each turn one of them, or a channel test, red. The
   fuzz target `container_req` feeds arbitrary requests to the builder and checks the fixed flags.
+
+## Suffix allow entries
+
+`ProxyConfig.allow` holds exact targets and `allow_suffix` holds suffix entries (`*.suffix:port`). `AllowEntry`
+(`net::host`) parses both with `parse_allow` and refuses metadata names, non-public addresses, suffixes of fewer than 2
+labels, suffixes in `PUBLIC_SUFFIXES` and suffixes that cover a metadata name. `allowlisted` checks exact targets first,
+then `suffix_allows` (dot-bounded, exact port, never an IP literal, never a pinned name), then the public-address rule.
+`AllowEntry::covers` tells whether a net-list entry covers a host.

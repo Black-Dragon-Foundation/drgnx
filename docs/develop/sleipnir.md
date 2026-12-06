@@ -1357,3 +1357,16 @@ verdict, and `drgnx-key exec` in the argv with names only.
 (`fleet.sh test 'sync::'`, with the `sleipnir` binary in `/fleet/share`). `sync::a_dropped_bundle_resumes_not_restarts`
 sends a 10 MiB bundle, cuts the link at 40 % once the runner has announced that offset, reconnects, and checks that the
 runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arrives in the mirror.
+
+## Fetch artifacts and networked jobs
+
+- Store kinds are `image`, `command` and `fetch`. `fetch::finish` writes `fetch.json` (key, root hash, inputs,
+  `hosts_opened`, bytes). `files::fetch` downloads named files (all lines and hosts are checked first, files are
+  written as `.NAME.part` and renamed all or none). The HTTP transport behind its `Get` trait is not wired yet.
+- `UseMount::At` mounts a store tree read-only at `/work/AT`. `UseMount::Cow` mounts it with a podman overlay
+  (`:O,upperdir,workdir`).
+- `Frame::Start.net` carries the project's `net` allow entries (normal form, serde default). `net::check_launch_hosts`
+  checks the job's hosts against them before launch. The proxy appends refused targets to a file that `finish` puts
+  into the result as `net_refused`.
+- A job with hosts gets private caches (`sync::cache::for_network`) and no pooled outputs. `Platform::attempt_ended`
+  removes them. The macOS proxy does not write the refused file yet.

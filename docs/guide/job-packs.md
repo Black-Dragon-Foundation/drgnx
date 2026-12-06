@@ -189,3 +189,35 @@ are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `j
 `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).
+
+## Fetch artifacts and networked stages
+
+A pack entry may reach the network in two ways. Both need `hosts`, a list of allowed targets (`name:port`).
+
+- A `fetch` artifact (`kind = "fetch"`) downloads dependencies into a tree. It takes `hosts`, `pins` and `config`
+  (files read from the base commit), and `tree` (the paths it makes). A fetch needs hosts unless its preset is `files`.
+- A stage may declare `hosts` to reach the network itself. Such an entry holds no `key`, `host` or `features`.
+
+Other keys of a fetch artifact:
+
+- `refresh = "7d"`: the key includes the current period, so the tree is fetched again each period.
+- `pinned = "none"` needs `refresh`.
+- A use may say `at = "path"` (mount the tree read-only at that path) or `use = "cow"` (a copy-on-write layer, so a
+  build may write into it).
+
+A job with `hosts` gets private caches and no pooled outputs. The runner deletes its caches when the attempt ends.
+The runner checks `hosts` again, not only the hub.
+
+## The `net` allow class
+
+`ratatoskr jobs allow` has a fourth class, `net`, beside `image`, `tool` and `host`. A `net` value is one of:
+
+- an exact target, `name:port`;
+- a suffix entry, `*.name.tld:port`. It matches names under the suffix at a dot boundary and the exact port. It never
+  matches an IP literal. A suffix with fewer than 2 labels, a public suffix such as `co.uk`, or a suffix that covers a
+  metadata name is refused;
+- `NAME@HASH`: a networked entry by name and the 64-hex hash of its resolved entry. It lets one version of the entry
+  reach the network.
+
+A job whose hosts are not all on the list waits for the project's allow list. Each refusal names `NAME@HASH`. A gate
+checks its own hash; an author checks the hash of the gate it is based on.
