@@ -38,6 +38,8 @@ One Cargo workspace:
 | `app/` | the editor binary |
 | `docs/` | documentation ([start here](docs/index.md)) |
 
+To install or update the hub from a build, see [installing and updating](docs/guide/update.md) (`ratatoskr update`).
+
 ## Licences
 
 drgnx follows the model of editors such as Zed:

@@ -262,13 +262,28 @@ impl Source for Real {
     }
 }
 
+/// The path whose file the idle watch compares. EXE is the running binary as resolved at start
+/// (`versions/<id>/bin/ratatoskr`); when the install's stable path STABLE (`bin/ratatoskr`, a link through `current`)
+/// leads to it, the watch takes STABLE, so a swap of `current` is a changed file (design §6.3). Any other binary (a
+/// development build) is watched at its own path.
+pub fn watch_path(exe: &Path, stable: &Path) -> PathBuf {
+    match std::fs::canonicalize(stable) {
+        Ok(real) if real == exe => stable.to_path_buf(),
+        _ => exe.to_path_buf(),
+    }
+}
+
 /// The task: every TICK, look; send the notice; ask the front for a restart when idle.  Ends when it has.
 pub async fn run(front: Arc<Front>, tick: Duration) {
     let Some(path) = start_exe() else {
         tracing::warn!("no resolved executable path: restart-when-idle is off");
         return;
     };
-    let watch = match ExeWatch::new(path) {
+    let stable = runstav::paths::data_dir(&runstav::paths::Env::process())
+        .join("bin")
+        .join("ratatoskr");
+    let path = watch_path(path, &stable);
+    let watch = match ExeWatch::new(&path) {
         Ok(w) => w,
         Err(e) => {
             tracing::warn!(
