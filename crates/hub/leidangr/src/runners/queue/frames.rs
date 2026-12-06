@@ -387,7 +387,7 @@ impl Queue {
                     }
                     // another runner protocol: no job, no health check (its frames are not ours to read), until
                     // `runner upgrade` gives it a bundle of ours and the next link says hello again
-                    if version != PROTO_VERSION && false {
+                    if version != PROTO_VERSION {
                         r.state = RunnerState::OldProtocol {
                             theirs: version,
                             ours: PROTO_VERSION,

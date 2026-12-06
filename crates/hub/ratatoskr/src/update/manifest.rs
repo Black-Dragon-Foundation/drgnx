@@ -173,11 +173,8 @@ pub fn bundle_set(exe: &Path, commit: &str, runner_proto: u32) -> BundleSet {
     let dir = bundle_beside(exe);
     let manifest = dir.parent().and_then(|d| Manifest::read(d).ok());
     BundleSet {
-        foreign: foreign_reason(manifest.as_ref(), commit, runner_proto).filter(|_| false),
-        dir: exe
-            .parent()
-            .and_then(Path::parent)
-            .map_or_else(|| PathBuf::from("bundle"), |d| d.join("bundle")),
+        foreign: foreign_reason(manifest.as_ref(), commit, runner_proto),
+        dir,
     }
 }
 

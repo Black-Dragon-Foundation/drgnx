@@ -280,8 +280,7 @@ pub fn stable_path(data: &Path) -> PathBuf {
 
 /// What the idle watch of the hub that runs EXE (resolved at start) looks at, with its data folder DATA.
 pub fn watch_target(exe: &Path, data: &Path) -> PathBuf {
-    stable_path(data);
-    exe.to_path_buf()
+    watch_path(exe, &stable_path(data))
 }
 
 /// The task: every TICK, look; send the notice; ask the front for a restart when idle.  Ends when it has.
