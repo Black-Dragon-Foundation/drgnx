@@ -7,9 +7,33 @@
 //!   [`DiskRules::recording_idle_s`], everything else after [`DiskRules::other_idle_s`] ([`rule_of`]).
 //! - An active item is never evictable; a pinned one only to the owner's quota, never by age ([`state_of`]).
 //!
-//! The item kinds of every line are reserved here (runners, the streams, the records), so the enum is never edited
-//! again. Pure: the runner's guard (`sleipnir::sync::guard`) and the hub's register (`ratatoskr::runners::disk`) read
-//! these rules and carry out what they decide.
+//! The item kinds of every line are reserved here (runners, the streams, the records). Pure: the runner's guard
+//! (`sleipnir::sync::guard`) and the hub's register (`ratatoskr::runners::disk`) read these rules and carry out what
+//! they decide.
+//!
+//! The disk engine (runner disk design, spec §5 and §6) lives in the sub-modules, beside the rules above until the
+//! callers move onto it:
+//!
+//! - [`policy`]: the policy resolved against the disk's size, the child shares of projects;
+//! - [`value`]: the value of an item (cost to make again, decayed uses, bytes);
+//! - [`plan`]: the plan of one pass in six steps, and the version rule;
+//! - [`state`]: the item's lifecycle state, its one transition and its restart table.
+
+pub mod plan;
+pub mod policy;
+pub mod state;
+pub mod value;
+
+#[cfg(test)]
+mod model_tests;
+#[cfg(test)]
+mod plan_tests;
+#[cfg(test)]
+mod policy_tests;
+#[cfg(test)]
+mod state_tests;
+#[cfg(test)]
+mod value_tests;
 
 use std::collections::BTreeSet;
 
@@ -73,8 +97,8 @@ impl Default for DiskRules {
     }
 }
 
-/// What an item on a machine's disk is. Every kind any line needs is reserved here (B1's streams, urdr's backups and
-/// recordings among them), so the enum is never edited again.
+/// What an item on a machine's disk is. The kinds the lines need so far are here (B1's streams, urdr's backups and
+/// recordings among them); the disk plan adds `version`, `telemetry`, `mirror` and `model` when the callers move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ItemKind {

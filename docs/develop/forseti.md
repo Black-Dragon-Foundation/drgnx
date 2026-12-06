@@ -86,8 +86,8 @@ The editing-model design's §4.8, as rules the runner's guard (`sleipnir::sync::
 
 `COMPILER_CACHE_GB` is 15. Every kind of item any line keeps is reserved in `ItemKind` (the runners' `job-folder`,
 `output`, `artifact`, `build-dir`, `slot`, `cache`, `image`; the streams' `stream-worktree`, `stream-log`; the
-records' `records-backup`, `store-backup`, `recording`; and `unknown`, a folder nothing registered), so the enum is
-never edited again. `rule_of(kind)` gives each its age rule: build dirs and outputs the build age, a stream log none
+records' `records-backup`, `store-backup`, `recording`; and `unknown`, a folder nothing registered); the disk engine adds `version`, `telemetry`, `mirror` and `model` when its
+callers move. `rule_of(kind)` gives each its age rule: build dirs and outputs the build age, a stream log none
 (pinned), a recording the recording age, every other kind the other age.
 
 - **`state_of(item, now, active, pinned, rules)`**: `Active` (in use) beats `Pinned` beats the age: `Evictable` once
@@ -98,6 +98,50 @@ never edited again. `rule_of(kind)` gives each its age rule: build dirs and outp
 - The wire's shapes live here too, pure: `DiskItem`, `Pins` (the hub's `active` and `pinned` ids, `learned_at`),
   `Why` (`floor`, `quota`, `cache-budget`, `ordered: …`), `Evict`, `Evicted` (with `refused` when the guard kept it)
   and `ClassUse`.
+
+### The disk engine (`disk::policy`, `value`, `plan`, `state`)
+
+The runner disk design (spec `2026-12-06-runner-disk-design`) adds a pure engine beside the rules above. The old API
+stays until the guard, the register and the hub move onto the engine; then it goes. The engine takes no file, clock or
+thread: every size is bytes, every time epoch seconds, and a test gives both.
+
+- **Policy** (`policy`). `resolve(T, profile, raw, caps)` gives a `DiskPolicy` for a disk of `T` bytes, and the
+  `Notice`s of what it changed.
+  - The defaults are a share of `T` between a lower and an upper clamp: stop floor `S` 2 % (2 to 20 GB), `F_low` 8 %
+    (8 to 80 GB), `F_high` = `F_low` + 4 % (4 to 40 GB), `total` 50 % (dedicated) or 25 % (workstation), `reserve` the
+    lower of 5 % of `T` and a quarter of `total`, `folder-cap` a quarter of `total`.
+  - The lower clamps shrink on a disk under 56 GB (to a seventh of the disk for `S` and the gap, two sevenths for
+    `F_low`), so a 14 GB hosted disk keeps its floors of 2 and 4 GB.
+  - Kind shares: pool (`output`) 45 %, `artifact` 20 %, `cache` 15 %, `image` 15 %, work 5 %. A job folder, a slot and
+    a build dir share the work budget, held by `job-folder` (`class_of`). Shares are soft; `max` is a hard cap.
+  - The floors must stay in order, `S < F_low < F_high < T`. If they do not, the three fall back to the built-in
+    values together, with one notice that names each key and where it was set. Shares over 100 % scale to 100 %, with
+    one notice.
+  - The owner's caps (`OwnerCaps`) only add free space: a quota lowers `total`, a floor raises `S` and the two above it.
+  - `parse_size` reads `N%`, `+N%`, `NGB` and `NGiB`; `parse_duration` reads `Ns`, `Nm`, `Nh` and `Nd`. Anything
+    else is refused.
+  - `child_budgets` gives each project its part of one kind's budget: the claims scale by `min(1, (1 − u) / Σ)` while
+    a project with no share has items, so one claim of 100 % cannot take the part of the others (`u`, the unset floor,
+    20 %). `clamp_child` keeps a project's `max-age`, `max`, `keep-newest` and `style` inside its parent's, and says
+    what it changed.
+- **Value** (`value`). `value = cost_s × uses / GB`, in CPU-seconds saved per gigabyte. `uses` halves each half-life
+  (`decay`) and a use adds one (`used`); a `decayed_at` in the future counts as now. With no measured cost the kind's
+  prior stands in and the value is marked `prior`. `PartitionCost` keeps the last five cold and warm borrows of a pool
+  partition; `saving` is the median cold cost less the median warm cost. A clone counts as neither.
+- **Plan** (`plan`). `plan(pass, items, pins, policy, ratios)` returns at most `max_removals` removals, in the order of
+  spec §5.3: 1 below `S` (everything not active or user-pinned, lowest value first, `never` last, no `min-age`), 2 over
+  the quota (pins too), 3 below `F_low` up to `F_high` (classes over their share first, never under the reserve),
+  4 a kind over its `max`, 5 `total` over (classes over their share first, never under the reserve), 6 what is due by
+  `max-age` or `keep`. Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`.
+  Items of the kind `unknown` and active items are never named. The newest `keep-newest` items per name go last in step
+  3 and never in steps 4 to 6. Each `Evict` names its step, its reason (`Why`), its value and the setting behind the
+  rule. Bytes in trash count as free (`Pass::trash_pending`). `versions_to_drop` is the rule for bundle and install
+  versions: the running one, every newer one and every held one stay, and of the older ones the newest `keep_newest`.
+- **State** (`state`). One `ItemState` per item: `Making`, `Held`, `Kept` (with its `KeptWhy`), `Doomed`, `Trashed`,
+  `Gone`. `transition(state, event)` is the only change; an exit that the diagram has not is refused, so an active item
+  cannot be planned. `on_restart` gives the host's step for each state (spec §6.4). The model test
+  `random_events_with_restarts_keep_the_invariants` runs random events, crashes and restarts over the plan and the
+  transition.
 
 `Verdict` is how a job ended; `Verdict::Infra` carries a named reason without its `infra: ` prefix (the `Display`
 adds it). `WaitReason` is why a job waits; the runners added `Trust`, `Pinned`, `NeedsLogin`, `NeedsKeys`,
