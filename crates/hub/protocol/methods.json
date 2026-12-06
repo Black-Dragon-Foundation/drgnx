@@ -488,6 +488,29 @@
               }
             ]
           },
+          "SessionStyle": {
+            "additionalProperties": false,
+            "description": "The writing style a session runs (`ai.writing-style`, docs/guide/writing-style.md).",
+            "properties": {
+              "name": {
+                "description": "The style's name.",
+                "type": "string"
+              },
+              "subagents": {
+                "description": "Claude Code's subagents got the style too (`extraArgs`, as the adapter forwards it).",
+                "type": "boolean"
+              },
+              "via": {
+                "description": "How the style reached the agent: `system-prompt` (the ACP field), `meta` (`_meta.systemPrompt`, an adapter with no\n`systemPrompt`), `file` (a read-only instruction file the CLI reads), `overlay` (the CLI's boot overlay) or\n`first-prompt` (a block before the session's first prompt: the CLI has no standing instruction the hub can set).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "via"
+            ],
+            "type": "object"
+          },
           "Snapshot": {
             "additionalProperties": false,
             "description": "What an editor mirrors of a session, everything but its transcript.  A `service` or `agent` caller of\n`agents/list` gets only `{id, name, job, task}`.",
@@ -799,6 +822,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "style": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SessionStyle"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The writing style the session runs (the one it started with, or its process started with after a resume), and\nhow it reached the agent.  Absent: no style."
               },
               "task": {
                 "type": [
@@ -7626,6 +7660,29 @@
               }
             ]
           },
+          "SessionStyle": {
+            "additionalProperties": false,
+            "description": "The writing style a session runs (`ai.writing-style`, docs/guide/writing-style.md).",
+            "properties": {
+              "name": {
+                "description": "The style's name.",
+                "type": "string"
+              },
+              "subagents": {
+                "description": "Claude Code's subagents got the style too (`extraArgs`, as the adapter forwards it).",
+                "type": "boolean"
+              },
+              "via": {
+                "description": "How the style reached the agent: `system-prompt` (the ACP field), `meta` (`_meta.systemPrompt`, an adapter with no\n`systemPrompt`), `file` (a read-only instruction file the CLI reads), `overlay` (the CLI's boot overlay) or\n`first-prompt` (a block before the session's first prompt: the CLI has no standing instruction the hub can set).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "via"
+            ],
+            "type": "object"
+          },
           "Snapshot": {
             "additionalProperties": false,
             "description": "What an editor mirrors of a session, everything but its transcript.  A `service` or `agent` caller of\n`agents/list` gets only `{id, name, job, task}`.",
@@ -7937,6 +7994,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "style": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SessionStyle"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The writing style the session runs (the one it started with, or its process started with after a resume), and\nhow it reached the agent.  Absent: no style."
               },
               "task": {
                 "type": [
@@ -9537,6 +9605,29 @@
               }
             ]
           },
+          "SessionStyle": {
+            "additionalProperties": false,
+            "description": "The writing style a session runs (`ai.writing-style`, docs/guide/writing-style.md).",
+            "properties": {
+              "name": {
+                "description": "The style's name.",
+                "type": "string"
+              },
+              "subagents": {
+                "description": "Claude Code's subagents got the style too (`extraArgs`, as the adapter forwards it).",
+                "type": "boolean"
+              },
+              "via": {
+                "description": "How the style reached the agent: `system-prompt` (the ACP field), `meta` (`_meta.systemPrompt`, an adapter with no\n`systemPrompt`), `file` (a read-only instruction file the CLI reads), `overlay` (the CLI's boot overlay) or\n`first-prompt` (a block before the session's first prompt: the CLI has no standing instruction the hub can set).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "via"
+            ],
+            "type": "object"
+          },
           "Snapshot": {
             "additionalProperties": false,
             "description": "What an editor mirrors of a session, everything but its transcript.  A `service` or `agent` caller of\n`agents/list` gets only `{id, name, job, task}`.",
@@ -9848,6 +9939,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "style": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SessionStyle"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The writing style the session runs (the one it started with, or its process started with after a resume), and\nhow it reached the agent.  Absent: no style."
               },
               "task": {
                 "type": [
@@ -11509,6 +11611,14 @@
               }
             ],
             "description": "Its matrix column (default: `worker` with a task or job, else `chat`); `manager` only through `agents/role`."
+          },
+          "style": {
+            "description": "The writing style of this session: a style's name, or `\"\"` for none.  Absent: the setting `ai.writing-style`\n(the project's, else the user's).  A name that no style has is `invalid-params` at `style`, naming the styles\nthat exist.",
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "task": {
             "anyOf": [
@@ -14323,6 +14433,54 @@
           "applied"
         ],
         "title": "SettingsConfirmed",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the writing style in effect (the setting `ai.writing-style` for the project): its name and text, for the editor's `chat` request; none when the setting is empty; a name that no style has is refused with the names that exist",
+      "name": "config/style",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`config/style`: the writing style in effect.",
+        "properties": {
+          "project": {
+            "description": "The project's folder: its project files are read too. Without it only the user's levels count.",
+            "maxLength": 4096,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "StyleParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "The writing style in effect (`ai.writing-style`, docs/guide/writing-style.md): none when the setting is empty.",
+        "properties": {
+          "name": {
+            "description": "The style's name; absent when there is no style.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "The style's text, for the editor to put into the system message of a `chat` request. The `edit`, `complete` and\n`embed` roles get no style.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "StyleAnswer",
         "type": "object"
       },
       "writes": false
