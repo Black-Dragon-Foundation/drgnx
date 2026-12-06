@@ -146,6 +146,10 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
         hooks.wait_limit = Some(Arc::new(move || {
             settings.current().loaded.values.jobs_wait_limit
         }));
+        let settings = f.settings.clone();
+        hooks.sizing = Some(Arc::new(move || {
+            settings.current().loaded.values.jobs_sizing.clone()
+        }));
         hooks.history = Some(Arc::new(Histories {
             hubs: f.core.history.clone(),
             state: dirs.hub.clone(),
@@ -284,6 +288,12 @@ async fn placement(
             )
         }
     };
+    // the project's own `jobs.sizing` table, when its settings set one that differs from the global one: the queue lets it
+    // make the rules safer and never looser
+    let global_sizing = f.settings.effective("jobs.sizing", None).map(|(v, _)| v);
+    let sizing = setting("jobs.sizing")
+        .filter(|v| Some(v) != global_sizing.as_ref())
+        .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
     Ok(Placement {
         // a machine the user's connection named is theirs: the row says "pinned by you"
         by_user: c.sid.is_none() && m != Machine::Auto,
@@ -311,6 +321,7 @@ async fn placement(
         pack_overlay: false,
         pack: None,
         arch: None,
+        sizing,
     })
 }
 

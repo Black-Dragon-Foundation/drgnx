@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3bc6f383899f34789391073d14ea341de7ad1f61fed30ec8133fbac0af370ebb # shrinks to peak = 1000, jobs = 1, warm_n = 0
+cc 22b02d585bbe90bfea16ae321440684be054362edb84d302d62af801aa35515c # shrinks to up = [0, 0, 0, 0, 0], fors = [0, 0, 0, 0, 0]
+cc cb9223c50e5ab710466731ea72c0e4da73453dddfd607e3cb2361ce26b095fd5 # shrinks to mode_n = 0, max = 1, ceiling = 4000, start_cap = 500, jobs0 = 1, wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+cc a081e5a822264cdb889b8047799b12516073f3fe1376b3a5f9811131ba3fd1c9 # shrinks to trace = [(500, 0.0, 0.0, 1)], workstation = false
+cc 4b077fa388fc7bba847ad7a180185ef32a02d84ed5bb86a7e8ecdd68e0444099 # shrinks to ops = [(0, 100, 0, 1)], mem_min = 512, extra = 0

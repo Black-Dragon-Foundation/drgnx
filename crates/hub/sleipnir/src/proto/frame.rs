@@ -349,6 +349,10 @@ pub enum Frame {
         grant_hint: Option<Grant>,
         #[serde(default)]
         expected: Option<Expected>,
+        /// What the hub knows of the job's key for its sizing (the estimate, the warm mode and the machine's
+        /// settings): the runner sizes the grant from it and its own machine state. None: no history.
+        #[serde(default)]
+        sizing: Option<Box<forseti::Basis>>,
     },
     /// runner → hub: admitted with this grant, and reserved.
     Admit {

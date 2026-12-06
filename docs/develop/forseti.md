@@ -201,25 +201,65 @@ carves its share at start.
      `[io] device_mbps`); with no figure, or a job without IO history, nothing is counted (`IoBandwidth`).
 
   `eff` is the job's effective priority; none of F1's checks reads it.
-- **`size(job, exp, budget, waiting_fit)`**, the grant:
-  - `cores = clamp(cpu_budget / waiting_fit, cores_min, cores_max)`: a quiet machine gives a large run its maximum,
-    a long queue shrinks shares toward the minimum;
-  - `mem_cap = clamp(max(p95 × 1.3, mem_min), mem_min, min(mem_max, mem_budget))`;
-  - `reserve = max(p95 × 1.1, mem_min)`, never above the cap (a job can't use more than its cap, and so admitted
-    reservations never pass the budget);
-  - with no history the cap is `min(mem_max, mem_budget)` and the reserve `mem_min`.
-- **`oom_rerun(mem)`**: the one re-run after an `oom` verdict asks `mem_min × 1.5`.
+- **`admit_with_need(job, eff, exp, m, budget, limits, need_mib)`**: `admit` with the memory the job needs now (check 4
+  reads `need_mib`, not `mem_min`); `admit` is it with `mem_min`. The runner passes 0 and sizes the grant after
+  (`grant::size_for`), so the memory is judged once, against the need of the grant.
+- **The grant** is `grant::size` (see "Sizing a job" below): the need, `{jobs}`, the reserve, the cap and the cores
+  come from one function of the estimate and the machine. It replaces `size`, `size_capped`, `oom_rerun` and `jobs_for`.
 - **`head_protection(job, eff, machine, expected_s, reservation, now)`**: the head's reservation applied to a start
   that `admit` allows: while `backfill_ok` refuses it, the job waits as `WaitReason::HeadProtection(head)`. With no
   reservation nothing is held. (F1's version, a hold after 600 s of waiting, is replaced by backfill.)
 
-## Sizing a job's parallelism, the jobserver and IO (`admit::jobs_for`, `jobserver`, `io`)
+## Sizing a job (`history`, `estimate`, `warm`, `grant`, `rerun`, `sizing`)
 
-- `jobs_for(cores, cap_mib, unit_mib)` is `{jobs}`: `max(1, min(cores, cap ÷ unit_mib))`; `DEFAULT_UNIT_MIB` is 1024 and a
-  pack sets `Derived::unit_mib`. No build tool's variable is set by the runner.
-- `jobserver::tokens(&PoolInput)`: the smaller of the CPU and the memory ÷ `unit_mib` the machine can give the pool (the
-  budget plus what the pool's own jobs hold), less the cores a waiting P1-P2 job needs, at least 1. `sleipnir` keeps the
-  fifo (`Derived::jobserver` jobs take part).
+The design is `docs/specs/drgnx/2026-12-06-job-sizing-design.md`. A job is sized from what its key measured, never from
+a timer or a count of runs.
+
+- **Rows** (`history::HistRow`, `rq_history`): `oom`, `timeout` and `evicted` runs are kept too. `RowSizing` holds
+  `censored_mem` (the true need is above the peak: an `oom` at its cap, or an eviction above the reservation), `jobs`,
+  `reuse` (`none`, `other-epoch`, `same-epoch`), `predicted` (`cold` or `warm`), `warm_figure_mib`, `censored_cpu` and
+  `units` (the 20 biggest unit peaks). `queue::record_run` is the one writer; it prunes with `estimate::keep` in the same
+  call, so the table and the queue's list agree.
+- **The estimate** (`estimate::of(&Rows, &SizingSettings)`, pure): `Known` (a cold window and its envelope, the warm
+  figure, the units, the parallelism, the source: this machine, a neighbour key, another machine), `Partial` (warm rows
+  only) or `Unknown` (no rows, or only disturbed ones). A *cold* row borrowed no folder at the same epoch, or is
+  censored, or measured a heavy unit at 80 % of its known peak. The envelope is the biggest sample of the last
+  `cold-runs` cold rows; it never falls with age.
+- **The need** (`grant::need(est, n, unit_mib)`): `max(256 MiB + sum of the n biggest unit peaks, the biggest cold
+  sample at jobs ≤ n)`. `grant::size(est, ctx, settings)` picks the largest `{jobs}` whose `need × cap-margin` fits
+  the room, reserves `need`, caps at `need × cap-margin`, and gives the cores (the CPU share, or the key's parallelism
+  when that is less). A heavy job with no cold row is a *probe*: it reserves its whole cap and takes one of the
+  machine's `probes` slots (`WaitReason::Probe`). `grant::size_for(basis, key, spec, m, limits, budget, probes)` builds the
+  context from a runner's own machine and the hub's `Basis` (the offer frame's `sizing`).
+- **The warm mode** (`warm::mode`, `predict`): a key earns the warm figure when its last `warm-hits` warm predictions were
+  all hits; the mode is a function of the rows. `warm-reserve` is `cold`, `typical` or `auto`.
+- **The `oom` re-run** (`rerun::next(mode, max, prior, want_mib, ceiling_mib)`, pure): each re-run is strictly larger than
+  every earlier attempt: a larger cap first, then fewer `{jobs}` at the ceiling; else `NeedsMoreThanTheMachine`; and
+  `OomRerunsUsed` when the mode's count is used. The job store carries it out (`Event::Oom`, `Requeue::Oom`,
+  `Job::oom_grants`): its own counter, apart from `Job::attempt`.
+- **The settings** are `sizing::SizingSettings` (`jobs.sizing.*`), with `only_safer` for a repository's file. The
+  triggers are `trigger::Triggers`. The hub reads the user's table (and the machine's keys under it) and puts the
+  project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: a higher `cap-margin` or
+  `oom-bump`, more `cold-runs`, a longer `settle` and fewer `probes` hold; any other change is refused by name in the
+  hub's log (`leidangr::runners::sizing_table::resolve`).
+- **A job with no history is a probe** (decided with the design's accepted doubts): a heavy job whose key has no cold row
+  reserves its whole cap, not `mem_min`, and waits until the budget holds it. A job below the heavy bar (a light one)
+  reserves its `mem_max`. Both cost room until one cold run is in the history; the alternative, a small first reservation,
+  made the first run of a build end `oom` at a cap taught to nobody.
+- **Paused jobs resume at once when a `serve` starts**: an attempt whose `disturbed` mark says `paused` (an earlier
+  `serve` left it frozen) is unpaused at the start, not one per calm tick: a frozen job never waits for a ladder that
+  is gone. The one-per-tick resume is for jobs this `serve` paused.
+- **The `oom` ceiling** is the job's `mem.max`, and no more than what the machine gives jobs when its runner has
+  reported (`St::machine_mib`: the room of its last `ready` and what the hub's jobs hold there); with no figure it is
+  `mem.max`.
+- **`why`** (`forseti::why`) words the sizing for `jobs why`: the estimate's state and source, the need at one job and
+  at the run's `{jobs}`, the grant and why, the probe slot, the warm mode with its record (each prediction a hit or a
+  miss), the ladder's trigger and last step (in the machine block), and each `oom` attempt with its end.
+- **The jobserver** (`jobserver::tokens(&PoolInput)`): the smaller of the CPU and the memory the machine can give the
+  pool, where the memory counts the biggest unit peaks (`PoolInput::units`), less the cores a waiting P1-P2 job needs, at
+  least 1. `sleipnir` keeps the fifo (`Derived::jobserver` jobs take part).
+
+## The jobserver and IO (`jobserver`, `io`)
 - `io::weight_of` (P1 1000, P2 500, P3 200, P4 100, P5 50), `io::fits(limits, running, exp)` (admission's IO check) and
   `io::steps(pressure, limit, capped, jobs)` (the live cap: the lowest-priority `io_heavy` job at half its expected IO,
   one a tick; lifted at half the limit). `Expected::io_p95_mbps` is the p95 of `HistRow::io_mib ÷ wall_s` (`rq_history.io_mib`,
@@ -291,23 +331,19 @@ and reads the PSI files every second.
   target` at once, then brings `MemoryMax` down by at most one step toward `target + 512 MiB`. The step is
   `STEP_MIB`, 1 GiB per tick: the oomd spike found nothing against it (lowering `MemoryMax` past use gives a kernel
   OOM within the tick, which classifies cleanly).
-- **The ladder.** `ladder_level(m, limits)`:
-
-  | Level | Dedicated | Workstation |
-  |---|---|---|
-  | tight: stop admitting | `MemAvailable < floor + 2 GiB`, or memory PSI above the admission limit | `< reserve_user + floor + 2 GiB`, PSI above its limit, or the user's apps above theirs |
-  | pressure | `< floor + 1 GiB`, or PSI above 20 % | (none) |
-  | danger | `< floor`, or PSI above 40 % | `< reserve_user + floor`, or the apps above 5 % |
-
-  `ladder_actions(level, profile, running, since_level2_s, last_kill)`: a dedicated machine at pressure pauses the
-  lowest-priority long builds and evicts the lowest-priority short jobs (under 5 minutes), and after 10 s without
-  relief acts as at danger, which evicts one job per tick, lowest priority first, newest first. A workstation stops
-  admitting until danger, then kills our newest job, again every 5 s while it holds; it never pauses. At level 2 or
-  higher only the `ladder_actor` acts.
-- **The throttle rules** (both profiles; the oomd spike). Without swap a job over `MemoryHigh` freezes, and it reaches
-  oomd's 80 % `full` in 18–25 s; the user's pressure never shows it. So `throttle_actions(over_high_s, ours_full_s,
-  running)` evicts the newest job over its reservation (else the newest) once our slice has been over `MemoryHigh`
-  for 10 s, or its memory `full avg10` above 50 % for 10 s: the throttle is resolved within 20 s.
+- **The ladder** is `ladder::step(&LadderIn) -> StepOut` (pure; `serve` and `LocalRunner` both call it, each keeping its
+  own `Ladder` state). The levels are normal, tight, pressure and danger. Each signal (`trigger::Signal`: `mem-available`,
+  `mem-fall`, `psi-full`, `psi-some`, `app-psi`) has a trigger (bar, window, `for`, highest level, own `settle`) that is a
+  setting per machine; a fact must hold for `FACT_FOR_S` before it counts. At tight and above the machine stops admitting;
+  at pressure and above its pool shrinks to its floor (`StepOut::stop_admitting`, `shrink_pool`). The ladder then does
+  *one* step and waits: a dedicated machine first pauses one unpaused long build, then evicts one job (`ladder::victim`: a
+  job must free `free-share` of the deficit; then the job above its reservation, the lowest priority, the most growth,
+  the fewest earlier evictions, the least wall time, the newest start); a workstation kills one. The wait is `settle`
+  (15 s), or `danger-settle` (2 s; 5 s on a workstation) when the cause is a memory fact. The first read after a restart
+  settles once; a memory-fact danger passes through it. `ladder_acts` keeps one actor per machine.
+- **The throttle** (the oomd spike): a slice over `MemoryHigh` for `over_high_s`, or its memory `full avg10` above 50 %
+  for 10 s, is the `psi-full` signal's and the over-high reading's trigger of the same step, so the throttle and the
+  ladder never evict in the same window.
 
 `cap_never_exceeds_the_static_ceiling` (a property) runs the cap tick after tick from the ceiling: `MemoryHigh`
 never passes it, `MemoryMax` never by more than 512 MiB, and `MemoryMax` never comes down more than a step.

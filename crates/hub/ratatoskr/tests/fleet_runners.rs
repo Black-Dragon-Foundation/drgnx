@@ -800,6 +800,7 @@ mod link {
                 input_key: String::new(),
                 grant_hint: None,
                 expected: None,
+                sizing: None,
             });
             let admitted = a
                 .frame("admit or refuse", |f| match f {

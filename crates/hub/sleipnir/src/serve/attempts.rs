@@ -30,6 +30,12 @@ pub struct Meta {
     pub spec: JobSpec,
     pub priority: Priority,
     pub grant: Grant,
+    /// The `{jobs}` of the grant: the units the attempt's command runs at once (0: an attempt from before sizing: one).
+    #[serde(default)]
+    pub jobs: u32,
+    /// The attempt holds the probe slot: its whole cap is reserved, and at most `probes` such attempts run at once.
+    #[serde(default)]
+    pub probe: bool,
     #[serde(default)]
     pub expected: Option<Expected>,
     /// The `bin/<name>` folder whose `sleipnir` runs the attempt's job-exec.

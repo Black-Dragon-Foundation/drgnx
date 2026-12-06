@@ -524,3 +524,130 @@ fn a_canary_ends_at_a_restart_and_a_command_there_is_adopted() {
     s.restart(&|_| true, &ctx(201)).unwrap();
     assert_eq!(s.jobs(), before);
 }
+
+/// An `oom` of the job's attempt ATTEMPT that ran with CAP_MIB and JOBS, under MODE (up to MAX re-runs); the machine
+/// gives at most CEILING_MIB.
+fn oom(
+    cap_mib: u64,
+    jobs: u32,
+    mode: forseti::RerunMode,
+    max: u32,
+    ceiling_mib: u64,
+) -> super::transition::OomRun {
+    super::transition::OomRun {
+        grant: forseti::OomGrant { cap_mib, jobs },
+        want_mib: 0,
+        ceiling_mib,
+        mode,
+        max,
+    }
+}
+
+// [D] pure (a file; job-sizing design §5.6): an `oom` goes back to the queue with its own reason, each attempt with a
+// strictly larger grant than every one before, the grants kept in the job's row (a restart keeps them), and apart from the
+// attempt counter, which counts every attempt
+#[test]
+fn an_oom_goes_back_larger_and_the_grants_survive_a_restart() {
+    use forseti::RerunMode::Smart;
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+    running_on(&mut s, "xj0", "r1", 101);
+    let fx = s
+        .apply("xj0", Event::Oom(oom(4096, 8, Smart, 3, 20_000)), &ctx(110))
+        .unwrap();
+    assert!(
+        matches!(
+            phase(&s, "xj0"),
+            Phase::Ready {
+                why: Why::New(Some(super::phase::Requeue::Oom)),
+                ..
+            }
+        ),
+        "{:?}",
+        phase(&s, "xj0")
+    );
+    assert!(
+        fx.iter().all(|(_, e)| !matches!(e, Effect::Ended(_))),
+        "{fx:?}"
+    );
+    let mut s = reload(t.path());
+    let j = s.get("xj0").unwrap();
+    assert_eq!(j.oom_grants.len(), 1, "{:?}", j.oom_grants);
+    assert_eq!(j.attempt, 1, "the attempt counter is its own");
+    // the next attempt (2) ends `oom` too, at a larger cap: back again, two grants, two attempts
+    s.apply(
+        "xj0",
+        super::testkit::placed(Site::Runner("r1".into()), 2, 120),
+        &ctx(120),
+    )
+    .unwrap();
+    s.apply("xj0", Event::Accepted, &ctx(121)).unwrap();
+    s.apply("xj0", Event::Oom(oom(5200, 8, Smart, 3, 20_000)), &ctx(130))
+        .unwrap();
+    let j = s.get("xj0").unwrap();
+    assert_eq!(j.oom_grants.len(), 2);
+    assert_eq!(j.attempt, 2);
+    assert!(matches!(j.phase, Phase::Ready { .. }));
+}
+
+// [D] pure (a file; job-sizing design §5.6): when neither the cap nor the jobs can change the job ends `oom` with
+// `NeedsMoreThanTheMachine`, in every mode; when the mode's re-runs are used it ends with `OomRerunsUsed`
+#[test]
+fn an_oom_that_cannot_grow_ends_with_its_reason() {
+    use forseti::RerunMode::{Off, Smart};
+    let end_of = |ev: Event, id: &str| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(t.path());
+        s.submit(job(id, &[]), &ctx(100)).unwrap();
+        running_on(&mut s, id, "r1", 101);
+        s.apply(id, ev, &ctx(110)).unwrap();
+        match phase(&s, id) {
+            Phase::Ended(End {
+                verdict: Verdict::Oom,
+                how: How::Oom(why),
+                ..
+            }) => why,
+            other => panic!("{other:?}"),
+        }
+    };
+    // at the ceiling with one job: nothing can be larger
+    let why = end_of(Event::Oom(oom(20_000, 1, Smart, 3, 20_000)), "xa0");
+    assert!(
+        matches!(
+            why,
+            forseti::OomEnd::NeedsMoreThanTheMachine {
+                jobs: 1,
+                ceiling_mib: 20_000,
+                ..
+            }
+        ),
+        "{why:?}"
+    );
+    // the mode `off`: the first `oom` is the end
+    let why = end_of(Event::Oom(oom(4096, 8, Off, 3, 20_000)), "xb0");
+    assert_eq!(why, forseti::OomEnd::OomRerunsUsed { attempts: 1 });
+    // a stop wins over a re-run
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    s.submit(job("xc0", &[]), &ctx(100)).unwrap();
+    running_on(&mut s, "xc0", "r1", 101);
+    s.apply(
+        "xc0",
+        Event::Stop(Stop {
+            by: "you".into(),
+            at: 105,
+        }),
+        &ctx(105),
+    )
+    .unwrap();
+    s.apply("xc0", Event::Oom(oom(4096, 8, Smart, 3, 20_000)), &ctx(106))
+        .unwrap();
+    assert!(matches!(
+        phase(&s, "xc0"),
+        Phase::Ended(End {
+            verdict: Verdict::Cancelled,
+            ..
+        })
+    ));
+}

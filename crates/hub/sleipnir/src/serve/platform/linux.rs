@@ -267,10 +267,10 @@ impl Platform for LinuxPlatform {
                 dir,
                 req.src,
                 &meta.spec,
-                &meta.grant,
                 &super::artifacts::Attempt {
                     id: &format!("{id}.{}", meta.r.attempt),
                     pooled: req.pooled,
+                    jobs: meta.jobs,
                 },
                 &ra0,
             )?,
@@ -536,10 +536,10 @@ impl Platform for LinuxPlatform {
             dir,
             req.src,
             &m.spec,
-            &m.grant,
             &super::artifacts::Attempt {
                 id: &format!("{id}.{}", meta.r.attempt),
                 pooled: req.pooled,
+                jobs: meta.jobs,
             },
             &ra,
         )?;

@@ -329,10 +329,14 @@ impl Two {
             mem_p95_mib: p95,
             io_p95_mbps: None,
         };
-        if admit(&j, Priority::P3, &exp, &m, &b, &lim).is_err() {
+        if admit_with_need(&j, Priority::P3, &exp, &m, &b, &lim, 0).is_err() {
             return false;
         }
-        let g = size(&j, &exp, &b, 1);
+        // the grant holds the job's need: it waits when the budget has no room for it
+        let Ok(sized) = size_for(None, name, &j.spec, &m, &lim, &b, 0) else {
+            return false;
+        };
+        let g = sized.grant;
         self.ours[s].push(running(name, Priority::P3, self.now, &g, 10.0));
         let total: i64 = self
             .ours
@@ -775,6 +779,7 @@ fn hist(machine: &str, wall_s: f64, warm: bool, at: u64, disturbed: bool) -> His
         warm,
         disk_gib: None,
         io_mib: 0,
+        sz: Default::default(),
     }
 }
 

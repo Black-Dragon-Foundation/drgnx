@@ -1084,6 +1084,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         presets: vec![],
     };
     pack.check_refs(&mut cx);
+    pack.check_jobs_flags(&mut cx);
     if cx.errs.is_empty() {
         Ok(pack)
     } else {
@@ -1096,7 +1097,71 @@ pub fn lint(text: &str, file: &str) -> Vec<LintError> {
     load(text, file).err().unwrap_or_default()
 }
 
+/// The strings of V, in order (a command is a list, or a list of lists).
+fn leaves<'a>(v: &'a Canon, out: &mut Vec<&'a str>) {
+    match v {
+        Canon::Str(s) => out.push(s),
+        Canon::List(l) => l.iter().for_each(|x| leaves(x, out)),
+        _ => {}
+    }
+}
+
+/// The literal jobs flag in ARGV (`-j 8`, `-j8`, `--jobs 8`, `--jobs=8`, `--build-jobs 8`): its text. A `{jobs}` or any
+/// other placeholder is not literal.
+fn literal_jobs_flag(argv: &[&str]) -> Option<String> {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for (i, a) in argv.iter().enumerate() {
+        let next = argv.get(i + 1).copied().unwrap_or("");
+        if matches!(*a, "-j" | "--jobs" | "--build-jobs") && number(next) {
+            return Some(format!("{a} {next}"));
+        }
+        let glued = a
+            .strip_prefix("--jobs=")
+            .or_else(|| a.strip_prefix("--build-jobs="))
+            .or_else(|| a.strip_prefix("-j"));
+        if glued.is_some_and(number) {
+            return Some((*a).to_string());
+        }
+    }
+    None
+}
+
 impl JobPack {
+    /// A stage whose preset says where `{jobs}` goes (`jobs-flag`, `jobs-env`) names no literal `-j N`, `--jobs N` or
+    /// `--build-jobs N`: the number is the grant's (job-sizing design §8). A project preset is not read here (the
+    /// caller sets those after the load), so a stage on one is not checked.
+    fn check_jobs_flags(&self, cx: &mut Cx) {
+        for e in &self.stages {
+            let Some(name) = e.preset.as_deref() else {
+                continue;
+            };
+            let Some(p) = crate::preset::builtin(name) else {
+                continue;
+            };
+            if p.jobs.flag.is_empty() && p.jobs.env.is_none() {
+                continue;
+            }
+            let Ok(merged) = self.merged(&e.name) else {
+                continue;
+            };
+            let Some(cmd) = merged.get("run") else {
+                continue;
+            };
+            let mut argv = vec![];
+            leaves(cmd, &mut argv);
+            if let Some(flag) = literal_jobs_flag(&argv) {
+                cx.errs.push(LintError {
+                    file: cx.file.to_string(),
+                    line: e.line,
+                    msg: format!(
+                        "`{}` runs the preset `{name}`, which gives the job's `{{jobs}}` to the tool: `{flag}` fixes a number the grant should choose; remove it",
+                        e.name
+                    ),
+                });
+            }
+        }
+    }
+
     /// Every name an entry, a pipeline or the gate mentions exists.
     fn check_refs(&self, cx: &mut Cx) {
         let has_stage = |n: &str| self.stages.iter().any(|s| s.name == n);
@@ -1786,6 +1851,35 @@ max-age = { everything = "24h" }
             refused(&hello_c().replace("parser = \"tap\"", "parser = \"regex:^(?P<name>x)$\""))
                 .is_empty()
         );
+    }
+
+    /// [D] pure: a stage on a preset that places `{jobs}` names no literal `-j N`, `--jobs N` or `--build-jobs N` (the
+    /// job-sizing design §8); `{jobs}` and a stage on a preset without a jobs place are accepted
+    #[test]
+    fn a_literal_jobs_flag_on_a_preset_with_a_jobs_place_is_refused() {
+        let stage = |preset: &str, run: &str| {
+            with_stages(&format!(
+                "[[stage]]\nname = \"b\"\npreset = \"{preset}\"\nrun = {run}\n"
+            ))
+        };
+        for run in [
+            "[\"cargo\", \"build\", \"-j\", \"6\"]",
+            "[\"cargo\", \"build\", \"-j6\"]",
+            "[\"sh\", \"-c\", \"x\", \"--jobs=4\"]",
+            "[\"cargo\", \"nextest\", \"--build-jobs\", \"4\"]",
+        ] {
+            let e = refused(&stage("cargo", run));
+            assert_eq!(e.len(), 1, "{run}: {e:?}");
+            assert!(e[0].msg.contains("remove it"), "{run}: {e:?}");
+        }
+        assert!(
+            refused(&stage(
+                "cargo",
+                "[\"cargo\", \"build\", \"-j\", \"{jobs}\"]"
+            ))
+            .is_empty()
+        );
+        assert!(refused(&stage("plain", "[\"cargo\", \"build\", \"-j\", \"6\"]")).is_empty());
     }
 
     /// [D] pure: a stage opts out of the output pool with `outputs-pool = false`; it is pooled without the field, and the

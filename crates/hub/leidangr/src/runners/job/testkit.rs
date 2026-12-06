@@ -43,6 +43,7 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         room: None,
         proc: None,
         exit: None,
+        oom_grants: vec![],
         attempt: 0,
         phase: Phase::Ready {
             why: Why::New(None),

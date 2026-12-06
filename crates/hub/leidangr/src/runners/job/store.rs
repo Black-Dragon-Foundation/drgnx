@@ -692,6 +692,8 @@ impl Store {
             match &ev {
                 Event::Launched(p) => j.proc = Some(p.clone()),
                 Event::Exited(code) => j.exit = *code,
+                // the attempt's grant stays with the job, in the transaction that decides its next one
+                Event::Oom(run) if j.phase.ended().is_none() => j.oom_grants.push(run.grant),
                 _ => {}
             }
             let ended = phase.ended().cloned().filter(|_| j.phase.ended().is_none());

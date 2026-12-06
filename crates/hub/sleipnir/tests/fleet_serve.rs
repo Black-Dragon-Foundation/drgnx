@@ -281,6 +281,7 @@ impl Link {
             input_key: String::new(),
             grant_hint: None,
             expected: None,
+            sizing: None,
         });
         let admitted = self.next("admit or refuse", |f| match f {
             Frame::Admit { r: a, .. } if a == r => Some(Ok(())),

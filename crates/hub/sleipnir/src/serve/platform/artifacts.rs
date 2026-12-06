@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use forseti::{ArtifactKey, ArtifactUse, Grant, JobSpec, Role};
+use forseti::{ArtifactKey, ArtifactUse, JobSpec, Role};
 
 use crate::artifact::expand::{self, Ctx};
 use crate::artifact::image::{self, RECORD, Recorded};
@@ -106,6 +106,8 @@ fn image_of(dir: &Path, key: &ArtifactKey) -> villa::Result<(String, Option<Stri
 pub(super) struct Attempt<'a> {
     pub id: &'a str,
     pub pooled: &'a [(String, PathBuf)],
+    /// The `{jobs}` the grant ran the job at ([`forseti::size`]; 0 reads as one).
+    pub jobs: u32,
 }
 
 /// The output mounts of MOUNTS (`mounts_for`'s, outputs first, one per declared output of OUTPUTS): an output the pool
@@ -238,7 +240,6 @@ pub(super) fn prepare(
     dir: &Path,
     src: &Path,
     spec: &JobSpec,
-    grant: &Grant,
     at: &Attempt,
     ra: &RunnerArgs,
 ) -> villa::Result<Plan> {
@@ -255,7 +256,7 @@ pub(super) fn prepare(
         });
     }
     if spec.derived.host {
-        return host_stage(root, dir, src, spec, grant, at);
+        return host_stage(root, dir, src, spec, at);
     }
     let mut image = ImageRef::Name("job".into());
     let mut uses: Vec<UseMount> = vec![];
@@ -281,13 +282,7 @@ pub(super) fn prepare(
                 (o.name.clone(), inside)
             })
             .collect(),
-        jobs: forseti::jobs_for(
-            grant.cores,
-            grant.mem_cap_mib,
-            spec.derived
-                .unit_mib
-                .unwrap_or(forseti::admit::DEFAULT_UNIT_MIB),
-        ),
+        jobs: at.jobs.max(1),
         keys: spec.keys.iter().cloned().collect::<BTreeSet<_>>(),
         ..Ctx::default()
     };
@@ -412,7 +407,6 @@ fn host_stage(
     dir: &Path,
     src: &Path,
     spec: &JobSpec,
-    grant: &Grant,
     at: &Attempt,
 ) -> villa::Result<Plan> {
     if !spec.artifacts.is_empty() || !spec.keys.is_empty() {
@@ -433,13 +427,7 @@ fn host_stage(
     let outputs = output_mounts(&mounts, &spec.derived.outputs, at.pooled);
     let mut ctx = Ctx {
         src: src.display().to_string(),
-        jobs: forseti::jobs_for(
-            grant.cores,
-            grant.mem_cap_mib,
-            spec.derived
-                .unit_mib
-                .unwrap_or(forseti::admit::DEFAULT_UNIT_MIB),
-        ),
+        jobs: at.jobs.max(1),
         ..Ctx::default()
     };
     for (o, m) in spec.derived.outputs.iter().zip(&outputs) {
@@ -758,14 +746,6 @@ mod tests {
         }
     }
 
-    fn grant() -> Grant {
-        Grant {
-            cores: 1,
-            mem_cap_mib: 256,
-            reserve_mib: 128,
-        }
-    }
-
     /// The folders of a runner, a job and a source, made.
     fn folders(t: &Path) -> (PathBuf, PathBuf, PathBuf) {
         let f = (t.join("runner"), t.join("job"), t.join("src"));
@@ -863,9 +843,10 @@ mod tests {
         let at = Attempt {
             id: "t.1",
             pooled: &[],
+            jobs: 1,
         };
         let ra = RunnerArgs::local("0000aaaa");
-        let Plan::Run(r) = prepare(&root, &dir, &src, &spec, &grant(), &at, &ra).unwrap() else {
+        let Plan::Run(r) = prepare(&root, &dir, &src, &spec, &at, &ra).unwrap() else {
             panic!("a container job")
         };
         let out = r.out.expect("the part is the job's out");
@@ -899,10 +880,11 @@ mod tests {
         let at2 = Attempt {
             id: "t.2",
             pooled: &[],
+            jobs: 1,
         };
         let dir2 = t.path().join("job2");
         std::fs::create_dir_all(&dir2).unwrap();
-        prepare(&root, &dir2, &src, &bad, &grant(), &at2, &ra).unwrap();
+        prepare(&root, &dir2, &src, &bad, &at2, &ra).unwrap();
         done(&root, &dir2, &bad, false).unwrap();
         assert!(committed(&store, p, bad.role, "fetch", &bkey).is_none());
     }
@@ -929,13 +911,13 @@ mod tests {
         let at = Attempt {
             id: "t.1",
             pooled: &pooled,
+            jobs: 1,
         };
         let Plan::Run(r) = prepare(
             &root,
             &dir,
             &src,
             &spec,
-            &grant(),
             &at,
             &RunnerArgs::local("0000aaaa"),
         )
@@ -1025,20 +1007,15 @@ mod tests {
         spec.derived.tools = vec!["gotestsum".into()];
         // the units plan's command, in place of the pack's
         spec.command = vec!["gotestsum".into(), "--".into(), "./one".into()];
-        let grant = Grant {
-            cores: 1,
-            mem_cap_mib: 256,
-            reserve_mib: 128,
-        };
         let plan = prepare(
             &root,
             &dir,
             &src,
             &spec,
-            &grant,
             &Attempt {
                 id: "t.1",
                 pooled: &[],
+                jobs: 1,
             },
             &RunnerArgs::local("0000aaaa"),
         )
@@ -1143,18 +1120,13 @@ mod tests {
         spec.derived.outputs = vec![decl("target")];
         spec.command = vec!["bench".into(), "{src}/x".into(), "{out:target}".into()];
         spec.derived.env = vec![("OUT".into(), "{out:target}".into())];
-        let grant = Grant {
-            cores: 2,
-            mem_cap_mib: 2048,
-            reserve_mib: 1024,
-        };
         let at = Attempt {
             id: "j.1",
             pooled: &[],
+            jobs: 1,
         };
         let src = d.path().join("src");
-        let Plan::Host { argv, env, cwd } =
-            host_stage(&root, &dir, &src, &spec, &grant, &at).unwrap()
+        let Plan::Host { argv, env, cwd } = host_stage(&root, &dir, &src, &spec, &at).unwrap()
         else {
             panic!("not a host plan");
         };
@@ -1170,6 +1142,6 @@ mod tests {
         assert_eq!(env, [("OUT".to_string(), out)]);
         assert_eq!(cwd, Some(src.clone()));
         spec.keys = vec!["K".into()];
-        assert!(host_stage(&root, &dir, &src, &spec, &grant, &at).is_err());
+        assert!(host_stage(&root, &dir, &src, &spec, &at).is_err());
     }
 }

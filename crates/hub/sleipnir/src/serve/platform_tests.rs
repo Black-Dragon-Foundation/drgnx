@@ -6,6 +6,7 @@ use super::*;
 use crate::sync::guard::{GB, Why};
 use crate::sync::register::Register;
 use forseti::disk::{DiskItem, ItemKind};
+use forseti::safety::Level;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -218,6 +219,8 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             mem_cap_mib: 256,
             reserve_mib: 128,
         },
+        jobs: 1,
+        probe: false,
         expected: None,
         bundle: String::new(),
         unit: None,
@@ -344,6 +347,7 @@ fn heavy_offer() -> Frame {
         expected: None,
         input_key: String::new(),
         grant_hint: None,
+        sizing: None,
     }
 }
 
@@ -475,6 +479,7 @@ fn an_attempt_runs_through_the_platform() {
         expected: None,
         input_key: String::new(),
         grant_hint: None,
+        sizing: None,
     });
     let frames = out.take();
     assert!(
@@ -563,6 +568,7 @@ fn offered_with_units(s: &mut Serve<Out>, out: &Out, argv: Option<Vec<String>>) 
         expected: None,
         input_key: String::new(),
         grant_hint: None,
+        sizing: None,
     });
     out.take();
     if let Some(argv) = argv {
@@ -703,6 +709,7 @@ fn offer(s: &mut Serve<Out>) {
         expected: None,
         input_key: String::new(),
         grant_hint: None,
+        sizing: None,
     });
 }
 
@@ -765,6 +772,7 @@ fn offer_timing(s: &mut Serve<Out>, id: &str) -> JobRef {
         expected: None,
         input_key: String::new(),
         grant_hint: None,
+        sizing: None,
     });
     r
 }
@@ -1242,6 +1250,7 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
             expected: None,
             input_key: String::new(),
             grant_hint: None,
+            sizing: None,
         });
     };
     hello(&mut s);

@@ -37,17 +37,58 @@ pub fn local_limits(mem_total_mib: u64, cores: u32) -> Limits {
     Limits::for_profile(Profile::Workstation, mem_total_mib, cores).light_runner()
 }
 
-/// The ladder on M under LIMITS (the workstation's: no pauses): the ids of our jobs to stop and requeue now.
-/// LAST_KILL_AGO is how long ago it last stopped one (none yet: `None`); it does again every 5 s while danger holds.
-pub fn ladder_on(m: &MachineState, limits: &Limits, last_kill_ago: Option<u64>) -> Vec<String> {
-    let level = forseti::ladder_level(m, limits);
-    forseti::ladder_actions(level, Profile::Workstation, &m.running, 0, last_kill_ago)
-        .into_iter()
-        .filter_map(|a| match a {
-            forseti::Action::Kill(id) | forseti::Action::Evict(id) => Some(id.0),
+/// The ladder on M under LIMITS (the workstation's: no pauses) from STATE: the new state, and the ids of our jobs to
+/// stop and requeue now ([`forseti::ladder::step`]: one step, then a settle).
+pub fn ladder_on(
+    state: &forseti::Ladder,
+    m: &MachineState,
+    limits: &Limits,
+    s: &forseti::SizingSettings,
+    now: u64,
+) -> (forseti::Ladder, Vec<String>, forseti::StepOut) {
+    let jobs: Vec<forseti::LadderJob> = m
+        .running
+        .iter()
+        .map(|rj| forseti::LadderJob {
+            job: rj.clone(),
+            grew_mib: rj.current_mib.saturating_sub(rj.reserve_mib),
+            evictions: 0,
+            paused: false,
+        })
+        .collect();
+    let psi3 = |v: f64| forseti::Psi3 {
+        avg10: v,
+        avg60: v,
+        avg300: v,
+    };
+    let signals = forseti::Signals {
+        some: psi3(m.psi.mem_some10),
+        full: forseti::Psi3::default(),
+        app_some: m.psi.app_mem_some10.map(psi3),
+        fall_mib_s: 0.0,
+        platform: None,
+        over_high_s: None,
+    };
+    let (next, out) = forseti::ladder::step(
+        state,
+        &forseti::LadderIn {
+            m,
+            limits,
+            s,
+            signals,
+            jobs: &jobs,
+            now,
+        },
+    );
+    let ids = out
+        .act
+        .iter()
+        .filter_map(|(a, _)| match a {
+            forseti::Action::Kill(id) | forseti::Action::Evict(id) => Some(id.0.clone()),
             _ => None,
         })
-        .collect()
+        .collect();
+    (next, ids, out)
 }
 
 /// The memory ladder's state as `jobs --once` shows it under the machine: its level and how many of our jobs run.
@@ -130,8 +171,10 @@ pub struct LocalRunner {
     root: PathBuf,
     /// Where the power supplies are read from when the probe is down (`/sys`).
     sys_root: PathBuf,
-    /// When the ladder last stopped a job (seconds since the epoch; 0: never).
-    last_kill: AtomicU64,
+    /// The ladder's state: what it did last and how long it waits ([`forseti::ladder::step`]).
+    ladder_state: std::sync::Mutex<forseti::Ladder>,
+    /// The machine's job-sizing settings.
+    sizing: forseti::SizingSettings,
     /// The runner settings that change admission here, read at every try so a change reaches the jobs already waiting
     /// (the shell re-read its knobs on every try): `battery_ok`, the laptop-only mode's end (0: none) and the per-job
     /// memory ceiling (0: none).
@@ -267,7 +310,8 @@ impl LocalRunner {
             warned: AtomicBool::new(false),
             root: folder.to_path_buf(),
             sys_root: PathBuf::from("/sys"),
-            last_kill: AtomicU64::new(0),
+            ladder_state: std::sync::Mutex::new(forseti::Ladder::default()),
+            sizing: forseti::SizingSettings::default(),
             battery_ok: AtomicBool::new(false),
             heavy_until: AtomicU64::new(0),
             max_job_mib: AtomicU64::new(0),
@@ -291,15 +335,12 @@ impl LocalRunner {
             };
             m.running = running.to_vec();
             m.last_start = last.at;
-            let at = self.last_kill.load(Ordering::Relaxed);
-            let ago = (at > 0).then(|| now.saturating_sub(at));
-            let out = ladder_on(&m, &limits, ago);
-            if !out.is_empty() {
-                self.last_kill.store(now.max(1), Ordering::Relaxed);
-            }
-            return out;
+            let mut state = saman::lock(&self.ladder_state);
+            let (next, ids, _) = ladder_on(&state, &m, &limits, &self.sizing, now);
+            *state = next;
+            return ids;
         }
-        let _only_when_used_elsewhere = (&running, &last, &now, &self.last_kill);
+        let _only_when_used_elsewhere = (&running, &last, &now, &self.ladder_state);
         vec![]
     }
 
@@ -376,18 +417,33 @@ impl LocalRunner {
         last: LastStart,
         now: u64,
     ) -> Result<Grant, WaitReason> {
+        self.admit_with(job, eff, exp, (running, last, now), None)
+    }
+
+    /// [`LocalRunner::admit`] with what the hub knows of the job's key (BASIS; none: no history); AT is the running
+    /// jobs, their last start and the time.
+    pub fn admit_with(
+        &self,
+        job: &Job,
+        eff: Priority,
+        exp: &Expected,
+        at: (&[RunningJob], LastStart, u64),
+        basis: Option<&forseti::Basis>,
+    ) -> Result<Grant, WaitReason> {
+        let (running, last, now) = at;
         if let Admission::Fixed(n) = self.admission {
-            return admit_on(
+            return admit_on_with(
                 job,
                 eff,
                 exp,
                 &counted(running, last, now),
                 &Limits::fixed_slots(n),
+                basis,
             );
         }
         #[cfg(target_os = "linux")]
         if let Some(p) = &self.probe {
-            match self.live(p, job, eff, exp, running, last, now) {
+            match self.live(p, job, eff, exp, running, last, now, basis) {
                 Ok(r) => {
                     self.degraded.store(false, Ordering::Relaxed);
                     return r;
@@ -402,7 +458,7 @@ impl LocalRunner {
         self.note_degraded();
         let mut m = counted(running, last, now);
         m.on_ac = self.on_ac();
-        admit_on(job, eff, exp, &m, &self.fallback_limits())
+        admit_on_with(job, eff, exp, &m, &self.fallback_limits(), basis)
     }
 
     #[cfg(target_os = "linux")]
@@ -435,6 +491,7 @@ impl LocalRunner {
         running: &[RunningJob],
         last: LastStart,
         now: u64,
+        basis: Option<&forseti::Basis>,
     ) -> std::io::Result<Result<Grant, WaitReason>> {
         let cores = p.cpus_usable().map(|c| c.len() as u32).unwrap_or(1);
         let reservations = p.reservations();
@@ -445,7 +502,7 @@ impl LocalRunner {
             m.running = running.to_vec();
             m.last_start = last.at;
             m.last_start_small = last.small;
-            let verdict = admit_on(job, eff, exp, &m, &limits);
+            let verdict = admit_on_with(job, eff, exp, &m, &limits, basis);
             if let Ok(g) = &verdict {
                 self.note_start(&job.id.0, &limits, &m);
                 let pid = std::process::id();
@@ -488,14 +545,14 @@ impl LocalRunner {
         None
     }
 
-    /// The memory ladder's level on this machine now, with RUNNING the queue's jobs here; none when it admits by
-    /// count or the probe can't read it.
+    /// The memory ladder's state on this machine now (what it did last) and what a tick reads of the machine (its
+    /// level and trigger), with RUNNING the queue's jobs here; none when it admits by count or the probe can't read it.
     pub fn ladder_state(
         &self,
         running: &[RunningJob],
         last: LastStart,
         now: u64,
-    ) -> Option<forseti::Level> {
+    ) -> Option<(forseti::Ladder, forseti::StepOut)> {
         #[cfg(target_os = "linux")]
         if let (Admission::Live, Some(p)) = (self.admission, &self.probe) {
             let cores = p.cpus_usable().map(|c| c.len() as u32).unwrap_or(1);
@@ -503,7 +560,9 @@ impl LocalRunner {
             let mut m = p.machine(now, &limits).ok()?;
             m.running = running.to_vec();
             m.last_start = last.at;
-            return Some(forseti::ladder_level(&m, &limits));
+            let state = saman::lock(&self.ladder_state).clone();
+            let out = ladder_on(&state, &m, &limits, &self.sizing, now).2;
+            return Some((state, out));
         }
         let _only_when_used_elsewhere = (&running, &last, &now);
         None
@@ -589,20 +648,34 @@ pub fn admit_on(
     m: &MachineState,
     limits: &Limits,
 ) -> Result<Grant, WaitReason> {
+    admit_on_with(job, eff, exp, m, limits, None)
+}
+
+/// [`admit_on`] with what the hub knows of the job's key (BASIS; none: no history).
+pub fn admit_on_with(
+    job: &Job,
+    eff: Priority,
+    exp: &Expected,
+    m: &MachineState,
+    limits: &Limits,
+    basis: Option<&forseti::Basis>,
+) -> Result<Grant, WaitReason> {
     let budget = forseti::budget(m, limits);
+    if limits.fixed_slots.is_none() {
+        // every other check first (the memory is the grant's), then the grant
+        forseti::admit_with_need(job, eff, exp, m, &budget, limits, 0)?;
+        let sized = forseti::size_for(basis, &job.id.0, &job.spec, m, limits, &budget, 0)?;
+        return Ok(sized.grant);
+    }
     forseti::admit(job, eff, exp, m, &budget, limits)?;
-    Ok(if limits.fixed_slots.is_some() {
-        // the runner's per-job ceiling holds under a count too
-        let cap = limits
-            .max_job_mib
-            .map_or(job.spec.mem_mib.max, |c| job.spec.mem_mib.max.min(c));
-        Grant {
-            cores: job.spec.cores.min,
-            mem_cap_mib: cap,
-            reserve_mib: job.spec.mem_mib.min.min(cap),
-        }
-    } else {
-        forseti::admit::size_capped(job, exp, &budget, 1, limits.max_job_mib)
+    // the runner's per-job ceiling holds under a count too
+    let cap = limits
+        .max_job_mib
+        .map_or(job.spec.mem_mib.max, |c| job.spec.mem_mib.max.min(c));
+    Ok(Grant {
+        cores: job.spec.cores.min,
+        mem_cap_mib: cap,
+        reserve_mib: job.spec.mem_mib.min.min(cap),
     })
 }
 
@@ -973,23 +1046,28 @@ mod tests {
         let mut new = running("new");
         new.started = 20;
         m.running = vec![old, new];
-        assert!(ladder_on(&m, &limits, None).is_empty(), "normal");
+        let s = forseti::SizingSettings::default();
+        let at =
+            |st: &forseti::Ladder, m: &MachineState, now: u64| ladder_on(st, m, &limits, &s, now);
+        let none = forseti::Ladder::default();
+        assert!(at(&none, &m, 1000).1.is_empty(), "normal");
         m.mem_available_mib = 2048 + 1536 + 1000;
-        assert!(
-            ladder_on(&m, &limits, None).is_empty(),
-            "tight stops nothing"
-        );
+        assert!(at(&none, &m, 1000).1.is_empty(), "tight stops nothing");
+        // in danger the first reading is held (no single sample stops a job); a second, a second later, stops the newest
         m.mem_available_mib = 2048 + 1536 - 1;
-        assert_eq!(ladder_on(&m, &limits, None), vec!["new".to_string()]);
-        assert!(
-            ladder_on(&m, &limits, Some(2)).is_empty(),
-            "not again within 5 s"
-        );
-        assert_eq!(ladder_on(&m, &limits, Some(5)), vec!["new".to_string()]);
+        let (st, ids, _) = at(&none, &m, 1000);
+        assert!(ids.is_empty(), "one sample stops nothing");
+        let (st, ids, _) = at(&st, &m, 1001);
+        assert_eq!(ids, vec!["new".to_string()]);
+        let (_, ids, _) = at(&st, &m, 1002);
+        assert!(ids.is_empty(), "not again within the settle");
+        let (_, ids, _) = at(&st, &m, 1003 + s.danger_settle_s.max(5));
+        assert_eq!(ids, vec!["new".to_string()], "again after the settle");
         let mut apps = laptop(1000);
         apps.running = m.running.clone();
         apps.psi.app_mem_some10 = Some(6.0);
-        assert_eq!(ladder_on(&apps, &limits, None), vec!["new".to_string()]);
+        let (st, _, _) = at(&none, &apps, 2000);
+        assert_eq!(at(&st, &apps, 2001).1, vec!["new".to_string()]);
     }
 
     /// [D] deletion safety: the laptop's pass below the floor removes an idle build dir past its age and never one in

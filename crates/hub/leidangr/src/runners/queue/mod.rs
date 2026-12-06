@@ -201,6 +201,10 @@ pub struct Placement {
     /// ([`forseti::stage::StageId::arch`]). Placement takes a machine of that arch and no other; none: any.
     #[serde(default)]
     pub arch: Option<String>,
+    /// The project's own `jobs.sizing` table, when its settings set one (job-sizing design §5.9): the queue lets it make
+    /// the rules safer, never looser ([`forseti::SizingSettings::only_safer`]).
+    #[serde(default)]
+    pub sizing: Option<Value>,
 }
 
 /// The argv item that stands for the selector of the rows an attempt runs: the whole item is replaced by the dialect's
@@ -273,6 +277,7 @@ impl Default for Placement {
             pack_overlay: false,
             pack: None,
             arch: None,
+            sizing: None,
         }
     }
 }
@@ -507,6 +512,7 @@ fn new_job(s: &Submit, now: u64) -> QJob {
         room: None,
         proc: None,
         exit: None,
+        oom_grants: vec![],
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
     }
@@ -708,6 +714,8 @@ struct St {
     store: jb::Store,
     /// The ends the store gave outside a tick (a release, a stop), for the job layer at the next tick.
     outbox: Vec<Outcome>,
+    /// The reader of `jobs.sizing` ([`Queue::read_sizing`]), asked at every sizing; none: the defaults.
+    sizing: Option<SizingRead>,
     /// When the store last dropped its old ended jobs ([`ENDED_KEPT_S`]).
     store_pruned: u64,
     /// The reader of `jobs.wait-limit` ([`Queue::read_wait_limit`]), asked at every transition; none: the default.
@@ -803,6 +811,7 @@ impl St {
         St {
             store,
             outbox: vec![],
+            sizing: None,
             store_pruned: 0,
             wait_limit: None,
             measured: Default::default(),
@@ -846,10 +855,13 @@ impl St {
         }
     }
 
-    /// Learns from ROW, then keeps it among the last [`forseti::history::MEMORY_RUNS`] of its key on its machine.
-    fn learn(&mut self, row: HistRow) {
+    /// Learns from ROW, then keeps it among the rows of its key on its machine that [`forseti::estimate::keep`] keeps
+    /// (two sets: the newest warm rows, and the newest cold ones). The `at` of every row it dropped is returned: the
+    /// table drops them with the same call ([`Queue::record_run`]).
+    fn learn(&mut self, row: HistRow, settings: &forseti::SizingSettings) -> Vec<u64> {
         let all = self.history_of(&row.key);
         self.learned.observe_run(&row, &all);
+        let now = row.at;
         let runs = self
             .history
             .entry(row.key.clone())
@@ -857,9 +869,17 @@ impl St {
             .entry(row.machine.clone())
             .or_default();
         runs.push(row);
-        if runs.len() > forseti::history::MEMORY_RUNS {
-            runs.remove(0);
-        }
+        let keep = forseti::estimate::keep(runs, now, settings);
+        let mut dropped = vec![];
+        let mut kept = keep.into_iter();
+        runs.retain(|r| {
+            let k = kept.next().unwrap_or(true);
+            if !k {
+                dropped.push(r.at);
+            }
+            k
+        });
+        dropped
     }
 
     /// The runs of KEY on every machine.
@@ -947,10 +967,11 @@ impl St {
         id: &str,
         verdict: forseti::Verdict,
         ev: &jb::Evidence,
+        oom: Option<jb::OomRun>,
         now: u64,
     ) -> Vec<(String, jb::Effect)> {
         let ctx = self.ctx(now);
-        match self.store.apply_ended(id, verdict, ev, &ctx) {
+        match self.store.apply_ended(id, verdict, ev, oom, &ctx) {
             Ok(fx) => fx,
             Err(e) => {
                 tracing::debug!("runners: job {id}: {}", e.message());
@@ -1060,6 +1081,76 @@ impl St {
         forseti::expected(&here, &other, 1.0, None)
     }
 
+    /// What MACHINE gives jobs in all, MiB, as its runner reported at its last `ready`: the room it has for a job now
+    /// and what the jobs the hub placed there hold. None: no runner of that name, or none has reported.
+    fn machine_mib(&self, machine: &str) -> Option<u64> {
+        let ready = self.runners.get(machine)?.ready.as_ref()?;
+        let held: u64 = self
+            .on
+            .values()
+            .filter(|o| o.machine == machine)
+            .map(|o| o.reserve_mib)
+            .sum();
+        Some(
+            u64::try_from(ready.budget.mem_mib)
+                .unwrap_or(0)
+                .saturating_add(held),
+        )
+    }
+
+    /// The sizing settings of MACHINE as the settings say now: the user's table, then the machine's own keys over it,
+    /// then PROJECT's table (the job's project, when it sets one) for what makes the rules safer. A table that does not
+    /// decode is said in the log and the defaults hold: sizing never stops for a typo.
+    fn settings_of(&self, machine: &str, project: Option<&Value>) -> forseti::SizingSettings {
+        let user = self.sizing.as_ref().map_or(Value::Null, |read| read());
+        match super::sizing_table::resolve(&user, project, machine) {
+            Ok((s, refused)) => {
+                if !refused.is_empty() {
+                    tracing::warn!(
+                        "runners: a project's jobs.sizing may only make the rules safer; ignored: {}",
+                        refused.join(", ")
+                    );
+                }
+                s
+            }
+            Err(e) => {
+                tracing::warn!("runners: {e}; the sizing defaults hold");
+                forseti::SizingSettings::default()
+            }
+        }
+    }
+
+    /// What the hub knows of SPEC's key for its sizing on MACHINE ([`forseti::Basis`]): the estimate from the key's rows
+    /// there (the other machines' rows when there are none), the warm mode, and the key's settings. A pure read of
+    /// the history: nothing is kept.
+    fn basis_on(&self, spec: &JobSpec, project: Option<&Value>, machine: &str) -> forseti::Basis {
+        let settings = self.settings_of(machine, project);
+        let (here, elsewhere): (Vec<HistRow>, Vec<HistRow>) = self
+            .history_of(&forseti::history_key(spec))
+            .into_iter()
+            .partition(|r| r.machine == machine);
+        let estimate = forseti::estimate::of(
+            &forseti::Rows {
+                here: &here,
+                neighbour: &[],
+                elsewhere: &elsewhere,
+            },
+            &settings,
+        );
+        let mode = forseti::warm::mode(&here, &settings);
+        forseti::Basis {
+            estimate,
+            mode,
+            // no output folder is borrowed yet and no rebuild set is known when a job is offered: it runs cold
+            predicted: forseti::Predicted::Cold,
+            unit_mib: spec.derived.unit_mib,
+            has_jobs: spec.command.iter().any(|a| a.contains("{jobs}")),
+            oom_jobs: None,
+            evictions: 0,
+            settings,
+        }
+    }
+
     /// The time box SPEC is offered with on MACHINE: its own, capped at three times its p95 wall time there (else
     /// elsewhere's), design §5.7.
     fn timeout_on(&self, spec: &JobSpec, machine: &str) -> u64 {
@@ -1103,28 +1194,71 @@ pub fn selects_rows(spec: &JobSpec, suite: Option<&Suite>) -> bool {
 }
 
 /// The history row a runner's result leaves: a pass or a red, undisturbed (a disturbed run's time says little, and
-/// `rq_history` keeps no mark for it); none otherwise. `rq_history` keeps no grant either.
+/// `rq_history` keeps no mark for it), and an `oom`, a timeout or an eviction (their peak is a lower bound of the
+/// need: the row is censored, [`forseti::RowSizing`]); none otherwise.
 fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<HistRow> {
+    use forseti::Verdict;
     let verdict = verdict_of(result)?;
-    let full_run = matches!(verdict, forseti::Verdict::Pass | forseti::Verdict::Red);
-    if !full_run || result["disturbed"].as_bool() == Some(true) {
+    let ended_short = matches!(verdict, Verdict::Oom | Verdict::Timeout | Verdict::Evicted);
+    let full_run = matches!(verdict, Verdict::Pass | Verdict::Red);
+    if !(ended_short || (full_run && result["disturbed"].as_bool() != Some(true))) {
         return None;
     }
+    let peak = result["mem_peak_mib"].as_u64().unwrap_or(0);
+    let grant = forseti::Grant {
+        cores: result["grant"]["cores"].as_u64().unwrap_or(0) as u32,
+        mem_cap_mib: result["grant"]["mem_cap_mib"].as_u64().unwrap_or(0),
+        reserve_mib: result["grant"]["reserve_mib"].as_u64().unwrap_or(0),
+    };
+    let wall_s = result["wall_s"].as_f64()?;
+    let cpu_s = result["cpu_s"].as_f64().unwrap_or(0.0);
+    let warm = result["warm"].as_bool() == Some(true);
+    // the biggest of each unit's processes, biggest first, the 20 biggest
+    let mut units: std::collections::BTreeMap<String, u64> = Default::default();
+    for p in result["peaks"].as_array().into_iter().flatten() {
+        let name = match p["unit"].as_str().filter(|u| !u.is_empty()) {
+            Some(u) => u,
+            None => p["comm"].as_str().unwrap_or_default(),
+        };
+        let mib = p["peak_mib"].as_u64().unwrap_or(0);
+        let e = units.entry(name.to_string()).or_default();
+        *e = (*e).max(mib);
+    }
+    let mut units: Vec<(String, u64)> = units.into_iter().collect();
+    units.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    units.truncate(20);
     Some(HistRow {
         key: forseti::history_key(spec),
         machine: machine.into(),
-        grant: no_grant(),
-        wall_s: result["wall_s"].as_f64()?,
-        cpu_s: result["cpu_s"].as_f64().unwrap_or(0.0),
-        mem_peak_mib: result["mem_peak_mib"].as_u64().unwrap_or(0),
-        verdict,
+        grant,
+        wall_s,
+        cpu_s,
+        mem_peak_mib: peak,
+        verdict: verdict.clone(),
         disturbed: false,
         at: now,
         // set by the queue for a runner's start it knew to be warm (its slot and image there)
-        warm: result["warm"].as_bool() == Some(true),
+        warm,
         // the runner measures the job's folder at its end (build dir and outputs)
         disk_gib: result["disk_gib"].as_u64(),
         io_mib: result["io_mib"].as_u64().unwrap_or(0),
+        sz: forseti::RowSizing {
+            // an `oom` ended at its cap; an eviction while the job used more than it reserved ended at its use then
+            censored_mem: matches!(verdict, Verdict::Oom)
+                || (matches!(verdict, Verdict::Evicted) && peak > grant.reserve_mib),
+            jobs: result["jobs"].as_u64().unwrap_or(0) as u32,
+            // a start that found its slot and images in place reused a folder; the epoch is the slot's key
+            reuse: if warm {
+                forseti::history::Reuse::SameEpoch
+            } else {
+                forseti::history::Reuse::None
+            },
+            // no output folder is borrowed and no rebuild set known when a job is offered: it runs, and is judged, cold
+            predicted: Some(forseti::Predicted::Cold),
+            warm_figure_mib: 0,
+            censored_cpu: grant.cores > 0 && cpu_s >= 0.9 * f64::from(grant.cores) * wall_s,
+            units,
+        },
     })
 }
 
@@ -1142,11 +1276,63 @@ fn merged(result: &Value, rows: &Rows, spec: &JobSpec, suite: Option<&Suite>) ->
     out
 }
 
-fn no_grant() -> forseti::Grant {
-    forseti::Grant {
-        cores: 0,
-        mem_cap_mib: 0,
-        reserve_mib: 0,
+/// A row of `rq_history` as the table holds it.
+struct StoredRun {
+    key: String,
+    machine: String,
+    warm: bool,
+    wall: f64,
+    cpu: f64,
+    peak: Option<i64>,
+    verdict: String,
+    at: f64,
+    io_mib: i64,
+    censored_mem: bool,
+    cap_mib: Option<i64>,
+    reserve_mib: Option<i64>,
+    cores: Option<i64>,
+    jobs: i64,
+    reuse: String,
+    predicted: Option<String>,
+    warm_figure_mib: i64,
+    censored_cpu: bool,
+    units: String,
+}
+
+impl StoredRun {
+    /// The row the table holds; none when its verdict is not one this build knows.
+    fn row(self) -> Option<HistRow> {
+        Some(HistRow {
+            key: self.key,
+            machine: self.machine,
+            grant: forseti::Grant {
+                cores: self.cores.unwrap_or(0).max(0) as u32,
+                mem_cap_mib: self.cap_mib.unwrap_or(0).max(0) as u64,
+                reserve_mib: self.reserve_mib.unwrap_or(0).max(0) as u64,
+            },
+            wall_s: self.wall,
+            cpu_s: self.cpu,
+            mem_peak_mib: self.peak.unwrap_or(0).max(0) as u64,
+            verdict: serde_json::from_str(&self.verdict).ok()?,
+            disturbed: false,
+            at: self.at.max(0.0) as u64,
+            warm: self.warm,
+            disk_gib: None,
+            io_mib: self.io_mib.max(0) as u64,
+            sz: forseti::RowSizing {
+                censored_mem: self.censored_mem,
+                jobs: self.jobs.max(0) as u32,
+                reuse: forseti::history::Reuse::from_word(&self.reuse),
+                predicted: self.predicted.as_deref().and_then(|p| match p {
+                    "cold" => Some(forseti::Predicted::Cold),
+                    "warm" => Some(forseti::Predicted::Warm),
+                    _ => None,
+                }),
+                warm_figure_mib: self.warm_figure_mib.max(0) as u64,
+                censored_cpu: self.censored_cpu,
+                units: serde_json::from_str(&self.units).unwrap_or_default(),
+            },
+        })
     }
 }
 
@@ -1198,21 +1384,33 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
     let history = db
         .read(|c| {
             let mut st = c.prepare(
-                "select key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib from rq_history order by at, rowid",
+                "select key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
+                 reserve_mib, cores, jobs, reuse, predicted, warm_figure_mib, censored_cpu, units \
+                 from rq_history order by at, rowid",
             )?;
             let rows = st
                 .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, bool>(2)?,
-                        r.get::<_, f64>(3)?,
-                        r.get::<_, f64>(4)?,
-                        r.get::<_, Option<i64>>(5)?,
-                        r.get::<_, String>(6)?,
-                        r.get::<_, f64>(7)?,
-                        r.get::<_, i64>(8)?,
-                    ))
+                    Ok(StoredRun {
+                        key: r.get(0)?,
+                        machine: r.get(1)?,
+                        warm: r.get(2)?,
+                        wall: r.get(3)?,
+                        cpu: r.get(4)?,
+                        peak: r.get(5)?,
+                        verdict: r.get(6)?,
+                        at: r.get(7)?,
+                        io_mib: r.get(8)?,
+                        censored_mem: r.get(9)?,
+                        cap_mib: r.get(10)?,
+                        reserve_mib: r.get(11)?,
+                        cores: r.get(12)?,
+                        jobs: r.get(13)?,
+                        reuse: r.get(14)?,
+                        predicted: r.get(15)?,
+                        warm_figure_mib: r.get(16)?,
+                        censored_cpu: r.get(17)?,
+                        units: r.get(18)?,
+                    })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
@@ -1223,22 +1421,7 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
             vec![]
         })
         .into_iter()
-        .filter_map(|(key, machine, warm, wall_s, cpu_s, peak, verdict, at, io_mib)| {
-            Some(HistRow {
-                key,
-                machine,
-                grant: no_grant(),
-                wall_s,
-                cpu_s,
-                mem_peak_mib: peak.unwrap_or(0).max(0) as u64,
-                verdict: serde_json::from_str(&verdict).ok()?,
-                disturbed: false,
-                at: at.max(0.0) as u64,
-                warm,
-                disk_gib: None,
-                io_mib: io_mib.max(0) as u64,
-            })
-        })
+        .filter_map(StoredRun::row)
         .collect();
     let prefs = db
         .read(|c| {
@@ -1325,6 +1508,9 @@ pub type LocalUse = Box<dyn Fn(&str) -> Option<u64> + Send + Sync>;
 
 /// The reader of `jobs.wait-limit` in seconds, as the settings say now ([`Queue::read_wait_limit`]).
 pub type WaitLimit = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// The reader of the `jobs.sizing` table as the settings say now ([`Queue::read_sizing`]).
+pub type SizingRead = std::sync::Arc<dyn Fn() -> Value + Send + Sync>;
 
 /// The log file of attempt R of a job whose current attempt is CURRENT.
 fn log_file(root: &std::path::Path, r: &JobRef, late: bool) -> PathBuf {
@@ -1510,6 +1696,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::OutputBusy { output } => {
             format!("every build folder of its `{output}` output is held by a running job")
         }
+        WaitReason::Probe { key } => format!(
+            "a heavy job with no measured cold run is running ({key}): only one runs on a machine at a time"
+        ),
         WaitReason::DiskAlloc => {
             "btrfs has under 4 GiB unallocated: a heavy job waits (`runner disk` shows the balance command)".into()
         }
@@ -2340,25 +2529,61 @@ impl Queue {
             return;
         };
         let verdict = serde_json::to_string(&row.verdict).unwrap_or_default();
-        let (key, machine, warm, wall, cpu, peak, at, io_mib) = (
-            row.key.clone(),
-            row.machine.clone(),
-            row.warm,
-            row.wall_s,
-            row.cpu_s,
-            row.mem_peak_mib as i64,
-            row.at as f64,
-            row.io_mib as i64,
+        let (key, machine, at) = (row.key.clone(), row.machine.clone(), row.at as f64);
+        let r = row.clone();
+        let (units, predicted) = (
+            serde_json::to_string(&r.sz.units).unwrap_or_else(|_| "[]".into()),
+            r.sz.predicted.map(|p| match p {
+                forseti::Predicted::Cold => "cold",
+                forseti::Predicted::Warm => "warm",
+            }),
         );
+        // the row and the prune of its key on its machine are one write: the table keeps what the list keeps
+        let settings = st.settings_of(&machine, None);
+        let dropped = st.learn(row, &settings);
         self.persist(Box::new(move |c| {
             c.execute(
                 "insert into rq_history(key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib) \
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                (key, machine, warm, wall, cpu, peak, verdict, at, io_mib),
+                (
+                    &key,
+                    &machine,
+                    r.warm,
+                    r.wall_s,
+                    r.cpu_s,
+                    r.mem_peak_mib as i64,
+                    verdict,
+                    at,
+                    r.io_mib as i64,
+                ),
             )?;
+            // the sizing columns of the row just inserted
+            c.execute(
+                "update rq_history set censored_mem = ?1, cap_mib = ?2, reserve_mib = ?3, cores = ?4, jobs = ?5, \
+                 reuse = ?6, predicted = ?7, warm_figure_mib = ?8, censored_cpu = ?9, units = ?10 \
+                 where rowid = last_insert_rowid()",
+                (
+                    r.sz.censored_mem,
+                    r.grant.mem_cap_mib as i64,
+                    r.grant.reserve_mib as i64,
+                    i64::from(r.grant.cores),
+                    i64::from(r.sz.jobs),
+                    r.sz.reuse.word(),
+                    predicted,
+                    r.sz.warm_figure_mib as i64,
+                    r.sz.censored_cpu,
+                    units,
+                ),
+            )?;
+            for gone in dropped {
+                c.execute(
+                    "delete from rq_history where rowid = (select rowid from rq_history \
+                     where key = ?1 and machine = ?2 and at = ?3 order by rowid limit 1)",
+                    (&key, &machine, gone as f64),
+                )?;
+            }
             Ok(())
         }));
-        st.learn(row);
     }
 
     /// The rows and the history the database kept (a hub restart): each job's rows come back, and placement learns
@@ -2372,7 +2597,8 @@ impl Queue {
                 .record(r.attempt, &r.row, &r.verdict, &r.machine);
         }
         for h in k.history {
-            st.learn(h);
+            let settings = st.settings_of(&h.machine, None);
+            st.learn(h, &settings);
         }
         for (sid, machine) in k.prefs {
             st.prefs.insert(sid, Machine::parse(Some(&machine)));
@@ -2483,6 +2709,11 @@ impl Queue {
     /// `jobs.wait-limit` from now on, as READ says at each transition (never kept: a change applies at once).
     pub fn read_wait_limit(&self, read: WaitLimit) {
         self.lock().wait_limit = Some(read);
+    }
+
+    /// `jobs.sizing` from now on, as READ says at each sizing (never kept: a change applies at once).
+    pub fn read_sizing(&self, read: SizingRead) {
+        self.lock().sizing = Some(read);
     }
 
     /// Each job the store holds here counts what its slice uses now (this tick's reading, keyed by the store's jobs

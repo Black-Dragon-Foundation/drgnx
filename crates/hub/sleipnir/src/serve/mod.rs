@@ -23,6 +23,7 @@ pub mod cleanup;
 #[cfg(test)]
 mod config_tests;
 pub mod disk;
+mod ladder_link;
 pub mod platform;
 #[cfg(test)]
 mod platform_tests;
@@ -47,8 +48,7 @@ use crate::sync::outputs;
 use crate::sync::slot::{self, Overlay, SlotFamily};
 use attempts::{CANCELLED, COLLECTED, LOG, Meta};
 use forseti::classify::infra;
-use forseti::safety::Level;
-use forseti::{Action, JobId, Kind, Limits, Profile, RunningJob, Verdict};
+use forseti::{JobId, Kind, Limits, Profile, RunningJob, Verdict};
 use platform::{LaunchReq, Platform};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -452,8 +452,14 @@ pub struct Serve<W: Write> {
     hello: bool,
     last_start: forseti::LastStart,
     stop_admitting: bool,
-    level2_since: Option<Instant>,
-    last_kill: Option<Instant>,
+    /// The ladder's state: what it did last and for how long it waits, and how long each signal has held its bar.
+    ladder_state: forseti::Ladder,
+    /// The machine's job-sizing settings (the ladder's triggers and settle times among them).
+    sizing: forseti::SizingSettings,
+    /// The last `MemAvailable` read and when: the fall of memory is read from two reads.
+    last_avail: Option<(Instant, u64)>,
+    /// The measured unit peaks each jobserver job was admitted with, MiB, by job (the pool's tokens follow the biggest).
+    pool_units: BTreeMap<String, Vec<u64>>,
     /// The jobs the ladder paused, the oldest first, until the pressure is gone.
     paused: Vec<String>,
     /// The calm ticks counted toward the next resume.
@@ -646,8 +652,14 @@ impl<W: Write> Serve<W> {
             hello: false,
             last_start: forseti::LastStart::default(),
             stop_admitting: false,
-            level2_since: None,
-            last_kill: None,
+            // a new `serve` waits one settle before its first step: it has not yet seen what the last one did
+            ladder_state: forseti::Ladder::restart(
+                now_s(),
+                forseti::SizingSettings::default().settle_s,
+            ),
+            sizing: forseti::SizingSettings::default(),
+            last_avail: None,
+            pool_units: BTreeMap::new(),
             paused: Vec::new(),
             resume: forseti::Resume::default(),
             head: None,
@@ -793,8 +805,9 @@ impl<W: Write> Serve<W> {
                 priority,
                 expected,
                 input_key,
+                sizing,
                 ..
-            } => self.offer(r, *spec, priority, expected, input_key),
+            } => self.offer(r, *spec, priority, expected, input_key, sizing.map(|b| *b)),
             Frame::SyncHave {
                 r,
                 repo,
@@ -1013,59 +1026,6 @@ impl<W: Write> Serve<W> {
         })
     }
 
-    /// The runner-wide ladder on our slice tree: tight stops admissions; at pressure and danger the scheduler
-    /// holding the most memory evicts (dedicated) or kills our newest (workstation), writing the reason first.
-    fn ladder(&mut self, m: &forseti::MachineState) {
-        // a platform with the kernel's own pressure event (a Mac) sets the level, and evicts rather than kills
-        let event = self.platform.pressure();
-        let level = event.unwrap_or_else(|| forseti::ladder_level(m, &self.limits));
-        self.stop_admitting = level != Level::Normal;
-        // paused builds go on one per tick, the oldest first, after three calm ticks in a row
-        let calm = forseti::calm(level, m, &self.limits);
-        if let Some(id) = self.resume.step(calm, &mut self.paused) {
-            self.unpause(&id);
-        }
-        if level < Level::Pressure {
-            self.level2_since = None;
-            return;
-        }
-        let since = *self.level2_since.get_or_insert_with(Instant::now);
-        if !forseti::ladder_acts(&self.scheduler, &m.running, &m.others) {
-            return;
-        }
-        let acts = forseti::ladder_actions(
-            level,
-            self.cfg.profile,
-            &m.running,
-            since.elapsed().as_secs(),
-            self.last_kill.map(|k| k.elapsed().as_secs()),
-        );
-        for a in acts {
-            let a = match a {
-                Action::Kill(id) if event.is_some() => Action::Evict(id),
-                a => a,
-            };
-            let (id, reason) = match &a {
-                Action::Evict(id) => (id, jobexec::EVICTED.to_string()),
-                Action::Kill(id) => (id, format!("infra: {}", infra::KILLED)),
-                // a long build pauses (dedicated only); it is disturbed, so its red is suspect
-                Action::Pause(id) if self.cfg.profile == Profile::Dedicated => {
-                    self.pause(&id.0);
-                    continue;
-                }
-                Action::Pause(_) | Action::StopAdmitting => continue,
-            };
-            if let Some(l) = self.live.values().find(|l| l.meta.r.job == id.0) {
-                annall::eline!("sleipnir serve: the ladder at {level:?}: {reason} {}", id.0);
-                if matches!(a, Action::Evict(_)) {
-                    note("evicted mark", jobexec::disturbed(&l.dir, "evicted"));
-                }
-                self.kill(&l.dir.clone(), &l.meta.r.job.clone(), &reason);
-                self.last_kill = Some(Instant::now());
-            }
-        }
-    }
-
     /// Lets job ID go on after a pause.
     fn unpause(&mut self, id: &str) {
         match self.platform.unpause(id) {
@@ -1253,7 +1213,12 @@ impl<W: Write> Serve<W> {
             .filter(|l| l.meta.spec.derived.jobserver)
             .filter_map(|l| l.meta.spec.derived.unit_mib)
             .min()
-            .unwrap_or(forseti::admit::DEFAULT_UNIT_MIB);
+            .unwrap_or(self.sizing.unit_mib);
+        // the measured peaks of the pool's units, biggest first, from the estimates its jobs were admitted with
+        self.pool_units.retain(|id, _| mine.contains(id));
+        let mut units: Vec<u64> = self.pool_units.values().flatten().copied().collect();
+        units.sort_unstable_by(|a, b| b.cmp(a));
+        units.truncate(256);
         let (mut pool_cpu, mut pool_mib) = (0.0, 0);
         for r in m.running.iter().filter(|r| mine.contains(&r.id.0)) {
             pool_cpu += if r.expected.known() {
@@ -1264,6 +1229,7 @@ impl<W: Write> Serve<W> {
             pool_mib += r.reserve_mib.saturating_sub(r.current_mib);
         }
         let n = forseti::jobserver::tokens(&forseti::jobserver::PoolInput {
+            units,
             budget: *b,
             pool_cpu,
             pool_mib,
@@ -1368,6 +1334,7 @@ impl<W: Write> Serve<W> {
         priority: forseti::Priority,
         expected: Option<forseti::Expected>,
         input_key: String,
+        sizing: Option<forseti::Basis>,
     ) -> Next {
         if r.job.is_empty() || !r.job.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return self.refuse(r, "a job id is letters and digits");
@@ -1443,8 +1410,18 @@ impl<W: Write> Serve<W> {
             expected,
             island: self.island_state(),
             disk_unused_gib: self.disk_unused_gib(),
+            basis: sizing,
+            probes_running: u32::try_from(self.live.values().filter(|l| l.meta.probe).count())
+                .unwrap_or(u32::MAX),
         };
         let ours = self.running_jobs();
+        let unit_peaks: Vec<u64> = match &offer.basis {
+            Some(forseti::Basis {
+                estimate: forseti::Estimate::Known { units, .. },
+                ..
+            }) => units.iter().map(|u| u.1).collect(),
+            _ => vec![],
+        };
         match admit::admit(
             &*self.platform,
             &self.limits,
@@ -1472,13 +1449,16 @@ impl<W: Write> Serve<W> {
                     reason: no.reason,
                 })
             }
-            Ok(grant) => {
+            Ok(admitted) => {
+                let grant = admitted.grant;
                 let meta = Meta {
                     hub_id: self.cfg.hub_id.clone(),
                     r: r.clone(),
                     spec,
                     priority,
                     grant,
+                    jobs: admitted.jobs,
+                    probe: admitted.probe,
                     expected,
                     bundle: self.bundle.clone(),
                     unit: None,
@@ -1499,6 +1479,9 @@ impl<W: Write> Serve<W> {
                 self.live
                     .insert((r.job.clone(), r.attempt), Live::new(dir, meta));
                 self.waited.remove(&r.job);
+                if !unit_peaks.is_empty() {
+                    self.pool_units.insert(r.job.clone(), unit_peaks);
+                }
                 self.mark(&r.job, "admitted", "");
                 self.send(&Frame::Admit { r, grant })
             }
@@ -2746,6 +2729,9 @@ impl<W: Write> Serve<W> {
         let disk_gib = self.measured_gib(dir, meta.slot.as_deref());
         if let Some(o) = result.as_object_mut() {
             o.insert("disk_gib".into(), serde_json::json!(disk_gib));
+            // the sizing facts of the run, for the hub's history (job-sizing design §5.1)
+            o.insert("jobs".into(), serde_json::json!(meta.jobs));
+            o.insert("probe".into(), serde_json::json!(meta.probe));
         }
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
         for row in rows {

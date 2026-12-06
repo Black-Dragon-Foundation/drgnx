@@ -408,6 +408,55 @@ impl Queue {
         if self.local.ran_on_battery(id) {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
+        lines.extend(Self::sizing_lines(&self.lock(), id));
+        lines
+    }
+
+    /// The lines of `jobs why` for job ID's sizing (design §10): its key's estimate and where it came from, the need,
+    /// the probe slot, the warm mode and its record, and the `oom` attempts (with the end when the machine could not
+    /// give more). A job the store does not hold has none.
+    pub(super) fn sizing_lines(st: &St, id: &str) -> Vec<String> {
+        use forseti::why;
+        let Some(q) = st.store.get(id) else {
+            return vec![];
+        };
+        if q.kind == jb::Kind::Canary {
+            return vec![];
+        }
+        let machine = q
+            .phase
+            .site()
+            .map_or_else(|| LOCAL.to_string(), |s| s.name().to_string());
+        let basis = st.basis_on(&q.spec, q.place.sizing.as_ref(), &machine);
+        let rows: Vec<forseti::HistRow> = st
+            .history_of(&forseti::history_key(&q.spec))
+            .into_iter()
+            .filter(|r| r.machine == machine)
+            .collect();
+        // the `{jobs}` of its newest run here: what the need is shown at besides one job
+        let jobs = rows
+            .iter()
+            .max_by_key(|r| r.at)
+            .map_or(1, |r| r.sz.jobs.max(1));
+        let unit_mib = basis.unit_mib.unwrap_or(basis.settings.unit_mib);
+        let mut lines = vec![
+            why::estimate_line(&basis.estimate),
+            why::need_line(&basis.estimate, jobs, unit_mib),
+        ];
+        lines.extend(why::probe_line(
+            &basis.estimate,
+            q.spec.heavy(),
+            basis.settings.probes,
+        ));
+        lines.extend(why::warm_lines(&basis.mode, &forseti::warm::record(&rows)));
+        let end = match &q.phase {
+            Phase::Ended(e) => match &e.how {
+                jb::How::Oom(end) => Some(end),
+                _ => None,
+            },
+            _ => None,
+        };
+        lines.extend(why::oom_lines(&q.oom_grants, end));
         lines
     }
 
@@ -514,10 +563,13 @@ impl Queue {
                 .as_ref()
                 .and_then(|i| i.busy.as_ref().map(|j| j.0.clone()));
         }
-        if let Some(level) = self.local.ladder_state(&running, st.last_local_start, now) {
+        if let Some((state, out)) = self.local.ladder_state(&running, st.last_local_start, now) {
             local
                 .notes
-                .push(super::local::ladder_text(level, running.len()));
+                .push(super::local::ladder_text(out.level, running.len()));
+            local
+                .notes
+                .extend(forseti::why::ladder_line(&out, &state, now));
         }
         if let Some(line) = self.local.degraded() {
             local.notes.push(line);

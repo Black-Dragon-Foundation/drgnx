@@ -4,6 +4,7 @@ mod cross_path;
 mod local_runner;
 mod old_protocol;
 mod pure;
+mod sizing;
 
 use super::super::transport::{Channel, Channels, LinkError, Login, Transport};
 

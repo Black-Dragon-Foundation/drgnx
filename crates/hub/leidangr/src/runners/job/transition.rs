@@ -22,6 +22,20 @@ pub const WAIT_LIMIT_S: u64 = 3600;
 /// How long a stopped attempt's end is awaited before its job ends cancelled anyway.
 pub const STOP_WAIT_S: u64 = 30;
 
+/// An attempt that ended `oom`: what it had, and what the next one may have (the inputs of [`forseti::rerun::next`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OomRun {
+    /// The cap and `{jobs}` the attempt ran with.
+    pub grant: forseti::OomGrant,
+    /// What the estimate wants now, after the attempt's censored row (MiB).
+    pub want_mib: u64,
+    /// The most memory a job may be given (MiB).
+    pub ceiling_mib: u64,
+    pub mode: forseti::RerunMode,
+    /// `oom-rerun-max`.
+    pub max: u32,
+}
+
 /// What happens to a job.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -49,6 +63,8 @@ pub enum Event {
     Requeued(Requeue),
     /// Its current attempt's verdict.
     Verdict(Verdict),
+    /// Its current attempt ended `oom` ([`OomRun`]): it goes back to the queue larger, or it ends `oom` for its reason.
+    Oom(OomRun),
     /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
     LinkLost { grace_until: Option<u64> },
     /// Its runner listed the detached attempt again.
@@ -334,6 +350,35 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Detached { .. },
             Event::Requeued(r),
         ) => Ok(requeue(*r)),
+        // an `oom` goes back larger when the rule gives a strictly larger attempt; else it ends for the rule's reason. A
+        // server or a canary is never queued again, so its `oom` is its end.
+        (Phase::Stopping { stop, .. }, Event::Oom(_)) => {
+            Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
+        }
+        (
+            Phase::Running { .. } | Phase::Offered { .. } | Phase::Detached { .. },
+            Event::Oom(run),
+        ) => {
+            let site = match &job.phase {
+                Phase::Running { site, .. } => site.clone(),
+                Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => {
+                    Site::Runner(runner.clone())
+                }
+                _ => Site::Local,
+            };
+            if matches!(job.kind, Kind::Server | Kind::Canary) {
+                return Ok(end(Verdict::Oom, How::Ran(site)));
+            }
+            let mut prior = job.oom_grants.clone();
+            prior.push(run.grant);
+            Ok(
+                match forseti::rerun::next(run.mode, run.max, &prior, run.want_mib, run.ceiling_mib)
+                {
+                    forseti::Rerun::Again { .. } => requeue(Requeue::Oom),
+                    forseti::Rerun::End(why) => end(Verdict::Oom, How::Oom(why)),
+                },
+            )
+        }
         (Phase::Running { site, .. }, Event::Verdict(v)) => {
             Ok(end(v.clone(), How::Ran(site.clone())))
         }

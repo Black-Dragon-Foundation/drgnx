@@ -72,6 +72,9 @@ pub enum Requeue {
     Refused,
     Moved,
     Evicted,
+    /// Its attempt ended `oom` and the re-run rule gives a strictly larger next attempt ([`forseti::rerun`]); counted
+    /// apart from evictions and from the attempt count.
+    Oom,
 }
 
 /// Why a job is held before it may be placed.
@@ -147,6 +150,9 @@ pub enum How {
     Lost(String),
     /// The hub restarted while it ran here, and its unit was gone.
     HubRestarted,
+    /// It ended `oom` and no larger attempt is left to run ([`forseti::OomEnd`]): the machine cannot give more, or the
+    /// mode's re-runs are used.
+    Oom(forseti::OomEnd),
 }
 
 /// A job's end: kept in the store for `jobs.ended-days`, never changed.
@@ -298,6 +304,10 @@ pub struct Job {
     /// The exit code of the process that ran here (a runner's verdict has none): written before the job's end.
     #[serde(default)]
     pub exit: Option<i32>,
+    /// The grant of each attempt that ended `oom`, oldest first: the re-run rule's memory, so a restart neither repeats
+    /// an attempt nor resets the count (job-sizing design §5.6). Not the attempt counter: that is `attempt`.
+    #[serde(default)]
+    pub oom_grants: Vec<forseti::OomGrant>,
     pub attempt: u32,
     pub phase: Phase,
 }

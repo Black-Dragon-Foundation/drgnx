@@ -20,7 +20,7 @@ pub use phase::{
 pub use presence::Holding;
 pub use publish::{Cmd, Outcome, STORE};
 pub use store::{Artifact, ArtifactRow, Store, Write, serving};
-pub use transition::{Ctx, Effect, Event, STOP_WAIT_S, WAIT_LIMIT_S, transition};
+pub use transition::{Ctx, Effect, Event, OomRun, STOP_WAIT_S, WAIT_LIMIT_S, transition};
 
 #[cfg(test)]
 mod props;

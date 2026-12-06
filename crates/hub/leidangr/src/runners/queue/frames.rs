@@ -87,6 +87,7 @@ impl Queue {
                     input_key: String::new(),
                     grant_hint: None,
                     expected: None,
+                    sizing: None,
                 });
             }
             Self::started_ack(st, &canary_job, &jb::Site::Runner(name.into()));
@@ -1455,17 +1456,62 @@ impl Queue {
         self.start(st, runner, r);
     }
 
+    /// What the `oom` re-run rule needs for job ID's attempt that ended VERDICT with RESULT on RUNNER (design §5.6): the
+    /// attempt's cap and `{jobs}`, what the estimate wants now (the attempt's censored row is in the history already),
+    /// and the job's own ceiling. None for any other verdict, and for a job the store no longer holds.
+    fn oom_run(
+        st: &St,
+        id: &str,
+        verdict: &forseti::Verdict,
+        result: &Value,
+        runner: Option<&str>,
+    ) -> Option<jb::OomRun> {
+        if !matches!(verdict, forseti::Verdict::Oom) {
+            return None;
+        }
+        let j = st.job(id)?;
+        let machine = runner.unwrap_or(LOCAL);
+        let basis = st.basis_on(&j.spec, j.place.sizing.as_ref(), machine);
+        let jobs = result["jobs"].as_u64().unwrap_or(1).max(1) as u32;
+        let cap_mib = result["grant"]["mem_cap_mib"].as_u64().unwrap_or(0);
+        let want = forseti::grant::need(&basis.estimate, jobs, basis.settings.unit_mib);
+        Some(jb::OomRun {
+            grant: forseti::OomGrant { cap_mib, jobs },
+            want_mib: (want as f64 * basis.settings.cap_margin).ceil() as u64,
+            ceiling_mib: ceiling_mib(j.spec.mem_mib.max, st.machine_mib(machine)),
+            mode: basis.settings.oom_rerun,
+            max: basis.settings.oom_rerun_max,
+        })
+    }
+
     /// Job ID's attempt on a runner ended as RAN says (its rows merged into the result): the store's end (a job the user
     /// stopped ends cancelled, whatever its runner said), and the job layer is told with that result, the runner named.
     fn ended_there(&self, st: &mut St, id: &str, ran: Ran, now: u64, out: &mut Vec<Outcome>) {
         st.keep_counts(id, &ran.result);
-        let fx = st.apply_ended(id, ran.verdict, &ran.evidence, now);
+        let fx = st.apply_ended(id, ran.verdict, &ran.evidence, ran.oom, now);
         // a job that ended before (its stop wait ran out) was told then
         let ended = fx
             .iter()
             .any(|(j, e)| j == id && matches!(e, jb::Effect::Ended(_)));
         self.carry(st, fx, Some(id), now, out);
         if !ended {
+            // an `oom` that goes back larger: the next attempt's log starts afresh, this one's is kept as its own
+            if let Some(j) = st.job(id)
+                && matches!(
+                    j.phase,
+                    Phase::Ready {
+                        why: jb::Why::New(Some(jb::Requeue::Oom)),
+                        ..
+                    }
+                )
+            {
+                let dir = self.exec_root.join(id);
+                let kept = dir.join(format!("log.{}", ran.attempt));
+                annall::done(
+                    eitri::fs::rename(dir.join("log"), &kept),
+                    "eitri::fs::rename",
+                );
+            }
             return;
         }
         let mut result = ran.result;
@@ -1595,6 +1641,7 @@ impl Queue {
                     // the units it ran that passed go with its end, in the store's one transaction
                     let evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
+                    let oom = Self::oom_run(st, &job, &verdict, &result, runner.as_deref());
                     let ran = Ran {
                         attempt,
                         verdict,
@@ -1603,6 +1650,7 @@ impl Queue {
                         machine: runner,
                         back,
                         evidence,
+                        oom,
                     };
                     self.ended_there(st, &job, ran, now, out);
                 }
@@ -1655,6 +1703,7 @@ impl Queue {
                                     machine: runner,
                                     back: None,
                                     evidence,
+                                    oom: None,
                                 };
                                 self.ended_there(st, &job, ran, now, out);
                                 continue;
@@ -1761,4 +1810,12 @@ struct Ran {
     back: Option<returned::Back>,
     /// The units it ran that passed: the end's evidence for the store's pass index.
     evidence: jb::Evidence,
+    /// For an `oom` attempt: what the re-run rule needs ([`Queue::oom_run`]).
+    oom: Option<jb::OomRun>,
+}
+
+/// The most memory an `oom` re-run may ask (design §5.6): the job's own `mem.max`, and no more than the machine gives
+/// jobs when the hub knows that figure (MACHINE_MIB, [`St::machine_mib`]).
+pub(super) fn ceiling_mib(job_max_mib: u64, machine_mib: Option<u64>) -> u64 {
+    machine_mib.map_or(job_max_mib, |m| m.min(job_max_mib))
 }

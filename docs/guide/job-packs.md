@@ -58,6 +58,26 @@ the tool's own exact-match flag goes in the stage's `run` before the argv item `
 A job that sits at its memory cap with almost no CPU for five minutes ends as `infra: thrash` (not red, not rerun):
 it is swapping its own pages, and more time would not help. Nothing to configure.
 
+## Memory, cores and `{jobs}`
+
+Do not size a stage by hand: the runner sizes it from what the stage used before.
+
+- `mem = [MIN, MAX]` are bounds, not a size. Leave `MIN` low (`2048`) and `MAX` at the most one run may ever take: the
+  grant between them comes from the stage's cold runs (the biggest need they showed, times a margin). A stage with no
+  `mem` may run with the whole machine's room. Do not set `MIN` near a cold build's peak to avoid an `oom`: that holds
+  room for every run, warm ones too.
+- `cores` is left out for a stage that compiles: the default is one core up to the cores the machine can give, learned down
+  from what the stage's runs used. A pack that names a range keeps it.
+- `{jobs}` goes where the tool takes its parallelism (`-j {jobs}`, `--build-jobs {jobs}`). It is the most units that fit
+  in the grant: the stage's measured unit peaks (`drgnx jobs peaks`) say how much each unit takes, and `unit-mib` (a
+  stage field, or the preset's: `cargo` has `2560`) says it before any peak is measured. A literal `-j 6`, `--jobs 6`
+  or `--build-jobs 6` on a stage whose preset places `{jobs}` (`jobs-flag` or `jobs-env`) is refused by the pack lint:
+  the number is the grant's, not the pack's.
+- The first run of a stage that needs much memory has no cold row. It reserves its whole `MAX` and runs alone with the
+  other such stages (one at a time per machine, `jobs.sizing.probes`): `jobs why` says `probe`. After one cold run the
+  stage is sized from its own numbers. A run that ends `oom` goes back to the queue with a larger cap, or with fewer
+  `{jobs}` when the cap is at its limit, and ends `oom` only when the machine cannot give more (`jobs.sizing.oom-rerun`).
+
 ## Where `/tmp` lives
 
 A job's `/tmp` is a memory-backed folder by default, which counts against its memory cap. A stage that writes a lot
@@ -192,8 +212,8 @@ change that breaks that build is red; it is in `full`, not in the gate) and `mea
 set `deps = true` and read their crates from the `deps-cargo` fetch; `deny` reads the advisory database from the
 `deny-data` fetch; the grammars are built from the `grammar-sources` fetch (`.gitlinks`, the packs' own pins), and the
 models are the `test-models` fetch (`.github/ci/models.files`, the `files` preset). A test keeps each list equal to the
-pins it copies. Two pipelines: `quick` (`fmt clippy build`) and
-`full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
+pins it copies. The stages that compile give `mem = [2048, 22528]` and `-j {jobs}`
+and no `cores`: the runner sizes them from their own runs. Two pipelines: `quick` (`fmt clippy build`) and `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).
 

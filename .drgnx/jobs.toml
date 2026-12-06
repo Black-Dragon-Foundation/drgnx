@@ -2,9 +2,6 @@
 # anything about one machine (the timing island, a runner's name) is in the user's own overlay (`jobs-overlay`).
 jobs = 1
 default-pipeline = "quick"
-# The stages that compile give `cores` and a `mem` minimum near what a cold build of the workspace takes: the grant's
-# memory cap comes from the stage's history (p95 × 1.3), and a run that took its results from the cache has a small p95,
-# so a minimum lower than a cold build's peak ends that build with `oom` (the switch's proof run, 2026-12-06).
 tools = ["sh"]
 project = "drgnx"
 
@@ -127,10 +124,9 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "6", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
+run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
 caches = ["sccache"]
-mem = [22528, 22528]
-cores = [8, 16]
+mem = [2048, 22528]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -143,16 +139,12 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-# two steps, so the largest crate's library and its library test never compile together under the memory cap (22 GiB,
-# -j 6 then -j 4). At -j 12 the last crates (ratatoskr 4.7 GiB, the linker 4.0, stjorn 2.7, leidangr 2.3, skyggna 2.0,
-# einherjar 1.8) compiled together and passed 22 GiB (the switch's proof run, 2026-12-06).
 run = [
   "bash", "-c",
-  'cargo build --locked --workspace --lib --bins -j 6 --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j 4 --features ratatoskr/test-hooks,ferja/test-hooks',
+  'cargo build --locked --workspace --lib --bins -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks',
 ]
 caches = ["sccache"]
-mem = [22528, 22528]
-cores = [8, 16]
+mem = [2048, 22528]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -173,15 +165,14 @@ uses = [
 run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; exec "$@"',
   "{art:hub-grammars}",
-  "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16", "--build-jobs", "4",
+  "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16", "--build-jobs", "{jobs}",
   "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
 ]
 parser = "junit"
 select = "args:--filterset=binary_id(={class}) & test(={test})"
 class = "io-heavy"
 caches = ["sccache"]
-mem = [22528, 22528]
-cores = [8, 16]
+mem = [2048, 22528]
 expect = { min-ran = 1 }
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
