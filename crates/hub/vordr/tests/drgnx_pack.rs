@@ -34,8 +34,8 @@ fn drgnx_project_file_lints_clean() {
 }
 
 /// [D] pure (Task 31): the `build` stage compiles in two steps, so the largest crate's library and its library test
-/// never compile together under the memory cap: the libraries and binaries first at `-j 12`, then every target at `-j 8`
-/// (the desktop's 24 cores; the manager, 2026-11-28).
+/// never compile together under the memory cap: the libraries and binaries first at `-j 6`, then every target at `-j 4`
+/// (at `-j 12` the last large crates passed the 22 GiB cap; the switch's proof run, 2026-12-06).
 #[test]
 fn drgnx_build_runs_in_two_steps() {
     let p = pack();
@@ -44,7 +44,7 @@ fn drgnx_build_runs_in_two_steps() {
         run.find(needle)
             .unwrap_or_else(|| panic!("no {needle:?} in {run}"))
     };
-    let (first, second) = (at("--lib --bins -j 12"), at("--all-targets -j 8"));
+    let (first, second) = (at("--lib --bins -j 6"), at("--all-targets -j 4"));
     assert!(
         first < second,
         "the libraries and binaries come first: {run}"

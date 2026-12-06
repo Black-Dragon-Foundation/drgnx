@@ -41,7 +41,8 @@ fn a_held_lock_is_a_running_hub_whatever_its_status_says() {
         hub_from(Some(old), true).is_none(),
         "a stale status and a free lock"
     );
-    let now = status(json!({"pid": 7, "runtime": {"commit": "c1"}, "busy": ["s1"]}));
+    let now =
+        status(json!({"pid": 7, "runtime": {"version": "v", "commit": "c1"}, "busy": ["s1"]}));
     let seen = hub_from(Some(now), false).unwrap();
     assert_eq!(
         (seen.commit.as_str(), seen.busy),
