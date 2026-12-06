@@ -239,7 +239,7 @@ fn learned_placement_comes_back_after_a_restart() {
             let mut st = q.lock();
             q.record_run(&mut st, &spec, "desktop", &ran("Pass", 600.0, false), 10);
             q.record_run(&mut st, &spec, "laptop", &ran("Red", 900.0, false), 20);
-            // a disturbed run and a timeout teach nothing
+            // a disturbed run teaches nothing; a timeout is kept (a censored row, job-sizing design §5.1)
             q.record_run(&mut st, &spec, "laptop", &ran("Pass", 9000.0, true), 30);
             q.record_run(&mut st, &spec, "laptop", &ran("Timeout", 9000.0, false), 40);
         }
@@ -250,7 +250,7 @@ fn learned_placement_comes_back_after_a_restart() {
         again.restore_kept(kept(&db).await);
         let st = again.lock();
         assert_eq!(st.learned, live);
-        assert_eq!(st.history_of(&forseti::history_key(&spec)).len(), 2);
+        assert_eq!(st.history_of(&forseti::history_key(&spec)).len(), 3);
         assert!(
             st.history_of(&forseti::history_key(&spec))
                 .iter()

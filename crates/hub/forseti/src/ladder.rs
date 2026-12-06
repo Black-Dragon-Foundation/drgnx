@@ -30,6 +30,9 @@ pub struct Signals {
     pub app_some: Option<Psi3>,
     /// How fast `MemAvailable` fell over the last 3 s, MiB per second (negative: it rose).
     pub fall_mib_s: f64,
+    /// The level the platform's own memory-pressure event gives (a Mac's), when it has one: a memory fact, held for no
+    /// time.
+    pub platform: Option<Level>,
     /// How long our slice has used more than its `MemoryHigh`, seconds: past [`crate::safety::OVER_HIGH_FOR_S`] it asks
     /// for pressure like `psi-full`.
     pub over_high_s: Option<u64>,
@@ -245,6 +248,12 @@ pub fn step(state: &Ladder, i: &LadderIn) -> (Ladder, StepOut) {
             level = got;
             cause = Some(sig);
         }
+    }
+    if let Some(p) = i.signals.platform
+        && p > level
+    {
+        level = p;
+        cause = Some(Signal::MemAvailable);
     }
     let acts = level >= Level::Pressure;
     if let Some((_, since, wait)) = next.settling

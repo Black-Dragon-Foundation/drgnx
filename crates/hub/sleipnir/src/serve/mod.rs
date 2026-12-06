@@ -1053,9 +1053,9 @@ impl<W: Write> Serve<W> {
                 })
                 .map(|l| l.meta.r.job.clone())
                 .collect();
-            // what an earlier `serve` left paused goes on through the ladder's own resume, one at a time after calm
-            // ticks, not all at once
-            self.paused.extend(ids);
+            for id in ids {
+                self.unpause(&id);
+            }
         }
     }
 

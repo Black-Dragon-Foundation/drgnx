@@ -180,15 +180,19 @@ fn normalise_args(args: &[String], tree: &str) -> Vec<String> {
             i += 2;
             continue;
         }
-        let flag_value = JOBS_FLAGS.iter().find_map(|f| {
+        // `-j6`, `--jobs=6`: written as the two items `-j`, `{jobs}`, the same as `-j 6`
+        let joined = JOBS_FLAGS.iter().find_map(|f| {
             let rest = a.strip_prefix(f)?;
             let value = rest.strip_prefix('=').unwrap_or(rest);
-            (number(value) && (rest.starts_with('=') || *f == "-j")).then(|| {
-                let eq = if rest.starts_with('=') { "=" } else { "" };
-                format!("{f}{eq}{{jobs}}")
-            })
+            (number(value) && (rest.starts_with('=') || *f == "-j")).then_some(*f)
         });
-        out.push(flag_value.unwrap_or_else(|| normalise(a, tree)));
+        match joined {
+            Some(f) => {
+                out.push(f.to_string());
+                out.push("{jobs}".into());
+            }
+            None => out.push(normalise(a, tree)),
+        }
         i += 1;
     }
     out

@@ -372,7 +372,8 @@ mod tests {
         let rs = Reservations::at(&p.runtime_dir);
         let (tx, rx) = mpsc::channel();
         let p2 = p.clone();
-        let s = spec(4096);
+        // a job with no history reserves its whole cap (the probe rule), 4 GiB here
+        let s = spec(2048);
         rs.with_admit_lock(|| {
             let s = s.clone();
             saman::spawn_thread("admit-test", move || {
@@ -503,14 +504,15 @@ mod tests {
         )
         .unwrap()
         .grant;
-        assert_eq!((grant.mem_cap_mib, grant.reserve_mib), (4096, 2048));
+        // no history: the probe rule reserves the whole cap
+        assert_eq!((grant.mem_cap_mib, grant.reserve_mib), (4096, 4096));
         // long past its start, it uses 3,600 of its 4,096 cap
         let now = 5000;
         let ours = [RunningJob {
             id: JobId("a1".into()),
             priority: Priority::P3,
             started: 1000,
-            reserve_mib: 2048,
+            reserve_mib: 4096,
             current_mib: 3600,
             cores: 1,
             expected: unknown(&s),
@@ -533,13 +535,13 @@ mod tests {
         let held = || rs.read_others("nobody")[0].reserve_mib;
         let grown = grow(&lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| Ok(())).unwrap();
         assert_eq!(grown.as_ref().map(|r| r.to_mib), Some(5120));
-        assert_eq!(held(), 2048 + 1024);
+        assert_eq!(held(), 4096 + 1024);
         // an apply that fails holds nothing more
         let failed = grow(&lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| {
             Err(villa::Error::unavailable("podman update: no"))
         });
         assert!(failed.unwrap_err().why.contains("podman update"));
-        assert_eq!(held(), 3072);
+        assert_eq!(held(), 4096 + 1024);
         // another scheduler holds the room: no grow
         rs.put(&Reservation {
             scheduler: "jobq".into(),

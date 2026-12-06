@@ -35,6 +35,7 @@ impl<W: Write> Serve<W> {
             full: forseti::Psi3::default(),
             app_some: m.psi.app_mem_some10.map(psi3),
             fall_mib_s,
+            platform: event,
             over_high_s: None,
         };
         let jobs: Vec<forseti::LadderJob> = m

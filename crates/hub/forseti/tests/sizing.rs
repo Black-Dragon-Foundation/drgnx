@@ -644,7 +644,8 @@ proptest! {
         let mem = Range { min: mem_min, max: mem_min + extra };
         let mut rows: Vec<HistRow> = vec![];
         let mut at = 1000u64;
-        let mut last_envelope: Option<(u64, usize)> = None; // (envelope, cold rows seen since)
+        let mut last_envelope: Option<(u64, usize)> = None; // (envelope, cold rows seen)
+        let mut cold_n = 0usize;
         let mut saw_cold = false;
         for (kind, peak, jobs, dt) in ops {
             at += dt;
@@ -657,6 +658,7 @@ proptest! {
             };
             let was_cold = classify(std::slice::from_ref(&r), &s)[0] == Class::Cold;
             saw_cold |= was_cold;
+            cold_n += usize::from(was_cold);
             rows.push(r);
             let e = est(&rows, &s);
             prop_assert_eq!(matches!(e, Estimate::Known { .. }), saw_cold, "a cold row makes a key known: {:?}", e);
@@ -664,13 +666,13 @@ proptest! {
                 prop_assert!(win.len() <= s.cold_runs);
                 let top = win.iter().map(|c| c.sample_mib).max().unwrap_or(0);
                 prop_assert_eq!(*envelope_mib, top);
-                if let Some((prev, newer)) = last_envelope {
-                    let newer = newer + usize::from(was_cold);
-                    if newer < s.cold_runs {
-                        prop_assert!(*envelope_mib >= prev, "falls with only {newer} newer cold rows");
+                // the window drops a cold row only when more than `cold-runs` cold rows exist
+                if let Some((prev, _)) = last_envelope {
+                    if cold_n <= s.cold_runs {
+                        prop_assert!(*envelope_mib >= prev, "falls with only {cold_n} cold rows");
                     }
                 }
-                last_envelope = Some((*envelope_mib, if was_cold { 0 } else { last_envelope.map_or(0, |l| l.1) }));
+                last_envelope = Some((*envelope_mib, cold_n));
             }
             for has_jobs in [false, true] {
                 let c = SizeCtx { mem, has_jobs, heavy: false, ..ctx() };

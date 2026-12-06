@@ -1084,8 +1084,7 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   An evicted job above its reservation leaves a censored row, so its next attempt reserves more.
 - **The ladder resumes one job per tick.** A paused job goes on after 3 calm ticks in a row (the ladder at Normal and
   memory pressure under half its limit, `forseti::calm`), the oldest pause first (`forseti::Resume`). Everything paused
-  also resumes when `serve` starts (an attempt whose `disturbed` file says `paused`; a job found paused is the ladder's
-  again) and when it stops (`Drop`).
+  also resumes when `serve` starts (an attempt whose `disturbed` file says `paused`) and when it stops (`Drop`).
 - **`tmp = "disk"`** (a scheduling-only stage field) mounts the attempt's own `tmp` folder at `/tmp` (`rw,Z`) in place
   of the memory tmpfs. **`host` stages** run with no container (`Plan::Host`: argv, env and cwd expanded with the
   host's paths), in their own scope under the same guard; the hub places them only on `mine` runners whose project
