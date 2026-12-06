@@ -36,9 +36,8 @@ fn the_shipped_ste100_style_is_prose_only_and_small() {
 #[test]
 fn an_unknown_style_is_refused_with_the_names_that_exist() {
     let dir = folder(&[("mine.md", &file("mine", "Write short."))]);
-    let why = styles::resolve_in(dir.path(), "nope")
-        .unwrap_err()
-        .message();
+    let why = styles::resolve_in(dir.path(), "nope").unwrap_err();
+    let why = why.message();
     assert!(why.contains("\"nope\""), "{why}");
     assert!(why.contains("mine, ste100"), "{why}");
     assert_eq!(styles::names_in(dir.path()), ["mine", "ste100"]);
@@ -71,18 +70,16 @@ fn a_style_over_16_kib_is_refused() {
     let at = "a".repeat(styles::MAX_BYTES);
     assert!(styles::parse("big", &file("big", &at)).is_ok());
     let over = "a".repeat(styles::MAX_BYTES + 1);
-    let why = styles::parse("big", &file("big", &over))
-        .unwrap_err()
-        .message();
+    let why = styles::parse("big", &file("big", &over)).unwrap_err();
+    let why = why.message();
     assert!(why.contains("16 KiB"), "{why}");
 }
 
 // [D] pure: a text with `{{` is refused (DeepSeek Harness reads it as a variable and stops its boot on an unknown one)
 #[test]
 fn a_style_with_double_braces_is_refused() {
-    let why = styles::parse("mine", &file("mine", "Say {{name}} first."))
-        .unwrap_err()
-        .message();
+    let why = styles::parse("mine", &file("mine", "Say {{name}} first.")).unwrap_err();
+    let why = why.message();
     assert!(why.contains("{{"), "{why}");
     assert!(styles::parse("mine", &file("mine", "A single { brace and } another.")).is_ok());
 }
