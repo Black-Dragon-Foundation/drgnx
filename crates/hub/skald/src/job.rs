@@ -582,8 +582,33 @@ pub fn run(units: &[Unit], queries: &[Query], opts: &Options) -> Result<Vec<Stag
                 u.name, u.src
             )));
         }
-        let tree = work.0.join(format!("tree-{}", u.name));
-        fetch(&u.repo, &u.commit, &tree)?;
+        let tree = match &opts.sources {
+            // a sources folder: the checkout is read where it is, never fetched (it is checked by the same hash)
+            Some(dir) => {
+                let plain = |s: &str| safe_rel(s) && !s.contains('/');
+                if !plain(&u.name) || !plain(&u.commit) {
+                    return Err(JobError::Fetch(format!(
+                        "{}: the name and the commit of a source are plain words, not {:?} {:?}",
+                        u.name, u.name, u.commit
+                    )));
+                }
+                let at = dir.join(&u.name).join(&u.commit);
+                if !at.is_dir() {
+                    return Err(JobError::Fetch(format!(
+                        "{} at {}: there is no source in {}",
+                        u.name,
+                        u.commit,
+                        at.display()
+                    )));
+                }
+                at
+            }
+            None => {
+                let tree = work.0.join(format!("tree-{}", u.name));
+                fetch(&u.repo, &u.commit, &tree)?;
+                tree
+            }
+        };
         let got = tree_hash(&tree)?;
         if got != u.tree_sha256 {
             return Err(JobError::TreeHash {

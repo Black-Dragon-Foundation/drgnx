@@ -3,6 +3,7 @@
 //! ```text
 //! packs check DIR [--builtin] [--other DIR]…
 //! packs sync --plan FILE [--out FILE]
+//! packs sync --builtin OUT [--sources DIR] [PACK…]
 //! packs load-check LIB NAME MIN_ABI [FILE=PATH]…
 //! packs pin REPO COMMIT [--src DIR]
 //! ```
@@ -14,6 +15,9 @@
 //! and build, and the answer, `(:ok t :staged (…))` or `(:ok nil :error "…")`, goes to `--out` (or stdout). Every
 //! library is load-checked in a child of this same binary (`load-check`), so a grammar that crashes or loops there
 //! fails the job and nothing else. Exit 0 when it staged, 1 when it did not.
+//!
+//! `sync --builtin OUT --sources DIR` reads each grammar's checkout from `DIR/NAME/COMMIT/` instead of fetching it (a CI
+//! job's fetch step made them), and checks it against the pack's `:tree-sha256` all the same: the job needs no network.
 //!
 //! `load-check` is that child: it loads LIB, checks the ABI, compiles the queries, prints one answer line
 //! (`skald::job::check_answer`) and exits 0, or 2 (ABI), 3 (query) or 4 (load).
@@ -76,11 +80,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<PacksCom
         Some(Word(v)) if v == "check" => {}
         Some(Word(v)) if v == "sync" => {
             let (mut plan, mut out, mut builtin, mut packs) = (None, None, None, Vec::new());
+            let mut sources = None;
             while let Some(arg) = p.next().map_err(e)? {
                 match arg {
                     Long("plan") => plan = Some(PathBuf::from(p.value().map_err(e)?)),
                     Long("out") => out = Some(PathBuf::from(p.value().map_err(e)?)),
                     Long("builtin") => builtin = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("sources") => sources = Some(PathBuf::from(p.value().map_err(e)?)),
                     Word(v) if builtin.is_some() => packs.push(v.to_string_lossy().into_owned()),
                     other => return Err(villa::Error::invalid(other.unexpected().to_string())),
                 }
@@ -89,12 +95,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<PacksCom
                 return Ok(PacksCommand::SyncBuiltin {
                     out,
                     packs,
-                    sources: None,
+                    sources,
                 });
+            }
+            if sources.is_some() {
+                return Err(villa::Error::invalid(
+                    "`--sources` goes with `--builtin`: packs sync --builtin OUT --sources DIR [PACK…]",
+                ));
             }
             let plan = plan.ok_or_else(|| {
                 villa::Error::invalid(
-                    "usage: packs sync --plan FILE [--out FILE] | --builtin OUT [PACK…]",
+                    "usage: packs sync --plan FILE [--out FILE] | --builtin OUT [--sources DIR] [PACK…]",
                 )
             })?;
             return Ok(PacksCommand::Sync { plan, out });
