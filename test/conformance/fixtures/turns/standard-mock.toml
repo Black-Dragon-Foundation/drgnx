@@ -18,7 +18,8 @@ expect = { permissions = 1 }
 
 [[turn]]
 name = "perm-no"
-send = "ask:permission edit"
+# another kind than the turn before: an answered request of one kind settles the hub's card for the next of that kind
+send = "ask:permission execute"
 answers = ["reject"]
 expect = { permissions = 1 }
 
