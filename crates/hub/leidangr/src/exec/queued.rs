@@ -256,15 +256,20 @@ impl Inner {
         crate::disk::make_dirs(&dir)
             .await
             .map_err(|e| setup(format!("{}: {e}", dir.display())))?;
-        if let Some((f, snap)) = &facts {
-            annall::done(
-                eitri::fs::write(dir.join(FACTS), serde_json::to_vec(f).unwrap_or_default()),
-                "eitri::fs::write",
-            );
-            annall::done(
-                eitri::fs::write(dir.join(SNAP), serde_json::to_vec(snap).unwrap_or_default()),
-                "eitri::fs::write",
-            );
+        if let Some((f, snap)) = facts {
+            // the snapshot lists the whole tree: written off the runtime's threads
+            let (facts_file, snap_file) = (dir.join(FACTS), dir.join(SNAP));
+            let blocking = crate::clock::blocking(move || {
+                annall::done(
+                    eitri::fs::write(facts_file, serde_json::to_vec(&f).unwrap_or_default()),
+                    "eitri::fs::write",
+                );
+                annall::done(
+                    eitri::fs::write(snap_file, serde_json::to_vec(&snap).unwrap_or_default()),
+                    "eitri::fs::write",
+                );
+            });
+            annall::done(blocking.await, "facts written");
         }
         // The user's servers (no time box: the editor's, which run for days) never queue: they enter the job store
         // running here, start at once and count only in the memory the machine shows.  Every other job enters the
@@ -280,11 +285,14 @@ impl Inner {
             // it runs here only: nothing is frozen for a runner
             let mut here = spec.clone();
             here.place.local_only = true;
-            let entered = self.submit_of(&id, &here, &who).and_then(|s| {
-                self.queue
-                    .serve(s, now() as u64)
-                    .map_err(|e| refusal(e.message()))
-            });
+            let entered = self
+                .placed(&id, &here, &who)
+                .and_then(|place| self.submit_of(&id, &here, &who, place, None))
+                .and_then(|s| {
+                    self.queue
+                        .serve(s, now() as u64)
+                        .map_err(|e| refusal(e.message()))
+                });
             let r = match entered {
                 Ok(()) => self.clone().launch(&id, &dir, spec, None).await,
                 Err(e) => Err(e),
@@ -311,8 +319,16 @@ impl Inner {
                 return Err(e);
             }
         };
+        // the placement and the freeze of its inputs first: blocking work, never under the queue's locks
+        let (place, inputs) = match self.placed_frozen(&id, &spec, &who).await {
+            Ok(p) => p,
+            Err(e) => {
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Err(e);
+            }
+        };
         saman::lock(&self.admit).owned.insert(id.clone());
-        if let Err(e) = self.enqueue(&id, &spec, &who) {
+        if let Err(e) = self.enqueue(&id, &spec, &who, place, inputs) {
             saman::lock(&self.admit).owned.remove(&id);
             annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
             return Err(e);
@@ -358,22 +374,105 @@ impl Inner {
     /// Enter job ID in the queue: what it is, and what to start it from, are the job store's row (whether it waits is the
     /// store's too). WHO is its project and, when its tree is in none, why
     /// ([`crate::runners::projects::Resolved::for_job`]).
-    fn enqueue(&self, id: &str, spec: &ExecSpec, who: &Who) -> Result<(), Refusal> {
+    fn enqueue(
+        &self,
+        id: &str,
+        spec: &ExecSpec,
+        who: &Who,
+        place: Placement,
+        inputs: Option<sync::Frozen>,
+    ) -> Result<(), Refusal> {
         // a job may need only jobs the queue knows, never one that waits on it
         self.queue
             .check_needs(&spec.forseti_spec(id, &self.hooks.memory, &who.0))
             .map_err(|e| refusal(e.message()))?;
         // the tick wakes after start's own: a job admitted at once is start's to launch
         self.queue
-            .enter(self.submit_of(id, spec, who)?, now() as u64);
+            .enter(self.submit_of(id, spec, who, place, inputs)?, now() as u64);
         Ok(())
     }
 
-    /// Job ID with SPEC, of project WHO, as the queue takes it.
+    /// Job ID with SPEC, of project WHO, as the queue takes it: its placement ([`Inner::placed`]) and its frozen inputs
+    /// ([`Inner::inputs_for`]) made before, off the runtime's threads.
+    fn submit_of(
+        &self,
+        id: &str,
+        spec: &ExecSpec,
+        who: &Who,
+        place: Placement,
+        inputs: Option<sync::Frozen>,
+    ) -> Result<Submit, Refusal> {
+        let fspec = spec.forseti_spec(id, &self.hooks.memory, &who.0);
+        Ok(Submit {
+            id: id.to_string(),
+            session: spec.starter.session(),
+            own: spec.priority(),
+            spec: fspec,
+            place,
+            pending: serde_json::to_value(Pending::of(spec)).unwrap_or_default(),
+            inputs,
+        })
+    }
+
+    /// The inputs of job ID, frozen for the runners that may take it, and its placement with the machine it stays on
+    /// when they can't be (not a git worktree, a submodule's change). The freeze is blocking work ([`Inner::freeze_inputs`]):
+    /// it never runs on a thread of the runtime.
+    async fn placed_frozen(
+        &self,
+        id: &str,
+        spec: &ExecSpec,
+        who: &Who,
+    ) -> Result<(Placement, Option<sync::Frozen>), Refusal> {
+        let mut place = self.placed(id, spec, who)?;
+        if self.queue.remote_runners() == 0 || !place.may_leave() || place.unregistered.is_some() {
+            return Ok((place, None));
+        }
+        let tree = spec.forseti_spec(id, &self.hooks.memory, &who.0).tree;
+        match self.freeze_inputs(&tree, &place).await {
+            Ok(f) => Ok((place, Some(f))),
+            Err(why) => {
+                tracing::info!("job {id} runs on this machine only: {why}");
+                place.local_only = true;
+                Ok((place, None))
+            }
+        }
+    }
+
+    /// The tree TREE frozen for a job of PLACE: the check's own freeze when PLACE is a stage of a check (made once for
+    /// all its jobs, [`Inner::frozen`]), else a freeze of its own, one at a time ([`Inner::freezing`]) on a blocking thread:
+    /// it walks the tree and copies its uncommitted bytes into the blob store.
+    pub(super) async fn freeze_inputs(
+        &self,
+        tree: &Path,
+        place: &Placement,
+    ) -> Result<sync::Frozen, String> {
+        let shared = place
+            .pack
+            .as_ref()
+            .and_then(|p| saman::lock(&self.frozen).get(&p.check).cloned());
+        if let Some(f) = shared {
+            return Ok((*f).clone());
+        }
+        let store = self.root.with_file_name("runner-store");
+        let (tree, visibility, overlay) =
+            (tree.to_path_buf(), place.visibility, place.shared_overlay);
+        #[cfg(any(test, feature = "test-support"))]
+        let freezer = self.hooks.freezer.clone();
+        let freeze = move || {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(f) = freezer {
+                return f(&tree);
+            }
+            sync::freeze(&tree, &[], visibility, overlay, &store)
+        };
+        freeze().map_err(|e| e.to_string())
+    }
+
+    /// Job ID's placement as submit takes it from SPEC, of project WHO.
     ///
     /// An image the allow-list does not hold by digest ([`container::resolve`]) refuses the job here, at submit: the
     /// start's answer, never a job that waits and fails later.
-    fn submit_of(&self, id: &str, spec: &ExecSpec, who: &Who) -> Result<Submit, Refusal> {
+    fn placed(&self, id: &str, spec: &ExecSpec, who: &Who) -> Result<Placement, Refusal> {
         let mut place = spec.place.clone();
         place.unregistered = who.1.clone();
         // a pack job's image is its toolchain's (an artifact the runner builds), never a name of the allow-list
@@ -393,44 +492,7 @@ impl Inner {
             tracing::info!("job {id} runs on this machine only: it reaches {h}, a pinned name");
             place.local_only = true;
         }
-        let fspec = spec.forseti_spec(id, &self.hooks.memory, &who.0);
-        // inputs frozen at submit, for a job a runner could take: what it syncs, whatever the worktree holds later.
-        // One that can't be frozen (not a git worktree, a submodule's change) stays on this machine.
-        let mut inputs = None;
-        if self.queue.remote_runners() > 0 && place.may_leave() && place.unregistered.is_none() {
-            let store = self.root.with_file_name("runner-store");
-            // a stage of a check: the check's own freeze, made once for all its jobs
-            let shared = place
-                .pack
-                .as_ref()
-                .and_then(|p| saman::lock(&self.frozen).get(&p.check).cloned());
-            if let Some(f) = shared {
-                inputs = Some((*f).clone());
-            } else {
-                match sync::freeze(
-                    &fspec.tree,
-                    &[],
-                    place.visibility,
-                    place.shared_overlay,
-                    &store,
-                ) {
-                    Ok(f) => inputs = Some(f),
-                    Err(why) => {
-                        tracing::info!("job {id} runs on this machine only: {why}");
-                        place.local_only = true;
-                    }
-                }
-            }
-        }
-        Ok(Submit {
-            id: id.to_string(),
-            session: spec.starter.session(),
-            own: spec.priority(),
-            spec: fspec,
-            place,
-            pending: serde_json::to_value(Pending::of(spec)).unwrap_or_default(),
-            inputs,
-        })
+        Ok(place)
     }
 
     /// The queue's restart story, read from the job store (`runtime.db`'s `job` table): the jobs that waited wait

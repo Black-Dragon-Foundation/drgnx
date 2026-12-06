@@ -3,6 +3,7 @@
 use super::*;
 use runstav::methods::exec::{ExecKind, StartParams};
 
+mod freeze;
 mod start_params;
 
 fn hooks() -> Hooks {

@@ -575,7 +575,10 @@ pub async fn run(args: ServeArgs) -> Exit {
         tokio::select! {
             a = listener.accept() => match a {
                 Ok((stream, _)) => {
-                    crate::stall::spawn("conn", conn::serve(stream, front.clone(), Socket::Main));
+                    crate::stall::spawn(
+                        "conn",
+                        crate::stacks::counted(conn::serve(stream, front.clone(), Socket::Main)),
+                    );
                 }
                 Err(e) => {
                     // out of descriptors, for example: never a hot loop
@@ -955,13 +958,10 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                // the dump's counters (`debug stacks`): one more served until its connection ends
-                let serving = crate::stacks::accepted();
-                let served = conn::serve(stream, front.clone(), socket.clone());
-                crate::stall::spawn("conn", async move {
-                    let _serving = serving;
-                    served.await
-                });
+                crate::stall::spawn(
+                    "conn",
+                    crate::stacks::counted(conn::serve(stream, front.clone(), socket.clone())),
+                );
             }
             Err(e) => {
                 tracing::warn!("accept failed: {e}");

@@ -49,6 +49,39 @@ fn dropped_task_is_cancelled() {
     assert_eq!(rx.recv_timeout(WAIT), Ok(()));
 }
 
+// a task with no recorded frame says so in one line, never an empty entry
+#[test]
+fn a_task_dump_entry_with_no_frames_says_so() {
+    let text = saman::task_lines([
+        ("7".to_string(), String::new()),
+        ("8".to_string(), "frame a\nframe b".to_string()),
+    ]);
+    assert!(text.contains("task 7: no frames"), "{text}");
+    assert!(text.contains("task 8:\nframe a\nframe b"), "{text}");
+    assert!(!text.contains("task 7:\n\n"), "{text}");
+}
+
+// a task parked on a tokio timer has frames in the runtime's dump (builds with the dump only)
+#[cfg(all(
+    tokio_unstable,
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a_task_parked_on_a_timer_has_frames_in_the_dump() {
+    let ex = Executor::new(2).unwrap();
+    let (tx, rx) = mpsc::channel();
+    ex.spawn("parked-on-a-timer", async move {
+        tx.send(()).unwrap_or_default();
+        tokio::sync::Notify::new().notified().await;
+    })
+    .detach("the test ends with its runtime");
+    assert_eq!(rx.recv_timeout(WAIT), Ok(()));
+    let text = ex.block_on(ex.handle().task_dump());
+    assert!(!text.contains(": no frames"), "{text}");
+    ex.shutdown_background();
+}
+
 #[test]
 fn a_task_gives_its_output_and_a_detached_one_runs_on() {
     let ex = Executor::new(2).unwrap();
