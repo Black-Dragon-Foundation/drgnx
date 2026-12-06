@@ -298,17 +298,18 @@ impl Systemd for RealSystemd {
     }
 }
 
-/// Start UNIT with ARGS through SD: Ok once a unit runs that will answer.  A unit that exists and runs is a racing
-/// `ensure`'s (both then ping).  One that exists and does not run is the last hub's, still ending (`stop` answers when
-/// that hub has let go of its lock, before its unit is gone): waited for, calling PAUSE between looks, and started
-/// again, until DEADLINE.
+/// Start UNIT with ARGS through SD: Ok once a unit runs that will answer.  A unit that exists is a racing `ensure`'s
+/// only when its hub ANSWERS (both then ping).  Any other unit that exists is the last hub's, still ending: `stop`
+/// answers when that hub has let go of its lock, before its process and unit are gone, and the unit reads `active`
+/// until then.  It is waited for, calling PAUSE between looks, and `systemd-run` runs again, until DEADLINE.  A unit
+/// that stays says so: what `systemd-run` answered and the unit's state.
 pub fn systemd_start(
     sd: &dyn Systemd,
     unit: &str,
     args: &[OsString],
     deadline: stund::real::Instant,
     mut pause: impl FnMut(),
-    _answers: impl FnMut() -> bool,
+    mut answers: impl FnMut() -> bool,
 ) -> villa::Result<()> {
     loop {
         let said = match sd.run(args)? {
@@ -321,18 +322,19 @@ pub fn systemd_start(
                 said.trim()
             )));
         }
-        let state = sd.state(unit);
-        if matches!(state.as_str(), "active" | "activating" | "reloading") {
+        if answers() {
             return Ok(());
         }
+        let state = sd.state(unit);
         if crate::clock::real_now() >= deadline {
             return Err(villa::Error::invalid(format!(
-                "the unit {unit} of the last hub is still there ({})",
+                "the unit {unit} of the last hub is still there ({}) and no hub answers; systemd-run said: {}",
                 if state.is_empty() {
                     "state unknown"
                 } else {
                     state.as_str()
-                }
+                },
+                said.trim()
             )));
         }
         pause();
