@@ -259,10 +259,11 @@ impl Inner {
             // it runs here only: nothing is frozen for a runner
             let mut here = spec.clone();
             here.place.local_only = true;
-            let entered = self
-                .queue
-                .serve(self.submit_of(&id, &here, &who), now() as u64)
-                .map_err(|e| refusal(e.message()));
+            let entered = self.submit_of(&id, &here, &who).and_then(|s| {
+                self.queue
+                    .serve(s, now() as u64)
+                    .map_err(|e| refusal(e.message()))
+            });
             let r = match entered {
                 Ok(()) => self.clone().launch(&id, &dir, spec, None).await,
                 Err(e) => Err(e),
@@ -337,20 +338,23 @@ impl Inner {
             .map_err(|e| refusal(e.message()))?;
         // the tick wakes after start's own: a job admitted at once is start's to launch
         self.queue
-            .enter(self.submit_of(id, spec, who), now() as u64);
+            .enter(self.submit_of(id, spec, who)?, now() as u64);
         Ok(())
     }
 
     /// Job ID with SPEC, of project WHO, as the queue takes it.
-    fn submit_of(&self, id: &str, spec: &ExecSpec, who: &Who) -> Submit {
+    ///
+    /// An image the allow-list does not hold by digest ([`container::resolve`]) refuses the job here, at submit: the
+    /// start's answer, never a job that waits and fails later.
+    fn submit_of(&self, id: &str, spec: &ExecSpec, who: &Who) -> Result<Submit, Refusal> {
         let mut place = spec.place.clone();
         place.unregistered = who.1.clone();
-        if place.image.is_none() {
-            place.image = spec.container.as_ref().and_then(|c| {
-                container::resolve(&c.caps, &c.image)
-                    .ok()
-                    .map(|r| r.to_string())
-            });
+        // a pack job's image is its toolchain's (an artifact the runner builds), never a name of the allow-list
+        if place.image.is_none()
+            && place.pack.is_none()
+            && let Some(c) = &spec.container
+        {
+            place.image = Some(container::resolve(&c.caps, &c.image)?.to_string());
         }
         // a runner's proxy reaches what the job's grant reaches here, pins aside: it gets none (a pin names an address
         // on this machine's network), so a job that reaches a pinned name stays here
@@ -391,7 +395,7 @@ impl Inner {
                 }
             }
         }
-        Submit {
+        Ok(Submit {
             id: id.to_string(),
             session: spec.starter.session(),
             own: spec.priority(),
@@ -399,7 +403,7 @@ impl Inner {
             place,
             pending: serde_json::to_value(Pending::of(spec)).unwrap_or_default(),
             inputs,
-        }
+        })
     }
 
     /// The queue's restart story, read from the job store (`runtime.db`'s `job` table): the jobs that waited wait
