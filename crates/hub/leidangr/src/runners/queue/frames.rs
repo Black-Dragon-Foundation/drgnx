@@ -372,7 +372,10 @@ impl Queue {
     fn frame(&self, st: &mut St, runner: &str, f: Frame, now: u64, out: &mut Vec<Outcome>) {
         let ev = match f {
             Frame::HelloOk {
-                attempts, linger, ..
+                version,
+                attempts,
+                linger,
+                ..
             } => {
                 let health = st.store.health(runner);
                 if let Some(r) = st.runners.get_mut(runner) {
@@ -381,6 +384,15 @@ impl Queue {
                     r.state = linked_state(&r.strikes, &health);
                     if !matches!(health, Health::Healthy { .. }) {
                         r.next_check = 1;
+                    }
+                    // another runner protocol: no job, no health check (its frames are not ours to read), until
+                    // `runner upgrade` gives it a bundle of ours and the next link says hello again
+                    if version != PROTO_VERSION {
+                        r.state = RunnerState::OldProtocol {
+                            theirs: version,
+                            ours: PROTO_VERSION,
+                        };
+                        r.next_check = u64::MAX;
                     }
                     // linger is read again at every hello: without it the jobs there end with the login, so their
                     // attempts have no grace, from now on and for those placed before

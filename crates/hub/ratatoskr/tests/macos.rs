@@ -463,6 +463,7 @@ mod macos {
                 hub_boot_id: "boot".into(),
                 runtime_dir: dir.path().to_path_buf(),
                 bundles: dir.path().join("bundles"),
+                bundle_foreign: None,
                 images: Arc::new(Vec::new),
                 toolchains: Arc::new(Vec::new),
             });
@@ -531,6 +532,7 @@ mod macos {
                 hub_boot_id: "boot".into(),
                 runtime_dir: dir.path().to_path_buf(),
                 bundles: dir.path().join("bundles"),
+                bundle_foreign: None,
                 images: Arc::new(Vec::new),
                 toolchains: Arc::new(|| vec!["node@22".into(), "rust@1.95".into()]),
             });
@@ -579,6 +581,7 @@ mod macos {
                     hub_boot_id: "boot".into(),
                     runtime_dir: dir.path().to_path_buf(),
                     bundles: dir.path().join("bundles"),
+                    bundle_foreign: None,
                     images: Arc::new(Vec::new),
                     toolchains: Arc::new(Vec::new),
                 });
@@ -631,6 +634,7 @@ mod macos {
                 hub_boot_id: "boot".into(),
                 runtime_dir: dir.path().to_path_buf(),
                 bundles: dir.path().join("bundles"),
+                bundle_foreign: None,
                 images: Arc::new(Vec::new),
                 toolchains: Arc::new(Vec::new),
             });

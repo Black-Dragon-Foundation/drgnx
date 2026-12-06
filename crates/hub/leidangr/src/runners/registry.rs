@@ -279,6 +279,9 @@ pub struct Cfg {
     pub runtime_dir: PathBuf,
     /// The built bundles: `<arch>/sleipnir` (and `drgnx-key`, `drgnx-px-<arch>-linux-musl`), as `drgnx build runner-bundle` leaves them.
     pub bundles: PathBuf,
+    /// Why those bundles are not this hub's own build (the install's manifest names another commit or runner protocol):
+    /// no runner is given them, and the runner's row says it. None: the bundle is the hub's own, or a development build.
+    pub bundle_foreign: Option<String>,
     /// The images a new runner pulls, by digest (`name@sha256:...`); the first benches it and runs its canary.
     pub images: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// The toolchains a Mac runner installs at `add` and `check` (every project's `runners.mac-toolchains`).
@@ -597,6 +600,9 @@ struct Probe {
 
 impl Registry {
     pub fn new(cfg: Cfg) -> Registry {
+        if let Some(why) = &cfg.bundle_foreign {
+            tracing::error!("runners: {why}: no runner gets this bundle");
+        }
         Registry {
             cfg,
             busy: tokio::sync::Mutex::new(()),
@@ -855,6 +861,9 @@ impl Registry {
     /// The hub's `sleipnir` for a runner of BUNDLE_DIR (its architecture, or the Mac bundle) and ARCH, read; refused,
     /// with how to build it, when the hub has none.
     async fn hub_sleipnir(&self, bundle_dir: &str, arch: &str) -> Result<Vec<u8>, RegError> {
+        if let Some(why) = &self.cfg.bundle_foreign {
+            return Err(refused(why.clone()));
+        }
         let mac = bundle_dir == MAC_BUNDLE;
         tokio::fs::read(self.cfg.bundles.join(bundle_dir).join("sleipnir"))
             .await
@@ -952,6 +961,10 @@ impl Registry {
     /// and the rest kept). None: it runs the hub's bundle already, or the hub has none for it. An error: the copy
     /// failed, and the runner keeps the bundle it has.
     async fn upgrade_bundle(&self, rec: &Record) -> Result<Option<Record>, RegError> {
+        // a bundle of another build is copied to no runner: the row says so, and `ratatoskr update` is the fix
+        if let Some(why) = &self.cfg.bundle_foreign {
+            return Err(failed(why.clone()));
+        }
         let dir = bundle_dir_of(rec);
         let Ok(sleipnir) = tokio::fs::read(self.cfg.bundles.join(&dir).join("sleipnir")).await
         else {
@@ -2177,6 +2190,7 @@ mod tests {
             hub_boot_id: String::new(),
             runtime_dir: dir.path().to_path_buf(),
             bundles: dir.path().to_path_buf(),
+            bundle_foreign: None,
             images: Arc::new(Vec::<String>::new),
             toolchains: Arc::new(Vec::<String>::new),
         });
@@ -2412,6 +2426,32 @@ mod tests {
             assert_eq!(row.state, "ready");
             let why = row.stale_bundle.unwrap_or_default();
             assert!(why.contains("No space left on device"), "{why}");
+        })
+    }
+
+    // [D]: a hub whose bundle folder is another build's (its manifest names another commit or runner protocol) copies
+    // none of it: the runner keeps the bundle it has, linked and running, and its row says to run `ratatoskr update`
+    #[test]
+    fn a_hub_with_a_foreign_bundle_copies_none_and_says_run_update() {
+        saman::block_on_current(async move {
+            let mut r = rig_with(Some(b"the new sleipnir"), None).await;
+            r.reg.cfg.bundle_foreign = Some(
+                "the hub's bundle is not its own build (bundle c1 proto 1, hub c2 proto 2): run ratatoskr update"
+                    .into(),
+            );
+            let rec = with_choices(&r).await;
+            r.reg.connect(&rec).await.unwrap();
+            assert_eq!(stored(&r).await.bundle, "b", "the record is as it was");
+            assert_eq!(serves(&r), vec!["/r/bin/b/sleipnir".to_string()]);
+            let v = bundle_version(b"the new sleipnir");
+            let copied = saman::lock(&r.opened)
+                .iter()
+                .any(|c| c[0] == "sh" && c[2].contains(&format!("/r/bin/{v}")));
+            assert!(!copied, "no file of the foreign bundle went to the runner");
+            until_ready(&r.q).await;
+            let row = r.reg.list().await.unwrap().remove(0);
+            let why = row.stale_bundle.unwrap_or_default();
+            assert!(why.contains("run ratatoskr update"), "{why}");
         })
     }
 
