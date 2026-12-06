@@ -19,6 +19,14 @@ fn one_table() -> String {
     "create table t (a integer);".into()
 }
 
+fn two_columns() -> String {
+    "create table t (a integer, b integer);".into()
+}
+
+fn three_columns() -> String {
+    "create table t (a integer, b integer, c integer);".into()
+}
+
 static TO_2: [SchemaStep; 1] = [SchemaStep {
     to: 2,
     up: Up::Sql("alter table t add column b integer;"),
@@ -44,13 +52,24 @@ const fn schema(
     steps: &'static [SchemaStep],
     class: Class,
 ) -> Schema {
+    // the target is the last step's number, else the base; `create` makes the table as that target has it
+    let target = if steps.is_empty() {
+        base
+    } else {
+        steps[steps.len() - 1].to
+    };
+    let create: fn() -> String = match target {
+        1 => one_table,
+        2 => two_columns,
+        _ => three_columns,
+    };
     Schema {
         file,
         place: Place::One(Root::State, file),
         class,
         number: NumberIn::Meta,
         base,
-        create: one_table,
+        create,
         steps,
         refill: Refill::None,
     }
@@ -68,7 +87,9 @@ fn env_in(dir: &Path) -> Env {
     Env::new(
         &[
             ("DRGNX_DATA_DIR", &path(&dir.join("data"))),
-            ("DRGNX_STATE_DIR", &path(&dir.join("state"))),
+            (stig::Xdg::State.var(), &path(&dir.join("state"))),
+            (stig::Xdg::Cache.var(), &path(&dir.join("cache"))),
+            (stig::HOME_VAR, &path(&dir.join("home"))),
             ("DRGNX_CONFIG_DIR", &path(&dir.join("config"))),
             (stig::Xdg::Runtime.var(), &path(&dir.join("run"))),
         ],
@@ -89,8 +110,8 @@ fn install_of(env: &Env) -> urdr::schema::Install {
 fn old_file(env: &Env) -> PathBuf {
     let path = plan::files_of(env, &AT_1).remove(0);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let (conn, _) = urdr::schema::open(&AT_1, &path, &install_of(env)).unwrap();
-    conn.unwrap()
+    let (conn, opened) = urdr::schema::open(&AT_1, &path, &install_of(env)).unwrap();
+    conn.unwrap_or_else(|| panic!("{opened:?} at {}", path.display()))
         .execute_batch("insert into t values (7);")
         .unwrap();
     path
@@ -493,11 +514,16 @@ fn swap_renames_current_and_keeps_previous() {
         PathBuf::from("../current/bin/ratatoskr")
     );
     assert_eq!(
-        eitri::fs::read_to_string(fake.layout.stable()).unwrap(),
+        eitri::fs::read_to_string(std::fs::canonicalize(fake.layout.stable()).unwrap()).unwrap(),
         "hub of c2"
     );
-    // the hub was started from the stable link's new target
-    assert_eq!(fake.called().last().map(String::as_str), Some("check"));
+    // the hub was started from the new `current`, then checked, then the runners were looked at
+    let calls = fake.called();
+    let last = |s: &str| calls.iter().rposition(|c| c == s).unwrap_or(usize::MAX);
+    assert!(
+        last(&format!("start {c2}")) < last("check") && last("check") < last("runners"),
+        "{calls:?}"
+    );
 }
 
 #[test]
@@ -889,9 +915,11 @@ fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
             if e.path().is_dir() {
                 out.extend(tree(&e.path()));
-            } else {
+            } else if !name.ends_with("-wal") && !name.ends_with("-shm") {
+                // a read-only open of a WAL file makes its side files; they are no store content
                 out.push((e.path(), std::fs::read(e.path()).unwrap_or_default()));
             }
         }

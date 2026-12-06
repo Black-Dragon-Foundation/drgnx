@@ -37,15 +37,17 @@ fn run_with(version: u32) -> (Option<String>, String) {
 // same runner on the hub's protocol gets the job.
 #[test]
 fn a_runner_of_another_protocol_gets_no_job_and_no_reconnect_loop() {
-    let (machine, state) = run_with(PROTO_VERSION + 1);
-    assert_ne!(machine.as_deref(), Some("r1"), "{state}");
-    assert_eq!(
-        state,
-        format!(
-            "old protocol {} (hub {PROTO_VERSION}): drgnx runner upgrade r1",
-            PROTO_VERSION + 1
-        )
-    );
-    let (machine, state) = run_with(PROTO_VERSION);
-    assert_eq!(machine.as_deref(), Some("r1"), "{state}");
+    saman::block_on_current(async move {
+        let (machine, state) = run_with(PROTO_VERSION + 1);
+        assert_ne!(machine.as_deref(), Some("r1"), "{state}");
+        assert_eq!(
+            state,
+            format!(
+                "old protocol {} (hub {PROTO_VERSION}): drgnx runner upgrade r1",
+                PROTO_VERSION + 1
+            )
+        );
+        let (machine, state) = run_with(PROTO_VERSION);
+        assert_eq!(machine.as_deref(), Some("r1"), "{state}");
+    })
 }
