@@ -15,13 +15,14 @@
 //! items per name wait last in step 3 and are never taken by steps 4 to 6. Names the old plan of `sleipnir`'s guard
 //! also has (`Df`, `Ratios`, `Evict`, `Why`) are separate types here; the old ones go when the guard moves onto this.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use super::ItemKind;
-use super::policy::DiskPolicy;
-use super::value::Entry;
+use super::policy::{DiskPolicy, KindPolicy, Style, class_of};
+use super::value::{Entry, value};
+use super::{GB, ItemKind, names};
 
 /// What `statvfs` says of the runner folder's filesystem, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,13 +120,376 @@ pub struct Pass {
 
 /// The plan of one pass over ITEMS: the removals in order, at most `max_removals` of them.
 pub fn plan(
-    _pass: &Pass,
-    _items: &[Entry],
-    _pins: &PlanPins,
-    _p: &DiskPolicy,
-    _ratios: &Ratios,
+    pass: &Pass,
+    items: &[Entry],
+    pins: &PlanPins,
+    p: &DiskPolicy,
+    ratios: &Ratios,
 ) -> Vec<Evict> {
-    Vec::new()
+    let held = newest_held(items, p);
+    let cands: Vec<Cand> = items
+        .iter()
+        .filter(|e| e.item.kind != ItemKind::Unknown && !names(&pins.active, &e.item.id))
+        .map(|e| Cand::new(e, pins, p, ratios, &held, pass.now))
+        .collect();
+    let mut run = Run::new(pass, items, p);
+    let starts_below_f_low = run.free < p.clean_below;
+    if run.free < p.stop_floor {
+        run.step1(&cands);
+    }
+    if let Some(quota) = p.quota {
+        run.step2(&cands, quota);
+    }
+    if starts_below_f_low {
+        run.step3(&cands);
+    }
+    if pass.idle {
+        run.step4(&cands);
+        run.step5(&cands);
+        run.step6(&cands);
+    }
+    run.out
+}
+
+/// The ids that the `keep-newest` rule holds: the newest N of each name within a kind, active items counted.
+fn newest_held<'a>(items: &'a [Entry], p: &DiskPolicy) -> BTreeSet<&'a str> {
+    let mut held = BTreeSet::new();
+    for kind in ItemKind::ALL {
+        let Some(n) = p.kind(kind).keep_newest else {
+            continue;
+        };
+        let mut by_name: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+        for e in items.iter().filter(|e| e.item.kind == kind) {
+            let name = e.item.name.as_deref().unwrap_or(&e.item.id);
+            by_name.entry(name).or_default().push(e);
+        }
+        for list in by_name.values_mut() {
+            list.sort_by(|a, b| {
+                b.item
+                    .created
+                    .cmp(&a.item.created)
+                    .then_with(|| a.item.id.cmp(&b.item.id))
+            });
+            held.extend(list.iter().take(n as usize).map(|e| e.item.id.as_str()));
+        }
+    }
+    held
+}
+
+/// An item the plan may name, with what the steps ask of it.
+struct Cand<'a> {
+    e: &'a Entry,
+    k: KindPolicy,
+    per_gb: f64,
+    /// What its removal is expected to give back.
+    expected: u64,
+    user: bool,
+    queued: bool,
+    /// Used within its `min-age`.
+    young: bool,
+    /// Held by `keep-newest`.
+    newest: bool,
+    /// Seconds since its last use (a last use in the future is now).
+    age: u64,
+}
+
+impl<'a> Cand<'a> {
+    fn new(
+        e: &'a Entry,
+        pins: &PlanPins,
+        p: &DiskPolicy,
+        ratios: &Ratios,
+        newest: &BTreeSet<&str>,
+        now: u64,
+    ) -> Cand<'a> {
+        let k = p.kind(e.item.kind);
+        let age = now.saturating_sub(e.item.last_used);
+        let ratio = ratios.expected(e.item.kind, GB) as f64 / GB as f64;
+        Cand {
+            per_gb: value(e, now, &k, ratio).per_gb,
+            expected: ratios.expected(e.item.kind, e.item.bytes),
+            user: names(&pins.user, &e.item.id),
+            queued: names(&pins.queued, &e.item.id),
+            young: age < k.min_age_s,
+            newest: newest.contains(e.item.id.as_str()),
+            age,
+            k,
+            e,
+        }
+    }
+
+    fn id(&self) -> &str {
+        &self.e.item.id
+    }
+
+    fn kind(&self) -> ItemKind {
+        self.e.item.kind
+    }
+
+    fn never(&self) -> bool {
+        self.k.style == Style::Never
+    }
+
+    /// May go by steps 3 to 6: no pin, not `never`, not used within its `min-age`.
+    fn steady(&self) -> bool {
+        !self.user && !self.queued && !self.never() && !self.young
+    }
+}
+
+/// The order of lists of candidates: by value (lowest first), `never` items last, then by id.
+fn by_value(a: &Cand, b: &Cand) -> Ordering {
+    a.never()
+        .cmp(&b.never())
+        .then_with(|| a.per_gb.total_cmp(&b.per_gb))
+        .then_with(|| a.id().cmp(b.id()))
+}
+
+/// LIST in each kind's style's order, the kinds merged by the value of their next item. The items that
+/// `keep-newest` holds come after the others.
+fn ordered<'c, 'a>(list: Vec<&'c Cand<'a>>) -> Vec<&'c Cand<'a>> {
+    let (held, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|c| c.newest);
+    let mut out = merge(rest);
+    out.extend(merge(held));
+    out
+}
+
+fn merge<'c, 'a>(list: Vec<&'c Cand<'a>>) -> Vec<&'c Cand<'a>> {
+    let mut queues: BTreeMap<ItemKind, VecDeque<&'c Cand<'a>>> = BTreeMap::new();
+    for kind in ItemKind::ALL {
+        let mut of: Vec<&Cand> = list.iter().copied().filter(|c| c.kind() == kind).collect();
+        if of.is_empty() {
+            continue;
+        }
+        if of[0].k.style == Style::Lru {
+            of.sort_by(|a, b| (a.e.item.last_used, a.id()).cmp(&(b.e.item.last_used, b.id())));
+        } else {
+            of.sort_by(|a, b| by_value(a, b));
+        }
+        queues.insert(kind, of.into_iter().collect());
+    }
+    let mut out = Vec::with_capacity(list.len());
+    loop {
+        let next = queues
+            .iter()
+            .filter_map(|(k, q)| q.front().map(|c| (*k, *c)))
+            .min_by(|a, b| by_value(a.1, b.1))
+            .map(|(k, _)| k);
+        let Some(kind) = next else {
+            break;
+        };
+        if let Some(c) = queues.get_mut(&kind).and_then(VecDeque::pop_front) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// One pass's state while the steps run.
+struct Run<'p> {
+    p: &'p DiskPolicy,
+    out: Vec<Evict>,
+    gone: BTreeSet<String>,
+    free: u64,
+    ours: u64,
+    class_use: BTreeMap<ItemKind, u64>,
+    kind_use: BTreeMap<ItemKind, u64>,
+}
+
+impl<'p> Run<'p> {
+    fn new(pass: &Pass, items: &[Entry], p: &'p DiskPolicy) -> Run<'p> {
+        let mut run = Run {
+            p,
+            out: Vec::new(),
+            gone: BTreeSet::new(),
+            free: pass.df.avail.saturating_add(pass.trash_pending),
+            ours: 0,
+            class_use: BTreeMap::new(),
+            kind_use: BTreeMap::new(),
+        };
+        for e in items.iter().filter(|e| e.item.kind != ItemKind::Unknown) {
+            run.ours += e.item.bytes;
+            *run.class_use.entry(class_of(e.item.kind)).or_default() += e.item.bytes;
+            *run.kind_use.entry(e.item.kind).or_default() += e.item.bytes;
+        }
+        run
+    }
+
+    fn full(&self) -> bool {
+        self.out.len() >= self.p.max_removals as usize
+    }
+
+    fn open(&self, c: &Cand) -> bool {
+        !self.gone.contains(c.id())
+    }
+
+    /// Taking C would leave drgnx under its reserve.
+    fn under_reserve(&self, c: &Cand) -> bool {
+        self.ours.saturating_sub(c.e.item.bytes) < self.p.reserve
+    }
+
+    fn take(&mut self, c: &Cand, step: u8, why: Why, rule: String) {
+        let bytes = c.e.item.bytes;
+        self.out.push(Evict {
+            id: c.id().to_string(),
+            step,
+            why,
+            score: Some(c.per_gb),
+            rule,
+        });
+        self.gone.insert(c.id().to_string());
+        self.free = self.free.saturating_add(c.expected);
+        self.ours = self.ours.saturating_sub(bytes);
+        let class = self.class_use.entry(class_of(c.kind())).or_default();
+        *class = class.saturating_sub(bytes);
+        let kind = self.kind_use.entry(c.kind()).or_default();
+        *kind = kind.saturating_sub(bytes);
+    }
+
+    /// The classes over their share, the one with the most over first.
+    fn over_share(&self) -> Vec<ItemKind> {
+        let mut over: Vec<(u64, ItemKind)> = ItemKind::ALL
+            .iter()
+            .filter(|k| class_of(**k) == **k && self.p.kind(**k).share > 0.0)
+            .filter_map(|k| {
+                let used = self.class_use.get(k).copied().unwrap_or(0);
+                let excess = used.saturating_sub(self.p.budget(*k));
+                (excess > 0).then_some((excess, *k))
+            })
+            .collect();
+        over.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        over.into_iter().map(|(_, k)| k).collect()
+    }
+
+    /// Step 1: below the stop floor: everything not active or user-pinned goes, `never` last, no `min-age`.
+    fn step1(&mut self, cands: &[Cand]) {
+        let mut list: Vec<&Cand> = cands.iter().filter(|c| !c.user && self.open(c)).collect();
+        list.sort_by(|a, b| by_value(a, b));
+        for c in list {
+            if self.free >= self.p.stop_floor || self.full() {
+                return;
+            }
+            self.take(c, 1, Why::Step(1), "disk.stop-floor".into());
+        }
+    }
+
+    /// Step 2: over the owner's quota: everything not active, pins too, `never` last.
+    fn step2(&mut self, cands: &[Cand], quota: u64) {
+        let mut list: Vec<&Cand> = cands.iter().filter(|c| !c.young && self.open(c)).collect();
+        list.sort_by(|a, b| by_value(a, b));
+        for c in list {
+            if self.ours <= quota || self.full() {
+                return;
+            }
+            self.take(c, 2, Why::Quota, "disk.quota".into());
+        }
+    }
+
+    /// Step 3: below `F_low`: cleans up to `F_high`.
+    fn step3(&mut self, cands: &[Cand]) {
+        let target = self.p.clean_to;
+        for class in self.over_share() {
+            let list: Vec<&Cand> = cands
+                .iter()
+                .filter(|c| c.steady() && self.open(c) && class_of(c.kind()) == class)
+                .collect();
+            for c in ordered(list) {
+                if self.free >= target
+                    || self.full()
+                    || self.class_use.get(&class).copied().unwrap_or(0) <= self.p.budget(class)
+                {
+                    break;
+                }
+                if !self.under_reserve(c) {
+                    let rule = format!("disk.kinds.{}.share", class.name());
+                    self.take(c, 3, Why::Budget(class), rule);
+                }
+            }
+        }
+        let list: Vec<&Cand> = cands
+            .iter()
+            .filter(|c| c.steady() && self.open(c))
+            .collect();
+        for c in ordered(list) {
+            if self.free >= target || self.full() {
+                return;
+            }
+            if !self.under_reserve(c) {
+                self.take(c, 3, Why::Step(3), "disk.clean-below".into());
+            }
+        }
+    }
+
+    /// Step 4: a kind over its hard `max` loses items in its style's order.
+    fn step4(&mut self, cands: &[Cand]) {
+        for kind in ItemKind::ALL {
+            let Some(max) = self.p.kind(kind).max else {
+                continue;
+            };
+            let list: Vec<&Cand> = cands
+                .iter()
+                .filter(|c| c.steady() && !c.newest && self.open(c) && c.kind() == kind)
+                .collect();
+            for c in ordered(list) {
+                if self.kind_use.get(&kind).copied().unwrap_or(0) <= max || self.full() {
+                    break;
+                }
+                let rule = format!("disk.kinds.{}.max", kind.name());
+                self.take(c, 4, Why::Budget(kind), rule);
+            }
+        }
+    }
+
+    /// Step 5: `total` over: the classes over their share first, never under the reserve.
+    fn step5(&mut self, cands: &[Cand]) {
+        let total = self.p.total;
+        if self.ours <= total {
+            return;
+        }
+        let may = |run: &Run, c: &Cand| c.steady() && !c.newest && run.open(c);
+        for class in self.over_share() {
+            let list: Vec<&Cand> = cands
+                .iter()
+                .filter(|c| may(self, c) && class_of(c.kind()) == class)
+                .collect();
+            for c in ordered(list) {
+                if self.ours <= total || self.full() {
+                    return;
+                }
+                if !self.under_reserve(c) {
+                    self.take(c, 5, Why::Total, "disk.total".into());
+                }
+            }
+        }
+        let list: Vec<&Cand> = cands.iter().filter(|c| may(self, c)).collect();
+        for c in ordered(list) {
+            if self.ours <= total || self.full() {
+                return;
+            }
+            if !self.under_reserve(c) {
+                self.take(c, 5, Why::Total, "disk.total".into());
+            }
+        }
+    }
+
+    /// Step 6: what is due by `max-age` or `keep`, at any free space.
+    fn step6(&mut self, cands: &[Cand]) {
+        let mut list: Vec<&Cand> = cands
+            .iter()
+            .filter(|c| c.steady() && !c.newest && self.open(c))
+            .collect();
+        list.sort_by(|a, b| by_value(a, b));
+        for c in list {
+            if self.full() {
+                return;
+            }
+            let name = c.kind().name();
+            if c.k.max_age_s.is_some_and(|max| c.age >= max) {
+                self.take(c, 6, Why::Age, format!("disk.kinds.{name}.max-age"));
+            } else if c.k.keep_s.is_some_and(|keep| c.age >= keep) {
+                self.take(c, 6, Why::Keep, format!("disk.kinds.{name}.keep"));
+            }
+        }
+    }
 }
 
 /// One installed version of a bundle.
@@ -140,6 +504,20 @@ pub struct Version {
 
 /// The versions in LIST to remove, oldest first: the RUNNING one, every newer one and every held one stay; of the
 /// older ones the newest KEEP_NEWEST stay (spec §12). A RUNNING name not in LIST removes nothing.
-pub fn versions_to_drop(_list: &[Version], _running: &str, _keep_newest: u32) -> Vec<String> {
-    Vec::new()
+pub fn versions_to_drop(list: &[Version], running: &str, keep_newest: u32) -> Vec<String> {
+    let Some(current) = list.iter().find(|v| v.name == running) else {
+        return Vec::new();
+    };
+    let mut older: Vec<&Version> = list
+        .iter()
+        .filter(|v| v.mtime < current.mtime && !v.held && v.name != running)
+        .collect();
+    older.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.name.cmp(&b.name)));
+    let mut drop: Vec<String> = older
+        .into_iter()
+        .skip(keep_newest as usize)
+        .map(|v| v.name.clone())
+        .collect();
+    drop.reverse();
+    drop
 }
