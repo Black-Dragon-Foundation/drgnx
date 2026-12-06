@@ -696,7 +696,11 @@ proptest! {
                 prop_assert_eq!(ua, ub);
                 prop_assert_eq!(ea, eb);
             }
-            (a, b) => prop_assert_eq!(std::mem::discriminant(&a), std::mem::discriminant(&b)),
+            // warm rows older than `keep-for` go: a key with no cold row may fall from partial to unknown, never a
+            // known key to another state
+            (a @ Estimate::Known { .. }, b) => prop_assert_eq!(std::mem::discriminant(&a), std::mem::discriminant(&b)),
+            (_, Estimate::Known { .. }) => prop_assert!(false, "the prune made a key known"),
+            _ => {}
         }
         prop_assert_eq!(mode(&rows, &s), mode(&kept_rows, &s), "a prune never changes the warm mode");
     }
