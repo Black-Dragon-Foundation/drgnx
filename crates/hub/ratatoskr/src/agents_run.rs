@@ -12,7 +12,7 @@ use std::time::Duration;
 use hulda::Secret;
 use runstav::paths::Env;
 use rustix::fs::FileType;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::client::Client;
 
@@ -54,55 +54,492 @@ pub struct Outcome {
     /// 2 the session did not start.
     pub exit: i32,
     pub session: Option<String>,
+    /// The turns that ran, in order (the last one is the one that failed, when the exit is 1).
+    pub turns: Vec<TurnReport>,
 }
+
+/// What one turn came to.
+#[derive(Debug, PartialEq)]
+pub struct TurnReport {
+    pub name: String,
+    pub ok: bool,
+    /// `cancelled` when the script stopped the turn, else `end_turn`.
+    pub stop: &'static str,
+    /// The permission requests the turn raised.
+    pub permissions: u32,
+    /// The answers sent, as the script's words.
+    pub answers: Vec<&'static str>,
+    pub why: Option<String>,
+}
+
+impl TurnReport {
+    fn json(&self) -> Value {
+        let mut v = json!({"name": self.name, "ok": self.ok, "stop": self.stop,
+            "permissions": self.permissions, "answers": self.answers});
+        if let Some(w) = &self.why {
+            v["why"] = json!(w);
+        }
+        v
+    }
+}
+
+/// The longest wait for one call of the hub.
+const CALL: Duration = Duration::from_secs(30);
+/// How long the player waits for an event before it reads the session again.
+const WAKE: Duration = Duration::from_millis(250);
+/// The most a keys pipe is read (a few keys are a few hundred bytes).
+const MAX_KEYS_BYTES: u64 = 64 * 1024;
 
 /// Why a descriptor may not hand over keys: a terminal (a person typing is not a pipe) or a regular file (a key on a
 /// disk).
-pub fn fd_refusal(_tty: bool, _file_type: FileType) -> Option<&'static str> {
-    None
+pub fn fd_refusal(tty: bool, file_type: FileType) -> Option<&'static str> {
+    if tty {
+        Some("a terminal")
+    } else if file_type == FileType::RegularFile {
+        Some("a regular file")
+    } else {
+        None
+    }
 }
 
 /// The `PROVIDER=KEY` lines of READER.  An error names the line's number, never its text.
-pub fn read_keys(_reader: impl std::io::Read) -> villa::Result<BTreeMap<String, Secret<String>>> {
-    Ok(BTreeMap::new())
+pub fn read_keys(reader: impl std::io::Read) -> villa::Result<BTreeMap<String, Secret<String>>> {
+    use std::io::Read;
+    let mut text = String::new();
+    reader
+        .take(MAX_KEYS_BYTES)
+        .read_to_string(&mut text)
+        .map_err(|e| villa::Error::invalid(format!("reading the keys: {e}")))?;
+    let mut keys = BTreeMap::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        match line.split_once('=') {
+            Some((provider, key)) if !provider.trim().is_empty() && !key.is_empty() => {
+                keys.insert(provider.trim().to_owned(), Secret::new(key.to_owned()));
+            }
+            _ => {
+                return Err(villa::Error::invalid(format!(
+                    "line {} of the keys is not PROVIDER=KEY",
+                    i + 1
+                )));
+            }
+        }
+    }
+    Ok(keys)
 }
 
 /// The id of the option of OPTIONS (ACP's `{optionId, name, kind}`) that ANSWER means; once the turn is cancelled
 /// every request is rejected.
-pub fn answer_option(_options: &[Value], _answer: Answer, _cancelled: bool) -> Option<String> {
-    None
+pub fn answer_option(options: &[Value], answer: Answer, cancelled: bool) -> Option<String> {
+    let kinds: [&str; 2] = match (cancelled, answer) {
+        (true, _) | (_, Answer::Reject) => ["reject_once", "reject_always"],
+        (_, Answer::RejectAlways) => ["reject_always", "reject_once"],
+        (_, Answer::Allow) => ["allow_once", "allow_always"],
+        (_, Answer::AllowAlways) => ["allow_always", "allow_once"],
+    };
+    kinds.iter().find_map(|want| {
+        options
+            .iter()
+            .find(|o| o["kind"].as_str() == Some(want))
+            .and_then(|o| o["optionId"].as_str())
+            .map(str::to_owned)
+    })
+}
+
+fn word(a: Answer) -> &'static str {
+    match a {
+        Answer::Allow => "allow",
+        Answer::AllowAlways => "allow-always",
+        Answer::Reject => "reject",
+        Answer::RejectAlways => "reject-always",
+    }
 }
 
 /// One line of RUN's `runs.jsonl`: the script, its exit and the session.
 pub fn append_run_line(
-    _run: &Path,
-    _script: &str,
-    _exit: i32,
-    _session: Option<&str>,
+    run: &Path,
+    script: &str,
+    exit: i32,
+    session: Option<&str>,
 ) -> villa::Result<()> {
+    let file = run.join("runs.jsonl");
+    let mut text = if file.exists() {
+        eitri::fs::read_to_string(&file)?
+    } else {
+        String::new()
+    };
+    text.push_str(&json!({"script": script, "exit": exit, "session": session}).to_string());
+    text.push('\n');
+    eitri::fs::write(&file, text)?;
     Ok(())
+}
+
+/// One line on stderr.
+fn say(msg: &str) {
+    annall::err_line(&format!("ratatoskr agents run: {msg}"));
 }
 
 /// SCRIPT played on WIRE with PROFILE (the keys, when there are some, sent first).
 pub fn play(
-    _wire: &mut dyn Wire,
-    _script: &Script,
-    _profile: &str,
-    _keys: Option<&BTreeMap<String, Secret<String>>>,
+    wire: &mut dyn Wire,
+    script: &Script,
+    profile: &str,
+    keys: Option<&BTreeMap<String, Secret<String>>>,
 ) -> Outcome {
-    Outcome {
+    let mut out = Outcome {
         exit: 0,
         session: None,
+        turns: Vec::new(),
+    };
+    if let Some(keys) = keys.filter(|k| !k.is_empty()) {
+        let sent: serde_json::Map<String, Value> = keys
+            .iter()
+            .map(|(p, k)| (p.clone(), json!(k.expose())))
+            .collect();
+        if let Err(e) = wire.call("gateway/keys", json!({ "keys": sent }), CALL) {
+            say(&format!("the hub refused the keys: {e}"));
+            out.exit = 2;
+            return out;
+        }
     }
+    let started = wire
+        .call(
+            "agents/probe",
+            json!({"profile": profile, "wait_s": 60}),
+            Duration::from_secs(70),
+        )
+        .and_then(|_| wire.call("subscribe", json!({}), CALL))
+        .and_then(|_| {
+            let mut p = json!({"profile": profile, "cwd": script.cwd});
+            if let Some(role) = &script.role {
+                p["role"] = json!(role);
+            }
+            wire.call("agents/start", p, Duration::from_secs(90))
+        });
+    let id = match started.as_ref().map(|r| r["id"].as_str()) {
+        Ok(Some(id)) => id.to_owned(),
+        Ok(None) => {
+            say("the hub started no session");
+            out.exit = 2;
+            return out;
+        }
+        Err(e) => {
+            say(&format!("the session did not start: {e}"));
+            out.exit = 2;
+            return out;
+        }
+    };
+    out.session = Some(id.clone());
+    let ready = wire
+        .call("agents/entries/subscribe", json!({"session": id}), CALL)
+        .and_then(|_| {
+            script
+                .session
+                .config
+                .iter()
+                .try_for_each(|(option, value)| {
+                    wire.call(
+                        "agents/config",
+                        json!({"id": id, "option": option, "value": value}),
+                        CALL,
+                    )
+                    .map(|_| ())
+                })
+        });
+    if let Err(e) = ready {
+        say(&format!("the session's setup failed: {e}"));
+        out.exit = 2;
+    } else {
+        for turn in &script.turns {
+            let report = play_turn(wire, &id, turn, &script.limits);
+            let ok = report.ok;
+            if let Some(w) = &report.why {
+                say(&format!("turn {}: {w}", turn.name));
+            }
+            out.turns.push(report);
+            if !ok {
+                out.exit = 1;
+                break;
+            }
+        }
+    }
+    if script.end.close {
+        annall::done(
+            wire.call("agents/kill", json!({"id": id}), CALL),
+            "ending the session",
+        );
+    }
+    out
+}
+
+/// The session as `agents/get` shows it now.
+struct Look {
+    status: String,
+    turns: u64,
+    permissions: Vec<Value>,
+    exited: bool,
+    seq: u64,
+    entries: Vec<Value>,
+    commands: Vec<Value>,
+}
+
+fn look(wire: &mut dyn Wire, id: &str) -> villa::Result<Look> {
+    let v = wire.call("agents/get", json!({ "id": id }), CALL)?;
+    let s = &v["session"];
+    Ok(Look {
+        status: s["status"].as_str().unwrap_or_default().to_owned(),
+        turns: s["turns"].as_u64().unwrap_or(0),
+        permissions: s["permissions"].as_array().cloned().unwrap_or_default(),
+        exited: !s["exit"].is_null() || !s["ended"].is_null() || s["status"] == "exited",
+        seq: v["seq"].as_u64().unwrap_or(0),
+        entries: v["entries"].as_array().cloned().unwrap_or_default(),
+        commands: s["commands"].as_array().cloned().unwrap_or_default(),
+    })
+}
+
+/// The text that makes the agent compact: its own command that names it, else `/compact`.
+fn compaction(commands: &[Value]) -> String {
+    commands
+        .iter()
+        .filter_map(|c| c["name"].as_str().or_else(|| c.as_str()))
+        .find(|n| n.contains("compact"))
+        .map_or_else(
+            || "/compact".to_owned(),
+            |n| format!("/{}", n.trim_start_matches('/')),
+        )
+}
+
+fn failed(mut r: TurnReport, why: impl Into<String>) -> TurnReport {
+    r.ok = false;
+    r.why = Some(why.into());
+    r
+}
+
+/// One turn: sent, its permission requests answered in order, stopped when the script says, and read to its end.
+fn play_turn(
+    wire: &mut dyn Wire,
+    id: &str,
+    turn: &turns::Turn,
+    limits: &turns::Limits,
+) -> TurnReport {
+    let mut r = TurnReport {
+        name: turn.name.clone(),
+        ok: true,
+        stop: "end_turn",
+        permissions: 0,
+        answers: Vec::new(),
+        why: None,
+    };
+    let before = match look(wire, id) {
+        Ok(l) => l,
+        Err(e) => return failed(r, format!("the session cannot be read: {e}")),
+    };
+    let text = match &turn.send {
+        Some(t) => t.clone(),
+        None => compaction(&before.commands),
+    };
+    if let Err(e) = wire.call("agents/send", json!({"id": id, "text": text}), CALL) {
+        return failed(r, format!("the hub refused the message: {e}"));
+    }
+    let begun = crate::clock::real_now();
+    let deadline = begun + Duration::from_secs(limits.turn_s);
+    let cancel_at = turn.cancel_after_s.map(|s| begun + Duration::from_secs(s));
+    let mut answered: Vec<String> = Vec::new();
+    let mut cancelled = false;
+    let seen = loop {
+        let now = match look(wire, id) {
+            Ok(l) => l,
+            Err(e) => return failed(r, format!("the session cannot be read: {e}")),
+        };
+        if now.exited {
+            return failed(r, "the agent exited in the middle of the turn");
+        }
+        for p in &now.permissions {
+            let key = p["id"].to_string();
+            if answered.contains(&key) {
+                continue;
+            }
+            answered.push(key);
+            r.permissions += 1;
+            let scripted = turn.answers.get(r.answers.len()).copied();
+            let answer = if cancelled {
+                Answer::Reject
+            } else {
+                scripted.unwrap_or(Answer::Reject)
+            };
+            let options = p["options"].as_array().cloned().unwrap_or_default();
+            let Some(option) = answer_option(&options, answer, cancelled) else {
+                return failed(r, "a permission request offers no option to answer with");
+            };
+            if let Err(e) = wire.call(
+                "agents/permission",
+                json!({"id": id, "request": p["id"], "option": option}),
+                CALL,
+            ) {
+                return failed(r, format!("the answer to a permission was refused: {e}"));
+            }
+            r.answers.push(word(answer));
+            if scripted.is_none() && !cancelled {
+                r = failed(r, "a permission request nobody scripted (it was rejected)");
+            }
+        }
+        if let Some(at) = cancel_at
+            && !cancelled
+            && crate::clock::real_now() >= at
+        {
+            if let Err(e) = wire.call("agents/stop", json!({ "id": id }), CALL) {
+                return failed(r, format!("the stop was refused: {e}"));
+            }
+            cancelled = true;
+            r.stop = "cancelled";
+        }
+        let idle = !["busy", "starting", "waiting"].contains(&now.status.as_str());
+        if now.turns > before.turns && idle && now.permissions.is_empty() {
+            break now;
+        }
+        if crate::clock::real_now() >= deadline {
+            return failed(r, format!("the turn did not end in {} s", limits.turn_s));
+        }
+        if let Err(e) = wire.event(WAKE) {
+            return failed(r, format!("the hub's events stopped: {e}"));
+        }
+    };
+    if let Some(cap) = limits.usd {
+        match wire.call("spend", json!({ "agent": id }), CALL) {
+            Ok(s) if s["cost"].as_f64().unwrap_or(0.0) >= cap => {
+                return failed(r, format!("the session spent {cap} USD, the cap"));
+            }
+            Ok(_) => {}
+            Err(e) => return failed(r, format!("the spend cannot be read: {e}")),
+        }
+    }
+    if let Some(s) = turn.wait_after_s {
+        let until = crate::clock::real_now() + Duration::from_secs(s);
+        while crate::clock::real_now() < until {
+            if wire.event(WAKE).is_err() {
+                break;
+            }
+        }
+    }
+    if let Some(want) = &turn.expect {
+        if let Some(n) = want.permissions
+            && n != r.permissions
+        {
+            let why = format!("{} permission requests, wanted {n}", r.permissions);
+            r = failed(r, why);
+        }
+        if let Some(stop) = &want.stop
+            && stop != r.stop
+        {
+            let why = format!("the turn ended {:?}, wanted {stop:?}", r.stop);
+            r = failed(r, why);
+        }
+        if let Some(tool) = &want.tool {
+            let shown = seen
+                .entries
+                .iter()
+                .filter(|e| entry_seq(e) > before.seq)
+                .any(|e| e.to_string().contains(tool.as_str()));
+            if !shown {
+                r = failed(r, format!("no call of the tool {tool:?} in the turn"));
+            }
+        }
+    }
+    r
+}
+
+/// The sequence number of an entry (`[seq, {…}]` or `{"seq": …}`).
+fn entry_seq(e: &Value) -> u64 {
+    e.get(0)
+        .and_then(Value::as_u64)
+        .or_else(|| e["seq"].as_u64())
+        .unwrap_or(0)
+}
+
+/// The file of descriptor N opened as its pipe, after the checks: `/dev/fd/N` names the same file the descriptor does.
+fn keys_from_fd(n: i32) -> villa::Result<BTreeMap<String, Secret<String>>> {
+    use std::io::IsTerminal;
+    let file = std::fs::File::open(format!("/dev/fd/{n}"))
+        .map_err(|e| villa::Error::invalid(format!("--keys-fd {n} cannot be read: {e}")))?;
+    let st = rustix::fs::fstat(&file)
+        .map_err(|e| villa::Error::invalid(format!("--keys-fd {n}: {e}")))?;
+    if let Some(why) = fd_refusal(file.is_terminal(), FileType::from_raw_mode(st.st_mode)) {
+        return Err(villa::Error::invalid(format!(
+            "--keys-fd {n} is {why}: a key comes only through a pipe"
+        )));
+    }
+    read_keys(file)
 }
 
 /// `agents run`: the exit code.
-pub fn run(_env: &Env, args: RunArgs) -> i32 {
-    annall::err_line(&format!(
-        "ratatoskr agents run: not built yet ({})",
-        args.script.display()
-    ));
-    1
+pub fn run(env: &Env, args: RunArgs) -> i32 {
+    match run_inner(env, &args) {
+        Ok(code) => code,
+        Err(e) => {
+            say(&e.to_string());
+            2
+        }
+    }
+}
+
+fn run_inner(env: &Env, args: &RunArgs) -> villa::Result<i32> {
+    let script_path = crate::agents_cli::absolute(&args.script);
+    let text = eitri::fs::read_to_string(&script_path)?;
+    let base = script_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let script = turns::parse(&text, &base)?;
+    let profile = args
+        .profile
+        .clone()
+        .or_else(|| script.profile.clone())
+        .ok_or_else(|| {
+            villa::Error::invalid("no profile: pass --profile or set it in the script")
+        })?;
+    let keys = args.keys_fd.map(keys_from_fd).transpose()?;
+    let hub_env = match &args.root {
+        Some(root) => runstav::paths::rooted(&crate::agents_cli::absolute(root), env)
+            .map_err(|e| villa::Error::invalid(e.to_string()))?,
+        None => env.clone(),
+    };
+    let mut client = Client::user(&hub_env, Duration::from_secs(5))?;
+    let out = play(&mut client, &script, &profile, keys.as_ref());
+    if let Some(root) = &args.root
+        && let Some(run) =
+            crate::recording_cli::run_of_root(&crate::agents_cli::absolute(root), env)
+    {
+        let name = script_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        annall::done(
+            append_run_line(&run, &name, out.exit, out.session.as_deref()),
+            "the run's line in runs.jsonl",
+        );
+    }
+    let report = json!({"exit": out.exit, "session": out.session, "turn_count": out.turns.len(),
+        "turns": out.turns.iter().map(TurnReport::json).collect::<Vec<_>>()});
+    if args.json {
+        annall::out_line(&report.to_string());
+    } else {
+        for t in &out.turns {
+            annall::out_line(&format!(
+                "turn {}: {}{}",
+                t.name,
+                if t.ok { "ok" } else { "FAILED" },
+                t.why
+                    .as_ref()
+                    .map(|w| format!(" ({w})"))
+                    .unwrap_or_default()
+            ));
+        }
+        annall::out_line(&format!("exit {}", out.exit));
+    }
+    Ok(out.exit)
 }
 
 #[cfg(test)]

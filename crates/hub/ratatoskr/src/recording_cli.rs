@@ -321,6 +321,17 @@ fn dated(name: &str) -> bool {
         })
 }
 
+/// The run whose hub was started on ROOT (its `root.txt` names it; the newest by name), when there is one:
+/// `agents run --root ROOT` adds its line to that run's `runs.jsonl`.
+pub fn run_of_root(root: &Path, env: &Env) -> Option<PathBuf> {
+    std::fs::read_dir(recordings_dir(env))
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|d| run_root(d).is_ok_and(|r| r == root))
+        .max()
+}
+
 /// The run a NAME names for `stop` and `export`: an absolute directory that holds a manifest, `NAME` itself in
 /// [`recordings_dir`], or the newest `DATE-NAME` there.
 pub fn find_run(name: &str, env: &Env) -> Option<PathBuf> {

@@ -4092,7 +4092,11 @@ needs one fails over or answers "no key", and the `gateway/need-keys {providers}
 subscriber for the providers kept registrations need) tells the editor to hand them over. The hub is not dumpable
 ([Stopping a hub](#stopping-a-hub)), so another process of the user's cannot read them from its memory.
 
-No terminal command hands keys, the login shell's variables (`env/set`) or settings overrides (`config/settings`) over:
+One terminal command hands keys over, and only one the user starts: `ratatoskr agents run --keys-fd N` (recordings,
+`docs/develop/recordings.md`). It reads `PROVIDER=KEY` lines from descriptor N into `hulda::Secret` values, refuses a
+descriptor that is a terminal or a regular file (a key comes only through a pipe, never argv, the environment or a
+file), sends them once with `gateway/keys` and drops them. No other terminal command hands keys, the login shell's
+variables (`env/set`) or settings overrides (`config/settings`) over:
 the hub's CLI clients send none of them, and a hub the CLI starts (`ratatoskr ensure`, a job command) holds no key,
 has the supervisor's `PATH` and reads only the settings files. Agents on a subscription need no key. These three are
 marked "Emacs-era, re-decide at B1" in the registry; the native UI is their client.

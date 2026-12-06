@@ -257,6 +257,24 @@ never reads or writes the user's own hub.
   fixture, or a folder of hook payloads, below.
 - `replay` is the hub's own mode (`DRGNX_REPLAY`, `DRGNX_REPLAY_SPEED`, `DRGNX_REPLAY_STRICT`); the test rows read the
   misses file of the replay's scratch directory and fail on any line.
+- `agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]` drives a hub (the recording hub's
+  root, or the user's own) through one session, and is the driver of a recording; see `docs/guide/agents.md`, "Running a
+  scripted session". With `--root` of a run's hub, its exit goes into the run's `runs.jsonl` (`script`, `exit`,
+  `session`), which `recording stop` reads. The turns file is TOML: `profile`, `cwd` (relative to the file), `role`,
+  `[limits]` (`turn_s`, `usd`), `[session] config`, one `[[turn]]` each (`name`; `send` or `compact`; `answers`
+  (`allow`, `allow-always`, `reject`, `reject-always`, in the order the requests come); `cancel_after_s`;
+  `wait_after_s`; `expect` with `tool`, `permissions`, `stop`) and `[end] close`. A key it does not know is an error. The
+  standard script is `test/recordings/turns/standard.toml` (eight turns, one rejected permission, one cancel, one
+  compaction); `test/conformance/fixtures/turns/` holds the same shape in the words of the mock agent.
+
+**Hook payloads.** The agents' hooks hand the payload of each event to a command. `ratatoskr agents hook EVENT --record
+DIR` writes that payload to `DIR/KIND/NNNNNN-EVENT.json` before it judges the event, with the secret scrub of this
+page (the JSON is written pretty; an `env` object keeps only the names of the list). `NNNNNN` is the first number whose
+marker file `DIR/KIND/.NNNNNN` the call could create, so two hooks at once never share a name. If the write fails, one
+line goes to the log and the hook goes on and exits 0. In a recording hub, the config files the hub writes for Kimi Code
+and Codex run `ratatoskr agents hook record-only --kind kimi|codex --record RUN/hooks` on each of their events (12 for
+Kimi Code, 6 for Codex); `record-only` judges nothing. Outside a recording hub those files hold no such hook. Claude's
+hooks are not changed: the user's own settings call `agents hook EVENT --record DIR` if they want its payloads.
 
 `ratatoskr recording list --root DIR [--sizes] [--json]` shows the recordings under DIR as the disk register counts
 them: directory, manifest `status`, `provenance`, `started`, the size (`--sizes`; `st_blocks`, so what the disk really

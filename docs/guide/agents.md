@@ -138,6 +138,24 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | `agents.hook-generators` | the repository's own generators | commands whose changes to source are not reported as hand edits |
 | `agents.hook-stop-decisions` | none | the agents (`main`, or an agent type) the `stop` event asks to record decisions |
 
+`ratatoskr agents hook EVENT --record DIR` also writes the event's payload, scrubbed, into DIR (for the recordings of
+`docs/develop/recordings.md`); a write that fails never stops the hook.
+
 The log is `<state>/hub/agents-hook.jsonl`, one line per judged event (`event`, the answering `rule` and every rule that
 `fired`). `ratatoskr agents hook stats [--since 2d |
 24h | 2026-11-28] [--json]` counts the refusals by rule, by agent (a subagent by its type) and by session.
+
+## Running a scripted session
+
+`ratatoskr agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]` plays a turns file through
+a running hub, as you would by hand: it starts one session of the profile, sends each turn's message, answers each
+permission request with the word the turn lists (`allow`, `allow-always`, `reject`, `reject-always`; a request after a
+cancel is always rejected), stops a turn at `cancel_after_s`, asks the agent to compact for a `compact` turn, and ends
+the session. It never starts a hub: with `--root DIR` it talks to the hub of that root (a recording's hub), else to
+yours. The exit is 0 when every turn ended and every `expect` held, 1 when a turn failed, timed out, hit the `usd` cap
+or the agent exited, and 2 when the session did not start. `--json` prints one object (`exit`, `session`,
+`turn_count`, `turns`).
+
+A provider key goes in only through a pipe: `printf 'openrouter=%s\n' "$KEY" | ratatoskr agents run … --keys-fd 0`.
+The command refuses a terminal or a regular file on that descriptor, sends the key once to the hub's gateway and never
+writes it anywhere.
