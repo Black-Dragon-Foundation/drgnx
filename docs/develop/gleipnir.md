@@ -1769,3 +1769,6 @@ The builder is `sleipnir::linux::podman::argv`, shared with the runners ([sleipn
 labels, suffixes in `PUBLIC_SUFFIXES` and suffixes that cover a metadata name. `allowlisted` checks exact targets first,
 then `suffix_allows` (dot-bounded, exact port, never an IP literal, never a pinned name), then the public-address rule.
 `AllowEntry::covers` tells whether a net-list entry covers a host.
+
+`ProxyConfig.report_reached` (off by default) makes an allow-list proxy say a `ProxyEvent::Reached` for each host it
+connected to, once per host, as the web policy always does. The job's proxy (`sleipnir::net::proxy_config`) sets it.

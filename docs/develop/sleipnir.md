@@ -1362,7 +1362,12 @@ runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arri
 
 - Store kinds are `image`, `command` and `fetch`. `fetch::finish` writes `fetch.json` (key, root hash, inputs,
   `hosts_opened`, bytes). `files::fetch` downloads named files (all lines and hosts are checked first, files are
-  written as `.NAME.part` and renamed all or none). The HTTP transport behind its `Get` trait is not wired yet.
+  written as `.NAME.part` and renamed all or none). `Get` streams a body into a sink, so a file is never held whole in
+  memory. `ProxyGet` is its HTTP transport: bifrost's `Upstream::through` (hyper-util over rustls) sends each request
+  through the job's proxy as a CONNECT tunnel and follows up to 5 redirects; the proxy allows or refuses each host.
+  A `files`-preset job that calls `files::fetch` is the W2 presets' work.
+- `fetch.json`'s `hosts_opened` are the hosts the job's proxy connected to: the helper appends each `Reached` host to
+  the attempt's `net-reached` file, and `artifacts::done` reads it.
 - `UseMount::At` mounts a store tree read-only at `/work/AT`. `UseMount::Cow` mounts it with a podman overlay
   (`:O,upperdir,workdir`).
 - `Frame::Start.net` carries the project's `net` allow entries (normal form, serde default). `net::check_launch_hosts`

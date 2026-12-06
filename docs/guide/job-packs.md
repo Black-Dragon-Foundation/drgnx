@@ -219,5 +219,8 @@ The runner checks `hosts` again, not only the hub.
 - `NAME@HASH`: a networked entry by name and the 64-hex hash of its resolved entry. It lets one version of the entry
   reach the network.
 
+`ratatoskr jobs allow PROJECT net '*.hf.co:443'` prints a warning on stderr for a suffix of fewer than three labels
+(it covers every name under a registrable domain); the entry is still added.
+
 A job whose hosts are not all on the list waits for the project's allow list. Each refusal names `NAME@HASH`. A gate
 checks its own hash; an author checks the hash of the gate it is based on.
