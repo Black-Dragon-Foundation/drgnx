@@ -138,6 +138,36 @@ fn the_ci_model_list_is_the_table() {
     assert_eq!(listed, table);
 }
 
+// test-pattern: D (pure). The pack's `test-models` fetch reads this list (the `files` preset: `URL SHA256 NAME`), so it is
+// the table too, line for line: each file's Hugging Face URL at its pinned revision, its sum, and `ID/FILE` as its name.
+#[test]
+fn models_files_equals_models_table() {
+    let list = eitri::read_string(
+        &fs::canonicalize(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/ci/models.files"),
+        )
+        .unwrap(),
+        1 << 20,
+    )
+    .unwrap();
+    let listed: Vec<&str> = list
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+        .collect();
+    let table: Vec<String> = MODELS
+        .iter()
+        .flat_map(|m| {
+            m.files.iter().map(|f| {
+                format!(
+                    "https://huggingface.co/{}/resolve/{}/{} {} {}/{}",
+                    m.repo, m.revision, f.name, f.sha256, m.id, f.name
+                )
+            })
+        })
+        .collect();
+    assert_eq!(listed, table);
+}
+
 #[test]
 fn every_model_on_the_volume_is_ready() {
     for spec in MODELS {

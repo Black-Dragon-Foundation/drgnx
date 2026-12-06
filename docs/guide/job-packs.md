@@ -109,6 +109,8 @@ Built in (one file each, shipped with the hub):
 - `cmake`: the build folder through `-B`; a compiler cache.
 - `zig`: the two cache and output folders through flags.
 - `plain`: nothing, results by exit status.
+- `dotnet`, `git`, `files`: no output folder and no stage defaults; they exist for their `[fetch]` table (see "Fetching
+  what a stage needs").
 
 A preset may also give `unit-from-argv`, a regular expression over a process's command line whose captures name the
 unit it works on in `drgnx jobs peaks` (`cargo`: the crate and its kind; `cmake`: the source file). Without it a
@@ -175,7 +177,7 @@ its own gate.
 
 ## Not built yet
 
-Matrices, sync, sparse checkouts, shards, bisect, fetch artifacts, the `ktap` parser, macOS stages and git-URL inputs are
+Matrices, sync, sparse checkouts, shards, bisect, the `ktap` parser, macOS stages and git-URL inputs are
 reserved: a pack that uses one is refused with "not built yet (after launch)" and its line.
 
 ## drgnx's own pack
@@ -185,7 +187,11 @@ drgnx builds and tests itself with this file: `.drgnx/jobs.toml` in this reposit
 are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser, its report from nextest's
 `ci` profile in `.config/nextest.toml`, and `select = "args:--filterset=binary_id(={class}) & test(={test})"`),
 `doctest`, `deny`, `xtask` and `measure` (the timing lane). Every stage that runs cargo names the `cargo` preset, so its
-`target` folder is a pooled output that stays warm between runs. Two pipelines: `quick` (`fmt clippy build`) and
+`target` folder is a pooled output that stays warm between runs. No stage but `fmt` has a network: the stages that build
+set `deps = true` and read their crates from the `deps-cargo` fetch; `deny` reads the advisory database from the
+`deny-data` fetch; the grammars are built from the `grammar-sources` fetch (`.gitlinks`, the packs' own pins), and the
+models are the `test-models` fetch (`.github/ci/models.files`, the `files` preset). A test keeps each list equal to the
+pins it copies. Two pipelines: `quick` (`fmt clippy build`) and
 `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).
@@ -207,6 +213,47 @@ Other keys of a fetch artifact:
 
 A job with `hosts` gets private caches and no pooled outputs. The runner deletes its caches when the attempt ends.
 The runner checks `hosts` again, not only the hub.
+
+## Fetching what a stage needs: `deps` and the `files` preset
+
+A built-in preset may have a `[fetch]` table: how to fetch the dependencies of its toolchain with a network, and how a
+stage then uses them with none. A stage that sets `deps = true` (or a table `deps = { pins = [...], config = [...],
+tree = [...] }` to replace those lists, or `deps = false` to turn it off) gets, with no more lines in the pack:
+
+- one fetch artifact for its preset, named `deps-PRESET` (`deps-cargo`; the name has no `:`, which a mount name may
+  not have). All the stages of one preset share it: two stages whose toolchain, `pins`, `config` or `tree` differ are
+  refused, naming the key;
+- a use of that artifact, and the environment the preset says (`CARGO_HOME`, `CARGO_NET_OFFLINE`, ...). The stage's
+  own `env` value wins;
+- when the preset has a `prepare`, the stage's `run` is wrapped so that the preparation runs before it, and the stage
+  needs a `run`.
+
+A stage with `deps` has no `hosts`: the network belongs to the fetch. `deps` needs a `preset` and a `toolchain`. A preset
+of your own under `.drgnx/presets/` has no `[fetch]` use: the pack is read before the project's presets are known, so
+a `deps` is refused unless the preset is built-in. (It is stricter on purpose: the set of hosts a stage may reach then
+never comes from a file of the branch.)
+
+| Preset | Shape | Pins | Hosts |
+|---|---|---|---|
+| `cargo` | `vendor` (`cargo vendor`, a `cow` CARGO_HOME) | `Cargo.lock`, `**/Cargo.toml` | `index.crates.io`, `static.crates.io` |
+| `go` | `vendor` (`go mod vendor`, `-mod=vendor`) | `**/go.mod`, `**/go.sum` | `proxy.golang.org`, `sum.golang.org` |
+| `python` | `vendor` (wheels with `pip download --require-hashes`, `PIP_FIND_LINKS`) | `requirements*.txt` | `pypi.org`, `files.pythonhosted.org` |
+| `npm`, `pnpm`, `yarn` | `cache` of the package manager (`npm ci`, `pnpm fetch`, `yarn install`) | `package.json` files and the lock file | `registry.npmjs.org` (`yarn`: and `registry.yarnpkg.com`) |
+| `maven`, `gradle` | `cache` (a local repository or user home; `maven` has `pinned = "none"`, so give its fetch a `refresh`) | `pom.xml`; the Gradle build and lock files | `repo.maven.apache.org`, `plugins.gradle.org` |
+| `zig` | `cache` (`zig build --fetch`) | `build.zig`, `build.zig.zon` | `github.com`, `codeload.github.com` |
+| `dotnet` | `cache` (`dotnet restore --locked-mode`) | project and lock files | `api.nuget.org` |
+| `git` | `vendor` (a shallow fetch of each commit of `.gitlinks`, no `.git`) | `.gitlinks` | `github.com` |
+| `files` | `vendor` (a list of files) | the list files you name | the hosts you name |
+
+The `files` preset has no container step. Its artifact names list files as `pins` (`URL SHA256 [NAME]` per line, `#`
+comments; `NAME` is plain words with `/` between them, and the URL's last part when absent). The runner itself downloads
+each URL through its proxy, checks the SHA-256, and writes `NAME` into the artifact. A URL whose host `hosts` do not
+cover is refused before any download. One wrong sum fails the whole fetch and leaves no file. A stage reads the folder as
+`{art:NAME}`.
+
+The commands of the presets other than `cargo` and `files` are written to the tool's documented offline flags. Check
+them against your tool's version before you rely on a stage: a stage whose tool still asks for the network fails at
+once ("an offline stage with a missing package fails fast"), it does not hang.
 
 ## The `net` allow class
 

@@ -114,12 +114,22 @@ pub fn fetch(
     let mut parts: Vec<(PathBuf, PathBuf, u64)> = vec![];
     let made = (|| -> villa::Result<()> {
         for l in &lines {
-            let part = out.join(format!(".{}.part", l.name));
+            // a name may have folders (`id/1_Pooling/config.json`): the part is beside the file's final name
+            let to = out.join(&l.name);
+            let part = to.with_file_name(format!(
+                ".{}.part",
+                to.file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            ));
+            if let Some(dir) = part.parent() {
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+            }
             remove(&part);
             let file = eitri::fs::append(&part, true)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())))?;
             // listed before it is written, so that a failure removes it
-            parts.push((part.clone(), out.join(&l.name), 0));
+            parts.push((part.clone(), to, 0));
             let mut w = Summing {
                 file,
                 sum: Sha256::new(),
@@ -316,14 +326,18 @@ impl Line {
             .map(String::from)
             .or_else(|| last.rsplit('/').next().map(String::from))
             .unwrap_or_default();
+        // a name is plain words with `/` between them: no empty part, none that starts with a dot (so no `..`)
         let plain = !name.is_empty()
-            && !name.starts_with('.')
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_.+".contains(&c));
+            && name.split('/').all(|part| {
+                !part.is_empty()
+                    && !part.starts_with('.')
+                    && part
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.+".contains(&c))
+            });
         if !plain {
             return Err(bad(
-                "the file's name is a plain word (give one as the third field)",
+                "the file's name is plain words, with `/` between them (give one as the third field)",
             ));
         }
         Ok(Line {
@@ -405,6 +419,36 @@ mod tests {
             std::fs::read(t.path().join("tool-1.2.tar.gz")).unwrap(),
             body
         );
+    }
+
+    /// [D] tmpfs root: a name may have folders (a model's `id/1_Pooling/config.json`), which are made; a name that leaves the
+    /// folder (`..`, a leading `/`, a hidden part) is refused before any download.
+    #[test]
+    fn a_name_with_folders_is_written_in_them_and_one_that_leaves_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let body = b"tool bytes";
+        let list = format!("{URL} {} model/1_Pooling/config.json\n", sha(body));
+        let fake = Fake::with(URL, body);
+        let r = fetch(&list, t.path(), &hosts(), &fake).unwrap();
+        assert_eq!(
+            r.files,
+            [("model/1_Pooling/config.json".to_string(), body.len() as u64)]
+        );
+        assert_eq!(
+            std::fs::read(t.path().join("model/1_Pooling/config.json")).unwrap(),
+            body
+        );
+        for bad in ["../x", "/x", "a//b", ".hidden/x", "a/.b"] {
+            let out = t.path().join("out");
+            std::fs::create_dir_all(&out).unwrap();
+            let list = format!("{URL} {} {bad}\n", sha(body));
+            let before = fake.asked.get();
+            assert!(
+                fetch(&list, &out, &hosts(), &fake).is_err(),
+                "{bad} was taken"
+            );
+            assert_eq!(fake.asked.get(), before, "{bad}: downloaded first");
+        }
     }
 
     /// [D] tmpfs root: a download that is not the listed bytes fails the fetch and leaves no file of it, nor of an
