@@ -614,6 +614,10 @@ struct Remote {
     /// (seconds since the epoch; 0: none). The runner's own word, kept until it passes; a restart forgets it, and the
     /// runner says it once more.
     gap_until: u64,
+    /// The jobs it refused because its probe slots are full ([`WaitReason::Probe`]), each with its reason: none is
+    /// offered to it again until the count of its probes can change, which is an attempt that finished there or a new
+    /// link ([`Queue::probe_may_end`]). Event-driven: no timer clears it.
+    probe_held: BTreeMap<String, WaitReason>,
 }
 
 /// `runner upgrade`'s drain of a runner: since its first tick, and the upgrade's answer, once, when its jobs have
@@ -2261,6 +2265,7 @@ impl Queue {
                 enabled: BTreeSet::new(),
                 upgrade: None,
                 gap_until: 0,
+                probe_held: BTreeMap::new(),
             },
         );
     }

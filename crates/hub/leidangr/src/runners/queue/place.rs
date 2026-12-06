@@ -503,6 +503,11 @@ impl Queue {
                 ));
                 continue;
             }
+            // it refused this job for full probe slots: offered nothing before a probe ends there or its link is new
+            if let Some(why) = r.probe_held.get(&job.id.0) {
+                off.push(refusal(name, why.clone(), Class::Transient, None));
+                continue;
+            }
             if fit
                 && let Some(rd) = &r.ready
                 && !fits(&need, &rd.budget)
