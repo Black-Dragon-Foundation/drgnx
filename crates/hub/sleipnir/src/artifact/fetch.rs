@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::store::PartDir;
 use crate::sync::register::Register;
@@ -31,14 +32,70 @@ pub struct FetchRecord {
 }
 
 /// The root over INPUTS: the SHA-256 (hex) of the lines `path sha256\n`, in path order.
-pub fn root_of(_inputs: &BTreeMap<String, String>) -> String {
-    String::new()
+pub fn root_of(inputs: &BTreeMap<String, String>) -> String {
+    let mut h = Sha256::new();
+    for (path, sum) in inputs {
+        h.update(format!("{path} {sum}\n"));
+    }
+    hex(&h.finalize())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The regular files under DIR (but [`RECORD`] at its top): `path` (relative, `/`-separated) to SHA-256 hex, and their
 /// bytes together. A link is recorded by its target's text, never followed.
-pub fn inputs_of(_dir: &Path) -> villa::Result<(BTreeMap<String, String>, u64)> {
-    Ok((BTreeMap::new(), 0))
+pub fn inputs_of(dir: &Path) -> villa::Result<(BTreeMap<String, String>, u64)> {
+    let mut files = BTreeMap::new();
+    let mut bytes = 0;
+    walk(dir, "", &mut files, &mut bytes)?;
+    Ok((files, bytes))
+}
+
+fn walk(
+    dir: &Path,
+    rel: &str,
+    out: &mut BTreeMap<String, String>,
+    bytes: &mut u64,
+) -> villa::Result<()> {
+    let io = |p: &Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", p.display()));
+    for e in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
+        let e = e.map_err(|e| io(dir, e))?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if rel.is_empty() && name == RECORD {
+            continue;
+        }
+        let path = e.path();
+        let at = if rel.is_empty() {
+            name
+        } else {
+            format!("{rel}/{name}")
+        };
+        let kind = std::fs::symlink_metadata(&path).map_err(|e| io(&path, e))?;
+        if kind.is_dir() {
+            walk(&path, &at, out, bytes)?;
+        } else if kind.is_symlink() {
+            let target = std::fs::read_link(&path).map_err(|e| io(&path, e))?;
+            let text = target.to_string_lossy().into_owned();
+            *bytes += text.len() as u64;
+            out.insert(at, hex(&Sha256::digest(text.as_bytes())));
+        } else if kind.is_file() {
+            let mut f = std::fs::File::open(&path).map_err(|e| io(&path, e))?;
+            let mut h = Sha256::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = std::io::Read::read(&mut f, &mut buf).map_err(|e| io(&path, e))?;
+                if n == 0 {
+                    break;
+                }
+                h.update(&buf[..n]);
+                *bytes += n as u64;
+            }
+            out.insert(at, hex(&h.finalize()));
+        }
+    }
+    Ok(())
 }
 
 impl FetchRecord {
@@ -64,14 +121,20 @@ impl FetchRecord {
 pub fn finish(
     part: PartDir,
     passed: bool,
-    _key: &str,
-    _hosts: &[String],
+    key: &str,
+    hosts: &[String],
     reg: &mut Register,
     now: u64,
 ) -> villa::Result<Option<PathBuf>> {
     if !passed {
         return Ok(None);
     }
+    let (inputs, bytes) = inputs_of(part.path())?;
+    let rec = FetchRecord::new(key, inputs, hosts.to_vec(), bytes);
+    let text =
+        serde_json::to_vec_pretty(&rec).map_err(|e| villa::Error::internal(e.to_string()))?;
+    eitri::fs::write(part.path().join(RECORD), text)
+        .map_err(|e| villa::Error::io(format!("{RECORD}: {e}")))?;
     part.commit(reg, now).map(Some)
 }
 
