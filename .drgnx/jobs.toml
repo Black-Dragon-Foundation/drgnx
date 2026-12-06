@@ -127,7 +127,7 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
+run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "6", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
 caches = ["sccache"]
 mem = [22528, 22528]
 cores = [8, 16]
@@ -144,10 +144,11 @@ split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 # two steps, so the largest crate's library and its library test never compile together under the memory cap (22 GiB,
-# -j 12 then -j 8)
+# -j 6 then -j 4). At -j 12 the last crates (ratatoskr 4.7 GiB, the linker 4.0, stjorn 2.7, leidangr 2.3, skyggna 2.0,
+# einherjar 1.8) compiled together and passed 22 GiB (the switch's proof run, 2026-12-06).
 run = [
   "bash", "-c",
-  'cargo build --locked --workspace --lib --bins -j 12 --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j 8 --features ratatoskr/test-hooks,ferja/test-hooks',
+  'cargo build --locked --workspace --lib --bins -j 6 --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j 4 --features ratatoskr/test-hooks,ferja/test-hooks',
 ]
 caches = ["sccache"]
 mem = [22528, 22528]
@@ -172,7 +173,7 @@ uses = [
 run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; exec "$@"',
   "{art:hub-grammars}",
-  "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16",
+  "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16", "--build-jobs", "4",
   "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
 ]
 parser = "junit"
