@@ -667,10 +667,10 @@ proptest! {
                 let top = win.iter().map(|c| c.sample_mib).max().unwrap_or(0);
                 prop_assert_eq!(*envelope_mib, top);
                 // the window drops a cold row only when more than `cold-runs` cold rows exist
-                if let Some((prev, _)) = last_envelope {
-                    if cold_n <= s.cold_runs {
-                        prop_assert!(*envelope_mib >= prev, "falls with only {cold_n} cold rows");
-                    }
+                if let Some((prev, _)) = last_envelope
+                    && cold_n <= s.cold_runs
+                {
+                    prop_assert!(*envelope_mib >= prev, "falls with only {cold_n} cold rows");
                 }
                 last_envelope = Some((*envelope_mib, cold_n));
             }
