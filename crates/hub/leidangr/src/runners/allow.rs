@@ -2,7 +2,8 @@
 //!
 //! - **Classes:** `image` (a registry digest a job may pull: an index digest, or a platform digest; an index entry
 //!   allows every platform it lists), `tool` (a pinned tool), `host` (a `host` stage: the job runs on the machine, not
-//!   in a container) and `fetch` (reserved).
+//!   in a container) and `net` (a host a networked job may reach, as `host:port` or `*.suffix:port`; or `NAME@HASH`,
+//!   the full SHA-256 of a changed networked entry the user lets run).
 //! - **Per project.** A project's list never applies to another's: the lookup is keyed by the project first.
 //! - **Only the user** edits a list (`jobs/allow` is a user-class method): a connection that is an agent's is refused
 //!   at the dispatch, whatever the class, `host` included.
@@ -12,10 +13,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::ProjectId;
-use gleipnir::net::host::{AllowEntry, Target};
+use gleipnir::net::host::{AllowEntry, Target, parse_allow, suffix_warning};
 
 /// The classes of an allow-list.
-pub const CLASSES: [&str; 4] = ["image", "tool", "host", "fetch"];
+pub const CLASSES: [&str; 4] = ["image", "tool", "host", "net"];
 
 /// Every project's lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,7 +55,7 @@ impl Allow {
     ) -> villa::Result<Vec<String>> {
         if !CLASSES.contains(&class) {
             return Err(villa::Error::invalid(format!(
-                "{class:?} is not an allow class: image, tool, host or fetch"
+                "{class:?} is not an allow class: image, tool, host or net"
             )));
         }
         if value.is_empty() || value.contains(['\0', '\n']) {
@@ -68,6 +69,17 @@ impl Allow {
                  platform digest, or its registry's index digest)"
             )));
         }
+        // a net entry is kept in normal form; an entry that is not readable is still removed as it was written
+        let value = if class == "net" {
+            match net_value(value) {
+                Ok(v) => v,
+                Err(e) if on => return Err(e),
+                Err(_) => value.to_string(),
+            }
+        } else {
+            value.to_string()
+        };
+        let value = value.as_str();
         let set = self
             .rows
             .entry((project.clone(), class.to_string()))
@@ -95,24 +107,56 @@ impl Allow {
     }
 
     /// Whether PROJECT's `net` list lets a job reach TARGET: an exact entry, or a suffix entry that matches.
-    pub fn net_allowed(&self, _project: &ProjectId, _target: &Target) -> bool {
-        false
+    pub fn net_allowed(&self, project: &ProjectId, target: &Target) -> bool {
+        self.net_entries(project).iter().any(|e| e.matches(target))
     }
 
     /// PROJECT's `net` entries that are hosts (exact or suffix), as the proxy reads them; a `NAME@HASH` entry is not one.
-    pub fn net_entries(&self, _project: &ProjectId) -> Vec<AllowEntry> {
-        Vec::new()
+    pub fn net_entries(&self, project: &ProjectId) -> Vec<AllowEntry> {
+        self.list(project, "net")
+            .iter()
+            .filter(|v| !v.contains('@'))
+            .filter_map(|v| parse_allow(v).ok())
+            .collect()
     }
 
     /// The warning that `jobs allow` prints for a `net` VALUE that is a suffix of fewer than three labels.
-    pub fn net_warning(_value: &str) -> Option<String> {
-        None
+    pub fn net_warning(value: &str) -> Option<String> {
+        suffix_warning(&parse_allow(value).ok()?)
     }
 }
 
 /// The `net` entry that lets a changed networked entry NAME run: `NAME@HASH`, HASH the full SHA-256 in lower-case hex.
-pub fn entry_value(_name: &str, _hash: &str) -> String {
-    String::new()
+pub fn entry_value(name: &str, hash: &str) -> String {
+    format!("{name}@{hash}")
+}
+
+/// The formats of a `net` entry, in every refusal.
+const NET_FORMATS: &str = "a `net` entry is `host:port`, `*.suffix:port` or `NAME@HASH` (NAME a networked entry of \
+                           the job pack, HASH its full SHA-256: 64 lower-case hex digits)";
+
+/// VALUE as it is stored in the `net` class: a host entry in normal form (by the one parser, `parse_allow`), or
+/// `NAME@HASH` with the full digest. A refusal names the entry and the formats.
+fn net_value(value: &str) -> villa::Result<String> {
+    if let Some((name, hash)) = value.split_once('@') {
+        let name_ok = !name.is_empty()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'));
+        let hash_ok = hash.len() == 64
+            && hash
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        if name_ok && hash_ok {
+            return Ok(entry_value(name, hash));
+        }
+        return Err(villa::Error::invalid(format!(
+            "{value:?} is not a net entry: {NET_FORMATS}"
+        )));
+    }
+    parse_allow(value)
+        .map(|e| e.normal())
+        .map_err(|e| villa::Error::invalid(format!("{e}: {NET_FORMATS}")))
 }
 
 #[cfg(test)]
