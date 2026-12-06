@@ -76,8 +76,16 @@ pub struct Caps {
 
 impl Caps {
     /// The caps a JSON object names; anything else (a bad text, a negative or zero number) is no cap.
-    pub fn parse(_text: &str) -> Caps {
-        Caps::default()
+    pub fn parse(text: &str) -> Caps {
+        let Ok(Value::Object(o)) = serde_json::from_str::<Value>(text) else {
+            return Caps::default();
+        };
+        let positive = |k: &str| o.get(k).and_then(Value::as_f64).filter(|n| *n > 0.0);
+        Caps {
+            usd: positive("usd"),
+            minutes: o.get("minutes").and_then(Value::as_u64).filter(|n| *n > 0),
+            weekly_pct: positive("weekly_pct"),
+        }
     }
 }
 

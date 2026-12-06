@@ -315,6 +315,9 @@ impl Gate {
         if let Some(recorder) = crate::recording::tap() {
             gw.set_tap(recorder);
         }
+        if let Some(usd) = crate::recording::caps().and_then(|c| c.usd) {
+            gw.set_run_budget(usd);
+        }
         if self.engine.set((gw.clone(), port)).is_err() {
             return Err(villa::Error::invalid("the gateway listens already"));
         }
