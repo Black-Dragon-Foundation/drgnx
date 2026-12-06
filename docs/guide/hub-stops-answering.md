@@ -34,7 +34,10 @@ this command, or one that is stopped by the system). Then stop it with `ratatosk
 - **Runners queue lock**: whether the queue is free. If a thread holds it, the file says which thread and for how long.
 - **Runners queue frames**: the last 64 frames the queue handled, each with the runner it came from. A key frame shows
   as `key (not shown)`.
-- **Tasks**: each async task and where it waits. This part is only in Linux builds. A part that does not answer in 2
+- **Runtime workers**: each worker thread that is inside a task now, with the task's name and how long it has been
+  there. A worker that stays in one task for seconds is what stops the hub from answering.
+- **Tasks**: each async task and where it waits. A task that shows `no frames` waits on something the dump cannot
+  see. This part is only in Linux builds. A part that does not answer in 2
   seconds is named "no answer within N ms", and the other parts are still written.
 
 ## Notes

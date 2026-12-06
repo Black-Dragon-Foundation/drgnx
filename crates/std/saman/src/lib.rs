@@ -196,7 +196,15 @@ impl Handle {
 pub fn task_lines(tasks: impl IntoIterator<Item = (String, String)>) -> String {
     let mut out = String::new();
     for (id, trace) in tasks {
-        out.push_str(&format!("task {id}:\n{trace}\n\n"));
+        if trace.trim().is_empty() {
+            // tokio records a frame only where the task's poll reaches one of its own waits (its timers, sockets,
+            // channels and locks): a task that waits on any other future has none
+            out.push_str(&format!(
+                "task {id}: no frames (it waits on a future tokio cannot see, or its poll recorded none)\n\n"
+            ));
+        } else {
+            out.push_str(&format!("task {id}:\n{trace}\n\n"));
+        }
     }
     if out.is_empty() {
         out.push_str("no task answered the dump\n");
