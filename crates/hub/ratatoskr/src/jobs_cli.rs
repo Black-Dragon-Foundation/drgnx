@@ -14,7 +14,7 @@
 //! - `jobs records prune`: the pass records unused for 14 days go now.
 //! - `jobs project add PATH [--name N]`, `jobs project list`, `jobs project remove ID`: register a repository (prints
 //!   its id), list them, forget one.
-//! - `jobs allow PROJECT CLASS [VALUE] [--rm]`: add (or remove) an image, tool, host or fetch entry of a project's
+//! - `jobs allow PROJECT CLASS [VALUE] [--rm]`: add (or remove) an image, tool, host or net entry of a project's
 //!   allow-list; without VALUE, list it.
 //! - `jobs retire NAME…`: `git worktree remove` (never `--force`), then the hub lets go of what it held for each.
 //!
@@ -938,6 +938,14 @@ fn say(line: &str) {
     annall::out_line(line);
 }
 
+/// The warning `jobs allow` prints when it adds a `net` entry that is a suffix of fewer than three labels.
+fn allow_warning(class: &str, value: Option<&str>, on: bool) -> Option<String> {
+    if class != "net" || !on {
+        return None;
+    }
+    crate::runners::allow::Allow::net_warning(value?)
+}
+
 fn fail(what: &str, e: impl std::fmt::Display) -> i32 {
     annall::err_line(&format!("ratatoskr jobs: {what}: {e}"));
     1
@@ -1315,7 +1323,12 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
             say(&format!("project {id} removed"));
             0
         }
-        Sub::Allow { class, .. } => {
+        Sub::Allow {
+            class, value, on, ..
+        } => {
+            if let Some(w) = allow_warning(class, value.as_deref(), *on) {
+                annall::err_line(&w);
+            }
             let values = answer["values"].as_array().cloned().unwrap_or_default();
             if values.is_empty() {
                 say(&format!("nothing is allowed in {class}"));
@@ -1979,6 +1992,17 @@ mod tests {
         // these work here, not by one hub call
         assert_eq!(m(&["pack", "show"]), None);
         assert_eq!(m(&["pack", "lint", "f.toml"]), None);
+    }
+
+    /// [D] pure: `jobs allow` warns when it adds a `net` suffix of fewer than three labels, and for nothing else
+    #[test]
+    fn allow_warns_for_a_short_net_suffix_only() {
+        assert!(allow_warning("net", Some("*.hf.co:443"), true).is_some());
+        assert_eq!(allow_warning("net", Some("*.cdn.hf.co:443"), true), None);
+        assert_eq!(allow_warning("net", Some("hf.co:443"), true), None);
+        assert_eq!(allow_warning("net", Some("*.hf.co:443"), false), None);
+        assert_eq!(allow_warning("host", Some("*.hf.co:443"), true), None);
+        assert_eq!(allow_warning("net", None, true), None);
     }
 
     /// [D] pure (Task 23): the commands that register a project and allow what its jobs may pull or run, which the

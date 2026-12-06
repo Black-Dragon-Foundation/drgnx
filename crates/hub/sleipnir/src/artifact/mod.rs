@@ -14,6 +14,9 @@
 
 pub mod command;
 pub mod expand;
+pub mod fetch;
+#[cfg(feature = "runner")]
+pub mod files;
 pub mod image;
 pub mod store;
 

@@ -533,3 +533,8 @@ package ids and compiler-cache keys agree across worktrees. A stage that declare
 A dialect turns a set of row names into the argv items that select them: `args:TEMPLATE`, the only
 one (resolved by `dialect::by_name`; the old tool-named dialects are refused with that advice). There is no default: a job without a dialect cannot select rows, and a
 requeue runs it whole. `{rows}` must be a whole argv item; it is replaced by the selector's items.
+
+## Schema `artifact/4`
+
+`artifact/4` adds the keys `hosts`, `pins`, `config`, `tree`, `refresh` and `pinned`. `period_of` parses a `refresh`
+value and `period_index(refresh, now)` gives the period; `KeyInputs.period` is part of the key.

@@ -3,6 +3,7 @@
 //! ```text
 //! packs check DIR [--builtin] [--other DIR]…
 //! packs sync --plan FILE [--out FILE]
+//! packs sync --builtin OUT [--sources DIR] [PACK…]
 //! packs load-check LIB NAME MIN_ABI [FILE=PATH]…
 //! packs pin REPO COMMIT [--src DIR]
 //! ```
@@ -14,6 +15,9 @@
 //! and build, and the answer, `(:ok t :staged (…))` or `(:ok nil :error "…")`, goes to `--out` (or stdout). Every
 //! library is load-checked in a child of this same binary (`load-check`), so a grammar that crashes or loops there
 //! fails the job and nothing else. Exit 0 when it staged, 1 when it did not.
+//!
+//! `sync --builtin OUT --sources DIR` reads each grammar's checkout from `DIR/NAME/COMMIT/` instead of fetching it (a CI
+//! job's fetch step made them), and checks it against the pack's `:tree-sha256` all the same: the job needs no network.
 //!
 //! `load-check` is that child: it loads LIB, checks the ABI, compiles the queries, prints one answer line
 //! (`skald::job::check_answer`) and exits 0, or 2 (ABI), 3 (query) or 4 (load).
@@ -41,6 +45,8 @@ pub enum PacksCommand {
     SyncBuiltin {
         out: PathBuf,
         packs: Vec<String>,
+        /// `--sources DIR`: the grammars' checkouts are read from `DIR/NAME/COMMIT/` instead of fetched (no network).
+        sources: Option<PathBuf>,
     },
     /// `install [PACK…]`: the same job, for the hub itself: the libraries go to `<data>/grammars/` and the lock to
     /// `<config>/drgnx.lock.eld`, which the hub reads at start.
@@ -74,21 +80,32 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<PacksCom
         Some(Word(v)) if v == "check" => {}
         Some(Word(v)) if v == "sync" => {
             let (mut plan, mut out, mut builtin, mut packs) = (None, None, None, Vec::new());
+            let mut sources = None;
             while let Some(arg) = p.next().map_err(e)? {
                 match arg {
                     Long("plan") => plan = Some(PathBuf::from(p.value().map_err(e)?)),
                     Long("out") => out = Some(PathBuf::from(p.value().map_err(e)?)),
                     Long("builtin") => builtin = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("sources") => sources = Some(PathBuf::from(p.value().map_err(e)?)),
                     Word(v) if builtin.is_some() => packs.push(v.to_string_lossy().into_owned()),
                     other => return Err(villa::Error::invalid(other.unexpected().to_string())),
                 }
             }
             if let Some(out) = builtin {
-                return Ok(PacksCommand::SyncBuiltin { out, packs });
+                return Ok(PacksCommand::SyncBuiltin {
+                    out,
+                    packs,
+                    sources,
+                });
+            }
+            if sources.is_some() {
+                return Err(villa::Error::invalid(
+                    "`--sources` goes with `--builtin`: packs sync --builtin OUT --sources DIR [PACK…]",
+                ));
             }
             let plan = plan.ok_or_else(|| {
                 villa::Error::invalid(
-                    "usage: packs sync --plan FILE [--out FILE] | --builtin OUT [PACK…]",
+                    "usage: packs sync --plan FILE [--out FILE] | --builtin OUT [--sources DIR] [PACK…]",
                 )
             })?;
             return Ok(PacksCommand::Sync { plan, out });
@@ -196,7 +213,11 @@ pub fn run(cmd: PacksCommand) -> i32 {
             others,
         } => (dir, builtin, others),
         PacksCommand::Sync { plan, out } => return sync(&plan, out.as_deref()),
-        PacksCommand::SyncBuiltin { out, packs } => return sync_builtin(&out, &packs),
+        PacksCommand::SyncBuiltin {
+            out,
+            packs,
+            sources,
+        } => return sync_builtin(&out, &packs, sources.as_deref()),
         PacksCommand::Install { packs } => return install(&runstav::paths::Env::process(), &packs),
         PacksCommand::Pin { repo, commit, src } => {
             return match skald::job::pin(&repo, &commit, &src) {
@@ -423,14 +444,14 @@ const HUB_PACKS: [&str; 11] = [
 /// is named) with the pack job, lays them out as `OUT/grammars/NAME/COMMIT/` and writes `OUT/drgnx.lock.eld`, a lock
 /// whose `:grammars` are what the hub's registry reads (`skald::registry`). The tests of every crate that parses
 /// code run against this; its key is the packs' pins (`test/packs/hub-grammars.sh`).
-fn sync_builtin(out: &Path, packs: &[String]) -> i32 {
+fn sync_builtin(out: &Path, packs: &[String], sources: Option<&Path>) -> i32 {
     let run = || -> villa::Result<()> {
         let names: Vec<String> = if packs.is_empty() {
             HUB_PACKS.iter().map(|s| (*s).to_owned()).collect()
         } else {
             packs.to_vec()
         };
-        let rows = build_builtin(&out.join("grammars"), &out.join("staging"), &names)?;
+        let rows = build_builtin(&out.join("grammars"), &out.join("staging"), &names, sources)?;
         let rows: Vec<String> = rows.into_iter().map(|(_, r)| r).collect();
         eitri::fs::write(
             out.join("drgnx.lock.eld"),
@@ -458,6 +479,7 @@ fn build_builtin(
     grammars: &Path,
     staging: &Path,
     names: &[String],
+    sources: Option<&Path>,
 ) -> villa::Result<Vec<(String, String)>> {
     let mut units: Vec<skald::job::Unit> = Vec::new();
     for n in names {
@@ -482,6 +504,7 @@ fn build_builtin(
     }
     let mut opts = skald::job::Options::new(staging.to_path_buf(), 14);
     opts.checker = Some(std::env::current_exe().map_err(|e| villa::Error::io(e.to_string()))?);
+    opts.sources = sources.map(Path::to_path_buf);
     let staged =
         skald::job::run(&units, &[], &opts).map_err(|e| villa::Error::internal(e.to_string()))?;
     let mut rows = Vec::new();
@@ -537,7 +560,7 @@ fn install(env: &runstav::paths::Env, packs: &[String]) -> i32 {
             packs.to_vec()
         };
         let staging = grammars.join(format!(".staging-{}", std::process::id()));
-        let rows = build_builtin(&grammars, &staging, &names)?;
+        let rows = build_builtin(&grammars, &staging, &names, None)?;
         let text = merged_lock(&old, &grammars, &rows, packs)?;
         std::fs::create_dir_all(&config)
             .map_err(|e| villa::Error::io(format!("{}: {e}", config.display())))?;
@@ -675,6 +698,34 @@ mod tests {
             })
         );
         assert!(parse(args(&["install", "--all"])).is_err());
+    }
+
+    /// [D] `sync --builtin OUT --sources DIR [PACK…]` reads the grammars' checkouts from DIR; without the flag it fetches
+    #[test]
+    fn sync_builtin_takes_a_sources_folder() {
+        assert_eq!(
+            parse(args(&[
+                "sync",
+                "--builtin",
+                "/o",
+                "--sources",
+                "/s",
+                "rust"
+            ])),
+            Ok(PacksCommand::SyncBuiltin {
+                out: "/o".into(),
+                packs: vec!["rust".into()],
+                sources: Some("/s".into())
+            })
+        );
+        assert_eq!(
+            parse(args(&["sync", "--builtin", "/o"])),
+            Ok(PacksCommand::SyncBuiltin {
+                out: "/o".into(),
+                packs: vec![],
+                sources: None
+            })
+        );
     }
 
     fn row(name: &str, commit: &str, sha: &str) -> (String, String) {

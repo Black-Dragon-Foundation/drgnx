@@ -247,18 +247,34 @@ impl Platform for LinuxPlatform {
             &self.features,
             &self.kvm_projects,
         );
-        let plan = super::artifacts::prepare(
+        // a `files` download is the runner's own command, with a proxy of its own: no container, no relay
+        let files = super::artifacts::files_job(
             &self.root,
+            &self.exe,
             dir,
             req.src,
             &meta.spec,
-            &meta.grant,
-            &super::artifacts::Attempt {
-                id: &format!("{id}.{}", meta.r.attempt),
-                pooled: req.pooled,
-            },
-            &ra0,
+            req.net_hosts,
         )?;
+        let plan = match &files {
+            Some(argv) => super::artifacts::Plan::Host {
+                argv: argv.clone(),
+                env: vec![],
+                cwd: None,
+            },
+            None => super::artifacts::prepare(
+                &self.root,
+                dir,
+                req.src,
+                &meta.spec,
+                &meta.grant,
+                &super::artifacts::Attempt {
+                    id: &format!("{id}.{}", meta.r.attempt),
+                    pooled: req.pooled,
+                },
+                &ra0,
+            )?,
+        };
         let image = match (&plan, req.image.clone()) {
             (super::artifacts::Plan::Host { .. }, i) => i.unwrap_or_default(),
             (_, Some(i)) => i,
@@ -299,7 +315,7 @@ impl Platform for LinuxPlatform {
                 },
             })
         };
-        let hub_allow = if req.net_hosts.is_empty() {
+        let hub_allow = if req.net_hosts.is_empty() || files.is_some() {
             None
         } else {
             let text = req.net_hosts.join("\n") + "\n";
@@ -828,6 +844,15 @@ impl Platform for LinuxPlatform {
         passed: bool,
     ) -> villa::Result<super::ArtifactEnd> {
         super::artifacts::done(&self.root, dir, spec, passed)
+    }
+
+    fn attempt_ended(
+        &self,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+        attempt: &str,
+    ) -> villa::Result<()> {
+        super::artifacts::attempt_ended(&self.root, dir, spec, attempt)
     }
 
     fn max_slots(&self) -> u32 {

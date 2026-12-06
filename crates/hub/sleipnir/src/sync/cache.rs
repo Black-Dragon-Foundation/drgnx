@@ -153,6 +153,52 @@ pub fn mounts_for(
     out
 }
 
+/// The caches of a job with a network (an entry with `hosts`): every one is `private`, whatever the pack said, so what
+/// a networked run reads or writes is its own and never another job's (no `shared` or `locked` cache carries what the
+/// network brought, or an attacker's bytes, to the next job).
+pub fn for_network(caches: Vec<SuiteCache>) -> Vec<SuiteCache> {
+    caches
+        .into_iter()
+        .map(|c| SuiteCache {
+            sharing: Sharing::Private,
+            ..c
+        })
+        .collect()
+}
+
+/// Removes the private caches of JOB's attempt (SUITE_CACHES, the job's, every one of them `private`): a networked
+/// job's caches are gone with it, never kept for another.
+pub fn remove_private(job: &CacheJob, suite_caches: &[SuiteCache]) -> villa::Result<()> {
+    let private: Vec<SuiteCache> = suite_caches
+        .iter()
+        .filter(|c| c.sharing == Sharing::Private)
+        .cloned()
+        .collect();
+    for m in mounts_for(job, &[], &private) {
+        match std::fs::remove_dir_all(&m.host) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(villa::Error::io(format!(
+                    "the private cache {}: {e}",
+                    m.host.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a fetch build of ROLE starts from a cache seed (what an earlier fetch of the project left): only where the
+/// pins are checked after it. A gate's fetch with no `pins` (HAS_PINS false), with `pinned = "none"` (PINNED_NONE) or of
+/// the `files` preset (FILES) has no seed, so nothing an author's fetch left reaches a gate's.
+pub fn fetch_seeded(role: Role, has_pins: bool, pinned_none: bool, files: bool) -> bool {
+    match role {
+        Role::Author => true,
+        Role::Gate => has_pins && !pinned_none && !files,
+    }
+}
+
 /// Each cache of MOUNTS (`mounts_for`'s for JOB and SUITE_CACHES, in that order after the target dir) in REG's
 /// register, used at NOW, with its declared budget: `cache:<path under the runner folder>`.
 pub fn register(
@@ -305,6 +351,52 @@ mod tests {
                 "{dir:?}"
             );
         }
+    }
+
+    // [D] tmpfs root: a networked job's caches are private (one folder of the attempt's own, empty at its start), and
+    // its folders are gone when the attempt ends; a shared cache of another job stays
+    #[test]
+    fn a_networked_stages_cache_is_empty_at_start_and_gone_at_end() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("runner");
+        let target = root.join("jobs/a.1/outputs");
+        let mut shared = caches();
+        shared.remove(1);
+        assert_eq!(shared[0].sharing, Sharing::Shared);
+        let nets = for_network(shared.clone());
+        assert!(
+            nets.iter().all(|c| c.sharing == Sharing::Private),
+            "{nets:?}"
+        );
+        let job = job(&root, JobTrust::Private, "a.1", &target);
+        let mounts = mounts_for(&job, &nets);
+        let host = &mounts.last().unwrap().host;
+        assert!(host.ends_with("cargo-home@a.1"), "{host:?}");
+        std::fs::create_dir_all(host).unwrap();
+        assert!(std::fs::read_dir(host).unwrap().next().is_none());
+        eitri::fs::write(host.join("pkg"), "x").unwrap();
+        // another job's shared cache, in the same project
+        let other = dir(&root, "drgnx", JobTrust::Private, Role::Gate, "cargo-home");
+        std::fs::create_dir_all(&other).unwrap();
+        remove_private(&job, &nets).unwrap();
+        assert!(!host.exists(), "the private cache outlived its attempt");
+        assert!(other.exists());
+    }
+
+    // [D] pure: a gate's fetch has a cache seed only where its pins are checked after it
+    #[test]
+    fn a_gate_fetch_without_pins_gets_no_seed() {
+        assert!(!fetch_seeded(Role::Gate, false, false, false), "no pins");
+        assert!(
+            !fetch_seeded(Role::Gate, true, true, false),
+            "pinned = none"
+        );
+        assert!(!fetch_seeded(Role::Gate, true, false, true), "files");
+        assert!(fetch_seeded(Role::Gate, true, false, false));
+        assert!(
+            fetch_seeded(Role::Author, false, true, true),
+            "an author's own run"
+        );
     }
 
     // [D] pure

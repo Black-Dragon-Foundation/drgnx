@@ -21,3 +21,14 @@ env = { ZIG_GLOBAL_CACHE_DIR = "{cache:zig-global}" }
 
 [results]
 parser = "exit"
+
+# The packages a build needs, offline (`deps = true`): `zig build --fetch` fills the global cache from `build.zig.zon`.
+# The hosts are the usual ones; a package from another host is one more `hosts` entry in the pack's own fetch.
+[fetch]
+shape = "cache"
+pins = ["build.zig", "build.zig.zon", "**/build.zig.zon"]
+hosts = ["github.com:443", "codeload.github.com:443"]
+steps = [["zig", "build", "--fetch", "--global-cache-dir", "{out}"]]
+use = { mode = "cow" }
+use-env = { ZIG_GLOBAL_CACHE_DIR = "{art}" }
+pinned = "zig"

@@ -9,7 +9,7 @@
 //! - **Keys.** [`key_inputs`] assembles an entry's [`forseti::KeyInputs`] from the frozen tree's listing, the resolved
 //!   entry, its toolchain digest, the keys it uses and the overlay's recipe files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::{ArtifactKey, KeyInputs, Role};
 use sleipnir::proto::ManifestEntry;
@@ -33,6 +33,19 @@ pub trait Source {
 pub struct Found {
     pub pack: JobPack,
     pub from_overlay: BTreeSet<String>,
+    /// An author's pack: the base commit's [`net_hash`] of each entry that has `hosts`, by name; a gate's is empty (its
+    /// pack is the base's). An author's networked entry that the base has not, or has changed, waits for the user.
+    pub base_net: BTreeMap<String, String>,
+}
+
+/// The identity of a networked entry NAME of PACK: the full SHA-256 (64 hex digits) of its resolved form (command or
+/// steps, `env`, toolchain, `hosts`, and the rest of what it says). None for an entry with no `hosts`.
+pub fn net_hash(pack: &JobPack, name: &str) -> Option<String> {
+    if pack.entry(name)?.hosts.is_empty() {
+        return None;
+    }
+    let canon = pack.resolve(name).ok()?;
+    Some(super::unitcache::entry_hash(&canon))
 }
 
 /// The pack for ROLE from SRC: none when the repo has no pack file (and no overlay).
@@ -51,6 +64,7 @@ pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
         (Some(pack), None) => Some(Found {
             pack,
             from_overlay: BTreeSet::new(),
+            base_net: BTreeMap::new(),
         }),
         (repo, Some(o)) => {
             let mut from_overlay: BTreeSet<String> = o
@@ -64,12 +78,27 @@ pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
                 None => o,
             };
             from_overlay.retain(|n| pack.entry(n).is_some());
-            Some(Found { pack, from_overlay })
+            Some(Found {
+                pack,
+                from_overlay,
+                base_net: BTreeMap::new(),
+            })
         }
     };
     let Some(mut found) = found else {
         return Ok(None);
     };
+    // an author's networked entries are compared with the base's: a base that cannot be read has none, so an author's
+    // networked entry then waits for the user (it fails closed)
+    if role == Role::Author
+        && let Some(gate) = discover(Role::Gate, src).ok().flatten()
+    {
+        for e in found.pack.stages.iter().chain(&found.pack.artifacts) {
+            if let Some(h) = net_hash(&gate.pack, &e.name) {
+                found.base_net.insert(e.name.clone(), h);
+            }
+        }
+    }
     for (name, text) in src.presets(role)? {
         let file = format!(".drgnx/presets/{name}.toml");
         let preset = vordr::preset::parse(&text, &file, &name).map_err(|errs| {
@@ -124,11 +153,14 @@ pub fn blobs_matching(
 }
 
 /// The key inputs of the entry NAME of FOUND: its tree files from LISTING, its resolved form, TOOLCHAIN's digest, the
-/// keys of the artifacts it USED, and the pack overlay files it reads (OVERLAY: the frozen manifest of the folder).
+/// keys of the artifacts it USED, and the pack overlay files it reads (OVERLAY: the frozen manifest of the folder). A
+/// fetch's tree files are its `pins` and `config` (a gate's, BASE given: the base's listing) and the paths of its `tree`
+/// (the paths, never their blobs).
 pub fn key_inputs(
     found: &Found,
     name: &str,
     listing: &[(String, String)],
+    base: Option<&[(String, String)]>,
     toolchain: &str,
     used: Vec<ArtifactKey>,
     overlay: &[ManifestEntry],
@@ -154,14 +186,31 @@ pub fn key_inputs(
     } else {
         vec![]
     };
+    let blobs = if entry.kind.as_deref() == Some("fetch") {
+        // a fetch's tree is its pins and its config, and the paths of its `tree` (never their contents); a gate's config
+        // is the base's
+        let mut v = blobs_matching(listing, &entry.pins, &[]);
+        v.extend(blobs_matching(base.unwrap_or(listing), &entry.config, &[]));
+        v.extend(
+            blobs_matching(listing, &entry.tree, &[])
+                .into_iter()
+                .map(|(p, _)| (p, String::new())),
+        );
+        v.sort();
+        v.dedup();
+        v
+    } else {
+        blobs_matching(listing, &entry.inputs, &entry.key_ignore)
+    };
     Ok(KeyInputs {
         entry: found.pack.resolve(name)?,
         toolchain: toolchain.to_string(),
-        blobs: blobs_matching(listing, &entry.inputs, &entry.key_ignore),
+        blobs,
         overlay: vec![],
         used,
         inputs: vec![],
         recipe_files,
+        period: 0,
     })
 }
 
@@ -323,10 +372,107 @@ image = "registry.example/fedora:45@sha256:{D}"
             }]
         };
         let key = |o: &[ManifestEntry]| {
-            forseti::artifact_key(&key_inputs(&found, "build", &[], "d", vec![], o).unwrap())
+            forseti::artifact_key(&key_inputs(&found, "build", &[], None, "d", vec![], o).unwrap())
         };
         assert_ne!(key(&file(1)), key(&file(2)));
         assert_ne!(key(&file(1)), key(&[]));
+    }
+
+    /// A pack with the fetch artifact `pull`: pins, a tree path and a config file.
+    fn fetch_pack() -> String {
+        format!(
+            r#"jobs = 1
+project = "p"
+
+[toolchains.gcc]
+image = "registry.example/fedora:45@sha256:{D}"
+
+[[artifact]]
+name = "pull"
+kind = "fetch"
+toolchain = "gcc"
+hosts = ["crates.io:443"]
+pins = ["Cargo.lock"]
+tree = ["src/lib.rs"]
+config = [".cargo/config.toml"]
+steps = [["get"]]
+"#
+        )
+    }
+
+    fn fetch_key(listing: &[(&str, &str)], base: Option<&[(&str, &str)]>) -> forseti::ArtifactKey {
+        let own = |l: &[(&str, &str)]| -> Vec<(String, String)> {
+            l.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        let src = Fixed {
+            tree: Some(fetch_pack()),
+            base: None,
+            overlay: None,
+        };
+        let found = discover(Role::Author, &src).unwrap().unwrap();
+        let base = base.map(own);
+        forseti::artifact_key(
+            &key_inputs(
+                &found,
+                "pull",
+                &own(listing),
+                base.as_deref(),
+                "d",
+                vec![],
+                &[],
+            )
+            .unwrap(),
+        )
+    }
+
+    // [D] pure: an edit under a `tree` path keeps a fetch's key (the paths are in it, never the contents), and an edit
+    // of a pin or of a `config` file changes it
+    #[test]
+    fn an_edit_under_a_tree_path_keeps_the_fetch_key() {
+        let files = |lib: &'static str, lock: &'static str, cfg: &'static str| {
+            vec![
+                ("src/lib.rs", lib),
+                ("Cargo.lock", lock),
+                (".cargo/config.toml", cfg),
+                ("README.md", "r"),
+            ]
+        };
+        let base = fetch_key(&files("l1", "k1", "c1"), None);
+        assert_eq!(base, fetch_key(&files("l2", "k1", "c1"), None));
+        assert_ne!(base, fetch_key(&files("l1", "k2", "c1"), None));
+        assert_ne!(base, fetch_key(&files("l1", "k1", "c2"), None));
+        let mut no_lib = files("l1", "k1", "c1");
+        no_lib.remove(0);
+        assert_ne!(base, fetch_key(&no_lib, None), "the path is in the key");
+    }
+
+    // [D] pure: a gate's fetch key reads `config` from the base: the branch's own change of it is not in the key
+    #[test]
+    fn a_gates_fetch_key_reads_the_base_config() {
+        let branch = [("Cargo.lock", "k"), (".cargo/config.toml", "c-branch")];
+        let base = [("Cargo.lock", "k0"), (".cargo/config.toml", "c-base")];
+        let as_author = [("Cargo.lock", "k"), (".cargo/config.toml", "c-base")];
+        assert_eq!(
+            fetch_key(&branch, Some(&base)),
+            fetch_key(&as_author, None),
+            "the pins are the branch's, the config is the base's"
+        );
+        assert_ne!(
+            fetch_key(&branch, Some(&base)),
+            fetch_key(
+                &[("Cargo.lock", "k9"), (".cargo/config.toml", "c-base")],
+                None
+            ),
+            "a pin is in the key"
+        );
+        let lacking = [("Cargo.lock", "k0")];
+        let no_config = [("Cargo.lock", "k")];
+        assert_eq!(
+            fetch_key(&branch, Some(&lacking)),
+            fetch_key(&no_config, None)
+        );
     }
 
     // [D] pure: the entry's inputs pick the tree's files; key-ignore drops some

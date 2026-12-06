@@ -29,7 +29,7 @@ use crate::sync::register::Register;
 pub const DIR: &str = "artifacts";
 
 /// The kinds a store keeps.
-pub const KINDS: [&str; 2] = ["image", "command"];
+pub const KINDS: [&str; 3] = ["image", "command", "fetch"];
 
 /// The artifacts of the runner folder ROOT.
 #[derive(Clone, Debug)]
@@ -343,12 +343,30 @@ mod tests {
         assert_eq!(store.path("p", Role::Author, "command", &k), None);
         assert_eq!(store.path("q", Role::Gate, "command", &k), None);
         // the names are checked
-        assert!(store.begin("p", Role::Gate, "fetch", &k).is_err());
+        assert!(store.begin("p", Role::Gate, "frobnicate", &k).is_err());
         assert!(
             store
                 .begin("p", Role::Gate, "image", &ArtifactKey("../x".into()))
                 .is_err()
         );
+    }
+
+    // [D] tmpfs root: a fetch is a kind of its own; a committed fetch is not found as a command (or an image) of its key
+    #[test]
+    fn a_fetch_is_a_store_kind_a_command_lookup_does_not_find() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::at(t.path());
+        let k = key('f');
+        let part = store
+            .begin("p", Role::Gate, "fetch", &k)
+            .unwrap()
+            .part()
+            .unwrap();
+        let mut reg = Register::open(t.path()).unwrap();
+        let at = part.commit(&mut reg, 5).unwrap();
+        assert_eq!(store.path("p", Role::Gate, "fetch", &k), Some(at));
+        assert_eq!(store.path("p", Role::Gate, "command", &k), None);
+        assert_eq!(store.path("p", Role::Gate, "image", &k), None);
     }
 
     // [D] tmpfs root

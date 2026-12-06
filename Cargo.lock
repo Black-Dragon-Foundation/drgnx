@@ -7494,6 +7494,7 @@ name = "sleipnir"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "bifrost",
  "draugr",
  "eitri",
  "ferja",

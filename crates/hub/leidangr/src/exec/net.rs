@@ -39,6 +39,16 @@ fn setup(message: impl Into<String>) -> Refusal {
 
 pub use ferja::owner::{end_reason, exit_meaning};
 
+/// The hosts a job's runner proxy gets (`start.net_hosts`). A pack job (PACK) gets exactly its entry's `hosts`
+/// (its derived `hosts`, the base pack's for a gate), never a grant. Any other job keeps its container's grant hosts
+/// (GRANT).
+pub fn hosts_for(pack: Option<&crate::runners::check::PackJob>, grant: Vec<String>) -> Vec<String> {
+    match pack {
+        Some(p) => p.derived.hosts.clone(),
+        None => grant,
+    }
+}
+
 /// The job's proxy: the allow-list ALLOW and the pins PINS under the job policy on WEB (`host.drgnx.internal:PORT`
 /// by its `browser.private` grants and the never-set, everything else by the list), and at most twice the relay's
 /// streams open at once (S4's backstop; the sidecar holds the 65th connection until one closes).
@@ -437,6 +447,28 @@ mod tests {
         let c = proxy_config(vec![], &[], job_web(None));
         assert_eq!(c.max_conns, 128);
         assert!(matches!(c.policy, gleipnir::net::proxy::Policy::Job(_)));
+    }
+
+    /// [D] pure: a pack job's `net_hosts` are its entry's `hosts`, and a stage with none gets none, even when its
+    /// container has a grant
+    #[test]
+    fn a_pack_jobs_net_hosts_survive_submit() {
+        let declared = vec!["crates.io:443".to_string(), "*.crates.io:443".to_string()];
+        let mut pack = crate::runners::check::PackJob::default();
+        pack.derived.hosts = declared.clone();
+        assert_eq!(
+            hosts_for(Some(&pack), vec!["other.example:443".into()]),
+            declared
+        );
+        pack.derived.hosts = vec![];
+        assert!(hosts_for(Some(&pack), vec!["other.example:443".into()]).is_empty());
+    }
+
+    /// [D] pure: an agent's container job (no pack) keeps the hosts its grant reaches
+    #[test]
+    fn an_agent_container_job_keeps_its_grant_hosts() {
+        let grant = vec!["docs.rs:443".to_string()];
+        assert_eq!(hosts_for(None, grant.clone()), grant);
     }
 
     #[test]

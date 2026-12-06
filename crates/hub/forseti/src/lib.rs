@@ -40,7 +40,7 @@ mod testkit;
 pub use admit::{Budget, admit, budget, head_protection, jobs_for, oom_rerun, size};
 pub use artifact::{
     ArtifactBuild, ArtifactKey, Canon, ImageBuild, Keep, KeyInputs, SCHEDULING_ONLY, artifact_key,
-    image_allowed, image_entry_ok, toolchain_identity,
+    image_allowed, image_entry_ok, period_index, period_of, toolchain_identity,
 };
 pub use caches::{CacheSpec, Sharing};
 pub use dialect::{Dialect, DialectSpec};

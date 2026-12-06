@@ -20,6 +20,7 @@
 //! No clock, no threads, no files: `serde`, `toml_edit` (the pack's text) and `forseti`'s pure types only.
 
 pub mod batch;
+mod deps;
 pub mod evidence;
 pub mod facts;
 pub mod gates;

@@ -297,6 +297,7 @@ impl Link {
             image: Some(image.into()),
             env: vec![],
             net_hosts: vec![],
+            net: vec![],
             pins: vec![],
             parser: "exit".into(),
         });

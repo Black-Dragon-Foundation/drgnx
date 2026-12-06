@@ -75,8 +75,11 @@ const STAGE_ONLY: &[&str] = &[
     "key-paths",
     "wall-min",
     "tools",
+    "deps",
 ];
-const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain", "path"];
+const ARTIFACT_ONLY: &[&str] = &[
+    "kind", "keep", "retain", "path", "pins", "config", "tree", "refresh", "pinned",
+];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib"];
 const EXPECT: &[&str] = &["min-ran", "max-skipped"];
@@ -154,6 +157,8 @@ pub struct CacheDef {
 pub struct Use {
     pub artifact: String,
     pub how: String,
+    /// Where under the job's tree the artifact is mounted (`at`); none: its own place.
+    pub at: Option<String>,
 }
 
 /// A stage or an artifact: the typed fields the hub reads, and the whole entry as data under TOML's names (`raw`).
@@ -179,6 +184,14 @@ pub struct Entry {
     pub split: Option<String>,
     pub parser: Option<String>,
     pub select: Option<String>,
+    /// `hosts` (`host:port`): the network a stage or a fetch artifact gets; none: no network.
+    pub hosts: Vec<String>,
+    /// A fetch artifact's `pins`, `config` and `tree` (globs) and its `refresh` and `pinned` words.
+    pub pins: Vec<String>,
+    pub config: Vec<String>,
+    pub tree: Vec<String>,
+    pub refresh: Option<String>,
+    pub pinned: Option<String>,
     /// The entry as the file wrote it.
     pub raw: Canon,
     /// The line it starts on.
@@ -319,6 +332,26 @@ pub(crate) fn strings(cx: &mut Cx, item: &Item, what: &str) -> Vec<String> {
             vec![]
         }
     }
+}
+
+/// A table of NAME = "value" whose values are not checked for placeholders: a preset's `use-env`, where a bare `{art}`
+/// is the fetch artifact's folder, which `deps` replaces with `{art:deps-PRESET}` in the stage.
+pub(crate) fn env_values(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, String)> {
+    let Some(t) = item.as_table_like() else {
+        cx.err(
+            item.span(),
+            format!("`{what}` is a table of NAME = \"value\""),
+        );
+        return vec![];
+    };
+    let mut out = vec![];
+    for (k, v) in t.iter() {
+        match v.as_str() {
+            Some(s) => out.push((k.to_string(), s.to_string())),
+            None => cx.err(v.span(), format!("`{what}.{k}` is a string")),
+        }
+    }
+    out
 }
 
 pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, String)> {
@@ -520,6 +553,12 @@ fn entry(
                     | "kind"
                     | "keep"
                     | "retain"
+                    | "pins"
+                    | "config"
+                    | "tree"
+                    | "refresh"
+                    | "pinned"
+                    | "deps"
             )
         })
         .collect();
@@ -530,7 +569,7 @@ fn entry(
         return None;
     };
     let name = name.to_string();
-    // reserved values: flaky other than hold, recheck other than 0, kind fetch, a parser ktap, os macos
+    // reserved values: flaky other than hold, recheck other than 0, a parser ktap, os macos
     if let Some(v) = t.get("flaky").and_then(str_of)
         && v == "hold"
     {
@@ -546,18 +585,17 @@ fn entry(
     let kind = t.get("kind").and_then(str_of).map(String::from);
     if let Some(k) = &kind {
         match k.as_str() {
-            "command" | "image" => {}
-            "fetch" => cx.err(line_of("kind", t), format!("`kind = \"fetch\"` {LATER}")),
+            "command" | "image" | "fetch" => {}
             other => cx.err(
                 line_of("kind", t),
-                format!("unknown artifact kind `{other}` (command or image)"),
+                format!("unknown artifact kind `{other}` (command, image or fetch)"),
             ),
         }
     }
     if artifact && kind.is_none() {
         cx.err(
             span.clone(),
-            format!("the artifact `{name}` needs a `kind` (command or image)"),
+            format!("the artifact `{name}` needs a `kind` (command, image or fetch)"),
         );
     }
     let parser = t.get("parser").and_then(str_of).map(String::from);
@@ -697,9 +735,16 @@ fn entry(
         split: t.get("split").and_then(str_of).map(String::from),
         parser,
         select,
+        hosts: list(cx, "hosts"),
+        pins: list(cx, "pins"),
+        config: list(cx, "config"),
+        tree: list(cx, "tree"),
+        refresh: t.get("refresh").and_then(str_of).map(String::from),
+        pinned: t.get("pinned").and_then(str_of).map(String::from),
         raw: like_canon(cx, t),
         line: cx.line(span),
     };
+    networked_checks(cx, t, &e, artifact);
     if e.host && e.toolchain.is_some() {
         cx.err(
             line_of("host", t),
@@ -723,6 +768,101 @@ fn entry(
         );
     }
     Some(e)
+}
+
+/// The rules of the network: `hosts` is for a stage and a fetch artifact; the fetch fields are for a fetch artifact; a
+/// networked entry (hosts, or a fetch) holds no key, is not `host = true` and takes no `features`; a fetch has `hosts`
+/// unless its preset is `files`; a data fetch that no pin fixes needs a `refresh`.
+fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
+    let line_of = |k: &str| t.get_key_value(k).and_then(|(key, _)| key.span());
+    let fetch = e.kind.as_deref() == Some("fetch");
+    if artifact && !fetch && t.get("hosts").is_some() {
+        cx.err(
+            line_of("hosts"),
+            "only a stage or a fetch artifact may declare `hosts`",
+        );
+    }
+    for k in ["pins", "config", "tree", "refresh", "pinned"] {
+        if !fetch && t.get(k).is_some() {
+            cx.err(line_of(k), format!("only a fetch artifact has `{k}`"));
+        }
+    }
+    if let Some(v) = &e.pinned
+        && v != "none"
+    {
+        cx.err(
+            line_of("pinned"),
+            format!("`pinned` is \"none\" (no pin fixes the data), not `{v}`"),
+        );
+    }
+    if let Some(r) = &e.refresh
+        && let Err(why) = forseti::period_of(r)
+    {
+        cx.err(line_of("refresh"), why.to_string());
+    }
+    if e.pinned.as_deref() == Some("none") && e.refresh.is_none() {
+        cx.err(
+            line_of("pinned"),
+            "`pinned = \"none\"` needs a `refresh` (`24h`, `7d`): what no pin fixes is fetched again each period",
+        );
+    }
+    if fetch && e.hosts.is_empty() && e.preset.as_deref() != Some("files") {
+        cx.err(
+            line_of("kind"),
+            "a fetch artifact needs `hosts` (the network it gets), unless its preset is `files`",
+        );
+    }
+    if fetch {
+        // the one fetch with no steps is the `files` download, which the runner itself does
+        let files = e.preset.as_deref() == Some("files");
+        let steps = t.get("steps").is_some();
+        if files && steps {
+            cx.errs.push(LintError {
+                file: cx.file.to_string(),
+                line: e.line,
+                msg: "a fetch of the preset `files` has no `steps`: the runner downloads its list itself".into(),
+            });
+        }
+        if !files && !steps {
+            cx.errs.push(LintError {
+                file: cx.file.to_string(),
+                line: e.line,
+                msg: "a fetch artifact needs `steps`, unless its preset is `files`".into(),
+            });
+        }
+    }
+    if e.hosts.is_empty() && !fetch {
+        return;
+    }
+    if e.host {
+        cx.err(
+            line_of("host"),
+            "a networked entry runs in a container: `host = true` is refused",
+        );
+    }
+    if t.get("features").is_some() {
+        cx.err(
+            line_of("features"),
+            "a networked entry takes no `features` (a device or a service of the host)",
+        );
+    }
+    for k in ["run", "steps", "dir", "env"] {
+        if let Some(v) = t.get(k) {
+            let mut all = vec![];
+            collect_strings(v, &mut all);
+            if let Some(tbl) = v.as_table_like() {
+                for (_, x) in tbl.iter() {
+                    collect_strings(x, &mut all);
+                }
+            }
+            if all.iter().any(|s| s.contains("{key:")) {
+                cx.err(
+                    line_of(k),
+                    format!("a networked entry holds no key: `{{key:NAME}}` in `{k}` is refused"),
+                );
+            }
+        }
+    }
 }
 
 fn collect_strings(item: &Item, out: &mut Vec<String>) {
@@ -749,22 +889,34 @@ fn uses_of(cx: &mut Cx, item: &Item) -> Vec<Use> {
     };
     let mut out = vec![];
     for v in arr.iter() {
-        let (artifact, how) = match v {
-            Value::String(s) => (Some(s.value().as_str()), Some("ro")),
+        let (artifact, how, at) = match v {
+            Value::String(s) => (Some(s.value().as_str()), Some("ro"), None),
             Value::InlineTable(t) => (
                 t.get("artifact").and_then(|a| a.as_str()),
                 Some(t.get("use").and_then(|a| a.as_str()).unwrap_or("ro")),
+                t.get("at").and_then(|a| a.as_str()),
             ),
-            _ => (None, None),
+            _ => (None, None, None),
         };
+        if let Some(at) = at
+            && (at.is_empty()
+                || at.starts_with('/')
+                || at.split('/').any(|s| s.is_empty() || s == ".."))
+        {
+            cx.err(
+                v.span(),
+                format!("`at` is a relative path under the job's tree, not `{at}`"),
+            );
+        }
         match (artifact, how) {
-            (Some(a), Some(h @ ("ro" | "seed" | "image" | "toolchain"))) => out.push(Use {
+            (Some(a), Some(h @ ("ro" | "seed" | "image" | "toolchain" | "cow"))) => out.push(Use {
                 artifact: a.to_string(),
                 how: h.to_string(),
+                at: at.map(String::from),
             }),
             (Some(_), Some(h)) => cx.err(
                 v.span(),
-                format!("`use` is ro, seed, image or toolchain, not `{h}`"),
+                format!("`use` is ro, seed, image, toolchain or cow, not `{h}`"),
             ),
             _ => cx.err(v.span(), "a use is { artifact = \"NAME\", use = \"ro\" }"),
         }
@@ -842,8 +994,8 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         }
         out
     };
-    let stages = read(&mut cx, "stage", false);
-    let artifacts = read(&mut cx, "artifact", true);
+    let mut stages = read(&mut cx, "stage", false);
+    let mut artifacts = read(&mut cx, "artifact", true);
     let mut seen: Vec<&str> = vec![];
     for e in stages.iter().chain(&artifacts) {
         if seen.contains(&e.name.as_str()) {
@@ -855,6 +1007,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         }
         seen.push(&e.name);
     }
+    crate::deps::expand(&mut cx, &mut stages, &mut artifacts);
     let mut pipelines = vec![];
     if let Some(p) = root.get("pipelines").and_then(|t| t.as_table_like()) {
         for (n, it) in p.iter() {
@@ -1322,7 +1475,8 @@ check = ["unit", "fuzz-smoke"]
             unit.uses,
             [Use {
                 artifact: "build".into(),
-                how: "ro".into()
+                how: "ro".into(),
+                at: None,
             }]
         );
         assert_eq!(p.pipelines[0].stages, ["unit", "fuzz-smoke"]);
@@ -1398,8 +1552,6 @@ check = ["unit", "fuzz-smoke"]
             );
         }
         let e = refused(&hello_c().replace("parser = \"tap\"", "parser = \"ktap\""));
-        assert!(e[0].msg.contains("not built yet"), "{e:?}");
-        let e = refused(&hello_c().replace("kind = \"command\"", "kind = \"fetch\""));
         assert!(e[0].msg.contains("not built yet"), "{e:?}");
         let top = refused(&format!("{}\n[matrices]\narch = [\"x\"]\n", hello_c()));
         assert!(
@@ -1516,6 +1668,7 @@ run = ["true"]
                 used: vec![],
                 inputs: vec![],
                 recipe_files: vec![],
+                period: 0,
             })
         };
         assert_eq!(key(&text), key(&text.replace("io-heavy", "light")));
@@ -1673,6 +1826,114 @@ max-age = { everything = "24h" }
         assert!(e[0].msg.contains("`tmp` is \"disk\""), "{e:?}");
     }
 
+    /// A pack with a fetch artifact `pull` (extra lines EXTRA) and a stage `online` with `hosts`.
+    fn networked(extra: &str) -> String {
+        hello_c()
+            + &format!(
+                "\n[[artifact]]\nname = \"pull\"\nkind = \"fetch\"\ntoolchain = \"gcc\"\n{extra}\nsteps = [[\"get\"]]\n"
+            )
+    }
+
+    /// [D] pure: a stage and a fetch artifact read their `hosts`, `pins`, `config`, `tree`, `refresh` and `pinned`,
+    /// and a use reads `cow` and `at`
+    #[test]
+    fn a_networked_stage_and_a_fetch_parse_with_their_hosts() {
+        let text = networked(
+            "hosts = [\"crates.io:443\", \"*.crates.io:443\"]\npins = [\"Cargo.lock\"]\nconfig = [\".cargo/config.toml\"]\ntree = [\"src/lib.rs\"]\nrefresh = \"24h\"\npinned = \"none\"",
+        ) + "\n[[stage]]\nname = \"online\"\ntoolchain = \"gcc\"\nhosts = [\"example.org:443\"]\nrun = [\"x\"]\nuses = [{ artifact = \"pull\", use = \"cow\", at = \"vendor\" }]\n";
+        let p = load(&text, FILE).unwrap();
+        let pull = p.entry("pull").unwrap();
+        assert_eq!(pull.hosts, ["crates.io:443", "*.crates.io:443"]);
+        assert_eq!(pull.pins, ["Cargo.lock"]);
+        assert_eq!(pull.config, [".cargo/config.toml"]);
+        assert_eq!(pull.tree, ["src/lib.rs"]);
+        assert_eq!(pull.refresh.as_deref(), Some("24h"));
+        assert_eq!(pull.pinned.as_deref(), Some("none"));
+        let online = p.entry("online").unwrap();
+        assert_eq!(online.hosts, ["example.org:443"]);
+        assert_eq!(
+            online.uses,
+            [Use {
+                artifact: "pull".into(),
+                how: "cow".into(),
+                at: Some("vendor".into())
+            }]
+        );
+    }
+
+    /// [D] pure: a fetch with no `hosts` is refused unless its preset is `files`
+    #[test]
+    fn a_fetch_without_hosts_is_refused_unless_files() {
+        let e = refused(&networked(""));
+        assert!(
+            e.iter().any(|e| e.msg.contains("hosts")),
+            "a fetch without hosts: {e:?}"
+        );
+        let ok = refused(&networked("preset = \"files\"").replace("steps = [[\"get\"]]\n", ""));
+        assert!(ok.is_empty(), "{ok:?}");
+        // the one fetch with no steps is `files`, and `files` has none
+        let both = refused(&networked("preset = \"files\""));
+        assert!(
+            both.iter().any(|e| e.msg.contains("no `steps`")),
+            "{both:?}"
+        );
+        let neither =
+            refused(&networked("hosts = [\"a.example:443\"]").replace("steps = [[\"get\"]]\n", ""));
+        assert!(
+            neither.iter().any(|e| e.msg.contains("needs `steps`")),
+            "{neither:?}"
+        );
+    }
+
+    /// [D] pure: an entry with hosts or of kind fetch holds no key, no `host = true` and no `features`; each refusal
+    /// names its line
+    #[test]
+    fn hosts_with_keys_or_host_or_features_is_refused() {
+        for (bad, word) in [
+            ("env = { T = \"{key:token}\" }", "key"),
+            ("host = true", "host"),
+            ("features = [\"udmabuf\"]", "features"),
+        ] {
+            let text = networked(&format!("hosts = [\"crates.io:443\"]\n{bad}"));
+            let e = refused(&text);
+            let line = text.lines().position(|l| l.starts_with(bad)).unwrap() as u32 + 1;
+            assert!(
+                e.iter().any(|e| e.line == line
+                    && e.msg.contains("a networked entry")
+                    && e.msg.contains(word)),
+                "{bad}: {e:?}"
+            );
+        }
+    }
+
+    /// [D] pure: only a stage and a fetch artifact may declare `hosts`
+    #[test]
+    fn hosts_on_a_command_or_image_artifact_is_refused() {
+        let text = hello_c().replace(
+            "kind = \"command\"",
+            "kind = \"command\"\nhosts = [\"crates.io:443\"]",
+        );
+        let e = refused(&text);
+        let line = text.lines().position(|l| l.starts_with("hosts")).unwrap() as u32 + 1;
+        assert!(
+            e.iter()
+                .any(|e| e.line == line && e.msg.contains("only a stage or a fetch artifact")),
+            "{e:?}"
+        );
+    }
+
+    /// [D] pure: `pinned = "none"` (or a fetch with no pins that is not `files`) without a `refresh` is a finding
+    #[test]
+    fn pinned_none_without_refresh_is_a_lint_finding() {
+        let none = networked("hosts = [\"crates.io:443\"]\npinned = \"none\"");
+        let e = refused(&none);
+        assert!(e.iter().any(|e| e.msg.contains("refresh")), "{e:?}");
+        let with = networked("hosts = [\"crates.io:443\"]\npinned = \"none\"\nrefresh = \"7d\"");
+        assert!(refused(&with).is_empty());
+        let pinned = networked("hosts = [\"crates.io:443\"]\npins = [\"Cargo.lock\"]");
+        assert!(refused(&pinned).is_empty());
+    }
+
     /// [D] pure: every field a table takes is in `FIELDS`, the list the key's property row walks
     #[test]
     fn the_allowed_keys_are_in_the_fields_list() {
@@ -1683,6 +1944,143 @@ max-age = { everything = "24h" }
             .chain(CACHE)
         {
             assert!(FIELDS.contains(k), "{k} is accepted but not in FIELDS");
+        }
+    }
+
+    /// The pack `hello_c` with stages EXTRA (TOML), each on the `gcc` toolchain.
+    fn with_stages(extra: &str) -> String {
+        hello_c() + extra
+    }
+
+    fn field<'a>(c: &'a Canon, key: &str) -> Option<&'a Canon> {
+        match c {
+            Canon::Plist(kv) => kv.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn strs_of(c: Option<&Canon>) -> Vec<String> {
+        match c {
+            Some(Canon::List(l)) => l
+                .iter()
+                .filter_map(|x| match x {
+                    Canon::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    /// [D] pure: `deps = true` makes the fetch artifact `deps-<preset>` from the preset's `[fetch]` table, once for all
+    /// the preset's stages; each stage uses it as the table says, with its `use-env` and its `prepare` before `run`
+    #[test]
+    fn deps_true_makes_one_artifact_per_preset_shared_by_its_stages() {
+        let text = with_stages(
+            "\n[[stage]]\nname = \"ta\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nrun = [\"cargo\", \"test\"]\n\
+             \n[[stage]]\nname = \"tb\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nrun = [\"cargo\", \"build\"]\n",
+        );
+        let p = load(&text, FILE).unwrap();
+        let fetches: Vec<_> = p
+            .artifacts
+            .iter()
+            .filter(|a| a.name == "deps-cargo")
+            .collect();
+        assert_eq!(fetches.len(), 1, "one artifact for both stages");
+        let f = fetches[0];
+        assert_eq!(f.kind.as_deref(), Some("fetch"));
+        assert_eq!(f.preset.as_deref(), Some("cargo"));
+        assert_eq!(f.toolchain.as_deref(), Some("gcc"));
+        assert_eq!(f.hosts, ["index.crates.io:443", "static.crates.io:443"]);
+        assert!(f.pins.contains(&"Cargo.lock".to_string()), "{:?}", f.pins);
+        assert!(
+            field(&f.raw, "steps").is_some(),
+            "the steps are the entry's"
+        );
+        for name in ["ta", "tb"] {
+            let s = p.entry(name).unwrap();
+            assert_eq!(
+                s.uses,
+                [Use {
+                    artifact: "deps-cargo".into(),
+                    how: "cow".into(),
+                    at: None
+                }],
+                "{name}"
+            );
+            let env = field(&s.raw, "env").unwrap_or_else(|| panic!("{name} has no env"));
+            assert_eq!(
+                field(env, "CARGO_NET_OFFLINE"),
+                Some(&Canon::Str("true".into())),
+                "{name}"
+            );
+            assert_eq!(
+                field(env, "CARGO_HOME"),
+                Some(&Canon::Str("{art:deps-cargo}".into())),
+                "{name}"
+            );
+            let run = strs_of(field(&s.raw, "run"));
+            assert_eq!(&run[..2], ["sh", "-c"], "{name}: prepare runs before run");
+            assert_eq!(&run[run.len() - 2..], ["cargo", name_cmd(name)], "{name}");
+            assert!(
+                field(&s.raw, "deps").is_none(),
+                "{name}: deps is expanded away"
+            );
+        }
+    }
+
+    fn name_cmd(stage: &str) -> &'static str {
+        if stage == "ta" { "test" } else { "build" }
+    }
+
+    /// [D] pure: `deps = { pins = [...] }` replaces the preset's `pins`
+    #[test]
+    fn deps_pins_override_the_presets_pins() {
+        let text = with_stages(
+            "\n[[stage]]\nname = \"ta\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = { pins = [\"web/Cargo.toml\", \"web/Cargo.lock\"] }\nrun = [\"cargo\", \"test\"]\n",
+        );
+        let p = load(&text, FILE).unwrap();
+        assert_eq!(
+            p.entry("deps-cargo").unwrap().pins,
+            ["web/Cargo.toml", "web/Cargo.lock"]
+        );
+    }
+
+    /// [D] pure: two stages of one preset that ask for different pins, or other toolchains, are refused: one fetch
+    /// artifact per preset
+    #[test]
+    fn stages_of_one_preset_that_disagree_on_deps_are_refused() {
+        let text = with_stages(
+            "\n[[stage]]\nname = \"ta\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = { pins = [\"a\"] }\nrun = [\"x\"]\n\
+             \n[[stage]]\nname = \"tb\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nrun = [\"x\"]\n",
+        );
+        let e = refused(&text);
+        assert!(
+            e.iter()
+                .any(|e| e.msg.contains("deps-cargo") && e.msg.contains("pins")),
+            "{e:?}"
+        );
+    }
+
+    /// [D] pure: `deps` on a stage whose preset has no `[fetch]` table, or that names no preset, or that has no `run`
+    /// for the preset's `prepare` to go before, is refused at the stage's line
+    #[test]
+    fn a_preset_without_fetch_refuses_deps() {
+        for (stage, word) in [
+            ("preset = \"plain\"\ndeps = true\nrun = [\"x\"]", "[fetch]"),
+            ("deps = true\nrun = [\"x\"]", "preset"),
+            ("preset = \"npm\"\ndeps = true", "run"),
+            ("preset = \"cargo\"\ndeps = 3\nrun = [\"x\"]", "deps"),
+        ] {
+            let text = with_stages(&format!(
+                "\n[[stage]]\nname = \"ta\"\ntoolchain = \"gcc\"\n{stage}\n"
+            ));
+            let e = refused(&text);
+            let line = text.lines().position(|l| l == "name = \"ta\"").unwrap() as u32;
+            assert!(
+                e.iter().any(|e| e.msg.contains(word) && e.line >= line),
+                "{stage}: {e:?}"
+            );
         }
     }
 }

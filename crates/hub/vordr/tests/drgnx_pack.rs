@@ -131,6 +131,109 @@ fn every_drgnx_check_stage_has_a_stage() {
     );
 }
 
+/// [D] pure (pack fetch Task 11): the stages that build read their crates from one `deps-cargo` fetch (made by `deps = true`,
+/// one for all of them), the advisory data and the models are fetches too, and no stage but `fmt` keeps cargo's registry
+/// cache.
+#[test]
+fn drgnx_fetches_its_crates_advisory_data_models_and_grammar_sources() {
+    let p = pack();
+    let fetch = p.entry("deps-cargo").expect("deps = true makes deps-cargo");
+    assert_eq!(fetch.kind.as_deref(), Some("fetch"));
+    assert_eq!(fetch.toolchain.as_deref(), Some("ci-rust"));
+    assert!(fetch.hosts.iter().any(|h| h == "index.crates.io:443"));
+    for name in [
+        "clippy",
+        "build",
+        "nextest",
+        "doctest",
+        "deny",
+        "xtask",
+        "measure",
+        "conformance",
+    ] {
+        let s = p.entry(name).unwrap();
+        assert!(
+            s.uses.iter().any(|u| u.artifact == "deps-cargo"),
+            "{name} does not use deps-cargo"
+        );
+        assert!(
+            !s.caches.iter().any(|c| c == "cargo-home"),
+            "{name} keeps the registry cache"
+        );
+        assert!(s.hosts.is_empty(), "{name} has a network");
+    }
+    assert!(
+        p.entry("fmt")
+            .unwrap()
+            .caches
+            .iter()
+            .any(|c| c == "cargo-home")
+    );
+    // the models are a `files` fetch of the list the hrafn-embed test keeps equal to its table
+    let models = p.entry("test-models").unwrap();
+    assert_eq!(models.kind.as_deref(), Some("fetch"));
+    assert_eq!(models.preset.as_deref(), Some("files"));
+    assert_eq!(models.pins, [".github/ci/models.files"]);
+    // the advisory data is fresh for the day the gate counts a `deny` record
+    let deny = p.entry("deny-data").unwrap();
+    assert_eq!(deny.pinned.as_deref(), Some("none"));
+    assert_eq!(deny.refresh.as_deref(), Some("24h"));
+    // no entry that reaches a network is a stage
+    for s in &p.stages {
+        assert!(s.hosts.is_empty(), "stage {} has a network", s.name);
+    }
+    // the grammars are built from the fetched sources
+    let g = p.entry("hub-grammars").unwrap();
+    for a in ["grammar-sources", "deps-cargo"] {
+        assert!(g.uses.iter().any(|u| u.artifact == a), "hub-grammars: {a}");
+    }
+}
+
+/// [D] pure (pack fetch Task 11): `.gitlinks` is the `:name`, `:repo` and `:commit` of every grammar of the built-in packs,
+/// line for line (PATH is `NAME/COMMIT`, as `packs sync --sources` reads it), so a pin change that skips it fails here.
+#[test]
+fn gitlinks_equal_the_packs_grammar_pins() {
+    let packs = [
+        include_str!("../../../../packs/c/pack.eld"),
+        include_str!("../../../../packs/cpp/pack.eld"),
+        include_str!("../../../../packs/csharp/pack.eld"),
+        include_str!("../../../../packs/go/pack.eld"),
+        include_str!("../../../../packs/java/pack.eld"),
+        include_str!("../../../../packs/javascript/pack.eld"),
+        include_str!("../../../../packs/json/pack.eld"),
+        include_str!("../../../../packs/python/pack.eld"),
+        include_str!("../../../../packs/rust/pack.eld"),
+        include_str!("../../../../packs/shell/pack.eld"),
+        include_str!("../../../../packs/tsx/pack.eld"),
+        include_str!("../../../../packs/typescript/pack.eld"),
+    ];
+    let quoted = |s: &str, key: &str| -> String {
+        let at = s.find(key).unwrap_or_else(|| panic!("no {key} in {s}")) + key.len();
+        s[at..].split('"').next().unwrap().to_string()
+    };
+    let mut want: Vec<String> = vec![];
+    for text in packs {
+        for part in text.split("(:name ").skip(1) {
+            let name = part.split_whitespace().next().unwrap();
+            // a grammar's name is a symbol; a debug configuration's is a string
+            if name.starts_with('"') {
+                continue;
+            }
+            let repo = quoted(part, ":repo \"");
+            let commit = quoted(part, ":commit \"");
+            want.push(format!("{name}/{commit} {repo} {commit}"));
+        }
+    }
+    want.sort();
+    let mut have: Vec<String> = include_str!("../../../../.gitlinks")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    have.sort();
+    assert_eq!(have, want);
+}
+
 /// [D] pure: drgnx's `[gate]` is `tooling/drgnx-green.sh`'s list: the shell asks for `fmt clippy build nextest conformance
 /// deny`, and `deny` counts for 24 hours. `conformance` is the one stage of the shell's list the file does not have yet
 /// (it comes with the stage words' task, which appends it to the gate: a `[gate]` cannot name a stage the file lacks).

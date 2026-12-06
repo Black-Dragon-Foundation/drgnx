@@ -458,6 +458,11 @@ pub enum Frame {
         env: Vec<(String, String)>,
         #[serde(default)]
         net_hosts: Vec<String>,
+        /// The project's `net` allow-list entries (`host:port`, `*.suffix:port`): the runner's own check of `net_hosts`
+        /// (`sleipnir::net::check_launch_hosts`). An older hub sends none, and a pack job with `net_hosts` then
+        /// refuses.
+        #[serde(default)]
+        net: Vec<String>,
         /// Names the job's proxy resolves to a fixed address instead of asking DNS (the hub's
         /// `sandbox.proxy-pinned-addresses`); an older hub sends none.
         #[serde(default)]

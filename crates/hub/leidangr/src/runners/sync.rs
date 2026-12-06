@@ -206,6 +206,198 @@ pub struct Frozen {
     /// runner gets them ([`pack_overlay_for`]); they enter every artifact key that reads them.
     #[serde(default)]
     pub pack_overlay: Vec<ManifestEntry>,
+    /// The inputs of each fetch artifact of the check, by artifact key: only the files the fetch names
+    /// ([`fetch_manifest`]). A fetch build gets these in place of the whole tree ([`Frozen::for_fetch`]).
+    #[serde(default)]
+    pub fetched: Vec<Fetched>,
+}
+
+/// One fetch artifact's inputs: the overlay that makes the commit's tree the fetch's tree.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fetched {
+    /// The artifact's key.
+    pub key: String,
+    pub manifest: Vec<ManifestEntry>,
+    /// The input key of the commit with this manifest and no extras.
+    pub input_key: String,
+}
+
+/// The SHA-256 of no bytes: an empty file's blob.
+pub const EMPTY_SHA256: [u8; 32] = [
+    0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
+    0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
+];
+
+/// The gate's base commit, for a fetch's `config`: the base's listing, and the entry (its bytes in the blob store) of
+/// the base's file at a path.
+#[derive(Clone, Copy)]
+pub struct Base<'a> {
+    pub listing: &'a [(String, String)],
+    pub config: &'a dyn Fn(&str) -> villa::Result<ManifestEntry>,
+}
+
+/// The overlay that makes the tree of LISTING (the commit's files as `(path, blob id)`, with OVERLAY, the uncommitted
+/// changes) the tree of a fetch that keeps KEEP: its `pins` as they are, its `tree` paths as empty files, its `config`
+/// as they are (a gate's, BASE given: the base's files, and none for one the base lacks); every other file deleted.
+pub fn fetch_manifest(
+    listing: &[(String, String)],
+    overlay: &[ManifestEntry],
+    keep: &forseti::FetchKeep,
+    base: Option<Base>,
+) -> villa::Result<Vec<ManifestEntry>> {
+    use forseti::artifact::inputs_match;
+    let in_overlay = |p: &[u8]| overlay.iter().find(|e| entry_path(e) == p);
+    // every path the tree has: the commit's, and the overlay's new files
+    let mut paths: std::collections::BTreeSet<Vec<u8>> =
+        listing.iter().map(|(p, _)| p.as_bytes().to_vec()).collect();
+    for e in overlay {
+        match e {
+            ManifestEntry::File { path, .. } => {
+                paths.insert(path.clone());
+            }
+            ManifestEntry::Deleted { .. } => {}
+        }
+    }
+    let mut out = vec![];
+    let gone = |p: &[u8]| ManifestEntry::Deleted { path: p.to_vec() };
+    for p in &paths {
+        let text = String::from_utf8_lossy(p);
+        if inputs_match(&keep.pins, &text) {
+            // a pin is the branch's own, as it is (an uncommitted edit of it too)
+            if let Some(e) = in_overlay(p) {
+                out.push(e.clone());
+            }
+        } else if inputs_match(&keep.tree, &text) {
+            let deleted = matches!(in_overlay(p), Some(ManifestEntry::Deleted { .. }));
+            if !deleted {
+                out.push(ManifestEntry::File {
+                    path: p.clone(),
+                    mode: capture::MODE_FILE,
+                    sha256: Sha256(EMPTY_SHA256),
+                    size: 0,
+                });
+            }
+        } else if inputs_match(&keep.config, &text) {
+            match &base {
+                // a gate's config is the base's: the branch's own file goes (and its edit with it)
+                Some(_) => out.push(gone(p)),
+                None => {
+                    if let Some(e) = in_overlay(p) {
+                        out.push(e.clone());
+                    }
+                }
+            }
+        } else {
+            out.push(gone(p));
+        }
+    }
+    if let Some(b) = &base {
+        for (p, _) in b.listing {
+            if inputs_match(&keep.config, p) {
+                let entry = (b.config)(p)?;
+                // the base's file replaces the branch's (a deletion of the same path before it)
+                out.retain(|e| entry_path(e) != p.as_bytes());
+                out.push(entry);
+            }
+        }
+    }
+    out.sort_by(|a, b| entry_path(a).cmp(entry_path(b)));
+    Ok(out)
+}
+
+impl Frozen {
+    /// The inputs of the fetch artifact KEY: these, with the manifest [`fetch_manifest`] made for it and no extras;
+    /// all of them when none was made (a build that is no fetch).
+    pub fn for_fetch(&self, key: &str) -> Frozen {
+        match self.fetched.iter().find(|f| f.key == key) {
+            Some(f) => Frozen {
+                manifest: f.manifest.clone(),
+                extras: vec![],
+                input_key: f.input_key.clone(),
+                ..self.clone()
+            },
+            None => self.clone(),
+        }
+    }
+
+    /// The inputs of every fetch artifact among USES (and, under each, the artifacts it uses), as [`Frozen::keep_fetch`].
+    pub fn keep_fetches(
+        &mut self,
+        uses: &[forseti::ArtifactUse],
+        listing: &[(String, String)],
+        base: Option<Base>,
+    ) -> villa::Result<()> {
+        for u in uses {
+            let Some(spec) = &u.build else { continue };
+            if let Some(keep) = &spec.derived.fetch {
+                self.keep_fetch(&u.key.0, listing, keep, base)?;
+            }
+            self.keep_fetches(&spec.artifacts, listing, base)?;
+        }
+        Ok(())
+    }
+
+    /// The inputs of the fetch artifact KEY for the pack's FETCH keep, made over the commit's LISTING (a gate: BASE
+    /// given): kept in `fetched`, so [`Frozen::for_fetch`] finds them.
+    pub fn keep_fetch(
+        &mut self,
+        key: &str,
+        listing: &[(String, String)],
+        keep: &forseti::FetchKeep,
+        base: Option<Base>,
+    ) -> villa::Result<()> {
+        if self.fetched.iter().any(|f| f.key == key) {
+            return Ok(());
+        }
+        let manifest = fetch_manifest(listing, &self.manifest, keep, base)?;
+        // a kept path's empty file is a blob the runner asks the hub's store for
+        if manifest
+            .iter()
+            .any(|e| matches!(e, ManifestEntry::File { sha256, .. } if sha256.0 == EMPTY_SHA256))
+        {
+            let store = sleipnir::sync::blobs::Store::open(&self.blobs).map_err(|e| {
+                villa::Error::invalid(format!(
+                    "the hub's blob store {}: {e}",
+                    self.blobs.display()
+                ))
+            })?;
+            if !store.missing(&[EMPTY_SHA256]).is_empty() {
+                store
+                    .put(&EMPTY_SHA256, b"")
+                    .map_err(|e| villa::Error::io(format!("the empty file's blob: {e}")))?;
+            }
+        }
+        let inputs = capture::Inputs {
+            commit: self.commit.clone(),
+            tree: self.tree.clone(),
+            manifest: manifest.iter().map(capture_entry).collect(),
+            extras: vec![],
+        };
+        self.fetched.push(Fetched {
+            key: key.to_string(),
+            input_key: capture::input_key(&inputs),
+            manifest,
+        });
+        Ok(())
+    }
+}
+
+/// A protocol entry as capture holds it (what [`capture::input_key`] hashes).
+fn capture_entry(e: &ManifestEntry) -> Entry {
+    match e {
+        ManifestEntry::File {
+            path,
+            mode,
+            sha256,
+            size,
+        } => Entry::File {
+            path: path.clone(),
+            mode: *mode,
+            sha256: sha256.0,
+            size: *size,
+        },
+        ManifestEntry::Deleted { path } => Entry::Deleted { path: path.clone() },
+    }
 }
 
 /// The bytes of the blobs of TREE in the repository of GIT (`git ls-tree -r -l`).
@@ -313,6 +505,7 @@ pub fn freeze(
         visibility,
         shared_overlay,
         pack_overlay: vec![],
+        fetched: vec![],
     })
 }
 
@@ -432,6 +625,32 @@ pub fn show_file(top: &Path, commit: &str, path: &str) -> villa::Result<Option<S
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|_| villa::Error::invalid(format!("{path} is not text")))
+}
+
+/// The file PATH of COMMIT (the gate's base) as a manifest entry, its bytes copied into the blob store BLOBS: what a
+/// gate's fetch gets for a `config` path.
+pub fn base_file_entry(
+    top: &Path,
+    commit: &str,
+    blobs: &Path,
+    path: &str,
+) -> villa::Result<ManifestEntry> {
+    let text = show_file(top, commit, path)?
+        .ok_or_else(|| villa::Error::not_found(format!("{path} is not at the base commit")))?;
+    let bytes = text.into_bytes();
+    let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    let store = sleipnir::sync::blobs::Store::open(blobs).map_err(|e| {
+        villa::Error::invalid(format!("the hub's blob store {}: {e}", blobs.display()))
+    })?;
+    store
+        .put(&sha, &bytes)
+        .map_err(|e| villa::Error::io(format!("{path}: {e}")))?;
+    Ok(ManifestEntry::File {
+        path: path.as_bytes().to_vec(),
+        mode: capture::MODE_FILE,
+        sha256: Sha256(sha),
+        size: bytes.len() as u64,
+    })
 }
 
 /// A capture entry as the protocol carries it.
@@ -873,7 +1092,131 @@ mod tests {
             visibility,
             shared_overlay: false,
             tree_bytes: 0,
+            fetched: vec![],
         }
+    }
+
+    fn l(path: &str, blob: &str) -> (String, String) {
+        (path.to_string(), blob.to_string())
+    }
+
+    /// The repository of the fetch tests: the files a Cargo project has, and some a fetch must never see.
+    fn project() -> Vec<(String, String)> {
+        vec![
+            l(".cargo/config.toml", "c-branch"),
+            l(".yarn/releases/y.cjs", "y"),
+            l("Cargo.lock", "lock"),
+            l("Cargo.toml", "toml"),
+            l("scripts/x.sh", "x"),
+            l("src/lib.rs", "lib"),
+            l("sub/.cargo/config.toml", "sub"),
+        ]
+    }
+
+    fn keep() -> forseti::FetchKeep {
+        forseti::FetchKeep {
+            pins: vec!["Cargo.lock".into(), "Cargo.toml".into()],
+            tree: vec!["src/lib.rs".into()],
+            config: vec![".cargo/config.toml".into()],
+        }
+    }
+
+    /// What the tree holds after the manifest: path to `blob:ID`, `empty` or `file:SHA` (the first byte, in hex).
+    fn applied(
+        listing: &[(String, String)],
+        manifest: &[ManifestEntry],
+    ) -> std::collections::BTreeMap<String, String> {
+        let mut t: std::collections::BTreeMap<String, String> = listing
+            .iter()
+            .map(|(p, b)| (p.clone(), format!("blob:{b}")))
+            .collect();
+        for e in manifest {
+            match e {
+                ManifestEntry::File { path, sha256, .. } => {
+                    let p = String::from_utf8(path.clone()).unwrap();
+                    let what = if sha256.0 == EMPTY_SHA256 {
+                        "empty".to_string()
+                    } else {
+                        format!("file:{:02x}", sha256.0[0])
+                    };
+                    t.insert(p, what);
+                }
+                ManifestEntry::Deleted { path } => {
+                    t.remove(&String::from_utf8(path.clone()).unwrap());
+                }
+            }
+        }
+        t
+    }
+
+    fn file(path: &str, first: u8) -> ManifestEntry {
+        ManifestEntry::File {
+            path: path.as_bytes().to_vec(),
+            mode: 0o100644,
+            sha256: Sha256([first; 32]),
+            size: 1,
+        }
+    }
+
+    fn tree_of(
+        overlay: &[ManifestEntry],
+        base: Option<(&[(String, String)], u8)>,
+    ) -> std::collections::BTreeMap<String, String> {
+        let listing = project();
+        let config = |p: &str| -> villa::Result<ManifestEntry> { Ok(file(p, base.unwrap().1)) };
+        let b = base.map(|(listing, _)| Base {
+            listing,
+            config: &config,
+        });
+        let m = fetch_manifest(&listing, overlay, &keep(), b).unwrap();
+        applied(&listing, &m)
+    }
+
+    // [D] pure: a fetch's tree holds its pins, its `tree` paths (empty) and its `config`, for an author and a gate;
+    // a branch's script, a vendored release and a nested config are absent
+    #[test]
+    fn a_fetchs_tree_holds_only_pins_tree_files_and_config() {
+        let base = project();
+        for t in [tree_of(&[], None), tree_of(&[], Some((&base, 9)))] {
+            let paths: Vec<&str> = t.keys().map(String::as_str).collect();
+            assert_eq!(
+                paths,
+                [
+                    ".cargo/config.toml",
+                    "Cargo.lock",
+                    "Cargo.toml",
+                    "src/lib.rs"
+                ]
+            );
+            assert_eq!(t["src/lib.rs"], "empty");
+            assert_eq!(t["Cargo.lock"], "blob:lock");
+        }
+    }
+
+    // [D] pure: a gate's fetch has the base's `config` file, not the branch's
+    #[test]
+    fn a_gates_fetch_sees_the_base_config() {
+        let base = project();
+        let t = tree_of(&[], Some((&base, 9)));
+        assert_eq!(t[".cargo/config.toml"], "file:09");
+        assert_eq!(t["Cargo.lock"], "blob:lock", "the pins are the branch's");
+    }
+
+    // [D] pure: a config file the base lacks is not in a gate's fetch, whatever the branch adds
+    #[test]
+    fn a_gates_fetch_has_no_config_file_the_base_lacks() {
+        let none: Vec<(String, String)> = vec![l("Cargo.lock", "lock")];
+        let t = tree_of(&[], Some((&none, 9)));
+        assert!(!t.contains_key(".cargo/config.toml"), "{t:?}");
+    }
+
+    // [D] pure: an author's fetch has its own `config`, an uncommitted edit of it too
+    #[test]
+    fn an_authors_fetch_sees_its_own_config() {
+        let t = tree_of(&[file(".cargo/config.toml", 7)], None);
+        assert_eq!(t[".cargo/config.toml"], "file:07");
+        let t = tree_of(&[], None);
+        assert_eq!(t[".cargo/config.toml"], "blob:c-branch");
     }
 
     // [D] pure (temp repos, real git): public needs both the project's word and the origin's refs

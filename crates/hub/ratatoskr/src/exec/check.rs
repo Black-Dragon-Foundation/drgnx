@@ -238,12 +238,20 @@ pub(crate) async fn green(
         image: None,
     };
     let tree_key = format!("{}:{}", frozen.tree, frozen.input_key);
+    // the keys a gate's fetches have in a check: their `config` is read from the base commit
+    let base_listing = match role {
+        forseti::Role::Author => None,
+        forseti::Role::Gate => Some(sync::tree_listing(&top, &at).map_err(villa_err)?),
+    };
+    let now = crate::clock::wall_secs() as u64;
     let planned = graph::graph(
         &found,
         &req,
         &TreeFacts {
             tree_key: &tree_key,
             listing: files.listing(),
+            base_listing: base_listing.as_deref(),
+            now,
             overlay: &frozen.pack_overlay,
             env_stamp: &env,
             project: project.as_str(),
@@ -255,7 +263,6 @@ pub(crate) async fn green(
         q.allow_list(&who.0, "image"),
     )
     .map_err(villa_err)?;
-    let now = crate::clock::wall_secs() as u64;
     let mut answers = vec![];
     for (stage, max_age) in &gate {
         let pl = planned
@@ -393,13 +400,9 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
         .map_err(villa_err)?;
     let files = FrozenFiles::new(&frozen).map_err(villa_err)?;
-    let base = match role {
-        forseti::Role::Author => None,
-        forseti::Role::Gate => {
-            let base = base_commit(&top, &frozen.commit);
-            sync::show_file(&top, &base, vordr::jobs::FILE).map_err(villa_err)?
-        }
-    };
+    // the base's pack is read for an author too: his networked entries are compared with the base's (`jobpack::discover`)
+    let at = base_commit(&top, &frozen.commit);
+    let base = sync::show_file(&top, &at, vordr::jobs::FILE).map_err(villa_err)?;
     // the project's own presets: an author's from the tree, a gate's from the base (a branch cannot loosen its gate
     // through a preset; a preset the base lacks is not read)
     let names = preset_names(files.listing());
@@ -412,14 +415,11 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         })
         .collect();
     let mut presets_base = Vec::new();
-    if role == forseti::Role::Gate {
-        let at = base_commit(&top, &frozen.commit);
-        for n in &names {
-            if let Some(t) = sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml"))
-                .map_err(villa_err)?
-            {
-                presets_base.push((n.clone(), t));
-            }
+    for n in &names {
+        if let Some(t) =
+            sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml")).map_err(villa_err)?
+        {
+            presets_base.push((n.clone(), t));
         }
     }
     let texts = Texts {
@@ -451,11 +451,18 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         image: p.image.as_ref().map(|i| i.as_str()),
     };
     let allow = q.allow_list(&who.0, "image");
+    // a gate's fetch reads its `config` from the base commit
+    let base_listing = match role {
+        forseti::Role::Author => None,
+        forseti::Role::Gate => Some(sync::tree_listing(&top, &at).map_err(villa_err)?),
+    };
     // the graph reads the frozen tree and nothing else; no await while it does
     let planned = {
         let facts = TreeFacts {
             tree_key: &format!("{}:{}", frozen.tree, tree_key),
             listing: files.listing(),
+            base_listing: base_listing.as_deref(),
+            now: crate::clock::wall_secs() as u64,
             overlay: &frozen.pack_overlay,
             env_stamp: &env,
             project: project.as_str(),
@@ -472,6 +479,21 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         )
         .map_err(villa_err)?
     };
+    // a fetch's build is given the files it names, never the whole tree (`Frozen::for_fetch`)
+    let mut frozen = frozen;
+    {
+        let blobs = frozen.blobs.clone();
+        let config = |p: &str| sync::base_file_entry(&top, &at, &blobs, p);
+        let base = base_listing.as_deref().map(|listing| sync::Base {
+            listing,
+            config: &config,
+        });
+        for pl in &planned {
+            frozen
+                .keep_fetches(&pl.job.artifacts, files.listing(), base)
+                .map_err(villa_err)?;
+        }
+    }
     saman::lock(&inner.frozen).insert(check.clone(), Arc::new(frozen.clone()));
     let mut jobs: BTreeMap<String, String> = BTreeMap::new();
     let mut stages = vec![];

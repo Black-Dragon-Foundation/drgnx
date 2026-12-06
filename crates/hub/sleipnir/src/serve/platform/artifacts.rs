@@ -150,6 +150,88 @@ fn in_layer(
         .collect()
 }
 
+/// The caches SPEC's job uses, as the mounts read them: every one private when the job has a network.
+fn suite_caches(spec: &JobSpec) -> Vec<SuiteCache> {
+    let all: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
+    if spec.derived.hosts.is_empty() {
+        all
+    } else {
+        cache::for_network(all)
+    }
+}
+
+/// An attempt of SPEC (id ATTEMPT, `<job>.<attempt>`) in DIR ended: a networked job's private caches go with it, so
+/// what its network brought is never read by another job.
+pub(super) fn attempt_ended(
+    root: &Path,
+    dir: &Path,
+    spec: &JobSpec,
+    attempt: &str,
+) -> villa::Result<()> {
+    if spec.derived.hosts.is_empty() {
+        return Ok(());
+    }
+    let outputs_dir = dir.join(OUTPUTS_DIR);
+    let job = CacheJob {
+        root,
+        project: spec.project.as_str(),
+        trust: spec.trust,
+        role: spec.role,
+        id: attempt,
+        outputs_dir: &outputs_dir,
+    };
+    cache::remove_private(&job, &suite_caches(spec))
+}
+
+/// The command line of a `files` download (a fetch with no steps): the runner's own `EXE files-fetch`, which reads the
+/// lists the pins name in SRC and downloads them through a proxy of its own into the artifact's part. None for any other
+/// job.
+pub(super) fn files_job(
+    root: &Path,
+    exe: &Path,
+    dir: &Path,
+    src: &Path,
+    spec: &JobSpec,
+    net_hosts: &[String],
+) -> villa::Result<Option<Vec<String>>> {
+    let Some(b) = spec.derived.build.as_ref() else {
+        return Ok(None);
+    };
+    if b.kind != "fetch" || !b.steps.is_empty() {
+        return Ok(None);
+    }
+    let part = match Store::at(root).begin(spec.project.as_str(), spec.role, &b.kind, &b.key)? {
+        Begun::Part(p) => p.release(),
+        // the key is here already: the download goes to a folder of its attempt's, which [`done`] never commits
+        Begun::Present(_) => {
+            let spare = dir.join(OUTPUTS_DIR).join("present");
+            std::fs::create_dir_all(&spare)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", spare.display())))?;
+            spare
+        }
+    };
+    let text = |p: &Path| p.display().to_string();
+    let mut argv = vec![
+        text(exe),
+        "files-fetch".to_string(),
+        "--src".into(),
+        text(src),
+        "--out".into(),
+        text(&part),
+        "--reached".into(),
+        text(&dir.join(crate::net::REACHED_FILE)),
+        "--refused".into(),
+        text(&dir.join(crate::net::REFUSED_FILE)),
+    ];
+    for p in spec.derived.fetch.iter().flat_map(|f| &f.pins) {
+        argv.extend(["--pin".to_string(), p.clone()]);
+    }
+    for h in net_hosts {
+        argv.extend(["--host".to_string(), h.clone()]);
+    }
+    Ok(Some(argv))
+}
+
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.
 pub(super) fn prepare(
     root: &Path,
@@ -210,7 +292,7 @@ pub(super) fn prepare(
         ..Ctx::default()
     };
     for u in &spec.artifacts {
-        use_of(&store, spec, u, &mut image, &mut uses, &mut ctx.arts)?;
+        use_of(&store, spec, u, &mut image, &mut uses, &mut ctx.arts, dir)?;
     }
     // the caches, by role
     let outputs_dir = dir.join(OUTPUTS_DIR);
@@ -222,8 +304,12 @@ pub(super) fn prepare(
         id: attempt,
         outputs_dir: &outputs_dir,
     };
-    let specs: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
+    // a networked job (its entry has `hosts`) keeps nothing in common with another: its caches are private, and no pooled
+    // output folder is lent to it (what the network brought is gone with the attempt)
+    let networked = !spec.derived.hosts.is_empty();
+    let specs = suite_caches(spec);
     let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
+    let pooled: &[(String, PathBuf)] = if networked { &[] } else { pooled };
     let mut outputs = output_mounts(&mounts, &spec.derived.outputs, pooled);
     // a stage that does not write its tree writes it in its own layer, its outputs mounted inside that at their paths
     if !spec.writes_tree {
@@ -261,7 +347,7 @@ pub(super) fn prepare(
     }
     for c in &spec.derived.caches {
         ctx.caches.insert(c.name.clone(), c.inside.clone());
-        if spec.role == Role::Author && c.sharing != forseti::Sharing::Private {
+        if spec.role == Role::Author && c.sharing != forseti::Sharing::Private && !networked {
             ctx.gates
                 .insert(c.name.clone(), format!("{GATE_CACHE_INSIDE}/{}", c.name));
         }
@@ -270,7 +356,7 @@ pub(super) fn prepare(
     let build = spec.derived.build.as_ref();
     let mut out = None;
     if let Some(b) = build {
-        let part = match store.begin(project, spec.role, "command", &b.key)? {
+        let part = match store.begin(project, spec.role, &b.kind, &b.key)? {
             Begun::Part(p) => p.release(),
             // the key is here already: the build writes a folder of its attempt's, which [`done`] never commits
             Begun::Present(_) => {
@@ -295,7 +381,7 @@ pub(super) fn prepare(
     let mut pairs: Vec<(String, String)> = vec![];
     for c in &spec.derived.caches {
         pairs.extend(c.env.iter().cloned());
-        if spec.role == Role::Author {
+        if spec.role == Role::Author && !networked {
             pairs.extend(c.readonly_env.iter().cloned());
         }
     }
@@ -404,6 +490,7 @@ fn use_of(
     image: &mut ImageRef,
     uses: &mut Vec<UseMount>,
     arts: &mut BTreeMap<String, String>,
+    job_dir: &Path,
 ) -> villa::Result<()> {
     let project = spec.project.as_str();
     if !name_ok(&u.name) {
@@ -419,13 +506,49 @@ fn use_of(
         ))
     };
     let dir = committed(store, project, spec.role, &u.kind, &u.key).ok_or_else(missing)?;
+    // `at` places a `command` or `fetch` artifact under the job's tree: no other use takes it
+    if u.at.is_some()
+        && !(matches!(u.kind.as_str(), "command" | "fetch")
+            && matches!(u.use_.as_str(), "ro" | "cow"))
+    {
+        return Err(bad(format!(
+            "`at` is for a command or fetch artifact used ro or cow, not a {} used {}",
+            u.kind, u.use_
+        )));
+    }
     match (u.kind.as_str(), u.use_.as_str()) {
-        ("command", "ro") => {
-            uses.push(UseMount::Dir {
+        // a `command` or a `fetch` artifact: a read-only bind, or a `cow` overlay over it, at `/art/NAME` or under the
+        // job's tree (`at`)
+        ("command" | "fetch", "ro") => {
+            match &u.at {
+                Some(at) => uses.push(UseMount::At {
+                    host: dir,
+                    name: u.name.clone(),
+                    at: at.clone(),
+                }),
+                None => uses.push(UseMount::Dir {
+                    host: dir,
+                    name: u.name.clone(),
+                }),
+            }
+            arts.insert(u.name.clone(), inside_of(u));
+        }
+        ("command" | "fetch", "cow") => {
+            // the changes are the attempt's own folders, gone with it; the artifact is never written
+            let cow = job_dir.join("cow").join(&u.name);
+            let (upper, work) = (cow.join("upper"), cow.join("work"));
+            for d in [&upper, &work] {
+                std::fs::create_dir_all(d)
+                    .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
+            }
+            uses.push(UseMount::Cow {
                 host: dir,
                 name: u.name.clone(),
+                at: u.at.clone(),
+                upper,
+                work,
             });
-            arts.insert(u.name.clone(), format!("{ART_INSIDE}/{}", u.name));
+            arts.insert(u.name.clone(), inside_of(u));
         }
         ("image", "ro") => {
             let (id, label) = image_of(&dir, &u.key)?;
@@ -459,6 +582,14 @@ fn use_of(
         }
     }
     Ok(())
+}
+
+/// Where a job sees the artifact U: under its tree at `at`, else at `/art/NAME` (`{art:NAME}`).
+fn inside_of(u: &ArtifactUse) -> String {
+    match &u.at {
+        Some(at) => format!("{WORK}/{at}"),
+        None => format!("{ART_INSIDE}/{}", u.name),
+    }
 }
 
 /// The command line of an image artifact's job: a pull by digest, or a build from the tree (the builder shared with
@@ -503,6 +634,16 @@ pub(super) fn done(
                 &mut reg,
                 now,
             )?;
+        }
+        "fetch" => {
+            let Begun::Part(part) = store.resume(project, spec.role, "fetch", &b.key)? else {
+                return Ok(super::ArtifactEnd::AlreadyPresent);
+            };
+            // the hosts its proxy connected to (a job that connected to none has no file)
+            let reached = eitri::fs::read_to_string(dir.join(crate::net::REACHED_FILE))
+                .map(|t| crate::net::reached_hosts(&t))
+                .unwrap_or_default();
+            crate::artifact::fetch::finish(part, passed, &b.key.0, &reached, &mut reg, now)?;
         }
         "image" => {
             let Begun::Part(part) = store.begin(project, spec.role, "image", &b.key)? else {
@@ -615,6 +756,255 @@ mod tests {
             );
             assert_eq!(before, after, "{kind}: the store is unchanged");
         }
+    }
+
+    fn grant() -> Grant {
+        Grant {
+            cores: 1,
+            mem_cap_mib: 256,
+            reserve_mib: 128,
+        }
+    }
+
+    /// The folders of a runner, a job and a source, made.
+    fn folders(t: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let f = (t.join("runner"), t.join("job"), t.join("src"));
+        for d in [&f.0, &f.1, &f.2] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        f
+    }
+
+    fn fetch_spec(c: char) -> JobSpec {
+        let mut spec = crate::serve::tests_spec();
+        spec.derived.hosts = vec!["crates.io:443".into()];
+        spec.derived.build = Some(forseti::artifact::ArtifactBuild {
+            kind: "fetch".into(),
+            key: ArtifactKey(c.to_string().repeat(64)),
+            name: "pull".into(),
+            steps: vec![vec!["get".into()]],
+            keep: None,
+            image: None,
+        });
+        spec
+    }
+
+    /// [D] tmpfs root. A fetch with no steps is the `files` download: the runner's own command (`sleipnir files-fetch`)
+    /// with the pins, the hosts the hub sent, the attempt's reached and refused files and the artifact's part as its
+    /// output. A fetch with steps, a `command` build and a stage run in a container as before.
+    #[test]
+    fn a_fetch_with_no_steps_is_the_files_download_and_runs_the_runners_own_command() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dir, src) = folders(t.path());
+        let exe = t.path().join("sleipnir");
+        let hosts = vec!["dl.example.test:443".to_string()];
+        let mut files = fetch_spec('f');
+        files.derived.hosts = hosts.clone();
+        if let Some(b) = files.derived.build.as_mut() {
+            b.steps = vec![];
+        }
+        files.derived.fetch = Some(forseti::FetchKeep {
+            pins: vec!["lists/*.txt".into()],
+            ..Default::default()
+        });
+        let argv = files_job(&root, &exe, &dir, &src, &files, &hosts)
+            .unwrap()
+            .expect("a files job");
+        let at = |flag: &str| {
+            let i = argv
+                .iter()
+                .position(|a| a == flag)
+                .unwrap_or_else(|| panic!("{flag}: {argv:?}"));
+            argv[i + 1].clone()
+        };
+        assert_eq!(
+            &argv[..2],
+            [exe.display().to_string(), "files-fetch".to_string()]
+        );
+        assert_eq!(at("--pin"), "lists/*.txt");
+        assert_eq!(at("--host"), "dl.example.test:443");
+        assert_eq!(at("--src"), src.display().to_string());
+        assert_eq!(
+            at("--reached"),
+            dir.join(crate::net::REACHED_FILE).display().to_string()
+        );
+        assert_eq!(
+            at("--refused"),
+            dir.join(crate::net::REFUSED_FILE).display().to_string()
+        );
+        let out = std::path::PathBuf::from(at("--out"));
+        assert!(
+            out.starts_with(&root) && out.is_dir(),
+            "the artifact's part: {out:?}"
+        );
+        // steps: a container job; no build: none
+        assert!(
+            files_job(&root, &exe, &dir, &src, &fetch_spec('g'), &hosts)
+                .unwrap()
+                .is_none(),
+            "a fetch with steps"
+        );
+        assert!(
+            files_job(&root, &exe, &dir, &src, &crate::serve::tests_spec(), &[])
+                .unwrap()
+                .is_none(),
+            "a stage"
+        );
+    }
+
+    /// [D] tmpfs root. A fetch build writes its part under the kind `fetch` and commits there, with its record; a
+    /// `command` use of the same key does not find it, and a fetch that did not pass commits nothing.
+    #[test]
+    fn a_fetch_build_commits_under_kind_fetch_and_a_command_use_does_not_find_it() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dir, src) = folders(t.path());
+        let spec = fetch_spec('e');
+        let key = spec.derived.build.as_ref().unwrap().key.clone();
+        let at = Attempt {
+            id: "t.1",
+            pooled: &[],
+        };
+        let ra = RunnerArgs::local("0000aaaa");
+        let Plan::Run(r) = prepare(&root, &dir, &src, &spec, &grant(), &at, &ra).unwrap() else {
+            panic!("a container job")
+        };
+        let out = r.out.expect("the part is the job's out");
+        eitri::fs::write(out.join("pkg"), "x").unwrap();
+        // the job's proxy reached one host (twice), though its entry allows two: the record names the one
+        eitri::fs::write(
+            dir.join(crate::net::REACHED_FILE),
+            "static.crates.io\nstatic.crates.io\n",
+        )
+        .unwrap();
+        let end = done(&root, &dir, &spec, true).unwrap();
+        assert!(
+            matches!(end, super::super::ArtifactEnd::Committed),
+            "{end:?}"
+        );
+        let store = Store::at(&root);
+        let p = spec.project.as_str();
+        let found = committed(&store, p, spec.role, "fetch", &key);
+        assert!(found.is_some(), "not committed under `fetch`");
+        let found = found.unwrap();
+        assert!(found.join("pkg").exists());
+        assert!(found.join(crate::artifact::fetch::RECORD).exists());
+        assert!(committed(&store, p, spec.role, "command", &key).is_none());
+        // the record names the hosts the job's proxy connected to, not the ones its entry allows
+        let rec = eitri::fs::read_to_string(found.join(crate::artifact::fetch::RECORD)).unwrap();
+        let rec: crate::artifact::fetch::FetchRecord = serde_json::from_str(&rec).unwrap();
+        assert_eq!(rec.hosts_opened, ["static.crates.io"]);
+        // a failed fetch commits nothing
+        let bad = fetch_spec('f');
+        let bkey = bad.derived.build.as_ref().unwrap().key.clone();
+        let at2 = Attempt {
+            id: "t.2",
+            pooled: &[],
+        };
+        let dir2 = t.path().join("job2");
+        std::fs::create_dir_all(&dir2).unwrap();
+        prepare(&root, &dir2, &src, &bad, &grant(), &at2, &ra).unwrap();
+        done(&root, &dir2, &bad, false).unwrap();
+        assert!(committed(&store, p, bad.role, "fetch", &bkey).is_none());
+    }
+
+    /// [D] tmpfs root. The caches of a stage with a network are private whatever its pack said: its `shared` cache
+    /// is a folder of this attempt's own, and no pooled output folder is lent to it.
+    #[test]
+    fn a_networked_stage_with_a_shared_cache_gets_a_private_one() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dir, src) = folders(t.path());
+        let mut spec = crate::serve::tests_spec();
+        spec.derived.hosts = vec!["crates.io:443".into()];
+        spec.derived.caches = vec![forseti::CacheSpec {
+            name: "cargo-home".into(),
+            inside: "/cargo".into(),
+            kind: None,
+            sharing: forseti::Sharing::Shared,
+            budget_gib: None,
+            env: vec![],
+            readonly_env: vec![],
+        }];
+        spec.derived.outputs = vec![decl("target")];
+        let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
+        let at = Attempt {
+            id: "t.1",
+            pooled: &pooled,
+        };
+        let Plan::Run(r) = prepare(
+            &root,
+            &dir,
+            &src,
+            &spec,
+            &grant(),
+            &at,
+            &RunnerArgs::local("0000aaaa"),
+        )
+        .unwrap() else {
+            panic!("a container job")
+        };
+        assert!(
+            r.caches[0].host.ends_with("cargo-home@t.1"),
+            "{:?}",
+            r.caches[0]
+        );
+        assert!(
+            r.outputs.iter().all(|o| !o.host.starts_with("/r/pool")),
+            "a networked stage leased a pooled folder: {:?}",
+            r.outputs
+        );
+    }
+
+    /// [D] tmpfs root. A `cow` use becomes an overlay mount whose folders are the attempt's own; an `at` use a mount
+    /// under the tree; a plain `ro` use stays as it was.
+    #[test]
+    fn a_cow_and_an_at_use_become_their_mounts() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dir, _src) = folders(t.path());
+        let store = Store::at(&root);
+        let key = ArtifactKey("a".repeat(64));
+        let mut spec = crate::serve::tests_spec();
+        let mut reg = Register::open(&root).unwrap();
+        let part = store
+            .begin(spec.project.as_str(), spec.role, "command", &key)
+            .unwrap()
+            .part()
+            .unwrap();
+        part.commit(&mut reg, 1).unwrap();
+        spec.derived.build = None;
+        let use_ = |how: &str, at: Option<&str>| ArtifactUse {
+            name: "deps".into(),
+            kind: "command".into(),
+            use_: how.into(),
+            at: at.map(String::from),
+            key: key.clone(),
+            route: None,
+            build: None,
+        };
+        let mounts = |u: ArtifactUse| {
+            let (mut image, mut uses, mut arts) =
+                (ImageRef::Name("job".into()), vec![], BTreeMap::new());
+            use_of(&store, &spec, &u, &mut image, &mut uses, &mut arts, &dir).map(|()| uses)
+        };
+        let m = mounts(use_("cow", None)).unwrap();
+        assert!(
+            matches!(&m[..], [UseMount::Cow { at: None, upper, work, .. }]
+                if upper.starts_with(&dir) && work.starts_with(&dir)),
+            "{m:?}"
+        );
+        let m = mounts(use_("cow", Some("vendor"))).unwrap();
+        assert!(
+            matches!(&m[..], [UseMount::Cow { at: Some(a), .. }] if a == "vendor"),
+            "{m:?}"
+        );
+        let m = mounts(use_("ro", Some("vendor"))).unwrap();
+        assert!(
+            matches!(&m[..], [UseMount::At { at, .. }] if at == "vendor"),
+            "{m:?}"
+        );
+        let m = mounts(use_("ro", None)).unwrap();
+        assert!(matches!(&m[..], [UseMount::Dir { .. }]), "{m:?}");
+        // a toolchain use takes no `at`
+        assert!(mounts(use_("toolchain", Some("x"))).is_err());
     }
 
     /// [D] tmpfs root. A runner-placed stage whose image lacks a tool its project file names ends before its command,

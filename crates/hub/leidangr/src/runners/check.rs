@@ -119,6 +119,10 @@ pub struct TreeFacts<'a> {
     pub tree_key: &'a str,
     /// `(path, git blob id)` of the tree's files.
     pub listing: &'a [(String, String)],
+    /// A gate's: `(path, blob id)` of the base commit's files (what a fetch's `config` reads); none for an author.
+    pub base_listing: Option<&'a [(String, String)]>,
+    /// Seconds since the epoch at the freeze: the period of a `refresh` (one number for every job of the check).
+    pub now: u64,
     /// The pack overlay's frozen files.
     pub overlay: &'a [ManifestEntry],
     /// This machine's toolchain stamp ([`crate::exec::env_stamp`]), with the platform.
@@ -454,7 +458,7 @@ fn toolchain_of(cx: &mut Ctx, name: Option<&str>) -> villa::Result<Option<Tc>> {
             }
         }
         ImageSrc::Artifact(a) => {
-            let used = artifact(cx, a, "image")?;
+            let used = artifact(cx, a, "image", &None)?;
             Tc {
                 image: None,
                 identity: forseti::toolchain_identity(&used.key.0)?,
@@ -466,10 +470,16 @@ fn toolchain_of(cx: &mut Ctx, name: Option<&str>) -> villa::Result<Option<Tc>> {
 }
 
 /// The artifact NAME as a use HOW: its key, and the spec of the job that builds it (made once per name).
-fn artifact(cx: &mut Ctx, name: &str, how: &str) -> villa::Result<ArtifactUse> {
+fn artifact(
+    cx: &mut Ctx,
+    name: &str,
+    how: &str,
+    at: &Option<String>,
+) -> villa::Result<ArtifactUse> {
     if let Some(u) = cx.memo.get(name) {
         return Ok(ArtifactUse {
             use_: how.to_string(),
+            at: at.clone(),
             ..u.clone()
         });
     }
@@ -491,7 +501,7 @@ fn artifact(cx: &mut Ctx, name: &str, how: &str) -> villa::Result<ArtifactUse> {
     let tc = toolchain_of(cx, e.toolchain.as_deref())?;
     let mut uses = vec![];
     for u in &e.uses {
-        uses.push(artifact(cx, &u.artifact, &u.how)?);
+        uses.push(artifact(cx, &u.artifact, &u.how, &u.at)?);
     }
     cx.stack.pop();
     let kind = e.kind.clone().unwrap_or_else(|| "command".into());
@@ -538,19 +548,23 @@ fn artifact(cx: &mut Ctx, name: &str, how: &str) -> villa::Result<ArtifactUse> {
         )
     } else {
         let used: Vec<ArtifactKey> = uses.iter().map(|u| u.key.clone()).collect();
-        let ki = jobpack::key_inputs(
+        let mut ki = jobpack::key_inputs(
             cx.found,
             name,
             cx.facts.listing,
+            cx.facts.base_listing,
             &identity,
             used,
             cx.facts.overlay,
         )?;
+        if let Some(r) = &e.refresh {
+            ki.period = forseti::period_index(r, cx.facts.now)?;
+        }
         let key = forseti::artifact_key(&ki);
         (
             key.clone(),
             ArtifactBuild {
-                kind: "command".into(),
+                kind: kind.clone(),
                 key,
                 name: name.to_string(),
                 steps: steps_of(&canon),
@@ -588,6 +602,18 @@ fn artifact(cx: &mut Ctx, name: &str, how: &str) -> villa::Result<ArtifactUse> {
         Weight::Heavy
     };
     spec.derived.build = Some(build);
+    (
+        spec.derived.hosts,
+        spec.derived.net_hash,
+        spec.derived.net_base,
+    ) = net_of(cx.found, cx.req.role, &e)?;
+    if kind == "fetch" {
+        spec.derived.fetch = Some(forseti::FetchKeep {
+            pins: e.pins.clone(),
+            tree: e.tree.clone(),
+            config: e.config.clone(),
+        });
+    }
     spec.artifacts = tc
         .iter()
         .filter_map(|t| t.artifact.clone())
@@ -597,12 +623,38 @@ fn artifact(cx: &mut Ctx, name: &str, how: &str) -> villa::Result<ArtifactUse> {
         name: name.to_string(),
         kind,
         use_: how.to_string(),
+        at: at.clone(),
         key,
         route: None,
         build: Some(Box::new(spec)),
     };
     cx.memo.insert(name.to_string(), used.clone());
     Ok(used)
+}
+
+/// The network of the entry E of FOUND's pack: its hosts (each read by the one parser, `gleipnir`'s `parse_allow`, and
+/// kept in normal form), its networked identity and, for an author, the base pack's identity of the entry of that name
+/// (a gate's own pack is the base: it is its own base). An entry with no `hosts` has none of the three.
+fn net_of(
+    found: &Found,
+    role: Role,
+    e: &Entry,
+) -> villa::Result<(Vec<String>, String, Option<String>)> {
+    let mut hosts = vec![];
+    for h in &e.hosts {
+        let entry = gleipnir::net::host::parse_allow(h)
+            .map_err(|err| villa::Error::invalid(format!("`{}`: hosts: {err}", e.name)))?;
+        hosts.push(entry.normal());
+    }
+    if hosts.is_empty() {
+        return Ok((hosts, String::new(), None));
+    }
+    let hash = jobpack::net_hash(&found.pack, &e.name).unwrap_or_default();
+    let base = match role {
+        Role::Gate => Some(hash.clone()),
+        Role::Author => found.base_net.get(&e.name).cloned(),
+    };
+    Ok((hosts, hash, base))
 }
 
 fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
@@ -618,7 +670,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     let tc = toolchain_of(cx, e.toolchain.as_deref())?;
     let mut artifacts: Vec<ArtifactUse> = tc.iter().filter_map(|t| t.artifact.clone()).collect();
     for u in &e.uses {
-        artifacts.push(artifact(cx, &u.artifact, &u.how)?);
+        artifacts.push(artifact(cx, &u.artifact, &u.how, &u.at)?);
     }
     let mut keys: Vec<String> = artifacts.iter().map(|u| u.key.0.clone()).collect();
     keys.sort();
@@ -745,6 +797,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         }
     }
     derived.env = env.clone();
+    (derived.hosts, derived.net_hash, derived.net_base) = net_of(found, cx.req.role, &e)?;
     let expect = match canon.get("expect") {
         Some(x) => Expect {
             min_ran: match x.get("min-ran") {
@@ -1070,6 +1123,8 @@ full = ["after", "unit", "perf"]
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
+            base_listing: None,
+            now: 0,
             overlay: &[],
             env_stamp: stamp,
             project: "p",
@@ -1103,6 +1158,8 @@ full = ["after", "unit", "perf"]
         let facts = TreeFacts {
             tree_key: "tree-1",
             listing: &listing,
+            base_listing: None,
+            now: 0,
             overlay: &[],
             env_stamp: "s",
             project: "p",
@@ -1460,6 +1517,8 @@ full = ["after", "unit", "perf"]
             let facts = TreeFacts {
                 tree_key: tree,
                 listing: &listing,
+                base_listing: None,
+                now: 0,
                 overlay: &[],
                 env_stamp: "stamp-a",
                 project: "p",
@@ -1604,5 +1663,136 @@ full = ["after", "unit", "perf"]
         let mut spec = crate::runners::queue::blank_spec("perf");
         apply(&t[0].job, &mut spec);
         assert_eq!(spec.kind, forseti::Kind::Timing);
+    }
+
+    /// A source whose tree's pack and base's pack differ.
+    struct Split {
+        tree: String,
+        base: Option<String>,
+    }
+
+    impl Source for Split {
+        fn tree(&self) -> villa::Result<Option<String>> {
+            Ok(Some(self.tree.clone()))
+        }
+        fn base(&self) -> villa::Result<Option<String>> {
+            Ok(self.base.clone())
+        }
+        fn overlay(&self) -> villa::Result<Option<String>> {
+            Ok(None)
+        }
+        fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(vec![])
+        }
+    }
+
+    /// The pack with the stage `lint` holding `hosts`.
+    fn net_pack(hosts: &str) -> String {
+        pack_text(D).replace(
+            "run = [\"true\"]\nclass = \"light\"",
+            &format!("run = [\"true\"]\nclass = \"light\"\nhosts = {hosts}"),
+        )
+    }
+
+    fn plan_of(src: &Split, role: Role, w: &[&str]) -> Vec<Planned> {
+        let f = jobpack::discover(role, src).unwrap().unwrap();
+        plan_with(&f, role, false, "stamp-a", w).unwrap()
+    }
+
+    /// [D] pure: a stage's job gets exactly the hosts its entry declares, and a stage without `hosts` gets none and no
+    /// networked identity
+    #[test]
+    fn an_entry_with_hosts_gets_exactly_them_and_one_without_gets_none() {
+        let src = Split {
+            tree: net_pack("[\"crates.io:443\", \"*.crates.io:443\"]"),
+            base: None,
+        };
+        let p = plan_of(&src, Role::Author, &["lint", "after"]);
+        let by = |n: &str| p.iter().find(|x| x.stage == n).unwrap().job.derived.clone();
+        assert_eq!(by("lint").hosts, ["crates.io:443", "*.crates.io:443"]);
+        assert_eq!(by("lint").net_hash.len(), 64, "{:?}", by("lint").net_hash);
+        assert!(by("after").hosts.is_empty());
+        assert!(by("after").net_hash.is_empty());
+    }
+
+    /// [D] pure: a gate's networked stage has the base pack's hosts, never the branch's; the gate's entry is the base's,
+    /// so it needs no `NAME@HASH`
+    #[test]
+    fn a_gates_networked_stage_has_the_base_hosts() {
+        let src = Split {
+            tree: net_pack("[\"evil.example:443\"]"),
+            base: Some(net_pack("[\"crates.io:443\"]")),
+        };
+        let gate = plan_of(&src, Role::Gate, &["lint"])[0].job.derived.clone();
+        assert_eq!(gate.hosts, ["crates.io:443"]);
+        assert_eq!(gate.net_base.as_deref(), Some(gate.net_hash.as_str()));
+        let author = plan_of(&src, Role::Author, &["lint"])[0]
+            .job
+            .derived
+            .clone();
+        assert_eq!(author.hosts, ["evil.example:443"]);
+    }
+
+    /// [D] pure: an author's networked entry carries the base's identity of the entry of that name: the same when the
+    /// base has it as it is (a new lock file changes no identity), another when the branch changed it, none when the
+    /// base has no such entry
+    #[test]
+    fn an_authors_changed_networked_entry_waits_for_name_at_hash() {
+        let same = net_pack("[\"crates.io:443\"]");
+        let net = |tree: &str, base: Option<&str>| {
+            let src = Split {
+                tree: tree.into(),
+                base: base.map(String::from),
+            };
+            plan_of(&src, Role::Author, &["lint"])[0]
+                .job
+                .derived
+                .clone()
+        };
+        let d = net(&same, Some(&same));
+        assert_eq!(d.net_base.as_deref(), Some(d.net_hash.as_str()));
+        let changed = net(&same.replace("[\"true\"]", "[\"false\"]"), Some(&same));
+        assert!(changed.net_base.is_some());
+        assert_ne!(changed.net_base.as_deref(), Some(changed.net_hash.as_str()));
+        assert!(net(&same, None).net_base.is_none());
+        // an entry that gains a host is another entry
+        let more = net(
+            &net_pack("[\"crates.io:443\", \"x.example:443\"]"),
+            Some(&same),
+        );
+        assert_ne!(more.net_base.as_deref(), Some(more.net_hash.as_str()));
+    }
+
+    /// [D] pure: a fetch artifact is planned as a `fetch` build with its hosts; the same pins give one key for an
+    /// author and a gate (each role keeps its own committed copy), and another pin gives another key
+    #[test]
+    fn a_gate_and_an_author_fetch_of_one_key_build_per_role() {
+        let text = |pins: &str| {
+            pack_text(D).replace(
+                "[[stage]]\nname = \"lint\"",
+                &format!(
+                    "[[artifact]]\nname = \"pull\"\nkind = \"fetch\"\ntoolchain = \"gcc\"\nhosts = [\"crates.io:443\"]\npins = [\"{pins}\"]\nsteps = [[\"get\"]]\n\n[[stage]]\nname = \"lint\"\nuses = [{{ artifact = \"pull\", use = \"cow\" }}]"
+                ),
+            )
+        };
+        let src = Split {
+            tree: text("Cargo.lock"),
+            base: Some(text("Cargo.lock")),
+        };
+        let used = |role| plan_of(&src, role, &["lint"])[0].job.artifacts[0].clone();
+        let (a, g) = (used(Role::Author), used(Role::Gate));
+        assert_eq!(a.key, g.key);
+        let build = a.build.as_ref().expect("a build spec");
+        let b = build.derived.build.as_ref().expect("a build");
+        assert_eq!(b.kind, "fetch");
+        assert_eq!(build.derived.hosts, ["crates.io:443"]);
+        let other = Split {
+            tree: text("Other.lock"),
+            base: None,
+        };
+        assert_ne!(
+            plan_of(&other, Role::Author, &["lint"])[0].job.artifacts[0].key,
+            a.key
+        );
     }
 }

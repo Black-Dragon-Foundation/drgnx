@@ -101,6 +101,7 @@ pub fn consumer(id: &str, keys: &[&str]) -> Job {
             name: format!("a-{k}"),
             kind: "image".into(),
             use_: "image".into(),
+            at: None,
             key: forseti::artifact::ArtifactKey(k.to_string()),
             route: None,
             build: None,

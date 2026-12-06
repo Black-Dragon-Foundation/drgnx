@@ -6082,3 +6082,15 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result.
 - **The setting `drgnx-runners-jobs-overlay`** names the folder whose `jobs.toml` is added to the project file and whose
   files are frozen beside the overlay (a job that reads them runs only on `mine` runners).
+
+## Runners: net identity and fetch trees (pack fetch)
+
+- A pack entry with `hosts` has a `net_hash` (`jobpack::net_hash`: the entry hash of the resolved entry). `Derived`
+  holds `hosts`, `net_hash`, `net_base` and `fetch`. A gate's `net_base` is its own hash. An author's is the hash of
+  the gate found by `discover(Role::Gate, ..)` (`Found.base_net`). The queue waits on `NAME@HASH` only when
+  `net_hash` is set and differs from `net_base` (`queue::net_wait`).
+- A fetch build gets inputs from `Frozen::for_fetch` and its own `net_hosts`. `sync::fetch_manifest` builds the
+  manifest. `keep_fetches` stores the empty blobs and input keys.
+- `TreeFacts` carries `base_listing` and `now`. The refresh period is `forseti::period_index(r, now)`.
+- `exec::net::hosts_for` gives the proxy hosts of a submit. `Frame::Start.net` carries the project's net entries
+  to the runner.

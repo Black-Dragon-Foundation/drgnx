@@ -275,8 +275,11 @@ pub struct ArtifactUse {
     pub name: String,
     /// `image` or `command`.
     pub kind: String,
-    /// `ro`, `seed`, `image` or `toolchain`.
+    /// `ro`, `seed`, `image`, `toolchain` or `cow`.
     pub use_: String,
+    /// Where under the job's tree a `ro` or `cow` use is mounted (`/work/<at>`); none: the use's own place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
     pub key: crate::artifact::ArtifactKey,
     /// Always none: the registry route is not built.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,6 +366,33 @@ pub struct Derived {
     /// The job's own variables, placeholders unexpanded (a value that is exactly `{key:NAME}` is the key NAME).
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    /// The hosts (`host:port`) the job's pack entry declares (`hosts`): the only source of a pack job's `net_hosts`. A
+    /// gate's are the base pack's. Empty: the job has no network.
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    /// A networked entry's identity: the full SHA-256 (64 hex digits) over its command or steps, `env`, toolchain and
+    /// hosts. Empty for an entry with no hosts.
+    #[serde(default)]
+    pub net_hash: String,
+    /// An author's networked entry: the base pack's `net_hash` of the entry of that name; none when the base has none.
+    /// A gate's entry is the base's, so it needs none.
+    #[serde(default)]
+    pub net_base: Option<String>,
+    /// A fetch artifact's tree: the files it keeps (see [`FetchKeep`]); none for every other job.
+    #[serde(default)]
+    pub fetch: Option<FetchKeep>,
+}
+
+/// What a fetch artifact's tree holds: only these files of the tree under test, nothing else. Globs, as the pack's
+/// `pins`, `tree` and `config` give them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchKeep {
+    /// The files that fix what is fetched (a lock, a manifest): the branch's own.
+    pub pins: Vec<String>,
+    /// The paths the tool needs to exist and never reads: kept as empty files.
+    pub tree: Vec<String>,
+    /// The files that change how the tool behaves: a gate's come from the base commit.
+    pub config: Vec<String>,
 }
 
 /// The history class of a tree of BYTES: `floor(log2(MiB))`, 0 below 2 MiB.

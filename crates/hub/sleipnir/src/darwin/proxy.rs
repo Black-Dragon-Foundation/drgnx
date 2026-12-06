@@ -21,7 +21,7 @@ use std::os::fd::{FromRawFd, RawFd};
 use std::path::Path;
 use std::sync::Arc;
 
-use gleipnir::net::host::Target;
+use gleipnir::net::host::AllowEntry;
 use gleipnir::net::proxy::{self, Listener, ProxyEvent, SystemResolver};
 
 /// The hub's allow-list for the job, in its attempt folder.
@@ -107,7 +107,7 @@ fn adopt(fd: RawFd, addr: IpAddr, port: u16) -> Result<TcpListener, String> {
 }
 
 /// Serves the proxy for ALLOW on L, on a thread of its own; refusals are said on stderr (job-exec's log).
-pub fn serve(l: TcpListener, allow: Vec<Target>) -> villa::Result<Proxy> {
+pub fn serve(l: TcpListener, allow: Vec<AllowEntry>) -> villa::Result<Proxy> {
     l.set_nonblocking(true)?;
     let runtime = saman::Executor::tuned(1, |b| {
         b.thread_name("job-proxy");

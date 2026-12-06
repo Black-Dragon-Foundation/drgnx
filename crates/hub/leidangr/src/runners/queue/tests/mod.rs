@@ -1875,6 +1875,7 @@ fn frozen(key: &str, size: u64) -> Frozen {
         visibility: sync::Visibility::Private,
         shared_overlay: false,
         tree_bytes: 0,
+        fetched: vec![],
     }
 }
 
@@ -2773,6 +2774,7 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
                 name: "hub-grammars".into(),
                 kind: "command".into(),
                 use_: "ro".into(),
+                at: None,
                 key: forseti::ArtifactKey("k".repeat(64)),
                 route: None,
                 build: None,

@@ -90,7 +90,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "jobs/allow", JobsAllow(AllowParams) -> Allowed,
             classes: [User], writes: true,
-            doc: "what a project's jobs may pull or run: a value added to or removed from its image, tool, host or fetch allow-list, or the list read; only the user's own connection may, an agent is refused",
+            doc: "what a project's jobs may pull or run: a value added to or removed from its image, tool, host or net allow-list, or the list read; only the user's own connection may, an agent is refused",
         ),
     ]
 }

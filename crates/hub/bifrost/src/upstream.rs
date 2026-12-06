@@ -117,6 +117,8 @@ impl Service<Uri> for Dial {
                 if let Some(auth) = hop.basic_auth() {
                     tunnel = tunnel.with_auth(auth.clone());
                 }
+                // the tunnel's own default port is 443 whatever the scheme: name the port of an `http` URL here
+                let dst = with_default_port(dst);
                 Box::pin(async move {
                     tunnel
                         .call(dst)
@@ -125,6 +127,24 @@ impl Service<Uri> for Dial {
                 })
             }
         }
+    }
+}
+
+/// DST with its scheme's port written out when it names none (80 for `http`), so a CONNECT asks for the right one.
+fn with_default_port(dst: Uri) -> Uri {
+    if dst.port().is_some() || dst.scheme_str() != Some("http") {
+        return dst;
+    }
+    let Some(host) = dst.host() else {
+        return dst;
+    };
+    let mut parts = dst.clone().into_parts();
+    match format!("{host}:80").parse() {
+        Ok(authority) => {
+            parts.authority = Some(authority);
+            Uri::from_parts(parts).unwrap_or(dst)
+        }
+        Err(_) => dst,
     }
 }
 
@@ -175,6 +195,55 @@ impl Upstream {
         })
     }
 
+    /// A client that sends every request through the HTTP proxy at PROXY (`http://host:port`), a CONNECT tunnel for http
+    /// and https alike: for a caller whose proxy is its own, not the environment's.
+    pub fn through(opts: UpstreamOpts, proxy: &str) -> Result<Self, UpstreamError> {
+        let matcher = Matcher::builder()
+            .http(proxy.to_string())
+            .https(proxy.to_string())
+            .build();
+        Self::with_proxy(opts, matcher)
+    }
+
+    /// A download of `url` (absolute): its body, a piece at a time, to SINK, after up to REDIRECTS redirects (301, 302,
+    /// 303, 307 and 308, each to an `http` or `https` URL, absolute or a path on the same host). Any other status than 200
+    /// ends it with that status. A SINK that fails ends it too.
+    pub async fn download(
+        &self,
+        url: &str,
+        redirects: u8,
+        sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> Result<(), UpstreamError> {
+        let mut at: Uri = url
+            .parse()
+            .map_err(|e| UpstreamError::Protocol(format!("{url}: {e}")))?;
+        for _ in 0..=redirects {
+            let mut got = self.get(&at, &[]).await?;
+            match got.status() {
+                200 => {
+                    while let Some(piece) = got.chunk().await {
+                        let piece = piece?;
+                        sink(&piece)
+                            .map_err(|e| UpstreamError::Protocol(format!("writing: {e}")))?;
+                    }
+                    return Ok(());
+                }
+                301 | 302 | 303 | 307 | 308 => {
+                    let to = got.header("location").ok_or_else(|| {
+                        UpstreamError::Protocol(format!("{at}: a redirect with no location"))
+                    })?;
+                    at = redirect_target(&at, to)?;
+                }
+                status => {
+                    return Err(UpstreamError::Protocol(format!("{at}: status {status}")));
+                }
+            }
+        }
+        Err(UpstreamError::Protocol(format!(
+            "{url}: more than {redirects} redirects"
+        )))
+    }
+
     /// Send `req` (an absolute URI) and return the response as soon as its head is read; the body streams.
     pub async fn send(
         &self,
@@ -199,6 +268,21 @@ impl Upstream {
         let (head, body) = self.send(req).await?.into_parts();
         Ok(Fetched { head, body })
     }
+}
+
+/// Where a redirect from AT to LOCATION leads: an absolute `http` or `https` URL as it is, or a path on AT's host.
+fn redirect_target(at: &Uri, location: &str) -> Result<Uri, UpstreamError> {
+    let bad = |why: &str| UpstreamError::Protocol(format!("{at}: redirect to {location:?}: {why}"));
+    let full = if location.starts_with("https://") || location.starts_with("http://") {
+        location.to_string()
+    } else if location.starts_with('/') {
+        let scheme = at.scheme_str().ok_or_else(|| bad("no scheme"))?;
+        let host = at.authority().ok_or_else(|| bad("no host"))?;
+        format!("{scheme}://{host}{location}")
+    } else {
+        return Err(bad("not an http(s) URL or a path"));
+    };
+    full.parse().map_err(|e| bad(&format!("{e}")))
 }
 
 /// The response of [`Upstream::get`]; the body is read a piece at a time.

@@ -40,3 +40,17 @@ name = "the workspace name"
 parser = "junit"
 report = "junit.xml"
 unit = "workspace"
+
+# The packages a stage installs, offline (`deps = true`): `yarn install` fills yarn's cache folder (no package script
+# runs while the network is open); the stage installs again from it, offline.
+[fetch]
+shape = "cache"
+pins = ["yarn.lock", "**/package.json"]
+config = [".yarnrc", ".yarnrc.yml", ".npmrc"]
+hosts = ["registry.yarnpkg.com:443", "registry.npmjs.org:443"]
+steps = [["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]]
+fetch-env = { YARN_CACHE_FOLDER = "{out}" }
+use = { mode = "cow" }
+use-env = { YARN_CACHE_FOLDER = "{art}" }
+prepare = [["yarn", "install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]]
+pinned = "integrity"

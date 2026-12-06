@@ -20,7 +20,7 @@ linux = ["proto", "dep:forseti", "dep:serde_json", "dep:rustix", "dep:libc", "de
 # them; the wire protocol and the key line stay pure
 std-owners = ["dep:villa", "dep:eitri", "dep:draugr", "dep:stund", "dep:saman", "dep:annall", "dep:stig", "dep:tracing"]
 # the binary's modes; the job helper's proxy is Gleipnir's, on tokio
-runner = ["proto", "sync", "linux", "dep:gleipnir", "dep:tokio", "dep:ferja", "dep:hlaup"]
+runner = ["proto", "sync", "linux", "dep:gleipnir", "dep:tokio", "dep:ferja", "dep:hlaup", "dep:bifrost"]
 # test-only entry points; compiled away otherwise
 test-hooks = []
 # `serve::platform::fake`: a double of the OS under `serve` (no systemd, no podman), for another crate's tests of the
@@ -44,6 +44,7 @@ zeroize = { workspace = true, optional = true }
 gleipnir = { path = "../gleipnir", version = "0.1.0", optional = true }
 ferja = { path = "../ferja", version = "0.1.0", optional = true }  # the job helper's relay sidecar
 hlaup = { path = "../hlaup", version = "0.1.0", optional = true }  # a job's own drgnx-key copy, never busy (ETXTBSY)
+bifrost = { path = "../bifrost", version = "0.1.0", optional = true }  # the files download's HTTP client (its `Upstream`)
 tokio = { workspace = true, features = ["io-std"], optional = true }  # the relay's log goes to stderr
 villa = { workspace = true, optional = true }
 eitri = { workspace = true, optional = true }

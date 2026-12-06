@@ -6,6 +6,8 @@
 //!                                             the hub's control channel, on stdin and stdout
 //! sleipnir job-exec <attempt folder>          runs the folder's job.json, writes its result.json
 //! sleipnir job-helper --dir D [--hub-allow F] the attempt's keys, proxy and disk watch, until stdin ends
+//! sleipnir files-fetch --src D --out D --pin GLOB... --host H... [--reached F] [--refused F]
+//!                                             a `files` fetch: the lists the pins name, downloaded through its own proxy
 //! sleipnir bench --root DIR --image DIGEST    this runner's speed, as JSON on stdout
 //! sleipnir tools --root DIR PIN...            a Mac: the project's toolchains (`rust@1.95`) into DIR by `mise`
 //! sleipnir git-receive --root ROOT REPO       the hub's `git push --receive-pack`: receive-pack on a mirror, hardened
@@ -21,6 +23,7 @@ const USAGE: &str = "usage: sleipnir serve --root DIR --prefix P --hub-id H --pr
                      sleipnir job-exec <attempt folder>\n       \
                      sleipnir watchdog --provider aws|gcp --idle S --lifetime S --unattended S --root DIR --dir DIR\n       \
                      sleipnir job-helper --dir D [--hub-allow FILE]\n       \
+                     sleipnir files-fetch --src D --out D --pin GLOB... --host H... [--reached F] [--refused F]\n       \
                      sleipnir bench --root DIR --image DIGEST\n       \
                      sleipnir tools --root DIR PIN...\n       \
                      sleipnir setup io --root DIR\n       \
@@ -55,6 +58,7 @@ fn main() -> ExitCode {
             job_exec(dir)
         }
         ["job-helper", ref rest @ ..] => job_helper(rest),
+        ["files-fetch", ref rest @ ..] => files_fetch(rest),
         ["serve", ref rest @ ..] => serve(rest),
         ["watchdog", ref rest @ ..] => watchdog(rest),
         ["bench", "--root", root, "--image", image] => bench(root, image),
@@ -85,6 +89,64 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// `sleipnir files-fetch --src D --out D --pin GLOB... --host HOST:PORT... [--reached F] [--refused F]`: a `files` fetch
+/// job (a fetch with no steps): the lists the pins name in `src`, downloaded through a proxy of the job's own.
+#[cfg(feature = "runner")]
+fn files_fetch(args: &[&str]) -> ExitCode {
+    let (mut src, mut out, mut reached, mut refused) = (None, None, None, None);
+    let (mut pins, mut hosts) = (vec![], vec![]);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let Some(value) = it.next() else {
+            annall::eline!("sleipnir files-fetch: {flag} needs a value\n{USAGE}");
+            return ExitCode::from(2);
+        };
+        match *flag {
+            "--src" => src = Some(std::path::PathBuf::from(value)),
+            "--out" => out = Some(std::path::PathBuf::from(value)),
+            "--reached" => reached = Some(std::path::PathBuf::from(value)),
+            "--refused" => refused = Some(std::path::PathBuf::from(value)),
+            "--pin" => pins.push(value.to_string()),
+            "--host" => hosts.push(value.to_string()),
+            other => {
+                annall::eline!("sleipnir files-fetch: unknown flag {other}\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (Some(src), Some(out)) = (src, out) else {
+        annall::eline!("sleipnir files-fetch: --src and --out are needed\n{USAGE}");
+        return ExitCode::from(2);
+    };
+    let job = sleipnir::artifact::files::Job {
+        src: &src,
+        pins: &pins,
+        out: &out,
+        hosts: &hosts,
+        reached: reached.as_deref(),
+        refused: refused.as_deref(),
+        pinned: vec![],
+    };
+    match sleipnir::artifact::files::run_job(&job) {
+        Ok(r) => {
+            for (name, size) in r.files {
+                annall::oline!("sleipnir files-fetch: {name} ({size} bytes)");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            annall::eline!("sleipnir files-fetch: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(not(feature = "runner"))]
+fn files_fetch(_args: &[&str]) -> ExitCode {
+    annall::eline!("sleipnir files-fetch: built without the runner feature");
+    ExitCode::from(2)
 }
 
 /// `sleipnir setup io`: turns io.cost on for the runner folder's disk, so IO weights act (needs root).

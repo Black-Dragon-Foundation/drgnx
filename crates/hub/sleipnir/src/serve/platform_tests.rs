@@ -486,6 +486,7 @@ fn an_attempt_runs_through_the_platform() {
         image: Some("img".into()),
         env: vec![],
         net_hosts: vec![],
+        net: vec![],
         pins: vec![],
         parser: String::new(),
     });
@@ -572,6 +573,7 @@ fn offered_with_units(s: &mut Serve<Out>, out: &Out, argv: Option<Vec<String>>) 
         image: Some("img".into()),
         env: vec![],
         net_hosts: vec![],
+        net: vec![],
         pins: vec![],
         parser: String::new(),
     });
@@ -734,6 +736,7 @@ fn the_platforms_pressure_event_sets_the_ladder() {
         image: Some("img".into()),
         env: vec![],
         net_hosts: vec![],
+        net: vec![],
         pins: vec![],
         parser: String::new(),
     });
@@ -784,6 +787,7 @@ fn the_work_slice_moves_off_the_island_and_back() {
         image: Some("img".into()),
         env: vec![],
         net_hosts: vec![],
+        net: vec![],
         pins: vec![],
         parser: String::new(),
     });
@@ -832,6 +836,7 @@ fn a_restart_restores_the_work_slices_cpus() {
         image: Some("img".into()),
         env: vec![],
         net_hosts: vec![],
+        net: vec![],
         pins: vec![],
         parser: String::new(),
     });
@@ -886,6 +891,7 @@ fn serve_start_resumes_what_was_paused() {
         image: Some("img".into()),
         env: vec![],
         net_hosts: vec![],
+        net: vec![],
         pins: vec![],
         parser: String::new(),
     });

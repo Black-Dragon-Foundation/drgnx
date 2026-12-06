@@ -259,10 +259,11 @@ impl Inner {
             // it runs here only: nothing is frozen for a runner
             let mut here = spec.clone();
             here.place.local_only = true;
-            let entered = self
-                .queue
-                .serve(self.submit_of(&id, &here, &who), now() as u64)
-                .map_err(|e| refusal(e.message()));
+            let entered = self.submit_of(&id, &here, &who).and_then(|s| {
+                self.queue
+                    .serve(s, now() as u64)
+                    .map_err(|e| refusal(e.message()))
+            });
             let r = match entered {
                 Ok(()) => self.clone().launch(&id, &dir, spec, None).await,
                 Err(e) => Err(e),
@@ -337,24 +338,28 @@ impl Inner {
             .map_err(|e| refusal(e.message()))?;
         // the tick wakes after start's own: a job admitted at once is start's to launch
         self.queue
-            .enter(self.submit_of(id, spec, who), now() as u64);
+            .enter(self.submit_of(id, spec, who)?, now() as u64);
         Ok(())
     }
 
     /// Job ID with SPEC, of project WHO, as the queue takes it.
-    fn submit_of(&self, id: &str, spec: &ExecSpec, who: &Who) -> Submit {
+    ///
+    /// An image the allow-list does not hold by digest ([`container::resolve`]) refuses the job here, at submit: the
+    /// start's answer, never a job that waits and fails later.
+    fn submit_of(&self, id: &str, spec: &ExecSpec, who: &Who) -> Result<Submit, Refusal> {
         let mut place = spec.place.clone();
         place.unregistered = who.1.clone();
-        if place.image.is_none() {
-            place.image = spec.container.as_ref().and_then(|c| {
-                container::resolve(&c.caps, &c.image)
-                    .ok()
-                    .map(|r| r.to_string())
-            });
+        // a pack job's image is its toolchain's (an artifact the runner builds), never a name of the allow-list
+        if place.image.is_none()
+            && place.pack.is_none()
+            && let Some(c) = &spec.container
+        {
+            place.image = Some(container::resolve(&c.caps, &c.image)?.to_string());
         }
         // a runner's proxy reaches what the job's grant reaches here, pins aside: it gets none (a pin names an address
         // on this machine's network), so a job that reaches a pinned name stays here
-        place.net_hosts = net_hosts_of(spec.container.as_ref());
+        // A pack job reaches exactly what its entry declares (`hosts`, the base pack's for a gate), never a grant's
+        place.net_hosts = place_net_hosts(&place, spec.container.as_ref());
         if let Some(c) = &spec.container
             && let Some(h) = pinned_host(&place.net_hosts, &c.caps.pins)
         {
@@ -390,7 +395,7 @@ impl Inner {
                 }
             }
         }
-        Submit {
+        Ok(Submit {
             id: id.to_string(),
             session: spec.starter.session(),
             own: spec.priority(),
@@ -398,7 +403,7 @@ impl Inner {
             place,
             pending: serde_json::to_value(Pending::of(spec)).unwrap_or_default(),
             inputs,
-        }
+        })
     }
 
     /// The queue's restart story, read from the job store (`runtime.db`'s `job` table): the jobs that waited wait
@@ -655,6 +660,12 @@ impl Inner {
     }
 }
 
+/// The hosts a runner's proxy gets for the job PLACE places (`start.net_hosts`): a pack job's are its entry's, any other
+/// job's are its container's grant ([`super::net::hosts_for`]).
+fn place_net_hosts(place: &Placement, container: Option<&ContainerJob>) -> Vec<String> {
+    super::net::hosts_for(place.pack.as_ref(), net_hosts_of(container))
+}
+
 /// Job J as `Meta` has it, from the store's row: its `pending` P (what it starts from) and its process.
 fn meta_of(j: &crate::runners::job::Job, p: &Pending) -> Meta {
     let proc = j.proc.as_ref();
@@ -716,5 +727,47 @@ pub(super) fn status_of(end: &crate::runners::job::End) -> ExecStatus {
         | How::WaitedPast { .. }
         | How::Denied(_)
         | How::HubRestarted => ExecStatus::Infra,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant() -> ContainerJob {
+        let v = crate::settings::RuntimeValues {
+            agents_net_hosts: vec![("packages".into(), vec!["docs.rs:443".into()])],
+            ..Default::default()
+        };
+        ContainerJob {
+            image: "img".into(),
+            caps: crate::settings::containers::caps(&v),
+            net: Some(NetCell::ProviderAndPackages),
+        }
+    }
+
+    /// [D] a pack job's entry hosts reach `place.net_hosts` at submit, whatever its container's grant says; an agent's
+    /// container job (no pack) keeps its grant's hosts
+    #[test]
+    fn a_submitted_pack_jobs_hosts_are_its_entrys_and_an_agents_are_its_grants() {
+        let mut pack = crate::runners::check::PackJob::default();
+        pack.derived.hosts = vec!["crates.io:443".to_string()];
+        let place = Placement {
+            pack: Some(pack),
+            ..Placement::default()
+        };
+        assert_eq!(
+            place_net_hosts(&place, Some(&grant())),
+            vec!["crates.io:443".to_string()]
+        );
+        assert_eq!(
+            place_net_hosts(&place, None),
+            vec!["crates.io:443".to_string()]
+        );
+        let agent = Placement::default();
+        assert_eq!(
+            place_net_hosts(&agent, Some(&grant())),
+            vec!["docs.rs:443".to_string()]
+        );
     }
 }
