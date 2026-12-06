@@ -36,12 +36,13 @@ One Cargo workspace:
 | `app/` | the editor binary |
 | `xtask/` | repository tasks |
 
-Developer notes for the hub's crates are in [`develop/`](develop/runtime.md), carried over from the earlier drgnx;
+How a writing style reaches each agent: [`develop/writing-style.md`](develop/writing-style.md). Developer notes for the hub's crates are in [`develop/`](develop/runtime.md), carried over from the earlier drgnx;
 some of them still describe that version's Emacs side, and they are revised as the new editor replaces it.
 
 User guides: [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
 to a role); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [your agent's tools](guide/agents.md) (`ratatoskr agents setup`, and the hook that points an agent from
 grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
+[writing style](guide/writing-style.md) (`ai.writing-style`: one style of prose for every agent, and your own style files);
 [memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `ratatoskr memory`);
 [store files](guide/stores.md) (updates, backups, a refused file, `ratatoskr store reset` and `restore`);
 [installing and updating](guide/update.md) (`ratatoskr update`, `update --back`, `store plan`, what is kept);
