@@ -1522,8 +1522,43 @@ pub fn host_value(spec: &JobSpec) -> String {
 /// base's: `NAME@HASH`, the name of the stage (or of the artifact, for a fetch build) and the full SHA-256 (64 hex
 /// digits) of the entry as it is now ([`forseti::Derived::net_hash`]), so a changed entry is not the one the user
 /// allowed.
-pub fn net_value(_spec: &JobSpec) -> String {
-    String::new()
+pub fn net_value(spec: &JobSpec) -> String {
+    let name = spec
+        .derived
+        .build
+        .as_ref()
+        .map_or(spec.name.as_str(), |b| b.name.as_str());
+    super::allow::entry_value(name, &spec.derived.net_hash)
+}
+
+/// The lines (one per entry) for what a networked job's project has not allowed: each host of the job that no entry of
+/// the project's `net` list covers, and the job's own `NAME@HASH` when its entry is new or changed from the base's.
+fn net_wait(allow: &super::allow::Allow, spec: &JobSpec) -> Vec<String> {
+    let d = &spec.derived;
+    if d.hosts.is_empty() {
+        return vec![];
+    }
+    let project = &spec.project;
+    let mut lines = vec![];
+    for h in &d.hosts {
+        let covered = gleipnir::net::host::parse_allow(h)
+            .is_ok_and(|e| allow.net_entries(project).iter().any(|l| l.covers(&e)));
+        if !covered {
+            lines.push(format!(
+                "it reaches {h}, which {project} does not allow: `drgnx jobs allow {project} net {h}`"
+            ));
+        }
+    }
+    if !d.net_hash.is_empty() && d.net_base.as_deref() != Some(d.net_hash.as_str()) {
+        let value = net_value(spec);
+        if !allow.allowed(project, "net", &value) {
+            lines.push(format!(
+                "its entry `{}` is new or changed from the base's: `drgnx jobs allow {project} net {value}`",
+                spec.derived.build.as_ref().map_or(spec.name.as_str(), |b| b.name.as_str())
+            ));
+        }
+    }
+    lines
 }
 
 /// Why JOB may not be placed for its project's allow-lists, with the command that allows it: the digest it pulls is on
@@ -1540,6 +1575,10 @@ fn not_allowed(allow: &super::allow::Allow, job: &Job) -> Option<WaitReason> {
                 job.spec.project, job.spec.name, job.spec.project
             )));
         }
+    }
+    let net = net_wait(allow, &job.spec);
+    if !net.is_empty() {
+        return Some(WaitReason::NotAllowed(net.join("\n")));
     }
     let image = job.spec.derived.build.as_ref()?.image.as_ref()?;
     let digest = image.digest.as_deref()?;
@@ -2545,6 +2584,15 @@ impl Queue {
                                 // the build's id is its project's, key's and role's: the store starts it over, a
                                 // failed build's end not this one's
                                 st.entering.insert(job.0.clone());
+                                // a build reaches the hosts of its own entry, never its consumer's; a fetch's inputs are
+                                // the files it names, never the whole tree
+                                let net_hosts = spec.derived.hosts.clone();
+                                let inputs = match &spec.derived.build {
+                                    Some(b) if b.kind == "fetch" => {
+                                        s.inputs.as_ref().map(|f| f.for_fetch(&b.key.0))
+                                    }
+                                    _ => s.inputs.clone(),
+                                };
                                 builds.push(Submit {
                                     id: job.0.clone(),
                                     session: s.session.clone(),
@@ -2553,10 +2601,11 @@ impl Queue {
                                     // a build is no stage of a check: nothing joins it or reuses it by a stage's identity
                                     place: Placement {
                                         pack: None,
+                                        net_hosts,
                                         ..s.place.clone()
                                     },
                                     pending: Value::Null,
-                                    inputs: s.inputs.clone(),
+                                    inputs,
                                 });
                             }
                             // nothing says how to build it: its build ends at once, and the consumer as infra,

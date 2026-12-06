@@ -41,8 +41,8 @@ pub use ferja::owner::{end_reason, exit_meaning};
 
 /// The hosts a job's runner proxy gets (`start.net_hosts`). A pack job (PACK) gets exactly its entry's `hosts`
 /// (DECLARED, the base pack's for a gate), never a grant. Any other job keeps its container's grant hosts (GRANT).
-pub fn hosts_for(_pack: bool, _declared: &[String], grant: Vec<String>) -> Vec<String> {
-    grant
+pub fn hosts_for(pack: bool, declared: &[String], grant: Vec<String>) -> Vec<String> {
+    if pack { declared.to_vec() } else { grant }
 }
 
 /// The job's proxy: the allow-list ALLOW and the pins PINS under the job policy on WEB (`host.drgnx.internal:PORT`

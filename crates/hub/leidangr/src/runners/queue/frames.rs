@@ -1221,12 +1221,24 @@ impl Queue {
             .as_ref()
             .and_then(|j| j.place.suite.as_ref())
             .map_or_else(|| "exit".to_string(), |s| s.parser.clone());
+        // the project's `net` list, for the runner's own check of the hosts (a `NAME@HASH` entry is no host)
+        let net = j
+            .as_ref()
+            .map(|j| {
+                st.allow
+                    .net_entries(&j.spec.project)
+                    .iter()
+                    .map(|e| e.normal())
+                    .collect()
+            })
+            .unwrap_or_default();
         let net_hosts = j.map(|j| j.place.net_hosts).unwrap_or_default();
         Frame::Start {
             r: r.clone(),
             image,
             env: vec![],
             net_hosts,
+            net,
             // a runner's proxy connects only to public addresses and pins no name
             pins: vec![],
             parser,

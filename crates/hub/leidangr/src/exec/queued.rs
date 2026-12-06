@@ -354,7 +354,13 @@ impl Inner {
         }
         // a runner's proxy reaches what the job's grant reaches here, pins aside: it gets none (a pin names an address
         // on this machine's network), so a job that reaches a pinned name stays here
-        place.net_hosts = net_hosts_of(spec.container.as_ref());
+        // A pack job reaches exactly what its entry declares (`hosts`, the base pack's for a gate), never a grant's
+        let declared = place.pack.as_ref().map(|p| p.derived.hosts.clone());
+        place.net_hosts = super::net::hosts_for(
+            declared.is_some(),
+            declared.as_deref().unwrap_or(&[]),
+            net_hosts_of(spec.container.as_ref()),
+        );
         if let Some(c) = &spec.container
             && let Some(h) = pinned_host(&place.net_hosts, &c.caps.pins)
         {

@@ -121,6 +121,8 @@ pub struct TreeFacts<'a> {
     pub listing: &'a [(String, String)],
     /// A gate's: `(path, blob id)` of the base commit's files (what a fetch's `config` reads); none for an author.
     pub base_listing: Option<&'a [(String, String)]>,
+    /// Seconds since the epoch at the freeze: the period of a `refresh` (one number for every job of the check).
+    pub now: u64,
     /// The pack overlay's frozen files.
     pub overlay: &'a [ManifestEntry],
     /// This machine's toolchain stamp ([`crate::exec::env_stamp`]), with the platform.
@@ -546,7 +548,7 @@ fn artifact(
         )
     } else {
         let used: Vec<ArtifactKey> = uses.iter().map(|u| u.key.clone()).collect();
-        let ki = jobpack::key_inputs(
+        let mut ki = jobpack::key_inputs(
             cx.found,
             name,
             cx.facts.listing,
@@ -555,11 +557,14 @@ fn artifact(
             used,
             cx.facts.overlay,
         )?;
+        if let Some(r) = &e.refresh {
+            ki.period = forseti::period_index(r, cx.facts.now)?;
+        }
         let key = forseti::artifact_key(&ki);
         (
             key.clone(),
             ArtifactBuild {
-                kind: "command".into(),
+                kind: kind.clone(),
                 key,
                 name: name.to_string(),
                 steps: steps_of(&canon),
@@ -597,6 +602,18 @@ fn artifact(
         Weight::Heavy
     };
     spec.derived.build = Some(build);
+    (
+        spec.derived.hosts,
+        spec.derived.net_hash,
+        spec.derived.net_base,
+    ) = net_of(cx.found, cx.req.role, &e)?;
+    if kind == "fetch" {
+        spec.derived.fetch = Some(forseti::FetchKeep {
+            pins: e.pins.clone(),
+            tree: e.tree.clone(),
+            config: e.config.clone(),
+        });
+    }
     spec.artifacts = tc
         .iter()
         .filter_map(|t| t.artifact.clone())
@@ -613,6 +630,31 @@ fn artifact(
     };
     cx.memo.insert(name.to_string(), used.clone());
     Ok(used)
+}
+
+/// The network of the entry E of FOUND's pack: its hosts (each read by the one parser, `gleipnir`'s `parse_allow`, and
+/// kept in normal form), its networked identity and, for an author, the base pack's identity of the entry of that name
+/// (a gate's own pack is the base: it is its own base). An entry with no `hosts` has none of the three.
+fn net_of(
+    found: &Found,
+    role: Role,
+    e: &Entry,
+) -> villa::Result<(Vec<String>, String, Option<String>)> {
+    let mut hosts = vec![];
+    for h in &e.hosts {
+        let entry = gleipnir::net::host::parse_allow(h)
+            .map_err(|err| villa::Error::invalid(format!("`{}`: hosts: {err}", e.name)))?;
+        hosts.push(entry.normal());
+    }
+    if hosts.is_empty() {
+        return Ok((hosts, String::new(), None));
+    }
+    let hash = jobpack::net_hash(&found.pack, &e.name).unwrap_or_default();
+    let base = match role {
+        Role::Gate => Some(hash.clone()),
+        Role::Author => found.base_net.get(&e.name).cloned(),
+    };
+    Ok((hosts, hash, base))
 }
 
 fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
@@ -755,6 +797,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         }
     }
     derived.env = env.clone();
+    (derived.hosts, derived.net_hash, derived.net_base) = net_of(found, cx.req.role, &e)?;
     let expect = match canon.get("expect") {
         Some(x) => Expect {
             min_ran: match x.get("min-ran") {
@@ -1081,6 +1124,7 @@ full = ["after", "unit", "perf"]
             tree_key: "tree-1",
             listing: &listing,
             base_listing: None,
+            now: 0,
             overlay: &[],
             env_stamp: stamp,
             project: "p",
@@ -1115,6 +1159,7 @@ full = ["after", "unit", "perf"]
             tree_key: "tree-1",
             listing: &listing,
             base_listing: None,
+            now: 0,
             overlay: &[],
             env_stamp: "s",
             project: "p",
@@ -1473,6 +1518,7 @@ full = ["after", "unit", "perf"]
                 tree_key: tree,
                 listing: &listing,
                 base_listing: None,
+                now: 0,
                 overlay: &[],
                 env_stamp: "stamp-a",
                 project: "p",

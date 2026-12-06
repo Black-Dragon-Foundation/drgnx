@@ -337,6 +337,20 @@ impl AllowEntry {
         }
     }
 
+    /// Whether this entry (a list's) covers every name `other` (a job's) lets through: an exact one an equal exact one;
+    /// a suffix an exact name under it, an equal suffix and a narrower one (on its port).
+    pub fn covers(&self, other: &AllowEntry) -> bool {
+        match (self, other) {
+            (AllowEntry::Exact(a), AllowEntry::Exact(b)) => a == b,
+            (AllowEntry::Suffix { .. }, AllowEntry::Exact(t)) => self.matches(t),
+            (
+                AllowEntry::Suffix { suffix: s, port: p },
+                AllowEntry::Suffix { suffix: o, port: q },
+            ) => p == q && (s == o || name_under(o, s)),
+            (AllowEntry::Exact(_), AllowEntry::Suffix { .. }) => false,
+        }
+    }
+
     /// The text that is stored and compared: lower case, no trailing dot.
     pub fn normal(&self) -> String {
         match self {

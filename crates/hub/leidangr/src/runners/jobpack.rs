@@ -40,8 +40,12 @@ pub struct Found {
 
 /// The identity of a networked entry NAME of PACK: the full SHA-256 (64 hex digits) of its resolved form (command or
 /// steps, `env`, toolchain, `hosts`, and the rest of what it says). None for an entry with no `hosts`.
-pub fn net_hash(_pack: &JobPack, _name: &str) -> Option<String> {
-    None
+pub fn net_hash(pack: &JobPack, name: &str) -> Option<String> {
+    if pack.entry(name)?.hosts.is_empty() {
+        return None;
+    }
+    let canon = pack.resolve(name).ok()?;
+    Some(super::unitcache::entry_hash(&canon))
 }
 
 /// The pack for ROLE from SRC: none when the repo has no pack file (and no overlay).
@@ -84,6 +88,17 @@ pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
     let Some(mut found) = found else {
         return Ok(None);
     };
+    // an author's networked entries are compared with the base's: a base that cannot be read has none, so an author's
+    // networked entry then waits for the user (it fails closed)
+    if role == Role::Author
+        && let Some(gate) = discover(Role::Gate, src).ok().flatten()
+    {
+        for e in found.pack.stages.iter().chain(&found.pack.artifacts) {
+            if let Some(h) = net_hash(&gate.pack, &e.name) {
+                found.base_net.insert(e.name.clone(), h);
+            }
+        }
+    }
     for (name, text) in src.presets(role)? {
         let file = format!(".drgnx/presets/{name}.toml");
         let preset = vordr::preset::parse(&text, &file, &name).map_err(|errs| {
@@ -145,7 +160,7 @@ pub fn key_inputs(
     found: &Found,
     name: &str,
     listing: &[(String, String)],
-    _base: Option<&[(String, String)]>,
+    base: Option<&[(String, String)]>,
     toolchain: &str,
     used: Vec<ArtifactKey>,
     overlay: &[ManifestEntry],
@@ -171,10 +186,26 @@ pub fn key_inputs(
     } else {
         vec![]
     };
+    let blobs = if entry.kind.as_deref() == Some("fetch") {
+        // a fetch's tree is its pins and its config, and the paths of its `tree` (never their contents); a gate's config
+        // is the base's
+        let mut v = blobs_matching(listing, &entry.pins, &[]);
+        v.extend(blobs_matching(base.unwrap_or(listing), &entry.config, &[]));
+        v.extend(
+            blobs_matching(listing, &entry.tree, &[])
+                .into_iter()
+                .map(|(p, _)| (p, String::new())),
+        );
+        v.sort();
+        v.dedup();
+        v
+    } else {
+        blobs_matching(listing, &entry.inputs, &entry.key_ignore)
+    };
     Ok(KeyInputs {
         entry: found.pack.resolve(name)?,
         toolchain: toolchain.to_string(),
-        blobs: blobs_matching(listing, &entry.inputs, &entry.key_ignore),
+        blobs,
         overlay: vec![],
         used,
         inputs: vec![],
