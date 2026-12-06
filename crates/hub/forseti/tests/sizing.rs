@@ -219,12 +219,13 @@ fn job_sizing_replays_the_switch_proof_run() {
     assert!(out.stop_admitting, "PSI some stops admissions");
     assert_eq!(out.act, None, "PSI some alone evicts nothing");
     // memory facts: MemAvailable under floor + 1 GiB; one step per settle, and never the fetch job
-    let tight = machine(2500, 1000);
+    // (each eviction gives its memory back; a pause gives none)
+    let mut avail = 2500u64;
+    let mut jobs = jobs;
     let mut state = Ladder::default();
     let mut acts = vec![];
     for t in 1000..1040u64 {
-        let mut m = tight.clone();
-        m.now = t;
+        let m = machine(avail, t);
         let (next_state, out) = step(
             &state,
             &LadderIn {
@@ -238,34 +239,38 @@ fn job_sizing_replays_the_switch_proof_run() {
         );
         state = next_state;
         if let Some((a, _)) = out.act {
+            match &a {
+                Action::Pause(id) => jobs
+                    .iter_mut()
+                    .filter(|j| j.job.id == *id)
+                    .for_each(|j| j.paused = true),
+                Action::Evict(id) | Action::Kill(id) => {
+                    avail += jobs
+                        .iter()
+                        .find(|j| j.job.id == *id)
+                        .map_or(0, |j| j.job.current_mib);
+                    jobs.retain(|j| j.job.id != *id);
+                }
+                Action::StopAdmitting => {}
+            }
             acts.push((t, a));
         }
     }
-    assert!(
-        !acts.is_empty(),
-        "the ladder acts at a memory-fact pressure"
+    assert_eq!(
+        acts.len(),
+        2,
+        "one pause, then one eviction, then it is calm: {acts:?}"
     );
-    for w in acts.windows(2) {
-        assert!(
-            w[1].0 - w[0].0 >= s.settle_s,
-            "one step per settle: {acts:?}"
-        );
-    }
-    for (_, a) in &acts {
-        if let Action::Evict(id) | Action::Kill(id) = a {
-            assert_ne!(
-                id.0, "fetch",
-                "the fetch job frees under a quarter of the deficit"
-            );
-        }
-    }
+    assert!(matches!(acts[0].1, Action::Pause(_)), "{acts:?}");
     assert!(
-        acts.iter()
-            .filter(|(_, a)| matches!(a, Action::Evict(_)))
-            .count()
-            <= 2,
-        "never every job at once: {acts:?}"
+        matches!(acts[1].1, Action::Evict(ref id) if id.0 == "build"),
+        "{acts:?}"
     );
+    assert!(
+        acts[1].0 - acts[0].0 >= s.danger_settle_s,
+        "one step per settle: {acts:?}"
+    );
+    assert_eq!(jobs.len(), 3, "the fetch job and the others still run");
 
     // F4: a stage with no `cores` on an idle 24-core machine gets more than one core
     let e = est(&[], &s);
@@ -588,6 +593,12 @@ fn a_key_in_warm_mode_reserves_the_warm_figure_and_caps_at_the_need() {
 fn after_an_oom_at_n_jobs_the_next_grant_has_fewer() {
     let s = SizingSettings::default();
     let e = est(&[cold(10, 17_000, 8, &UNITS)], &s);
+    let free = SizeCtx {
+        has_jobs: true,
+        ..ctx()
+    };
+    let before = size(&e, &free, &s).unwrap().jobs;
+    assert!(before > 3, "without an oom the job runs {before} units");
     let c = SizeCtx {
         has_jobs: true,
         oom_jobs: Some(4),
@@ -634,6 +645,7 @@ proptest! {
         let mut rows: Vec<HistRow> = vec![];
         let mut at = 1000u64;
         let mut last_envelope: Option<(u64, usize)> = None; // (envelope, cold rows seen since)
+        let mut saw_cold = false;
         for (kind, peak, jobs, dt) in ops {
             at += dt;
             let r = match kind {
@@ -644,8 +656,10 @@ proptest! {
                 _ => predicted(at, peak % 1500 + 100, 2000, 400, peak % 7 == 0),
             };
             let was_cold = classify(std::slice::from_ref(&r), &s)[0] == Class::Cold;
+            saw_cold |= was_cold;
             rows.push(r);
             let e = est(&rows, &s);
+            prop_assert_eq!(matches!(e, Estimate::Known { .. }), saw_cold, "a cold row makes a key known: {:?}", e);
             if let Estimate::Known { envelope_mib, cold: win, .. } = &e {
                 prop_assert!(win.len() <= s.cold_runs);
                 let top = win.iter().map(|c| c.sample_mib).max().unwrap_or(0);
@@ -697,7 +711,8 @@ proptest! {
         for has_jobs in [false, true] {
             let c = SizeCtx { mem, has_jobs, heavy: false, oom_jobs: Some(jobs), ..ctx() };
             let g = size(&e, &c, &s).unwrap();
-            if g.jobs <= jobs {
+            // a row at more jobs is no bound for fewer (the design's §5.3): the cap rises for every grant at jobs >= m
+            if g.jobs >= jobs {
                 let want = (peak as f64 * s.oom_bump) as u64;
                 prop_assert!(g.grant.mem_cap_mib >= want.min(mem.max), "{} < {}", g.grant.mem_cap_mib, want);
             }
@@ -706,8 +721,14 @@ proptest! {
 
     /// Under `auto`, the warm figure is reserved only when the last `warm-hits` warm predictions are all hits.
     #[test]
-    fn the_warm_mode_is_the_last_five_predictions(hits in prop::collection::vec(any::<bool>(), 0..24)) {
+    fn the_warm_mode_is_the_last_five_predictions(
+        mut hits in prop::collection::vec(any::<bool>(), 0..24),
+        earned in any::<bool>(),
+    ) {
         let s = SizingSettings::default();
+        if earned {
+            hits.extend([true; 5]);
+        }
         let rows: Vec<HistRow> = hits.iter().enumerate()
             .map(|(i, h)| if *h { predicted(i as u64, 300, 2000, 400, false) } else { predicted(i as u64, 900, 2000, 400, false) })
             .collect();
@@ -754,7 +775,8 @@ proptest! {
                 last_act = Some(now);
                 let _ = a;
             }
-            if avail >= lim.floor_mib + 2048 && full < 50.0 {
+            let base = if workstation { lim.reserve_user_mib + lim.floor_mib } else { lim.floor_mib };
+            if avail >= base + 2048 && full < 50.0 {
                 prop_assert!(out.act.is_none(), "PSI some alone never evicts: {:?}", out);
             }
         }

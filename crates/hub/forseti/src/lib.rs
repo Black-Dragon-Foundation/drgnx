@@ -44,15 +44,24 @@ pub mod warm;
 #[cfg(test)]
 mod testkit;
 
-pub use admit::{Budget, admit, budget, head_protection, jobs_for, oom_rerun, size};
+pub use admit::{Budget, admit, admit_with_need, budget, head_protection};
+pub use estimate::{Estimate, Rows};
+pub use grant::{Basis, SizeCtx, SizeWhy, Sized, size};
+// `history::Reuse` stays in its module: at the root `outputs::Reuse` is the name.
 pub use artifact::{
     ArtifactBuild, ArtifactKey, Canon, ImageBuild, Keep, KeyInputs, SCHEDULING_ONLY, artifact_key,
     image_allowed, image_entry_ok, period_index, period_of, toolchain_identity,
 };
 pub use caches::{CacheSpec, Sharing};
 pub use dialect::{Dialect, DialectSpec};
+pub use history::{Predicted, RowSizing};
+pub use ladder::{Ladder, LadderIn, LadderJob, LadderWhy, Psi3, Signals, StepOut};
 pub use outputs::{OutputDecl, Point, Reuse, TrimDecl};
+pub use rerun::{OomEnd, OomGrant, Rerun};
 pub use row::{Row, RowClass, RowVerdict};
+pub use sizing::{RerunMode, SizingSettings, WarmReserve};
+pub use trigger::{Signal, Triggers};
+pub use warm::{WarmMode, predict};
 // `backfill::Reservation` stays in its module: at the root it would shadow the two schedulers' `Reservation`.
 pub use backfill::{Need, backfill_ok, budget_at, expected_end, reservation};
 pub use classify::{ExitEvidence, classify};
@@ -72,5 +81,5 @@ pub use priority::{check_no_cycle, effective_priorities, promote, queue_order};
 pub use reserve::{count_others, ladder_actor, ladder_acts};
 pub use safety::{
     Action, CALM_TICKS, CapOrder, CapWrite, Level, Resume, calm, cap_step, cap_target,
-    ladder_actions, ladder_level, static_ceiling, throttle_actions,
+    static_ceiling,
 };

@@ -29,7 +29,20 @@ pub struct PoolInput {
 /// fewer than one, so a build always progresses.
 pub fn tokens(i: &PoolInput) -> u32 {
     let cpu = (i.budget.cpu + i.pool_cpu).max(0.0).floor() as u64;
-    let mem = (i.budget.mem_mib.max(0) as u64 + i.pool_mib) / i.unit_mib.max(1);
+    let room = i.budget.mem_mib.max(0) as u64 + i.pool_mib;
+    let mem = if i.units.is_empty() {
+        room / i.unit_mib.max(1)
+    } else {
+        // the most tokens whose biggest measured units fit the room: the build's last big crates come together
+        let units: Vec<(String, u64)> = i.units.iter().map(|p| (String::new(), *p)).collect();
+        let fits = |n: u64| {
+            crate::grant::BASE_MIB + crate::grant::top_sum(&units, n as u32, i.unit_mib) <= room
+        };
+        (1..=cpu.max(1))
+            .take_while(|n| fits(*n))
+            .last()
+            .unwrap_or(0)
+    };
     let n = cpu.min(mem).saturating_sub(u64::from(i.waiting_p12_cores));
     u32::try_from(n).unwrap_or(u32::MAX).max(1)
 }

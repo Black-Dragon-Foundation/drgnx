@@ -38,19 +38,51 @@ pub enum Rerun {
 
 /// The next attempt of a job whose `oom` attempts had PRIOR (oldest first, the one that just ended last), when the
 /// estimate now wants WANT_MIB and the machine's ceiling is CEILING_MIB, under MODE and MAX.
+///
+/// The next attempt is strictly larger than every earlier one: a larger cap first; when the cap is at the ceiling,
+/// fewer `{jobs}` than every attempt at that cap. When neither can change the job ends
+/// [`OomEnd::NeedsMoreThanTheMachine`] (in every mode); else, when the mode's re-runs are used, [`OomEnd::OomRerunsUsed`].
 pub fn next(
-    _mode: RerunMode,
-    _max: u32,
+    mode: RerunMode,
+    max: u32,
     prior: &[OomGrant],
-    _want_mib: u64,
-    _ceiling_mib: u64,
+    want_mib: u64,
+    ceiling_mib: u64,
 ) -> Rerun {
     let last = prior.last().copied().unwrap_or(OomGrant {
         cap_mib: 0,
         jobs: 1,
     });
-    Rerun::Again {
-        cap_mib: last.cap_mib,
-        jobs: last.jobs,
+    let max_cap = prior.iter().map(|p| p.cap_mib).max().unwrap_or(0);
+    let candidate = if max_cap < ceiling_mib {
+        let step = max_cap + max_cap / 4 + 1;
+        Some((ceiling_mib.min(want_mib.max(step)), last.jobs))
+    } else {
+        let fewest = prior
+            .iter()
+            .filter(|p| p.cap_mib >= ceiling_mib)
+            .map(|p| p.jobs)
+            .min()
+            .unwrap_or(last.jobs);
+        (fewest > 1).then(|| (ceiling_mib, fewest - 1))
+    };
+    let Some((cap_mib, jobs)) = candidate else {
+        return Rerun::End(OomEnd::NeedsMoreThanTheMachine {
+            need_mib: want_mib,
+            ceiling_mib,
+            jobs: last.jobs,
+        });
+    };
+    let allowed = match mode {
+        RerunMode::Off => 0,
+        RerunMode::Once => 1,
+        RerunMode::Smart => max,
+    };
+    let done = u32::try_from(prior.len().saturating_sub(1)).unwrap_or(u32::MAX);
+    if done >= allowed {
+        return Rerun::End(OomEnd::OomRerunsUsed {
+            attempts: u32::try_from(prior.len()).unwrap_or(u32::MAX),
+        });
     }
+    Rerun::Again { cap_mib, jobs }
 }

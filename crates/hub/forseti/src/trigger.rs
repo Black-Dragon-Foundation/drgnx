@@ -138,6 +138,23 @@ impl Triggers {
     /// The set to use: SELF when every trigger that may evict holds its bar for more than 0 s (so no single sample
     /// evicts), else the built-in defaults and a notice that names the signal.
     pub fn resolve(&self) -> (Triggers, Option<String>) {
-        (Triggers::default(), None)
+        let bad: Vec<&str> = Signal::ALL
+            .iter()
+            .filter(|s| {
+                let t = self.get(**s);
+                t.up_to.is_some_and(|l| l >= Level::Pressure) && t.for_s == 0
+            })
+            .map(|s| s.name())
+            .collect();
+        if bad.is_empty() {
+            return (self.clone(), None);
+        }
+        (
+            Triggers::default(),
+            Some(format!(
+                "jobs.sizing.triggers: {} may evict with a hold time of 0 s, so one sample would evict; the built-in triggers are used",
+                bad.join(", ")
+            )),
+        )
     }
 }
