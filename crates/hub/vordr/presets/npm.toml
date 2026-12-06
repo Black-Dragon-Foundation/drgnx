@@ -40,3 +40,17 @@ name = "the workspace name"
 parser = "junit"
 report = "junit.xml"
 unit = "workspace"
+
+# The packages a stage installs, offline (`deps = true`): `npm ci` fills npm's own cache (no package script runs while
+# the network is open); the stage mounts it `cow` and installs again, offline.
+[fetch]
+shape = "cache"
+pins = ["**/package.json", "package-lock.json", "npm-shrinkwrap.json"]
+config = [".npmrc"]
+hosts = ["registry.npmjs.org:443"]
+steps = [["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]]
+fetch-env = { npm_config_cache = "{out}" }
+use = { mode = "cow" }
+use-env = { npm_config_cache = "{art}", npm_config_offline = "true" }
+prepare = [["npm", "ci", "--offline", "--ignore-scripts"]]
+pinned = "integrity"

@@ -8,7 +8,8 @@
 //! pinned.
 
 use gleipnir::net::host::{AllowEntry, parse_allow};
-use gleipnir::net::proxy::ProxyConfig;
+use gleipnir::net::proxy::{ProxyConfig, ProxyEvent};
+use std::path::PathBuf;
 
 pub use gleipnir::net::host::{METADATA_ADDRS, METADATA_NAMES};
 
@@ -72,6 +73,42 @@ pub fn proxy_config(allow: Vec<AllowEntry>) -> ProxyConfig {
         ..ProxyConfig::default()
     }
     .with_allow(allow)
+}
+
+/// Records what a job's proxy says: each target a `Denied` or `Refused` event names is appended to REFUSED
+/// ([`REFUSED_FILE`] of the attempt's folder), where the runner reads them for the job's failure text; each host a
+/// `Reached` event names is appended to REACHED ([`REACHED_FILE`]), where a fetch's record reads the hosts the proxy
+/// connected to. The refusals are said on stderr, the helper's log. The task ends with the proxy's event channel, so a
+/// caller that needs every line written waits for it after it has dropped the proxy. Inside a tokio runtime.
+pub fn record_events(
+    mut rx: tokio::sync::mpsc::Receiver<ProxyEvent>,
+    refused: Option<PathBuf>,
+    reached: Option<PathBuf>,
+) -> saman::Task<()> {
+    saman::spawn("job-proxy-events", async move {
+        while let Some(e) = rx.recv().await {
+            let (file, line) = match &e {
+                ProxyEvent::Denied { target, .. } => (&refused, Some(target.to_string())),
+                ProxyEvent::Refused { target, .. } => (&refused, Some(target.clone())),
+                ProxyEvent::Reached { host, .. } => (&reached, Some(host.clone())),
+                _ => (&refused, None),
+            };
+            if !matches!(e, ProxyEvent::Reached { .. }) {
+                annall::eline!("sleipnir job-helper: the proxy refused {e:?}");
+            }
+            if let (Some(file), Some(t)) = (file, line) {
+                use std::io::Write;
+                match eitri::fs::append(file, true) {
+                    Ok(mut f) => {
+                        if let Err(e) = writeln!(f, "{t}") {
+                            annall::eline!("sleipnir job-helper: {}: {e}", file.display());
+                        }
+                    }
+                    Err(e) => annall::eline!("sleipnir job-helper: {}: {e}", file.display()),
+                }
+            }
+        }
+    })
 }
 
 /// Whether a job's proxy may be started with NET_HOSTS (`host:port` or `*.suffix:port` lines): the runner's own check,

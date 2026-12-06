@@ -194,8 +194,42 @@ pub(super) fn files_job(
     spec: &JobSpec,
     net_hosts: &[String],
 ) -> villa::Result<Option<Vec<String>>> {
-    let _stub_unused = (root, exe, dir, src, spec, net_hosts);
-    Ok(None)
+    let Some(b) = spec.derived.build.as_ref() else {
+        return Ok(None);
+    };
+    if b.kind != "fetch" || !b.steps.is_empty() {
+        return Ok(None);
+    }
+    let part = match Store::at(root).begin(spec.project.as_str(), spec.role, &b.kind, &b.key)? {
+        Begun::Part(p) => p.release(),
+        // the key is here already: the download goes to a folder of its attempt's, which [`done`] never commits
+        Begun::Present(_) => {
+            let spare = dir.join(OUTPUTS_DIR).join("present");
+            std::fs::create_dir_all(&spare)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", spare.display())))?;
+            spare
+        }
+    };
+    let text = |p: &Path| p.display().to_string();
+    let mut argv = vec![
+        text(exe),
+        "files-fetch".to_string(),
+        "--src".into(),
+        text(src),
+        "--out".into(),
+        text(&part),
+        "--reached".into(),
+        text(&dir.join(crate::net::REACHED_FILE)),
+        "--refused".into(),
+        text(&dir.join(crate::net::REFUSED_FILE)),
+    ];
+    for p in spec.derived.fetch.iter().flat_map(|f| &f.pins) {
+        argv.extend(["--pin".to_string(), p.clone()]);
+    }
+    for h in net_hosts {
+        argv.extend(["--host".to_string(), h.clone()]);
+    }
+    Ok(Some(argv))
 }
 
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.

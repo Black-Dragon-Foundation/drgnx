@@ -78,9 +78,10 @@ pub struct Preset {
     pub fetch: Option<FetchDecl>,
 }
 
-/// A preset's `[fetch]` table (docs/guide/job-packs.md, "Presets"): the fetch artifact `deps:<preset>` and how a stage
-/// uses it. In `steps`, `fetch-env`, `use-env` and `prepare`, `{build}` is the fetch's build folder and `{art}` the used
-/// artifact's folder in the stage (the pack reader writes it as `{art:deps:<preset>}`).
+/// A preset's `[fetch]` table (docs/guide/job-packs.md, "Presets"): the fetch artifact `deps-<preset>` and how a stage
+/// uses it. In `use-env` and `prepare`, `{art}` is the used artifact's folder in the stage (the pack reader writes it as
+/// `{art:deps-<preset>}`). `{out}` in `steps` and `fetch-env` is the fetch's own output folder: what a fetch writes
+/// there is the artifact.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FetchDecl {
     /// `vendor` (unpacked sources, read in place) or `cache` (the tool's own cache, with an offline `prepare`).
@@ -92,10 +93,9 @@ pub struct FetchDecl {
     pub config: Vec<String>,
     /// The network the fetch gets (`host:port`).
     pub hosts: Vec<String>,
-    /// The fetch's commands and environment, and what of `{build}` it keeps (paths; `.` is all).
+    /// The fetch's commands and environment. A fetch writes `{out}`, the artifact's own folder: all of it is kept.
     pub steps: Vec<Vec<String>>,
     pub fetch_env: Vec<(String, String)>,
-    pub keep: Vec<String>,
     /// How a stage mounts it (`ro` or `cow`), where in the stage's tree (none: its own place), its environment and the
     /// commands it runs before its own.
     pub use_mode: String,
@@ -134,7 +134,6 @@ const FETCH: &[&str] = &[
     "hosts",
     "steps",
     "fetch-env",
-    "keep",
     "use",
     "use-env",
     "prepare",
@@ -347,7 +346,6 @@ fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {
             .get("fetch-env")
             .map(|i| env_pairs(cx, i, "fetch-env"))
             .unwrap_or_default(),
-        keep: list(cx, "keep"),
         use_mode,
         use_at,
         use_env: t

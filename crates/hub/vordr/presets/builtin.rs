@@ -12,4 +12,7 @@ pub(super) const FILES: &[(&str, &str)] = &[
     ("cmake", include_str!("cmake.toml")),
     ("zig", include_str!("zig.toml")),
     ("plain", include_str!("plain.toml")),
+    ("files", include_str!("files.toml")),
+    ("git", include_str!("git.toml")),
+    ("dotnet", include_str!("dotnet.toml")),
 ];

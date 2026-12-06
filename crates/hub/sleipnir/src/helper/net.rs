@@ -40,38 +40,15 @@ pub fn start_proxy(
     refused: Option<PathBuf>,
     reached: Option<PathBuf>,
 ) -> proxy::ProxyHandle {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<ProxyEvent>(64);
+    let (tx, rx) = tokio::sync::mpsc::channel::<ProxyEvent>(64);
     let h = proxy::start(
         proxy_config(allow),
         resolver.unwrap_or_else(|| Arc::new(SystemResolver)),
         tx,
     );
     h.listen(Listener::Streams(streams), 0);
-    saman::spawn("job-helper-proxy-events", async move {
-        while let Some(e) = rx.recv().await {
-            let (file, line) = match &e {
-                ProxyEvent::Denied { target, .. } => (&refused, Some(target.to_string())),
-                ProxyEvent::Refused { target, .. } => (&refused, Some(target.clone())),
-                ProxyEvent::Reached { host, .. } => (&reached, Some(host.clone())),
-                _ => (&refused, None),
-            };
-            if !matches!(e, ProxyEvent::Reached { .. }) {
-                annall::eline!("sleipnir job-helper: the proxy refused {e:?}");
-            }
-            if let (Some(file), Some(t)) = (file, line) {
-                use std::io::Write;
-                match eitri::fs::append(file, true) {
-                    Ok(mut f) => {
-                        if let Err(e) = writeln!(f, "{t}") {
-                            annall::eline!("sleipnir job-helper: {}: {e}", file.display());
-                        }
-                    }
-                    Err(e) => annall::eline!("sleipnir job-helper: {}: {e}", file.display()),
-                }
-            }
-        }
-    })
-    .detach("it ends with the proxy's event channel");
+    crate::net::record_events(rx, refused, reached)
+        .detach("it ends with the proxy's event channel");
     h
 }
 

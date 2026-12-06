@@ -346,8 +346,7 @@ tree = ["src/x.js"]
 config = [".npmrc"]
 hosts = ["registry.npmjs.org:443"]
 steps = [["npm", "ci"], ["true"]]
-fetch-env = { npm_config_cache = "{build}" }
-keep = ["."]
+fetch-env = { npm_config_cache = "{out}" }
 use = { mode = "cow", at = "vendor" }
 use-env = { npm_config_cache = "{art}" }
 prepare = [["npm", "ci", "--offline"]]
@@ -363,8 +362,7 @@ pinned = "integrity"
     assert_eq!(f.config, [".npmrc"]);
     assert_eq!(f.hosts, ["registry.npmjs.org:443"]);
     assert_eq!(f.steps, [vec!["npm", "ci"], vec!["true"]]);
-    assert_eq!(f.fetch_env, [("npm_config_cache".into(), "{build}".into())]);
-    assert_eq!(f.keep, ["."]);
+    assert_eq!(f.fetch_env, [("npm_config_cache".into(), "{out}".into())]);
     assert_eq!(f.use_mode, "cow");
     assert_eq!(f.use_at.as_deref(), Some("vendor"));
     assert_eq!(f.use_env, [("npm_config_cache".into(), "{art}".into())]);

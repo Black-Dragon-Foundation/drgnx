@@ -111,6 +111,7 @@ pub const FIELDS: &[&str] = &[
     "tree",
     "refresh",
     "pinned",
+    "deps",
 ];
 
 /// An artifact's key: 64 hex digits.

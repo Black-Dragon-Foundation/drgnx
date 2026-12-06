@@ -180,8 +180,80 @@ pub struct Job<'a> {
 /// Runs JOB: its lists are read, a proxy of the job's own (the allow-list, on a loopback port) is started for its
 /// life, and [`fetch`] downloads through it.
 pub fn run_job(job: &Job) -> villa::Result<FilesReport> {
-    let _stub_unused = job;
-    Err(villa::Error::unavailable("not built"))
+    let list = lists_of(job.src, job.pins)?;
+    let allow = crate::net::allow_list(&job.hosts.join("\n"))?;
+    let mut cfg = crate::net::proxy_config(allow);
+    cfg.pinned = job.pinned.clone();
+    let runtime = saman::Executor::new(2)
+        .map_err(|e| villa::Error::unavailable(format!("the proxy's runtime: {e}")))?;
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let (proxy, port, events) = runtime.block_on(async {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| villa::Error::io(format!("the job's proxy: {e}")))?;
+        let port = l
+            .local_addr()
+            .map_err(|e| villa::Error::io(format!("the job's proxy: {e}")))?
+            .port();
+        let proxy = gleipnir::net::proxy::start(
+            cfg,
+            std::sync::Arc::new(gleipnir::net::proxy::SystemResolver),
+            tx,
+        );
+        proxy.listen(gleipnir::net::proxy::Listener::Tcp(l), 0);
+        let events = crate::net::record_events(
+            rx,
+            job.refused.map(Path::to_path_buf),
+            job.reached.map(Path::to_path_buf),
+        );
+        Ok::<_, villa::Error>((proxy, port, events))
+    })?;
+    let made = ProxyGet::new(&format!("http://127.0.0.1:{port}"))
+        .and_then(|get| fetch(&list, job.out, job.hosts, &get));
+    // the proxy ends, its event channel with it, and every line it said is written before the job reports
+    drop(proxy);
+    if let Err(e) = runtime.block_on(events) {
+        annall::eline!("sleipnir files-fetch: the proxy's events: {e}");
+    }
+    made
+}
+
+/// The text of the files under SRC whose path (relative, `/`-separated) matches one of PINS, in path order, one after the
+/// other. A link is never followed.
+fn lists_of(src: &Path, pins: &[String]) -> villa::Result<String> {
+    let mut found: Vec<(String, PathBuf)> = vec![];
+    let mut stack: Vec<(String, PathBuf)> = vec![(String::new(), src.to_path_buf())];
+    while let Some((rel, dir)) = stack.pop() {
+        let rd = std::fs::read_dir(&dir)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+        for e in rd {
+            let e = e.map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let at = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let kind = e
+                .file_type()
+                .map_err(|x| villa::Error::io(format!("{}: {x}", e.path().display())))?;
+            if kind.is_dir() {
+                stack.push((at, e.path()));
+            } else if kind.is_file() && pins.iter().any(|g| forseti::artifact::glob_match(g, &at)) {
+                found.push((at, e.path()));
+            }
+        }
+    }
+    found.sort();
+    let mut text = String::new();
+    for (_, p) in found {
+        text.push_str(
+            &eitri::read_string(&p, 8 << 20)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))?,
+        );
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 /// A part that was not kept is removed; one that is already gone is no failure.

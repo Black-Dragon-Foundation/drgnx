@@ -75,6 +75,7 @@ const STAGE_ONLY: &[&str] = &[
     "key-paths",
     "wall-min",
     "tools",
+    "deps",
 ];
 const ARTIFACT_ONLY: &[&str] = &[
     "kind", "keep", "retain", "path", "pins", "config", "tree", "refresh", "pinned",
@@ -537,6 +538,7 @@ fn entry(
                     | "tree"
                     | "refresh"
                     | "pinned"
+                    | "deps"
             )
         })
         .collect();
@@ -790,6 +792,25 @@ fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
             "a fetch artifact needs `hosts` (the network it gets), unless its preset is `files`",
         );
     }
+    if fetch {
+        // the one fetch with no steps is the `files` download, which the runner itself does
+        let files = e.preset.as_deref() == Some("files");
+        let steps = t.get("steps").is_some();
+        if files && steps {
+            cx.errs.push(LintError {
+                file: cx.file.to_string(),
+                line: e.line,
+                msg: "a fetch of the preset `files` has no `steps`: the runner downloads its list itself".into(),
+            });
+        }
+        if !files && !steps {
+            cx.errs.push(LintError {
+                file: cx.file.to_string(),
+                line: e.line,
+                msg: "a fetch artifact needs `steps`, unless its preset is `files`".into(),
+            });
+        }
+    }
     if e.hosts.is_empty() && !fetch {
         return;
     }
@@ -953,8 +974,8 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         }
         out
     };
-    let stages = read(&mut cx, "stage", false);
-    let artifacts = read(&mut cx, "artifact", true);
+    let mut stages = read(&mut cx, "stage", false);
+    let mut artifacts = read(&mut cx, "artifact", true);
     let mut seen: Vec<&str> = vec![];
     for e in stages.iter().chain(&artifacts) {
         if seen.contains(&e.name.as_str()) {
@@ -966,6 +987,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         }
         seen.push(&e.name);
     }
+    crate::deps::expand(&mut cx, &mut stages, &mut artifacts);
     let mut pipelines = vec![];
     if let Some(p) = root.get("pipelines").and_then(|t| t.as_table_like()) {
         for (n, it) in p.iter() {
@@ -1827,8 +1849,20 @@ max-age = { everything = "24h" }
             e.iter().any(|e| e.msg.contains("hosts")),
             "a fetch without hosts: {e:?}"
         );
-        let ok = refused(&networked("preset = \"files\""));
+        let ok = refused(&networked("preset = \"files\"").replace("steps = [[\"get\"]]\n", ""));
         assert!(ok.is_empty(), "{ok:?}");
+        // the one fetch with no steps is `files`, and `files` has none
+        let both = refused(&networked("preset = \"files\""));
+        assert!(
+            both.iter().any(|e| e.msg.contains("no `steps`")),
+            "{both:?}"
+        );
+        let neither =
+            refused(&networked("hosts = [\"a.example:443\"]").replace("steps = [[\"get\"]]\n", ""));
+        assert!(
+            neither.iter().any(|e| e.msg.contains("needs `steps`")),
+            "{neither:?}"
+        );
     }
 
     /// [D] pure: an entry with hosts or of kind fetch holds no key, no `host = true` and no `features`; each refusal
@@ -1918,7 +1952,7 @@ max-age = { everything = "24h" }
         }
     }
 
-    /// [D] pure: `deps = true` makes the fetch artifact `deps:<preset>` from the preset's `[fetch]` table, once for all
+    /// [D] pure: `deps = true` makes the fetch artifact `deps-<preset>` from the preset's `[fetch]` table, once for all
     /// the preset's stages; each stage uses it as the table says, with its `use-env` and its `prepare` before `run`
     #[test]
     fn deps_true_makes_one_artifact_per_preset_shared_by_its_stages() {
@@ -1930,7 +1964,7 @@ max-age = { everything = "24h" }
         let fetches: Vec<_> = p
             .artifacts
             .iter()
-            .filter(|a| a.name == "deps:cargo")
+            .filter(|a| a.name == "deps-cargo")
             .collect();
         assert_eq!(fetches.len(), 1, "one artifact for both stages");
         let f = fetches[0];
@@ -1948,7 +1982,7 @@ max-age = { everything = "24h" }
             assert_eq!(
                 s.uses,
                 [Use {
-                    artifact: "deps:cargo".into(),
+                    artifact: "deps-cargo".into(),
                     how: "cow".into(),
                     at: None
                 }],
@@ -1962,7 +1996,7 @@ max-age = { everything = "24h" }
             );
             assert_eq!(
                 field(env, "CARGO_HOME"),
-                Some(&Canon::Str("{art:deps:cargo}".into())),
+                Some(&Canon::Str("{art:deps-cargo}".into())),
                 "{name}"
             );
             let run = strs_of(field(&s.raw, "run"));
@@ -1987,7 +2021,7 @@ max-age = { everything = "24h" }
         );
         let p = load(&text, FILE).unwrap();
         assert_eq!(
-            p.entry("deps:cargo").unwrap().pins,
+            p.entry("deps-cargo").unwrap().pins,
             ["web/Cargo.toml", "web/Cargo.lock"]
         );
     }
@@ -2003,7 +2037,7 @@ max-age = { everything = "24h" }
         let e = refused(&text);
         assert!(
             e.iter()
-                .any(|e| e.msg.contains("deps:cargo") && e.msg.contains("pins")),
+                .any(|e| e.msg.contains("deps-cargo") && e.msg.contains("pins")),
             "{e:?}"
         );
     }
