@@ -331,7 +331,8 @@ impl Queue {
         let head_id = &needs.iter().find(|(j, _)| prio(j) == highest)?.0;
         let head = by_id[head_id];
         let q = st.job(&head.id.0)?;
-        let (cands, _, _) = Self::candidates(st, head, &q, false);
+        // a runner in its gap between starts still holds the head's reservation: the gap is seconds
+        let (cands, _, _) = Self::candidates(st, head, &q, false, None);
         let (mut machines, mut ends) = (vec![], HashMap::new());
         // only whether it passes: the commits ahead change a refusal's words, never the verdict
         for c in cands.iter().filter(|c| {
@@ -372,6 +373,7 @@ impl Queue {
         job: &Job,
         q: &QJob,
         fit: bool,
+        at: Option<u64>,
     ) -> (Vec<Candidate>, Vec<Refusal>, Option<(String, WaitReason)>) {
         // the job's runs on every machine: each candidate's estimate reads them, with what placement learned
         let history = st.history_of(&forseti::history_key(&job.spec));
@@ -485,6 +487,20 @@ impl Queue {
             // a host stage runs outside a container: on the user's own runners only
             if job.spec.derived.host && r.r.trust != RunnerTrust::Mine {
                 off.push(never(name, "a host stage stays on your own runners".into()));
+                continue;
+            }
+            // it said the gap between starts is not over: a timed wait on this machine, offered nothing before it ends
+            if let Some(now) = at
+                && r.gap_until > now
+            {
+                off.push(refusal(
+                    name,
+                    WaitReason::Gap {
+                        secs: r.gap_until - now,
+                    },
+                    Class::Transient,
+                    None,
+                ));
                 continue;
             }
             if fit
@@ -784,7 +800,7 @@ impl Queue {
             self.carry(st, fx, None, now, &mut t.outcomes);
             return;
         }
-        let (mut cands, off, no_room) = Self::candidates(st, job, &q, true);
+        let (mut cands, off, no_room) = Self::candidates(st, job, &q, true, Some(now));
         // what the pick met on each machine, for the wait's words
         let mut seen: BTreeMap<String, WaitReason> = BTreeMap::new();
         if let Some((name, why)) = no_room {

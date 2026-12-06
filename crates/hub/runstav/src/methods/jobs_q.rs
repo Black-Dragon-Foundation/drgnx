@@ -42,12 +42,12 @@ pub struct Projects {
     pub projects: Vec<Project>,
 }
 
-/// `jobs/allow`'s params: PROJECT's CLASS allow-list (`image`, `tool`, `host` or `fetch`). With a `value` it is added
+/// `jobs/allow`'s params: PROJECT's CLASS allow-list (`image`, `tool`, `host` or `net`). With a `value` it is added
 /// (`on`) or removed; without one the list is only read.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AllowParams {
-    /// The project's id (`jobs/project-list`).
+    /// The project's name or id (`jobs/project-list`); the answer names the id.
     pub project: Bounded<String, 128>,
     pub class: Bounded<String, 16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

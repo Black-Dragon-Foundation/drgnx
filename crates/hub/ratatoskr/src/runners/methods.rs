@@ -70,7 +70,12 @@ pub async fn project_list(f: &Front, _: &Caller, _: Empty) -> Result<Projects, E
 /// `host` included.
 pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Error> {
     let queue = crate::exec::queue(f)?;
-    let project = forseti::ProjectId(p.project.into_inner());
+    // the queue keys a list by the project's id: a name is turned into it, and a text no project has is refused
+    let projects = crate::exec::projects(f).await?;
+    let project = projects
+        .find(p.project.as_str())
+        .await
+        .map_err(|e| invalid_at(e, "project"))?;
     let class = p.class.into_inner();
     let values = match p.value {
         Some(v) => queue

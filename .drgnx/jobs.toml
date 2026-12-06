@@ -2,6 +2,9 @@
 # anything about one machine (the timing island, a runner's name) is in the user's own overlay (`jobs-overlay`).
 jobs = 1
 default-pipeline = "quick"
+# The stages that compile give `cores` and a `mem` minimum near what a cold build of the workspace takes: the grant's
+# memory cap comes from the stage's history (p95 × 1.3), and a run that took its results from the cache has a small p95,
+# so a minimum lower than a cold build's peak ends that build with `oom` (the switch's proof run, 2026-12-06).
 tools = ["sh"]
 project = "drgnx"
 
@@ -87,6 +90,16 @@ keep = { from = "{build}", paths = ["."] }
 class = "io-heavy"
 mem = [512, 4096]
 
+# The pinned libghostty-vt tarballs that ghostty-vt-sys's build script reads (it never downloads): fetch.sh checks the
+# sha256 of each against pin.toml. Every stage that compiles the workspace reads them through GHOSTTY_VT_TARBALLS.
+[[artifact]]
+name = "ghostty-vt-tarballs"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = ["crates/hub/ghostty-vt-sys/pin.toml", "crates/hub/ghostty-vt-sys/fetch.sh"]
+hosts = ["release.files.ghostty.org:443"]
+steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
+
 [[artifact]]
 name = "test-models"
 kind = "fetch"
@@ -114,10 +127,12 @@ units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
+run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "6", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
 caches = ["sccache"]
-mem = [2048, 22528]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
+mem = [22528, 22528]
+cores = [8, 16]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "build"
@@ -129,14 +144,17 @@ split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 # two steps, so the largest crate's library and its library test never compile together under the memory cap (22 GiB,
-# -j 12 then -j 8)
+# -j 6 then -j 4). At -j 12 the last crates (ratatoskr 4.7 GiB, the linker 4.0, stjorn 2.7, leidangr 2.3, skyggna 2.0,
+# einherjar 1.8) compiled together and passed 22 GiB (the switch's proof run, 2026-12-06).
 run = [
   "bash", "-c",
-  'cargo build --locked --workspace --lib --bins -j 12 --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j 8 --features ratatoskr/test-hooks,ferja/test-hooks',
+  'cargo build --locked --workspace --lib --bins -j 6 --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j 4 --features ratatoskr/test-hooks,ferja/test-hooks',
 ]
 caches = ["sccache"]
-mem = [2048, 22528]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
+mem = [22528, 22528]
+cores = [8, 16]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "nextest"
@@ -150,20 +168,22 @@ needs = ["build"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
 run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; exec "$@"',
   "{art:hub-grammars}",
-  "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16",
+  "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16", "--build-jobs", "4",
   "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
 ]
 parser = "junit"
 select = "args:--filterset=binary_id(={class}) & test(={test})"
 class = "io-heavy"
 caches = ["sccache"]
-mem = [2048, 22528]
+mem = [22528, 22528]
+cores = [8, 16]
 expect = { min-ran = 1 }
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "doctest"
@@ -173,8 +193,10 @@ deps = true
 needs = ["build"]
 run = ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--doc", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
 caches = ["sccache"]
-mem = [2048, 8192]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
+mem = [6144, 8192]
+cores = [4, 8]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # `cargo deny` reads the crate graph from the vendored crates (`deps = true`, offline) and the advisory database from the
 # `deny-data` artifact, which it copies where cargo-deny looks for it: the stage has no network.
@@ -196,8 +218,26 @@ preset = "cargo"
 deps = true
 run = ["cargo", "xtask", "standards"]
 caches = ["sccache"]
-mem = [1024, 4096]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
+mem = [3072, 4096]
+cores = [2, 4]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The runner bundle (sleipnir, drgnx-key, drgnx-px) is built for the musl target, as `ratatoskr update --from` and a
+# runner's link need it: a change that breaks that build is red here. The script builds ring's C with zig (in the image)
+# and checks that every binary is static; the crates are `deps-cargo`, so the stage has no network.
+[[stage]]
+name = "bundle"
+toolchain = "ci-rust"
+preset = "cargo"
+deps = true
+run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+mem = [6144, 12288]
+cores = [4, 8]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # A timing run takes the machine's island when it has one: `cargo xtask measure` refuses to run on any other cores.
 [[stage]]
@@ -226,15 +266,17 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 key-paths = { records = ["test/conformance/records"] }
 needs = ["build"]
 run = [
-  "bash", "-c", 'cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && exec "$CARGO_TARGET_DIR"/debug/domr --hub-bin "$CARGO_TARGET_DIR"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
   "conformance", "{rows}",
 ]
 caches = ["sccache"]
 class = "io-heavy"
 wall-min = 60
 tools = ["cargo", "bash"]
-mem = [2048, 12288]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
+mem = [8192, 12288]
+cores = [4, 8]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [gate]
 stages = ["fmt", "clippy", "build", "nextest", "deny"]
@@ -242,4 +284,4 @@ max-age = { deny = "24h" }
 
 [pipelines]
 quick = ["fmt", "clippy", "build"]
-full = ["fmt", "clippy", "build", "nextest", "conformance", "doctest", "deny", "xtask"]
+full = ["fmt", "clippy", "build", "nextest", "conformance", "doctest", "deny", "xtask", "bundle"]

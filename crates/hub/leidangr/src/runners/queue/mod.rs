@@ -601,6 +601,10 @@ struct Remote {
     enabled: BTreeSet<(Feature, ProjectId)>,
     /// `runner upgrade` drains it first: offered no job meanwhile ([`Queue::upgrade_drain`]).
     upgrade: Option<UpgradeDrain>,
+    /// It refused an offer for the gap between starts ([`WaitReason::Gap`]): no start is offered to it before this time
+    /// (seconds since the epoch; 0: none). The runner's own word, kept until it passes; a restart forgets it, and the
+    /// runner says it once more.
+    gap_until: u64,
 }
 
 /// `runner upgrade`'s drain of a runner: since its first tick, and the upgrade's answer, once, when its jobs have
@@ -2047,6 +2051,7 @@ impl Queue {
                 probed: false,
                 enabled: BTreeSet::new(),
                 upgrade: None,
+                gap_until: 0,
             },
         );
     }

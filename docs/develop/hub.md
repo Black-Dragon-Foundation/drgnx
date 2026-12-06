@@ -4797,7 +4797,10 @@ class (`Transient`, `NeedsUser(command)`, `Never`) and when it was last heard fr
 (free memory and CPU, less what the hub offered it since) and the slots and images it holds: a runner whose budget has
 no room for a job's need is passed by (`no room`), so the hub offers only what fits (§6.8.1); one that sent no `ready`
 yet is offered as before. A runner's `admit` is answered with `start`; a `refuse` puts the job back with the runner's
-reason; `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
+reason. A `refuse` for the gap between starts (`WaitReason::Gap { secs }`) is a timed wait on that runner: the queue
+keeps `gap_until` (now + secs) on it, and until then it is a machine kept off before placement (`Gap`, `Transient`), so
+the job is offered nothing there at every tick, waits saying when the next start is, and is offered again when the gap
+ends (a restart forgets the time; the runner says it once more). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
 through the attempt state machine, whose verdicts, losses and late results become `Outcome`s: the job layer writes the
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log

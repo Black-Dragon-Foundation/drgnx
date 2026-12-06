@@ -438,7 +438,7 @@ impl Queue {
         let mut moved = q.clone();
         moved.place.machine = to.clone();
         let job = Self::forseti_job(&moved);
-        let (cands, off, _) = Self::candidates(st, &job, &moved, false);
+        let (cands, off, _) = Self::candidates(st, &job, &moved, false, None);
         let Some(c) = cands.iter().find(|c| c.name == name) else {
             return Some(
                 off.iter()

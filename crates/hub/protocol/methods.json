@@ -30708,7 +30708,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
-        "description": "`jobs/allow`'s params: PROJECT's CLASS allow-list (`image`, `tool`, `host` or `fetch`). With a `value` it is added\n(`on`) or removed; without one the list is only read.",
+        "description": "`jobs/allow`'s params: PROJECT's CLASS allow-list (`image`, `tool`, `host` or `net`). With a `value` it is added\n(`on`) or removed; without one the list is only read.",
         "properties": {
           "class": {
             "maxLength": 16,
@@ -30719,7 +30719,7 @@
             "type": "boolean"
           },
           "project": {
-            "description": "The project's id (`jobs/project-list`).",
+            "description": "The project's name or id (`jobs/project-list`); the answer names the id.",
             "maxLength": 128,
             "type": "string"
           },
