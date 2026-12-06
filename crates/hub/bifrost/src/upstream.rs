@@ -117,6 +117,8 @@ impl Service<Uri> for Dial {
                 if let Some(auth) = hop.basic_auth() {
                     tunnel = tunnel.with_auth(auth.clone());
                 }
+                // the tunnel's own default port is 443 whatever the scheme: name the port of an `http` URL here
+                let dst = with_default_port(dst);
                 Box::pin(async move {
                     tunnel
                         .call(dst)
@@ -125,6 +127,24 @@ impl Service<Uri> for Dial {
                 })
             }
         }
+    }
+}
+
+/// DST with its scheme's port written out when it names none (80 for `http`), so a CONNECT asks for the right one.
+fn with_default_port(dst: Uri) -> Uri {
+    if dst.port().is_some() || dst.scheme_str() != Some("http") {
+        return dst;
+    }
+    let Some(host) = dst.host() else {
+        return dst;
+    };
+    let mut parts = dst.clone().into_parts();
+    match format!("{host}:80").parse() {
+        Ok(authority) => {
+            parts.authority = Some(authority);
+            Uri::from_parts(parts).unwrap_or(dst)
+        }
+        Err(_) => dst,
     }
 }
 

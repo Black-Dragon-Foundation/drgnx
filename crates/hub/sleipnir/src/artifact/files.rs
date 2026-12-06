@@ -420,7 +420,8 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let get = ProxyGet::new(&format!("http://127.0.0.1:{port}")).unwrap();
         let list = format!("http://dl.example.test/old {} tool.bin\n", sha(body));
-        let r = fetch(&list, t.path(), &["dl.example.test:80".to_string()], &get).unwrap();
+        let r = fetch(&list, t.path(), &["dl.example.test:80".to_string()], &get)
+            .unwrap_or_else(|e| panic!("{e}; the proxy saw {:?}", saman::lock(&seen)));
         assert_eq!(r.files, [("tool.bin".to_string(), body.len() as u64)]);
         assert_eq!(std::fs::read(t.path().join("tool.bin")).unwrap(), body);
         assert_eq!(
