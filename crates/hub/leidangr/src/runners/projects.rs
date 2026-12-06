@@ -125,6 +125,22 @@ impl Projects {
         self.list().await.into_iter().find(|p| p.id == *id)
     }
 
+    /// The registered project that TEXT names: its id, or its name (names are unique). The queue keys every list and job
+    /// by the id, so a caller that takes the name the user knows turns it into the id here.
+    pub async fn find(&self, text: &str) -> villa::Result<ProjectId> {
+        let all = self.list().await;
+        all.iter()
+            .find(|p| p.id.0 == text)
+            .or_else(|| all.iter().find(|p| p.name == text))
+            .map(|p| p.id.clone())
+            .ok_or_else(|| {
+                villa::Error::not_found(format!(
+                    "{text:?} is no registered project (a name or an id): `jobs project list` shows them, \
+                     `jobs project add PATH` registers one"
+                ))
+            })
+    }
+
     /// The repository REPO registered, under NAME (default: its top folder's name). Refused: not a git repository, a
     /// shallow clone, no commit, a project already registered (the same repository twice: the same origin and a shared
     /// root, checked before the name), or a name taken. REPO's clone maps to it at once.
@@ -356,6 +372,34 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(e.message().contains("the name \"fx\" is project"), "{e}");
+        });
+    }
+
+    #[test]
+    fn a_project_is_found_by_its_name_or_its_id_and_by_nothing_else() {
+        // [D] the queue keys a job by the project's id; `jobs allow` takes the name the user knows, or the id
+        saman::block_on_current(async {
+            let t = tempfile::tempdir().unwrap();
+            let p = registry(t.path());
+            let a = p
+                .add(&repo(t.path(), "a", "a", None), Some("fx"))
+                .await
+                .unwrap();
+            let b = p
+                .add(&repo(t.path(), "b", "b", None), Some("gy"))
+                .await
+                .unwrap();
+            assert_eq!(p.find("fx").await.unwrap(), a.id);
+            assert_eq!(p.find(&a.id.0).await.unwrap(), a.id);
+            assert_eq!(p.find("gy").await.unwrap(), b.id);
+            for text in ["nosuch", "", "FX", "p1"] {
+                let e = p.find(text).await.unwrap_err();
+                assert!(e.message().contains("jobs project list"), "{text:?}: {e}");
+            }
+            // a project that was unregistered has no name: its id still names it in the table, but it is not registered
+            p.remove(&a.id).await.unwrap();
+            assert!(p.find("fx").await.is_err());
+            assert!(p.find(&a.id.0).await.is_err());
         });
     }
 

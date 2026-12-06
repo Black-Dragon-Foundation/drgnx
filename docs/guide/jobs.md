@@ -144,10 +144,12 @@ ratatoskr jobs retire NAME...                              # git worktree remove
 ratatoskr jobs project add PATH [--name N]                 # register the repository PATH is in; prints its id
 ratatoskr jobs project list                                # the registered projects: id, name, origin
 ratatoskr jobs project remove ID                           # forget project ID and its clones' mappings
-ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|fetch list; no VALUE: list it
+ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|net list; no VALUE: list it
 ```
 
-PROJECT is the id `project add` printed (features and allow-lists name a project by its id, never by its name).
+PROJECT is the name or the id of a registered project (`jobs project list`). The hub keeps an allow-list under the
+id, and its answer names the id, so a list added by the name is the list the jobs of that project read. A PROJECT that
+is no registered project is refused, and nothing is stored. Features still name a project by its id.
 An `image` entry is one digest, `sha256:<64 hex>`: the image's platform digest, or the index digest that lists it
 (which allows every platform it lists). A repository or a tag is refused. The hub checks a job's image against the list
 before it places the job, and the runner checks the same list again before it pulls.
