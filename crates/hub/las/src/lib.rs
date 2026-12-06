@@ -484,7 +484,7 @@ allow_managed_hooks_only = true
 
 /// Codex's managed config: with HOOK, a PreToolUse hook on every tool that calls the `drgnx` server's
 /// [`BEFORE_TOOL`] (Codex fails it open on a timeout or an error; its approvals still fail closed).
-fn codex_managed(hook: bool, _record: Option<&Path>) -> Vec<u8> {
+fn codex_managed(hook: bool, record: Option<&Path>) -> Vec<u8> {
     let mut t = String::from(
         "# drgnx: the hub's managed layer for this session's Codex (read-only inside its sandbox).\n",
     );
@@ -494,7 +494,50 @@ fn codex_managed(hook: bool, _record: Option<&Path>) -> Vec<u8> {
              server = \"drgnx\"\ntool = \"{BEFORE_TOOL}\"\ntimeout = 10\n"
         ));
     }
+    if let Some(dir) = record {
+        let command = record_command("codex", dir);
+        for event in CODEX_RECORD_EVENTS {
+            t.push_str(&format!(
+                "\n[[hooks.{event}]]\nmatcher = \".*\"\n\n[[hooks.{event}.hooks]]\ntype = \"command\"\n\
+                 command = \"{command}\"\ntimeout = 10\n"
+            ));
+        }
+    }
     t.into_bytes()
+}
+
+/// The events of Codex's hooks a recording hub keeps the payloads of.
+const CODEX_RECORD_EVENTS: [&str; 6] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "Stop",
+];
+
+/// The events of Kimi Code's hooks a recording hub keeps the payloads of.
+const KIMI_RECORD_EVENTS: [&str; 12] = [
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Stop",
+    "StopFailure",
+    "PreCompact",
+    "PostCompact",
+    "Interrupt",
+];
+
+/// The command of a record hook: it writes the payload into DIR (a recording hub's `hooks` folder) and judges nothing.
+fn record_command(kind: &str, dir: &Path) -> String {
+    format!(
+        "ratatoskr agents hook record-only --kind {kind} --record {}",
+        dir.display()
+    )
 }
 
 /// Gemini CLI's main-agent tools of each kind, as its policy names them.
@@ -685,7 +728,7 @@ fn kimi_tools(kind: &str) -> &'static [&'static str] {
 /// Kimi Code's config: manual mode, no plan mode at start (`default_plan_mode` would enter it,
 /// `packages/agent-core-v2/src/features/plan/configSection.ts:5-13`), and a user ask rule (which beats its default
 /// approval of reads) for each tool of KINDS.
-fn kimi_config(kinds: &[&str], _record: Option<&Path>) -> Vec<u8> {
+fn kimi_config(kinds: &[&str], record: Option<&Path>) -> Vec<u8> {
     let mut t = String::from(
         "# drgnx: the hub's config for this session's Kimi Code (read-only inside its sandbox).\n\
          default_permission_mode = \"manual\"\n\
@@ -695,6 +738,14 @@ fn kimi_config(kinds: &[&str], _record: Option<&Path>) -> Vec<u8> {
         t.push_str(&format!(
             "\n[[permission.rules]]\ntool = \"{tool}\"\ndecision = \"ask\"\nscope = \"user\"\n"
         ));
+    }
+    if let Some(dir) = record {
+        let command = record_command("kimi", dir);
+        for event in KIMI_RECORD_EVENTS {
+            t.push_str(&format!(
+                "\n[[hooks]]\nevent = \"{event}\"\ncommand = \"{command}\"\ntimeout = 10\n"
+            ));
+        }
     }
     t.into_bytes()
 }
