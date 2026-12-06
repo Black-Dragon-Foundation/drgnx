@@ -169,6 +169,7 @@ pub mod supervise;
 pub use stjorn::supervisor;
 pub mod term;
 pub mod timeline;
+pub mod update;
 pub mod version;
 pub mod work;
 

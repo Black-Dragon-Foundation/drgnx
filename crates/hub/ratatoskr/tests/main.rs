@@ -11,6 +11,7 @@ mod gated;
 mod gated_exit;
 mod hrafn_parse;
 mod hub_reads_its_clock;
+mod idle_restart;
 mod memory_cli;
 mod memory_hook;
 mod packs_sync;
@@ -36,6 +37,7 @@ mod server;
 mod session_life;
 mod skills;
 mod support;
+mod update;
 mod wheel;
 
 /// The test files that are binaries of their own (Cargo.toml says why).

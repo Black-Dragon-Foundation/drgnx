@@ -1,0 +1,301 @@
+//! The real [`Host`]: the update's ports to the running system. The hub is asked through its socket; the new build, the
+//! runners and the green record are asked through the commands the user would type (the stable path `bin/ratatoskr`), so
+//! the update uses no door that the user has not.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use runstav::methods::hub::HubStatus;
+use runstav::paths::{self, Env};
+use serde_json::{Value, json};
+
+use super::plan::{Applied, StorePlan};
+use super::swap::Layout;
+use super::{Args, Checked, Host, HubNow, Step, UpdateEnd};
+use crate::client::Client;
+
+/// How long one quick call to the hub may take.
+const CALL: Duration = Duration::from_secs(10);
+/// How long `ensure` may take for the new hub.
+const START: Duration = Duration::from_secs(60);
+/// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
+const UPGRADE: Duration = Duration::from_secs(3600);
+
+pub struct RealHost<'a> {
+    env: &'a Env,
+    json: bool,
+}
+
+impl RealHost<'_> {
+    /// The binary that asks the hub things: the install's stable path when it is there, else this one.
+    fn me(&self, layout: Option<&Layout>) -> PathBuf {
+        layout
+            .map(Layout::stable)
+            .filter(|p| p.exists())
+            .or_else(|| std::env::current_exe().ok())
+            .unwrap_or_else(|| PathBuf::from("ratatoskr"))
+    }
+
+    fn output(
+        &self,
+        bin: &Path,
+        args: &[&str],
+        deadline: Duration,
+    ) -> villa::Result<draugr::Output> {
+        crate::proc::Command::new(bin)
+            .args(args)
+            .deadline(deadline)
+            .output()
+            .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))
+    }
+
+    fn json_of(
+        &self,
+        bin: &Path,
+        args: &[&str],
+        deadline: Duration,
+        ok: &[i32],
+    ) -> villa::Result<Value> {
+        let out = self.output(bin, args, deadline)?;
+        if !out.status.code().is_some_and(|c| ok.contains(&c)) {
+            return Err(villa::Error::invalid(format!(
+                "{} {} failed: {}",
+                bin.display(),
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        serde_json::from_slice(&out.stdout).map_err(|e| {
+            villa::Error::invalid(format!("{} {}: {e}", bin.display(), args.join(" ")))
+        })
+    }
+
+    fn status(&self) -> Option<HubStatus> {
+        let mut c = Client::user(self.env, Duration::from_secs(2)).ok()?;
+        let v = c.call("status", json!({}), CALL).ok()?;
+        serde_json::from_value(v).ok()
+    }
+}
+
+impl Host for RealHost<'_> {
+    fn default_commit(&self) -> villa::Result<String> {
+        Err(villa::Error::invalid(
+            "there is no repository to read the tip of main from",
+        ))
+    }
+
+    fn green(&self, commit: &str) -> villa::Result<bool> {
+        let out = self.output(
+            &self.me(None),
+            &["jobs", "green", commit],
+            Duration::from_secs(120),
+        )?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(villa::Error::invalid(format!(
+                "the hub could not say: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))),
+        }
+    }
+
+    fn build(&self, commit: &str) -> villa::Result<PathBuf> {
+        Err(villa::Error::invalid(format!(
+            "a build of {commit} comes from the runners' pack job, which is not ready: name a finished build with --from DIR"
+        )))
+    }
+
+    fn version_of(&self, bin: &Path) -> villa::Result<Value> {
+        self.json_of(bin, &["version", "--json"], Duration::from_secs(10), &[0])
+    }
+
+    fn plan(&self, bin: &Path, extra_bytes: u64) -> villa::Result<StorePlan> {
+        let v = self.json_of(
+            bin,
+            &["store", "plan", "--json"],
+            Duration::from_secs(120),
+            &[0, 5],
+        )?;
+        let mut plan: StorePlan = serde_json::from_value(v)
+            .map_err(|e| villa::Error::invalid(format!("store plan: {e}")))?;
+        // the new version takes room too
+        let data = paths::data_dir(self.env);
+        if super::plan::free_bytes(&data) < plan.backup_bytes.saturating_add(extra_bytes) {
+            plan.enough_space = false;
+        }
+        Ok(plan)
+    }
+
+    fn apply(&self, bin: &Path, accept_loss: bool) -> villa::Result<Vec<Applied>> {
+        let mut args = vec!["store", "apply", "--json"];
+        if accept_loss {
+            args.push("--accept-loss");
+        }
+        let v = self.json_of(bin, &args, Duration::from_secs(3600), &[0])?;
+        serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("store apply: {e}")))
+    }
+
+    fn hub(&self) -> Option<HubNow> {
+        let st = self.status()?;
+        let runtime = st.runtime?;
+        Some(HubNow {
+            commit: runtime.commit,
+            build_id: None,
+            busy: st.busy,
+        })
+    }
+
+    fn lock_free(&self) -> bool {
+        let lock = paths::lock_path(&paths::socket_path(self.env));
+        matches!(
+            crate::lock::holder(&lock, &crate::lock::System),
+            Ok(crate::lock::Holder::Nobody)
+        )
+    }
+
+    fn stop(&self) -> villa::Result<()> {
+        match crate::supervise::stop(self.env, crate::cli::STOP_TIMEOUT) {
+            0 => Ok(()),
+            n => Err(villa::Error::invalid(format!("stop exited {n}"))),
+        }
+    }
+
+    fn start(&self, layout: &Layout) -> villa::Result<()> {
+        let out = self.output(
+            &self.me(Some(layout)),
+            &["ensure", "--timeout", &START.as_secs().to_string()],
+            START + Duration::from_secs(10),
+        )?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(villa::Error::invalid(format!(
+                "ensure: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+
+    fn check(&self, _layout: &Layout, plan: &StorePlan) -> villa::Result<Checked> {
+        let st = self
+            .status()
+            .ok_or_else(|| villa::Error::not_found("the hub does not answer"))?;
+        let commit = st.runtime.map(|r| r.commit).unwrap_or_default();
+        let mut surprises = Vec::new();
+        for s in st.store.map(|s| s.stores).unwrap_or_default() {
+            let planned = plan
+                .rows
+                .iter()
+                .any(|r| (r.file == s.file || s.file.ends_with(&r.file)) && !r.act.warns());
+            match s.outcome.as_str() {
+                "refused" => surprises.push(format!("{} refused", s.file)),
+                "rebuilt" if !planned => surprises.push(format!("{} rebuilt", s.file)),
+                _ => {}
+            }
+        }
+        Ok(Checked {
+            commit,
+            build_id: None,
+            surprises,
+        })
+    }
+
+    fn runners(&self, layout: &Layout) -> villa::Result<Vec<String>> {
+        let v = self.json_of(
+            &self.me(Some(layout)),
+            &["runner", "list", "--json"],
+            Duration::from_secs(60),
+            &[0],
+        )?;
+        Ok(v.get("runners")
+            .and_then(Value::as_array)
+            .map(|rs| {
+                rs.iter()
+                    .filter_map(|r| r.get("name").and_then(Value::as_str).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    fn upgrade_runner(&self, layout: &Layout, name: &str) -> villa::Result<()> {
+        let out = self.output(
+            &self.me(Some(layout)),
+            &["runner", "upgrade", name],
+            UPGRADE,
+        )?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(villa::Error::invalid(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ))
+        }
+    }
+
+    fn terminal(&self) -> bool {
+        !self.json && std::io::IsTerminal::is_terminal(&std::io::stdin())
+    }
+
+    fn ask(&self, question: &str) -> bool {
+        spurn::terminal::ask(
+            question,
+            &mut std::io::stdin().lock(),
+            &mut annall::raw_out(),
+        )
+    }
+
+    fn pause(&self, duration: Duration) {
+        stund::real::sleep_blocking(duration);
+    }
+
+    fn say(&self, line: &str) {
+        // with `--json` stdout holds the one result; the lines go to stderr
+        if self.json {
+            annall::err_line(line);
+        } else {
+            annall::out_line(line);
+        }
+    }
+
+    fn schemas(&self) -> Vec<&'static urdr::schema::Schema> {
+        urdr::schema::all().collect()
+    }
+
+    /// A signal stops the process; no step before the stop has written anything, and the later steps are not left
+    /// half done by one (the lock and the links are renamed whole). So no step looks.
+    fn interrupted(&self, _at: Step) -> bool {
+        false
+    }
+}
+
+/// `update`: the exit code.
+pub fn run(env: &Env, args: &Args) -> i32 {
+    let layout = Layout::new(&paths::data_dir(env));
+    let host = RealHost {
+        env,
+        json: args.json,
+    };
+    let end = super::run(&host, env, &layout, args);
+    if args.json {
+        let doc = match &end {
+            UpdateEnd::Done { warnings } => json!({"ok": true, "warnings": warnings}),
+            UpdateEnd::Refused { at, code, why } => {
+                json!({"ok": false, "code": code, "at": format!("{at:?}"), "why": why})
+            }
+            UpdateEnd::RolledBack { why } => json!({"ok": false, "code": 6, "rolled_back": why}),
+        };
+        annall::out_line(&doc.to_string());
+    } else {
+        match &end {
+            UpdateEnd::Refused { at, why, .. } => {
+                annall::err_line(&format!("ratatoskr update: stopped at {at:?}: {why}"));
+            }
+            UpdateEnd::RolledBack { why } => {
+                annall::err_line(&format!("ratatoskr update: rolled back: {why}"));
+            }
+            UpdateEnd::Done { .. } => {}
+        }
+    }
+    end.code()
+}

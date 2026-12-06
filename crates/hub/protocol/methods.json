@@ -49154,6 +49154,13 @@
         "additionalProperties": false,
         "description": "The hub's status: the Lisp hub's keys and the front's.",
         "properties": {
+          "busy": {
+            "description": "The sessions in a turn, or with a closed step still to be written (what `ratatoskr update` waits for); empty\nwhen none is.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "drgnx_version": {
             "type": [
               "string",

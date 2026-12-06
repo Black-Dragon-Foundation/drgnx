@@ -1,0 +1,990 @@
+//! `ratatoskr update`'s steps, `update --back`, the retention clean, the manifest and `store plan`: the install's files and
+//! the store files are real (a temp data folder), the processes (hub, runners, terminal) are played by [`Fake`].
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ratatoskr::update::manifest::{self, Manifest};
+use ratatoskr::update::plan::{self, Act, Applied, StorePlan};
+use ratatoskr::update::swap::{Layout, swap, version_id};
+use ratatoskr::update::{Args, Checked, Host, HubNow, RunnersMode, Step, UpdateEnd, clean, run};
+use runstav::paths::{self, Env};
+use serde_json::{Value, json};
+use urdr::schema::{Class, NumberIn, Place, Refill, Root, Schema, Step as SchemaStep, Up};
+
+// ---- the stores: one file kind at several numbers
+
+fn one_table() -> String {
+    "create table t (a integer);".into()
+}
+
+static TO_2: [SchemaStep; 1] = [SchemaStep {
+    to: 2,
+    up: Up::Sql("alter table t add column b integer;"),
+    foreign_keys_off: false,
+}];
+
+static TO_3: [SchemaStep; 2] = [
+    SchemaStep {
+        to: 2,
+        up: Up::Sql("alter table t add column b integer;"),
+        foreign_keys_off: false,
+    },
+    SchemaStep {
+        to: 3,
+        up: Up::Sql("alter table t add column c integer;"),
+        foreign_keys_off: false,
+    },
+];
+
+const fn schema(
+    file: &'static str,
+    base: u32,
+    steps: &'static [SchemaStep],
+    class: Class,
+) -> Schema {
+    Schema {
+        file,
+        place: Place::One(Root::State, file),
+        class,
+        number: NumberIn::Meta,
+        base,
+        create: one_table,
+        steps,
+        refill: Refill::None,
+    }
+}
+
+/// `t.db` at 1: where the files of every test start.
+static AT_1: Schema = schema("t.db", 1, &[], Class::Source);
+/// `t.db` at 2: one step forward from 1.
+static AT_2: Schema = schema("t.db", 1, &TO_2, Class::Source);
+/// `t.db` at 2 with nothing older known: a file at 1 is too old, and a source store cannot be rebuilt unasked.
+static TOO_OLD: Schema = schema("t.db", 2, &[], Class::Source);
+
+fn env_in(dir: &Path) -> Env {
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    Env::new(
+        &[
+            ("DRGNX_DATA_DIR", &path(&dir.join("data"))),
+            ("DRGNX_STATE_DIR", &path(&dir.join("state"))),
+            ("DRGNX_CONFIG_DIR", &path(&dir.join("config"))),
+            (stig::Xdg::Runtime.var(), &path(&dir.join("run"))),
+        ],
+        1000,
+    )
+}
+
+fn install_of(env: &Env) -> urdr::schema::Install {
+    urdr::schema::Install {
+        commit: "c0",
+        backup_root: paths::data_dir(env).join("scratch-backup"),
+        by: urdr::schema::By::HubStart,
+        log: urdr::schema::Log::default(),
+    }
+}
+
+/// `t.db` made at number 1 with one row; its path.
+fn old_file(env: &Env) -> PathBuf {
+    let path = plan::files_of(env, &AT_1).remove(0);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (conn, _) = urdr::schema::open(&AT_1, &path, &install_of(env)).unwrap();
+    conn.unwrap()
+        .execute_batch("insert into t values (7);")
+        .unwrap();
+    path
+}
+
+/// The schema number the file has, and its rows.
+fn look(path: &Path) -> (Option<u32>, i64) {
+    let found = urdr::schema::plan(&AT_2, path).unwrap().found;
+    let conn = urdr::open_readonly(path).unwrap();
+    let rows = conn
+        .query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
+        .unwrap_or(-1);
+    (found, rows)
+}
+
+// ---- the builds
+
+/// A build folder for COMMIT: `bin/ratatoskr`, `bundle/x86_64/sleipnir` and a manifest naming the commit and build.
+fn build(dir: &Path, commit: &str) -> PathBuf {
+    let b = dir.join(format!("build-{commit}"));
+    std::fs::create_dir_all(b.join("bin")).unwrap();
+    std::fs::create_dir_all(b.join("bundle/x86_64")).unwrap();
+    eitri::fs::write(b.join("bin/ratatoskr"), format!("hub of {commit}")).unwrap();
+    eitri::fs::write(
+        b.join("bundle/x86_64/sleipnir"),
+        format!("sleipnir of {commit}"),
+    )
+    .unwrap();
+    let mut m = Manifest::compute(&b).unwrap();
+    m.commit = commit.into();
+    m.build_id = format!("b-{commit}");
+    m.write(&b).unwrap();
+    b
+}
+
+// ---- the played system
+
+struct Fake {
+    env: Env,
+    schemas: RefCell<Vec<&'static Schema>>,
+    green: Cell<bool>,
+    running: Cell<bool>,
+    /// The looks at the hub that still find sessions in a turn.
+    busy_looks: Cell<u32>,
+    /// The looks at the lock that still find it held.
+    lock_held: Cell<u32>,
+    /// How long the lock stays held after `stop`.
+    lock_after_stop: Cell<u32>,
+    paused: Cell<Duration>,
+    said: RefCell<Vec<String>>,
+    calls: RefCell<Vec<String>>,
+    /// The commit the new hub says it is; none: the one `current` names.
+    says_commit: RefCell<Option<String>>,
+    runners: Vec<String>,
+    failing_runner: Option<String>,
+    terminal: Cell<bool>,
+    interrupt_at: Cell<Option<Step>>,
+    /// The commit of the build the last plan was asked of.
+    staged: RefCell<String>,
+    layout: Layout,
+}
+
+impl Fake {
+    fn new(dir: &Path) -> Fake {
+        let env = env_in(dir);
+        let layout = Layout::new(&paths::data_dir(&env));
+        Fake {
+            env,
+            schemas: RefCell::new(vec![]),
+            green: Cell::new(true),
+            running: Cell::new(true),
+            busy_looks: Cell::new(0),
+            lock_held: Cell::new(0),
+            lock_after_stop: Cell::new(0),
+            paused: Cell::new(Duration::ZERO),
+            said: RefCell::new(vec![]),
+            calls: RefCell::new(vec![]),
+            says_commit: RefCell::new(None),
+            runners: vec![],
+            failing_runner: None,
+            terminal: Cell::new(false),
+            interrupt_at: Cell::new(None),
+            staged: RefCell::new(String::new()),
+            layout,
+        }
+    }
+
+    fn update(&self, args: &Args) -> UpdateEnd {
+        run(self, &self.env, &self.layout, args)
+    }
+
+    fn from(&self, build: &Path) -> Args {
+        Args {
+            from: Some(build.to_path_buf()),
+            ..Args::default()
+        }
+    }
+
+    fn said(&self) -> String {
+        self.said.borrow().join("\n")
+    }
+
+    fn called(&self) -> Vec<String> {
+        self.calls.borrow().clone()
+    }
+
+    fn note(&self, what: impl Into<String>) {
+        self.calls.borrow_mut().push(what.into());
+    }
+
+    fn current_commit(&self) -> String {
+        self.layout
+            .current_id()
+            .and_then(|id| Manifest::read(&self.layout.version(&id)).ok())
+            .map(|m| m.commit)
+            .unwrap_or_default()
+    }
+}
+
+impl Host for Fake {
+    fn default_commit(&self) -> villa::Result<String> {
+        Err(villa::Error::invalid("no repository"))
+    }
+
+    fn green(&self, _: &str) -> villa::Result<bool> {
+        Ok(self.green.get())
+    }
+
+    fn build(&self, _: &str) -> villa::Result<PathBuf> {
+        Err(villa::Error::invalid("no build"))
+    }
+
+    fn version_of(&self, bin: &Path) -> villa::Result<Value> {
+        let dir = bin.parent().and_then(Path::parent).unwrap();
+        let m = Manifest::read(dir)?;
+        Ok(json!({"commit": m.commit, "build_id": m.build_id, "runner_proto": m.runner_proto}))
+    }
+
+    fn plan(&self, bin: &Path, extra: u64) -> villa::Result<StorePlan> {
+        self.note("plan");
+        // the build being installed: its commit names the backups
+        let dir = bin.parent().and_then(Path::parent).unwrap();
+        *self.staged.borrow_mut() = Manifest::read(dir)?.commit;
+        plan::plan_with(&self.env, &self.schemas.borrow(), &plan::free_bytes, extra)
+    }
+
+    fn apply(&self, _: &Path, accept_loss: bool) -> villa::Result<Vec<Applied>> {
+        self.note("apply");
+        let commit = leak(self.staged.borrow().clone());
+        plan::apply_with(&self.env, &self.schemas.borrow(), commit, accept_loss)
+    }
+
+    fn hub(&self) -> Option<HubNow> {
+        if !self.running.get() {
+            return None;
+        }
+        Some(HubNow {
+            commit: self.current_commit(),
+            build_id: None,
+            busy: if self.busy_looks.get() > 0 {
+                vec!["s1".into(), "s2".into()]
+            } else {
+                vec![]
+            },
+        })
+    }
+
+    fn lock_free(&self) -> bool {
+        let held = self.lock_held.get();
+        if held > 0 {
+            self.lock_held.set(held - 1);
+            return false;
+        }
+        // what the engine had written when the lock came free
+        let snap = urdr::schema::snapshot_path(
+            &plan::files_of(&self.env, &AT_1)[0],
+            &self.layout.backup_root(),
+            &self.staged.borrow(),
+        );
+        self.note(format!("lock-free snapshot={}", snap.exists()));
+        true
+    }
+
+    fn stop(&self) -> villa::Result<()> {
+        self.note("stop");
+        self.running.set(false);
+        self.lock_held.set(self.lock_after_stop.get());
+        Ok(())
+    }
+
+    fn start(&self, layout: &Layout) -> villa::Result<()> {
+        self.note(format!("start {}", layout.current_id().unwrap_or_default()));
+        self.running.set(true);
+        Ok(())
+    }
+
+    fn check(&self, _: &Layout, _: &StorePlan) -> villa::Result<Checked> {
+        self.note("check");
+        Ok(Checked {
+            commit: self
+                .says_commit
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| self.current_commit()),
+            build_id: None,
+            surprises: vec![],
+        })
+    }
+
+    fn runners(&self, _: &Layout) -> villa::Result<Vec<String>> {
+        self.note("runners");
+        Ok(self.runners.clone())
+    }
+
+    fn upgrade_runner(&self, _: &Layout, name: &str) -> villa::Result<()> {
+        self.note(format!("upgrade {name}"));
+        if self.failing_runner.as_deref() == Some(name) {
+            return Err(villa::Error::not_found("no link"));
+        }
+        Ok(())
+    }
+
+    fn terminal(&self) -> bool {
+        self.terminal.get()
+    }
+
+    fn ask(&self, _: &str) -> bool {
+        false
+    }
+
+    fn pause(&self, d: Duration) {
+        self.paused.set(self.paused.get() + d);
+        self.busy_looks.set(self.busy_looks.get().saturating_sub(1));
+    }
+
+    fn say(&self, line: &str) {
+        self.said.borrow_mut().push(line.to_string());
+    }
+
+    fn schemas(&self) -> Vec<&'static Schema> {
+        self.schemas.borrow().clone()
+    }
+
+    fn interrupted(&self, at: Step) -> bool {
+        self.interrupt_at.get() == Some(at)
+    }
+}
+
+/// A commit text that lives as long as the process (the schema manager names a backup folder by a `&'static str`).
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+fn ids(layout: &Layout) -> (Option<String>, Option<String>) {
+    (layout.current_id(), layout.previous_id())
+}
+
+// ---- update
+
+#[test]
+fn a_second_update_exits_3_with_the_first_pid() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    std::fs::create_dir_all(&fake.layout.root).unwrap();
+    // the first update holds the lock
+    let _first = ratatoskr::lock::acquire(&fake.layout.lock(), &ratatoskr::lock::System).unwrap();
+    let b = build(d.path(), "c1");
+    match fake.update(&fake.from(&b)) {
+        UpdateEnd::Refused { at, code, why } => {
+            assert_eq!((at, code), (Step::Lock, 3), "{why}");
+            assert!(why.contains(&std::process::id().to_string()), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fake.layout.current_id(), None);
+}
+
+#[test]
+fn a_commit_without_a_green_record_is_refused_unless_force() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    fake.green.set(false);
+    let b = build(d.path(), "c1");
+    let end = fake.update(&fake.from(&b));
+    assert_eq!(end.code(), 2, "{end:?}");
+    assert_eq!(fake.layout.current_id(), None, "nothing was installed");
+    assert!(!fake.layout.versions().exists(), "nothing was staged");
+    let mut forced = fake.from(&b);
+    forced.force = true;
+    let end = fake.update(&forced);
+    assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
+    assert!(fake.said().contains("no green record"), "{}", fake.said());
+    assert_eq!(fake.current_commit(), "c1");
+}
+
+#[test]
+fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    *fake.schemas.borrow_mut() = vec![&TOO_OLD];
+    let file = old_file(&fake.env);
+    let b = build(d.path(), "c1");
+    let end = fake.update(&fake.from(&b));
+    match &end {
+        UpdateEnd::Refused { at, code, why } => {
+            assert_eq!((*at, *code), (Step::Warn, 2), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(fake.said().contains("WARNING"), "{}", fake.said());
+    assert_eq!(look(&file), (Some(1), 1), "the file is as it was");
+    assert_eq!(fake.layout.current_id(), None);
+    assert!(fake.running.get(), "the hub was never stopped");
+    assert!(!fake.called().contains(&"stop".to_string()));
+    assert!(!fake.layout.backup_root().exists(), "no backup was made");
+    // with the user's answer the same plan goes through: the file is made again, and the backup keeps its row
+    let mut accept = fake.from(&b);
+    accept.accept_loss = true;
+    let end = fake.update(&accept);
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    assert_eq!(look(&file).0, Some(2));
+    let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
+    assert_eq!(look(&snap), (Some(1), 1), "the backup holds the old row");
+}
+
+#[test]
+fn not_idle_within_wait_exits_4_and_names_the_busy_sessions() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    *fake.schemas.borrow_mut() = vec![&AT_2];
+    let file = old_file(&fake.env);
+    fake.busy_looks.set(u32::MAX);
+    let b = build(d.path(), "c1");
+    let mut args = fake.from(&b);
+    args.wait = Duration::from_secs(10);
+    match fake.update(&args) {
+        UpdateEnd::Refused { at, code, why } => {
+            assert_eq!((at, code), (Step::WaitIdle, 4), "{why}");
+            assert!(why.contains("s1") && why.contains("s2"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(fake.paused.get() >= Duration::from_secs(10), "it waited");
+    assert!(fake.running.get());
+    assert_eq!(look(&file), (Some(1), 1));
+    assert_eq!(fake.layout.current_id(), None);
+}
+
+#[test]
+fn backup_waits_for_the_hub_lock_not_only_for_stop() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    *fake.schemas.borrow_mut() = vec![&AT_2];
+    let file = old_file(&fake.env);
+    // the hub answered `stop`, and its lock is held for three more looks (its store threads still write)
+    fake.lock_after_stop.set(3);
+    let b = build(d.path(), "c1");
+    let end = fake.update(&fake.from(&b));
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    assert!(
+        fake.paused.get() >= Duration::from_millis(150),
+        "{:?}",
+        fake.paused
+    );
+    // the snapshot did not exist at the look that found the lock free, and does after
+    assert!(
+        fake.called()
+            .contains(&"lock-free snapshot=false".to_string()),
+        "{:?}",
+        fake.called()
+    );
+    let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
+    assert_eq!(look(&snap), (Some(1), 1));
+    assert_eq!(look(&file).0, Some(2), "the file went forward");
+}
+
+#[test]
+fn swap_renames_current_and_keeps_previous() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    let (b1, b2) = (build(d.path(), "c1"), build(d.path(), "c2"));
+    assert!(matches!(
+        fake.update(&fake.from(&b1)),
+        UpdateEnd::Done { .. }
+    ));
+    assert_eq!(ids(&fake.layout), (Some(version_id("c1", "b-c1")), None));
+    assert!(matches!(
+        fake.update(&fake.from(&b2)),
+        UpdateEnd::Done { .. }
+    ));
+    let (c2, c1) = (version_id("c2", "b-c2"), version_id("c1", "b-c1"));
+    assert_eq!(ids(&fake.layout), (Some(c2.clone()), Some(c1)));
+    // the links are relative and the stable path leads through `current`
+    assert_eq!(
+        std::fs::read_link(fake.layout.current()).unwrap(),
+        PathBuf::from(format!("versions/{c2}"))
+    );
+    assert_eq!(
+        std::fs::read_link(fake.layout.stable()).unwrap(),
+        PathBuf::from("../current/bin/ratatoskr")
+    );
+    assert_eq!(
+        eitri::fs::read_to_string(fake.layout.stable()).unwrap(),
+        "hub of c2"
+    );
+    // the hub was started from the stable link's new target
+    assert_eq!(fake.called().last().map(String::as_str), Some("check"));
+}
+
+#[test]
+fn a_check_that_names_another_commit_rolls_back_with_exit_6() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    let b1 = build(d.path(), "c1");
+    assert!(matches!(
+        fake.update(&fake.from(&b1)),
+        UpdateEnd::Done { .. }
+    ));
+    *fake.schemas.borrow_mut() = vec![&AT_2];
+    let file = old_file(&fake.env);
+    let b2 = build(d.path(), "c2");
+    *fake.says_commit.borrow_mut() = Some("not-c2".into());
+    let end = fake.update(&fake.from(&b2));
+    assert_eq!(end.code(), 6, "{end:?}");
+    assert!(matches!(end, UpdateEnd::RolledBack { .. }));
+    assert_eq!(
+        fake.current_commit(),
+        "c1",
+        "the old build is current again"
+    );
+    assert!(fake.running.get(), "and the old hub runs");
+    // the file the new build migrated is the old one again, and the user is told
+    assert_eq!(look(&file), (Some(1), 1));
+    assert!(fake.said().contains("put back"), "{}", fake.said());
+    assert!(fake.said().contains("rolling back"), "{}", fake.said());
+}
+
+#[test]
+fn every_step_before_stop_leaves_the_install_unchanged() {
+    for at in [
+        Step::Choose,
+        Step::Build,
+        Step::Stage,
+        Step::Plan,
+        Step::Warn,
+        Step::WaitIdle,
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        *fake.schemas.borrow_mut() = vec![&AT_2];
+        let file = old_file(&fake.env);
+        let before = std::fs::read(&file).unwrap();
+        fake.interrupt_at.set(Some(at));
+        let b = build(d.path(), "c1");
+        match fake.update(&fake.from(&b)) {
+            UpdateEnd::Refused {
+                at: stopped, code, ..
+            } => {
+                assert_eq!((stopped, code), (at, 130), "{at:?}");
+            }
+            other => panic!("{at:?}: {other:?}"),
+        }
+        assert_eq!(fake.layout.current_id(), None, "{at:?}");
+        assert!(!fake.layout.stable().exists(), "{at:?}");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            before,
+            "{at:?}: the store file"
+        );
+        assert!(fake.running.get(), "{at:?}: the hub");
+        assert!(!fake.called().contains(&"stop".to_string()), "{at:?}");
+        assert!(!fake.layout.backup_root().exists(), "{at:?}: no backup");
+    }
+}
+
+// ---- update --back
+
+/// An install at c1, then updated to c2 (which migrates `t.db` from 1 to 2).
+fn installed_twice(d: &Path) -> (Fake, PathBuf) {
+    let fake = Fake::new(d);
+    assert!(matches!(
+        fake.update(&fake.from(&build(d, "c1"))),
+        UpdateEnd::Done { .. }
+    ));
+    *fake.schemas.borrow_mut() = vec![&AT_2];
+    let file = old_file(&fake.env);
+    let end = fake.update(&fake.from(&build(d, "c2")));
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    assert_eq!(look(&file).0, Some(2));
+    (fake, file)
+}
+
+#[test]
+fn the_rollback_restores_migrated_sources_and_names_the_lost_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, file) = installed_twice(d.path());
+    // a write made after the update
+    urdr::Connection::open(&file)
+        .unwrap()
+        .execute_batch("insert into t (a, b) values (8, 9);")
+        .unwrap();
+    fake.said.borrow_mut().clear();
+    let args = Args {
+        back: true,
+        accept_loss: true,
+        ..Args::default()
+    };
+    let end = fake.update(&args);
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    assert_eq!(fake.current_commit(), "c1");
+    assert_eq!(
+        ids(&fake.layout),
+        (
+            Some(version_id("c1", "b-c1")),
+            Some(version_id("c2", "b-c2"))
+        ),
+        "the version that was current is `previous`, so another --back returns"
+    );
+    assert_eq!(look(&file), (Some(1), 1), "the file as the update found it");
+    let said = fake.said();
+    assert!(
+        said.contains("t.db is put back") && said.contains("every write made to it since is lost"),
+        "{said}"
+    );
+}
+
+#[test]
+fn update_back_needs_accept_loss_without_a_terminal() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, file) = installed_twice(d.path());
+    let args = Args {
+        back: true,
+        ..Args::default()
+    };
+    let end = fake.update(&args);
+    assert_eq!(end.code(), 2, "{end:?}");
+    assert_eq!(fake.current_commit(), "c2");
+    assert_eq!(look(&file).0, Some(2), "nothing was put back");
+    assert!(fake.running.get());
+}
+
+// ---- the runners
+
+#[test]
+fn runners_upgrade_one_at_a_time_in_the_same_run() {
+    let d = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(d.path());
+    fake.runners = vec!["a".into(), "b".into()];
+    let b = build(d.path(), "c1");
+    let end = fake.update(&fake.from(&b));
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    let calls = fake.called();
+    let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
+    assert!(at("check") < at("upgrade a"), "after the check: {calls:?}");
+    assert!(at("upgrade a") < at("upgrade b"), "{calls:?}");
+}
+
+#[test]
+fn runners_later_leaves_them_to_their_next_link() {
+    let d = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(d.path());
+    fake.runners = vec!["a".into()];
+    let b = build(d.path(), "c1");
+    let mut args = fake.from(&b);
+    args.runners = RunnersMode::Later;
+    assert!(matches!(
+        fake.update(&args),
+        UpdateEnd::Done { warnings: 0 }
+    ));
+    assert!(
+        !fake.called().iter().any(|c| c.starts_with("upgrade")),
+        "{:?}",
+        fake.called()
+    );
+}
+
+#[test]
+fn an_offline_runner_is_named_and_gets_no_job_until_upgraded() {
+    let d = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(d.path());
+    fake.runners = vec!["desk".into(), "mac".into()];
+    fake.failing_runner = Some("desk".into());
+    let b = build(d.path(), "c1");
+    let end = fake.update(&fake.from(&b));
+    assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
+    let said = fake.said();
+    assert!(
+        said.contains("runner desk: FAILED")
+            && said.contains("takes no jobs")
+            && said.contains("drgnx runner upgrade desk"),
+        "{said}"
+    );
+    assert!(said.contains("runner mac: bundle copied"), "{said}");
+    assert!(said.contains("update: done (1 warning)"), "{said}");
+}
+
+// ---- clean
+
+fn version_dir(layout: &Layout, id: &str, age: u64) {
+    let dir = layout.version(id);
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    eitri::fs::write(dir.join("bin/ratatoskr"), id).unwrap();
+    aged(&dir, age);
+}
+
+/// DIR's modification time, AGE seconds after a fixed start.
+fn aged(dir: &Path, age: u64) {
+    let when = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + age);
+    std::fs::File::open(dir)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn clean_keeps_current_previous_and_three_more_and_three_backup_sets() {
+    let d = tempfile::tempdir().unwrap();
+    let layout = Layout::new(&d.path().join("data"));
+    for i in 1..=8u64 {
+        version_dir(&layout, &format!("v{i}"), i);
+        let set = layout.backup_root().join(format!("pre-c{i}"));
+        std::fs::create_dir_all(&set).unwrap();
+        eitri::fs::write(set.join("t.db"), "x").unwrap();
+        aged(&set, i);
+    }
+    swap(&layout, "v7").unwrap();
+    swap(&layout, "v8").unwrap();
+    let mut said = Vec::new();
+    let out = clean::clean(&layout, &d.path().join("state"), &mut |l| {
+        said.push(l.to_string())
+    })
+    .unwrap();
+    // current v8, previous v7, and the three newest of the others: v6, v5, v4
+    assert_eq!(
+        names(&layout.versions()),
+        ["v4", "v5", "v6", "v7", "v8"].map(String::from)
+    );
+    assert_eq!(out.versions.len(), 3);
+    assert_eq!(
+        names(&layout.backup_root()),
+        ["pre-c6", "pre-c7", "pre-c8"].map(String::from)
+    );
+    assert!(said.iter().any(|l| l.contains("v1")), "{said:?}");
+}
+
+/// A backup set of BYTES apparent bytes (a sparse file), AGE seconds old.
+fn big_set(layout: &Layout, name: &str, bytes: u64, age: u64) {
+    let set = layout.backup_root().join(name);
+    std::fs::create_dir_all(&set).unwrap();
+    let f = eitri::fs::append(set.join("t.db"), true).unwrap();
+    f.set_len(bytes).unwrap();
+    aged(&set, age);
+}
+
+#[test]
+fn clean_deletes_the_oldest_backup_set_while_sets_use_more_than_5_gib() {
+    let d = tempfile::tempdir().unwrap();
+    let layout = Layout::new(&d.path().join("data"));
+    let gib = 1u64 << 30;
+    // 2 + 2 + 2 GiB use more than 5: the oldest goes; the 4 left are within the cap
+    for (i, name) in ["pre-c1", "pre-c2", "pre-c3"].iter().enumerate() {
+        big_set(&layout, name, 2 * gib, i as u64 + 1);
+    }
+    clean::clean(&layout, &d.path().join("state"), &mut |_| {}).unwrap();
+    assert_eq!(
+        names(&layout.backup_root()),
+        ["pre-c2", "pre-c3"].map(String::from)
+    );
+    // one set that alone is over the cap stays: the newest is never deleted
+    let d = tempfile::tempdir().unwrap();
+    let layout = Layout::new(&d.path().join("data"));
+    big_set(&layout, "pre-c1", 6 * gib, 1);
+    clean::clean(&layout, &d.path().join("state"), &mut |_| {}).unwrap();
+    assert_eq!(names(&layout.backup_root()), ["pre-c1".to_string()]);
+}
+
+#[test]
+fn clean_lists_then_removes_the_old_debris_once() {
+    let d = tempfile::tempdir().unwrap();
+    let layout = Layout::new(&d.path().join("data"));
+    let state = d.path().join("state");
+    let debris = [
+        layout.root.join("ratatoskr.bak-20261101"),
+        layout.root.join("bundle/sleipnir.bak-20261101"),
+        layout.root.join("aside-1"),
+        state.join("code/work-old.db"),
+    ];
+    for p in &debris {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::write(p, "old").unwrap();
+    }
+    let mut said = Vec::new();
+    let out = clean::clean(&layout, &state, &mut |l| said.push(l.to_string())).unwrap();
+    assert_eq!(out.debris.len(), debris.len(), "{out:?}");
+    for p in &debris {
+        assert!(!p.exists(), "{}", p.display());
+        assert!(
+            said.iter().any(|l| l.contains(&p.display().to_string())),
+            "{} was listed: {said:?}",
+            p.display()
+        );
+    }
+    // once: a file of that kind made later stays
+    let later = layout.root.join("ratatoskr.bak-20270101");
+    eitri::fs::write(&later, "again").unwrap();
+    let out = clean::clean(&layout, &state, &mut |_| {}).unwrap();
+    assert!(out.debris.is_empty());
+    assert!(later.exists());
+}
+
+// ---- the manifest
+
+#[test]
+fn version_json_names_runner_proto_and_schemas() {
+    let v = ratatoskr::version::json();
+    assert_eq!(v["runner_proto"], sleipnir::proto::PROTO_VERSION);
+    let schemas = v["schemas"].as_object().expect("a map");
+    for kind in ["work.db", "runtime.db"] {
+        assert!(schemas.get(kind).is_some_and(Value::is_u64), "{kind}: {v}");
+    }
+    assert_eq!(schemas.len(), urdr::schema::all().count());
+}
+
+#[test]
+fn bundles_follows_a_symlinked_current() {
+    let d = tempfile::tempdir().unwrap();
+    let layout = Layout::new(&d.path().join("data"));
+    std::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
+    std::fs::create_dir_all(layout.version("v1").join("bundle")).unwrap();
+    eitri::fs::write(layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
+    swap(&layout, "v1").unwrap();
+    // the stable path is a link through `current`: the bundle is the version's, not one beside the link
+    let found = manifest::bundle_beside(&layout.stable());
+    assert_eq!(
+        found,
+        std::fs::canonicalize(layout.version("v1").join("bundle")).unwrap()
+    );
+}
+
+#[test]
+fn verify_fails_on_one_changed_byte() {
+    let d = tempfile::tempdir().unwrap();
+    let b = build(d.path(), "c1");
+    let m = Manifest::read(&b).unwrap();
+    m.verify(&b).unwrap();
+    let file = b.join("bundle/x86_64/sleipnir");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[0] ^= 1;
+    eitri::fs::write(&file, bytes).unwrap();
+    let err = m.verify(&b).unwrap_err().to_string();
+    assert!(err.contains("sleipnir"), "{err}");
+    // a file that is gone is named too
+    std::fs::remove_file(&file).unwrap();
+    assert!(m.verify(&b).unwrap_err().to_string().contains("sleipnir"));
+}
+
+#[test]
+fn a_foreign_manifest_is_named() {
+    let m = |commit: &str, proto: u32| Manifest {
+        commit: commit.into(),
+        build_id: "b".into(),
+        hub_proto: 1,
+        runner_proto: proto,
+        records: 2,
+        schemas: Default::default(),
+        sha256: Default::default(),
+    };
+    assert_eq!(
+        manifest::foreign_reason(None, "c1", 1),
+        None,
+        "a development hub"
+    );
+    assert_eq!(manifest::foreign_reason(Some(&m("c1", 1)), "c1", 1), None);
+    for other in [m("c0", 1), m("c1", 0)] {
+        let why = manifest::foreign_reason(Some(&other), "c1", 1).unwrap();
+        assert!(why.contains("run ratatoskr update"), "{why}");
+    }
+}
+
+// ---- store plan
+
+/// Every file under DIR with its bytes.
+fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.path().is_dir() {
+                out.extend(tree(&e.path()));
+            } else {
+                out.push((e.path(), std::fs::read(e.path()).unwrap_or_default()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn plan_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let env = env_in(d.path());
+    old_file(&env);
+    let before = (tree(&d.path().join("data")), tree(&d.path().join("state")));
+    let plan = plan::plan_with(&env, &[&AT_2], &plan::free_bytes, 0).unwrap();
+    assert_eq!(plan.rows.len(), 1);
+    let after = (tree(&d.path().join("data")), tree(&d.path().join("state")));
+    assert_eq!(before, after, "not a file made, changed or deleted");
+    // the registered stores too, in a folder that has none: still nothing made
+    let empty = tempfile::tempdir().unwrap();
+    plan::plan_all(&env_in(empty.path()), 0).unwrap();
+    assert!(tree(empty.path()).is_empty());
+}
+
+static E_NEW: Schema = schema("e.db", 1, &TO_3, Class::Source);
+static E_OLD: Schema = schema("e.db", 1, &TO_2, Class::Source);
+static MADE: Schema = schema("m.db", 1, &[], Class::Source);
+static KEPT: Schema = schema("k.db", 1, &[], Class::Source);
+static LOSES: Schema = schema("l.db", 2, &[], Class::Source);
+static LOSES_OLD: Schema = schema("l.db", 1, &[], Class::Source);
+static MIGRATES: Schema = schema("g.db", 1, &TO_2, Class::Source);
+static MIGRATES_OLD: Schema = schema("g.db", 1, &[], Class::Source);
+
+/// A file of SCHEMA's kind made at the schema OLD names.
+fn made_at(env: &Env, old: &Schema) {
+    let path = plan::files_of(env, old).remove(0);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (conn, _) = urdr::schema::open(old, &path, &install_of(env)).unwrap();
+    drop(conn);
+}
+
+#[test]
+fn plan_shows_each_action() {
+    let d = tempfile::tempdir().unwrap();
+    let env = env_in(d.path());
+    made_at(&env, &KEPT);
+    made_at(&env, &MIGRATES_OLD);
+    made_at(&env, &LOSES_OLD);
+    made_at(&env, &E_NEW);
+    let all = [&MADE, &KEPT, &MIGRATES, &LOSES, &E_OLD];
+    let plan = plan::plan_with(&env, &all, &plan::free_bytes, 0).unwrap();
+    let act = |file: &str| plan.rows.iter().find(|r| r.file == file).unwrap().act;
+    assert_eq!(act("m.db"), Act::Make);
+    assert_eq!(act("k.db"), Act::Keep);
+    assert_eq!(act("g.db"), Act::Migrate);
+    assert_eq!(act("l.db"), Act::RebuildLosesData);
+    assert_eq!(act("e.db"), Act::RefusedNewer);
+    let text = plan::text(&plan);
+    for word in [
+        "make",
+        "keep",
+        "migrate 1 step",
+        "rebuild (loses data)",
+        "refused (newer)",
+    ] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+    assert_eq!(plan.warnings().count(), 2);
+    assert!(text.contains("WARNING"), "{text}");
+    // the source files that change are backed up first
+    let backed: Vec<&str> = plan.backups().map(|r| r.file.as_str()).collect();
+    assert!(
+        backed.contains(&"g.db") && backed.contains(&"l.db"),
+        "{backed:?}"
+    );
+    assert_eq!(plan::exit_code(&plan), 0);
+}
+
+#[test]
+fn plan_stops_when_the_backups_do_not_fit() {
+    let d = tempfile::tempdir().unwrap();
+    let env = env_in(d.path());
+    made_at(&env, &MIGRATES_OLD);
+    let nothing_free = |_: &Path| 0;
+    let plan = plan::plan_with(&env, &[&MIGRATES], &nothing_free, 0).unwrap();
+    assert!(plan.backup_bytes > 0);
+    assert!(!plan.enough_space);
+    assert_eq!(plan::exit_code(&plan), 5);
+    assert!(plan::text(&plan).contains("NOT ENOUGH SPACE"));
+    // the new version's own size counts too
+    let roomy = |_: &Path| plan.backup_bytes + 10;
+    let ok = plan::plan_with(&env, &[&MIGRATES], &roomy, 0).unwrap();
+    assert_eq!(plan::exit_code(&ok), 0);
+    let big = plan::plan_with(&env, &[&MIGRATES], &roomy, 100).unwrap();
+    assert_eq!(plan::exit_code(&big), 5);
+}
