@@ -3,10 +3,13 @@
 //!
 //! ```text
 //! Making --made--> Kept --plan--> Doomed --renamed--> Trashed --emptied--> Gone
-//!    |               ^  |           |  |                                    ^
-//!    +--make-failed--+--+--hold--> Held --release--> Kept      Doomed --emptied (an image, by podman)
-//!                                     (Doomed --refuse--> Kept)
+//!   |               |  ^             |  \--emptied (an image: podman removed it)--> Gone
+//!   |               |  +--refuse-----+
+//!   |               +--hold--> Held --release--> Kept
+//!   +--make-failed--> Trashed
 //! ```
+//!
+//! A restart keeps every state but `Doomed` (back to `Kept`); [`on_restart`] says what the host does for each.
 //!
 //! Every state carries its reason. An exit that the diagram has not is refused, so the type holds the rules: an
 //! active (`Held`) item is never planned, and a `Gone` item never comes back.
@@ -63,12 +66,54 @@ pub enum ItemState {
 impl ItemState {
     /// The typed reason of the state in words (every state has one).
     pub fn reason(&self) -> String {
-        String::new()
+        match self {
+            ItemState::Making => "being made".into(),
+            ItemState::Held { by } => format!("held by {by}"),
+            ItemState::Kept { why } => match why {
+                KeptWhy::InBudget => "in budget".into(),
+                KeptWhy::Pinned(by) => format!("pinned by {by}"),
+                KeptWhy::MinAge => "used within its min-age".into(),
+                KeptWhy::Never => "its style is never".into(),
+                KeptWhy::Refused(why) => format!("refused: {why}"),
+            },
+            ItemState::Doomed { evict } => format!("planned: {}", evict.why.text()),
+            ItemState::Trashed { evict, trash } => {
+                format!("in {trash}: {}", evict.why.text())
+            }
+            ItemState::Gone { evict, .. } => format!("removed: {}", evict.why.text()),
+        }
     }
 
     /// The state is a rest: nothing more happens to the item unless something asks.
     pub fn at_rest(&self) -> bool {
-        false
+        matches!(self, ItemState::Kept { .. } | ItemState::Gone { .. })
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            ItemState::Making => "making",
+            ItemState::Held { .. } => "held",
+            ItemState::Kept { .. } => "kept",
+            ItemState::Doomed { .. } => "doomed",
+            ItemState::Trashed { .. } => "trashed",
+            ItemState::Gone { .. } => "gone",
+        }
+    }
+}
+
+impl Event {
+    fn name(&self) -> &'static str {
+        match self {
+            Event::Made => "made",
+            Event::MakeFailed { .. } => "make-failed",
+            Event::Hold(_) => "hold",
+            Event::Release => "release",
+            Event::Plan(_) => "plan",
+            Event::Refuse(_) => "refuse",
+            Event::Renamed(_) => "renamed",
+            Event::Emptied(_) => "emptied",
+            Event::Restart => "restart",
+        }
     }
 }
 
@@ -96,8 +141,43 @@ pub enum Event {
 }
 
 /// The state after event E in state S. An exit the diagram has not is refused, with the state and the event named.
-pub fn transition(s: &ItemState, _e: &Event) -> villa::Result<ItemState> {
-    Ok(s.clone())
+pub fn transition(s: &ItemState, e: &Event) -> villa::Result<ItemState> {
+    use ItemState as S;
+    let kept = |why| S::Kept { why };
+    Ok(match (s, e) {
+        (S::Making, Event::Made) => kept(KeptWhy::InBudget),
+        (S::Making, Event::MakeFailed { evict, trash }) => S::Trashed {
+            evict: evict.clone(),
+            trash: trash.clone(),
+        },
+        (S::Kept { .. }, Event::Hold(by)) if !by.is_empty() => S::Held { by: by.clone() },
+        (S::Held { .. }, Event::Release) => kept(KeptWhy::InBudget),
+        (S::Kept { .. }, Event::Plan(evict)) => S::Doomed {
+            evict: evict.clone(),
+        },
+        (S::Doomed { .. }, Event::Refuse(why)) if !why.is_empty() => {
+            kept(KeptWhy::Refused(why.clone()))
+        }
+        (S::Doomed { evict }, Event::Renamed(trash)) if !trash.is_empty() => S::Trashed {
+            evict: evict.clone(),
+            trash: trash.clone(),
+        },
+        (S::Trashed { trash, .. }, Event::Renamed(again)) if again == trash => s.clone(),
+        (S::Trashed { evict, .. } | S::Doomed { evict }, Event::Emptied(at)) => S::Gone {
+            evict: evict.clone(),
+            at: *at,
+        },
+        // no file was touched in `Doomed`: the next pass plans again; every other state keeps its record
+        (S::Doomed { .. }, Event::Restart) => kept(KeptWhy::InBudget),
+        (_, Event::Restart) => s.clone(),
+        _ => {
+            return Err(villa::Error::refused(format!(
+                "a {} item cannot take {}",
+                s.name(),
+                e.name()
+            )));
+        }
+    })
 }
 
 /// What the host does for an item found in a state at start (spec §6.4). It reads the register, never the files.
@@ -116,6 +196,12 @@ pub enum RestartStep {
 }
 
 /// The step the host takes for an item in state S at start.
-pub fn on_restart(_s: &ItemState) -> RestartStep {
-    RestartStep::Stay
+pub fn on_restart(s: &ItemState) -> RestartStep {
+    match s {
+        ItemState::Making => RestartStep::Trash,
+        ItemState::Held { .. } => RestartStep::CheckHolder,
+        ItemState::Kept { .. } | ItemState::Gone { .. } => RestartStep::Stay,
+        ItemState::Doomed { .. } => RestartStep::Replan,
+        ItemState::Trashed { trash, .. } => RestartStep::FinishRemoval(trash.clone()),
+    }
 }

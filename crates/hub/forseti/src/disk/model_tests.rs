@@ -293,9 +293,8 @@ impl World {
         )
     }
 
-    /// One pass: finish what is in trash, plan, carry the plan out step by step. LIMIT cuts it after that many
-    /// micro-steps (a crash).
-    fn pass(&mut self, limit: Option<u8>) {
+    /// What the host does first in every pass: empty the trash of what an earlier pass or a failed making left.
+    fn empty_trash(&mut self) {
         for ix in 0..self.slots.len() {
             if matches!(self.slots[ix].state, ItemState::Trashed { .. }) {
                 let at = self.now;
@@ -303,6 +302,12 @@ impl World {
                 self.free_bytes(ix);
             }
         }
+    }
+
+    /// One pass: finish what is in trash, plan, carry the plan out step by step. LIMIT cuts it after that many
+    /// micro-steps (a crash).
+    fn pass(&mut self, limit: Option<u8>) {
+        self.empty_trash();
         let evicts = self.make_plan();
         assert!(
             evicts.len() <= self.pol.max_removals as usize,
@@ -454,6 +459,7 @@ impl World {
         self.now += DAY_S;
         let max = self.pol.max_removals as usize;
         let rounds = self.slots.len().div_ceil(max) + 1;
+        self.empty_trash();
         for _ in 0..rounds {
             if self.make_plan().is_empty() {
                 break;
