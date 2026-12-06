@@ -559,20 +559,37 @@ container works; the tests only read it.
 
 CI builds with one pinned Rust, never the runners' moving `stable`: when the runners' `stable` moved to 1.100,
 whose build-dir layout puts test binaries in `target/<profile>/build/<package>/<hash>/out/` instead of `deps/`, every
-test that found a sibling binary two folders up failed in one round. `test/container/rust-version` names the version,
-the one place it is written. The rustup jobs install it with `.github/ci/rust.sh` (directly, or through the
+test that found a sibling binary two folders up failed in one round. The `rust` line of `test/container/mise.toml`
+names the version, the one place it is written; `.github/ci/rust-version.sh` reads it (with its own `--self-test`) for
+every CI host script. The rustup jobs install it with `.github/ci/rust.sh` (directly, or through the
 `macos-runtime` and `build-test-bins` actions), which makes it the default and sets `RUSTUP_TOOLCHAIN` for the job's
-later steps. The Fedora job's image installs Fedora's packages of that version (`rust-packages.sh`), and fails to
-build when Fedora no longer has them.
+later steps. The Fedora job's image installs the same version with mise, not with Fedora's packages (Fedora 45 has no
+Rust standard library for the musl targets, and a Fedora Rust moves with the distribution).
 
-That is the one place where a distribution's update forces the bump: Fedora's updates repository keeps only the newest
-build of a package, so once Fedora 45 ships a newer Rust and the pinned version is in neither its release nor its
-updates repository, a rebuild of the image (a change to anything it is built from, `rust-version` included) fails in
-`rust-packages.sh`, naming the version. The prebuilt image already
-published keeps working until then; nothing floats silently. What to do then: move `rust-version` to the version
-Fedora ships (the rustup jobs follow, as the same file names it), fix what the new compiler finds (clippy's new lints,
-a changed cargo layout like 1.100's), and land it as any change, through the checks. Never pin an older Fedora build
-or install Rust from elsewhere in that image to dodge it: the two would drift apart.
+**mise installs every developer tool of the image** (`Containerfile.rust`, the runners' `ci-rust-image` artifact): the
+Rust toolchain with clippy, rustfmt and the x86_64 and aarch64 musl targets, `sccache`, `cargo-deny`, `cargo-nextest`
+and `zig`, each at an exact version in `test/container/mise.toml`. Fedora gives only system packages
+(`rust-packages.sh`). The steps, in order, and the same ones a job without the prebuilt image runs (`runtime.yml`):
+
+1. `rust-packages.sh`: the Fedora packages.
+2. `mise.sh`: installs the pinned mise (v2026.12.4) from its release tarball, after a check of the tarball's sha256
+   against the release's published `SHASUMS256.txt`. mise is the one tool that mise cannot install.
+3. `mise-tools.sh`: `mise install --locked` from `mise.toml` and `mise.lock` (it refuses a tool with no locked version
+   and a download with no checksum), `rustup default` for the pinned version (mise selects a toolchain only inside its
+   own environment, and a job has no mise), links of every tool into `/usr/local/bin` (the rustup proxies, `sccache`,
+   `cargo-deny`, `cargo-nextest`, `zig`), removal of mise's downloads and caches, and a check that each tool reports the
+   locked version. `RUSTUP_HOME=/usr/local/rustup` is an `ENV` of the image.
+
+`mise.lock` holds the URL and sha256 of every tool for `linux-x64` and `linux-arm64`, except Rust: its lock entry is the
+version only, and rustup checks each component against the release's channel manifest. Only `mise lock` writes it,
+never a hand edit, and it runs in a Fedora 45 container (the image's libc) on the desktop:
+`mise lock --platform linux-x64,linux-arm64`, then `mise lock --check` for both. To bump a tool, edit its version in
+`mise.toml`, run `mise lock` the same way, and commit both files (`ci-rust-image`'s inputs in `.drgnx/jobs.toml` name
+every file of the image, so the change is a new image on every runner). To bump mise itself, edit `MISE_VERSION` and the
+two sha256 lines of `mise.sh` from the new release's `SHASUMS256.txt`.
+
+The CI hosts (GitHub's rustup runners, macOS: `rust.sh`, `nextest.sh`, `zig.sh`) keep their scripts; moving them to mise
+is the parked CI plan's work.
 
 Every Linux build carries `--cfg tokio_unstable` (`.cargo/config.toml`, `[target.'cfg(target_os = "linux")']`): the
 hub's task dump (`ratatoskr debug stacks`) needs tokio's `Handle::dump`, which is behind it, and `saman` is the only
@@ -585,7 +602,8 @@ The image also carries `gcc-c++` (`rust-packages.sh`): sattr's Luau host (mlua's
 
 The MSRV job (1.95.0) and the fuzz nightly name their own pinned versions.
 `drgnx-ci/the-rust-toolchain-is-one-pinned-version` (test/unit/ci-workflows-test.el) fails on a workflow that names
-`stable` or installs another toolchain. Moving to a newer Rust is an edit of `rust-version`, checked like any change.
+`stable` or installs another toolchain. Moving to a newer Rust is an edit of the `rust` line of `mise.toml` and one
+`mise lock`, checked like any change.
 
 Tests find the workspace's binaries (the hub, `ratatoskr-mock`, `drgnx-term`) with `skuld::workspace_bin`: cargo's
 `CARGO_BIN_EXE_<name>` where it gives one, else the variable that names it, else the profile folder above the test's
@@ -624,9 +642,9 @@ other inputs. Only this repository's runs publish. The calls of `ci.yml` and `gu
   files, and its `# base: NAME FILE` line names the base; `image-tag.sh` puts the base's tag into the image's, so a
   base change re-tags every image on it and a Nidhogg bump re-tags none of the bases. `image.sh` resolves a base as it
   does an image (local, GHCR, build), so a local run after a Nidhogg bump builds only the thin top.
-- `drgnx-test-rust` (`Containerfile.rust`: Fedora 45 with `test/container/rust-packages.sh` and Nidhogg): the container
+- `drgnx-test-rust` (`Containerfile.rust`: Fedora 45 with `test/container/rust-packages.sh`, the mise tools and Nidhogg): the container
   of `runtime.yml`'s `linux` job, by digest, from that workflow's own `images` lookup job before it; without one the job runs plain
-  `fedora:45`, and its steps run `rust-packages.sh` and `nidhogg.sh` themselves. The job's `container` is one
+  `fedora:45`, and its steps run `rust-packages.sh`, `mise.sh`, `mise-tools.sh` and `nidhogg.sh` themselves. The job's `container` is one
   expression with both cases: GitHub refuses a job whose `credentials` come out empty before any step runs, so only
   the prebuilt image gets them (`drgnx-ci/a-job-container-names-credentials-only-with-its-image`). The timing lane's Rust step
   (`test/timing-rust.sh`, `DRGNX_TEST_RUST_IMAGE`) runs in it too.
