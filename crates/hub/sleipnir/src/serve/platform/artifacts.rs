@@ -590,14 +590,11 @@ pub(super) fn done(
             let Begun::Part(part) = store.resume(project, spec.role, "fetch", &b.key)? else {
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
-            crate::artifact::fetch::finish(
-                part,
-                passed,
-                &b.key.0,
-                &spec.derived.hosts,
-                &mut reg,
-                now,
-            )?;
+            // the hosts its proxy connected to (a job that connected to none has no file)
+            let reached = eitri::fs::read_to_string(dir.join(crate::net::REACHED_FILE))
+                .map(|t| crate::net::reached_hosts(&t))
+                .unwrap_or_default();
+            crate::artifact::fetch::finish(part, passed, &b.key.0, &reached, &mut reg, now)?;
         }
         "image" => {
             let Begun::Part(part) = store.begin(project, spec.role, "image", &b.key)? else {

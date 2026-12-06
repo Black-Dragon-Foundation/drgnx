@@ -4,7 +4,7 @@
 //! - **Out.** The steps write the job's `{out}`, the artifact's `.part` folder, as a `command` artifact's do. The job's
 //!   tree holds only the entry's `pins`, `tree` paths and `config` (the hub's freeze).
 //! - **Record.** [`finish`] writes [`RECORD`] beside what was fetched, then commits: the files with their SHA-256, the
-//!   hosts the job's proxy was open to, the bytes and the root over the files. A fetch is a kind of its own in the
+//!   hosts the job's proxy connected to, the bytes and the root over the files. A fetch is a kind of its own in the
 //!   store, so a `command` use never finds it.
 //! - A fetch that did not pass commits nothing.
 
@@ -20,7 +20,7 @@ use crate::sync::register::Register;
 /// The record's file in a committed fetch.
 pub const RECORD: &str = "fetch.json";
 
-/// What a fetch made: the key, its files (`path` to SHA-256 hex), the hosts its proxy was open to, the bytes and the
+/// What a fetch made: the key, its files (`path` to SHA-256 hex), the hosts its proxy connected to, the bytes and the
 /// root: the SHA-256 (hex) over the sorted `path sha256` lines, one a line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchRecord {
@@ -99,7 +99,7 @@ fn walk(
 }
 
 impl FetchRecord {
-    /// The record of the fetch KEY that made INPUTS (BYTES in all) with its proxy open to HOSTS.
+    /// The record of the fetch KEY that made INPUTS (BYTES in all) with its proxy connected to HOSTS.
     pub fn new(
         key: &str,
         inputs: BTreeMap<String, String>,
@@ -117,7 +117,7 @@ impl FetchRecord {
 }
 
 /// Ends a fetch's build: PASSED (the job's verdict) writes the record of what the part holds (HOSTS: what the proxy
-/// was open to) and commits PART into REG at NOW, returning its folder; a job that did not pass drops the part.
+/// connected to) and commits PART into REG at NOW, returning its folder; a job that did not pass drops the part.
 pub fn finish(
     part: PartDir,
     passed: bool,

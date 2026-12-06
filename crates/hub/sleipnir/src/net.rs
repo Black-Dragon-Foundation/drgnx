@@ -33,6 +33,19 @@ pub fn allow_list(text: &str) -> villa::Result<Vec<AllowEntry>> {
 /// The file in the attempt's folder where the proxy appends each target it refused (`Denied` or `Refused`), one a line.
 pub const REFUSED_FILE: &str = "net-refused";
 
+/// The file in the attempt's folder where the proxy appends each host it connected to (a `Reached` event), one a line.
+pub const REACHED_FILE: &str = "net-reached";
+
+/// The hosts the lines of REACHED (the file's text) name: each once, sorted.
+pub fn reached_hosts(reached: &str) -> Vec<String> {
+    let set: std::collections::BTreeSet<&str> = reached
+        .lines()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .collect();
+    set.into_iter().map(str::to_string).collect()
+}
+
 /// What a job that was refused targets says on its failure: each target (the lines of REFUSED, the file's text, each
 /// once) and the command that opens it for PROJECT. Empty for no target.
 pub fn refusal_why(project: &str, refused: &str) -> String {
@@ -55,6 +68,7 @@ pub fn refusal_why(project: &str, refused: &str) -> String {
 pub fn proxy_config(allow: Vec<AllowEntry>) -> ProxyConfig {
     ProxyConfig {
         max_conns: 2 * ferja::frame::MAX_STREAMS,
+        report_reached: true,
         ..ProxyConfig::default()
     }
     .with_allow(allow)
@@ -112,6 +126,22 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// [D] The hosts a fetch's record names are the file's lines, each once, sorted; no file text is no host.
+    #[test]
+    fn the_reached_hosts_are_each_once_and_sorted() {
+        assert_eq!(
+            reached_hosts("static.crates.io\nindex.crates.io\n\nstatic.crates.io\n"),
+            s(&["index.crates.io", "static.crates.io"])
+        );
+        assert!(reached_hosts("").is_empty());
+    }
+
+    /// [D] The job's proxy reports the hosts it connects to (the record's `hosts_opened` reads them).
+    #[test]
+    fn the_jobs_proxy_reports_what_it_reached() {
+        assert!(proxy_config(vec![]).report_reached);
     }
 
     /// [D] A pack job whose entry declares no host gets no network, whatever the frame says it has.

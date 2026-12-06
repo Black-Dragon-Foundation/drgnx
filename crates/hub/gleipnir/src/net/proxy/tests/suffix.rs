@@ -47,6 +47,41 @@ fn the_proxy_reaches_a_suffix_listed_name_and_refuses_its_look_alike() {
     });
 }
 
+/// [D] An allow-list proxy that is asked to says each host it connected to once, and never one it refused; without the
+/// ask it says nothing of a connect.
+#[test]
+fn an_allowlist_proxy_reports_the_hosts_it_reached_when_asked() {
+    saman::block_on_current(async {
+        for report_reached in [false, true] {
+            let up = echo().await;
+            let port = up.port();
+            let public = SocketAddr::new(IpAddr::V4(PUBLIC), port);
+            let cfg = ProxyConfig {
+                allow_suffix: vec![("cdn.test".into(), port)],
+                report_reached,
+                ..ProxyConfig::default()
+            };
+            let mut r = rig(cfg, &[("a.cdn.test", vec![vec![public]])], &[(public, up)]);
+            let p = r.listen(1);
+            for _ in 0..2 {
+                let (mut s, code) = connect_to(&p, &format!("A.cdn.test.:{port}")).await;
+                assert_eq!(code, 200);
+                assert!(echoes(&mut s, b"hello").await);
+            }
+            let (mut s, code) = connect_to(&p, &format!("other.test:{port}")).await;
+            assert_eq!(code, 403);
+            assert!(closed(&mut s).await);
+            let said = r.said();
+            let reached = ProxyEvent::Reached {
+                tag: 1,
+                host: "a.cdn.test".into(),
+            };
+            assert_eq!(said.contains(&reached), report_reached, "{said:?}");
+            assert_eq!(said.len(), if report_reached { 2 } else { 1 }, "{said:?}");
+        }
+    });
+}
+
 /// [D] A pinned name needs an exact entry: a suffix never reaches it.
 #[test]
 fn a_suffix_does_not_reach_a_pinned_name() {

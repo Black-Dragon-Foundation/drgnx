@@ -159,6 +159,9 @@ pub struct ProxyConfig {
     pub connect_timeout: Duration,
     /// How long a spliced tunnel may carry no byte in either direction before it is ended and its place freed.
     pub idle_timeout: Duration,
+    /// Say a [`ProxyEvent::Reached`] for each host connected to, under [`Policy::Allowlist`] too (the web policy always
+    /// does). Off by default, so an allow-list proxy's events stay its refusals.
+    pub report_reached: bool,
 }
 
 impl Default for ProxyConfig {
@@ -173,6 +176,7 @@ impl Default for ProxyConfig {
             max_conns: 64,
             connect_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(15 * 60),
+            report_reached: false,
         }
     }
 }
@@ -213,7 +217,8 @@ pub enum ProxyEvent {
         addr: SocketAddr,
         class: Class,
     },
-    /// [`Policy::Web`]: a host connected to, once per host: its name or its address, without the port.
+    /// [`Policy::Web`] (or [`ProxyConfig::report_reached`]): a host connected to, once per host: its name or its
+    /// address, without the port.
     Reached { tag: u64, host: String },
 }
 
@@ -326,6 +331,7 @@ struct Shared {
     max_conns: usize,
     connect_timeout: Duration,
     idle_timeout: Duration,
+    report_reached: bool,
     conns: AtomicUsize,
     resolver: Arc<dyn Resolver>,
     connect: Connect,
@@ -385,6 +391,7 @@ fn start_with(
             max_conns: cfg.max_conns,
             connect_timeout: cfg.connect_timeout,
             idle_timeout: cfg.idle_timeout,
+            report_reached: cfg.report_reached,
             conns: AtomicUsize::new(0),
             dropped_events: AtomicUsize::new(0),
             resolver,
@@ -908,7 +915,7 @@ async fn handle(sh: Arc<Shared>, mut client: Box<dyn Client>, tag: u64, _slot: S
     let Some(mut upstream) = upstream else {
         return answer(client, BAD_GATEWAY).await;
     };
-    if let Policy::Web(_) = sh.policy {
+    if matches!(sh.policy, Policy::Web(_)) || sh.report_reached {
         let host = match &target.host {
             Host::Name(n) => n.clone(),
             Host::V4(a) => a.to_string(),
