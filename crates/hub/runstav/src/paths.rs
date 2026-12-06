@@ -24,6 +24,8 @@ pub enum PathError {
     TooLong(PathBuf),
     /// A session id that is not a file name of letters, digits, `-` and `_`.
     BadName(String),
+    /// A folder of a rooted hub that could not be made.
+    Unmade(PathBuf),
 }
 
 impl fmt::Display for PathError {
@@ -38,6 +40,7 @@ impl fmt::Display for PathError {
                 f,
                 "the session id {n:?} is not a name of letters, digits, - and _"
             ),
+            PathError::Unmade(p) => write!(f, "cannot make the folder {}", p.display()),
         }
     }
 }
@@ -197,8 +200,47 @@ pub fn socket_path(env: &Env) -> PathBuf {
 /// `TMPDIR`, and no supervisor.  `HOME`, `PATH` and `LANG` come from BASE; so does `MISE_DATA_DIR`, else it names
 /// BASE's own mise folder (a moved `XDG_DATA_HOME` must not hide the mise installs).  A ROOT whose socket would be over
 /// [`MAX_SOCKET_PATH`] is refused before anything is made.
-pub fn rooted(_root: &Path, base: &Env) -> Result<Env, PathError> {
-    Ok(base.clone())
+pub fn rooted(root: &Path, base: &Env) -> Result<Env, PathError> {
+    let longest = "/run/drgnx/hub-00000000.sock";
+    if root.as_os_str().len() + longest.len() > MAX_SOCKET_PATH {
+        return Err(PathError::TooLong(
+            root.join(longest.trim_start_matches('/')),
+        ));
+    }
+    let run = root.join("run");
+    for dir in [run.clone(), root.join("tmp")] {
+        private_dir(&dir).map_err(|_| PathError::Unmade(dir.clone()))?;
+    }
+    let at = |d: &str| root.join(d).to_string_lossy().into_owned();
+    let mise = match base.get("MISE_DATA_DIR") {
+        Some(m) => m.to_owned(),
+        None => match (base.xdg(Xdg::Data), base.home()) {
+            (Some(d), _) => format!("{}/mise", d.trim_end_matches('/')),
+            (None, Some(h)) => format!("{}/.local/share/mise", h.trim_end_matches('/')),
+            (None, None) => String::new(),
+        },
+    };
+    let mut vars: Vec<(&str, String)> = vec![
+        (Xdg::Runtime.var(), run.to_string_lossy().into_owned()),
+        (Xdg::State.var(), at("state")),
+        (Xdg::Cache.var(), at("cache")),
+        (Xdg::Data.var(), at("xdg-data")),
+        (Xdg::Config.var(), at("xdg-config")),
+        ("DRGNX_DATA_DIR", at("data")),
+        ("DRGNX_CONFIG_DIR", at("config")),
+        ("TMPDIR", at("tmp")),
+        ("RATATOSKR_SUPERVISOR", "none".to_owned()),
+    ];
+    if !mise.is_empty() {
+        vars.push(("MISE_DATA_DIR", mise));
+    }
+    for keep in [stig::HOME_VAR, "PATH", "LANG"] {
+        if let Some(v) = base.get(keep) {
+            vars.push((keep, v.to_owned()));
+        }
+    }
+    let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    Ok(Env::new(&pairs, base.uid))
 }
 
 /// `hub-HASH.cap` beside SOCKET.
