@@ -158,19 +158,45 @@ pub fn mounts_for(
 /// network brought, or an attacker's bytes, to the next job).
 pub fn for_network(caches: Vec<SuiteCache>) -> Vec<SuiteCache> {
     caches
+        .into_iter()
+        .map(|c| SuiteCache {
+            sharing: Sharing::Private,
+            ..c
+        })
+        .collect()
 }
 
 /// Removes the private caches of JOB's attempt (SUITE_CACHES, the job's, every one of them `private`): a networked
 /// job's caches are gone with it, never kept for another.
-pub fn remove_private(_job: &CacheJob, _suite_caches: &[SuiteCache]) -> villa::Result<()> {
+pub fn remove_private(job: &CacheJob, suite_caches: &[SuiteCache]) -> villa::Result<()> {
+    let private: Vec<SuiteCache> = suite_caches
+        .iter()
+        .filter(|c| c.sharing == Sharing::Private)
+        .cloned()
+        .collect();
+    for m in mounts_for(job, &[], &private) {
+        match std::fs::remove_dir_all(&m.host) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(villa::Error::io(format!(
+                    "the private cache {}: {e}",
+                    m.host.display()
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
 /// Whether a fetch build of ROLE starts from a cache seed (what an earlier fetch of the project left): only where the
 /// pins are checked after it. A gate's fetch with no `pins` (HAS_PINS false), with `pinned = "none"` (PINNED_NONE) or of
 /// the `files` preset (FILES) has no seed, so nothing an author's fetch left reaches a gate's.
-pub fn fetch_seeded(_role: Role, _has_pins: bool, _pinned_none: bool, _files: bool) -> bool {
-    true
+pub fn fetch_seeded(role: Role, has_pins: bool, pinned_none: bool, files: bool) -> bool {
+    match role {
+        Role::Author => true,
+        Role::Gate => has_pins && !pinned_none && !files,
+    }
 }
 
 /// Each cache of MOUNTS (`mounts_for`'s for JOB and SUITE_CACHES, in that order after the target dir) in REG's

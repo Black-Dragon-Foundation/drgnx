@@ -572,10 +572,13 @@ impl Pool {
 }
 
 /// Whether a job of TRUST with DERIVED fields has pooled outputs: it declares some, did not opt out
-/// (`outputs-pool = false`), and is not a `private+keys` job (its outputs are always fresh,
-/// [`super::cache::mounts_for`]).
+/// (`outputs-pool = false`), is not a `private+keys` job (its outputs are always fresh,
+/// [`super::cache::mounts_for`]) and has no network (an entry with `hosts` keeps nothing for another job).
 pub fn pooled(derived: &forseti::Derived, trust: JobTrust) -> bool {
-    !derived.outputs.is_empty() && !derived.unpooled && trust != JobTrust::PrivateKeys
+    !derived.outputs.is_empty()
+        && !derived.unpooled
+        && derived.hosts.is_empty()
+        && trust != JobTrust::PrivateKeys
 }
 
 /// The key of output D of SPEC's job: its project, trust, role, toolchain, and, for an output reused only with the same

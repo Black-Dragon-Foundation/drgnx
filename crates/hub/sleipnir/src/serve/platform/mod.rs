@@ -283,6 +283,16 @@ pub trait Platform {
     ) -> villa::Result<ArtifactEnd> {
         Ok(ArtifactEnd::Committed)
     }
+    /// An attempt (ATTEMPT, `<job>.<attempt>`) of SPEC in DIR ended: what it kept for itself alone goes (a networked
+    /// job's private caches). A platform with none has nothing to do.
+    fn attempt_ended(
+        &self,
+        _dir: &Path,
+        _spec: &forseti::JobSpec,
+        _attempt: &str,
+    ) -> villa::Result<()> {
+        Ok(())
+    }
     /// What the runner's disk can move, MiB/s (`runner.conf` `[io] device_mbps`); none: unknown.
     fn io_device_mbps(&self) -> Option<f64> {
         None

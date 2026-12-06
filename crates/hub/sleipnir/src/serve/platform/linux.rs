@@ -830,6 +830,15 @@ impl Platform for LinuxPlatform {
         super::artifacts::done(&self.root, dir, spec, passed)
     }
 
+    fn attempt_ended(
+        &self,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+        attempt: &str,
+    ) -> villa::Result<()> {
+        super::artifacts::attempt_ended(&self.root, dir, spec, attempt)
+    }
+
     fn max_slots(&self) -> u32 {
         self.max_slots
     }

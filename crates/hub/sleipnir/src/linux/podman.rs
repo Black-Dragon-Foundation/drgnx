@@ -922,7 +922,47 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                         a.push("--mount".into());
                         a.push(format!("type=image,source={id},destination={at},rw=false").into());
                     }
-                    UseMount::At { .. } | UseMount::Cow { .. } => {}
+                    // an artifact under the job's tree: read-only
+                    UseMount::At { host, name, at } => {
+                        let inside = format!("{WORK}/{at}");
+                        if !word(name) || !under(WORK, &inside) {
+                            return Err(refuse(format!(
+                                "an artifact's `at` is a plain relative path under the tree: {at:?}"
+                            )));
+                        }
+                        a.push("-v".into());
+                        a.push(format!("{}:{inside}:ro,z", mount_source(host)?).into());
+                    }
+                    // an overlay volume: the artifact is the lower layer and is never written; the changes are the
+                    // attempt's own folders
+                    UseMount::Cow {
+                        host,
+                        name,
+                        at,
+                        upper,
+                        work,
+                    } => {
+                        let inside = match at {
+                            Some(at) => format!("{WORK}/{at}"),
+                            None => format!("{ART_INSIDE}/{name}"),
+                        };
+                        let base = if at.is_some() { WORK } else { ART_INSIDE };
+                        if !word(name) || !under(base, &inside) {
+                            return Err(refuse(format!(
+                                "a `cow` use is a plain name or a plain relative `at`: {name:?} {at:?}"
+                            )));
+                        }
+                        a.push("-v".into());
+                        a.push(
+                            format!(
+                                "{}:{inside}:O,upperdir={},workdir={}",
+                                mount_source(host)?,
+                                mount_source(upper)?,
+                                mount_source(work)?
+                            )
+                            .into(),
+                        );
+                    }
                 }
             }
             if let Some(out) = &m.out {

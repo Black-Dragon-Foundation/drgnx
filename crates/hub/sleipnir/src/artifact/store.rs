@@ -29,7 +29,7 @@ use crate::sync::register::Register;
 pub const DIR: &str = "artifacts";
 
 /// The kinds a store keeps.
-pub const KINDS: [&str; 2] = ["image", "command"];
+pub const KINDS: [&str; 3] = ["image", "command", "fetch"];
 
 /// The artifacts of the runner folder ROOT.
 #[derive(Clone, Debug)]

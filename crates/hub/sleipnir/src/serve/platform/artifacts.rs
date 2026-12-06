@@ -150,6 +150,39 @@ fn in_layer(
         .collect()
 }
 
+/// The caches SPEC's job uses, as the mounts read them: every one private when the job has a network.
+fn suite_caches(spec: &JobSpec) -> Vec<SuiteCache> {
+    let all: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
+    if spec.derived.hosts.is_empty() {
+        all
+    } else {
+        cache::for_network(all)
+    }
+}
+
+/// An attempt of SPEC (id ATTEMPT, `<job>.<attempt>`) in DIR ended: a networked job's private caches go with it, so
+/// what its network brought is never read by another job.
+pub(super) fn attempt_ended(
+    root: &Path,
+    dir: &Path,
+    spec: &JobSpec,
+    attempt: &str,
+) -> villa::Result<()> {
+    if spec.derived.hosts.is_empty() {
+        return Ok(());
+    }
+    let outputs_dir = dir.join(OUTPUTS_DIR);
+    let job = CacheJob {
+        root,
+        project: spec.project.as_str(),
+        trust: spec.trust,
+        role: spec.role,
+        id: attempt,
+        outputs_dir: &outputs_dir,
+    };
+    cache::remove_private(&job, &suite_caches(spec))
+}
+
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.
 pub(super) fn prepare(
     root: &Path,
@@ -222,8 +255,12 @@ pub(super) fn prepare(
         id: attempt,
         outputs_dir: &outputs_dir,
     };
-    let specs: Vec<SuiteCache> = spec.derived.caches.iter().map(SuiteCache::from).collect();
+    // a networked job (its entry has `hosts`) keeps nothing in common with another: its caches are private, and no pooled
+    // output folder is lent to it (what the network brought is gone with the attempt)
+    let networked = !spec.derived.hosts.is_empty();
+    let specs = suite_caches(spec);
     let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
+    let pooled: &[(String, PathBuf)] = if networked { &[] } else { pooled };
     let mut outputs = output_mounts(&mounts, &spec.derived.outputs, pooled);
     // a stage that does not write its tree writes it in its own layer, its outputs mounted inside that at their paths
     if !spec.writes_tree {
@@ -261,7 +298,7 @@ pub(super) fn prepare(
     }
     for c in &spec.derived.caches {
         ctx.caches.insert(c.name.clone(), c.inside.clone());
-        if spec.role == Role::Author && c.sharing != forseti::Sharing::Private {
+        if spec.role == Role::Author && c.sharing != forseti::Sharing::Private && !networked {
             ctx.gates
                 .insert(c.name.clone(), format!("{GATE_CACHE_INSIDE}/{}", c.name));
         }
@@ -270,7 +307,7 @@ pub(super) fn prepare(
     let build = spec.derived.build.as_ref();
     let mut out = None;
     if let Some(b) = build {
-        let part = match store.begin(project, spec.role, "command", &b.key)? {
+        let part = match store.begin(project, spec.role, &b.kind, &b.key)? {
             Begun::Part(p) => p.release(),
             // the key is here already: the build writes a folder of its attempt's, which [`done`] never commits
             Begun::Present(_) => {
@@ -295,7 +332,7 @@ pub(super) fn prepare(
     let mut pairs: Vec<(String, String)> = vec![];
     for c in &spec.derived.caches {
         pairs.extend(c.env.iter().cloned());
-        if spec.role == Role::Author {
+        if spec.role == Role::Author && !networked {
             pairs.extend(c.readonly_env.iter().cloned());
         }
     }
@@ -404,7 +441,7 @@ fn use_of(
     image: &mut ImageRef,
     uses: &mut Vec<UseMount>,
     arts: &mut BTreeMap<String, String>,
-    _dir: &Path,
+    job_dir: &Path,
 ) -> villa::Result<()> {
     let project = spec.project.as_str();
     if !name_ok(&u.name) {
@@ -420,13 +457,49 @@ fn use_of(
         ))
     };
     let dir = committed(store, project, spec.role, &u.kind, &u.key).ok_or_else(missing)?;
+    // `at` places a `command` or `fetch` artifact under the job's tree: no other use takes it
+    if u.at.is_some()
+        && !(matches!(u.kind.as_str(), "command" | "fetch")
+            && matches!(u.use_.as_str(), "ro" | "cow"))
+    {
+        return Err(bad(format!(
+            "`at` is for a command or fetch artifact used ro or cow, not a {} used {}",
+            u.kind, u.use_
+        )));
+    }
     match (u.kind.as_str(), u.use_.as_str()) {
-        ("command", "ro") => {
-            uses.push(UseMount::Dir {
+        // a `command` or a `fetch` artifact: a read-only bind, or a `cow` overlay over it, at `/art/NAME` or under the
+        // job's tree (`at`)
+        ("command" | "fetch", "ro") => {
+            match &u.at {
+                Some(at) => uses.push(UseMount::At {
+                    host: dir,
+                    name: u.name.clone(),
+                    at: at.clone(),
+                }),
+                None => uses.push(UseMount::Dir {
+                    host: dir,
+                    name: u.name.clone(),
+                }),
+            }
+            arts.insert(u.name.clone(), inside_of(u));
+        }
+        ("command" | "fetch", "cow") => {
+            // the changes are the attempt's own folders, gone with it; the artifact is never written
+            let cow = job_dir.join("cow").join(&u.name);
+            let (upper, work) = (cow.join("upper"), cow.join("work"));
+            for d in [&upper, &work] {
+                std::fs::create_dir_all(d)
+                    .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
+            }
+            uses.push(UseMount::Cow {
                 host: dir,
                 name: u.name.clone(),
+                at: u.at.clone(),
+                upper,
+                work,
             });
-            arts.insert(u.name.clone(), format!("{ART_INSIDE}/{}", u.name));
+            arts.insert(u.name.clone(), inside_of(u));
         }
         ("image", "ro") => {
             let (id, label) = image_of(&dir, &u.key)?;
@@ -460,6 +533,14 @@ fn use_of(
         }
     }
     Ok(())
+}
+
+/// Where a job sees the artifact U: under its tree at `at`, else at `/art/NAME` (`{art:NAME}`).
+fn inside_of(u: &ArtifactUse) -> String {
+    match &u.at {
+        Some(at) => format!("{WORK}/{at}"),
+        None => format!("{ART_INSIDE}/{}", u.name),
+    }
 }
 
 /// The command line of an image artifact's job: a pull by digest, or a build from the tree (the builder shared with
@@ -501,6 +582,19 @@ pub(super) fn done(
                 passed,
                 &build_dir(dir),
                 b.keep.as_ref(),
+                &mut reg,
+                now,
+            )?;
+        }
+        "fetch" => {
+            let Begun::Part(part) = store.resume(project, spec.role, "fetch", &b.key)? else {
+                return Ok(super::ArtifactEnd::AlreadyPresent);
+            };
+            crate::artifact::fetch::finish(
+                part,
+                passed,
+                &b.key.0,
+                &spec.derived.hosts,
                 &mut reg,
                 now,
             )?;
