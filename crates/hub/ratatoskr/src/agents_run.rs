@@ -349,6 +349,7 @@ fn play_turn(
     let cancel_at = turn.cancel_after_s.map(|s| begun + Duration::from_secs(s));
     let mut answered: Vec<String> = Vec::new();
     let mut cancelled = false;
+    let mut quiet = false;
     let seen = loop {
         let now = match look(wire, id) {
             Ok(l) => l,
@@ -397,8 +398,22 @@ fn play_turn(
             r.stop = "cancelled";
         }
         let idle = !["busy", "starting", "waiting"].contains(&now.status.as_str());
-        if now.turns > before.turns && idle && now.permissions.is_empty() {
+        // a snapshot may lag the session (its updates are throttled): the turn is over only when two looks, a wake
+        // apart, both show it started, idle, and with no request open
+        let over = now.turns > before.turns && idle && now.permissions.is_empty();
+        if over && quiet {
             break now;
+        }
+        quiet = over;
+        if over {
+            // the full wake, whatever events come in it
+            let until = crate::clock::real_now() + WAKE;
+            while crate::clock::real_now() < until {
+                if let Err(e) = wire.event(WAKE) {
+                    return failed(r, format!("the hub's events stopped: {e}"));
+                }
+            }
+            continue;
         }
         if crate::clock::real_now() >= deadline {
             return failed(r, format!("the turn did not end in {} s", limits.turn_s));

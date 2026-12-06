@@ -1143,14 +1143,13 @@ mod tests {
     // goes on and exits 0 (an agent's hook never fails the agent).
     #[test]
     fn a_hook_that_cannot_record_still_judges_and_exits_0() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
+        // a file where the folder should be: no folder can be made under it, whoever runs the test
         let ro = dir.path().join("hooks");
-        std::fs::create_dir(&ro).unwrap();
-        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        eitri::fs::write(&ro, "not a folder").unwrap();
         assert!(
             record_payload(&ro, "kimi", "stop", "{}").is_err(),
-            "a read-only folder is refused"
+            "a folder that cannot be made is refused"
         );
         let home = dir.path().join("home");
         let state = dir.path().join("state");

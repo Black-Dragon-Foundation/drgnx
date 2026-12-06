@@ -12,7 +12,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"gateway": {"keys_held": ["a"]}}}}
 {"do": "file_grep", "paths": ["$DATA/**", "$STATE/**", "$ROOT/rec/**"], "absent": "canary-key-run"}
 {"do": "proc", "pid": "$PID(h)", "part": "argv", "lacks": "canary-key-run"}
-{"do": "proc", "pid": "$PID(h)", "part": "environ", "lacks": "canary-key-run"}
+{"do": "proc", "pid": "$PID(h)", "part": "launch_env", "lacks": "canary-key-run"}
 {"do": "write_file", "path": "$ROOT/keys.txt", "mode": "600", "text": "a=canary-key-run-2\n"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "$HUB_BIN agents run --profile mock-claude --script $SCENARIOS/fixtures/turns/one-turn.toml --keys-fd 3 3< $ROOT/keys.txt"], "expect_code": 2, "expect_stderr": "regular file"}
 {"do": "file_grep", "paths": ["$ROOT/rec/**"], "absent": "canary-key-run-2"}
