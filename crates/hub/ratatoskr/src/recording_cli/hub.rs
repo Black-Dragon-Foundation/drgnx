@@ -71,8 +71,9 @@ pub(super) fn finish_manifest(
     Ok(m)
 }
 
-/// How long `start` waits for the hub to answer.
-const START_WAIT: Duration = Duration::from_secs(60);
+/// `start` looks for the hub's answer this many times, a step apart: 60 s.
+const START_TRIES: u32 = 600;
+const START_STEP: Duration = Duration::from_millis(100);
 
 /// The folder a run's hub is rooted at when `--root` names none: short, so its socket fits, and apart from the run
 /// (the lint reads every file under the run).
@@ -183,8 +184,7 @@ pub(super) fn start(env: &Env, cmd: &RecordingCommand) -> i32 {
         return fail("start", e);
     }
     let socket = runstav::paths::socket_path(&hub_env);
-    let deadline = stund::real::Instant::now() + START_WAIT;
-    loop {
+    for _ in 0..START_TRIES {
         if client::ping(&socket, Duration::from_millis(500)).is_some() {
             annall::out_line(&format!(
                 "recording {name}: run {}, hub root {}",
@@ -196,11 +196,9 @@ pub(super) fn start(env: &Env, cmd: &RecordingCommand) -> i32 {
         if let Ok(Some(status)) = child.try_wait() {
             return fail("start", format!("the hub ended at once ({status})"));
         }
-        if stund::real::Instant::now() >= deadline {
-            return fail("start", "the hub did not answer within 60 s");
-        }
-        stund::real::sleep_blocking(Duration::from_millis(100));
+        stund::real::sleep_blocking(START_STEP);
     }
+    fail("start", "the hub did not answer within 60 s")
 }
 
 /// `recording stop NAME`: the exit code.
