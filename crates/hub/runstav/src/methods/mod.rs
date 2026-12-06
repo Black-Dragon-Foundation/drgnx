@@ -188,6 +188,7 @@ params! {
     GatewaySetBudget(gateway::SetBudgetParams),
     ConfigSettings(config::SettingsParams),
     ConfigSettingsConfirm(config::SettingsConfirmParams),
+    ConfigStyle(config::StyleParams),
     ConfigChanged(Empty),
     GatewayEditorToken(Empty),
     GatewayKeysHeld(Empty),

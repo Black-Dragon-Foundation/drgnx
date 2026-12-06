@@ -541,6 +541,33 @@ impl Front {
         })
     }
 
+    /// `config/style`: the writing style in effect for the project: the setting `ai.writing-style`, resolved to its name
+    /// and text (none when it is empty).
+    pub(crate) async fn config_style(
+        &self,
+        p: runstav::methods::config::StyleParams,
+    ) -> Result<runstav::methods::config::StyleAnswer, Error> {
+        let settings = self.settings.clone();
+        let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
+        let name =
+            crate::clock::blocking(move || settings.explain("ai.writing-style", folder.as_deref()))
+                .await
+                .map_err(settings_internal)?
+                .map_err(settings_refused)?
+                .value
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+        let style = crate::clock::blocking(move || hattr::styles::of_setting(&name))
+            .await
+            .map_err(settings_internal)?
+            .map_err(settings_refused)?;
+        Ok(runstav::methods::config::StyleAnswer {
+            name: style.as_ref().map(|s| s.name.clone()),
+            text: style.map(|s| s.text),
+        })
+    }
+
     /// `settings/set`: a value into one level's file, then the hub reads its files again.
     pub(crate) async fn settings_set(
         &self,
@@ -803,6 +830,7 @@ impl Front {
             Params::ConfigSettingsConfirm(p) => {
                 arm!(self.config_settings_confirm(p).await.map(|r| json!(r)))
             }
+            Params::ConfigStyle(p) => arm!(self.config_style(p).await.map(|r| json!(r))),
             Params::SettingsGet(p) => arm!(self.settings_get(p).await.map(|r| json!(r))),
             Params::SettingsSet(p) => arm!(self.settings_set(p).await.map(|r| json!(r))),
             Params::ConfigChanged(_) => arm!({

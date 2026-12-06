@@ -57,5 +57,9 @@ drgnx never writes into your project and never edits your own instruction files 
 The session snapshot (`agents/list` and `agents/get`) has a `style` field: `{name, via, subagents}`. It is absent when the
 session has no style.
 
+API roles: the editor puts the style into the system message of a `chat` request. It asks the hub with `config/style`
+(`{project?}`), and the hub answers `{name, text}` for the style in effect, or `{}` when there is none. The `edit`,
+`complete` and `embed` roles get no style.
+
 Claude Code records its system prompt on its first request and keeps it after a resume until the next compaction. A resumed
 Claude Code session can run an older style than the setting.
