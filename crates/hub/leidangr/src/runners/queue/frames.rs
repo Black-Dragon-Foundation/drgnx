@@ -436,9 +436,16 @@ impl Queue {
                     r,
                 }
             }
-            Frame::Refuse { r, why, .. } => {
+            Frame::Refuse { r, why, reason } => {
                 let current = st.attempts.frame_ok(runner, &r) == Some(false);
                 let job = r.job.clone();
+                // the gap between starts is a wait on that machine: nothing is offered to it before the gap is over
+                if let Some(WaitReason::Gap { secs }) = reason
+                    && current
+                    && let Some(rr) = st.runners.get_mut(runner)
+                {
+                    rr.gap_until = now.saturating_add(secs);
+                }
                 let effects = st.attempts.step(
                     now,
                     AEvent::Refused {

@@ -786,6 +786,45 @@ fn placed(q: &Queue, now: u64) -> Option<String> {
     q.row("x1").unwrap().machine
 }
 
+// [D] pure: a runner that refuses an offer for the gap between starts (`Gap { secs }`) is a timed wait on that
+// machine: no start is offered to it before the gap is over (one offer, not one at every tick), the job waits saying
+// when the next start is, and it is offered again when the gap ends; a refusal never ends the job
+#[test]
+fn a_gap_refusal_holds_the_runner_until_the_gap_is_over() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        q.submit(job("x1", Priority::P3, 64), 100);
+        assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+        let r = current(&q, "x1");
+        frame(
+            &q,
+            "r1",
+            Frame::Refuse {
+                r,
+                why: "Gap { secs: 10 }".into(),
+                reason: Some(forseti::WaitReason::Gap { secs: 10 }),
+            },
+            101,
+        );
+        for now in 101..111 {
+            ready(&q, "r1", 8000, &[], &[], now);
+            assert_eq!(placed(&q, now), None, "{now}: no offer inside the gap");
+        }
+        let why = q.row("x1").unwrap().waiting.unwrap();
+        assert!(why.contains("the next start is in"), "{why}");
+        ready(&q, "r1", 8000, &[], &[], 111);
+        assert_eq!(
+            placed(&q, 111).as_deref(),
+            Some("r1"),
+            "offered again when the gap is over"
+        );
+    })
+}
+
 // [D] pure: a job whose tree is in no registered project never goes to a runner, even one that is free while this
 // machine is busy: it waits saying why; the same job of a registered project goes
 #[test]
