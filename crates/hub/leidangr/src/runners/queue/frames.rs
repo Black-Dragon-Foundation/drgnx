@@ -298,8 +298,17 @@ impl Queue {
         }
     }
 
+    /// Runner NAME's probe count can change now (an attempt finished there, or its link is new): the jobs it refused
+    /// for full probe slots are offered to it again.
+    fn probe_may_end(st: &mut St, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.probe_held.clear();
+        }
+    }
+
     fn link_lost(&self, st: &mut St, runner: &str, now: u64, out: &mut Vec<Outcome>) {
         st.telemetry.lost(runner);
+        Self::probe_may_end(st, runner);
         // a health check the loss cut short is no verdict on the runner: its canary's attempt is no job that ran
         let canary = st
             .runners
@@ -380,6 +389,7 @@ impl Queue {
                 ..
             } => {
                 let health = st.store.health(runner);
+                Self::probe_may_end(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
                     // a benched runner stays out of rotation until a check passes or the user unbenches it; an
                     // unproven one until its check, due at once on every link, passes
@@ -447,6 +457,13 @@ impl Queue {
                     && let Some(rr) = st.runners.get_mut(runner)
                 {
                     rr.gap_until = now.saturating_add(secs);
+                }
+                // its probe slots are full: this job waits for a probe to end there, or for a new link, never for a tick
+                if let Some(held @ WaitReason::Probe { .. }) = &reason
+                    && current
+                    && let Some(rr) = st.runners.get_mut(runner)
+                {
+                    rr.probe_held.insert(job.clone(), held.clone());
                 }
                 let effects = st.attempts.step(
                     now,
@@ -570,6 +587,8 @@ impl Queue {
             }
             Frame::Finished { r, result } => {
                 let job = r.job.clone();
+                // a probe may have ended there: what it refused for full probe slots is offered again
+                Self::probe_may_end(st, runner);
                 self.end_redaction(st, runner, &r);
                 let late = st.attempts.frame_ok(runner, &r) == Some(true)
                     || st

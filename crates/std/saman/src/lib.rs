@@ -174,14 +174,11 @@ impl Handle {
     ))]
     pub async fn task_dump(&self) -> String {
         let dump = self.0.dump().await;
-        let mut out = String::new();
-        for task in dump.tasks().iter() {
-            out.push_str(&format!("task {}:\n{}\n\n", task.id(), task.trace()));
-        }
-        if out.is_empty() {
-            out.push_str("no task answered the dump\n");
-        }
-        out
+        task_lines(
+            dump.tasks()
+                .iter()
+                .map(|task| (task.id().to_string(), task.trace().to_string())),
+        )
     }
 
     /// See the build with the dump.
@@ -193,6 +190,26 @@ impl Handle {
     pub async fn task_dump(&self) -> String {
         "task dump: not built in (Linux builds carry `--cfg tokio_unstable` from .cargo/config.toml, and a RUSTFLAGS in the environment replaces it)".into()
     }
+}
+
+/// The task dump's text of TASKS, each an id and the trace tokio recorded for it.
+pub fn task_lines(tasks: impl IntoIterator<Item = (String, String)>) -> String {
+    let mut out = String::new();
+    for (id, trace) in tasks {
+        if trace.trim().is_empty() {
+            // tokio records a frame only where the task's poll reaches one of its own waits (its timers, sockets,
+            // channels and locks): a task that waits on any other future has none
+            out.push_str(&format!(
+                "task {id}: no frames (it waits on a future tokio cannot see, or its poll recorded none)\n\n"
+            ));
+        } else {
+            out.push_str(&format!("task {id}:\n{trace}\n\n"));
+        }
+    }
+    if out.is_empty() {
+        out.push_str("no task answered the dump\n");
+    }
+    out
 }
 
 /// Whether SENT, the result of a send on a channel (`mpsc`, `oneshot`, `watch`), reached a receiver. A receiver that is

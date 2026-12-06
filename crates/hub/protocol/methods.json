@@ -40884,7 +40884,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "`active`, `idle`, `evictable` or `pinned`.",
+                "description": "`active`, `idle`, `evictable` or `pinned`; `refused: REASON` for an item the runner refused to remove.",
                 "type": "string"
               }
             },

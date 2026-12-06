@@ -259,10 +259,16 @@ dump is one text file, `stacks-<time>.txt` in the hub's log folder, written atom
 waits 15 s for a new file and prints its path. Each part runs on a thread of its own with a shared 2 s limit: a part
 that does not answer is named ("no answer within N ms"), and the other parts are written. Parts:
 - every thread of the process (`/proc/self/task`: name, state, kernel wait channel);
-- the accept loop: the time of the last accept and the connections being served;
+- the accept loops: the time of the last accept and the connections being served (both the main socket's loop and the
+  agent sockets' loops count each connection through `stacks::counted`, from its accept until its serving ends);
 - the runners queue's lock: whether it is free, which thread holds it and for how long (a 500 ms probe);
 - the last 64 frames the queue handled (the runner and the frame; a key's value is never in the ring);
-- the tokio tasks (`Handle::dump`), each with its trace.
+- the runtime workers: each thread that is inside a task's poll now, with the task's name and the time in that poll
+  (`saman::stall::holders`), the longest first. A worker stuck in a poll shows here; the task dump cannot show it,
+  because a dump waits for every worker;
+- the tokio tasks (`Handle::dump`), each with its trace. tokio records a frame only where a task's poll reaches one of
+  its own waits (its timers, sockets, channels and locks). A task with no frame is written as `task N: no frames (…)`,
+  never as an empty entry: it waits on a future tokio cannot see, or its poll recorded none.
 
 No secret is in the dump: frames are named by their `loggable` form, `Key` frames are "key (not shown)" and the hub's
 keys never reach a part (tested: `ratatoskr::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).
@@ -4828,7 +4834,12 @@ reason. A `refuse` for the gap between starts (`WaitReason::Gap { secs }`) is a 
 keeps `gap_until` (now + secs) on it, and until then it is a machine kept off before placement (`Gap`, `Transient`), so
 the job is offered nothing there at every tick, waits saying when the next start is, and is offered again when the gap
 ends. The `gap_until` hold is in memory only, by design: a hub restart forgets it, and the runner then says the gap
-once more (one extra `refuse`, no more). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
+once more (one extra `refuse`, no more). A `refuse` for full probe slots (`WaitReason::Probe`) is held per job and
+runner (`Remote::probe_held`): the job is a machine kept off for that runner (`Probe`, `Transient`) until the runner's
+probe count can change, which is a `finished` frame from that runner, its `hello-ok` or the loss of its link. Nothing
+else clears it: no timer and no tick. The queue ticks on every link event, so without the hold each `refuse` made a
+new tick that offered the same job again (one store write per offer). The frames of one link arrive in order, so a
+probe that ended before the `refuse` was read can't be missed: its `finished` is read after it, and clears the hold. `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
 through the attempt state machine, whose verdicts, losses and late results become `Outcome`s: the job layer writes the
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
@@ -5002,8 +5013,13 @@ Tests: `runners::attempts::tests::union_with_latest_attempt_winning`,
 ## Runners: sync and job trust
 
 `runners/sync.rs` (design §6.2, §6.6). **Inputs are frozen at submit**: when the queue knows a runner and the job may
-leave this machine (`Placement::may_leave`), `submit_of` calls `sync::freeze(tree, extras, visibility, shared_overlay,
-store)`: sleipnir's `capture` (the commit, its tree, the overlay against it, the input key), the origin's URL and the
+leave this machine (`Placement::may_leave`), `Inner::freeze_inputs` calls `sync::freeze(tree, extras, visibility,
+shared_overlay, store)`. The freeze walks the tree, runs git and copies bytes, so it is blocking work: it runs through
+`clock::blocking`, never on a runtime thread, before the job takes any queue lock (`start_gap`). A stage of a check
+reuses the check's own freeze (`Inner::frozen`, made once by `jobs/check`); any other job freezes alone, one at a time
+(`Inner::freezing`), so a burst of jobs makes one walk, not one per job. The same holds for the git reads of
+`jobs/check` and `jobs/green` (the base commit, its project file, its presets and its tree listing): one blocking call.
+The freeze is sleipnir's `capture` (the commit, its tree, the overlay against it, the input key), the origin's URL and the
 commits its `refs/remotes/origin/*` reach, how many commits of the job's are on none of them (`not_on`), and each
 overlay file's bytes copied into the hub's blob store (`<state>/runner-store/blobs/<sha256>`, sleipnir's `Store`). A file
 that changes while it is read refuses the freeze; a worktree that can't be frozen (not git, a submodule's change)
@@ -5302,7 +5318,15 @@ report, its items, the pins it was sent and the user's pins.
   `evict` with a number; `runner reclaim` orders every item past its age and not pinned or in use. The runner re-checks
   each item and answers `evicted`; `evicted` records each outcome in `disk_evictions` (machine, id, kind, owner, bytes,
   why, when, the refusal) and drops the removed items. An `unknown` item (a folder the runner's register doesn't hold)
-  is reported and never ordered.
+  is reported and never ordered. **A refused item is not ordered again** (`MachineDisk::refused`): the same order
+  answered the same way frees nothing, and a hub that sent it at every tick put the orders and the answers under the
+  queue's lock all the time. The item keeps its refusal text until the runner reports it changed or gone (a new
+  `hello-ok` reports every item again); `runners/disk` shows its state as `refused: REASON`. `runner reclaim` is the
+  user's own act and tries again.
+- **A tree of another uid.** A rootless podman container writes files as a uid of the user's subordinate range (a
+  folder of mode 000 there): the runner's user can't open or change it, and the guard's removal got `EACCES`. The guard
+  then removes the tree with `podman unshare rm -rf --one-file-system -- PATH` (`sync::guard::remove_beneath`), which
+  runs in the user's namespace where those uids are the user's own.
 - **Sources.** A hub-side producer (streams, backups, recordings) reports its bytes through `DiskSource`
   (`Queue::add_disk_source`, one line in `server.rs`: `records::disk::add_sources`). Two exist: `records` (the records
   backups and the nightly copies of `work.db`: `store.md`) and `recordings` (the folder of the setting

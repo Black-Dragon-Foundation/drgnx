@@ -42,6 +42,7 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
         "accept loop",
         "runners queue lock",
         "runners queue: last frames",
+        "runtime workers",
         "runtime tasks",
     ] {
         assert!(text.contains(&format!("== {title} ==")), "{title}: {text}");
@@ -60,6 +61,43 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
         1,
         "the file is made whole (no temporary file left)"
     );
+}
+
+// [D] a connection is counted from its accept until its serving ends, and the accept time is kept: the dump's accept
+// part read "never" and "0" on a hub that served clients, because the main socket's loop never counted
+#[test]
+fn a_connection_is_counted_from_its_accept_until_its_serving_ends() {
+    saman::block_on_current(async move {
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let serving = counted(async move {
+            annall::done(ended.await, "the test's end");
+        });
+        let text = accept_text();
+        assert!(text.contains("connections being served now: 1"), "{text}");
+        assert!(
+            text.contains("last accept: ") && !text.contains("never"),
+            "{text}"
+        );
+        assert!(end.send(()).is_ok());
+        serving.await;
+        let text = accept_text();
+        assert!(text.contains("connections being served now: 0"), "{text}");
+    })
+}
+
+// [D] a worker stuck in a poll is named with its task and the time, the longest first
+#[test]
+fn a_worker_inside_a_poll_is_named_with_its_task_and_time() {
+    let text = workers_lines(&[
+        ("saman-worker".into(), 11, "short".into(), 5),
+        ("saman-worker".into(), 12, "long".into(), 4000),
+    ]);
+    let first = text.lines().next().unwrap();
+    assert!(
+        first.contains("12 saman-worker: task `long`, 4000 ms"),
+        "{text}"
+    );
+    assert!(workers_lines(&[]).contains("no runtime thread"));
 }
 
 // [D] the trigger is a signal: SIGUSR2 to this process, through the real handler and its thread, makes the file (the

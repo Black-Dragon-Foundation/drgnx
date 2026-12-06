@@ -352,7 +352,14 @@ pub struct Hooks {
     /// Unit tests: a session's job runs as the user's do (they have no sandbox helper).
     #[cfg(any(test, feature = "test-support"))]
     pub plain_sessions: bool,
+    /// Unit tests: what freezes a tree for a job (in place of `sync::freeze`), so a test holds the freeze where it likes.
+    #[cfg(any(test, feature = "test-support"))]
+    pub freezer: Option<Freezer>,
 }
+
+/// [`Hooks::freezer`]: the tree's freeze, as `sync::freeze` makes it.
+#[cfg(any(test, feature = "test-support"))]
+pub type Freezer = Arc<dyn Fn(&Path) -> villa::Result<sync::Frozen> + Send + Sync>;
 
 /// [`Hooks::cards`]: for job JOB of session SID, the loop that turns its proxy's EVENTS into cards, the session's
 /// grants set on WEB first; answers the loop's task (abort it when the job ends).
@@ -422,6 +429,8 @@ impl Default for Hooks {
             platform: None,
             #[cfg(any(test, feature = "test-support"))]
             plain_sessions: false,
+            #[cfg(any(test, feature = "test-support"))]
+            freezer: None,
         }
     }
 }
@@ -475,6 +484,9 @@ pub struct Inner {
     /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
     /// when the check ends (`ratatoskr`'s `exec::check::start`).
     pub frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
+    /// Held by the one freeze of a tree that no check made ([`Inner::freeze_inputs`]): such a freeze walks the whole
+    /// worktree, so a burst of jobs makes one walk at a time, never one per job.
+    freezing: tokio::sync::Mutex<()>,
     /// Turns true once the queue is put back after a restart ([`Inner::restore`]); a read of the jobs waits for it
     /// ([`Runner::restored`]), so a queued job is never shown before its queue row (its `waiting`) is back.
     restored: tokio::sync::watch::Sender<bool>,
@@ -1002,6 +1014,7 @@ impl Runner {
                 admit: Mutex::default(),
                 projects: tokio::sync::OnceCell::new(),
                 frozen: Mutex::default(),
+                freezing: tokio::sync::Mutex::new(()),
                 restored: tokio::sync::watch::channel(false).0,
             });
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)

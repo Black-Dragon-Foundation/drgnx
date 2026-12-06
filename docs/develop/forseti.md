@@ -229,7 +229,9 @@ a timer or a count of runs.
   sample at jobs ≤ n)`. `grant::size(est, ctx, settings)` picks the largest `{jobs}` whose `need × cap-margin` fits
   the room, reserves `need`, caps at `need × cap-margin`, and gives the cores (the CPU share, or the key's parallelism
   when that is less). A heavy job with no cold row is a *probe*: it reserves its whole cap and takes one of the
-  machine's `probes` slots (`WaitReason::Probe`). `grant::size_for(basis, key, spec, m, limits, budget, probes)` builds the
+  machine's `probes` slots (`WaitReason::Probe`); the runner refuses an offer when they are full, and the hub then keeps
+  that job off that runner until a `finished` frame, a `hello-ok` or a lost link of the runner (the queue's
+  `Remote::probe_held`, docs/develop/hub.md). `grant::size_for(basis, key, spec, m, limits, budget, probes)` builds the
   context from a runner's own machine and the hub's `Basis` (the offer frame's `sizing`).
 - **The warm mode** (`warm::mode`, `predict`): a key earns the warm figure when its last `warm-hits` warm predictions were
   all hits; the mode is a function of the rows. `warm-reserve` is `cold`, `typical` or `auto`.

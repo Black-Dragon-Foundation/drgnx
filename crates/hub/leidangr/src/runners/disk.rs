@@ -59,6 +59,10 @@ pub struct MachineDisk {
     pub notices: NoticeMemory,
     /// How long the btrfs reclaim count has stood still at its last report, seconds.
     pub reclaim_still_s: Option<u64>,
+    /// The items the runner refused to remove, with its reason: no order names them again until the runner reports the
+    /// item changed or gone ([`DiskRegister::report`]). An order that is answered the same way again changes nothing, so
+    /// the hub would send it at every tick.
+    pub refused: BTreeMap<String, String>,
 }
 
 /// One machine's disk as `runners/disk` and `runner disk` show it.
@@ -79,6 +83,8 @@ pub struct DiskView {
     pub classes: Vec<ClassUse>,
     /// Each item with its state now.
     pub items: Vec<(DiskItem, ItemState)>,
+    /// The items the runner refused to remove, with its reason ([`MachineDisk::refused`]).
+    pub refused: BTreeMap<String, String>,
 }
 
 /// Where a disk notice goes.
@@ -202,10 +208,13 @@ impl DiskRegister {
         for i in &f.changed {
             let mut i = i.clone();
             i.machine = machine.to_string();
+            // the runner says it changed: it may be removable now
+            m.refused.remove(&i.id);
             m.items.insert(i.id.clone(), i);
         }
         for id in &f.gone {
             m.items.remove(id);
+            m.refused.remove(id);
         }
         m.report = Some(f.clone());
         m.at = now;
@@ -365,7 +374,13 @@ impl DiskRegister {
             quota_gb: owners_quota(rep.quota.map(|b| b / guard::GB), r.quota_gb),
             ..*r
         };
-        let items: Vec<DiskItem> = m.items.values().cloned().collect();
+        // what the runner refused is not ordered again until it changes
+        let items: Vec<DiskItem> = m
+            .items
+            .values()
+            .filter(|i| !m.refused.contains_key(&i.id))
+            .cloned()
+            .collect();
         let df = Df {
             total: rep.total,
             avail: rep.free,
@@ -435,8 +450,14 @@ impl DiskRegister {
                 .get(&e.id)
                 .map(|i| i.owner.clone())
                 .unwrap_or_default();
-            if e.refused.is_none() {
-                m.items.remove(&e.id);
+            match &e.refused {
+                None => {
+                    m.items.remove(&e.id);
+                    m.refused.remove(&e.id);
+                }
+                Some(why) => {
+                    m.refused.insert(e.id.clone(), why.clone());
+                }
             }
             rows.push((
                 e.id.clone(),
@@ -574,6 +595,7 @@ impl DiskRegister {
                             (i, s)
                         })
                         .collect(),
+                    refused: m.refused.clone(),
                 })
             })
             .collect()
@@ -736,6 +758,44 @@ mod tests {
         );
         reg.evicted("desk", Some(n), &[]);
         assert!(reg.open_orders().is_empty(), "answered: nothing is open");
+    }
+
+    // [D] an item the runner refused to remove is not ordered again, at each tick, until the runner reports it changed;
+    // the view says why it stays
+    #[test]
+    fn a_refused_item_is_not_ordered_again_until_it_changes() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut reg, _c) = on_db(d.path());
+        let r = DiskRules::standard();
+        let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
+        reg.report("desk", &report(500, vec![old.clone()], vec![]), NOW);
+        reg.report("desk", &report(50, vec![], vec![]), NOW);
+        let (n, plan) = reg.order("desk", &r, NOW).unwrap();
+        assert_eq!(plan.len(), 1);
+        let refused = Evicted {
+            id: "jobs/a.1".into(),
+            kind: ItemKind::JobFolder,
+            bytes: GB,
+            why: Why::Floor,
+            at: NOW,
+            refused: Some("Permission denied (os error 13)".into()),
+            freed: None,
+        };
+        reg.evicted("desk", Some(n), &[refused]);
+        assert!(
+            reg.order("desk", &r, NOW).is_none(),
+            "the same order again changes nothing"
+        );
+        let view = reg.view(Some("desk"), NOW);
+        assert_eq!(
+            view[0].refused.get("jobs/a.1").map(String::as_str),
+            Some("Permission denied (os error 13)")
+        );
+        // the runner reports the item changed: it is ordered again
+        let mut changed = old;
+        changed.bytes += 1;
+        reg.report("desk", &report(50, vec![changed], vec![]), NOW);
+        assert!(reg.order("desk", &r, NOW).is_some());
     }
 
     // [D] a fresh runtime.db

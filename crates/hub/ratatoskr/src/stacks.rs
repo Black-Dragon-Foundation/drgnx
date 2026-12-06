@@ -57,6 +57,16 @@ pub fn accepted() -> Serving {
     Serving(())
 }
 
+/// FUT, the serving of a connection the accept loop took just now: counted from this call until FUT ends (the dump's
+/// counters, `debug stacks`). Every accept loop of the hub spawns its connections through this.
+pub fn counted<F: std::future::Future>(fut: F) -> impl std::future::Future<Output = F::Output> {
+    let serving = accepted();
+    async move {
+        let _serving = serving;
+        fut.await
+    }
+}
+
 impl Drop for Serving {
     fn drop(&mut self) {
         SERVING.fetch_sub(1, Ordering::Relaxed);
@@ -144,8 +154,27 @@ pub fn parts() -> Vec<Part> {
             None => "no runners queue yet".to_string(),
             Some(q) => q.recent_frames().join("\n"),
         }),
+        Part::new("runtime workers", || {
+            workers_lines(&saman::stall::holders(Duration::ZERO))
+        }),
         Part::new("runtime tasks", tasks_text),
     ]
+}
+
+/// Each thread that is inside a task's poll now (`saman::stall::holders`: thread, id, task, ms), the longest first: a
+/// worker that is stuck in a poll shows here, where the task dump cannot show it (a dump waits for every worker).
+pub fn workers_lines(rows: &[(String, i64, String, u128)]) -> String {
+    if rows.is_empty() {
+        return "no runtime thread is inside a task's poll now".into();
+    }
+    let mut rows = rows.to_vec();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.3));
+    rows.iter()
+        .map(|(thread, tid, task, ms)| {
+            format!("{tid} {thread}: task `{task}`, {ms} ms in this poll")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A thread's `id (name)`, from `/proc/self/task`.
