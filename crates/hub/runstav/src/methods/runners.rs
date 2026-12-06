@@ -335,7 +335,7 @@ pub struct DiskEntry {
     pub bytes: u64,
     /// Seconds since the epoch.
     pub last_used: u64,
-    /// `active`, `idle`, `evictable` or `pinned`.
+    /// `active`, `idle`, `evictable` or `pinned`; `refused: REASON` for an item the runner refused to remove.
     pub state: String,
 }
 

@@ -559,7 +559,11 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
                     owner: i.owner.clone(),
                     bytes: i.bytes,
                     last_used: i.last_used,
-                    state: crate::runners::disk::state_word(*s).into(),
+                    // an item the runner refused to remove says why, until the runner reports it changed
+                    state: match v.refused.get(&i.id) {
+                        Some(why) => format!("refused: {why}"),
+                        None => crate::runners::disk::state_word(*s).into(),
+                    },
                 })
                 .collect(),
         })

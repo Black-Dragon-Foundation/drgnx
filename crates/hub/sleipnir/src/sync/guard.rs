@@ -419,7 +419,45 @@ fn remove(root: &Path, item: &DiskItem, rel: &Path) -> io::Result<()> {
 
 /// Removes `root/rel` whole. Each folder on the way is opened with `O_NOFOLLOW` (a link there fails the removal), and
 /// below it nothing is followed: a link is removed as a link.
+///
+/// A tree a rootless podman container wrote belongs to another uid of the user's range (a folder of mode 000 there is
+/// the common case): the user can't open or change it. That removal goes through `podman unshare`, which enters the
+/// user's namespace where those uids are the user's own ([`remove_unshared`]).
 pub(super) fn remove_beneath(root: &Path, rel: &Path) -> io::Result<()> {
+    match remove_beneath_own(root, rel) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => remove_unshared(root, rel)
+            .map_err(|u| io::Error::new(e.kind(), format!("{e}; podman unshare: {u}"))),
+        r => r,
+    }
+}
+
+/// The argv of the removal of PATH in the user's namespace: `podman unshare rm -rf --one-file-system -- PATH`.
+fn unshare_rm_args(path: &str) -> Vec<String> {
+    ["unshare", "rm", "-rf", "--one-file-system", "--", path]
+        .map(String::from)
+        .to_vec()
+}
+
+/// Removes `root/rel` in the user's namespace. REL was checked plain (no `..`, no root) by [`remove_beneath_own`]; a link
+/// as its last name is removed as a link, as `rm` does.
+fn remove_unshared(root: &Path, rel: &Path) -> io::Result<()> {
+    let path = root.join(rel);
+    let path = path
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a UTF-8 path"))?;
+    let args = unshare_rm_args(path);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = podman(&refs, PODMAN_LIMIT)?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
+    }
+}
+
+fn remove_beneath_own(root: &Path, rel: &Path) -> io::Result<()> {
     let names = rel
         .components()
         .map(|c| match c {
@@ -1492,5 +1530,21 @@ mod tests {
         std::os::unix::fs::symlink(&keep, root.join("slots-target/s2/l")).unwrap();
         remove_beneath(root, Path::new("slots-target/s2")).unwrap();
         assert!(keep.exists());
+    }
+
+    // [D] a tree another uid of the user's range owns is removed in the user's namespace, one file system only
+    #[test]
+    fn a_tree_of_another_uid_is_removed_through_podman_unshare() {
+        assert_eq!(
+            unshare_rm_args("/r/jobs/x1.1"),
+            [
+                "unshare",
+                "rm",
+                "-rf",
+                "--one-file-system",
+                "--",
+                "/r/jobs/x1.1"
+            ]
+        );
     }
 }

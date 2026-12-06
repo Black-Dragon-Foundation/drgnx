@@ -5318,7 +5318,15 @@ report, its items, the pins it was sent and the user's pins.
   `evict` with a number; `runner reclaim` orders every item past its age and not pinned or in use. The runner re-checks
   each item and answers `evicted`; `evicted` records each outcome in `disk_evictions` (machine, id, kind, owner, bytes,
   why, when, the refusal) and drops the removed items. An `unknown` item (a folder the runner's register doesn't hold)
-  is reported and never ordered.
+  is reported and never ordered. **A refused item is not ordered again** (`MachineDisk::refused`): the same order
+  answered the same way frees nothing, and a hub that sent it at every tick put the orders and the answers under the
+  queue's lock all the time. The item keeps its refusal text until the runner reports it changed or gone (a new
+  `hello-ok` reports every item again); `runners/disk` shows its state as `refused: REASON`. `runner reclaim` is the
+  user's own act and tries again.
+- **A tree of another uid.** A rootless podman container writes files as a uid of the user's subordinate range (a
+  folder of mode 000 there): the runner's user can't open or change it, and the guard's removal got `EACCES`. The guard
+  then removes the tree with `podman unshare rm -rf --one-file-system -- PATH` (`sync::guard::remove_beneath`), which
+  runs in the user's namespace where those uids are the user's own.
 - **Sources.** A hub-side producer (streams, backups, recordings) reports its bytes through `DiskSource`
   (`Queue::add_disk_source`, one line in `server.rs`: `records::disk::add_sources`). Two exist: `records` (the records
   backups and the nightly copies of `work.db`: `store.md`) and `recordings` (the folder of the setting
