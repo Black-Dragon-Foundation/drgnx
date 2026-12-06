@@ -19,27 +19,23 @@ use super::keys::{self, KeyStore};
 use gleipnir::net::host::AllowEntry;
 use gleipnir::net::proxy::{self, Listener, ProxyEvent, Resolver, SystemResolver};
 
-pub use crate::net::{METADATA_ADDRS, METADATA_NAMES, allow_list, proxy_config};
-
-/// The file in the attempt's folder where the proxy appends each target it refused (`Denied` or `Refused`), one a line.
-pub const REFUSED_FILE: &str = "net-refused";
-
-/// What a job that was refused targets says on its failure: each target (the lines of REFUSED, the file's text, each
-/// once) and the command that opens it for PROJECT. Empty for no target.
-pub fn refusal_why(_project: &str, _refused: &str) -> String {
-    String::new()
-}
+pub use crate::net::{
+    METADATA_ADDRS, METADATA_NAMES, REFUSED_FILE, allow_list, proxy_config, refusal_why,
+};
 
 /// Where the sidecar listens inside the job's namespace (its `READY` names it).
 pub const LISTEN: std::net::SocketAddr =
     std::net::SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 3128);
 
 /// Starts the proxy for ALLOW on the relayed STREAMS, resolving with RESOLVER (the system's when none). Refusals are
-/// said on stderr, which is the helper's log. Inside a tokio runtime.
+/// said on stderr, which is the helper's log, and each target a `Denied` or `Refused` event names is appended to
+/// REFUSED (a file of the attempt's folder, [`REFUSED_FILE`]), where the runner reads them for the job's failure text.
+/// Inside a tokio runtime.
 pub fn start_proxy(
     allow: Vec<AllowEntry>,
     resolver: Option<Arc<dyn Resolver>>,
     streams: tokio::sync::mpsc::Receiver<proxy::Relayed>,
+    refused: Option<PathBuf>,
 ) -> proxy::ProxyHandle {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<ProxyEvent>(64);
     let h = proxy::start(
@@ -51,6 +47,22 @@ pub fn start_proxy(
     saman::spawn("job-helper-proxy-events", async move {
         while let Some(e) = rx.recv().await {
             annall::eline!("sleipnir job-helper: the proxy refused {e:?}");
+            let target = match &e {
+                ProxyEvent::Denied { target, .. } => Some(target.to_string()),
+                ProxyEvent::Refused { target, .. } => Some(target.clone()),
+                _ => None,
+            };
+            if let (Some(file), Some(t)) = (&refused, target) {
+                use std::io::Write;
+                match eitri::fs::append(file, true) {
+                    Ok(mut f) => {
+                        if let Err(e) = writeln!(f, "{t}") {
+                            annall::eline!("sleipnir job-helper: {}: {e}", file.display());
+                        }
+                    }
+                    Err(e) => annall::eline!("sleipnir job-helper: {}: {e}", file.display()),
+                }
+            }
         }
     })
     .detach("it ends with the proxy's event channel");
@@ -153,7 +165,7 @@ impl Relay {
             }
             let (streams_tx, streams_rx) = tokio::sync::mpsc::channel(owner::STREAMS_ROOM);
             let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(16);
-            let proxy = start_proxy(allow, None, streams_rx);
+            let proxy = start_proxy(allow, None, streams_rx, Some(dir.join(REFUSED_FILE)));
             saman::spawn("job-helper-relay-events", async move {
                 while let Some(e) = events_rx.recv().await {
                     annall::eline!("sleipnir job-helper: the relay reports {e:?}");
@@ -284,6 +296,7 @@ mod tests {
                 allow_list("meta.example.test:80").unwrap(),
                 Some(Arc::new(LinkLocal)),
                 rx,
+                None,
             );
             for req in [
                 &b"CONNECT meta.example.test:80 HTTP/1.1\r\nHost: meta.example.test:80\r\n\r\n"[..],

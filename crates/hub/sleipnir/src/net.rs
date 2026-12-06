@@ -30,6 +30,27 @@ pub fn allow_list(text: &str) -> villa::Result<Vec<AllowEntry>> {
     Ok(out)
 }
 
+/// The file in the attempt's folder where the proxy appends each target it refused (`Denied` or `Refused`), one a line.
+pub const REFUSED_FILE: &str = "net-refused";
+
+/// What a job that was refused targets says on its failure: each target (the lines of REFUSED, the file's text, each
+/// once) and the command that opens it for PROJECT. Empty for no target.
+pub fn refusal_why(project: &str, refused: &str) -> String {
+    let mut seen: Vec<&str> = vec![];
+    for t in refused.lines().map(str::trim).filter(|t| !t.is_empty()) {
+        if !seen.contains(&t) {
+            seen.push(t);
+        }
+    }
+    seen.iter()
+        .map(|t| {
+            format!(
+                "the job's proxy refused {t}: the user allows it with `drgnx jobs allow {project} net {t}`\n"
+            )
+        })
+        .collect()
+}
+
 /// The job's proxy: ALLOW, and at most twice the relay's streams open at once (S4's backstop).
 pub fn proxy_config(allow: Vec<AllowEntry>) -> ProxyConfig {
     ProxyConfig {
@@ -45,11 +66,42 @@ pub fn proxy_config(allow: Vec<AllowEntry>) -> ProxyConfig {
 /// declared entry, or off the list, refuses the job. A job with no pack (an agent's container job) keeps the hosts its
 /// grant reaches.
 pub fn check_launch_hosts(
-    _pack: bool,
-    _declared: &[String],
-    _net_hosts: &[String],
-    _frame: &[String],
+    pack: bool,
+    declared: &[String],
+    net_hosts: &[String],
+    frame: &[String],
 ) -> villa::Result<()> {
+    if !pack || net_hosts.is_empty() {
+        return Ok(());
+    }
+    if declared.is_empty() {
+        return Err(villa::Error::refused(format!(
+            "the job's entry declares no hosts, and the hub sent net_hosts ({}): it has no network",
+            net_hosts.join(", ")
+        )));
+    }
+    let read = |list: &[String]| -> villa::Result<Vec<AllowEntry>> {
+        list.iter()
+            .map(|h| {
+                parse_allow(h).map_err(|e| villa::Error::refused(format!("the host {h:?}: {e}")))
+            })
+            .collect()
+    };
+    let (declared, listed) = (read(declared)?, read(frame)?);
+    for host in net_hosts {
+        let entry = parse_allow(host)
+            .map_err(|e| villa::Error::refused(format!("the host {host:?}: {e}")))?;
+        if !declared.iter().any(|d| d.covers(&entry)) {
+            return Err(villa::Error::refused(format!(
+                "the host {host} is not one the job's entry declares"
+            )));
+        }
+        if !listed.iter().any(|l| l.covers(&entry)) {
+            return Err(villa::Error::refused(format!(
+                "the host {host} is not on the project's `net` list: the user allows it with `drgnx jobs allow PROJECT net {host}`"
+            )));
+        }
+    }
     Ok(())
 }
 

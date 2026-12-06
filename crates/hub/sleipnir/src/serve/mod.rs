@@ -330,6 +330,8 @@ struct Prepared {
     image: Option<String>,
     env: Vec<(String, String)>,
     net_hosts: Vec<String>,
+    /// The `start` frame's project `net` entries: what [`crate::net::check_launch_hosts`] checks `net_hosts` against.
+    net: Vec<String>,
     pins: Pins,
     parser: String,
     git_ro: Option<PathBuf>,
@@ -823,9 +825,10 @@ impl<W: Write> Serve<W> {
                 image,
                 env,
                 net_hosts,
+                net,
                 pins,
                 parser,
-            } => self.start(&r, image, env, (net_hosts, pins), &parser),
+            } => self.start(&r, image, env, (net_hosts, net, pins), &parser),
             Frame::UnitsAsk { r, argv } => {
                 self.units_ask.insert((r.job, r.attempt), argv);
                 Next::Go
@@ -1523,7 +1526,7 @@ impl<W: Write> Serve<W> {
         r: &JobRef,
         image: Option<String>,
         env: Vec<(String, String)>,
-        (net_hosts, pins): (Vec<String>, Pins),
+        (net_hosts, net, pins): (Vec<String>, Vec<String>, Pins),
         parser: &str,
     ) -> Next {
         let Some(l) = self.find(r) else {
@@ -1583,6 +1586,7 @@ impl<W: Write> Serve<W> {
             image,
             env,
             net_hosts,
+            net,
             pins,
             parser: parser.to_string(),
             git_ro,
@@ -1695,6 +1699,7 @@ impl<W: Write> Serve<W> {
             image,
             env,
             net_hosts,
+            net,
             pins,
             parser,
             git_ro,
@@ -1705,6 +1710,14 @@ impl<W: Write> Serve<W> {
         } = p;
         let ran_in = image.clone();
         let launched = src.and_then(|src| {
+            // the runner's own check of the hub's hosts, whatever the hub sent (a pack job: only what its entry declares
+            // and the project's `net` list covers)
+            crate::net::check_launch_hosts(
+                meta.spec.derived.expand,
+                &meta.spec.derived.hosts,
+                &net_hosts,
+                &net,
+            )?;
             self.platform.launch(&LaunchReq {
                 dir: &dir,
                 meta: &meta,
@@ -2707,6 +2720,25 @@ impl<W: Write> Serve<W> {
                 return Err(());
             }
         }
+        // a job that failed after its proxy refused a target names it, and the command that allows it
+        if result["verdict"].as_str() != Some("Pass")
+            && let Ok(text) = eitri::fs::read_to_string(dir.join(crate::net::REFUSED_FILE))
+        {
+            let why = crate::net::refusal_why(meta.spec.project.as_str(), &text);
+            if !why.is_empty()
+                && let Some(o) = result.as_object_mut()
+            {
+                o.insert("net_refused".into(), serde_json::json!(why));
+            }
+        }
+        note(
+            "private caches",
+            self.platform.attempt_ended(
+                dir,
+                &meta.spec,
+                &format!("{}.{}", meta.r.job, meta.r.attempt),
+            ),
+        );
         if self.give_back(&meta.r, dir, &meta.spec) == Next::Stop {
             return Err(());
         }
@@ -2900,6 +2932,7 @@ mod caps_tests {
             image: None,
             env: vec![],
             net_hosts: vec![],
+            net: vec![],
             pins,
             parser: String::new(),
         };
