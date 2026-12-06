@@ -111,8 +111,9 @@ fixtures() {
   repo=$(grep -ho ':repo "[^"]*"' "$here/packs/json/pack.eld" | head -1 | cut -d'"' -f2)
   commit=$(grep -ho ':commit "[^"]*"' "$here/packs/json/pack.eld" | head -1 | cut -d'"' -f2)
   if [ -n "$sources" ]; then
-    # the pinned source, already fetched: copied, never cloned
-    cp -R "$sources/json/$commit" "$out/src"
+    # the pinned source, already fetched: copied, never cloned. Its contents (`/.`): $out/src exists, so a plain
+    # `cp -R DIR $out/src` puts DIR inside it and parser.c is not at $out/src/src/parser.c
+    cp -R "$sources/json/$commit/." "$out/src"
   else
     git init -q "$out/src" && git -C "$out/src" fetch -q --depth 1 "$repo" "$commit" && git -C "$out/src" checkout -q FETCH_HEAD
   fi
