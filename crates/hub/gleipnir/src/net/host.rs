@@ -959,7 +959,10 @@ mod tests {
             allow("Index.Crates.IO.:443").normal(),
             "index.crates.io:443"
         );
-        assert_eq!(allow("[::1]:443").normal(), "[::1]:443");
+        assert_eq!(
+            allow("[2606:4700:4700::1111]:443").normal(),
+            "[2606:4700:4700::1111]:443"
+        );
     }
 
     proptest::proptest! {
