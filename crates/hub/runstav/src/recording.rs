@@ -1316,8 +1316,15 @@ pub fn lint_run(dir: &Path) -> villa::Result<Vec<Finding>> {
 
 /// TEXT with each path of MAP replaced by its name (`$STATE`, `$WT`, …): the longest path first, and only where the path
 /// ends at a boundary (`/a/run` in `/a/runx` stays).
-pub fn neutral_paths(text: &str, _map: &[(&Path, &str)]) -> String {
-    text.to_owned()
+pub fn neutral_paths(text: &str, map: &[(&Path, &str)]) -> String {
+    let mut sorted: Vec<&(&Path, &str)> = map
+        .iter()
+        .filter(|(p, _)| !p.as_os_str().is_empty())
+        .collect();
+    sorted.sort_by_key(|(p, _)| std::cmp::Reverse(p.as_os_str().len()));
+    sorted.iter().fold(text.to_owned(), |t, (path, name)| {
+        replace_bounded(&t, &path.to_string_lossy(), name)
+    })
 }
 
 /// Whether DIR lies under a `test/fixtures/recordings/` directory: a repository's fixtures, which only the mocks make.
