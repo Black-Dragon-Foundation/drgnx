@@ -90,6 +90,16 @@ keep = { from = "{build}", paths = ["."] }
 class = "io-heavy"
 mem = [512, 4096]
 
+# The pinned libghostty-vt tarballs that ghostty-vt-sys's build script reads (it never downloads): fetch.sh checks the
+# sha256 of each against pin.toml. Every stage that compiles the workspace reads them through GHOSTTY_VT_TARBALLS.
+[[artifact]]
+name = "ghostty-vt-tarballs"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = ["crates/hub/ghostty-vt-sys/pin.toml", "crates/hub/ghostty-vt-sys/fetch.sh"]
+hosts = ["release.files.ghostty.org:443"]
+steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
+
 [[artifact]]
 name = "test-models"
 kind = "fetch"
@@ -121,7 +131,8 @@ run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--feature
 caches = ["sccache"]
 mem = [16384, 22528]
 cores = [8, 16]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "build"
@@ -141,7 +152,8 @@ run = [
 caches = ["sccache"]
 mem = [16384, 22528]
 cores = [8, 16]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "nextest"
@@ -155,6 +167,7 @@ needs = ["build"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
 run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; exec "$@"',
@@ -169,7 +182,7 @@ caches = ["sccache"]
 mem = [16384, 22528]
 cores = [8, 16]
 expect = { min-ran = 1 }
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "doctest"
@@ -181,7 +194,8 @@ run = ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--doc", "-
 caches = ["sccache"]
 mem = [6144, 8192]
 cores = [4, 8]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # `cargo deny` reads the crate graph from the vendored crates (`deps = true`, offline) and the advisory database from the
 # `deny-data` artifact, which it copies where cargo-deny looks for it: the stage has no network.
@@ -205,7 +219,8 @@ run = ["cargo", "xtask", "standards"]
 caches = ["sccache"]
 mem = [3072, 4096]
 cores = [2, 4]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # A timing run takes the machine's island when it has one: `cargo xtask measure` refuses to run on any other cores.
 [[stage]]
@@ -243,7 +258,8 @@ wall-min = 60
 tools = ["cargo", "bash"]
 mem = [8192, 12288]
 cores = [4, 8]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [gate]
 stages = ["fmt", "clippy", "build", "nextest", "deny"]
