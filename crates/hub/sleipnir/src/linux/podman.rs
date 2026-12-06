@@ -860,7 +860,8 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             }
             if let Some(j) = &m.jobserver {
                 a.push("-v".into());
-                a.push(format!("{}:{JOBSERVER_INSIDE}:rw,Z", mount_source(j)?).into());
+                // `z`: the pool is shared by the jobs that run at once (see the caches below)
+                a.push(format!("{}:{JOBSERVER_INSIDE}:rw,z", mount_source(j)?).into());
                 a.push("-e".into());
                 a.push(format!("MAKEFLAGS=--jobserver-auth=fifo:{JOBSERVER_INSIDE}").into());
             }
@@ -1955,7 +1956,7 @@ mod tests {
         let a = on_runner(&r, &rcaps()).unwrap();
         assert!(
             a.windows(2)
-                .any(|w| w == ["-v", "/r/jobserver/pool:/jobserver:rw,Z"]),
+                .any(|w| w == ["-v", "/r/jobserver/pool:/jobserver:rw,z"]),
             "{a:?}"
         );
         // one standard variable: a tool that reads another name takes it from its preset's `env`

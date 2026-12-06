@@ -655,7 +655,7 @@ Every job gets `GIT_NO_LAZY_FETCH=1`.
 A job's parallelism is sized twice: once at its start (`{jobs}` = `forseti::admit::jobs_for(cores, cap_mib, unit_mib)`,
 the smaller of the cores and the cap over the pack's `unit_mib`, 1024 by default), and while it runs by the machine's
 jobserver. The jobserver is one fifo (`<root>/jobserver/pool`) that a job whose pack says `jobserver` gets mounted at
-`/jobserver`, with `MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). On every `ready`
+`/jobserver` (`rw,z`: jobs that run at once share the pool, and `Z` would take its SELinux label from the others), with `MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). On every `ready`
 `serve` sizes the pool with `forseti::jobserver::tokens`: the smaller of the CPU and the memory over `unit_mib` that the
 machine can give the pool (its budget plus what the pool's jobs hold), less the cores a refused P1-P2 offer needs, at
 least 1. A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
