@@ -130,7 +130,7 @@ pub struct ContainerReq {
 }
 
 /// A runner job's mount set, exactly: the source `ro,z` (`rw,Z` for a `writes_tree` copy), the slot's
-/// target dir `rw,Z` and one mount per declared cache `rw,Z` (and a keyed job's `drgnx-key` `ro,Z`, as anywhere).
+/// target dir `rw,Z` and one mount per declared cache `rw,z` (and a keyed job's `drgnx-key` `ro,Z`, as anywhere).
 /// Nothing else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunnerMounts {
@@ -860,7 +860,8 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             }
             if let Some(j) = &m.jobserver {
                 a.push("-v".into());
-                a.push(format!("{}:{JOBSERVER_INSIDE}:rw,Z", mount_source(j)?).into());
+                // `z`: the pool is shared by the jobs that run at once (see the caches below)
+                a.push(format!("{}:{JOBSERVER_INSIDE}:rw,z", mount_source(j)?).into());
                 a.push("-e".into());
                 a.push(format!("MAKEFLAGS=--jobserver-auth=fifo:{JOBSERVER_INSIDE}").into());
             }
@@ -886,7 +887,9 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     )));
                 }
                 a.push("-v".into());
-                a.push(format!("{}:{inside}:rw,Z", mount_source(&c.host)?).into());
+                // `z`, never `Z`: the project's jobs that run at once share the folder, and `Z` takes its label from
+                // every other running one (they then cannot make a new file in it)
+                a.push(format!("{}:{inside}:rw,z", mount_source(&c.host)?).into());
                 // an author's job reads the gate's partition, never writes it
                 if let Some((gate, name)) = &c.gate_ro {
                     let at = format!("{GATE_CACHE_INSIDE}/{name}");
@@ -1953,7 +1956,7 @@ mod tests {
         let a = on_runner(&r, &rcaps()).unwrap();
         assert!(
             a.windows(2)
-                .any(|w| w == ["-v", "/r/jobserver/pool:/jobserver:rw,Z"]),
+                .any(|w| w == ["-v", "/r/jobserver/pool:/jobserver:rw,z"]),
             "{a:?}"
         );
         // one standard variable: a tool that reads another name takes it from its preset's `env`
@@ -1964,6 +1967,33 @@ mod tests {
         );
         let none = on_runner(&runner_req(&["make"]), &rcaps()).unwrap();
         assert!(!none.iter().any(|s| s.contains("jobserver")), "{none:?}");
+    }
+
+    /// A cache folder is shared by the project's jobs that run at once (a compiler cache of a clippy, a build and a doctest
+    /// job). `Z` gives the folder this container's own SELinux label and takes the label from every other running job,
+    /// which then cannot make a new file in it (sccache: `failed to create directory /cache/sccache/preprocessor:
+    /// Permission denied`). So a cache mounts with `z`, the label all containers share.
+    #[test]
+    fn a_cache_mounts_with_the_shared_selinux_label() {
+        let mut r = runner_req(&["make"]);
+        r.runner.as_mut().unwrap().caches.push(CacheMount {
+            host: "/r/cache/p/public/author/sccache".into(),
+            inside: "/cache/sccache".into(),
+            gate_ro: Some(("/r/cache/p/public/gate/sccache".into(), "sccache".into())),
+        });
+        let a = on_runner(&r, &rcaps()).unwrap();
+        let cache_mounts: Vec<&String> = a
+            .windows(2)
+            .filter(|w| w[0] == "-v" && w[1].contains(":/cache"))
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(cache_mounts.len(), 3, "{a:?}");
+        for m in cache_mounts {
+            assert!(
+                m.ends_with(",z"),
+                "{m} must carry the shared label `z`: {a:?}"
+            );
+        }
     }
 
     /// [D] A runner job's mounts are exactly the design's set: the source `ro,z` (`rw,Z` for a private copy), the
@@ -1982,7 +2012,7 @@ mod tests {
             [
                 "/r/slots/k1:/work:ro,z",
                 "/r/slots/k1-target:/outputs/target:rw,Z",
-                "/r/cache/p/public/cargo:/cache/cargo:rw,Z",
+                "/r/cache/p/public/cargo:/cache/cargo:rw,z",
                 "/r/bin/0.1.0/drgnx-key:/run/drgnx/key:ro,Z",
             ]
         );

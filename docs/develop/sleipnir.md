@@ -240,7 +240,7 @@ log saying which. The layer counts in the attempt folder's growth, so the disk w
 (`disk-cap`, `disk::over_cap`) whatever the free space. Removal opens folders left at mode 0 and removes the kernel's
 `work/work` (a sub-uid's, mode 0, in a rootless overlay) with `podman unshare rm -r`. Checked on podman 6.2.0,
 rootless, SELinux enforcing.
-| each cache the suite declares | its own absolute path, never under `/work`, `/outputs`, `/tmp` or `/run/drgnx` | `rw,Z` |
+| each cache the suite declares | its own absolute path, never under `/work`, `/outputs`, `/tmp` or `/run/drgnx` | `rw,z` (jobs that run at once share a cache folder: `Z` would take its SELinux label from the others) |
 | `drgnx-key` | `/run/drgnx/key` | `ro,Z` |
 
 A keyed job (`KeyMounts.vars`, each `(key name, variable)`) runs as `drgnx-key exec NAME=VAR… -- CMD`: `drgnx-key` is
@@ -656,10 +656,12 @@ A job's parallelism is sized twice: once at its start (`{jobs}` is the largest `
 room, from the job's history: `forseti::grant::size_for`, run on the runner's own machine from the offer's `sizing`
 basis; `Attempt::jobs` expands `{jobs}`, and `result.json` carries it back as `jobs`), and while it runs by the machine's
 jobserver. The jobserver is one fifo (`<root>/jobserver/pool`) that a job whose pack says `jobserver` gets mounted at
-`/jobserver`, with `MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). On every `ready`
+`/jobserver` (`rw,z`: jobs that run at once share the pool, and `Z` would take its SELinux label from the others), with
+`MAKEFLAGS` and `CARGO_MAKEFLAGS` naming it (`--jobserver-auth=fifo:/jobserver`). On every `ready`
 `serve` sizes the pool with `forseti::jobserver::tokens`: the smaller of the CPU and the memory that the machine can
 give the pool (its budget plus what the pool's jobs hold; each token counts the next biggest unit peak of the pool's
-jobs, `PoolInput::units`, else `unit_mib`), less the cores a refused P1-P2 offer needs, at least 1. A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
+jobs, `PoolInput::units`, else `unit_mib`), less the cores a refused P1-P2 offer needs, at least 1. A rise writes
+tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
 return them, so no work is killed. `tests/jobserver_cargo.rs` runs a real build against a pool that grows mid-build.
 The tokens that exist are written beside the fifo (`pool.total`) at every change. A `serve` started again while jobs
 of the one before still run (`Pool::open(dir, alive)`) drains the fifo and counts the recorded total less what it
