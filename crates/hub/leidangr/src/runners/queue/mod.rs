@@ -1060,6 +1060,37 @@ impl St {
         forseti::expected(&here, &other, 1.0, None)
     }
 
+    /// What the hub knows of SPEC's key for its sizing on MACHINE ([`forseti::Basis`]): the estimate from the key's rows
+    /// there (the other machines' rows when there are none), the warm mode, and the key's settings. A pure read of
+    /// the history: nothing is kept.
+    fn basis_on(&self, spec: &JobSpec, machine: &str) -> forseti::Basis {
+        let settings = forseti::SizingSettings::default();
+        let (here, elsewhere): (Vec<HistRow>, Vec<HistRow>) = self
+            .history_of(&forseti::history_key(spec))
+            .into_iter()
+            .partition(|r| r.machine == machine);
+        let estimate = forseti::estimate::of(
+            &forseti::Rows {
+                here: &here,
+                neighbour: &[],
+                elsewhere: &elsewhere,
+            },
+            &settings,
+        );
+        let mode = forseti::warm::mode(&here, &settings);
+        forseti::Basis {
+            estimate,
+            mode,
+            // no output folder is borrowed yet and no rebuild set is known when a job is offered: it runs cold
+            predicted: forseti::Predicted::Cold,
+            unit_mib: spec.derived.unit_mib,
+            has_jobs: spec.command.iter().any(|a| a.contains("{jobs}")),
+            oom_jobs: None,
+            evictions: 0,
+            settings,
+        }
+    }
+
     /// The time box SPEC is offered with on MACHINE: its own, capped at three times its p95 wall time there (else
     /// elsewhere's), design §5.7.
     fn timeout_on(&self, spec: &JobSpec, machine: &str) -> u64 {

@@ -219,6 +219,7 @@ mod tests {
                 priority: Priority::P3,
                 input_key: "k1".into(),
                 grant_hint: Some(grant),
+                sizing: None,
                 expected: Some(Expected {
                     minutes: 2.0,
                     cpu: 1.0,

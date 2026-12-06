@@ -136,6 +136,51 @@ fn cores_of(est: &Estimate, ctx: &SizeCtx) -> u32 {
         .min(ctx.cores.max.max(ctx.cores.min))
 }
 
+/// [`size`] for JOB's SPEC on machine M under LIMITS and its BUDGET, from what the hub knew of the key (BASIS; none: no
+/// history, the default settings). PROBES_RUNNING: the probes of this machine's jobs now. The one place a shell turns
+/// its machine's state into a [`SizeCtx`].
+pub fn size_for(
+    basis: Option<&Basis>,
+    key: &str,
+    spec: &crate::model::JobSpec,
+    m: &crate::model::MachineState,
+    limits: &crate::model::Limits,
+    budget: &crate::admit::Budget,
+    probes_running: u32,
+) -> Result<Sized, WaitReason> {
+    let fallback = (
+        SizingSettings::default(),
+        Estimate::Unknown {
+            why: crate::estimate::UnknownWhy::NoRows,
+        },
+    );
+    let (settings, estimate) = match basis {
+        Some(b) => (b.settings.clone(), b.estimate.clone()),
+        None => fallback,
+    };
+    let ctx = SizeCtx {
+        key: key.to_string(),
+        mem: spec.mem_mib,
+        cores: spec.cores,
+        heavy: spec.heavy(),
+        unit_mib: basis.and_then(|b| b.unit_mib),
+        has_jobs: basis.is_some_and(|b| b.has_jobs),
+        budget_mem_mib: budget.mem_mib,
+        budget_cpu: budget.cpu,
+        waiting_fit: 1,
+        usable_mem_mib: m
+            .mem_total_mib
+            .saturating_sub(limits.floor_mib + limits.reserve_user_mib),
+        max_job_mib: limits.max_job_mib,
+        predicted: basis.map_or(Predicted::Cold, |b| b.predicted),
+        mode: basis.map_or(WarmMode::Warm, |b| b.mode),
+        oom_jobs: basis.and_then(|b| b.oom_jobs),
+        evictions: basis.map_or(0, |b| b.evictions),
+        probes_running,
+    };
+    size(&estimate, &ctx, &settings)
+}
+
 /// The decision for a job with ESTIMATE under CTX and S: its grant, or why it waits.
 pub fn size(est: &Estimate, ctx: &SizeCtx, s: &SizingSettings) -> Result<Sized, WaitReason> {
     let mem = ctx.mem;

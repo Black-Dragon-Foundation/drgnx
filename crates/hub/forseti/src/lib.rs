@@ -46,7 +46,7 @@ mod testkit;
 
 pub use admit::{Budget, admit, admit_with_need, budget, head_protection};
 pub use estimate::{Estimate, Rows};
-pub use grant::{Basis, SizeCtx, SizeWhy, Sized, size};
+pub use grant::{Basis, SizeCtx, SizeWhy, Sized, size, size_for};
 // `history::Reuse` stays in its module: at the root `outputs::Reuse` is the name.
 pub use artifact::{
     ArtifactBuild, ArtifactKey, Canon, ImageBuild, Keep, KeyInputs, SCHEDULING_ONLY, artifact_key,
