@@ -308,6 +308,7 @@ pub fn systemd_start(
     args: &[OsString],
     deadline: stund::real::Instant,
     mut pause: impl FnMut(),
+    _answers: impl FnMut() -> bool,
 ) -> villa::Result<()> {
     loop {
         let said = match sd.run(args)? {
@@ -452,9 +453,14 @@ fn start(
                 run: prog,
                 ctl: program(&["/usr/bin/systemctl", "/bin/systemctl"]),
             };
-            systemd_start(&sd, &unit, &args, deadline, || {
-                stund::real::sleep_blocking(Duration::from_millis(50))
-            })?;
+            systemd_start(
+                &sd,
+                &unit,
+                &args,
+                deadline,
+                || stund::real::sleep_blocking(Duration::from_millis(50)),
+                || client::ping(socket, Duration::from_secs(1)).is_some(),
+            )?;
             Ok(None)
         }
         Mode::Launchd(prog) => {
@@ -1144,7 +1150,14 @@ mod tests {
                 runs: RefCell::new(0),
             };
             let mut pauses = 0;
-            let r = systemd_start(&sd, "ratatoskr-0a1b2c3d", &[], later(), || pauses += 1);
+            let r = systemd_start(
+                &sd,
+                "ratatoskr-0a1b2c3d",
+                &[],
+                later(),
+                || pauses += 1,
+                || false,
+            );
             assert_eq!(r, Ok(()), "{state}");
             assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
             assert!(pauses >= 1, "{state}");
@@ -1161,6 +1174,7 @@ mod tests {
             &[],
             stund::real::instant(),
             || {},
+            || false,
         );
         assert!(
             r.as_ref().is_err_and(|e| e.to_string().contains("still")),
@@ -1168,9 +1182,10 @@ mod tests {
         );
     }
 
-    /// A unit that runs when `systemd-run` says it exists is a racing `ensure`'s: it is not started twice.
+    /// A unit that runs when `systemd-run` says it exists and whose hub answers is a racing `ensure`'s: it is not
+    /// started twice.
     #[test]
-    fn a_running_unit_is_a_racing_ensures() {
+    fn an_answering_unit_is_a_racing_ensures() {
         for state in ["active", "activating", "reloading"] {
             let sd = FakeSystemd {
                 said: RefCell::new(vec![EXISTS]),
@@ -1178,11 +1193,62 @@ mod tests {
                 runs: RefCell::new(0),
             };
             assert_eq!(
-                systemd_start(&sd, "ratatoskr-0a1b2c3d", &[], later(), || {}),
+                systemd_start(&sd, "ratatoskr-0a1b2c3d", &[], later(), || {}, || true),
                 Ok(())
             );
             assert_eq!(*sd.runs.borrow(), 1, "{state}");
         }
+    }
+
+    /// `ensure` right after `stop`: the old hub let go of its lock but its process still ends, so its unit reads
+    /// `active` and no hub answers. That is not a start: the unit is waited for, then `systemd-run` runs again.
+    #[test]
+    fn an_active_unit_without_an_answering_hub_is_started_again() {
+        for state in ["active", "activating", "reloading"] {
+            let sd = FakeSystemd {
+                said: RefCell::new(vec![EXISTS]),
+                state,
+                runs: RefCell::new(0),
+            };
+            let mut pauses = 0;
+            let r = systemd_start(
+                &sd,
+                "ratatoskr-0a1b2c3d",
+                &[],
+                later(),
+                || pauses += 1,
+                || false,
+            );
+            assert_eq!(r, Ok(()), "{state}");
+            assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
+            assert!(pauses >= 1, "{state}");
+        }
+    }
+
+    /// A unit that stays and never answers ends the wait at the deadline with an error that names what `systemd-run`
+    /// said and the unit's state.
+    #[test]
+    fn a_unit_that_never_answers_is_named_at_the_deadline() {
+        let sd = FakeSystemd {
+            said: RefCell::new(vec![EXISTS, EXISTS]),
+            state: "active",
+            runs: RefCell::new(0),
+        };
+        let r = systemd_start(
+            &sd,
+            "ratatoskr-0a1b2c3d",
+            &[],
+            stund::real::instant(),
+            || {},
+            || false,
+        );
+        let text = r
+            .as_ref()
+            .map_or_else(|e| e.to_string(), |()| String::new());
+        assert!(
+            text.contains("already exists") && text.contains("active"),
+            "{r:?}"
+        );
     }
 
     /// Processes that stay alive for N looks.
