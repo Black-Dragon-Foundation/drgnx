@@ -70,6 +70,23 @@ impl RealHost<'_> {
         })
     }
 
+    /// `ratatoskr jobs green TARGET` (a commit or a worktree folder): the answer, or why the hub could not say.
+    fn ask_green(&self, target: &str) -> villa::Result<bool> {
+        let out = self.output(
+            &self.me(None),
+            &["jobs", "green", target],
+            Duration::from_secs(120),
+        )?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(villa::Error::invalid(format!(
+                "the hub could not say: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))),
+        }
+    }
+
     fn status(&self) -> Option<HubStatus> {
         let mut c = Client::user(self.env, Duration::from_secs(2)).ok()?;
         let v = c.call("status", json!({}), CALL).ok()?;
@@ -85,19 +102,21 @@ impl Host for RealHost<'_> {
     }
 
     fn green(&self, commit: &str) -> villa::Result<bool> {
-        let out = self.output(
-            &self.me(None),
-            &["jobs", "green", commit],
-            Duration::from_secs(120),
-        )?;
-        match out.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(villa::Error::invalid(format!(
-                "the hub could not say: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))),
-        }
+        let first = match self.ask_green(commit) {
+            Ok(green) => return Ok(green),
+            Err(e) => e,
+        };
+        // A hub older than this build cannot freeze a commit: it answers for a worktree only. The folder the update
+        // runs in answers for the commit when it holds exactly that commit.
+        let Some(top) = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| clean_worktree_at(&cwd, commit))
+        else {
+            return Err(villa::Error::invalid(format!(
+                "{first}; an older hub answers for a worktree only: run the update in a clean worktree at {commit}"
+            )));
+        };
+        self.ask_green(&top.to_string_lossy())
     }
 
     fn build(&self, commit: &str) -> villa::Result<PathBuf> {
@@ -137,13 +156,7 @@ impl Host for RealHost<'_> {
     }
 
     fn hub(&self) -> Option<HubNow> {
-        let st = self.status()?;
-        let runtime = st.runtime?;
-        Some(HubNow {
-            commit: runtime.commit,
-            build_id: None,
-            busy: st.busy,
-        })
+        hub_from(self.status(), self.lock_free())
     }
 
     fn lock_free(&self) -> bool {
@@ -269,6 +282,47 @@ impl Host for RealHost<'_> {
     }
 }
 
+/// The running hub, from what its `status` said and whether its lock stands free. The lock is the truth about a running
+/// hub: an older hub answers a `status` this build cannot read (another shape, no `runtime`), and that is still a hub
+/// that has to be stopped. Its commit is then unknown (empty) and no session is known to be busy.
+pub fn hub_from(status: Option<HubStatus>, lock_free: bool) -> Option<HubNow> {
+    if lock_free {
+        return None;
+    }
+    let (commit, busy) = match status {
+        Some(st) => (st.runtime.map(|r| r.commit).unwrap_or_default(), st.busy),
+        None => (String::new(), Vec::new()),
+    };
+    Some(HubNow {
+        commit,
+        build_id: None,
+        busy,
+    })
+}
+
+/// The worktree that holds exactly COMMIT, found from CWD: CWD's repository top, when its HEAD is COMMIT and no file
+/// differs from it. A hub older than the by-commit answer of `jobs green` freezes a worktree only, and a worktree
+/// that holds exactly the commit says the same thing about it.
+pub fn clean_worktree_at(cwd: &Path, commit: &str) -> Option<PathBuf> {
+    let git = |args: &[&str]| {
+        crate::git_actions::run::git(
+            cwd,
+            crate::git_actions::run::As::Reader,
+            args,
+            None,
+            Some(crate::git_actions::run::LOCAL),
+            None,
+        )
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+    };
+    let top = git(&["rev-parse", "--show-toplevel"])?;
+    let wanted = git(&["rev-parse", "--verify", &format!("{commit}^{{commit}}")])?;
+    let head = git(&["rev-parse", "HEAD"])?;
+    let changed = git(&["status", "--porcelain"])?;
+    (wanted == head && changed.is_empty()).then(|| PathBuf::from(top))
+}
+
 /// `update`: the exit code.
 pub fn run(env: &Env, args: &Args) -> i32 {
     let layout = Layout::new(&paths::data_dir(env));
@@ -299,3 +353,6 @@ pub fn run(env: &Env, args: &Args) -> i32 {
     }
     end.code()
 }
+
+#[cfg(test)]
+mod tests;
