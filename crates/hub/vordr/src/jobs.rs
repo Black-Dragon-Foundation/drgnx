@@ -76,7 +76,9 @@ const STAGE_ONLY: &[&str] = &[
     "wall-min",
     "tools",
 ];
-const ARTIFACT_ONLY: &[&str] = &["kind", "keep", "retain", "path"];
+const ARTIFACT_ONLY: &[&str] = &[
+    "kind", "keep", "retain", "path", "pins", "config", "tree", "refresh", "pinned",
+];
 const TOOLCHAIN: &[&str] = &["image", "env"];
 const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib"];
 const EXPECT: &[&str] = &["min-ran", "max-skipped"];
@@ -530,6 +532,11 @@ fn entry(
                     | "kind"
                     | "keep"
                     | "retain"
+                    | "pins"
+                    | "config"
+                    | "tree"
+                    | "refresh"
+                    | "pinned"
             )
         })
         .collect();
@@ -540,7 +547,7 @@ fn entry(
         return None;
     };
     let name = name.to_string();
-    // reserved values: flaky other than hold, recheck other than 0, kind fetch, a parser ktap, os macos
+    // reserved values: flaky other than hold, recheck other than 0, a parser ktap, os macos
     if let Some(v) = t.get("flaky").and_then(str_of)
         && v == "hold"
     {
@@ -556,18 +563,17 @@ fn entry(
     let kind = t.get("kind").and_then(str_of).map(String::from);
     if let Some(k) = &kind {
         match k.as_str() {
-            "command" | "image" => {}
-            "fetch" => cx.err(line_of("kind", t), format!("`kind = \"fetch\"` {LATER}")),
+            "command" | "image" | "fetch" => {}
             other => cx.err(
                 line_of("kind", t),
-                format!("unknown artifact kind `{other}` (command or image)"),
+                format!("unknown artifact kind `{other}` (command, image or fetch)"),
             ),
         }
     }
     if artifact && kind.is_none() {
         cx.err(
             span.clone(),
-            format!("the artifact `{name}` needs a `kind` (command or image)"),
+            format!("the artifact `{name}` needs a `kind` (command, image or fetch)"),
         );
     }
     let parser = t.get("parser").and_then(str_of).map(String::from);
@@ -707,15 +713,16 @@ fn entry(
         split: t.get("split").and_then(str_of).map(String::from),
         parser,
         select,
-        hosts: vec![],
-        pins: vec![],
-        config: vec![],
-        tree: vec![],
-        refresh: None,
-        pinned: None,
+        hosts: list(cx, "hosts"),
+        pins: list(cx, "pins"),
+        config: list(cx, "config"),
+        tree: list(cx, "tree"),
+        refresh: t.get("refresh").and_then(str_of).map(String::from),
+        pinned: t.get("pinned").and_then(str_of).map(String::from),
         raw: like_canon(cx, t),
         line: cx.line(span),
     };
+    networked_checks(cx, t, &e, artifact);
     if e.host && e.toolchain.is_some() {
         cx.err(
             line_of("host", t),
@@ -739,6 +746,82 @@ fn entry(
         );
     }
     Some(e)
+}
+
+/// The rules of the network: `hosts` is for a stage and a fetch artifact; the fetch fields are for a fetch artifact; a
+/// networked entry (hosts, or a fetch) holds no key, is not `host = true` and takes no `features`; a fetch has `hosts`
+/// unless its preset is `files`; a data fetch that no pin fixes needs a `refresh`.
+fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
+    let line_of = |k: &str| t.get_key_value(k).and_then(|(key, _)| key.span());
+    let fetch = e.kind.as_deref() == Some("fetch");
+    if artifact && !fetch && t.get("hosts").is_some() {
+        cx.err(
+            line_of("hosts"),
+            "only a stage or a fetch artifact may declare `hosts`",
+        );
+    }
+    for k in ["pins", "config", "tree", "refresh", "pinned"] {
+        if !fetch && t.get(k).is_some() {
+            cx.err(line_of(k), format!("only a fetch artifact has `{k}`"));
+        }
+    }
+    if let Some(v) = &e.pinned
+        && v != "none"
+    {
+        cx.err(
+            line_of("pinned"),
+            format!("`pinned` is \"none\" (no pin fixes the data), not `{v}`"),
+        );
+    }
+    if let Some(r) = &e.refresh
+        && let Err(why) = forseti::period_of(r)
+    {
+        cx.err(line_of("refresh"), why.to_string());
+    }
+    if e.pinned.as_deref() == Some("none") && e.refresh.is_none() {
+        cx.err(
+            line_of("pinned"),
+            "`pinned = \"none\"` needs a `refresh` (`24h`, `7d`): what no pin fixes is fetched again each period",
+        );
+    }
+    if fetch && e.hosts.is_empty() && e.preset.as_deref() != Some("files") {
+        cx.err(
+            line_of("kind"),
+            "a fetch artifact needs `hosts` (the network it gets), unless its preset is `files`",
+        );
+    }
+    if e.hosts.is_empty() && !fetch {
+        return;
+    }
+    if e.host {
+        cx.err(
+            line_of("host"),
+            "a networked entry runs in a container: `host = true` is refused",
+        );
+    }
+    if t.get("features").is_some() {
+        cx.err(
+            line_of("features"),
+            "a networked entry takes no `features` (a device or a service of the host)",
+        );
+    }
+    for k in ["run", "steps", "dir", "env"] {
+        if let Some(v) = t.get(k) {
+            let mut all = vec![];
+            collect_strings(v, &mut all);
+            if let Some(tbl) = v.as_table_like() {
+                for (_, x) in tbl.iter() {
+                    collect_strings(x, &mut all);
+                }
+            }
+            if all.iter().any(|s| s.contains("{key:")) {
+                cx.err(
+                    line_of(k),
+                    format!("a networked entry holds no key: `{{key:NAME}}` in `{k}` is refused"),
+                );
+            }
+        }
+    }
 }
 
 fn collect_strings(item: &Item, out: &mut Vec<String>) {
@@ -765,23 +848,34 @@ fn uses_of(cx: &mut Cx, item: &Item) -> Vec<Use> {
     };
     let mut out = vec![];
     for v in arr.iter() {
-        let (artifact, how) = match v {
-            Value::String(s) => (Some(s.value().as_str()), Some("ro")),
+        let (artifact, how, at) = match v {
+            Value::String(s) => (Some(s.value().as_str()), Some("ro"), None),
             Value::InlineTable(t) => (
                 t.get("artifact").and_then(|a| a.as_str()),
                 Some(t.get("use").and_then(|a| a.as_str()).unwrap_or("ro")),
+                t.get("at").and_then(|a| a.as_str()),
             ),
-            _ => (None, None),
+            _ => (None, None, None),
         };
+        if let Some(at) = at
+            && (at.is_empty()
+                || at.starts_with('/')
+                || at.split('/').any(|s| s.is_empty() || s == ".."))
+        {
+            cx.err(
+                v.span(),
+                format!("`at` is a relative path under the job's tree, not `{at}`"),
+            );
+        }
         match (artifact, how) {
-            (Some(a), Some(h @ ("ro" | "seed" | "image" | "toolchain"))) => out.push(Use {
+            (Some(a), Some(h @ ("ro" | "seed" | "image" | "toolchain" | "cow"))) => out.push(Use {
                 artifact: a.to_string(),
                 how: h.to_string(),
-                at: None,
+                at: at.map(String::from),
             }),
             (Some(_), Some(h)) => cx.err(
                 v.span(),
-                format!("`use` is ro, seed, image or toolchain, not `{h}`"),
+                format!("`use` is ro, seed, image, toolchain or cow, not `{h}`"),
             ),
             _ => cx.err(v.span(), "a use is { artifact = \"NAME\", use = \"ro\" }"),
         }

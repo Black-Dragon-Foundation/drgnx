@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::cachekey::Feed;
 
 /// The key scheme, fed first: a new scheme never meets an old key.
-pub const SCHEMA: &str = "artifact/3";
+pub const SCHEMA: &str = "artifact/4";
 
 /// The fields that place, size or explain a job and never change what it builds: dropped at every table level before
 /// the entry is fed. Everything else is in the key.
@@ -105,6 +105,12 @@ pub const FIELDS: &[&str] = &[
     "image-digest",
     "path",
     "tmp",
+    "hosts",
+    "pins",
+    "config",
+    "tree",
+    "refresh",
+    "pinned",
 ];
 
 /// An artifact's key: 64 hex digits.
@@ -198,13 +204,33 @@ pub struct KeyInputs {
 }
 
 /// The seconds in REFRESH (`30m`, `24h`, `7d`: digits and one of `s`, `m`, `h`, `d`), never 0.
-pub fn period_of(_refresh: &str) -> villa::Result<u64> {
-    Ok(0)
+pub fn period_of(refresh: &str) -> villa::Result<u64> {
+    let bad = || {
+        villa::Error::invalid(format!(
+            "refresh {refresh:?} is not a period: digits and one of s, m, h, d (`24h`, `7d`), more than 0"
+        ))
+    };
+    let unit = refresh.chars().last().ok_or_else(bad)?;
+    let digits = &refresh[..refresh.len() - unit.len_utf8()];
+    let unit = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3_600,
+        'd' => 86_400,
+        _ => return Err(bad()),
+    };
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(bad());
+    }
+    match digits.parse::<u64>().ok().and_then(|n| n.checked_mul(unit)) {
+        Some(secs) if secs > 0 => Ok(secs),
+        _ => Err(bad()),
+    }
 }
 
 /// `floor(NOW / period)` for REFRESH, NOW in seconds since the epoch (UTC): the number a refreshing entry's key holds.
-pub fn period_index(_refresh: &str, _now: u64) -> villa::Result<u64> {
-    Ok(0)
+pub fn period_index(refresh: &str, now: u64) -> villa::Result<u64> {
+    Ok(now / period_of(refresh)?)
 }
 
 fn pairs(f: &mut Feed, v: &[(String, String)]) {
