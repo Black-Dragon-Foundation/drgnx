@@ -50,7 +50,22 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   It claims a task with `claim_task` (a card, like any change to a task it did not make) unless a task of the same
   wave that is claimed or dispatched owns a path it owns.
 - A bridge started with `--tier core|process|full` serves fewer or more tools (`process` is the default): `core` is
-  the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop.
+  the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop, and
+  `full` adds the debugger's six tools (`debug_read`, `debug_probe`, `debug_fork`, `debug_live`, `debug_hypothesis`,
+  `debug_fix`) and the two record-conflict tools. A debugger call goes through the matrix as the agent's `ext:` id: a
+  read is as the matrix says for its role, a probe, a fork or a live step is an Ask at most (a card). The debugger's
+  tools follow the same rule as a hub session's: a `full` bridge gets them only when its project has something to debug
+  (a `.vscode/launch.json` in its folder or a folder above, a live debug session or a recorded run). If the project
+  begins to debug while the bridge is connected, the hub adds them and tells the client (`tools/list_changed`). A client
+  that does not read that message gets them when its bridge connects again. The conflict tools need no condition.
+- Some tools of the agents drgnx runs stay theirs, each for a reason: the job tools (`job_start` and the other three: a
+  job ends the agent's turn and wakes the session with its result, and runs in the session's own worktree; an outside
+  agent has its shell and `ratatoskr jobs`), `report_submit` (it ends a job's task: report with `report_edit` and
+  `report_test`), `procedure_get` (the rule pack of a job), `extensions_suggest` (its card goes when the suggesting
+  session ends), `huddle_reply` and `comment_reply` (the hub can tell a huddle or a comment only to a session it
+  runs), the manager tools and the pair tools (they work through a hub session's children and its editor port).
+  A list in `norn::tools::HUB_ONLY_TOOLS` names them, and a test keeps a hub session's list equal to an outside
+  agent's `full` list plus these.
 - It never changes a setting by itself. Its `settings_change` makes a card ("ext:claude:… asks to set fill-column to
   100") with the setting, the old and new value, the scope and its reason; nothing changes until you answer with
   `ratatoskr card settle CARD once` (the change goes to the editor as the agent's, which you can undo) or `refuse`.

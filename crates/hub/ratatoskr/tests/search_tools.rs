@@ -717,7 +717,7 @@ fn a_names_list_and_a_name_are_refused_together() {
 /// The tools a search socket lists, by name.
 /// A session's search tools; `index_list` and `index_status` read the index's state (§11A: agents see it, the user
 /// changes it); `commits` and `commit` ask the history (§11B).
-const TOOLS: [&str; 9] = [
+const TOOLS: [&str; 13] = [
     "commit",
     "commits",
     "find_usages",
@@ -725,8 +725,12 @@ const TOOLS: [&str; 9] = [
     "index_status",
     "outline",
     "repo_map",
+    "scope_bases",
     "search",
+    "searches",
+    "symbol_at",
     "symbols",
+    "why",
 ];
 
 /// Pattern C. A session's search socket serves the three tools; their text answers; refusals are tool errors.
@@ -858,6 +862,158 @@ fn the_session_socket_serves_symbols_and_outline() {
     }
     client.cancel().await.unwrap();
 })
+}
+
+/// Pattern C (Task 36 Wave B). The tools a session's socket got in Wave B answer through the real hub: `why`,
+/// `symbol_at`, `scope_bases`, `searches`, `find_usages` with a glob, and `search` with globs.
+#[test]
+fn the_wave_b_tools_answer_through_the_hub() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new();
+        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
+        let (proj, _wt) = project(&root, "proj");
+        let (_hub, mut c) = ready(&root);
+        let a = call(
+            &mut c,
+            1,
+            "mcp/session",
+            json!({"agent": "s-b", "cwd": proj, "owner": std::process::id()}),
+        );
+        let sock = PathBuf::from(a["result"]["socket"].as_str().unwrap_or_else(|| panic!("{a}")));
+        let stream = tokio::net::UnixStream::connect(sock.with_file_name("search.sock"))
+            .await
+            .unwrap();
+        let (r, w) = stream.into_split();
+        let client = mcp_on!(r, w);
+        let ask = |tool: &'static str, a: Value| {
+            let client = &client;
+            async move {
+                let r = client
+                    .call_tool(CallToolRequestParams::new(tool).with_arguments(args(a)))
+                    .await
+                    .unwrap();
+                (r.is_error == Some(true), text_of(&r))
+            }
+        };
+        let (err, t) = ask("why", json!({"path": "src/widget.rs"})).await;
+        assert!(!err && t.starts_with("src/widget.rs: indexed"), "{t}");
+        let (err, t) = ask("symbol_at", json!({"file": "src/widget.rs", "line": 3})).await;
+        assert!(!err && t == "src/widget.rs:3: make_widget\n", "{t}");
+        let (err, t) = ask("scope_bases", json!({})).await;
+        assert!(!err && t.starts_with("branch: "), "{t}");
+        let (err, t) = ask("searches", json!({})).await;
+        assert!(!err && t == "no recent searches\n", "{t}");
+        let (err, t) = ask("searches", json!({"kind": "saved"})).await;
+        assert!(!err && t == "no saved searches\n", "{t}");
+        // a glob narrows the usages to the tests' files
+        let (err, t) = ask(
+            "find_usages",
+            json!({"name": "make_widget", "include": ["tests/"]}),
+        )
+        .await;
+        assert!(!err, "{t}");
+        assert!(t.contains("tests/widget_test.rs"), "{t}");
+        assert!(!t.contains("src/user.rs"), "{t}");
+        // include and exclude on the exact group
+        let (err, t) = ask(
+            "search",
+            json!({"query": "make_widget", "mode": "text", "include": ["src/"], "exclude": ["src/user.rs"]}),
+        )
+        .await;
+        assert!(!err && t.contains("src/widget.rs:"), "{t}");
+        assert!(!t.contains("src/user.rs") && !t.contains("tests/"), "{t}");
+        client.cancel().await.unwrap();
+    })
+}
+
+/// Pattern C (Task 36 Wave B). `search/query` in a worktree takes a git scope: `changed` is the worktree's new file and
+/// nothing else, with and without a glob that keeps it; a glob that does not keep it leaves nothing; the ranked hits
+/// are narrowed as well.
+#[test]
+fn a_git_scope_narrows_a_worktree_query() {
+    let root = Root::new();
+    let (_proj, wt) = project(&root, "proj");
+    let (_hub, mut c) = ready(&root);
+    let mut id = 10;
+    let paths = |a: &Value| -> Vec<String> {
+        // an empty exact group is left out of the answer
+        a["result"]["exact"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .map(|h| h["path"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let a = skuld::wait_until(
+        "the worktree's new file is searched",
+        FAILED_AFTER.as_secs(),
+        || {
+            id += 1;
+            let a = call(
+                &mut c,
+                id,
+                "search/query",
+                json!({"root": wt, "text": "make_widget", "mode": "text", "git_scope": "changed"}),
+            );
+            a["result"]["exact"]
+                .as_array()
+                .is_some_and(|x| !x.is_empty())
+                .then_some(a)
+        },
+    );
+    assert_eq!(paths(&a), ["src/branch.rs"], "{a}");
+    let kept = call(
+        &mut c,
+        2,
+        "search/query",
+        json!({"root": wt, "text": "make_widget", "mode": "text", "git_scope": "changed", "include": ["src/"]}),
+    );
+    assert_eq!(paths(&kept), ["src/branch.rs"], "{kept}");
+    let none = call(
+        &mut c,
+        3,
+        "search/query",
+        json!({"root": wt, "text": "make_widget", "mode": "text", "git_scope": "changed", "exclude": ["src/"]}),
+    );
+    assert_eq!(paths(&none), Vec::<String>::new(), "{none}");
+    // without a scope the files of the base answer as well
+    let all = call(
+        &mut c,
+        4,
+        "search/query",
+        json!({"root": wt, "text": "make_widget", "mode": "text"}),
+    );
+    assert!(paths(&all).len() > 1, "{all}");
+    // the ranked hits: a keyword hit of a file outside the scope is left out
+    let ranked = call(
+        &mut c,
+        5,
+        "search/query",
+        json!({"root": wt, "text": "branch_only", "git_scope": "changed", "exclude": ["src/branch.rs"]}),
+    );
+    let hits = ranked["result"]["hits"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{ranked}"));
+    assert!(
+        hits.iter().all(|h| h["path"] != "src/branch.rs"),
+        "{ranked}"
+    );
+    // a base that is no branch is the caller's error
+    let bad = call(
+        &mut c,
+        6,
+        "search/query",
+        json!({"root": wt, "text": "x", "git_scope": "branch", "git_base": "no-such-branch"}),
+    );
+    assert_eq!(bad["error"]["code"], "invalid-params", "{bad}");
+    assert_eq!(bad["error"]["path"], "git_base", "{bad}");
+    let stray = call(
+        &mut c,
+        7,
+        "search/query",
+        json!({"root": wt, "text": "x", "git_base": "main"}),
+    );
+    assert_eq!(stray["error"]["path"], "git_base", "{stray}");
 }
 
 /// Pattern C. `ratatoskr search mcp ROOT` on stdio serves the same tools and answers as the socket does.

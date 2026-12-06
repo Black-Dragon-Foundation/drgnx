@@ -774,6 +774,21 @@ pub async fn gate(
     amount: Option<f64>,
     facts: &Facts,
 ) -> villa::Result<()> {
+    let base = ActionCtx::of_session(&f.runs().scopes(), manager);
+    gate_in(f, manager, who, base, a, amount, facts).await
+}
+
+/// [`gate`] where the caller's own context is BASE (an outside agent's, from `crate::outside::who_for`: its project,
+/// its session `ext:…`), not the one the runs' scopes give a session.
+pub async fn gate_in(
+    f: &dyn Host,
+    manager: &str,
+    who: &Who,
+    base: ActionCtx,
+    a: Action,
+    amount: Option<f64>,
+    facts: &Facts,
+) -> villa::Result<()> {
     f.matrix().refresh(f);
     let key = (manager.to_owned(), format!("{} {}", a.id(), json!(facts)));
     let waiting = f.manager().st().pending.get(&key).copied();
@@ -790,7 +805,7 @@ pub async fn gate(
             let ctx = ActionCtx {
                 amount,
                 facts: facts.clone(),
-                ..ActionCtx::of_session(&f.runs().scopes(), manager)
+                ..base
             };
             f.matrix()
                 .decide(f.settings(), f.writer(), who.clone(), a, ctx)

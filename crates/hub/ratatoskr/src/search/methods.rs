@@ -599,6 +599,35 @@ impl Hub {
             .ok_or_else(|| internal("search is not set up in this hub (no folders yet)"))
     }
 
+    /// `search/symbol-at`.
+    pub(crate) async fn symbol_at(&self, a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
+        symbol_at(&self.parsers().current(), a).await
+    }
+
+    /// `search/recent`: ROOT's recent searches, newest first.
+    pub(crate) fn recent(&self, r: &w::RootParams) -> Result<w::RecentAnswer, Error> {
+        Ok(w::RecentAnswer {
+            recent: self
+                .saved()?
+                .recent(Path::new(r.root.as_str()), crate::clock::now()),
+        })
+    }
+
+    /// `search/saved/list`: ROOT's saved searches, then the project's.
+    pub(crate) fn saved_list(&self, r: &w::RootParams) -> Result<w::SavedList, Error> {
+        let (saved, problems) = self.saved()?.list(Path::new(r.root.as_str()));
+        Ok(w::SavedList { saved, problems })
+    }
+
+    /// `search/scope-bases`: the Branch scope's menu of ROOT.
+    pub(crate) async fn scope_bases(&self, r: &w::RootParams) -> Result<w::ScopeBases, Error> {
+        let root = PathBuf::from(r.root.as_str());
+        crate::clock::blocking(move || scope::bases(&root))
+            .await
+            .map_err(internal)?
+            .map_err(|e| error(ErrorCode::InvalidParams, e.to_string(), Some("root")))
+    }
+
     /// The hub's parser set holder; a text-only one while search is not set up (nothing then parses).
     pub fn parsers(&self) -> Arc<hrafn::chunk::Parsers> {
         match self.dirs.get() {
@@ -975,6 +1004,7 @@ impl Hub {
     /// whole answer (a seeding worktree's is not).
     pub async fn query(&self, front: &Front, q: &w::QueryParams) -> Result<w::QueryAnswer, Error> {
         let mode = q.mode.unwrap_or_default();
+        let narrow = Arc::new(narrow_of(q).await?);
         let (p, of) = self
             .view_of(front, Path::new(q.root.as_str()), q.base == Some(true))
             .await?;
@@ -982,7 +1012,7 @@ impl Hub {
             mode,
             w::QueryMode::Text | w::QueryMode::Regex | w::QueryMode::Pattern
         ) {
-            let ex = self.exact_group(front, &p, &of, q, mode).await?;
+            let ex = self.exact_group(front, &p, &of, q, mode, &narrow).await?;
             let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
             let a = hrafn::Answer {
                 hits: Vec::new(),
@@ -994,11 +1024,21 @@ impl Hub {
             put_exact(&mut out, ex, &of);
             return Ok(out);
         }
-        let mut out = self.ranked(front, q, &p, &of).await?;
+        let mut out = if !narrow.is_empty() {
+            // the top 100 of the fused list, then the files in scope, then the k asked for
+            let mut wide = q.clone();
+            wide.k = Some(100);
+            let mut o = self.ranked(front, &wide, &p, &of).await?;
+            o.hits.retain(|h| narrow.allows(&h.path));
+            o.hits.truncate(q.k.unwrap_or(10).clamp(1, 100) as usize);
+            o
+        } else {
+            self.ranked(front, q, &p, &of).await?
+        };
         if mode == w::QueryMode::Meaning {
             out.epoch = p.store().epoch().await.map_err(internal)?;
         } else {
-            let ex = self.exact_group(front, &p, &of, q, mode).await?;
+            let ex = self.exact_group(front, &p, &of, q, mode, &narrow).await?;
             put_exact(&mut out, ex, &of);
         }
         Ok(out)
@@ -1015,6 +1055,7 @@ impl Hub {
         of: &ViewOf,
         q: &w::QueryParams,
         mode: w::QueryMode,
+        cut: &Arc<hrafn::files::PathGlobs>,
     ) -> Result<hrafn::exact::ExactAnswer, Error> {
         use hrafn::exact::{Case, ExactError, ExactQuery};
         let text = q.text.as_str().to_string();
@@ -1029,6 +1070,7 @@ impl Hub {
             multiline: mode == w::QueryMode::Regex && text.contains("\\n"),
             include_ignored: q.include_ignored == Some(true),
             caller: hrafn::files::Caller::Agent,
+            paths: (!cut.is_empty()).then(|| Arc::clone(cut)),
             pattern: text.clone(),
             ..ExactQuery::default()
         };
@@ -1616,6 +1658,13 @@ impl Hub {
             },
         };
         let page = a.k.unwrap_or(20) as usize;
+        let globs = path_globs(a.include.as_deref(), a.exclude.as_deref())?;
+        // a glob cuts the list after it is read: the places are read in full (the most the index answers), then paged
+        let read = if globs.is_empty() {
+            from + page + 1
+        } else {
+            USAGES_READ_ALL
+        };
         let mut next = None;
         let mut groups = Vec::new();
         for name in asked {
@@ -1624,10 +1673,11 @@ impl Hub {
                 of.view,
                 &name,
                 a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
-                from + page + 1,
+                read,
             )
             .await
             .map_err(symbols_error)?;
+            u.usages.retain(|x| globs.allows(&x.path));
             if one {
                 let rest: Vec<_> = u.usages.drain(..).skip(from).collect();
                 if rest.len() > page {
@@ -2366,6 +2416,77 @@ async fn symbol_at(
     Ok(w::SymbolAt { name })
 }
 
+/// How many places `search/usages` reads of a name when a glob cuts the list.
+const USAGES_READ_ALL: usize = 5_000;
+
+/// The globs of a question (`include` and `exclude`): at most 20 each, 1 to 200 characters, no NUL.
+fn path_globs(
+    include: Option<&[String]>,
+    exclude: Option<&[String]>,
+) -> Result<hrafn::files::PathGlobs, Error> {
+    for (name, list) in [("include", include), ("exclude", exclude)] {
+        let list = list.unwrap_or_default();
+        if list.len() > 20
+            || list
+                .iter()
+                .any(|g| g.trim().is_empty() || g.chars().count() > 200 || g.contains('\0'))
+        {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                "at most 20 globs of 1 to 200 characters",
+                Some(name),
+            ));
+        }
+    }
+    Ok(hrafn::files::PathGlobs::new(
+        include.unwrap_or_default(),
+        exclude.unwrap_or_default(),
+    ))
+}
+
+/// What narrows a query's files: its globs, and the files of its git scope (relative to the root). The exact group
+/// reads only the files that stay (`ExactQuery::paths`), and the ranked hits are cut to them.
+async fn narrow_of(q: &w::QueryParams) -> Result<hrafn::files::PathGlobs, Error> {
+    let globs = path_globs(q.include.as_deref(), q.exclude.as_deref())?;
+    if q.git_base.is_some() && q.git_scope != Some(w::GitScopeKind::Branch) {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "a base goes with `git_scope: branch`",
+            Some("git_base"),
+        ));
+    }
+    let Some(kind) = q.git_scope else {
+        return Ok(globs);
+    };
+    let root = PathBuf::from(q.root.as_str());
+    let scope_kind = match kind {
+        w::GitScopeKind::Changed => w::ScopeKind::Changed,
+        w::GitScopeKind::Staged => w::ScopeKind::Staged,
+        w::GitScopeKind::Branch => w::ScopeKind::Branch,
+    };
+    let (at, base) = (root.clone(), q.git_base.clone());
+    let list = crate::clock::blocking(move || scope::files(&at, scope_kind, base.as_deref()))
+        .await
+        .map_err(internal)?
+        .map_err(|e| {
+            let path = match &e {
+                scope::ScopeError::NeedsBase(_) => "git_base",
+                _ if kind == w::GitScopeKind::Branch && q.git_base.is_some() => "git_base",
+                _ => "git_scope",
+            };
+            error(ErrorCode::InvalidParams, e.to_string(), Some(path))
+        })?;
+    // git names files under its canonical top level
+    let real = root.canonicalize().unwrap_or(root);
+    Ok(globs.only(
+        list.files
+            .iter()
+            .filter_map(|f| f.strip_prefix(&real).ok())
+            .map(|r| r.to_string_lossy().into_owned())
+            .collect(),
+    ))
+}
+
 /// A saved search's name: 1 to 200 characters, one line.
 fn saved_name(name: &str) -> Result<(), Error> {
     let n = name.chars().count();
@@ -2402,9 +2523,7 @@ pub async fn serve(
         }
         Params::SearchModelDownload(d) => hub.model_download(front, d).await.map(|s| json!(s)),
         Params::SearchModelImport(i) => hub.model_import(front, i).await.map(|s| json!(s)),
-        Params::SearchSymbolAt(a) => symbol_at(&hub.parsers().current(), a)
-            .await
-            .map(|s| json!(s)),
+        Params::SearchSymbolAt(a) => hub.symbol_at(a).await.map(|s| json!(s)),
         Params::SearchSymbols(a) => hub.symbols(front, a).await.map(|s| json!(s)),
         Params::SearchOutline(a) => hub.outline(front, a).await.map(|o| json!(o)),
         Params::SearchWhy(a) => hub.why(front, a).await.map(|o| json!(o)),
@@ -2412,15 +2531,8 @@ pub async fn serve(
         Params::SearchUsages(a) => hub.usages(front, a).await.map(|u| json!(u)),
         Params::SearchCommits(a) => hub.commits(front, a).await.map(|c| json!(c)),
         Params::SearchCommit(a) => hub.commit(front, a).await.map(|c| json!(c)),
-        Params::SearchRecent(r) => hub.saved().map(|s| {
-            json!(w::RecentAnswer {
-                recent: s.recent(Path::new(r.root.as_str()), crate::clock::now()),
-            })
-        }),
-        Params::SearchSavedList(r) => hub.saved().map(|s| {
-            let (saved, problems) = s.list(Path::new(r.root.as_str()));
-            json!(w::SavedList { saved, problems })
-        }),
+        Params::SearchRecent(r) => hub.recent(&r).map(|a| json!(a)),
+        Params::SearchSavedList(r) => hub.saved_list(&r).map(|a| json!(a)),
         Params::SearchSavedPut(p) => saved_name(&p.name).and_then(|()| {
             hub.saved()?
                 .put(
@@ -2448,16 +2560,7 @@ pub async fn serve(
                 Err(e) => Err(e),
             }
         }
-        Params::SearchScopeBases(r) => {
-            let root = PathBuf::from(r.root.as_str());
-            crate::clock::blocking(move || scope::bases(&root))
-                .await
-                .map_err(internal)
-                .and_then(|b| {
-                    b.map(|b| json!(b))
-                        .map_err(|e| error(ErrorCode::InvalidParams, e.to_string(), Some("root")))
-                })
-        }
+        Params::SearchScopeBases(r) => hub.scope_bases(&r).await.map(|b| json!(b)),
         Params::SearchExport(p) => hub.export(front, p).await.map(|a| json!(a)),
         Params::SearchImport(p) => hub.import(front, p).await.map(|a| json!(a)),
         Params::SearchTyping(_) => {

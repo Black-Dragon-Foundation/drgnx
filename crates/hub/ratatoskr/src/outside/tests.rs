@@ -2013,3 +2013,135 @@ fn a_declined_card_changes_nothing() {
         assert_eq!(told, 1);
     })
 }
+
+/// A bound outside agent reaches the debugger through the hub as its `ext:` id: a read passes the matrix, a probe is
+/// at most an ask (a card, never a pass), and an id no bridge holds is refused with the not-bound text.
+#[test]
+fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        w.bind("claude", &w.root, "worker").await;
+        let a = w.attach(&w.root).await;
+        let id = a.who.id().unwrap().to_owned();
+        let read =
+            w.f.tool_hub
+                .debug(&id, "debug_read", json!({"what": "sessions"}))
+                .await
+                .unwrap_or_else(|e| panic!("a bound agent's read was refused: {e}"));
+        assert_eq!(read, json!({"sessions": []}).to_string());
+        let probe =
+            w.f.tool_hub
+                .debug(
+                    &id,
+                    "debug_probe",
+                    json!({"root": w.root, "op": "probe", "path": "a.rs", "line": 1, "expr": "x"}),
+                )
+                .await
+                .unwrap_err();
+        assert!(probe.contains("needs the user's yes"), "{probe}");
+        let gone =
+            w.f.tool_hub
+                .debug(
+                    "ext:claude:1-abcdef",
+                    "debug_read",
+                    json!({"what": "sessions"}),
+                )
+                .await
+                .unwrap_err();
+        assert!(gone.contains(NOT_BOUND), "{gone}");
+    })
+}
+
+/// The record-conflict tools name an `ext:` id the hub holds no bridge for: refused with the not-bound text, never read
+/// as a session the hub does not know (which would give it an empty scope).
+#[test]
+fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world();
+        // the records' door the conflict tools go through (the hub opens it at start)
+        let host: Arc<dyn stjorn::host::Host> = w.f.clone();
+        stjorn::records::install_tool(&host);
+        w.bind("claude", &w.root, "worker").await;
+        let a = w.attach(&w.root).await;
+        let id = a.who.id().unwrap().to_owned();
+        let own =
+            w.f.tool_hub
+                .proposal("record:none".into(), None, Some(id))
+                .await
+                .unwrap_err();
+        assert!(!own.contains(NOT_BOUND), "a bound agent: {own}");
+        let gone =
+            w.f.tool_hub
+                .proposal(
+                    "record:none".into(),
+                    None,
+                    Some("ext:claude:1-abcdef".into()),
+                )
+                .await
+                .unwrap_err();
+        assert!(gone.contains(NOT_BOUND), "{gone}");
+    })
+}
+
+/// The names in LIST.
+fn tool_names(list: &[Box<dyn mimir::Tool<norn::tools::Ctx>>]) -> Vec<String> {
+    list.iter().map(|t| t.name().to_owned()).collect()
+}
+
+/// A `full` bridge gets the debugger's tools only where its project has something to debug, the hub sessions' rule
+/// (the user, 2026-12-05: option (c)): none in a project without a launch configuration, all six once it has one. The
+/// conflict tools need no condition, and a `process` bridge never gets the debugger's.
+#[test]
+fn a_full_bridge_gets_the_debug_tools_only_where_there_is_something_to_debug() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        use norn::tools::{OUTSIDE_DEBUG_TOOLS, ToolTier};
+        let w = world();
+        w.bind("claude", &w.root, "worker").await;
+        let a = w.attach(&w.root).await;
+        let bare = tool_names(&w.f.mcp.outside_list_at(&a.who, ToolTier::Full));
+        assert!(bare.iter().any(|n| n == "record_conflict_read"), "{bare:?}");
+        for n in OUTSIDE_DEBUG_TOOLS {
+            assert!(!bare.iter().any(|b| b == n), "{n} with nothing to debug");
+        }
+        let vscode = w.root.join(".vscode");
+        std::fs::create_dir_all(&vscode).unwrap();
+        eitri::replace_file(&vscode.join("launch.json"), b"{\"configurations\": []}\n").unwrap();
+        let debugging = tool_names(&w.f.mcp.outside_list_at(&a.who, ToolTier::Full));
+        let process = tool_names(&w.f.mcp.outside_list_at(&a.who, ToolTier::Process));
+        for n in OUTSIDE_DEBUG_TOOLS {
+            assert!(
+                debugging.iter().any(|b| b == n),
+                "{n} missing under a launch configuration"
+            );
+            assert!(!process.iter().any(|b| b == n), "{n} at process");
+        }
+    })
+}
+
+/// When a connected `full` bridge's project begins to debug, the hub adds the debugger's tools to its live list (its
+/// client is told `tools/list_changed`), as it does for its own sessions; a `process` bridge's list stays as it was.
+#[test]
+fn a_live_full_bridge_gets_the_debug_tools_when_its_project_begins_to_debug() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        use norn::tools::{OUTSIDE_DEBUG_TOOLS, ToolTier};
+        let w = world();
+        w.bind("claude", &w.root, "worker").await;
+        let a = w.attach(&w.root).await;
+        let (_full_seat, full) = w.f.mcp.outside_watch(&a.who, ToolTier::Full);
+        let (_process_seat, process) = w.f.mcp.outside_watch(&a.who, ToolTier::Process);
+        let before = tool_names(&full.borrow());
+        assert!(!before.iter().any(|n| n == "debug_read"), "{before:?}");
+        let process_before = tool_names(&process.borrow());
+        w.f.mcp
+            .debug_seen(vec![w.root.to_string_lossy().into_owned()])
+            .await;
+        let after = tool_names(&full.borrow());
+        for n in OUTSIDE_DEBUG_TOOLS {
+            assert!(
+                after.iter().any(|b| b == n),
+                "{n} not added to the live bridge"
+            );
+        }
+        assert_eq!(tool_names(&process.borrow()), process_before);
+    })
+}

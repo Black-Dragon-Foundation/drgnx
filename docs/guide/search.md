@@ -5,12 +5,32 @@ indexes on the CPU unless you say so.
 
 ## Agents that work in a worktree
 
-An agent's search tools (`search`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`) answer for the
-project folder the
+An agent's search tools (`search`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`, `why`,
+`symbol_at`, `scope_bases`, `searches`) answer for the project folder the
 agent started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
 to get answers from the worktree: its uncommitted and branch changes over the base, and the last line says "worktree: N
 files differ from the base". Only a worktree that `git worktree list` names for the project is accepted; any other path
-is refused, so an agent cannot search another project.
+is refused, so an agent cannot search another project. With `base: true` the answer comes from the base (the main
+checkout's files) even in a worktree; `search`, `symbols`, `outline`, `repo_map` and `find_usages` take it.
+
+## Narrowing a search: globs and git scopes
+
+`search` takes `include` and `exclude`, lists of up to 20 globs. A glob without a `/` matches at any depth (`*.rs`), one
+with a trailing `/` is everything below that folder (`src/`), `*` stays in one folder level and `**` crosses them, and
+one string may hold several globs, comma-separated. A file stays when it matches an `include` (any file, when there is
+none) and no `exclude`. `find_usages` takes the same two lists for the files that use a name.
+
+`git_scope` keeps only the files git sees as `changed` (modified, added or untracked), `staged`, or changed on the
+`branch` since its merge base with `git_base` (the upstream, else `main`, else `master`). The `scope_bases` tool lists the
+current branch, its upstream and the recent branches. The globs and the git scope cut the exact modes (`text`, `regex`,
+`name`, `pattern`) before they read, so the answer is still complete for the files in scope. The ranked hits are the top
+100 of the fused list, cut to the files in scope, then to `k`. A `git_base` without `git_scope: branch`, and a base
+that is no branch, are refused on `git_base`.
+
+Four more read-only tools: `why` says which layer (built-in, repo, user) and which rule decide whether a file is indexed;
+`symbol_at` names the definition around a line of a file (read from disk, up to 2 MB); `scope_bases`, above; `searches`
+lists the searches you ran (`recent`) or saved (`kind: saved`, with the project's own) in the Search view. No tool saves,
+deletes or runs a replacement, and none pauses, stops or deletes an index: those stay yours.
 
 ## Symbols need the language grammars
 

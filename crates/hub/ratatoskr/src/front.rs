@@ -192,15 +192,19 @@ impl Front {
         let budgets = crate::budget::Budgets::default();
         gate.attach_budgets(budgets.clone());
         let tool_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> = norn::tools::tools().into();
-        // a bound outside agent's, one list per bridge tier (`mcp-bridge --tier`): `core`, `process`, `full`
+        // a bound outside agent's, one list per bridge tier (`mcp-bridge --tier`): `core`, `process`, `full`, and `full`
+        // with the debugger's tools (where its project has something to debug)
         let outside_lists = [
-            norn::tools::ToolTier::Core,
-            norn::tools::ToolTier::Process,
-            norn::tools::ToolTier::Full,
+            (norn::tools::ToolTier::Core, false),
+            (norn::tools::ToolTier::Process, false),
+            (norn::tools::ToolTier::Full, false),
+            (norn::tools::ToolTier::Full, true),
         ]
-        .map(|t| -> Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> {
-            norn::tools::outside_tools_for_tier(t).into()
-        });
+        .map(
+            |(t, debug)| -> Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> {
+                norn::tools::outside_tools_at(t, debug).into()
+            },
+        );
         // the one change bus: the store owners publish on it, the connections subscribe to it
         settings.publish_to(bus.clone());
         // what may change an answer is followed on it (`Signals::follow_answers`)

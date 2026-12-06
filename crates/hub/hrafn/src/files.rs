@@ -481,7 +481,7 @@ pub(crate) mod cli {
 
 /// A `drgnx-search-config` glob as tokens: `*` and `?` stay within one path component, `**/` is any number of
 /// directories, `**` anything; a glob without `/` matches at any depth, a trailing `/` means everything below.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tok {
     Lit(char),
     Star,
@@ -559,6 +559,7 @@ pub(crate) fn tok_match(toks: &[Tok], text: &[char]) -> bool {
 
 /// A compiled glob: a configuration glob (the depth rules above) or one taken as written (a `.gitignore` pattern,
 /// placed by its reader).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Glob(Vec<Tok>);
 
 impl Glob {
@@ -573,6 +574,53 @@ impl Glob {
     pub(crate) fn matches(&self, path: &str) -> bool {
         let text: Vec<char> = path.chars().collect();
         tok_match(&self.0, &text)
+    }
+}
+
+/// The globs a query narrows its files with: a path stays when it matches one of INCLUDE (any path when there is none)
+/// and none of EXCLUDE. Each string may hold several globs, comma-separated; a glob has the configuration's depth
+/// rules (no `/`: any depth; a trailing `/`: everything below). With [`PathGlobs::only`] a path must also be one of a
+/// fixed set of files (a git scope's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathGlobs {
+    include: Vec<Glob>,
+    exclude: Vec<Glob>,
+    files: Option<std::collections::HashSet<String>>,
+}
+
+impl PathGlobs {
+    pub fn new(include: &[String], exclude: &[String]) -> PathGlobs {
+        let globs = |list: &[String]| -> Vec<Glob> {
+            list.iter()
+                .flat_map(|s| s.split(','))
+                .map(str::trim)
+                .filter(|g| !g.is_empty())
+                .map(Glob::config)
+                .collect()
+        };
+        PathGlobs {
+            include: globs(include),
+            exclude: globs(exclude),
+            files: None,
+        }
+    }
+
+    /// These globs, and only the paths in FILES.
+    pub fn only(mut self, files: std::collections::HashSet<String>) -> PathGlobs {
+        self.files = Some(files);
+        self
+    }
+
+    /// Whether nothing narrows the paths (every path stays).
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty() && self.files.is_none()
+    }
+
+    /// Whether PATH (relative to the root, `/`-separated) stays.
+    pub fn allows(&self, path: &str) -> bool {
+        (self.include.is_empty() || self.include.iter().any(|g| g.matches(path)))
+            && !self.exclude.iter().any(|g| g.matches(path))
+            && self.files.as_ref().is_none_or(|f| f.contains(path))
     }
 }
 

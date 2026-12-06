@@ -80,6 +80,31 @@ pub struct QueryParams {
     /// `pattern`'s language, as a file's language is named (`rust`, `python`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// Only the files that match one of these globs (each string may hold several, comma-separated). A glob without
+    /// `/` matches at any depth; a trailing `/` means everything below. Applies to the exact group and the ranked hits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<String>>,
+    /// Never the files that match one of these globs (same form as `include`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<Vec<String>>,
+    /// Only the files of a git scope: the working tree's changes, the staged files or the branch's changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_scope: Option<GitScopeKind>,
+    /// `branch`'s base (none: the upstream, else `main`, else `master`). Only with `git_scope: branch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_base: Option<String>,
+}
+
+/// The git scopes `search/query` takes (the Search view's `changed`, `staged` and `branch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum GitScopeKind {
+    /// The working tree's modified, added and untracked files.
+    Changed,
+    /// The files whose index entry differs from HEAD.
+    Staged,
+    /// The files changed since the merge base of HEAD and the base, and the working tree's changes.
+    Branch,
 }
 
 /// One exact match.
@@ -1543,6 +1568,12 @@ pub struct UsagesParams {
     /// refused (`invalid-params`, `cursor`): ask again from the first page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Only the usages in files that match one of these globs (as `search/query`'s `include`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<String>>,
+    /// Never the usages in files that match one of these globs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<Vec<String>>,
 }
 
 /// One file's use of the name.

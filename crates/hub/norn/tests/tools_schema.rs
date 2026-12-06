@@ -146,6 +146,11 @@ const _: () = assert!(
 /// 20,853 bytes).
 const BUDGET_OUTSIDE: usize = 21_500;
 
+/// What the full tier's whole `tools/list` may weigh: the process tier's (at most 40,000) and the debugger's six
+/// (`BUDGET_DEBUG`) and the two record-conflict tools (under 1,000).  Set before its first measurement (Task 36): the
+/// gate prints the figure in the line `the full tier's list: N bytes`.
+const BUDGET_FULL: usize = 46_000;
+
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",
     "plan_read",
@@ -192,6 +197,19 @@ fn the_tool_list_fits_the_budget() {
         "the outside tools are {outside} bytes, over {BUDGET_OUTSIDE}"
     );
     assert!(bytes + outside <= 40_000, "a bound outside agent's list");
+    // the full tier: the process tier's list, the debugger's six and the two record-conflict tools
+    let full =
+        json!({"tools": listing(norn::tools::outside_tools_for_tier(norn::tools::ToolTier::Full))})
+            .to_string()
+            .len();
+    annall::cli_err(&format!(
+        "the full tier's list: {full} bytes (budget {BUDGET_FULL})"
+    ))
+    .unwrap();
+    assert!(
+        full <= BUDGET_FULL,
+        "the full tier's list is {full} bytes, over {BUDGET_FULL}"
+    );
     let debug = json!({"tools": listing(norn::tools::debug::tools())})
         .to_string()
         .len();
