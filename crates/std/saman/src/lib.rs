@@ -162,6 +162,37 @@ impl Handle {
             waiting: Mutex::new(None),
         }
     }
+
+    /// Every task of this pool with its async trace, as text: where each one waits (`ratatoskr debug stacks`). It may
+    /// never finish while a worker of the pool is blocked for over 250 ms (tokio's note), so the caller bounds it. The one
+    /// use of tokio's unstable task dump; builds without it (not Linux x86-64 or arm64, or no `--cfg tokio_unstable`) say
+    /// so in the text.
+    #[cfg(all(
+        tokio_unstable,
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub async fn task_dump(&self) -> String {
+        let dump = self.0.dump().await;
+        let mut out = String::new();
+        for task in dump.tasks().iter() {
+            out.push_str(&format!("task {}:\n{}\n\n", task.id(), task.trace()));
+        }
+        if out.is_empty() {
+            out.push_str("no task answered the dump\n");
+        }
+        out
+    }
+
+    /// See the build with the dump.
+    #[cfg(not(all(
+        tokio_unstable,
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    pub async fn task_dump(&self) -> String {
+        "task dump: not built in (Linux builds carry `--cfg tokio_unstable` from .cargo/config.toml, and a RUSTFLAGS in the environment replaces it)".into()
+    }
 }
 
 /// Whether SENT, the result of a send on a channel (`mpsc`, `oneshot`, `watch`), reached a receiver. A receiver that is

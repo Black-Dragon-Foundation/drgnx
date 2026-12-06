@@ -574,6 +574,13 @@ Fedora ships (the rustup jobs follow, as the same file names it), fix what the n
 a changed cargo layout like 1.100's), and land it as any change, through the checks. Never pin an older Fedora build
 or install Rust from elsewhere in that image to dodge it: the two would drift apart.
 
+Every Linux build carries `--cfg tokio_unstable` (`.cargo/config.toml`, `[target.'cfg(target_os = "linux")']`): the
+hub's task dump (`ratatoskr debug stacks`) needs tokio's `Handle::dump`, which is behind it, and `saman` is the only
+crate that uses it. The flag changes the compile of every crate, so the result cache's keys changed once when it came
+(one cold rebuild per machine). Do not set `RUSTFLAGS` in a workflow or a script: it replaces the config's flags, and the
+build then has no task dump (`task dump: not built in`). The musl runner bundle (`xtask/runner-bundle.sh`) is a Linux
+build and carries the flag too.
+
 The image also carries `gcc-c++` (`rust-packages.sh`): sattr's Luau host (mlua's `luau` feature) compiles the Luau VM from C++, and the extension API's tests cannot build without it.
 
 The MSRV job (1.95.0) and the fuzz nightly name their own pinned versions.

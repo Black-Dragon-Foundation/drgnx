@@ -1,2 +1,9 @@
 [alias]
 xtask = "run -p xtask --"
+
+# Linux builds carry tokio's unstable cfg, so `ratatoskr debug stacks` can dump the hub's tasks (tokio's `taskdump`
+# feature, on in `ratatoskr`'s Linux-only dependency table: docs/develop/hub.md, "Debug"). Nothing else reads the cfg:
+# no other unstable tokio API is used. macOS builds are unchanged. A `RUSTFLAGS` in the environment replaces this table;
+# the dump then says "task dump: not built in" and everything else builds as before.
+[target.'cfg(target_os = "linux")']
+rustflags = ["--cfg", "tokio_unstable"]

@@ -87,7 +87,8 @@ fn report(
 }
 
 /// The kernel's view of thread TID: its state, wait channel and syscall line (what a sync call waits in); Linux only.
-fn kernel(tid: i64) -> String {
+/// `ratatoskr debug stacks` reads every thread of the hub's through it.
+pub fn kernel(tid: i64) -> String {
     if !cfg!(target_os = "linux") {
         return "no kernel view off Linux".into();
     }

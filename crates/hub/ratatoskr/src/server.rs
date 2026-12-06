@@ -166,6 +166,16 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     let hardened = harden();
+    // `ratatoskr debug stacks`: the hub dumps its own state on SIGUSR2, from a thread that needs neither the runtime nor
+    // the socket (a hub that stops answering is why it exists); a hub without it still serves
+    match saman::Handle::current() {
+        Ok(handle) => {
+            if let Err(e) = crate::stacks::install(log_dir.clone(), handle) {
+                tracing::warn!("`debug stacks` is off: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("`debug stacks` is off: {e}"),
+    }
     let cap_path = paths::cap_path(&socket);
     let (listener, cap) = match bind(&socket, &cap_path) {
         Ok(x) => x,
@@ -245,6 +255,13 @@ pub async fn run(args: ServeArgs) -> Exit {
         bus,
     ));
     front.tool_hub.bind(&front);
+    // `debug stacks` reads the runners queue from here on (once the runner is open; a dump before says so)
+    {
+        let weak = Arc::downgrade(&front);
+        crate::stacks::set_queue(Arc::new(move || {
+            weak.upgrade().and_then(|f| f.core.exec.queue())
+        }));
+    }
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
     // live from now on (the gateway's port is added once it listens)
     front.browser_nevers.start();
@@ -938,7 +955,13 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                crate::stall::spawn("conn", conn::serve(stream, front.clone(), socket.clone()));
+                // the dump's counters (`debug stacks`): one more served until its connection ends
+                let serving = crate::stacks::accepted();
+                let served = conn::serve(stream, front.clone(), socket.clone());
+                crate::stall::spawn("conn", async move {
+                    let _serving = serving;
+                    served.await
+                });
             }
             Err(e) => {
                 tracing::warn!("accept failed: {e}");

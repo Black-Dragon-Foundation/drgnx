@@ -48,6 +48,8 @@ fn main() -> ExitCode {
         Command::Doctor { json } => return code(doctor::doctor(&Env::process(), json)),
         Command::SandboxCheck(args) => return code(ratatoskr::sandbox::check_command(args)),
         Command::Restart => return code(doctor::restart(&Env::process())),
+        // No runtime, and never the hub's socket: a signal to the hub the lock names, then the file it writes.
+        Command::DebugStacks => return code(ratatoskr::stacks_cli::run(&Env::process())),
         // Before any thread or runtime exists: the helper asserts it is single-threaded. Not Linux: it exits 125 with
         // "the inner helper is Linux only" (Android: no backend; apps get no user namespaces; fails closed).
         Command::SandboxInner { args } => {

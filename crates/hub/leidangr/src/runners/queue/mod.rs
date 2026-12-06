@@ -43,6 +43,9 @@ mod frames;
 mod jobs;
 mod place;
 mod views;
+mod watch;
+
+pub use watch::{LockReport, RECENT_FRAMES};
 
 /// How often the queue ticks when nothing happens.
 pub const TICK: Duration = Duration::from_secs(2);
@@ -1307,6 +1310,8 @@ pub struct Queue {
     keep_machine: Mutex<Option<MachineSink>>,
     /// Told of every check that ends ([`Queue::on_check_ended`]).
     check_cb: Mutex<Vec<CheckEndedCb>>,
+    /// Who holds `st` and the last frames, for `debug stacks` ([`Queue::lock_report`], [`Queue::recent_frames`]).
+    watch: watch::Watch,
 }
 
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
@@ -1654,12 +1659,27 @@ impl Queue {
             local_use: Mutex::default(),
             keep_machine: Mutex::default(),
             check_cb: Mutex::default(),
+            watch: watch::Watch::default(),
         };
         (Arc::new(q), rx)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, St> {
-        saman::lock(&self.st)
+        let g = saman::lock(&self.st);
+        self.watch.took();
+        g
+    }
+
+    /// The queue's lock as `ratatoskr debug stacks` finds it: taken and let go again within WAIT (free), or not, with the
+    /// thread that took it last (the holder, while it is held) and how long ago. It never waits past WAIT.
+    pub fn lock_report(&self, wait: Duration) -> LockReport {
+        self.watch.report(|| self.st.try_lock().is_ok(), wait)
+    }
+
+    /// The last [`RECENT_FRAMES`] frames the queue was given, oldest first, as lines (a `key` frame is named, never shown).
+    /// Not behind the queue's lock.
+    pub fn recent_frames(&self) -> Vec<String> {
+        self.watch.recent()
     }
 
     fn redactors(&self) -> std::sync::MutexGuard<'_, HashMap<(String, u32), Redacting>> {
