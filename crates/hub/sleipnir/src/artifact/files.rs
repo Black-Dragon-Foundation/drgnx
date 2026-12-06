@@ -387,7 +387,13 @@ mod tests {
                                 .await,
                         );
                         let request = head(&mut s).await;
-                        let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                        // the request line names a path, or (through a proxy) the whole URL: the path is what counts
+                        let line = request.split_whitespace().nth(1).unwrap_or("");
+                        let path = match line.split_once("://") {
+                            Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
+                            None => line,
+                        }
+                        .to_string();
                         let answer = match (target.as_str(), path.as_str()) {
                             ("dl.example.test:80", "/old") => {
                                 b"HTTP/1.1 302 Found\r\nLocation: http://cdn.example.test/new\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()

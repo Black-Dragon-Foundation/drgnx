@@ -758,6 +758,12 @@ mod tests {
         };
         let out = r.out.expect("the part is the job's out");
         eitri::fs::write(out.join("pkg"), "x").unwrap();
+        // the job's proxy reached one host (twice), though its entry allows two: the record names the one
+        eitri::fs::write(
+            dir.join(crate::net::REACHED_FILE),
+            "static.crates.io\nstatic.crates.io\n",
+        )
+        .unwrap();
         let end = done(&root, &dir, &spec, true).unwrap();
         assert!(
             matches!(end, super::super::ArtifactEnd::Committed),
@@ -771,9 +777,10 @@ mod tests {
         assert!(found.join("pkg").exists());
         assert!(found.join(crate::artifact::fetch::RECORD).exists());
         assert!(committed(&store, p, spec.role, "command", &key).is_none());
-        // the record names the hosts the job's proxy was open to
+        // the record names the hosts the job's proxy connected to, not the ones its entry allows
         let rec = eitri::fs::read_to_string(found.join(crate::artifact::fetch::RECORD)).unwrap();
-        assert!(rec.contains("crates.io:443"), "{rec}");
+        let rec: crate::artifact::fetch::FetchRecord = serde_json::from_str(&rec).unwrap();
+        assert_eq!(rec.hosts_opened, ["static.crates.io"]);
         // a failed fetch commits nothing
         let bad = fetch_spec('f');
         let bkey = bad.derived.build.as_ref().unwrap().key.clone();
