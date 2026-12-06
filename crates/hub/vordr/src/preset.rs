@@ -74,6 +74,36 @@ pub struct Preset {
     /// How `peaks` names the unit a process works on: a regex over its joined argv, whose non-empty groups joined by
     /// `:` are the unit (`--crate-name (\S+)`); none: its first path argument.
     pub unit_from_argv: Option<String>,
+    /// The `[fetch]` table: how a stage with `deps` gets this ecosystem's packages offline (none: no `deps`).
+    pub fetch: Option<FetchDecl>,
+}
+
+/// A preset's `[fetch]` table (docs/guide/job-packs.md, "Presets"): the fetch artifact `deps:<preset>` and how a stage
+/// uses it. In `steps`, `fetch-env`, `use-env` and `prepare`, `{build}` is the fetch's build folder and `{art}` the used
+/// artifact's folder in the stage (the pack reader writes it as `{art:deps:<preset>}`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FetchDecl {
+    /// `vendor` (unpacked sources, read in place) or `cache` (the tool's own cache, with an offline `prepare`).
+    pub shape: String,
+    /// The files that fix what to fetch (globs), the paths the tool needs to exist as empty files, and the files that
+    /// change how the tool behaves.
+    pub pins: Vec<String>,
+    pub tree: Vec<String>,
+    pub config: Vec<String>,
+    /// The network the fetch gets (`host:port`).
+    pub hosts: Vec<String>,
+    /// The fetch's commands and environment, and what of `{build}` it keeps (paths; `.` is all).
+    pub steps: Vec<Vec<String>>,
+    pub fetch_env: Vec<(String, String)>,
+    pub keep: Vec<String>,
+    /// How a stage mounts it (`ro` or `cow`), where in the stage's tree (none: its own place), its environment and the
+    /// commands it runs before its own.
+    pub use_mode: String,
+    pub use_at: Option<String>,
+    pub use_env: Vec<(String, String)>,
+    pub prepare: Vec<Vec<String>>,
+    /// Who checks the pins (a word for the docs and `jobs pack show`), or `none`.
+    pub pinned: Option<String>,
 }
 
 /// A bind mount of a borrowed folder.
@@ -94,7 +124,23 @@ const TOP: &[&str] = &[
     "units",
     "results",
     "unit-from-argv",
+    "fetch",
 ];
+const FETCH: &[&str] = &[
+    "shape",
+    "pins",
+    "tree",
+    "config",
+    "hosts",
+    "steps",
+    "fetch-env",
+    "keep",
+    "use",
+    "use-env",
+    "prepare",
+    "pinned",
+];
+const FETCH_USE: &[&str] = &["mode", "at"];
 const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
 const POINT: &[&str] = &["env", "flag", "mount"];
 const TRIM: &[&str] = &["unread-days", "dirs", "drop-order"];
@@ -151,6 +197,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             .get("unit-from-argv")
             .and_then(|i| i.as_str())
             .map(String::from),
+        fetch: None,
     };
     if let Some(t) = root.get("outputs").and_then(|i| i.as_table_like()) {
         for (n, item) in t.iter() {
@@ -234,11 +281,85 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
             );
         }
     }
+    if let Some(f) = root.get("fetch") {
+        p.fetch = fetch_decl(&mut cx, f);
+    }
     if cx.errs.is_empty() {
         Ok(p)
     } else {
         Err(cx.errs)
     }
+}
+
+/// A list of argv lists (`steps`, `prepare`).
+fn argvs(cx: &mut Cx, item: &Item, key: &str) -> Vec<Vec<String>> {
+    let Some(a) = item.as_array() else {
+        cx.err(item.span(), format!("`{key}` is a list of argv lists"));
+        return vec![];
+    };
+    a.iter()
+        .map(|v| match v.as_array() {
+            Some(inner) => inner
+                .iter()
+                .filter_map(|s| s.as_str().map(String::from))
+                .collect(),
+            None => {
+                cx.err(v.span(), format!("`{key}` is a list of argv lists"));
+                vec![]
+            }
+        })
+        .collect()
+}
+
+fn fetch_decl(cx: &mut Cx, item: &Item) -> Option<FetchDecl> {
+    let t = item.as_table_like()?;
+    cx.keys(t, &[FETCH], "`[fetch]`");
+    let list = |cx: &mut Cx, k: &str| t.get(k).map(|i| strings(cx, i, k)).unwrap_or_default();
+    let shape = t.get("shape").and_then(|s| s.as_str()).unwrap_or("");
+    if !matches!(shape, "vendor" | "cache") {
+        cx.err(
+            t.get("shape").and_then(|s| s.span()).or(item.span()),
+            "`shape` is \"vendor\" or \"cache\"",
+        );
+    }
+    let (mut use_mode, mut use_at) = ("ro".to_string(), None);
+    if let Some(u) = t.get("use").and_then(|u| u.as_table_like()) {
+        cx.keys(u, &[FETCH_USE], "`use`");
+        if let Some(m) = u.get("mode") {
+            match m.as_str() {
+                Some(m @ ("ro" | "cow")) => use_mode = m.to_string(),
+                _ => cx.err(m.span(), "`mode` is \"ro\" or \"cow\""),
+            }
+        }
+        use_at = u.get("at").and_then(|a| a.as_str()).map(String::from);
+    }
+    Some(FetchDecl {
+        shape: shape.to_string(),
+        pins: list(cx, "pins"),
+        tree: list(cx, "tree"),
+        config: list(cx, "config"),
+        hosts: list(cx, "hosts"),
+        steps: t
+            .get("steps")
+            .map(|i| argvs(cx, i, "steps"))
+            .unwrap_or_default(),
+        fetch_env: t
+            .get("fetch-env")
+            .map(|i| env_pairs(cx, i, "fetch-env"))
+            .unwrap_or_default(),
+        keep: list(cx, "keep"),
+        use_mode,
+        use_at,
+        use_env: t
+            .get("use-env")
+            .map(|i| env_pairs(cx, i, "use-env"))
+            .unwrap_or_default(),
+        prepare: t
+            .get("prepare")
+            .map(|i| argvs(cx, i, "prepare"))
+            .unwrap_or_default(),
+        pinned: t.get("pinned").and_then(|p| p.as_str()).map(String::from),
+    })
 }
 
 fn output(cx: &mut Cx, name: &str, item: &Item) -> Option<OutputDecl> {

@@ -1892,4 +1892,141 @@ max-age = { everything = "24h" }
             assert!(FIELDS.contains(k), "{k} is accepted but not in FIELDS");
         }
     }
+
+    /// The pack `hello_c` with stages EXTRA (TOML), each on the `gcc` toolchain.
+    fn with_stages(extra: &str) -> String {
+        hello_c() + extra
+    }
+
+    fn field<'a>(c: &'a Canon, key: &str) -> Option<&'a Canon> {
+        match c {
+            Canon::Plist(kv) => kv.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn strs_of(c: Option<&Canon>) -> Vec<String> {
+        match c {
+            Some(Canon::List(l)) => l
+                .iter()
+                .filter_map(|x| match x {
+                    Canon::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    /// [D] pure: `deps = true` makes the fetch artifact `deps:<preset>` from the preset's `[fetch]` table, once for all
+    /// the preset's stages; each stage uses it as the table says, with its `use-env` and its `prepare` before `run`
+    #[test]
+    fn deps_true_makes_one_artifact_per_preset_shared_by_its_stages() {
+        let text = with_stages(
+            "\n[[stage]]\nname = \"ta\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nrun = [\"cargo\", \"test\"]\n\
+             \n[[stage]]\nname = \"tb\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nrun = [\"cargo\", \"build\"]\n",
+        );
+        let p = load(&text, FILE).unwrap();
+        let fetches: Vec<_> = p
+            .artifacts
+            .iter()
+            .filter(|a| a.name == "deps:cargo")
+            .collect();
+        assert_eq!(fetches.len(), 1, "one artifact for both stages");
+        let f = fetches[0];
+        assert_eq!(f.kind.as_deref(), Some("fetch"));
+        assert_eq!(f.preset.as_deref(), Some("cargo"));
+        assert_eq!(f.toolchain.as_deref(), Some("gcc"));
+        assert_eq!(f.hosts, ["index.crates.io:443", "static.crates.io:443"]);
+        assert!(f.pins.contains(&"Cargo.lock".to_string()), "{:?}", f.pins);
+        assert!(
+            field(&f.raw, "steps").is_some(),
+            "the steps are the entry's"
+        );
+        for name in ["ta", "tb"] {
+            let s = p.entry(name).unwrap();
+            assert_eq!(
+                s.uses,
+                [Use {
+                    artifact: "deps:cargo".into(),
+                    how: "cow".into(),
+                    at: None
+                }],
+                "{name}"
+            );
+            let env = field(&s.raw, "env").unwrap_or_else(|| panic!("{name} has no env"));
+            assert_eq!(
+                field(env, "CARGO_NET_OFFLINE"),
+                Some(&Canon::Str("true".into())),
+                "{name}"
+            );
+            assert_eq!(
+                field(env, "CARGO_HOME"),
+                Some(&Canon::Str("{art:deps:cargo}".into())),
+                "{name}"
+            );
+            let run = strs_of(field(&s.raw, "run"));
+            assert_eq!(&run[..2], ["sh", "-c"], "{name}: prepare runs before run");
+            assert_eq!(&run[run.len() - 2..], ["cargo", name_cmd(name)], "{name}");
+            assert!(
+                field(&s.raw, "deps").is_none(),
+                "{name}: deps is expanded away"
+            );
+        }
+    }
+
+    fn name_cmd(stage: &str) -> &'static str {
+        if stage == "ta" { "test" } else { "build" }
+    }
+
+    /// [D] pure: `deps = { pins = [...] }` replaces the preset's `pins`
+    #[test]
+    fn deps_pins_override_the_presets_pins() {
+        let text = with_stages(
+            "\n[[stage]]\nname = \"ta\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = { pins = [\"web/Cargo.toml\", \"web/Cargo.lock\"] }\nrun = [\"cargo\", \"test\"]\n",
+        );
+        let p = load(&text, FILE).unwrap();
+        assert_eq!(
+            p.entry("deps:cargo").unwrap().pins,
+            ["web/Cargo.toml", "web/Cargo.lock"]
+        );
+    }
+
+    /// [D] pure: two stages of one preset that ask for different pins, or other toolchains, are refused: one fetch
+    /// artifact per preset
+    #[test]
+    fn stages_of_one_preset_that_disagree_on_deps_are_refused() {
+        let text = with_stages(
+            "\n[[stage]]\nname = \"ta\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = { pins = [\"a\"] }\nrun = [\"x\"]\n\
+             \n[[stage]]\nname = \"tb\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nrun = [\"x\"]\n",
+        );
+        let e = refused(&text);
+        assert!(
+            e.iter()
+                .any(|e| e.msg.contains("deps:cargo") && e.msg.contains("pins")),
+            "{e:?}"
+        );
+    }
+
+    /// [D] pure: `deps` on a stage whose preset has no `[fetch]` table, or that names no preset, or that has no `run`
+    /// for the preset's `prepare` to go before, is refused at the stage's line
+    #[test]
+    fn a_preset_without_fetch_refuses_deps() {
+        for (stage, word) in [
+            ("preset = \"plain\"\ndeps = true\nrun = [\"x\"]", "[fetch]"),
+            ("deps = true\nrun = [\"x\"]", "preset"),
+            ("preset = \"npm\"\ndeps = true", "run"),
+            ("preset = \"cargo\"\ndeps = 3\nrun = [\"x\"]", "deps"),
+        ] {
+            let text = with_stages(&format!(
+                "\n[[stage]]\nname = \"ta\"\ntoolchain = \"gcc\"\n{stage}\n"
+            ));
+            let e = refused(&text);
+            let line = text.lines().position(|l| l == "name = \"ta\"").unwrap() as u32;
+            assert!(
+                e.iter().any(|e| e.msg.contains(word) && e.line >= line),
+                "{stage}: {e:?}"
+            );
+        }
+    }
 }

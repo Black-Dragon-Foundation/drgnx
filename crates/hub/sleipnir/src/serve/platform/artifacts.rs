@@ -183,6 +183,21 @@ pub(super) fn attempt_ended(
     cache::remove_private(&job, &suite_caches(spec))
 }
 
+/// The command line of a `files` download (a fetch with no steps): the runner's own `EXE files-fetch`, which reads the
+/// lists the pins name in SRC and downloads them through a proxy of its own into the artifact's part. None for any other
+/// job.
+pub(super) fn files_job(
+    root: &Path,
+    exe: &Path,
+    dir: &Path,
+    src: &Path,
+    spec: &JobSpec,
+    net_hosts: &[String],
+) -> villa::Result<Option<Vec<String>>> {
+    let _stub_unused = (root, exe, dir, src, spec, net_hosts);
+    Ok(None)
+}
+
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.
 pub(super) fn prepare(
     root: &Path,
@@ -738,6 +753,69 @@ mod tests {
             image: None,
         });
         spec
+    }
+
+    /// [D] tmpfs root. A fetch with no steps is the `files` download: the runner's own command (`sleipnir files-fetch`)
+    /// with the pins, the hosts the hub sent, the attempt's reached and refused files and the artifact's part as its
+    /// output. A fetch with steps, a `command` build and a stage run in a container as before.
+    #[test]
+    fn a_fetch_with_no_steps_is_the_files_download_and_runs_the_runners_own_command() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dir, src) = folders(t.path());
+        let exe = t.path().join("sleipnir");
+        let hosts = vec!["dl.example.test:443".to_string()];
+        let mut files = fetch_spec('f');
+        files.derived.hosts = hosts.clone();
+        if let Some(b) = files.derived.build.as_mut() {
+            b.steps = vec![];
+        }
+        files.derived.fetch = Some(forseti::FetchKeep {
+            pins: vec!["lists/*.txt".into()],
+            ..Default::default()
+        });
+        let argv = files_job(&root, &exe, &dir, &src, &files, &hosts)
+            .unwrap()
+            .expect("a files job");
+        let at = |flag: &str| {
+            let i = argv
+                .iter()
+                .position(|a| a == flag)
+                .unwrap_or_else(|| panic!("{flag}: {argv:?}"));
+            argv[i + 1].clone()
+        };
+        assert_eq!(
+            &argv[..2],
+            [exe.display().to_string(), "files-fetch".to_string()]
+        );
+        assert_eq!(at("--pin"), "lists/*.txt");
+        assert_eq!(at("--host"), "dl.example.test:443");
+        assert_eq!(at("--src"), src.display().to_string());
+        assert_eq!(
+            at("--reached"),
+            dir.join(crate::net::REACHED_FILE).display().to_string()
+        );
+        assert_eq!(
+            at("--refused"),
+            dir.join(crate::net::REFUSED_FILE).display().to_string()
+        );
+        let out = std::path::PathBuf::from(at("--out"));
+        assert!(
+            out.starts_with(&root) && out.is_dir(),
+            "the artifact's part: {out:?}"
+        );
+        // steps: a container job; no build: none
+        assert!(
+            files_job(&root, &exe, &dir, &src, &fetch_spec('g'), &hosts)
+                .unwrap()
+                .is_none(),
+            "a fetch with steps"
+        );
+        assert!(
+            files_job(&root, &exe, &dir, &src, &crate::serve::tests_spec(), &[])
+                .unwrap()
+                .is_none(),
+            "a stage"
+        );
     }
 
     /// [D] tmpfs root. A fetch build writes its part under the kind `fetch` and commits there, with its record; a

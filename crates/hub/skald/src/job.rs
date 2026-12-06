@@ -55,6 +55,10 @@ pub struct Options {
     pub checker: Option<PathBuf>,
     /// How long the checker may take before it is killed.
     pub check_timeout: Duration,
+    /// A folder of the grammars' sources, `SOURCES/NAME/COMMIT/` each (a checkout, its `.git` or none): read instead of
+    /// fetching from the repository, and checked by the same tree hash. `None` fetches. The pack job of a CI run reads
+    /// the sources its fetch step made, so the job itself needs no network.
+    pub sources: Option<PathBuf>,
 }
 
 impl Options {
@@ -64,6 +68,7 @@ impl Options {
             min_abi,
             checker: None,
             check_timeout: Duration::from_secs(60),
+            sources: None,
         }
     }
 }
