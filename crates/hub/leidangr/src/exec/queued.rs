@@ -355,12 +355,7 @@ impl Inner {
         // a runner's proxy reaches what the job's grant reaches here, pins aside: it gets none (a pin names an address
         // on this machine's network), so a job that reaches a pinned name stays here
         // A pack job reaches exactly what its entry declares (`hosts`, the base pack's for a gate), never a grant's
-        let declared = place.pack.as_ref().map(|p| p.derived.hosts.clone());
-        place.net_hosts = super::net::hosts_for(
-            declared.is_some(),
-            declared.as_deref().unwrap_or(&[]),
-            net_hosts_of(spec.container.as_ref()),
-        );
+        place.net_hosts = place_net_hosts(&place, spec.container.as_ref());
         if let Some(c) = &spec.container
             && let Some(h) = pinned_host(&place.net_hosts, &c.caps.pins)
         {
@@ -661,6 +656,12 @@ impl Inner {
     }
 }
 
+/// The hosts a runner's proxy gets for the job PLACE places (`start.net_hosts`): a pack job's are its entry's, any other
+/// job's are its container's grant ([`super::net::hosts_for`]).
+fn place_net_hosts(place: &Placement, container: Option<&ContainerJob>) -> Vec<String> {
+    super::net::hosts_for(place.pack.as_ref(), net_hosts_of(container))
+}
+
 /// Job J as `Meta` has it, from the store's row: its `pending` P (what it starts from) and its process.
 fn meta_of(j: &crate::runners::job::Job, p: &Pending) -> Meta {
     let proc = j.proc.as_ref();
@@ -722,5 +723,47 @@ pub(super) fn status_of(end: &crate::runners::job::End) -> ExecStatus {
         | How::WaitedPast { .. }
         | How::Denied(_)
         | How::HubRestarted => ExecStatus::Infra,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant() -> ContainerJob {
+        let v = crate::settings::RuntimeValues {
+            agents_net_hosts: vec![("packages".into(), vec!["docs.rs:443".into()])],
+            ..Default::default()
+        };
+        ContainerJob {
+            image: "img".into(),
+            caps: crate::settings::containers::caps(&v),
+            net: Some(NetCell::ProviderAndPackages),
+        }
+    }
+
+    /// [D] a pack job's entry hosts reach `place.net_hosts` at submit, whatever its container's grant says; an agent's
+    /// container job (no pack) keeps its grant's hosts
+    #[test]
+    fn a_submitted_pack_jobs_hosts_are_its_entrys_and_an_agents_are_its_grants() {
+        let mut pack = crate::runners::check::PackJob::default();
+        pack.derived.hosts = vec!["crates.io:443".to_string()];
+        let place = Placement {
+            pack: Some(pack),
+            ..Placement::default()
+        };
+        assert_eq!(
+            place_net_hosts(&place, Some(&grant())),
+            vec!["crates.io:443".to_string()]
+        );
+        assert_eq!(
+            place_net_hosts(&place, None),
+            vec!["crates.io:443".to_string()]
+        );
+        let agent = Placement::default();
+        assert_eq!(
+            place_net_hosts(&agent, Some(&grant())),
+            vec!["docs.rs:443".to_string()]
+        );
     }
 }

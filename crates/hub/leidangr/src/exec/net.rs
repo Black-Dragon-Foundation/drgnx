@@ -40,9 +40,13 @@ fn setup(message: impl Into<String>) -> Refusal {
 pub use ferja::owner::{end_reason, exit_meaning};
 
 /// The hosts a job's runner proxy gets (`start.net_hosts`). A pack job (PACK) gets exactly its entry's `hosts`
-/// (DECLARED, the base pack's for a gate), never a grant. Any other job keeps its container's grant hosts (GRANT).
-pub fn hosts_for(pack: bool, declared: &[String], grant: Vec<String>) -> Vec<String> {
-    if pack { declared.to_vec() } else { grant }
+/// (its derived `hosts`, the base pack's for a gate), never a grant. Any other job keeps its container's grant hosts
+/// (GRANT).
+pub fn hosts_for(pack: Option<&crate::runners::check::PackJob>, grant: Vec<String>) -> Vec<String> {
+    match pack {
+        Some(p) => p.derived.hosts.clone(),
+        None => grant,
+    }
 }
 
 /// The job's proxy: the allow-list ALLOW and the pins PINS under the job policy on WEB (`host.drgnx.internal:PORT`
@@ -450,21 +454,21 @@ mod tests {
     #[test]
     fn a_pack_jobs_net_hosts_survive_submit() {
         let declared = vec!["crates.io:443".to_string(), "*.crates.io:443".to_string()];
+        let mut pack = crate::runners::check::PackJob::default();
+        pack.derived.hosts = declared.clone();
         assert_eq!(
-            hosts_for(true, &declared, vec!["other.example:443".into()]),
+            hosts_for(Some(&pack), vec!["other.example:443".into()]),
             declared
         );
-        assert!(hosts_for(true, &[], vec!["other.example:443".into()]).is_empty());
+        pack.derived.hosts = vec![];
+        assert!(hosts_for(Some(&pack), vec!["other.example:443".into()]).is_empty());
     }
 
     /// [D] pure: an agent's container job (no pack) keeps the hosts its grant reaches
     #[test]
     fn an_agent_container_job_keeps_its_grant_hosts() {
         let grant = vec!["docs.rs:443".to_string()];
-        assert_eq!(
-            hosts_for(false, &["ignored.example:443".to_string()], grant.clone()),
-            grant
-        );
+        assert_eq!(hosts_for(None, grant.clone()), grant);
     }
 
     #[test]
