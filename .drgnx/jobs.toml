@@ -222,6 +222,22 @@ cores = [2, 4]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The runner bundle (sleipnir, drgnx-key, drgnx-px) is built for the musl target, as `ratatoskr update --from` and a
+# runner's link need it: a change that breaks that build is red here. The script builds ring's C with zig (in the image)
+# and checks that every binary is static; the crates are `deps-cargo`, so the stage has no network.
+[[stage]]
+name = "bundle"
+toolchain = "ci-rust"
+preset = "cargo"
+deps = true
+run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+mem = [6144, 12288]
+cores = [4, 8]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # A timing run takes the machine's island when it has one: `cargo xtask measure` refuses to run on any other cores.
 [[stage]]
 name = "measure"
@@ -267,4 +283,4 @@ max-age = { deny = "24h" }
 
 [pipelines]
 quick = ["fmt", "clippy", "build"]
-full = ["fmt", "clippy", "build", "nextest", "conformance", "doctest", "deny", "xtask"]
+full = ["fmt", "clippy", "build", "nextest", "conformance", "doctest", "deny", "xtask", "bundle"]

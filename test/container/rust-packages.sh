@@ -8,7 +8,8 @@
 # Wayland client, xkbcommon and pixman headers that skel and ritari link (crates/ui; pixman: Smithay's pixman renderer);
 # gcc-c++ for sattr: mlua builds the Luau VM (luau0-src) from C++. The tools the job pack's stages call
 # (.drgnx/jobs.toml): sccache (the compiler cache), cargo-deny (`deny`) and cargo-nextest (`nextest`, pinned; Fedora has
-# no package of it).
+# no package of it); and for the `bundle` stage (xtask/runner-bundle.sh) the musl standard library of the x86_64 target
+# and `file` (the script checks that each binary is static; zig, from zig.sh, builds ring's C for musl).
 # Containerfile.rust runs it into the prebuilt image; a job without that image (a change to its inputs not yet on
 # main) runs it itself.  docs/develop/ci.md, "Prebuilt images"
 # Rust is the version in rust-version beside this script (the one place CI names it: .github/ci/rust.sh), never
@@ -17,7 +18,7 @@ set -eu
 rust=$(tr -d '[:space:]' < "$(dirname "$0")/rust-version")
 dnf -y install git "cargo-$rust" "rust-$rust" gcc "clippy-$rust" "rustfmt-$rust" tar zstd gzip procps-ng util-linux \
   bubblewrap gcc-c++ jq diffutils curl xz vulkan-loader mesa-vulkan-drivers vttest wayland-devel libxkbcommon-devel pixman-devel pkgconf-pkg-config \
-  sccache cargo-deny
+  sccache cargo-deny file "rust-std-static-x86_64-unknown-linux-musl-$rust"
 dnf clean all
 rustc -V | grep -q "^rustc $rust " || { echo "rust-packages.sh: rustc is $(rustc -V), not $rust" >&2; exit 1; }
 CARGO_HOME=/tmp/cargo-nextest-home cargo install --locked --root /usr/local cargo-nextest@0.9.152
