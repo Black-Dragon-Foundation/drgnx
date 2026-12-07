@@ -432,3 +432,54 @@ fn a_wire_window_becomes_splices() {
         "a failed window changed the list"
     );
 }
+
+/// A reader that must start over asks the hub for a resync; the asks are held back (1 s after the first, 4 s after
+/// each later one), and 3 sent in 10 s mark the reader broken until its hub starts over (carried from `sja::rows`).
+#[test]
+fn a_resync_storm_trips_the_breaker() {
+    use std::time::Duration;
+    use tafl::wire::{Resync, forget, resync, resynced};
+    let (sb, mut e) = common::engine();
+    let l = e.list::<Item>();
+    let mut seen = Vec::new();
+    // (milliseconds since the last ask, whether the hub answers a resync sent)
+    for (after_ms, answered) in [
+        (0, true),
+        (500, true),
+        (1_000, true),
+        (1_500, true),
+        (2_600, true),
+    ] {
+        sb.advance(Duration::from_millis(after_ms));
+        let r = resync(&mut e, l);
+        if r == Resync::Send && answered {
+            resynced(&mut e, l);
+        }
+        seen.push(r);
+    }
+    // at 0 s sent; 0.5 s held (1 s back-off); 1.5 s sent; 3 s held (4 s back-off); 5.6 s the third in 10 s: broken
+    assert_eq!(
+        seen,
+        vec![
+            Resync::Send,
+            Resync::Quiet,
+            Resync::Send,
+            Resync::Quiet,
+            Resync::Broken
+        ]
+    );
+    sb.advance(Duration::from_secs(60));
+    assert_eq!(
+        resync(&mut e, l),
+        Resync::Broken,
+        "a broken reader healed by itself"
+    );
+    forget(&mut e, l);
+    assert_eq!(
+        resync(&mut e, l),
+        Resync::Send,
+        "the hub started over: the breaker closes"
+    );
+    sb.advance(Duration::from_secs(5));
+    assert_eq!(resync(&mut e, l), Resync::Quiet, "a resync is outstanding");
+}

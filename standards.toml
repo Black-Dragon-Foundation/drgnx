@@ -94,6 +94,8 @@ sja = { clean = true, state = true }
 smidja = { clean = true, state = true }
 runstav = { clean = true, state = true }
 tafl = { clean = true, ui = true, state = true }
+mynd = { clean = true, ui = true, state = true }
+greidi = { clean = true, ui = true }
 stafr = { clean = true, ui = true, state = true }
 skuggsja = { clean = true, ui = true, state = true }
 erindi = { clean = true, ui = true, state = true }

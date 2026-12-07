@@ -2,12 +2,33 @@
 
 use std::sync::Arc;
 
+use crate::engine::Engine;
 use crate::list::List;
 use crate::model::{Model, Obj};
 use crate::ops::emit;
 use crate::propagate::ALL;
 use crate::rd::Wr;
 use crate::splice::Splice;
+
+/// What a reader that must start over does: send the hub a resync, hold it (one is outstanding, or the back-off
+/// holds it), or stop (the breaker tripped).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Resync {
+    Send,
+    Quiet,
+    Broken,
+}
+
+/// L's reader must start over (a window that did not apply): whether to ask the hub now.
+pub fn resync<T: Model>(_e: &mut Engine, _l: List<T>) -> Resync {
+    Resync::Send
+}
+
+/// The hub answered L's resync (its reset arrived).
+pub fn resynced<T: Model>(_e: &mut Engine, _l: List<T>) {}
+
+/// L's hub went, or the pair starts over: the old resyncs count no more, and the breaker closes.
+pub fn forget<T: Model>(_e: &mut Engine, _l: List<T>) {}
 
 /// Bind the hub's id ID to the object O, so lists that name ID reach it.
 pub fn bind<T: Model>(w: &mut Wr, id: Arc<str>, o: Obj<T>) {

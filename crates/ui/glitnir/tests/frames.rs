@@ -179,6 +179,40 @@ fn theme_switch_redraws_the_frames_at_once() {
     );
 }
 
+/// The look's card edge (`--sh-card`'s ring layer, `0 0 0 1px`) is the `sh-card-ring` token in every theme: in high
+/// contrast a clear #8c909a, not the quiet divider. The ring is drawn source-over the card's surface.
+#[test]
+fn an_unfocused_cards_edge_is_the_looks_card_ring_in_every_theme() {
+    let s = scale(1.0);
+    let (body, cards) = cards(&s);
+    for name in ["dark", "light", "high-contrast"] {
+        let t = theme(name);
+        let px = render(
+            &build(&cards, None, &t, &s),
+            body,
+            t.colour(Token::Gap).to_argb(),
+        );
+        let c = cards[0].1;
+        let ring = t.colour(Token::ShCardRing).to_argb();
+        let a = ring >> 24;
+        let premul = |sh: u32| (((ring >> sh) & 0xff) * a / 255) << sh;
+        let ring = (a << 24) | premul(16) | premul(8) | premul(0);
+        let want = glitnir::prim::over(t.colour(Token::Panel).to_argb(), ring, 255);
+        assert_eq!(
+            at(&px, body, c.x, c.y + 40),
+            want,
+            "{name}: the unfocused card's edge"
+        );
+    }
+    let hc = theme("high-contrast");
+    let px = render(
+        &build(&cards, None, &hc, &s),
+        body,
+        hc.colour(Token::Gap).to_argb(),
+    );
+    assert_eq!(at(&px, body, cards[0].1.x, cards[0].1.y + 40), 0xff8c909a);
+}
+
 #[test]
 fn the_window_frame_shadow_is_the_looks_modal_shadow_in_every_theme() {
     let rect = Rect::new(Px(8), Px(8), Px(400), Px(300));

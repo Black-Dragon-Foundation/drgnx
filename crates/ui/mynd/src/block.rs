@@ -1,0 +1,277 @@
+//! Blocks: what a document builds. One arena holds every instance's blocks; a block's key (its instance and its part
+//! number) is stable for the block's life, so its display items keep their ids across re-runs of its formulas.
+
+use std::rc::Rc;
+
+use kvardi::Lp;
+use tafl::{AnyList, AnyObj, Formula, Key, SlabId, State};
+
+use crate::present::{Form, Level};
+use crate::ui::Ui;
+use crate::value::{Icon, Val};
+
+/// A document or presentation instance.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct InstanceId(pub(crate) u32);
+
+/// A block in the arena: its slot and the slot's round (a handle to a dropped block is caught, not reused).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct BlockId {
+    pub(crate) idx: u32,
+    pub(crate) round: u32,
+}
+
+/// A block's stable name: its instance and its part number there. Display items are named `(instance, part, sub)`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct BlockName {
+    pub instance: InstanceId,
+    pub part: u32,
+}
+
+impl BlockName {
+    /// The id of the display item SUB of this block: instance in the high 24 bits, part in the next 32, sub in the low 8.
+    pub fn item(self, sub: u8) -> u64 {
+        (u64::from(self.instance.0) << 40) | (u64::from(self.part) << 8) | u64::from(sub)
+    }
+}
+
+/// A size on one axis: fixed, the content's, a share of what is left, or a share of the parent.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Size {
+    Fixed(Lp),
+    Fit,
+    Fill(f32),
+    Percent(f32),
+}
+
+impl From<Lp> for Size {
+    fn from(l: Lp) -> Size {
+        Size::Fixed(l)
+    }
+}
+
+/// A track's direction.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Axis {
+    Row,
+    Column,
+}
+
+/// A text style: a `stafr` role and a `mot` colour token, from the look.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Style {
+    #[default]
+    Normal,
+    Strong,
+    Muted,
+    Subtle,
+    Code,
+    Heading,
+}
+
+/// What a block is to an assistive technology, when its kind does not say it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    Status,
+    Heading,
+    Toolbar,
+    Group,
+    Alert,
+}
+
+/// What a block is.
+pub(crate) enum Kind {
+    Text {
+        v: Val<String>,
+        heading: bool,
+    },
+    Icon(Val<Icon>),
+    Button {
+        cmd: bod::CommandId,
+        arg: Option<AnyObj>,
+        label: String,
+        icon: Option<Icon>,
+    },
+    Input {
+        state: State<String>,
+    },
+    Track(Axis),
+    Card(Level),
+    Spacer,
+    /// `when` and `switch`: KEY's value picks what BUILD builds (for `when`, nothing on 0).
+    Branch {
+        key: Formula<u64>,
+        build: Rc<dyn Fn(&mut Ui, u64)>,
+        shown: Option<u64>,
+        slab: Option<SlabId>,
+    },
+    /// `each` (every item) and `list` (windowed: the items in view and one screen of overscan).
+    Each {
+        list: AnyList,
+        build: Rc<dyn Fn(&mut Ui, AnyObj)>,
+        windowed: bool,
+        /// The rows in view: written by the layout (`Documents::set_window`).
+        view: State<(usize, usize)>,
+        /// The keys of the rows to build, from the view.
+        rows: Formula<Vec<AnyObj>>,
+        items: Vec<(Key, BlockId)>,
+    },
+    /// One built item of an `each` or `list`, in its own slab.
+    Item {
+        obj: AnyObj,
+        slab: SlabId,
+    },
+    /// An object in its type's presentation, in its own slab.
+    Show {
+        obj: AnyObj,
+        form: Form,
+        slab: Option<SlabId>,
+    },
+    /// An instance's root.
+    Root,
+}
+
+impl Kind {
+    /// The kind's name, for tests and the why-audit.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Kind::Text { heading: true, .. } => "heading",
+            Kind::Text { .. } => "text",
+            Kind::Icon(_) => "icon",
+            Kind::Button { .. } => "button",
+            Kind::Input { .. } => "input",
+            Kind::Track(Axis::Row) => "row",
+            Kind::Track(Axis::Column) => "column",
+            Kind::Card(_) => "card",
+            Kind::Spacer => "spacer",
+            Kind::Branch { .. } => "branch",
+            Kind::Each { windowed: true, .. } => "list",
+            Kind::Each { .. } => "each",
+            Kind::Item { .. } => "item",
+            Kind::Show { .. } => "show",
+            Kind::Root => "root",
+        }
+    }
+}
+
+/// A block's modifiers.
+#[derive(Clone, Default)]
+pub(crate) struct Mods {
+    pub width: Option<Size>,
+    pub height: Option<Size>,
+    pub style: Style,
+    pub role: Option<Role>,
+    pub drop_order: Option<u32>,
+    pub hint: Option<String>,
+    pub label: Option<String>,
+    pub gap: Option<Lp>,
+    pub focused: bool,
+    pub max_rows: Option<usize>,
+    pub group: Option<String>,
+}
+
+/// One block.
+pub(crate) struct Node {
+    pub kind: Kind,
+    pub key: BlockName,
+    pub parent: Option<BlockId>,
+    pub children: Vec<BlockId>,
+    pub mods: Mods,
+}
+
+/// The arena of blocks.
+#[derive(Default)]
+pub(crate) struct Tree {
+    nodes: Vec<Option<Node>>,
+    rounds: Vec<u32>,
+    free: Vec<u32>,
+    /// The next part number of each instance.
+    parts: Vec<u32>,
+    pub live: usize,
+}
+
+impl Tree {
+    /// A new block of KIND under PARENT in instance INST (appended to the parent's children).
+    pub fn add(&mut self, inst: InstanceId, parent: Option<BlockId>, kind: Kind) -> BlockId {
+        let i = inst.0 as usize;
+        if self.parts.len() <= i {
+            self.parts.resize(i + 1, 0);
+        }
+        let part = self.parts[i];
+        self.parts[i] += 1;
+        let node = Node {
+            kind,
+            key: BlockName {
+                instance: inst,
+                part,
+            },
+            parent,
+            children: Vec::new(),
+            mods: Mods::default(),
+        };
+        let idx = match self.free.pop() {
+            Some(idx) => {
+                self.nodes[idx as usize] = Some(node);
+                idx
+            }
+            None => {
+                self.nodes.push(Some(node));
+                self.rounds.push(0);
+                u32::try_from(self.nodes.len() - 1)
+                    .unwrap_or_else(|_| panic!("mynd: too many blocks"))
+            }
+        };
+        let id = BlockId {
+            idx,
+            round: self.rounds[idx as usize],
+        };
+        if let Some(p) = parent.and_then(|p| self.get_mut(p)) {
+            p.children.push(id);
+        }
+        self.live += 1;
+        id
+    }
+
+    pub fn get(&self, b: BlockId) -> Option<&Node> {
+        if self.rounds.get(b.idx as usize) != Some(&b.round) {
+            return None;
+        }
+        self.nodes.get(b.idx as usize).and_then(Option::as_ref)
+    }
+
+    pub fn get_mut(&mut self, b: BlockId) -> Option<&mut Node> {
+        if self.rounds.get(b.idx as usize) != Some(&b.round) {
+            return None;
+        }
+        self.nodes.get_mut(b.idx as usize).and_then(Option::as_mut)
+    }
+
+    /// Take block B out of the arena (its children stay; the caller frees them first).
+    pub fn remove(&mut self, b: BlockId) -> Option<Node> {
+        if self.rounds.get(b.idx as usize) != Some(&b.round) {
+            return None;
+        }
+        let node = self.nodes.get_mut(b.idx as usize)?.take()?;
+        self.rounds[b.idx as usize] = self.rounds[b.idx as usize].wrapping_add(1);
+        self.free.push(b.idx);
+        self.live -= 1;
+        Some(node)
+    }
+
+    pub fn children(&self, b: BlockId) -> Vec<BlockId> {
+        self.get(b).map(|n| n.children.clone()).unwrap_or_default()
+    }
+
+    /// B and every block under it, in document order (depth first).
+    pub fn subtree(&self, b: BlockId) -> Vec<BlockId> {
+        let mut out = Vec::new();
+        let mut stack = vec![b];
+        while let Some(x) = stack.pop() {
+            if let Some(n) = self.get(x) {
+                out.push(x);
+                stack.extend(n.children.iter().rev().copied());
+            }
+        }
+        out
+    }
+}

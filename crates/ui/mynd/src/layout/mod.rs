@@ -1,0 +1,92 @@
+//! Layout: three families (flow for text, blocks stacked down a column, tracks along a row or a column), a size kind
+//! per axis, two passes per axis (widths flow down, heights flow up). A block whose size does not depend on its
+//! content is a relayout boundary: a change inside it lays out nothing outside. Lists place their rows from an anchor
+//! (an item's key and its offset, never a pixel), with summed heights for the rows not built.
+
+pub mod bar;
+mod heights;
+pub mod text;
+
+use std::collections::HashMap;
+
+use glitnir::geom::Rect;
+use kvardi::{Lp, Px, Scale};
+use tafl::{AnyObj, Key};
+
+pub use heights::Heights;
+
+use crate::block::{BlockId, BlockName};
+
+/// A rectangle in logical px.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct LpRect {
+    pub x: Lp,
+    pub y: Lp,
+    pub w: Lp,
+    pub h: Lp,
+}
+
+impl LpRect {
+    pub fn new(x: Lp, y: Lp, w: Lp, h: Lp) -> LpRect {
+        LpRect { x, y, w, h }
+    }
+
+    /// The rectangle in device px at S: each edge rounded on its own (`kvardi`'s one rule), so the parts of a track
+    /// sum to the track and neighbours share their edge.
+    pub fn to_px(&self, _s: &Scale) -> Rect {
+        Rect::default()
+    }
+
+    pub fn contains(&self, at: (Lp, Lp)) -> bool {
+        at.0.0 >= self.x.0
+            && at.1.0 >= self.y.0
+            && at.0.0 < self.x.0 + self.w.0
+            && at.1.0 < self.y.0 + self.h.0
+    }
+
+    pub fn right(&self) -> Lp {
+        Lp(self.x.0 + self.w.0)
+    }
+
+    pub fn bottom(&self) -> Lp {
+        Lp(self.y.0 + self.h.0)
+    }
+}
+
+/// Where a block was placed, and its text's baseline.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Placed {
+    pub rect: LpRect,
+    pub baseline: Option<Lp>,
+}
+
+/// A list's scroll position: the item KEY's top is OFFSET below the list's top (negative: scrolled partly out).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Anchor {
+    pub key: Key,
+    pub offset: Lp,
+}
+
+/// What a point hits: the blocks from the innermost out, and the innermost presentation's object and type.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Hit {
+    pub chain: Vec<BlockName>,
+    pub blocks: Vec<BlockId>,
+    pub object: Option<AnyObj>,
+    pub ty: Option<&'static str>,
+}
+
+/// The layout's store: each block's place in the last frame, the lists' anchors and heights, and the counters.
+#[derive(Default)]
+pub(crate) struct Layout {
+    pub placed: HashMap<BlockId, Placed>,
+    pub anchors: HashMap<BlockId, Anchor>,
+    pub heights: HashMap<BlockId, Heights>,
+    /// Layout passes per block (a test's look at what a change laid out).
+    pub runs: HashMap<BlockId, u64>,
+}
+
+/// One device pixel edge: X at S, rounded.
+pub(crate) fn edge(x: Lp, s: &Scale) -> Px {
+    x.to_px(s)
+}

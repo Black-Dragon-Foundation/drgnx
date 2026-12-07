@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "accesskit"
+version = "0.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
+dependencies = [
+ "uuid",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3478,6 +3487,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "greidi"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+]
+
+[[package]]
 name = "grep-matcher"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5165,6 +5181,27 @@ dependencies = [
  "verdandi",
  "villa",
  "vitni",
+]
+
+[[package]]
+name = "mynd"
+version = "0.1.0"
+dependencies = [
+ "bod",
+ "glitnir",
+ "greidi",
+ "kvardi",
+ "lykill",
+ "mot",
+ "raun",
+ "saman",
+ "serde",
+ "stafr",
+ "stund",
+ "tafl",
+ "tracing",
+ "unicode-segmentation",
+ "villa",
 ]
 
 [[package]]

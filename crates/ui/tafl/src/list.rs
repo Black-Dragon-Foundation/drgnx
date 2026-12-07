@@ -39,6 +39,25 @@ impl<T> Clone for List<T> {
 }
 impl<T> Copy for List<T> {}
 
+/// A collection whose item type is known by name only; [`AnyList::downcast`] gives the typed handle back.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct AnyList {
+    r: ModelRef,
+    ty: &'static str,
+}
+
+impl AnyList {
+    /// The items' type name.
+    pub fn ty(self) -> &'static str {
+        self.ty
+    }
+
+    /// The typed handle, when the items are Ts.
+    pub fn downcast<T: Model>(self) -> Option<List<T>> {
+        (self.ty == T::TYPE).then(|| List::new(self.r))
+    }
+}
+
 /// The items of a range of a collection, as read by a formula.
 pub struct Window<T: Model> {
     pub start: usize,
@@ -256,6 +275,20 @@ impl<T: Model> List<T> {
     pub fn version(self, r: &Rd) -> Version {
         r.e.core.touch(r.e, self.0.cell);
         Version(r.e.core.lists.borrow()[self.0.aux as usize].version)
+    }
+    /// The row of the item with key K, when it is held (a scroll anchor's place).
+    pub fn index_of(self, r: &Rd, k: Key) -> Option<usize> {
+        r.e.core.touch(r.e, self.0.cell);
+        let lists = r.e.core.lists.borrow();
+        let l = &lists[self.0.aux as usize];
+        l.position(k).map(|p| p + l.from)
+    }
+    /// The collection with its item type as a name.
+    pub fn erase(self) -> AnyList {
+        AnyList {
+            r: self.0,
+            ty: T::TYPE,
+        }
     }
     /// Whether a new result is being computed on the pool (the old one is shown meanwhile).
     pub fn busy(self, r: &Rd) -> bool {
