@@ -164,8 +164,10 @@ pub fn codex_gateway(p: &AgentProfile) -> bool {
 
 /// The refusal of a job's session of P when P runs on the user's own sign-in (a user-login Codex profile): a job
 /// never sees `auth.json`.  `None` for any other profile, and for a session that no job started.
-pub fn job_login_refusal(_p: &AgentProfile, _job: bool) -> Option<String> {
-    None
+pub fn job_login_refusal(p: &AgentProfile, job: bool) -> Option<String> {
+    (job && p.provider() == Some(Provider::Codex) && !codex_gateway(p)).then(|| {
+        "a job never runs on your ChatGPT sign-in: use a gateway Codex profile".to_string()
+    })
 }
 
 /// What a session sees at the root of its CLI's login dir.
@@ -178,9 +180,13 @@ pub enum HomeRoot {
     Hidden,
 }
 
-/// What a session sees at the root of LOGIN_DIR ([`HomeRoot`]).
-pub fn home_root(_login_dir: &Path) -> HomeRoot {
-    HomeRoot::Hidden
+/// What a session sees at the root of LOGIN_DIR ([`HomeRoot`]): the hub-owned homes ([`KIMI_HOME`], [`DSH_HOME`],
+/// [`CODEX_HUB_HOME`]) are per session; the user's own are hidden but for their entries.
+pub fn home_root(login_dir: &Path) -> HomeRoot {
+    match login_dir.file_name().and_then(|n| n.to_str()) {
+        Some(KIMI_HOME | DSH_HOME | CODEX_HUB_HOME) => HomeRoot::PerSession,
+        _ => HomeRoot::Hidden,
+    }
 }
 
 /// The flags that put Kimi Code in a mode that does not ask.
@@ -355,6 +361,16 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
             argv = strip(argv, &[], &["-c", "--config"]);
             env.push(("INITIAL_AGENT_MODE".to_string(), CODEX_MODE.to_string()));
             env.push(("CODEX_CONFIG".to_string(), codex_config(None)));
+            // a gateway profile: the hub-owned home, and no ChatGPT sign-in offered (it signs in through the gateway)
+            if codex_gateway(p)
+                && let Some(home) = hub_home(CODEX_HUB_HOME)
+            {
+                env.push((
+                    "CODEX_HOME".to_string(),
+                    home.to_string_lossy().into_owned(),
+                ));
+                env.push(("NO_BROWSER".to_string(), "1".to_string()));
+            }
             ro_files.push((
                 PathBuf::from(CODEX_REQUIREMENTS),
                 CODEX_REQUIREMENTS_TOML.as_bytes().to_vec(),
@@ -414,6 +430,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
     let login_dir = p.provider().and_then(|pv| {
         let name = match pv {
             Provider::Claude => ".claude",
+            Provider::Codex if codex_gateway(p) => return hub_home(CODEX_HUB_HOME),
             Provider::Codex => ".codex",
             Provider::Gemini => ".gemini",
             Provider::Agy => ".gemini/antigravity-cli",
@@ -905,13 +922,15 @@ impl LaunchPlan {
         self
     }
 
-    /// Makes the hub-owned home of the plan's CLI (Kimi Code's, DeepSeek Harness's: 0700), and an empty file at each
-    /// of its read-only files' paths in it, where the sandbox binds the session's copy.  A no-op for another CLI.
+    /// Makes the hub-owned home of the plan's CLI (Kimi Code's, DeepSeek Harness's, a gateway Codex's: 0700), and an
+    /// empty file at each of its read-only files' paths in it, where the sandbox binds the session's copy.  A no-op
+    /// for another CLI.
     pub fn make_home(&self) -> std::io::Result<()> {
-        let Some(home) = self.login_dir.as_ref().filter(|d| {
-            d.file_name()
-                .is_some_and(|n| n == KIMI_HOME || n == DSH_HOME)
-        }) else {
+        let Some(home) = self
+            .login_dir
+            .as_ref()
+            .filter(|d| home_root(d) == HomeRoot::PerSession)
+        else {
             return Ok(());
         };
         std::fs::create_dir_all(home)?;
@@ -1173,12 +1192,10 @@ pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
             ("skills", Read),
             ("AGENTS.md", Read),
         ],
-        Some(DSH_HOME) => &[
-            ("sessions", Dir),
-            ("logs", Dir),
-            ("profiles", Read),
-            ("cordis.patch.yml", Read),
-        ],
+        // `profiles` is not shared: dsh writes `profiles/acp/cordis.yml` at every boot, in the session's own root
+        Some(DSH_HOME) => &[("sessions", Dir), ("logs", Dir), ("cordis.patch.yml", Read)],
+        // a gateway Codex session shares nothing: its log and rollouts may hold the session's gateway token
+        Some(CODEX_HUB_HOME) => &[("log", Own), ("sessions", Own)],
         // Antigravity CLI: the folder it writes its logs in (`log/acp-*.log`) and its installation id, which
         // `session/new` opens (agy 1.5.20 refuses to start without it). The login is in the OS keychain, not here: the
         // session reaches it through its keychain bus (`LaunchPlan::secrets_bus`)

@@ -499,6 +499,10 @@ pub(crate) async fn prepare(
     if let Some(why) = plock::unhooked_refusal(profile, hooked.as_ref()) {
         return Err(refuse(&why));
     }
+    // a job never runs on the user's own sign-in (a user-login Codex profile): it never sees `auth.json`
+    if let Some(why) = plock::job_login_refusal(profile, job.is_some()) {
+        return Err(refuse(&why));
+    }
     if gateway.is_some() {
         // the process gets the same variables the Claude options carry
         let extra: Vec<(String, String)> = profile
