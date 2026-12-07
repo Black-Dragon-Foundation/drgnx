@@ -16,12 +16,6 @@ pub const GAP: Lp = Lp(6.0);
 /// The width of a card's hairline.
 pub const HAIRLINE: Lp = Lp(1.0);
 
-/// The soft shadow under a card: blur, and how far down it falls (the look's `0 1px 3px`).
-const SHADOW_BLUR: Lp = Lp(3.0);
-const SHADOW_DROP: Lp = Lp(1.0);
-/// Its strength, 45 % of 255.
-const SHADOW_ALPHA: u8 = 115;
-
 /// The gap in device pixels at SCALE.
 pub fn gap_px(scale: &Scale) -> i32 {
     GAP.to_px(scale).0
@@ -57,10 +51,25 @@ pub fn tile_row(body: Rect, widths: &[Option<Lp>], scale: &Scale) -> Vec<Rect> {
     out
 }
 
-/// COLOUR as `0xAARRGGBB`, premultiplied, with alpha A.
-fn premultiplied(colour: Rgba, a: u8) -> u32 {
-    let c = |v: u8| (u32::from(v) * u32::from(a) + 127) / 255;
-    (u32::from(a) << 24) | (c(colour.r) << 16) | (c(colour.g) << 8) | c(colour.b)
+/// COLOUR as `0xAARRGGBB`, premultiplied by its own alpha.
+fn premultiplied(colour: Rgba) -> u32 {
+    let a = u32::from(colour.a);
+    let c = |v: u8| (u32::from(v) * a + 127) / 255;
+    (a << 24) | (c(colour.r) << 16) | (c(colour.g) << 8) | c(colour.b)
+}
+
+/// The look's window-frame shadow (`--sh-modal`: a blurred drop) around RECT, in every theme (clear in high contrast).
+/// The decoration's margin (`skel::csd`) is the room it falls in.
+pub fn window_shadow(id: u64, rect: Rect, theme: &Theme, scale: &Scale) -> Prim {
+    Prim::Shadow {
+        id,
+        rect,
+        radius: theme.metric(Token::RModal).to_px_f32(scale),
+        blur: theme.metric(Token::ShModalBlur).to_px_f32(scale),
+        offset: (0.0, theme.metric(Token::ShModalY).to_px_f32(scale)),
+        spread: 0.0,
+        argb: premultiplied(theme.colour(Token::ShModal)),
+    }
 }
 
 /// A primitive's id: the card's, and which part of the card it is.
@@ -78,15 +87,15 @@ pub fn build(
 ) -> Vec<Prim> {
     let radius = theme.metric(Token::RCard).to_px_f32(scale);
     let hairline = u32::try_from(HAIRLINE.to_px(scale).0.max(1)).unwrap_or(1);
-    let shadow = premultiplied(theme.colour(Token::Gap), SHADOW_ALPHA);
+    let shadow = premultiplied(theme.colour(Token::ShCard));
     let mut out = Vec::with_capacity(cards.len() * 3);
     for &(id, rect) in cards {
         out.push(Prim::Shadow {
             id: part(id, 0),
             rect,
             radius,
-            blur: SHADOW_BLUR.to_px_f32(scale),
-            offset: (0.0, SHADOW_DROP.to_px_f32(scale)),
+            blur: theme.metric(Token::ShCardBlur).to_px_f32(scale),
+            offset: (0.0, theme.metric(Token::ShCardY).to_px_f32(scale)),
             spread: 0.0,
             argb: shadow,
         });

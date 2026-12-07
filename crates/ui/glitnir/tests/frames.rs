@@ -178,3 +178,21 @@ fn theme_switch_redraws_the_frames_at_once() {
         light.colour(Token::Panel).to_argb()
     );
 }
+
+#[test]
+fn the_window_frame_shadow_is_the_looks_modal_shadow_in_every_theme() {
+    let rect = Rect::new(Px(8), Px(8), Px(400), Px(300));
+    for output in [1.0_f32, 2.0] {
+        let s = scale(output);
+        let shadow = |name: &str| match glitnir::frames::window_shadow(9, rect, &theme(name), &s) {
+            Prim::Shadow {
+                blur, offset, argb, ..
+            } => (blur, offset.1, argb >> 24),
+            other => panic!("not a shadow: {other:?}"),
+        };
+        // dark: 0 16px 48px at 50 %, in device px; light: lighter; high contrast: clear
+        assert_eq!(shadow("dark"), (48.0 * output, 16.0 * output, 128));
+        assert_eq!(shadow("light").2, 0x38);
+        assert_eq!(shadow("high-contrast").2, 0);
+    }
+}
