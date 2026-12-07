@@ -168,8 +168,8 @@ fn px_rounds_half_up_and_sums_from_rounded_parts() {
         let mut got = [None; 4];
         got[0] = Some(
             ui.row(|ui| {
-                for k in 1..4 {
-                    got[k] = Some(ui.label("x").width(Lp(10.5)).id());
+                for g in got.iter_mut().skip(1) {
+                    *g = Some(ui.label("x").width(Lp(10.5)).id());
                 }
             })
             .width(Size::Fit)

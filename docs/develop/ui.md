@@ -107,6 +107,29 @@ surface and its label or icon; a field is its ring and its value or hint. A card
 hold its reach. A rectangle that another one holds is dropped. An equal re-run, and a hide and a show between two frames,
 give no damage. The first frame of a window damages all of its instances' rectangles.
 
+## Input, focus and the meaning
+
+- **Pointer** (`Documents::pointer`). A press notes the block it hits and closes an open menu. A primary click focuses
+  the first focusable block from the innermost out, then gives a picked argument, presses a button (its command with
+  its argument), or runs the object's default command. A secondary click opens the object's menu (`menu_open()`),
+  default first. A press moved more than 4 logical px with the primary button starts a drag.
+- **Drag and drop** (`drag()`, `lit()`). A drag carries the object's type and reference and its text projection. Every
+  visible presentation of a type U with a command taking (T, U) is lit. A drop on a lit block runs its one command, or
+  opens a menu of its commands.
+- **Picking** (`pick(ty)`, `picked()`). A command that asks for an argument of a type lights every visible
+  presentation of it; a primary click on one gives it.
+- **Focus** (`set_focus`, `focused`, `focus`). One focused block per window. Fields, buttons, lists and presentations
+  with a default command take the focus. Tab and Shift+Tab walk them in document order, wrapping.
+- **Keys** (`Documents::key`). Tab first, then the focused list (Down, Up, Home, End, Page Down, Page Up move the
+  selection in the event, with no frame) or field (Backspace), then the keymap. `context_terms` gives the keymap's
+  `when` the terms `focus` (the focus's object type) and `doc` (the document's name). A typed command runs with the
+  focus's object.
+- **Selection** (`select`, `selection`). A list's selection is an item key, so a resync keeps it. Lists of one
+  `.group()` share one. An item that left the list is selected no more.
+- **Fields** (`text_input`). A preedit is kept aside (`preedit(b)`) and never written to the state; a commit appends to
+  the state; a surrounding delete removes chars before the cursor (at the field's end).
+- **Meaning** (`meaning(e, tree)`). See [the accessibility standard](standards/accessibility.md).
+
 **Hits.** `hit(window, at)` walks the last frame's places from the last instance opened down. At each level it takes
 the last child that holds the point (a child drawn later lies over an earlier one). It gives the chain of blocks from
 the innermost out and the innermost object and type.

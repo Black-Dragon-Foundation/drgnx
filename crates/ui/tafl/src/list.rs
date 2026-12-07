@@ -68,6 +68,14 @@ impl AnyList {
         let l = &lists[self.r.aux as usize];
         l.position(k).map(|p| p + l.from)
     }
+
+    /// The key of the item at ROW now, read outside a formula, when it is held (a list key's move).
+    pub fn key_now(self, e: &crate::engine::Engine, row: usize) -> Option<Key> {
+        let lists = e.core.lists.borrow();
+        let l = &lists[self.r.aux as usize];
+        let i = row.checked_sub(l.from)?;
+        l.items.get(i).map(|c| Key::of(*c))
+    }
 }
 
 /// The items of a range of a collection, as read by a formula.

@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 
 use kvardi::Lp;
-use tafl::{Engine, Key};
+use tafl::{AnyObj, Engine, Key, Origin};
 
-use crate::block::BlockId;
+use crate::block::{BlockId, Kind};
 use crate::drag::Drag;
 use crate::host::Documents;
 use crate::menu::Menu;
@@ -71,6 +71,9 @@ pub(crate) struct Input {
     pub menu: Option<Menu>,
     pub preedit: HashMap<BlockId, String>,
     pub selection: HashMap<String, Key>,
+    /// The type a command is picking an argument of, and the object picked.
+    pub picking: Option<String>,
+    pub picked: Option<AnyObj>,
 }
 
 /// A press not yet released.
@@ -83,19 +86,112 @@ pub(crate) struct Press {
 }
 
 impl Documents {
-    /// A pointer event.
-    pub fn pointer(&mut self, _e: &mut Engine, _ev: PointerEv) -> Handled {
-        Handled::No
+    /// A pointer event. A press closes an open menu and notes what it hit; a move past the threshold with the primary
+    /// button starts a drag of the pressed object; a release drops the drag, or clicks: the primary button focuses
+    /// the block, gives a picked argument or runs the object's default command (a button's own), the secondary one
+    /// opens the object's menu.
+    pub fn pointer(&mut self, e: &mut Engine, ev: PointerEv) -> Handled {
+        match ev {
+            PointerEv::Down { window, at, button } => {
+                self.inp.menu = None;
+                let block = self.hit(window, at).map(|h| h.blocks[0]);
+                self.inp.press = Some(Press {
+                    window,
+                    at,
+                    button,
+                    block,
+                });
+                if block.is_some() {
+                    Handled::Yes
+                } else {
+                    Handled::No
+                }
+            }
+            PointerEv::Move { window, at } => {
+                let Some(p) = self.inp.press else {
+                    return Handled::No;
+                };
+                if self.inp.drag.is_some() {
+                    return Handled::Yes;
+                }
+                let far = (at.0.0 - p.at.0.0).hypot(at.1.0 - p.at.1.0) > DRAG_THRESHOLD;
+                if p.window != window || p.button != Button::Primary || !far {
+                    return Handled::No;
+                }
+                match p.block {
+                    Some(b) if self.start_drag(e, b) => Handled::Yes,
+                    _ => Handled::No,
+                }
+            }
+            PointerEv::Up { window, at, button } => {
+                let press = self.inp.press.take();
+                if self.inp.drag.is_some() {
+                    self.drop_at(e, window, at);
+                    return Handled::Yes;
+                }
+                let Some(b) = press.filter(|p| p.button == button).and_then(|p| p.block) else {
+                    return Handled::No;
+                };
+                if self.hit(window, at).map(|h| h.blocks[0]) != Some(b) {
+                    return Handled::No;
+                }
+                self.click(e, window, b, button);
+                Handled::Yes
+            }
+        }
     }
 
-    /// A key press in window WINDOW: the focused list or field first, then the keymap in the focus's context.
-    pub fn key(&mut self, _e: &mut Engine, _window: u64, _ev: lykill::KeyEvent) -> Handled {
-        Handled::No
+    /// A click of BUTTON on block B in window WINDOW.
+    fn click(&mut self, e: &mut Engine, window: u64, b: BlockId, button: Button) {
+        let target = self.hit_of(b);
+        if let Some(f) = target.blocks.iter().find(|x| self.focusable(**x)) {
+            self.inp.focus.insert(window, *f);
+        }
+        let Some(obj) = target.object else {
+            if button == Button::Primary {
+                self.press_button(e, &target.blocks);
+            }
+            return;
+        };
+        match button {
+            Button::Secondary => {
+                self.inp.menu = Some(Menu {
+                    commands: self.menu(b),
+                    args: vec![obj],
+                });
+            }
+            Button::Primary => {
+                if self.take_picked(&target.blocks, obj) || self.press_button(e, &target.blocks) {
+                    return;
+                }
+                if let Some(id) = self.default_command(b)
+                    && let Err(err) = self.run(e, &id, &[obj], Origin::User)
+                {
+                    tracing::warn!("the command `{id}` failed: {err}");
+                }
+            }
+        }
     }
 
-    /// Text input for window WINDOW's focused field.
-    pub fn text_input(&mut self, _e: &mut Engine, _window: u64, _ev: TextEv) -> Handled {
-        Handled::No
+    /// A button among BLOCKS (innermost first) runs its command with its argument; whether there was one.
+    fn press_button(&mut self, e: &mut Engine, blocks: &[BlockId]) -> bool {
+        let Some((cmd, arg)) =
+            blocks
+                .iter()
+                .find_map(|x| match self.tree.get(*x).map(|n| &n.kind) {
+                    Some(Kind::Button { cmd, arg, .. }) => Some((cmd.clone(), *arg)),
+                    _ => None,
+                })
+        else {
+            return false;
+        };
+        if self.cmds.by_id.contains_key(&cmd) {
+            let args: Vec<AnyObj> = arg.into_iter().collect();
+            if let Err(err) = self.run(e, &cmd, &args, Origin::User) {
+                tracing::warn!("the command `{cmd}` failed: {err}");
+            }
+        }
+        true
     }
 
     /// The keymap keys resolve through.
