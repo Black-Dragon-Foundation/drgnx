@@ -1,13 +1,11 @@
 //! The zoom commands and the app-zoom setting (docs/guide/zoom.md).
 //!
 //! A zoom command's handler returns its action; the app applies it, because a `bod` handler does not see the app's
-//! state. The app level is the setting `ui.zoom`, defined once here: the command writes an override of it and the
-//! settings' watch applies it, so the setting is the app zoom's one owner.
+//! state. The app level is the setting `ui.zoom` (defined by the shipped file's `[[setting]]` tables): the command changes
+//! it through the app's settings and the settings' watch applies it, so the setting is the app zoom's one owner.
 
 use kvardi::Level;
 use serde_json::{Value, json};
-use skipan::{Decoder, Kind, Options, Settings};
-use std::sync::Arc;
 
 /// The setting that holds the app's zoom (a fraction: 1.0 is 100 %, up to 2.0).
 pub const SETTING: &str = "ui.zoom";
@@ -75,28 +73,6 @@ impl ZoomAction {
 pub fn run(registry: &bod::Registry, id: &str) -> villa::Result<ZoomAction> {
     let v = registry.run(id, Value::Null, &mut bod::Cx::user())?;
     ZoomAction::parse(&v)
-}
-
-/// Define `ui.zoom` on SETTINGS: 100 % to 200 %.
-pub fn define(settings: &Settings) -> villa::Result<()> {
-    let decoder: Decoder = Arc::new(|v| {
-        let (lo, hi) = Level::App.range();
-        match v.as_f64() {
-            Some(z) if z >= f64::from(lo) && z <= f64::from(hi) => Ok(()),
-            _ => Err(villa::Error::invalid(
-                "The app's zoom is a number from 1.0 (100 %) to 2.0 (200 %).",
-            )),
-        }
-    });
-    settings.define_with(
-        SETTING,
-        Kind::Float,
-        json!(1.0),
-        Options {
-            decoder: Some(decoder),
-            ..Options::default()
-        },
-    )
 }
 
 fn action(level: Level, step: Step) -> villa::Result<Value> {

@@ -7,7 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# the stub hub that the editor's tests open the link to (`erindi::stub`)
+test-hooks = ["dep:tempfile", "dep:eitri", "tokio/macros"]
+
 [dependencies]
+tempfile = { workspace = true, optional = true }
+eitri = { path = "../../hub/eitri", version = "0.1.0", optional = true }  # the stub hub's cap file
 villa.workspace = true
 saman.workspace = true
 stund.workspace = true
@@ -21,6 +27,7 @@ straumr = { path = "../../hub/straumr", version = "0.1.0" }  # the bus's own `Cu
 draugr = { path = "../../hub/draugr", version = "0.1.0" }  # `ratatoskr ensure`, once, off the UI thread
 
 [dev-dependencies]
+erindi = { path = ".", features = ["test-hooks"] }  # the tests of this crate open the link to the stub hub
 proptest.workspace = true
 tempfile.workspace = true
 eitri = { path = "../../hub/eitri", version = "0.1.0" }  # the stub hub's cap file and the fake `ratatoskr`

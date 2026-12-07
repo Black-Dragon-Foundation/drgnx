@@ -38,6 +38,18 @@ pub struct Explained {
 #[derive(Debug)]
 pub struct Current {
     pub loaded: Loaded,
+    /// The editor's settings (the shipped `[[setting]]` tables) as they are for no project: the hub reads none of them
+    /// itself, but a change of one is a change of `settings` on the bus, which the editor follows.
+    pub editor: Vec<(String, Value)>,
+}
+
+/// The values of the settings that are not runtime settings (the editor's), key by key, for no project.
+fn editor_values(stack: &skipan::Settings) -> Vec<(String, Value)> {
+    let snap = stack.snapshot();
+    snap.keys()
+        .filter(|k| !super::RUNTIME.iter().any(|s| s.name == *k))
+        .filter_map(|k| Some((k.to_owned(), snap.value_in(k, &Scope::default()).ok()?)))
+        .collect()
 }
 
 impl Current {
@@ -219,6 +231,7 @@ impl Settings {
         let d = defaults();
         let values = d.values.clone();
         let (providers, _) = providers::table(&d.presets, &values.ai_providers);
+        let stack = Arc::new(load::build_stack(&Kv::default()));
         let initial = Arc::new(Current {
             loaded: Loaded {
                 file: FileState::Absent,
@@ -227,9 +240,10 @@ impl Settings {
                 problems: Vec::new(),
                 kv: Kv::default(),
             },
+            editor: editor_values(&stack),
         });
         Settings {
-            stack: Arc::new(load::build_stack(&Kv::default())),
+            stack,
             current: Mutex::new(initial),
             reload_problems: Mutex::new(Vec::new()),
             stamps: Mutex::new(Vec::new()),
@@ -591,7 +605,7 @@ impl Settings {
     /// every level whose file sets it, the winner first (`ratatoskr settings get`). A key a repository may not set
     /// is not listed at `project`: the loader skips it. Blocking.
     pub fn explain(&self, key: &str, folder: Option<&Path>) -> villa::Result<Explained> {
-        if !super::RUNTIME.iter().any(|s| s.name == key) {
+        if !super::RUNTIME.iter().any(|s| s.name == key) && !self.stack.is_defined(key) {
             return Err(villa::Error::not_found(format!(
                 "There is no setting `{key}`."
             )));
@@ -661,18 +675,23 @@ impl Settings {
         level: &str,
         folder: Option<&Path>,
     ) -> villa::Result<PathBuf> {
-        if !super::RUNTIME.iter().any(|s| s.name == key) {
+        // a runtime setting decodes by its own decoder here; an editor setting (the shipped `[[setting]]` tables) is
+        // checked by the definition the stack holds, when the value is set below
+        if super::RUNTIME.iter().any(|s| s.name == key) {
+            overrides::from_json(key, &value, &mut super::RuntimeValues::default()).map_err(
+                |r| {
+                    villa::Error::invalid(if r.path.is_empty() {
+                        format!("{key}: {}", r.message)
+                    } else {
+                        format!("{key}: {}: {}", r.path, r.message)
+                    })
+                },
+            )?;
+        } else if !self.stack.is_defined(key) {
             return Err(villa::Error::not_found(format!(
                 "There is no setting `{key}`."
             )));
         }
-        overrides::from_json(key, &value, &mut super::RuntimeValues::default()).map_err(|r| {
-            villa::Error::invalid(if r.path.is_empty() {
-                format!("{key}: {}", r.message)
-            } else {
-                format!("{key}: {}: {}", r.path, r.message)
-            })
-        })?;
         let need_folder = || {
             folder
                 .ok_or_else(|| villa::Error::invalid(format!("The {level} level needs --project.")))
@@ -785,8 +804,12 @@ impl Settings {
         let problems = saman::lock(&self.reload_problems).clone();
         let user = self.store.get().map(|(dir, _)| dir.join(load::FILE));
         let loaded = load::assemble(&self.stack, user.as_deref(), problems);
-        let moved = saman::lock(&self.current).loaded != loaded;
-        *saman::lock(&self.current) = Arc::new(Current { loaded });
+        let editor = editor_values(&self.stack);
+        let moved = {
+            let cur = saman::lock(&self.current);
+            cur.loaded != loaded || cur.editor != editor
+        };
+        *saman::lock(&self.current) = Arc::new(Current { loaded, editor });
         if moved {
             self.transition();
         }

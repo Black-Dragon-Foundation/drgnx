@@ -21,10 +21,21 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 mod file;
+mod shipped;
 mod theme;
 use file::FileSpec;
 pub use file::parse_toml;
+pub use shipped::define_shipped;
 pub use theme::{THEME_KEY, ThemeSwitch};
+
+/// The user's settings file, in the config folder: the hub writes it, the editor reads it.
+pub const USER_FILE: &str = "settings.toml";
+
+/// The machine's settings file, in the config folder.
+pub const MACHINE_FILE: &str = "machine.toml";
+
+/// A repository's shared settings file, under its worktree.
+pub const PROJECT_FILE: &str = ".drgnx/settings.toml";
 
 /// The tag of an override that applies to every project.
 pub const GLOBAL: &str = "*";
@@ -338,6 +349,11 @@ pub struct SettingsSnapshot {
 }
 
 impl SettingsSnapshot {
+    /// Every defined key.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.defs.keys().map(String::as_str)
+    }
+
     /// How many times the settings changed before this snapshot.
     pub fn generation(&self) -> u64 {
         self.generation
@@ -722,6 +738,11 @@ impl Settings {
 
     pub fn provenance(&self, key: &str) -> villa::Result<Provenance> {
         self.snapshot().provenance(key)
+    }
+
+    /// Whether KEY is a defined setting.
+    pub fn is_defined(&self, key: &str) -> bool {
+        self.snapshot().def(key).is_ok()
     }
 
     /// Changes are announced here; the receiver never blocks the sender.

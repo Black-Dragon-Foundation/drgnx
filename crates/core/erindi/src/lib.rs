@@ -19,6 +19,8 @@ mod queue;
 mod redial;
 mod route;
 mod state;
+#[cfg(feature = "test-hooks")]
+pub mod stub;
 
 pub use redial::Redial;
 pub use state::{CloseReason, DialFailure, State};

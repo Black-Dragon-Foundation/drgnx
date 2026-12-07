@@ -4,15 +4,19 @@
 
 use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
+use crate::inbox::{self, Inbox};
+use crate::link::{Link, Msg};
+use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps};
 use kvardi::{Level, Lp, Px, Scale};
 use skel::event::{NHSHELL_STATE_SUSPENDED, Record, ShellEvent};
-use skipan::Settings;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use tidindi::Notices;
 
 /// The root layer of every window.
 pub const ROOT: LayerId = LayerId(0);
@@ -66,7 +70,7 @@ pub struct App {
     pub presented: bool,
     /// The displays and each window's scale: the one writer of the windows' scale cells.
     displays: Displays,
-    /// The settings the app reads: `ui.zoom` is the app's zoom.
+    /// The settings the app reads: `ui.zoom` is the app's zoom. Read only: a change goes to the hub.
     settings: Settings,
     /// What changed in the settings since the last [`App::poll_settings`].
     changes: Receiver<skipan::Changed>,
@@ -74,15 +78,40 @@ pub struct App {
     registry: bod::Registry,
     /// The fonts of the `font.*` settings: a change of one is a new generation.
     fonts: stafr::Fonts,
+    /// The notices the editor says (the settings that are not saved).
+    notices: Arc<Notices>,
+    /// What the hub link's tasks post, read by [`App::poll_hub`].
+    inbox: Inbox<Msg>,
 }
 
 impl App {
+    /// An app with no hub and no settings file: the shipped defaults, and every change in memory.
     pub fn new() -> villa::Result<App> {
-        let settings = Settings::new();
-        zoom::define(&settings)?;
-        fonts::define(&settings)?;
-        let fonts = stafr::Fonts::open(&fonts::read(&settings)?)?;
-        let changes = settings.watch();
+        let notices = Arc::new(Notices::new());
+        let (inbox, _post) = inbox::inbox()?;
+        App::with(Settings::in_memory(notices.clone())?, notices, inbox)
+    }
+
+    /// An app that reads its settings from FILES and talks to the hub through the link that POOL runs: HUB is opened by
+    /// the caller (it does not wait for the hub), POST is the sending end of the inbox the app is given.
+    pub fn open(
+        files: &settings::Files,
+        hub: erindi::Hub,
+        pool: saman::Handle,
+    ) -> villa::Result<App> {
+        let notices = Arc::new(Notices::new());
+        let (inbox, post) = inbox::inbox()?;
+        let link = Link::new(hub, pool, post);
+        App::with(
+            Settings::open(files, link, notices.clone())?,
+            notices,
+            inbox,
+        )
+    }
+
+    fn with(settings: Settings, notices: Arc<Notices>, inbox: Inbox<Msg>) -> villa::Result<App> {
+        let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
+        let changes = settings.skipan().watch();
         Ok(App {
             windows: BTreeMap::new(),
             commits: 0,
@@ -92,7 +121,26 @@ impl App {
             changes,
             registry: bod::Registry::linked()?,
             fonts,
+            notices,
+            inbox,
         })
+    }
+
+    /// The notices the editor has said.
+    pub fn notices(&self) -> &Notices {
+        &self.notices
+    }
+
+    /// Turns readable while the hub link has something for the UI thread.
+    pub fn inbox_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.inbox.wake_fd()
+    }
+
+    /// Take what the hub link posted (never waits): the settings it read again show at once.
+    pub fn poll_hub(&mut self) -> villa::Result<Changed> {
+        // every message says only what to read again, and the settings' own watch says what changed
+        let _told = self.inbox.take();
+        self.poll_settings()
     }
 
     /// The fonts (read only: `poll_settings` is their one writer).
@@ -105,9 +153,9 @@ impl App {
         &self.displays
     }
 
-    /// The settings (`ui.zoom`).
-    pub fn settings(&self) -> &Settings {
-        &self.settings
+    /// The settings (`ui.zoom`), to read. The app writes no settings file: a change is [`Settings::change`].
+    pub fn settings(&self) -> &skipan::Settings {
+        self.settings.skipan()
     }
 
     /// Window ID's size in device pixels, at the scale of its display.
@@ -130,15 +178,18 @@ impl App {
     }
 
     /// Run the zoom command CMD (`zoom.pane-in`, …) for WINDOW. The app level is the setting `ui.zoom`: the command
-    /// writes its override, and the watch applies it at once, so the setting stays the one owner.
+    /// changes it through the settings (to the hub, which writes it, or in memory with no hub), and the watch applies it,
+    /// so the setting stays the one owner.
     pub fn command(&mut self, window: u64, cmd: &str) -> villa::Result<Changed> {
         let a = zoom::run(&self.registry, cmd)?;
         if a.level == Level::App {
-            let cur: f64 = self.settings.get(SETTING)?;
+            let cur: f64 = self.settings.skipan().get(SETTING)?;
             let new = f64::from(a.next(cur as f32));
-            self.settings
-                .set_override(SETTING, serde_json::json!(new), None, "zoom command")?;
-            return self.poll_settings();
+            return match self.settings.change(SETTING, serde_json::json!(new))? {
+                // the hub writes it and announces it: it shows when the bus says so
+                Applied::Sent => Ok(Changed::Nothing),
+                Applied::InMemory => self.poll_settings(),
+            };
         }
         let changes = self.displays.zoom(window, a);
         Ok(self.scaled(&changes))
@@ -153,14 +204,14 @@ impl App {
         }
         let mut out = Changed::Nothing;
         if zoomed {
-            let z: f64 = self.settings.get(SETTING)?;
+            let z: f64 = self.settings.skipan().get(SETTING)?;
             let changes = self.displays.set_app_zoom(z as f32);
             out = self.scaled(&changes);
         }
         if font_changed {
             // other fonts are a new generation: every window lays out and draws again
             let before = self.fonts.generation();
-            if self.fonts.apply(&fonts::read(&self.settings)?) != before {
+            if self.fonts.apply(&fonts::read(self.settings.skipan())?) != before {
                 for w in self.windows.values_mut() {
                     w.dirty = true;
                 }

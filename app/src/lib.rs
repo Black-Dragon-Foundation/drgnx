@@ -5,9 +5,12 @@ pub mod displays;
 pub mod fonts;
 pub mod frame;
 pub mod frames;
+pub mod inbox;
+pub mod link;
 pub mod raster;
 pub mod run;
 pub mod scene;
+pub mod settings;
 pub mod trace;
 pub mod zoom;
 

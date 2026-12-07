@@ -8,6 +8,7 @@
 use crate::args::Args;
 use crate::frame::{App, Changed, ROOT};
 use crate::raster::{Composed, Raster, Scenes};
+use crate::settings::Files;
 use crate::trace::{Trace, trace};
 use glitnir::layer::LayerKind;
 use skel::api::{NHSHELL_ACK_CONTENT, NhShellBuffer, ShellBackend, WindowDesc};
@@ -35,7 +36,10 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     let shell = skel::wayland::WaylandShell::open(None)
         .map_err(|e| skel::shell::error(e, "connect to the display"))?;
     let mut shell = Native::new(shell);
-    let mut app = App::new()?;
+    // the hub link dials in the background: the first frame waits for nothing of it
+    let pool = saman::Executor::new(2)?;
+    let hub = erindi::Hub::open(&stig::Env::process(), hub_opts(), &pool.handle());
+    let mut app = App::open(&Files::in_dir(stig::config()), hub, pool.handle())?;
     let id = shell.window(&WindowDesc {
         w: DEFAULT_SIZE.0,
         h: DEFAULT_SIZE.1,
@@ -61,8 +65,8 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
         }
-        // a setting that changed (`ui.zoom`) shows with the next frame
-        app.poll_settings()?;
+        // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
+        app.poll_hub()?;
         while let Some(frame) = app.commit() {
             if let Some(size) = app.size_px(frame.window) {
                 raster.submit(frame, size);
@@ -78,7 +82,19 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
         }
         // SAFETY: the shell keeps its wake descriptor open while it lives, which is past this wait.
         let fd = unsafe { BorrowedFd::borrow_raw(shell.wake_fd()) };
-        saman::ui::wait_readable(&[fd, raster.wake_fd()])?;
+        saman::ui::wait_readable(&[fd, raster.wake_fd(), app.inbox_fd()])?;
+    }
+}
+
+/// The hub link's options: `ratatoskr ensure` is the `ratatoskr` beside this binary, when there is one.
+fn hub_opts() -> erindi::Opts {
+    let ensure = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("ratatoskr"))
+        .filter(|p| p.is_file());
+    erindi::Opts {
+        ensure,
+        ..erindi::Opts::default()
     }
 }
 
