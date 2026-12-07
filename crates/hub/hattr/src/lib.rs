@@ -344,6 +344,16 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How many green runs of a flake's test after its fix prove it fixed (the flake register).",
     ),
     setting(
+        "merge.coarse-above",
+        S,
+        "The size in bytes above which a file's merge is judged by lines (per project, and per stream).",
+    ),
+    setting(
+        "streams.retention-days",
+        S,
+        "How many days a merged or closed stream is kept before its log is compacted.",
+    ),
+    setting(
         "sandbox.proxy-pinned-addresses",
         L,
         "Names the proxies resolve to a fixed address.",
@@ -620,6 +630,10 @@ pub struct RuntimeValues {
     pub work_integration_branches: Vec<String>,
     /// How many green runs after a fix prove a flake fixed.
     pub work_flake_proof_runs: u32,
+    /// `merge.coarse-above`: the bytes above which a file's merge is judged by lines (per project, and per stream).
+    pub merge_coarse_above: u64,
+    /// `streams.retention-days`: the days a merged or closed stream is kept before its log is compacted.
+    pub streams_retention_days: u32,
     pub sandbox_proxy_pins: ProxyPins,
     /// Where models come from instead of the Hugging Face host.
     pub search_model_mirror: Option<String>,
