@@ -3,8 +3,10 @@
 //!
 //! Six steps, each only while it is needed, and none ever names an active item or a `Unknown` one:
 //!
-//! 1. below the stop floor `S`: everything not active or user-pinned, lowest value first, `never` last, no `min-age`;
-//! 2. over the owner's quota: everything not active, lowest value first (pins too);
+//! 1. below the stop floor `S`: everything not active or user-pinned, lowest value first, no `min-age`; a queued job's
+//!    pin goes after every unpinned item, and `never` items last of all;
+//! 2. over the owner's quota: everything not active or pinned, lowest value first (a queued job's pin and a user's pin
+//!    stay: placement spec §7.2);
 //! 3. below `F_low`: the classes over their share first, then every kind in its style's order, until `F_high`, never
 //!    under the reserve; `never` items are skipped;
 //! 4. a kind over its hard `max`: that kind, in its style's order, until under;
@@ -56,8 +58,8 @@ impl Ratios {
 }
 
 /// What holds items: the ids a running job uses (never planned), what a queued job will need (yields only to the
-/// stop floor and the owner's quota) and what the user pinned (yields only to the quota). A `slot:F` id names its
-/// instances (`slot:F-0`), as [`super::names`] reads it.
+/// stop floor, after every unpinned item) and what the user pinned (never planned). A `slot:F` id names its instances
+/// (`slot:F-0`), as [`super::names`] reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlanPins {
     pub active: BTreeSet<String>,
@@ -360,10 +362,16 @@ impl<'p> Run<'p> {
         over.into_iter().map(|(_, k)| k).collect()
     }
 
-    /// Step 1: below the stop floor: everything not active or user-pinned goes, `never` last, no `min-age`.
+    /// Step 1: below the stop floor: everything not active or user-pinned goes, no `min-age`; the queued jobs' pins
+    /// after every unpinned item, `never` items last of all.
     fn step1(&mut self, cands: &[Cand]) {
         let mut list: Vec<&Cand> = cands.iter().filter(|c| !c.user && self.open(c)).collect();
-        list.sort_by(|a, b| by_value(a, b));
+        list.sort_by(|a, b| {
+            a.never()
+                .cmp(&b.never())
+                .then_with(|| a.queued.cmp(&b.queued))
+                .then_with(|| by_value(a, b))
+        });
         for c in list {
             if self.free >= self.p.stop_floor || self.full() {
                 return;
@@ -372,9 +380,13 @@ impl<'p> Run<'p> {
         }
     }
 
-    /// Step 2: over the owner's quota: everything not active, pins too, `never` last.
+    /// Step 2: over the owner's quota: everything not active or pinned, `never` last. A queued job's pin goes only at
+    /// step 1, a user's pin never.
     fn step2(&mut self, cands: &[Cand], quota: u64) {
-        let mut list: Vec<&Cand> = cands.iter().filter(|c| !c.young && self.open(c)).collect();
+        let mut list: Vec<&Cand> = cands
+            .iter()
+            .filter(|c| !c.young && !c.user && !c.queued && self.open(c))
+            .collect();
         list.sort_by(|a, b| by_value(a, b));
         for c in list {
             if self.ours <= quota || self.full() {

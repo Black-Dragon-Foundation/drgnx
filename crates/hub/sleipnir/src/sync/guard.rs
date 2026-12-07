@@ -12,7 +12,8 @@
 //! 6. unpinned images, keeping the newest two per name.
 //!
 //! Below the floor an item goes only once its kind's age has passed ([`forseti::disk::state_of`]); the quota takes
-//! pinned and young items too, never an active one. The pass stops once the floor is met. Above it, only caches over
+//! young items too, never a pinned or an active one (a queued job's pin stays: artifact placement spec §7.2). The
+//! pass stops once the floor is met. Above it, only caches over
 //! their budget are trimmed. `plan` is pure; free space comes from `statvfs` (`df`), never from adding up sizes, and
 //! `apply` re-reads it before every eviction for the floor.
 //!
@@ -225,7 +226,7 @@ pub fn plan_with(
     if let Some(q) = r.quota_gb {
         let cap = q.saturating_mul(GB);
         let mut kept = ours;
-        for i in &order {
+        for i in order.iter().filter(|i| state(i) != ItemState::Pinned) {
             if kept <= cap {
                 break;
             }

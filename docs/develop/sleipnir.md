@@ -897,7 +897,8 @@ unused, recordings after 30 days, the rest after 3 days; the newest two images p
 caps what drgnx keeps. Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
 
 - **`plan(df, ours, items, pins, rules, now)`** is pure. While OURS (the bytes drgnx keeps) is over the quota, it
-  evicts anything not active, pinned and young items too, in the order below, until OURS is under the quota. Below
+  evicts anything not active or pinned, young items too, in the order below, until OURS is under the quota (what a
+  queued job needs stays, whatever the quota: artifact placement spec §7.2). Below
   the evict floor it evicts every item past its age, in §4.8's order:
   1. job folders (the hub pins one until it has collected it) and outputs;
   2. artifacts no queued job needs (the hub pins those that one needs);

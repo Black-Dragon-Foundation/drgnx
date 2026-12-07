@@ -129,8 +129,9 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   prior stands in and the value is marked `prior`. `PartitionCost` keeps the last five cold and warm borrows of a pool
   partition; `saving` is the median cold cost less the median warm cost. A clone counts as neither.
 - **Plan** (`plan`). `plan(pass, items, pins, policy, ratios)` returns at most `max_removals` removals, in the order of
-  spec §5.3: 1 below `S` (everything not active or user-pinned, lowest value first, `never` last, no `min-age`), 2 over
-  the quota (pins too), 3 below `F_low` up to `F_high` (classes over their share first, never under the reserve),
+  spec §5.3: 1 below `S` (everything not active or user-pinned, lowest value first, no `min-age`; the queued jobs' pins
+  after every unpinned item, `never` items last of all), 2 over the quota (everything not active or pinned: a queued
+  job's pin goes only at step 1, a user's pin never; artifact placement spec §7.2), 3 below `F_low` up to `F_high` (classes over their share first, never under the reserve),
   4 a kind over its `max`, 5 `total` over (classes over their share first, never under the reserve), 6 what is due by
   `max-age` or `keep`. Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`.
   Items of the kind `unknown` and active items are never named. The newest `keep-newest` items per name go last in step
