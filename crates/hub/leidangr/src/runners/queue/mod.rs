@@ -614,6 +614,8 @@ struct Remote {
     check: Option<Check>,
     /// The runner's clock against the hub's, from its last `pong`.
     skew: Option<health::Skew>,
+    /// The hub's time (the queue's clock, seconds) at the last event of its link, any frame: none until one came.
+    heard_at: Option<u64>,
     /// What its last `hello` said of linger: without it the runner's jobs end with its login, so an attempt there gets
     /// no grace.
     linger: bool,
@@ -1070,6 +1072,8 @@ pub struct Queue {
     local: LocalRunner,
     hub_id: String,
     exec_root: PathBuf,
+    /// The connections that follow a job's log, told by each log writer ([`crate::exec::feed`]).
+    feed: crate::exec::feed::LogFeed,
     db: Option<mpsc::UnboundedSender<Db>>,
     links: mpsc::UnboundedSender<LinkEvent>,
     /// Told when a job enters the queue, so an idle tick loop wakes.
@@ -1404,6 +1408,7 @@ impl Queue {
             local: cfg.local,
             hub_id: cfg.hub_id,
             exec_root: cfg.exec_root,
+            feed: Default::default(),
             db,
             links,
             wake: tokio::sync::Notify::new(),
@@ -1823,6 +1828,11 @@ impl Queue {
         }
     }
 
+    /// The connections that follow a job's log.
+    pub fn feed(&self) -> &crate::exec::feed::LogFeed {
+        &self.feed
+    }
+
     /// How many launches are in flight now: a slot made ([`Queue::slot`]) and not yet passed to its process or dropped.
     pub fn launching(&self) -> usize {
         self.launching.load(std::sync::atomic::Ordering::SeqCst)
@@ -1867,6 +1877,7 @@ impl Queue {
                 next_check: 0,
                 check: None,
                 skew: None,
+                heard_at: None,
                 linger: true,
                 ready: None,
                 synced: vec![],

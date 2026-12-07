@@ -19,9 +19,11 @@
 pub mod ask;
 pub mod container;
 pub mod ends;
+pub mod feed;
 mod finish;
 pub mod keys;
 pub mod kind;
+pub mod logbytes;
 pub mod net;
 pub mod packages;
 pub mod progress;
@@ -1413,6 +1415,34 @@ impl Runner {
             .map_while(Result::ok)
             .map(|l| String::from_utf8_lossy(l.strip_suffix(b"\r").unwrap_or(&l)).into_owned())
             .collect()
+    }
+
+    /// At most MAX bytes of the job's log from byte AT, with the time of each line start ([`logbytes::read`]).
+    pub fn log_bytes(&self, id: &str, at: u64, max: u64) -> logbytes::LogBytes {
+        match self.inner.get() {
+            Some(i) => logbytes::read(&i.dir(id).join("log"), at, max),
+            None => logbytes::LogBytes {
+                at,
+                next_at: at,
+                ..logbytes::LogBytes::default()
+            },
+        }
+    }
+
+    /// Connection CONN follows job ID's log from byte AT: its bytes so far, then each chunk as it is written, then the
+    /// end ([`feed::LogFeed`]). A job that ended gets the rest and the end at once. The job must exist.
+    pub async fn follow_log(
+        &self,
+        _conn: u64,
+        _id: &str,
+        at: u64,
+        sink: feed::Sink,
+    ) -> Result<feed::Subscribed, Error> {
+        drop(sink);
+        Ok(feed::Subscribed {
+            from: at,
+            pruned: None,
+        })
     }
 
     /// The end of the job's log, at most BYTES of it, as lines (the first may be cut); read from the file's end, a

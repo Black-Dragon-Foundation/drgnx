@@ -360,7 +360,10 @@ impl Drop for Link {
 
 /// Keeps a `log` frame's bytes in LOGS, by job and offset.
 fn keep_log(logs: &mut BTreeMap<String, Vec<(u64, Vec<u8>)>>, f: &Frame) {
-    if let Frame::Log { r, offset, bytes } = f {
+    if let Frame::Log {
+        r, offset, bytes, ..
+    } = f
+    {
         logs.entry(r.job.clone())
             .or_default()
             .push((*offset, bytes.clone()));

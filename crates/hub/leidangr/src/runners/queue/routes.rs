@@ -8,6 +8,7 @@
 //! [`attempts::Core::frame_ok`] gives, kept with whether the job keeps keys, so a keyed job's log goes through its
 //! redactor.
 
+use super::super::link::{Appended, append_timed};
 use super::*;
 
 /// What one attempt's route says.
@@ -115,13 +116,14 @@ impl Route for QRoute {
         runner: &str,
         r: &JobRef,
         offset: u64,
+        at_ms: u64,
         bytes: &[u8],
-    ) -> Option<std::io::Result<u64>> {
+    ) -> Option<std::io::Result<Appended>> {
         let q = self.0.upgrade()?;
         let route = q.routes.find(runner, r)?;
         let path = path_of(&q, r, route.late)?;
         if !route.keyed {
-            return Some(super::super::link::append_at(&path, offset, bytes));
+            return Some(append_timed(&path, offset, at_ms, bytes));
         }
         let key = (r.job.clone(), r.attempt);
         let mut red = saman::lock(&q.redact);
@@ -143,6 +145,7 @@ impl Route for QRoute {
             )));
         }
         let skip = (rd.consumed - offset) as usize;
+        let before = std::fs::metadata(&path).map_or(0, |m| m.len());
         if skip < bytes.len() {
             let out = rd.r.redact(&bytes[skip..]);
             rd.consumed += (bytes.len() - skip) as u64;
@@ -150,6 +153,11 @@ impl Route for QRoute {
                 return Some(Err(e));
             }
         }
-        Some(Ok(rd.consumed))
+        // the copy's own offsets: a redacted log may be shorter or longer than the runner's
+        let after = std::fs::metadata(&path).map_or(before, |m| m.len());
+        Some(Ok(Appended {
+            from: before,
+            to: after,
+        }))
     }
 }

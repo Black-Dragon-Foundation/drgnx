@@ -361,10 +361,16 @@ fn write_log_never_waits_on_the_owner() {
     let route = q.route();
     let (tx, rx) = std::sync::mpsc::channel();
     let writer = saman::spawn_thread("test:write-log", move || {
-        annall::done(tx.send(route.write_log("r1", &r, 0, b"hello")), "written");
+        annall::done(
+            tx.send(route.write_log("r1", &r, 0, 0, b"hello")),
+            "written",
+        );
     });
     let wrote = reached("the log frame is written", || {
-        matches!(rx.try_recv(), Ok(Some(Ok(5))))
+        matches!(
+            rx.try_recv(),
+            Ok(Some(Ok(crate::runners::link::Appended { to: 5, .. })))
+        )
     });
     gate.release();
     if let Ok(w) = writer {

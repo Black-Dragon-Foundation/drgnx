@@ -1005,6 +1005,8 @@ impl Front {
             | Params::ExecList(_)
             | Params::ExecStop(_)
             | Params::ExecLog(_)
+            | Params::ExecLogSubscribe(_)
+            | Params::ExecLogUnsubscribe(_)
             | Params::ExecBump(_)
             | Params::JobPropose(_)
             | Params::JobStartTask(_)

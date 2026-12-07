@@ -2642,6 +2642,7 @@ impl<W: Write> Serve<W> {
                 let frame = Frame::Log {
                     r: meta.r.clone(),
                     offset,
+                    at_ms: 0,
                     bytes: buf,
                 };
                 if self.send(&frame) == Next::Stop {

@@ -525,6 +525,72 @@ fn an_attempt_runs_through_the_platform() {
     assert!(calls.borrow().cleanups >= 1);
 }
 
+/// [D] A `log` frame carries the runner's clock at the read of its chunk (`at_ms`, milliseconds since the epoch), and a
+/// frame an old runner sent, with no `at_ms`, reads as 0.
+#[test]
+fn a_log_chunk_carries_the_runners_read_time() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, _calls, up) = serve(d.path());
+    s.handle(Frame::Hello {
+        version: PROTO_VERSION,
+        hub_id: "hubA".into(),
+    });
+    out.take();
+    s.handle(Frame::Offer {
+        r: jr(),
+        spec: Box::new(super::tests_spec()),
+        priority: forseti::Priority::P3,
+        expected: None,
+        input_key: String::new(),
+        grant_hint: None,
+        sizing: None,
+    });
+    s.handle(Frame::Start {
+        r: jr(),
+        image: Some("img".into()),
+        env: vec![],
+        net_hosts: vec![],
+        net: vec![],
+        pins: vec![],
+        parser: String::new(),
+    });
+    out.take();
+    up.borrow_mut().clear();
+    let before = stund::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert_eq!(s.pump(&("j1".to_string(), 1), true), Ok(true));
+    let after = stund::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let at: Vec<u64> = out
+        .take()
+        .iter()
+        .filter_map(|f| match f {
+            Frame::Log { at_ms, .. } => Some(*at_ms),
+            _ => None,
+        })
+        .collect();
+    assert!(!at.is_empty(), "no log frame was sent");
+    assert!(
+        at.iter().all(|t| (before..=after).contains(t)),
+        "{at:?} not in {before}..={after}"
+    );
+    let mut sent = serde_json::to_value(Frame::Log {
+        r: jr(),
+        offset: 0,
+        at_ms: 7,
+        bytes: vec![],
+    })
+    .unwrap();
+    assert_eq!(sent["at_ms"], 7);
+    sent.as_object_mut().unwrap().remove("at_ms");
+    let old: Frame = serde_json::from_value(sent).unwrap();
+    assert!(matches!(old, Frame::Log { at_ms: 0, .. }), "{old:?}");
+}
+
 // [D] (the org hub, 2026-11-28 06:10 and 06:21: the desktop's link lost for "no frame for 45 s" at load 33): the
 // cleanup pass (`podman ps`, the unit and slice lists, the removals, each up to 30 s on a busy machine) runs on a thread
 // of its own, never in the loop that sends the pings; a second pass asked for while one runs waits for its end

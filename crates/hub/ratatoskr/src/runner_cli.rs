@@ -715,6 +715,11 @@ fn wrap(text: &str, indent: usize) -> Vec<String> {
 /// name, trust, profile and accept; then its size, jobs, disk and last check; a runner that is out of rotation says why
 /// on a line of its own.
 pub fn format_list(list: &Value) -> String {
+    format_list_at(list, 0)
+}
+
+/// [`format_list`] at NOW (seconds since the epoch): a runner with a link also says how long ago it was heard.
+pub fn format_list_at(list: &Value, _now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
     if runners.is_empty() {
         return "no runners: drgnx runner add HOST --trust mine\n".into();
@@ -1304,6 +1309,35 @@ mod tests {
             "root": "/r", "prefix": "drgnx", "arch": "x86_64", "os": "Fedora", "cores": 16, "mem_mib": 31744,
             "disk_free_gb": 81, "podman": "5.4", "linger": true, "landlock_abi": 8, "features": [],
             "state": state, "strikes": 0, "jobs": 4, "checked": 50_520.0})
+    }
+
+    /// Pattern D (jobs panel, D6): a runner with a link says its round trip, its clock's skew and how long ago it was
+    /// last heard, on a line of its own; one with none (`null`) has no such line.
+    #[test]
+    fn runner_list_prints_ping_skew_and_last_heard() {
+        let mut heard = runner("desktop", "ready");
+        heard["link"] =
+            json!({"ping_ms": 24, "skew_ms": -350, "skew_within_ms": 12, "heard_at": 50_000});
+        let mut never = runner("laptop", "ready");
+        never["link"] = Value::Null;
+        let text = format_list_at(&json!({"runners": [heard, never]}), 50_005);
+        let link = text
+            .lines()
+            .find(|l| l.contains("ping"))
+            .unwrap_or_else(|| panic!("no link line: {text}"));
+        assert!(link.contains("24 ms"), "{link}");
+        assert!(link.contains("-0.35 s"), "{link}");
+        assert!(link.contains("heard 5 s ago"), "{link}");
+        assert_eq!(text.matches("ping").count(), 1, "{text}");
+        // a runner not heard for long says it in minutes
+        let text = format_list_at(
+            &json!({"runners": [{
+            "name": "x", "trust": "mine", "profile": "dedicated", "accept": "all", "state": "ready",
+            "link": {"ping_ms": 2, "skew_ms": 4, "skew_within_ms": 1, "heard_at": 50_000}}]}),
+            50_000 + 600,
+        );
+        assert!(text.contains("heard 10 min ago"), "{text}");
+        assert!(text.contains("+0.00 s"), "{text}");
     }
 
     /// Pattern D: the list is the design's columns, in at most 60 columns, a runner that is out of rotation says why.

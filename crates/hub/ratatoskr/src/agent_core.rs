@@ -188,6 +188,8 @@ pub async fn serve(
         Params::ExecList(p) => arm!(answer(exec::list(f, c, p).await)),
         Params::ExecStop(p) => arm!(answer(exec::stop(f, c, p).await)),
         Params::ExecLog(p) => arm!(answer(exec::log(f, c, p).await)),
+        Params::ExecLogSubscribe(p) => arm!(answer(exec::log_subscribe(f, c, p).await)),
+        Params::ExecLogUnsubscribe(p) => arm!(answer(exec::log_unsubscribe(f, c, p).await)),
         Params::ExecBump(p) => arm!(answer(exec::bump(f, c, p).await)),
         Params::JobPropose(p) => arm!(answer(runner::propose(f, c, p).await)),
         Params::JobStartTask(p) => arm!(answer(runner::start_task(f, c, p).await)),

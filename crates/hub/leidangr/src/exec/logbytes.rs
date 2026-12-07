@@ -1,0 +1,126 @@
+//! A job's log read by bytes (`exec/log` with `at`), and what sits beside the log: `log.first` (the first byte the hub
+//! still holds) and `log.at` (the time of each chunk, written by [`crate::runners::link::note_time`]).
+
+use std::path::Path;
+
+use runstav::methods::exec::LineTime;
+
+/// What one read by bytes found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogBytes {
+    /// The byte the text starts at.
+    pub at: u64,
+    /// The byte the next read starts at: after the text, before a character the cut would have split.
+    pub next_at: u64,
+    /// The first byte the hub holds: 0 until a retention rule cuts a head and writes `log.first`.
+    pub first: u64,
+    pub text: String,
+    /// The time of each line start in the text.
+    pub times: Vec<LineTime>,
+}
+
+/// The first byte of the log at PATH that the hub still holds.
+pub fn first_of(_path: &Path) -> u64 {
+    0
+}
+
+/// The time of the chunk that held byte OFFSET of the log at PATH (the runner's clock; the hub's for a job that ran
+/// here); 0 when none is noted.
+pub fn time_of(_path: &Path, _offset: u64) -> u64 {
+    0
+}
+
+/// At most MAX bytes of the log at PATH from byte AT, cut before a character that would be split; a read below the
+/// first byte starts there.
+pub fn read(_path: &Path, at: u64, _max: u64) -> LogBytes {
+    LogBytes {
+        at,
+        next_at: at,
+        ..LogBytes::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A log with the notes `log.at` would hold: (to, at_ms) each.
+    fn log_with(dir: &Path, text: &str, notes: &[(u64, u64)]) -> std::path::PathBuf {
+        let log = dir.join("log");
+        hlaup::write(&log, text).unwrap();
+        let mut at = Vec::new();
+        for (to, ms) in notes {
+            at.extend_from_slice(&to.to_le_bytes());
+            at.extend_from_slice(&ms.to_le_bytes());
+        }
+        hlaup::write(&dir.join("log.at"), at).unwrap();
+        log
+    }
+
+    // [D] a read by bytes: the text, where the next read starts, and the time of each line start (the time of the
+    // chunk it came in)
+    #[test]
+    fn exec_log_by_bytes_returns_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_with(
+            dir.path(),
+            "one\ntwo\nthree\n",
+            &[(4, 1000), (8, 2000), (14, 3000)],
+        );
+        let all = read(&log, 0, 1 << 20);
+        assert_eq!(all.text, "one\ntwo\nthree\n");
+        assert_eq!((all.at, all.next_at, all.first), (0, 14, 0));
+        assert_eq!(
+            all.times,
+            vec![
+                LineTime {
+                    offset: 0,
+                    at_ms: 1000
+                },
+                LineTime {
+                    offset: 4,
+                    at_ms: 2000
+                },
+                LineTime {
+                    offset: 8,
+                    at_ms: 3000
+                },
+            ]
+        );
+        // from the middle of the log: the lines that start in the text only
+        let rest = read(&log, 4, 1 << 20);
+        assert_eq!(rest.text, "two\nthree\n");
+        assert_eq!(
+            rest.times.first(),
+            Some(&LineTime {
+                offset: 4,
+                at_ms: 2000
+            })
+        );
+        assert_eq!(rest.times.len(), 2);
+        // a log with no notes (a job that ran here and wrote its file itself): no times
+        std::fs::remove_file(dir.path().join("log.at")).unwrap();
+        assert!(read(&log, 0, 1 << 20).times.is_empty());
+    }
+
+    // [D] a cut inside a character moves `next_at` back to the character's start
+    #[test]
+    fn a_byte_read_never_cuts_a_character() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_with(dir.path(), "aé", &[(3, 1)]);
+        let r = read(&log, 0, 2);
+        assert_eq!((r.text.as_str(), r.next_at), ("a", 1));
+        let r = read(&log, 1, 2);
+        assert_eq!((r.text.as_str(), r.next_at), ("é", 3));
+    }
+
+    // [D] a read below `log.first` starts at it
+    #[test]
+    fn a_byte_read_below_the_first_byte_starts_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_with(dir.path(), "0123456789", &[]);
+        hlaup::write(&dir.path().join("log.first"), "4").unwrap();
+        let r = read(&log, 0, 100);
+        assert_eq!((r.at, r.first, r.text.as_str()), (4, 4, "456789"));
+    }
+}

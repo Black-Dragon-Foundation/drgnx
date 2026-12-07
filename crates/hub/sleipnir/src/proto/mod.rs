@@ -323,6 +323,7 @@ mod tests {
             Frame::Log {
                 r: r(),
                 offset: 77,
+                at_ms: 1_700_000_000_123,
                 bytes: b"line\n\x1b[0m".to_vec(),
             },
             Frame::Returned {
@@ -567,6 +568,7 @@ mod tests {
         let log = Frame::Log {
             r: r(),
             offset: 0,
+            at_ms: 0,
             bytes: b"BYTES".to_vec(),
         };
         let line = log.loggable().unwrap();
