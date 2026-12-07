@@ -276,6 +276,8 @@ struct Seen {
     state: EngineState,
     /// Why the engine waits now (a program uses the GPU, or its video memory is short); none while it works.
     held: Option<String>,
+    /// The engine's place under the supervisor ([`LocalEngine::child_state`]).
+    child: saman::supervise::ChildState,
 }
 
 /// What the engine's handle and its owner share: the owner writes both.
@@ -907,9 +909,29 @@ struct Owner {
     /// The starts begun: the number of the one in flight.
     starts: u64,
     last_use: stund::Instant,
+    /// The process under the supervisor (transient: an idle stop is no crash). It counts the crashes; the engine's own
+    /// retries (a request sent again once, a refusal's wait) stay as they are, each restart counting once.
+    sup: saman::supervise::Supervised,
 }
 
 impl Owner {
+    /// A start was begun: the process is the supervised child's now.
+    fn child_started(&mut self) {
+        self.sup.started();
+        self.publish_child();
+    }
+
+    /// The process ended: NORMAL when on purpose (an idle stop, a close, a refusal), else a crash.
+    fn child_ended(&mut self, normal: bool) {
+        self.sup.ended(normal);
+        self.publish_child();
+    }
+
+    fn publish_child(&self) {
+        let now = self.sup.state();
+        self.publish(|s| s.child = now);
+    }
+
     fn publish(&self, f: impl FnOnce(&mut Seen)) {
         self.shared.seen.send_if_modified(|s| {
             let was = s.clone();
@@ -1022,6 +1044,8 @@ impl Owner {
                             self.spec.idle.as_secs()
                         );
                         self.transition(EngineState::Draining);
+                        // an end on purpose, told before the process goes: no crash
+                        self.child_ended(true);
                         end(r).await;
                         self.transition(EngineState::Absent);
                     }
@@ -1086,6 +1110,8 @@ impl Owner {
             self.transition(EngineState::Draining);
             end(r).await;
         }
+        // whatever ran (a start dropped midway, a process) ended on purpose
+        self.child_ended(true);
         self.settle_state();
     }
 
@@ -1116,6 +1142,8 @@ impl Owner {
             }
             Err(f) => {
                 tracing::warn!("search: {}", f.why);
+                // a refusal (the self-check) is the engine's answer, not a crash; any other failed start is one
+                self.child_ended(f.refusal.is_some());
                 if let Some(reason) = f.refusal {
                     self.refused = Some(Refused {
                         reason,
@@ -1233,6 +1261,11 @@ impl Owner {
     /// A start with a context of at least CTX; a process that is dead or too small is ended first.
     fn begin_start(&mut self, w: &mut Slots, ctx: u32, ptx: &mpsc::UnboundedSender<Progress>) {
         let old = self.running.take();
+        if let Some(o) = &old {
+            // a process that died by itself is a crash; one ended for a larger context is not
+            self.child_ended(!o.dead.load(Ordering::SeqCst));
+        }
+        self.child_started();
         self.transition(match old {
             Some(_) => EngineState::Draining,
             None => EngineState::Starting { pid: None },
@@ -1255,6 +1288,10 @@ impl Owner {
             }
             self.refused = None;
             self.transition(EngineState::Absent);
+        }
+        // down for its crashes: no start until the hub restarts, and the request has the reason
+        if let Some(why) = self.sup.refusal() {
+            return Next::Done(Err(EmbedError(why)));
         }
         let s = &self.spec;
         let max = s.record.max_tokens as usize;
@@ -1410,6 +1447,8 @@ impl Owner {
                     drop(r);
                     self.transition(EngineState::Absent);
                 }
+                // it died in a request: a crash, counted
+                self.child_ended(false);
                 if job.restarted {
                     return self.finish(
                         job,
@@ -1461,6 +1500,7 @@ impl LocalEngine {
                 seen: watch::Sender::new(Seen {
                     state: EngineState::Absent,
                     held: None,
+                    child: saman::supervise::ChildState::Starting,
                 }),
                 docs: Mutex::new(VecDeque::new()),
             }),
@@ -1483,6 +1523,10 @@ impl LocalEngine {
                 starting: None,
                 starts: 0,
                 last_use: crate::clock::now(),
+                sup: saman::supervise::Supervised::new(
+                    "search-engine",
+                    saman::supervise::Policy::Transient,
+                ),
             };
             // untracked: its start waits on the process in real time, and an advance of the hub's clock must not wait
             // for it (each caller waits on its own answer)
@@ -1525,7 +1569,7 @@ impl LocalEngine {
 
     /// The engine's place under the supervisor (`saman::supervise`).
     pub fn child_state(&self) -> saman::supervise::ChildState {
-        saman::supervise::ChildState::Starting
+        self.shared.seen.borrow().child
     }
 
     /// The running process's pid; none while none runs.
