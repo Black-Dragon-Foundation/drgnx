@@ -78,8 +78,8 @@ fn read(argv: &[String]) -> Result<Overlay, String> {
     let Some(file) = patch_file(argv) else {
         return Ok(o);
     };
-    let text =
-        std::fs::read_to_string(file).map_err(|e| format!("failed to read overlay {file}: {e}"))?;
+    let text = eitri::fs::read_to_string(file)
+        .map_err(|e| format!("failed to read overlay {file}: {e}"))?;
     let value = |item: &[&str], key: &str| {
         item.iter()
             .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
@@ -107,7 +107,7 @@ fn read(argv: &[String]) -> Result<Overlay, String> {
 }
 
 /// Why DeepSeek Harness would not boot on ARGV's overlay, if it would not.
-pub fn check(argv: &[String]) -> Result<(), String> {
+pub(crate) fn check(argv: &[String]) -> Result<(), String> {
     read(argv).map(drop)
 }
 

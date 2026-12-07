@@ -1,8 +1,8 @@
 {"scenario": "pair/toggle-is-user-only", "requires": ["v1", "test-hooks"], "doc": "Gated (B). Under Balanced a chat starts unpaired and only the user turns pair on (agents/pair is user-class: from an agent's socket it is not-allowed). Where chat.project-edit is never (here a cell of the agent's column), turning it on is refused with the reason, and the chat stays unpaired."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && echo readme > $ROOT/project/README"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-matrix (:preset balanced :cells ((:action chat.project-edit :column (:agent \"mock-never\") :verdict never)))) (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")) (\"mock-never\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { cells = [{ action = \"chat.project-edit\", column = { agent = \"mock-never\" }, verdict = \"never\" }], preset = \"balanced\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" }, mock-never = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}

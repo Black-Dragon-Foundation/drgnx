@@ -1,8 +1,8 @@
 {"scenario": "trace/macos-says-not-traced", "requires": ["v1", "test-hooks"], "doc": "Where opens cannot be traced (macOS; a test hub takes DRGNX_TEST_TRACE_PLATFORM=macos as macOS), a Claude Code session gets no wrapper and its Bash step's detail says why: origin `opened`, \"opens are not traced on macOS\". The files the command names still show (layer 1, `command`). Pattern B: the turn's last step is the gate, then timeline/get is read back until the label's write has landed."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && printf 'one\\n' > $ROOT/work/a.txt"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_TRACE_PLATFORM": "macos"}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

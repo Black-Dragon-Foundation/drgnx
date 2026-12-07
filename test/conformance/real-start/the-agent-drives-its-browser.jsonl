@@ -1,9 +1,9 @@
 {"scenario": "real-start/the-agent-drives-its-browser", "requires": ["v1", "linux", "real-sandbox", "chromium", "playwright-mcp"], "doc": "A release hub starts a sandboxed agent with its browser (Landlock ABI 9 and a Chromium the hub resolves; the browser test image's Playwright MCP). The agent, as an outside agent's browser tool would, runs Playwright MCP with the capability URL from its environment: it reaches its own dev server on a local port inside the sandbox; a server on the host's loopback, reached as host.drgnx.internal, is refused until the user answers the one browser.private card with session, and then reached with no second card; agents/stop leaves no Chromium, no session dir and no scope. Autonomous, so browser and browser.web are allowed and browser.private still asks."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "set -e; mkdir -p $ROOT/project $HOME/.local/bin $HOME/.local/share/claude/versions/9.9.9; cp $MOCK $HOME/.local/share/claude/versions/9.9.9/ratatoskr-mock; ln -s $HOME/.local/share/claude/versions/9.9.9/ratatoskr-mock $HOME/.local/bin/ratatoskr-mock; echo readme > $ROOT/project/README"], "expect_code": 0}
 {"do": "spawn", "capture": "site", "argv": ["$MOCK", "http-serve", "0", "host-ok"], "capture_stdout": {"regex": "MOCK-HTTP-PORT (\\d+)", "name": "port"}}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-matrix (:preset autonomous)) (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"ratatoskr-mock\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"ratatoskr-mock\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "env": {"PATH": "$HOME/.local/bin:/usr/bin:/bin"}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

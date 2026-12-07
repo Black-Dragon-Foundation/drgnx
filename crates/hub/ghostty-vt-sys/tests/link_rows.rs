@@ -38,7 +38,7 @@ fn tool(name: &str, args: &[&str], file: &str) -> String {
     assert!(
         out.status.success(),
         "{name} {args:?} {file}: {}",
-        out.stderr
+        out.stderr_text()
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }

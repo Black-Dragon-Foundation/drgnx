@@ -1,8 +1,8 @@
 {"scenario": "budget/a-plan-limit-covers-its-runs", "requires": ["v1", "test-hooks"], "doc": "Spec G1, Q4: a plan's limit spans every run of the plan. Two runs (jobs) of one plan file; the plan's usd-est limit is 0.015. The first run's mock reports 0.01: under the limit, the run goes on. The second run spends from what the first left: its 0.01 reaches the plan's limit, both runs pause with one budget card each, budget/get on the second run gives its own 0.01 and on the plan the 0.02 of both, nothing left. Each worker's second turn is silent past the test (the mock reports a turn's cost at its end), so no run spends more than its first turn."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\" \"--script\" \"$ROOT/w.txt\" \"--log\" \"$ROOT/w.log\")))) (drgnx-agents-routes ((implement \"mock-claude\"))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--script\", \"$ROOT/w.txt\", \"--log\", \"$ROOT/w.log\"], provider = \"claude\" } }\nagents.routes = { implement = \"mock-claude\" }\n"}
 {"do": "write_file", "path": "$ROOT/p.md", "text": "# Plan\n\n**Repo:** $ROOT/repo\n\n### Task 1: Add the note\n\n**Role:** implement\n\nAdd note.txt.\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}

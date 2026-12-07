@@ -14,7 +14,6 @@
 //! ([`super::probe::Probe::cpuset_by_systemd`] false) [`set_cpus`] writes the delegated files itself.
 
 use super::run;
-use crate::fsio;
 use forseti::Profile;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -112,17 +111,17 @@ pub fn direct_cpus(manager: &Path, slice: &str, cpus: &str) -> villa::Result<()>
     let mut dir = manager.to_path_buf();
     for part in path.components() {
         let control = dir.join("cgroup.subtree_control");
-        let has = fsio::read_to_string(&control)
+        let has = eitri::read_string(std::path::Path::new(&control), eitri::SMALL_FILE)
             .map_err(|e| villa::Error::io(format!("{}: {e}", control.display())))?;
         if !has.split_whitespace().any(|c| c == "cpuset") {
-            fsio::write_in_place(&control, "+cpuset").map_err(|e| {
-                villa::Error::io(format!("enabling cpuset in {}: {e}", control.display()))
-            })?;
+            eitri::write_in_place(std::path::Path::new(&control), "+cpuset".as_bytes()).map_err(
+                |e| villa::Error::io(format!("enabling cpuset in {}: {e}", control.display())),
+            )?;
         }
         dir.push(part);
     }
     let file = dir.join("cpuset.cpus");
-    fsio::write_in_place(&file, format!("{cpus}\n"))
+    eitri::write_in_place(std::path::Path::new(&file), format!("{cpus}\n").as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))
 }
 
@@ -194,8 +193,8 @@ pub fn set_partition(manager: &Path, slice: &str, said: &AtomicBool) -> Partitio
         .join("cpuset.cpus.partition");
     // the kernel takes a write it can't honour and reads back "<mode> invalid (why)"
     let takes = |mode: &str| {
-        fsio::write_in_place(&file, mode).is_ok()
-            && fsio::read_to_string(&file)
+        eitri::write_in_place(std::path::Path::new(&file), AsRef::<[u8]>::as_ref(&mode)).is_ok()
+            && eitri::read_string(std::path::Path::new(&file), eitri::SMALL_FILE)
                 .is_ok_and(|s| s.trim_start().starts_with(mode) && !s.contains("invalid"))
     };
     let p = if takes("isolated") {
@@ -204,11 +203,14 @@ pub fn set_partition(manager: &Path, slice: &str, said: &AtomicBool) -> Partitio
         Partition::Root
     } else {
         // a kernel that took neither mode may refuse this too; the slice is a member either way
-        drop(fsio::write_in_place(&file, "member"));
+        drop(eitri::write_in_place(
+            std::path::Path::new(&file),
+            "member".as_bytes(),
+        ));
         Partition::Member
     };
     if p != Partition::Isolated && !said.swap(true, Ordering::Relaxed) {
-        crate::eline!(
+        annall::eline!(
             "sleipnir: the timing slice {slice} is a {} partition, not isolated: the island has its CPUs, and the 
              scheduler may still balance across it",
             if p == Partition::Root { "root" } else { "plain member (AllowedCPUs only)" }
@@ -223,12 +225,13 @@ pub fn island_whole_l3(cpu_dir: &Path, island: &str) -> villa::Result<()> {
     let want = cpus_of(island)?;
     for cpu in &want {
         let file = cpu_dir.join(format!("cpu{cpu}/cache/index3/shared_cpu_list"));
-        let text = fsio::read_to_string(&file).map_err(|e| {
-            villa::Error::io(format!(
-                "the island's CPU {cpu}: its L3 group ({}): {e}",
-                file.display()
-            ))
-        })?;
+        let text =
+            eitri::read_string(std::path::Path::new(&file), eitri::SMALL_FILE).map_err(|e| {
+                villa::Error::io(format!(
+                    "the island's CPU {cpu}: its L3 group ({}): {e}",
+                    file.display()
+                ))
+            })?;
         let group = cpus_of(text.trim())?;
         if let Some(out) = group.iter().find(|c| !want.contains(c)) {
             return Err(villa::Error::invalid(format!(
@@ -296,7 +299,11 @@ mod tests {
             };
             let dir = d.path().join(format!("cpu{cpu}/cache/index3"));
             std::fs::create_dir_all(&dir).unwrap();
-            fsio::write(dir.join("shared_cpu_list"), format!("{l3}\n")).unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&dir.join("shared_cpu_list")),
+                format!("{l3}\n").as_bytes(),
+            )
+            .unwrap();
         }
         island_whole_l3(d.path(), "0-5,12-17").unwrap();
         island_whole_l3(d.path(), "6-11,18-23").unwrap();
@@ -333,9 +340,9 @@ mod tests {
         let said = AtomicBool::new(false);
         let at = |s: &str| d.path().join(super::super::probe::slice_path(s));
         std::fs::create_dir_all(at("t-timing.slice")).unwrap();
-        fsio::write(
-            at("t-timing.slice").join("cpuset.cpus.partition"),
-            "member\n",
+        eitri::replace_file(
+            std::path::Path::new(&at("t-timing.slice").join("cpuset.cpus.partition")),
+            "member\n".as_bytes(),
         )
         .unwrap();
         assert_eq!(
@@ -363,30 +370,46 @@ mod tests {
         let m = d.path();
         let work = m.join("t.slice/t-work.slice");
         std::fs::create_dir_all(&work).unwrap();
-        fsio::write(
-            m.join("cgroup.subtree_control"),
-            "cpuset cpu io memory pids\n",
+        eitri::replace_file(
+            std::path::Path::new(&m.join("cgroup.subtree_control")),
+            "cpuset cpu io memory pids\n".as_bytes(),
         )
         .unwrap();
-        fsio::write(
-            m.join("t.slice/cgroup.subtree_control"),
-            "cpu memory pids\n",
+        eitri::replace_file(
+            std::path::Path::new(&m.join("t.slice/cgroup.subtree_control")),
+            "cpu memory pids\n".as_bytes(),
         )
         .unwrap();
         // a cgroup's control files are there from the start: the write only changes one in place
-        fsio::write(work.join("cpuset.cpus"), "").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&work.join("cpuset.cpus")),
+            "".as_bytes(),
+        )
+        .unwrap();
         direct_cpus(m, "t-work.slice", "2-3").unwrap();
         // a real cgroup file takes "+cpuset" as an edit; the fixture file just holds what was written
         assert_eq!(
-            fsio::read_to_string(m.join("t.slice/cgroup.subtree_control")).unwrap(),
+            eitri::read_string(
+                std::path::Path::new(&m.join("t.slice/cgroup.subtree_control")),
+                eitri::SMALL_FILE
+            )
+            .unwrap(),
             "+cpuset"
         );
         assert_eq!(
-            fsio::read_to_string(m.join("cgroup.subtree_control")).unwrap(),
+            eitri::read_string(
+                std::path::Path::new(&m.join("cgroup.subtree_control")),
+                eitri::SMALL_FILE
+            )
+            .unwrap(),
             "cpuset cpu io memory pids\n"
         );
         assert_eq!(
-            fsio::read_to_string(work.join("cpuset.cpus")).unwrap(),
+            eitri::read_string(
+                std::path::Path::new(&work.join("cpuset.cpus")),
+                eitri::SMALL_FILE
+            )
+            .unwrap(),
             "2-3\n"
         );
         assert_eq!(

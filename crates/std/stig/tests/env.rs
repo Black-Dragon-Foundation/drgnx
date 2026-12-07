@@ -57,6 +57,37 @@ fn each_xdg_directory_names_its_own_variable() {
     assert_eq!(Xdg::Runtime.var(), "XDG_RUNTIME_DIR");
 }
 
+/// [D] A login without a PAM session (Tailscale's SSH) gives no runtime folder and no bus: the user's systemd ones fill
+/// in where they exist, and what is set stays.
+#[test]
+fn a_login_without_a_session_gets_the_users_systemd_runtime_and_bus() {
+    let there = |p: &std::path::Path| p.starts_with("/run/user/1000") || p.starts_with("/x");
+    let bare = Env::new(&[("HOME", "/h")], 1000);
+    assert_eq!(
+        bare.user_session(there),
+        vec![
+            ("XDG_RUNTIME_DIR", "/run/user/1000".to_string()),
+            (
+                "DBUS_SESSION_BUS_ADDRESS",
+                "unix:path=/run/user/1000/bus".to_string()
+            ),
+        ]
+    );
+    // the runtime folder set: the bus is looked for there, and the folder is kept
+    let rt = Env::new(&[("XDG_RUNTIME_DIR", "/x")], 1000);
+    assert_eq!(
+        rt.user_session(there),
+        vec![("DBUS_SESSION_BUS_ADDRESS", "unix:path=/x/bus".to_string())]
+    );
+    let both = Env::new(
+        &[("XDG_RUNTIME_DIR", "/x"), ("DBUS_SESSION_BUS_ADDRESS", "b")],
+        1000,
+    );
+    assert!(both.user_session(there).is_empty());
+    // another uid's folder isn't there: nothing is made up
+    assert!(Env::new(&[], 1001).user_session(there).is_empty());
+}
+
 #[test]
 fn the_process_environment_carries_this_process_uid() {
     let env = Env::process();

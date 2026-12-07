@@ -1,8 +1,8 @@
 {"scenario": "work/a-hidden-map-gets-nothing-then-a-reset", "requires": ["v1", "test-hooks"], "doc": "A hidden map (work/map/set shown false; its editor hid it) gets nothing however much changes: no model, no rows, no stale mark; shown again, its model starts again with a reset that holds what changed meanwhile. Pattern B on the hub's virtual clock: each answer is the gate, __test_advance for the changes."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

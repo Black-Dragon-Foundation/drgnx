@@ -1,4 +1,4 @@
-//! Starting a child: an explicit environment, its own process group, SIGPIPE ignored, stderr kept as a bounded
+//! Starting a child: an explicit environment, its own process group, SIGPIPE at its default, stderr kept as a bounded
 //! tail, exactly one exit status. Descriptors: the child gets 0–2 and the [`PassFd`]s at their numbers, nothing
 //! else. Sandboxed children start from one long-lived thread ([`spawn_pinned`]).
 
@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::{ChildStdin, ChildStdout, Command};
@@ -88,6 +88,9 @@ pub struct Opts {
     pub inherit_group: bool,
     /// Keep all of the child's stderr, not its tail ([`StderrTail::get_all`]): for a check that must see every byte.
     pub stderr_all: bool,
+    /// The `pass_fds` may hold listening sockets: a networked job's own proxy listeners, which its job-exec serves. Off,
+    /// a listening socket among them is the hub's, never given to a child, and a debug build refuses it.
+    pub pass_listeners: bool,
 }
 
 /// A descriptor the child gets at the number `target` (3 or more; each target once). The same `fd` may go to
@@ -100,10 +103,6 @@ pub struct PassFd {
 
 /// How many spawns were tried again because a target number changed hands (`child_fds`); for the test.
 static GUARD_RETRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// The files no child may be given as a [`PassFd`] (the hub's listening sockets: call 14's invariant), by device and
-/// inode; [`never_pass`] adds one.  Checked in debug builds.
-static NEVER_PASS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
 /// The device and inode of FD's file.
 #[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
@@ -118,11 +117,22 @@ fn file_id(fd: RawFd) -> Option<(u64, u64)> {
     Some((st.st_dev as u64, st.st_ino as u64))
 }
 
-/// FD (a hub's listening socket) is never passed to a child: a spawn that tries panics in debug builds.
-pub fn never_pass(fd: &impl AsRawFd) {
-    if let Some(id) = file_id(fd.as_raw_fd()) {
-        saman::lock(&NEVER_PASS).push(id);
-    }
+/// Whether FD is a listening socket, asked of the kernel (`SO_ACCEPTCONN`): no child is given one as a [`PassFd`] (the
+/// hub's sockets: call 14's invariant). Checked in debug builds, with nothing kept to register.
+fn is_listening(fd: RawFd) -> bool {
+    let mut on: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: getsockopt writes one int into a buffer of that size
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ACCEPTCONN,
+            (&raw mut on).cast(),
+            &mut len,
+        )
+    };
+    rc == 0 && on != 0
 }
 
 /// Bytes of stderr kept: enough for [`STDERR_TAIL_CHARS`] characters of up to four bytes each.
@@ -141,9 +151,10 @@ pub struct Child {
 }
 
 /// Start `spec`'s program in a process group of its own (a session of its own with `new_session`), with exactly
-/// `spec.env` as its environment, SIGINT and SIGQUIT at their defaults (a background-job parent ignores them) and SIGPIPE
-/// ignored (std resets it to the default in a child; a child writing to a pipe whose reader left gets EPIPE
-/// instead of dying). No `PR_SET_PDEATHSIG`: it fires when the forking thread exits, and tokio's threads come and go.
+/// `spec.env` as its environment, and SIGPIPE, SIGINT and SIGQUIT at their defaults, as under std's `Command` (a
+/// background-job parent ignores INT and QUIT; a Rust parent ignores PIPE, and a child that inherited that would see
+/// EPIPE in a pipeline that should end it: `yes | head` printing "Broken pipe"). std also clears the signal mask; no
+/// other disposition is changed. No `PR_SET_PDEATHSIG`: it fires when the forking thread exits, and tokio's threads come and go.
 ///
 /// The child gets 0–2 and each [`PassFd`] at its target, nothing else (`move_above_targets`, `child_fds`). The spec
 /// is consumed: its `PassFd`s are dropped once the child is started.
@@ -163,7 +174,7 @@ pub fn spawn_std(spec: &Spec, opts: &Opts) -> io::Result<std::process::Child> {
 }
 
 /// The calling process becomes SPEC's program (`exec`): its environment is exactly `spec.env`, its directory `spec.cwd`,
-/// its signals SIGPIPE ignored and SIGINT and SIGQUIT at their defaults. Only returns on a failure, with its error:
+/// its SIGPIPE, SIGINT and SIGQUIT at their defaults. Only returns on a failure, with its error:
 /// for a wrapper that must be the traced command itself, not its parent. `pass_fds`, `new_session` and `opts` do not
 /// apply (the process keeps the descriptors and session it has).
 pub fn exec(spec: &Spec) -> io::Error {
@@ -178,10 +189,7 @@ pub fn exec(spec: &Spec) -> io::Error {
     // SAFETY: runs in the forked child before exec; signal(2) is async-signal-safe.
     unsafe {
         cmd.pre_exec(|| {
-            if libc::signal(libc::SIGPIPE, libc::SIG_IGN) == libc::SIG_ERR {
-                return Err(io::Error::last_os_error());
-            }
-            for sig in [libc::SIGINT, libc::SIGQUIT] {
+            for sig in [libc::SIGPIPE, libc::SIGINT, libc::SIGQUIT] {
                 if libc::signal(sig, libc::SIG_DFL) == libc::SIG_ERR {
                     return Err(io::Error::last_os_error());
                 }
@@ -215,7 +223,8 @@ struct Job {
     reply: oneshot::Sender<io::Result<Child>>,
 }
 
-static SPAWNER: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
+/// The `draugr-spawner` thread's queue, set once when the thread starts (none when it could not start).
+static SPAWNER: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
 
 /// Held by a test to stall the spawner thread before it starts the next job.
 #[cfg(test)]
@@ -223,26 +232,26 @@ static SPAWNER_STALL: Mutex<()> = Mutex::new(());
 
 /// The `draugr-spawner` thread's queue, starting the thread on first use. The thread never exits.
 fn spawner() -> io::Result<mpsc::Sender<Job>> {
-    let mut slot = saman::lock(&SPAWNER);
-    if let Some(tx) = &*slot {
-        return Ok(tx.clone());
-    }
-    let (tx, rx) = mpsc::channel::<Job>();
-    saman::spawn_thread("draugr-spawner", move || {
-        for job in rx {
-            // a test holds this to keep the spawner from starting a job it has queued
-            #[cfg(test)]
-            drop(saman::lock(&SPAWNER_STALL));
-            let _rt = job.runtime.enter();
-            if let Err(Ok(child)) = job.reply.send(start(job.spec)) {
-                // The caller stopped waiting: nobody owns this child, so its group ends now.
-                kill_cancelled(-child.pid);
-            }
-        }
-    })
-    .map_err(|e| io::Error::other(e.to_string()))?;
-    *slot = Some(tx.clone());
-    Ok(tx)
+    SPAWNER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Job>();
+            saman::spawn_thread("draugr-spawner", move || {
+                for job in rx {
+                    // a test holds this to keep the spawner from starting a job it has queued
+                    #[cfg(test)]
+                    drop(saman::lock(&SPAWNER_STALL));
+                    let _rt = job.runtime.enter();
+                    if let Err(Ok(child)) = job.reply.send(start(job.spec)) {
+                        // The caller stopped waiting: nobody owns this child, so its group ends now.
+                        kill_cancelled(-child.pid);
+                    }
+                }
+            })
+            .ok()
+            .map(|_| tx)
+        })
+        .clone()
+        .ok_or_else(|| io::Error::other("the draugr-spawner thread could not start"))
 }
 
 /// SIGKILL to `target`, the process group of a child whose caller stopped waiting (`start` made the child a group
@@ -316,12 +325,9 @@ fn launch<C>(
             "a controlling terminal needs new_session",
         ));
     }
-    if cfg!(debug_assertions) {
-        let never = saman::lock(&NEVER_PASS);
+    if cfg!(debug_assertions) && !opts.pass_listeners {
         debug_assert!(
-            spec.pass_fds
-                .iter()
-                .all(|p| file_id(p.fd.as_raw_fd()).is_none_or(|id| !never.contains(&id))),
+            !spec.pass_fds.iter().any(|p| is_listening(p.fd.as_raw_fd())),
             "a hub's listening socket was passed to a child"
         );
     }
@@ -370,11 +376,9 @@ fn launch<C>(
                 if new_session && libc::setsid() < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                if libc::signal(libc::SIGPIPE, libc::SIG_IGN) == libc::SIG_ERR {
-                    return Err(io::Error::last_os_error());
-                }
-                // a parent run as a background job ignores these, and exec keeps an ignored signal ignored
-                for sig in [libc::SIGINT, libc::SIGQUIT] {
+                // a parent run as a background job ignores INT and QUIT, and a Rust parent ignores PIPE; exec keeps an
+                // ignored signal ignored, so each is put back to its default, as std does for PIPE
+                for sig in [libc::SIGPIPE, libc::SIGINT, libc::SIGQUIT] {
                     if libc::signal(sig, libc::SIG_DFL) == libc::SIG_ERR {
                         return Err(io::Error::last_os_error());
                     }
@@ -720,11 +724,9 @@ mod tests {
     #[should_panic(expected = "a hub's listening socket was passed to a child")]
     fn a_hubs_listening_socket_is_never_passed() {
         saman::block_on_current(async {
-            // kept open for the test binary's life, so its inode is never another file's
-            let (sock, _) = std::os::unix::net::UnixStream::pair().unwrap();
-            never_pass(&sock);
+            let dir = tempfile::tempdir().unwrap();
+            let sock = std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap();
             let fd = Arc::new(OwnedFd::from(sock.try_clone().unwrap()));
-            std::mem::forget(sock);
             let mut spec = sh("exit 0", true);
             spec.pass_fds.push(pass(&fd, 3));
             assert!(spawn(spec).await.is_err());
@@ -956,12 +958,12 @@ mod tests {
             // The blocking thread retires after 100 ms idle; a child forked there would get SIGKILL as the thread
             // exits. Wait for the retirement itself: the runtime says it is stopping, and its /proc entry goes after
             // the kernel has sent the signals of its exit. (The deadline only bounds a failure.)
-            let tid = tokio::time::timeout(Duration::from_secs(30), stopped.recv())
+            let tid = stund::real::timeout(Duration::from_secs(30), stopped.recv())
                 .await
                 .expect("the blocking thread retired within 30 s")
                 .expect("the runtime is running");
             let entry = format!("/proc/self/task/{tid}");
-            tokio::time::timeout(Duration::from_secs(30), async {
+            stund::real::timeout(Duration::from_secs(30), async {
                 while std::path::Path::new(&entry).exists() {
                     tokio::task::yield_now().await;
                 }
@@ -1031,22 +1033,38 @@ mod tests {
     }
 
     #[test]
-    fn own_process_group_and_sigpipe_ignored() {
+    fn own_process_group() {
         saman::block_on_current(async {
-            // The shell sends itself SIGPIPE and lives to say so only if it started with SIGPIPE ignored. (Reading the
-            // disposition back is not portable: macOS's /bin/sh, bash 3.2, leaves a signal ignored at entry out of `trap`.)
-            let mut child = spawn(sh("kill -s PIPE $$; echo alive; read x; exit 0", false))
+            let mut child = spawn(sh("echo alive; read x; exit 0", false))
                 .await
                 .unwrap();
             let pid = child.id();
             let mut lines = BufReader::new(child.take_stdout().unwrap()).lines();
             let first = lines.next_line().await.unwrap();
-            assert_eq!(first.as_deref(), Some("alive"), "the child died of SIGPIPE");
+            assert_eq!(first.as_deref(), Some("alive"));
             // While the child waits on its stdin: it leads its own group, not ours.
             assert_eq!(unsafe { libc::getpgid(pid) }, pid);
             assert_ne!(pid, unsafe { libc::getpgrp() });
             drop(child.take_stdin());
             assert!(child.wait().await.unwrap().unwrap().success());
+        })
+    }
+
+    /// A child has SIGPIPE at its default, as under std's `Command`: `yes | head -c 10` ends at once, and `yes` dies of
+    /// the signal instead of reporting "Broken pipe" on its stderr. (An ignored SIGPIPE would make every pipeline a
+    /// user's job or tool runs over-produce.)
+    #[test]
+    fn a_child_gets_sigpipe_at_its_default() {
+        saman::block_on_current(async {
+            let mut child = spawn(sh("yes | head -c 10 >/dev/null", true))
+                .await
+                .unwrap();
+            assert!(child.wait().await.unwrap().unwrap().success());
+            assert_eq!(
+                child.stderr_tail(),
+                "",
+                "yes saw EPIPE: SIGPIPE was ignored"
+            );
         })
     }
 
@@ -1275,7 +1293,7 @@ mod tests {
             new_session: false,
         };
         let out = crate::run::run(spec, Duration::from_secs(60)).unwrap();
-        assert_eq!(out.status.code(), Some(7), "{}", out.stderr);
+        assert_eq!(out.status.code(), Some(7), "{}", out.stderr_text());
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(
             !said.contains("test result"),

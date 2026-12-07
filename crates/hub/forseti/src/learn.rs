@@ -69,10 +69,14 @@ impl Learned {
     }
 
     /// A run finished as `row`; `rows` is its key's history. For each other machine with undisturbed runs of the
-    /// key, `row`'s time over that machine's median is a sample of `(row.machine, other)`. A disturbed run teaches
-    /// nothing.
+    /// key, `row`'s time over that machine's median is a sample of `(row.machine, other)`. A disturbed run, and a run
+    /// that did not end as a pass or a red (an `oom` or an eviction ended it early), teach nothing.
     pub fn observe_run(&mut self, row: &HistRow, rows: &[HistRow]) {
-        if row.disturbed || row.wall_s.is_nan() || row.wall_s <= 0.0 {
+        let full_run = matches!(
+            row.verdict,
+            crate::model::Verdict::Pass | crate::model::Verdict::Red
+        );
+        if !full_run || row.disturbed || row.wall_s.is_nan() || row.wall_s <= 0.0 {
             return;
         }
         let same_key = |r: &&HistRow| r.key == row.key && r.machine != row.machine;
@@ -235,6 +239,9 @@ mod tests {
             disturbed: false,
             at,
             warm,
+            disk_gib: None,
+            io_mib: 0,
+            sz: Default::default(),
         }
     }
 

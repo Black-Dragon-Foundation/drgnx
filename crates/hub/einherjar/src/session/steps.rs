@@ -1,0 +1,601 @@
+//! The step stream: closed steps written to the step table in order, their anchors and claims.
+
+use super::*;
+
+/// How many of a session's closed steps went to its writer task and how many rows that task has written.  A reader
+/// of the `step` table that must see every step the session closed so far waits on it ([`Session::steps_written`]):
+/// the row is written after the session already says it is idle.
+pub struct StepFlow {
+    pub sent: AtomicU64,
+    pub written: tokio::sync::watch::Sender<u64>,
+    /// The session's tool call running and its steps claimed, for the hold over its tree's watcher events.
+    pub(super) flight: Arc<crate::history::Flight>,
+}
+
+impl Default for StepFlow {
+    fn default() -> Self {
+        StepFlow {
+            sent: AtomicU64::new(0),
+            written: tokio::sync::watch::channel(0).0,
+            flight: Arc::default(),
+        }
+    }
+}
+
+/// What a session's step rows say of it.
+#[derive(Clone)]
+pub struct StepCtx {
+    /// Counts the rows written, for [`StepFlow`].
+    pub flow: Arc<StepFlow>,
+    pub session: String,
+    pub task: Option<String>,
+    pub agent: String,
+    pub provider: Option<String>,
+    /// The worktree its edits are snapshotted from.
+    pub cwd: PathBuf,
+    /// The agent conversation its steps run in.
+    pub acp: Option<String>,
+    /// The machine its process runs on (the hub's own, `work::machines::LOCAL`, until [`Session::set_machine`]).
+    pub machine: Arc<Mutex<String>>,
+    /// The projects' edit histories, to name the record a step anchors (none: a test).
+    pub history: Option<Arc<dyn crate::history::EditHistory>>,
+}
+
+/// The most closed steps one transaction of [`write_steps`] takes.
+pub(super) const STEP_BATCH: usize = 256;
+
+/// A closed step's row: what `step` gets at its open and at its close, and its detail.
+pub(super) type StepRow = (
+    norn::write::steps::StepNew,
+    norn::write::steps::StepEnd,
+    Option<norn::write::work::StepDetail>,
+);
+
+pub(super) fn step_row(c: &ClosedStep, sink: &StepSink, ctx: &StepCtx) -> StepRow {
+    use norn::write::steps as table;
+    let class_name = serde_json::to_value(c.open.class)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let (plan, project) = sink
+        .scopes
+        .as_ref()
+        .and_then(|s| s.get(&ctx.session))
+        .map_or((None, None), |(p, j)| (Some(p), j));
+    let new = table::StepNew {
+        session: format!("session:{}", ctx.session),
+        task: ctx.task.clone(),
+        plan,
+        project,
+        agent: Some(format!("agent:{}", ctx.agent)),
+        provider: ctx.provider.clone(),
+        class: table::StepClass::parse(&class_name).unwrap_or(table::StepClass::Think),
+        start: c.open.start,
+        tool: c.open.tool.clone(),
+        tool_kind: c.open.tool_kind.clone(),
+        message_id: c.open.message_id.clone(),
+        turn_id: c.turn_id.clone(),
+        snapshot: None,
+        log_version: None,
+        acp: ctx.acp.clone(),
+        machine: Some(lock(&ctx.machine).clone()),
+        // no slots: nothing queues a session for a machine any more (`exec::JobEvent`: Queued and Admitted are not
+        // sent), so no step waits on one
+        slots: None,
+    };
+    let end = table::StepEnd {
+        end: c.end,
+        tokens_in: c.tokens_in,
+        tokens_out: c.tokens_out,
+        cache_read: c.cache_read,
+        cache_write: c.cache_write,
+        cost: c.cost,
+        cost_unit: c.cost.map(|_| "usd-est".to_string()),
+        snapshot: None,
+        log_version: None,
+        context: c.context,
+    };
+    (new, end, c.detail.clone())
+}
+
+/// A written step's id, seq and log version.
+pub(super) type StepIds = (i64, i64, Option<i64>);
+
+/// ROWS in one transaction, in order: each one's ids.
+pub(super) async fn write_rows(
+    sink: &StepSink,
+    caller: &Caller,
+    rows: Vec<StepRow>,
+) -> Result<Vec<StepIds>, norn::store::CoordError> {
+    use norn::write::steps as table;
+    sink.writer
+        .write(caller, "agents/step", move |tx| {
+            let mut out = Vec::with_capacity(rows.len());
+            for (new, mut end, detail) in rows {
+                let id = table::open(tx, new)?;
+                end.log_version = Some(norn::write::meta::version(tx.sql())? as i64);
+                let log_version = end.log_version;
+                table::close(tx, id, end)?;
+                if let Some(mut d) = detail {
+                    d.step = id;
+                    norn::write::work::put_step_detail(tx, d)?;
+                }
+                let seq: i64 =
+                    tx.sql()
+                        .query_row("select seq from step where id = ?1", [id], |r| r.get(0))?;
+                out.push((id, seq, log_version));
+            }
+            Ok(out)
+        })
+        .await
+}
+
+/// An edit step's lines: where its diff content is in the file now (off the async threads), set on its detail before
+/// its row is made.  Answers the edit's column.
+pub(super) async fn edit_lines(c: &mut ClosedStep, cwd: &std::path::Path) -> Option<u32> {
+    if c.diffs.is_empty() {
+        return None;
+    }
+    let d = c.detail.clone()?;
+    let (dir, diffs) = (cwd.to_path_buf(), std::mem::take(&mut c.diffs));
+    let (d, r) = crate::clock::blocking(move || {
+        let mut d = d;
+        let r = crate::work::detail::edit_lines_now(&mut d, &dir, diffs);
+        (d, r)
+    })
+    .await
+    .ok()?;
+    c.detail = Some(d);
+    r.map(|r| r.col)
+}
+
+/// Write a session's closed steps to the `step` table in order, and announce each as an `agent-step` event (editors)
+/// and on the hub's step channel.  The steps that closed while the last were written go in one transaction (the
+/// graph writer holds each transaction open a moment for more requests: one per step made a long turn's steps wait
+/// that long each).  Best effort: a store that is not ready loses the rows, not the announcements; a batch that fails
+/// is written again one step at a time, so a bad row loses only itself.
+pub async fn write_steps(
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<ClosedStep>,
+    sink: StepSink,
+    ctx: StepCtx,
+    git: Option<Arc<dyn crate::runner::RunGit>>,
+) {
+    let caller = Caller {
+        class: Class::Service,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    };
+    let mut local = 0u64;
+    let mut turn_start = true;
+    while let Some(first) = rx.recv().await {
+        let mut batch = vec![first];
+        while batch.len() < STEP_BATCH {
+            match rx.try_recv() {
+                Ok(c) => batch.push(c),
+                Err(_) => break,
+            }
+        }
+        let mut cols = Vec::with_capacity(batch.len());
+        for c in &mut batch {
+            cols.push(edit_lines(c, &ctx.cwd).await);
+        }
+        let rows = batch.iter().map(|c| step_row(c, &sink, &ctx)).collect();
+        let written: Vec<Result<StepIds, norn::store::CoordError>> =
+            match write_rows(&sink, &caller, rows).await {
+                Ok(ids) => ids.into_iter().map(Ok).collect(),
+                Err(e) if batch.len() == 1 => vec![Err(e)],
+                Err(_) => {
+                    let mut each = Vec::with_capacity(batch.len());
+                    for c in &batch {
+                        each.push(
+                            write_rows(&sink, &caller, vec![step_row(c, &sink, &ctx)])
+                                .await
+                                .map(|mut v| v.remove(0)),
+                        );
+                    }
+                    each
+                }
+            };
+        // an edit step closed on a file: the conflict predictor checks it against the other worktrees' changes there.
+        // Told before any step's anchor is awaited, so the check's task exists once its row does: a reader (or a test's
+        // barrier) that sees the row never runs between the row and the check.
+        if let Some(predict) = &sink.predict {
+            let files = batch
+                .iter()
+                .zip(&written)
+                .filter_map(|(c, row)| {
+                    let (Ok((id, _, _)), Some(d)) = (row, &c.detail) else {
+                        return None;
+                    };
+                    (*id != 0 && d.kind.as_deref() == Some("edit"))
+                        .then_some(d.path.as_deref())
+                        .flatten()
+                        .filter(|p| !p.is_empty())
+                        .map(|p| ctx.cwd.join(p))
+                })
+                .collect();
+            predict.edited(&ctx.session, files);
+        }
+        for ((c, row), edit_col) in batch.into_iter().zip(written).zip(cols) {
+            local += 1;
+            let (id, seq, log_version) = match row {
+                Ok(x) => x,
+                Err(e) => {
+                    tracing::warn!(sid = ctx.session, "step not recorded: {e}");
+                    (0, local as i64, None)
+                }
+            };
+            ctx.flow.written.send_modify(|w| *w += 1);
+            let (snapshot, head, history_op) = anchor(
+                &sink,
+                &ctx,
+                &caller,
+                id,
+                seq,
+                c.turn_id.as_deref(),
+                &c.open,
+                (turn_start, c.before.as_deref(), c.cell.as_ref()),
+                c.end,
+            )
+            .await;
+            turn_start = c.turn_id.is_some();
+            let step = Step {
+                id,
+                session: ctx.session.clone(),
+                task: ctx.task.clone(),
+                plan: None,
+                project: None,
+                agent: Some(ctx.agent.clone()),
+                provider: ctx.provider.clone(),
+                seq: seq as u64,
+                class: c.open.class,
+                start: c.open.start,
+                end: Some(c.end),
+                tool: c.open.tool,
+                tool_kind: c.open.tool_kind,
+                message_id: c.open.message_id,
+                turn_id: c.turn_id,
+                snapshot,
+                log_version: log_version.map(|v| v as u64),
+                tokens_in: Some(c.tokens_in as u64),
+                tokens_out: Some(c.tokens_out as u64),
+                cache_read: Some(c.cache_read as u64),
+                cache_write: Some(c.cache_write as u64),
+                cost: c.cost,
+                cost_unit: c.cost.map(|_| Unit::UsdEst),
+                detail: c.detail.as_ref().map(crate::work::detail::wire),
+                acp: ctx.acp.clone(),
+                head,
+                history_op: history_op.map(|op| op as u64),
+                undone_by: None,
+                machine: None,
+                slots: None,
+                revertible: history_op.is_some(),
+                call: c.open.tool_id.clone(),
+                hooks: Vec::new(),
+            };
+            // the files the step was in: the presence model (a shell step's command looked up off the async threads).  A
+            // tool call's own file is its live entry while it runs: the call's end replaces that with the step's entry
+            // (none when it failed), and a step cut while its call runs on leaves it standing.
+            if let Some(live) = &sink.presence
+                && (c.detail.is_some() || c.command.is_some() || c.open.tool_id.is_some())
+            {
+                use crate::work::presence::{self as presence, CallStatus};
+                let (d, cmd, dir) = (c.detail.clone(), c.command.clone(), ctx.cwd.clone());
+                let (mine, mut files) = crate::clock::blocking(move || {
+                    (
+                        d.as_ref()
+                            .map(|d| presence::touches_of_detail(d, &dir))
+                            .unwrap_or_default(),
+                        presence::touches_of_step(None, cmd.as_deref(), &dir),
+                    )
+                })
+                .await
+                .unwrap_or_default();
+                match (&c.open.tool_id, c.call_end) {
+                    (Some(call), Some(end)) => {
+                        let closed = mine
+                            .into_iter()
+                            .next()
+                            .filter(|_| end == CallStatus::Completed && id != 0)
+                            .map(|t| presence::Entry {
+                                session: ctx.session.clone(),
+                                file: t.file,
+                                mode: t.mode,
+                                line: t.line,
+                                line_end: c
+                                    .detail
+                                    .as_ref()
+                                    .and_then(|d| d.line_end)
+                                    .and_then(|l| u32::try_from(l).ok()),
+                                col: edit_col,
+                                source: t.source,
+                                step: id,
+                                at: step.start,
+                                live: false,
+                                tool_call: None,
+                            });
+                        live.close_live(&ctx.session, call, closed);
+                    }
+                    (Some(_), None) => {}
+                    (None, _) => files.extend(mine),
+                }
+                if id != 0 && !files.is_empty() {
+                    live.apply(presence::PresenceEv::Step {
+                        session: ctx.session.clone(),
+                        step: id,
+                        at: step.start,
+                        files,
+                    });
+                }
+            }
+            // a shell step closed: what its traced command opened goes out once its listener ended too
+            if let (Some(traces), Some(cmd)) = (&sink.traces, &c.command)
+                && id != 0
+            {
+                traces
+                    .step_closed(&ctx.session, id, cmd.clone(), step.start)
+                    .await;
+            }
+            // a conclusion's tool step is written, or the turn ended: the stamps that are due
+            if let Some(stamps) = &sink.stamps {
+                use crate::work::conclusions::StampEv;
+                let mut due = Vec::new();
+                if c.open.mcp && id != 0 {
+                    due.extend(stamps.step(StampEv::StepClosed {
+                        session: ctx.session.clone(),
+                        step: c.open.key,
+                        id,
+                    }));
+                }
+                if step.turn_id.is_some() {
+                    due.extend(stamps.step(StampEv::TurnEnd {
+                        session: ctx.session.clone(),
+                    }));
+                }
+                crate::work::conclusions::put(&sink.writer, due).await;
+            }
+            // a spec an agent just wrote is stored at once, not at the next scan
+            if let (Some(tools), Some(d)) = (&sink.tools, &c.detail)
+                && d.kind.as_deref() == Some("edit")
+                && let Some(p) = &d.path
+            {
+                crate::work::specs::on_written(
+                    &sink.writer,
+                    tools,
+                    sink.asks.as_ref(),
+                    &ctx.session,
+                    &ctx.cwd.join(p),
+                )
+                .await;
+            }
+            // a shell step may have committed: link the new commits to the decisions this session recorded
+            if step.class == StepClass::Tool
+                && matches!(step.tool_kind.as_deref(), None | Some("execute"))
+            {
+                // plain git never runs in a tree a sandboxed agent touched
+                let plain_git = match &git {
+                    Some(g) => !g.is_touched(&ctx.cwd).await.unwrap_or(true),
+                    None => false,
+                };
+                crate::runner::effects::link_new_commits(
+                    &sink.writer,
+                    &ctx.session,
+                    ctx.task.as_deref(),
+                    &ctx.cwd,
+                    plain_git,
+                )
+                .await;
+            }
+            let ev = AgentStep {
+                session: ctx.session.clone(),
+                step,
+            };
+            sink.editors.broadcast("agent-step", json!(ev));
+            annall::done(sink.bus.send(ev), "bus send");
+        }
+    }
+    // no more rows will come: whoever waits for one stops waiting
+    ctx.flow.written.send_replace(u64::MAX);
+}
+
+/// The anchors a step gets once it is written: the turn id on the turn's earlier steps (it arrives with the turn's
+/// last), and a snapshot of the worktree after a completed edit and at the turn's first step (BEFORE: the tree taken
+/// before the turn's prompt went, else the worktree now; CELL: an edit's, the tree taken before the agent's next write
+/// when the session served one first), with the worktree's commit then (from its ref files).  Best effort; answers the
+/// snapshot and the commit.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn anchor(
+    sink: &StepSink,
+    ctx: &StepCtx,
+    caller: &Caller,
+    id: i64,
+    seq: i64,
+    turn: Option<&str>,
+    open: &OpenStep,
+    (turn_start, before, cell): (bool, Option<&str>, Option<&crate::timeline::EditCell>),
+    end: f64,
+) -> (Option<String>, Option<String>, Option<i64>) {
+    if id == 0 {
+        // the row is lost: an edit's checkpoint would be a tree no step keeps, so the agent's next write takes none
+        if let Some(c) = cell {
+            c.close().await;
+        }
+        return (None, None, None);
+    }
+    let edit = open.is_edit();
+    let turn_start = turn_start || before.is_some();
+    let history_op = if edit || turn_start {
+        newest_record(ctx, end, None).await
+    } else if open.may_write() {
+        // a shell (or other) call anchors only a record it made itself
+        newest_record(ctx, end, Some(open.key)).await
+    } else {
+        None
+    };
+    let snapshot = match (&sink.snap, edit || turn_start) {
+        (Some(s), true) => {
+            let before = before.filter(|_| !edit);
+            s.after_edit(
+                &ctx.session,
+                &ctx.cwd,
+                seq as u64,
+                (before, cell),
+                &sink.editors,
+            )
+            .await
+        }
+        _ => None,
+    };
+    if snapshot.is_none() && turn.is_none() && history_op.is_none() {
+        return (None, None, None);
+    }
+    let head = match &snapshot {
+        Some(_) => {
+            let wt = ctx.cwd.clone();
+            crate::clock::blocking(move || eykt::snapshot::head_of(&wt))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
+    let (turn, tree, sid, head_) = (
+        turn.map(str::to_string),
+        snapshot.clone(),
+        format!("session:{}", ctx.session),
+        head.clone(),
+    );
+    let r = sink
+        .writer
+        .write(caller, "agents/step", move |tx| {
+            if let Some(t) = &tree {
+                norn::write::steps::set_snapshot(tx, id, t)?;
+            }
+            if let Some(h) = &head_ {
+                norn::write::steps::set_head(tx, id, h)?;
+            }
+            if let Some(op) = history_op {
+                norn::write::steps::set_history_op(tx, id, op)?;
+            }
+            if let Some(t) = &turn {
+                norn::write::steps::set_turn(tx, &sid, t, id)?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(e) = r {
+        tracing::warn!(sid = ctx.session, "step anchors not recorded: {e}");
+    }
+    (snapshot, head, history_op)
+}
+
+/// The steps a session closes, claimed in order as they close, then on to the writer task (TX): a tool step that may
+/// have written files (any kind but read, search, fetch, think) claims its edits in the project's edit history
+/// ([`crate::history::TreeHistory::claim`]): the files it named, the watcher's events held while its call ran, and, when GIT
+/// says no sandboxed agent touched the tree, every path that differs from the head (a shell step names none).  The record is the session's,
+/// caused by the step, so the step's `history_op` ([`anchor`]) is its own.  While the session runs, its flight holds
+/// the watcher's events in its tree ([`crate::history::Flight`]).
+pub async fn claim_steps(
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<ClosedStep>,
+    tx: tokio::sync::mpsc::UnboundedSender<ClosedStep>,
+    ctx: StepCtx,
+    git: Option<Arc<dyn crate::runner::RunGit>>,
+) {
+    let flight = ctx.flow.flight.clone();
+    // plain git (the look at what differs from the head) never runs in a tree a sandboxed agent touched
+    let plain_git = match git {
+        Some(g) => !g.is_touched(&ctx.cwd).await.unwrap_or(true),
+        None => false,
+    };
+    let found = match ctx.history.clone() {
+        Some(hubs) => {
+            let cwd = ctx.cwd.clone();
+            crate::clock::blocking(move || hubs.of_tree(&cwd))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
+    let _attached = found.as_ref().map(|hub| hub.attach_agent(flight.clone()));
+    while let Some(c) = rx.recv().await {
+        if let (true, Some(hub)) = (c.open.may_write(), &found) {
+            let named = named_rels(&ctx.cwd, &c);
+            let cause = verdandi::Cause {
+                session: Some(ctx.session.clone()),
+                step: Some(c.open.key.to_string()),
+                ..Default::default()
+            };
+            let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);
+            let r = crate::clock::blocking(move || {
+                hub.claim(&named, plain_git, &sid, cause, end).err()
+            })
+            .await;
+            if let Ok(Some(e)) = r {
+                tracing::info!(sid = ctx.session, "the step's files are not claimed: {e}");
+            }
+        }
+        flight
+            .claimed
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if tx.send(c).is_err() {
+            return;
+        }
+    }
+}
+
+/// The files step C named (its detail's path, its diffs' paths), relative to CWD; paths outside it are left out.
+pub(super) fn named_rels(cwd: &Path, c: &ClosedStep) -> Vec<String> {
+    let named = c
+        .detail
+        .as_ref()
+        .and_then(|d| d.path.as_deref())
+        .into_iter()
+        .chain(c.diffs.iter().map(|d| d.0.as_str()));
+    let mut rels: Vec<String> = Vec::new();
+    let root = resolve(cwd);
+    for p in named {
+        let p = Path::new(p);
+        let rel = if p.is_absolute() {
+            match resolve(p).strip_prefix(&root) {
+                Ok(r) => r.to_path_buf(),
+                Err(_) => continue,
+            }
+        } else {
+            p.to_path_buf()
+        };
+        let inside = rel
+            .components()
+            .all(|k| matches!(k, std::path::Component::Normal(_)));
+        if let (true, Some(r)) = (inside, rel.to_str())
+            && !r.is_empty()
+            && !rels.iter().any(|x| x == r)
+        {
+            rels.push(r.to_owned());
+        }
+    }
+    rels
+}
+
+/// The newest record of the edit history this session caused at or before END: what a revert to the step restores the
+/// text to; with STEP, only a record that step caused.  None when the session has no history (a folder that is no git
+/// worktree, a test, a history that fails).
+/// The cost TOTAL a `usage_update` carries (a number, or `{"amount", "currency"}`): what the budget books; none for any
+/// other update.
+pub(super) fn usage_cost_total(update: &Value) -> Option<f64> {
+    update
+        .get("cost")
+        .and_then(crate::budget::cost_amount)
+        .filter(|_| update.get("sessionUpdate") == Some(&json!("usage_update")))
+}
+
+pub(super) async fn newest_record(ctx: &StepCtx, end: f64, step: Option<i64>) -> Option<i64> {
+    let hubs = ctx.history.clone()?;
+    let (cwd, sid) = (ctx.cwd.clone(), ctx.session.clone());
+    crate::clock::blocking(move || hubs.of_tree(&cwd)?.newest_caused(&sid, end, step))
+        .await
+        .ok()
+        .flatten()
+}

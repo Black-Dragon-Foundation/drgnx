@@ -1,10 +1,9 @@
-{"scenario": "excise/the-canary-is-gone", "requires": ["v1"], "doc": "Excise (storage §8.3): one canary (12 characters or more, so the copies are searched for it) in a task's title and body (made by a keyed task_write, so its answer is kept), in a reassign note and the notices it sent, and in an access request's reason. Excising the task, the reassign's tx and the request's tx leaves no canary in work.db or its WAL; the first report names the planted backup and schema-5 copy that still hold it."}
+{"scenario": "excise/the-canary-is-gone", "requires": ["v1"], "doc": "Excise (storage §8.3): one canary (12 characters or more, so the copies are searched for it) in a task's title and body (made by a keyed task_write, so its answer is kept), in a reassign note and the notices it sent, and in an access request's reason. Excising the task, the reassign's tx and the request's tx leaves no canary in work.db or its WAL; the first report names the planted backup that still holds it."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/alpha && cd $ROOT/work/alpha && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m alpha"], "expect_code": 0}
 {"do": "start", "hub": "h"}
-{"do": "write_file", "path": "$DATA/backup/work-pre7-19990101.db", "text": "an old copy: CANARYzq81xyz7"}
-{"do": "write_file", "path": "$DATA/work.db.schema5", "text": "an older copy: CANARYzq81xyz7"}
+{"do": "write_file", "path": "$DATA/backup/work-19990101.db", "text": "an old copy: CANARYzq81xyz7"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "mcp/session", "params": {"agent": "t1", "cwd": "$ROOT/work/alpha", "owner": "$HARNESS_PID"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"sid": "$capture:sid1", "socket": "$capture:sock1"}}}
@@ -27,7 +26,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"rows": [["$capture:atx"]]}}}
 {"do": "sql_expect", "sql": "select count(*) > 0 from message where recipient in ('agent:$sid1', 'agent:$sid2')", "rows": [[1]]}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "graph/excise", "params": {"target": "$t", "reason": "a leak"}}}
-{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"tx": "$number", "backups_holding": {"$contains": ["$DATA/backup/work-pre7-19990101.db", "$DATA/work.db.schema5"]}}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"tx": "$number", "backups_holding": {"$contains": ["$DATA/backup/work-19990101.db"]}}}}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "graph/excise", "params": {"target": "$rtx", "reason": "a leak"}}}
 {"do": "expect", "conn": "c", "json": {"id": 7, "result": {"tx": "$number"}}}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "graph/excise", "params": {"target": "$atx", "reason": "a leak"}}}

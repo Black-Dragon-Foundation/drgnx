@@ -1,7 +1,16 @@
 use super::*;
+use crate::backup_timer::local;
+use crate::dispatch::Caller;
+use crate::front::Front;
+use norn::grants;
 use norn::matrix::Role;
+use norn::matrix::{Action, Cell, Column, Effective, Preset, Verdict, Who, effective, preset};
 use norn::store::CoordDb;
+use norn::store::{CoordError, WTx};
 use norn::write::cards::card_settle;
+use runstav::methods::matrix::{GetParams, PresenceParams};
+use serde_json::{Value, json};
+use std::sync::Arc;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta};
 
@@ -461,7 +470,7 @@ async fn set_matrix(f: &Front, v: Value) {
         .set_overrides(
             None,
             vec![crate::settings::overrides::Override {
-                name: "drgnx-agents-matrix".into(),
+                name: "agents.matrix".into(),
                 value: v,
                 source: "test".into(),
             }],
@@ -748,6 +757,60 @@ fn the_view_shows_the_project_and_the_plan_overrides() {
         };
         assert_eq!(cell(Action::Commit), Some(Verdict::Never));
         assert_eq!(cell(Action::CodeEdit), Some(Verdict::Never));
+    })
+}
+
+/// `matrix/get` shows the caps on outside agents, read from the constants the gate uses.
+#[test]
+fn matrix_get_lists_the_outside_caps_from_the_gates_constants() {
+    saman::block_on_current(async move {
+        let (_d, db) = db();
+        let g = MatrixGate::default();
+        let p: GetParams = serde_json::from_value(json!({})).unwrap();
+        let v = db.read(move |c| Ok(g.view(c, &p, 1.0))).await.unwrap();
+        assert_eq!(v.outside.never, norn::matrix::OUTSIDE_NEVER.to_vec());
+        let mut asks = norn::matrix::OUTSIDE_ASK_AT_MOST.to_vec();
+        asks.extend(norn::matrix::OUTSIDE_ASK_ON_OTHERS);
+        assert_eq!(v.outside.ask_at_most, asks);
+        // the design's rows by name: a row dropped from a constant is caught here too
+        for a in [Action::TaskDone, Action::PushMain, Action::SettingsChange] {
+            assert!(v.outside.ask_at_most.contains(&a), "{}", a.id());
+        }
+        assert!(v.outside.ask_at_most.contains(&Action::GraphChange));
+        assert!(v.outside.never.contains(&Action::AcceptLevelChange));
+    })
+}
+
+/// What the gate does to an outside agent is what `matrix/get` lists: with every row Allow, the rows
+/// `outside_effective` turns Never are `outside.never`, and the rows it turns Ask (on another's record) are
+/// `outside.ask_at_most`, so a row added to the gate's logic without the constants shows up here.
+#[test]
+fn a_new_outside_never_action_appears_in_matrix_get() {
+    saman::block_on_current(async move {
+        let (_d, db) = db();
+        let g = MatrixGate::default();
+        let p: GetParams = serde_json::from_value(json!({})).unwrap();
+        let v = db.read(move |c| Ok(g.view(c, &p, 1.0))).await.unwrap();
+        let allow = Cell {
+            verdict: Verdict::Allow,
+            limit: None,
+        };
+        let open = Effective {
+            cells: Action::ALL.into_iter().map(|a| (a, allow)).collect(),
+        };
+        let capped = norn::matrix::outside_effective(&open, false);
+        let with = |verdict| -> Vec<Action> {
+            Action::ALL
+                .into_iter()
+                .filter(|a| capped.cell(*a).verdict == verdict)
+                .collect()
+        };
+        let sorted = |mut l: Vec<Action>| {
+            l.sort();
+            l
+        };
+        assert_eq!(sorted(v.outside.never.clone()), with(Verdict::Never));
+        assert_eq!(sorted(v.outside.ask_at_most.clone()), with(Verdict::Ask));
     })
 }
 
@@ -1545,12 +1608,73 @@ fn a_bound_worker_outside_agent_follows_the_worker_column() {
             (v["session"].clone(), v["own_record"].clone()),
             (json!(EXT), json!(false))
         );
-        // a manager outside agent is never given what the caps hold, though Autonomous allows a manager a task done
+        // a manager outside agent is given at most an Ask where the caps hold, though Autonomous allows a manager a
+        // task done
         g.apply_setting(&json!({"preset": "autonomous"})).unwrap();
         let m = cells_of(&db, &g, outside(Some(Role::Manager)), outside_ctx(true)).await;
         for a in norn::matrix::OUTSIDE_NEVER {
             assert_eq!(m.cell(a).verdict, Verdict::Never, "{}", a.id());
         }
+        for a in norn::matrix::OUTSIDE_ASK_AT_MOST {
+            assert!(m.cell(a).verdict >= Verdict::Ask, "{}", a.id());
+        }
+        assert_eq!(m.cell(Action::TaskDone).verdict, Verdict::Ask);
+    })
+}
+
+/// [Task 19] An outside agent never changes an acceptance level and accepts a stream only through a card: a bound
+/// manager under Autonomous, with a user layer allowing both rows in its role's and its kind's columns, gets Never for
+/// the level at the gate (no card) and Ask for the stream, on its own record or another's. A drgnx manager under the same layer may accept a stream, but a level
+/// change stays Never for it too.
+#[test]
+fn an_outside_agent_never_accepts() {
+    saman::block_on_current(async move {
+        let (_d, db) = db();
+        let g = MatrixGate::default();
+        let mut cells = Vec::new();
+        for a in [Action::StreamAccept, Action::AcceptLevelChange] {
+            for column in [json!({"role": "manager"}), json!({"agent": "ext:claude"})] {
+                cells.push(json!({"action": a.id(), "column": column, "verdict": "allow"}));
+            }
+        }
+        g.apply_setting(&json!({"preset": "autonomous", "cells": cells}))
+            .unwrap();
+        for own in [true, false] {
+            let e = cells_of(&db, &g, outside(Some(Role::Manager)), outside_ctx(own)).await;
+            // the level is only the user's; a stream is an Ask (a card), never an Allow
+            assert_eq!(
+                e.cell(Action::StreamAccept).verdict,
+                Verdict::Ask,
+                "own={own}"
+            );
+            assert_eq!(e.cell(Action::AcceptLevelChange).verdict, Verdict::Never);
+            let r = gate_of(
+                &db,
+                &g,
+                outside(Some(Role::Manager)),
+                Action::AcceptLevelChange,
+                outside_ctx(own),
+            )
+            .await;
+            assert!(matches!(r, Gate::Never(_)), "own={own}: {r:?}");
+        }
+        assert_eq!(db.read(|c| Ok(count_cards(c))).await.unwrap(), 0, "no card");
+        let manager = Who {
+            role: Some(Role::Manager),
+            ..Who::default()
+        };
+        let e = cells_of(&db, &g, manager.clone(), ActionCtx::default()).await;
+        assert_eq!(e.cell(Action::StreamAccept).verdict, Verdict::Allow);
+        assert_eq!(e.cell(Action::AcceptLevelChange).verdict, Verdict::Never);
+        let r = gate_of(
+            &db,
+            &g,
+            manager,
+            Action::AcceptLevelChange,
+            ActionCtx::default(),
+        )
+        .await;
+        assert!(matches!(r, Gate::Never(_)), "{r:?}");
     })
 }
 
@@ -1609,7 +1733,9 @@ fn a_project_layer_narrows_an_outside_agent() {
         };
         let e = cells_of(&db, &g, outside(Some(Role::Worker)), ctx.clone()).await;
         assert_eq!(e.cell(Action::GraphChange).verdict, Verdict::Never);
-        assert_eq!(e.cell(Action::TaskDone).verdict, Verdict::Never);
+        // an Allow of the project's layer opens no more than an Ask for an outside agent
+        assert_eq!(e.cell(Action::TaskDone).verdict, Verdict::Ask);
+        // and an agent column never widens its role's Never
         assert_eq!(e.cell(Action::PushMain).verdict, Verdict::Never);
         // elsewhere the worker column stands
         let free = cells_of(&db, &g, outside(Some(Role::Worker)), outside_ctx(true)).await;

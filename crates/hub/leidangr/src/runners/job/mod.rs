@@ -1,0 +1,30 @@
+//! The job store (docs/develop/hub.md, "Runners: the job store"): one table, `job` in `runtime.db`, is a job's only
+//! truth. [`phase`] is its state with the reason as data, [`transition`] the one rule that changes it, [`store`] the one
+//! writer that keeps each change in one transaction, [`render`] its words.
+
+pub mod check;
+pub mod due;
+pub mod passes;
+pub mod phase;
+pub mod presence;
+pub mod publish;
+pub mod render;
+pub mod store;
+pub mod tables;
+pub mod transition;
+
+pub use passes::{Evidence, StageRef, UnitResult};
+pub use phase::{
+    Class, End, Held, How, Job, Kind, Phase, Proc, Refusal, Requeue, Room, Site, Stop, Why,
+};
+pub use presence::Holding;
+pub use publish::{Cmd, Outcome, STORE};
+pub use store::{Artifact, ArtifactRow, Store, Write, serving};
+pub use transition::{Ctx, Effect, Event, OomRun, STOP_WAIT_S, WAIT_LIMIT_S, transition};
+
+#[cfg(test)]
+mod props;
+#[cfg(test)]
+pub(crate) mod testkit;
+#[cfg(test)]
+mod tests;

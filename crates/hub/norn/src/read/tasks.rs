@@ -113,12 +113,11 @@ pub fn label(conn: &Tx, task: &str) -> Result<Option<String>, CoordError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::DDL;
+    use crate::store::tests::legacy_db;
 
     #[test]
     fn tasks_come_in_order_with_their_deps() {
-        let c = urdr::Connection::open_in_memory().unwrap();
-        c.execute_batch(DDL).unwrap();
+        let c = legacy_db();
         c.execute_batch(
             "insert into jtask (id, job, n, title, status) values ('j#2', 'j', 2, 'two', 'pending');
              insert into jtask (id, job, n, title, status) values ('j#1', 'j', 1, 'one', 'ready');

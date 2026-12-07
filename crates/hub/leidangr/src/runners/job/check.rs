@@ -1,0 +1,661 @@
+//! The check entity (runners rebuild, item 6). A check is the user's one request for several stages; its state is a view
+//! of its stages' ends and nothing else:
+//!
+//! - [`CheckState::Open`] names the stage jobs that have not ended (its reason: what it waits for);
+//! - [`CheckState::Ended`] is the check's end, with every stage's row, written in the same transaction as the end of the
+//!   last stage job ([`Store::apply`]), together with the effect that tells it (the outbox's `check-ended`, delivered at
+//!   least once, acknowledged by [`Store::told`]).
+//!
+//! The one writer is the store: [`Store::open_check`] and the end of a stage job. Stopping a check is stopping its stage
+//! jobs; it ends when they have. A restart reads the open checks back from the store and ends each whose stages all
+//! ended meanwhile.
+
+use super::super::checks::{CheckRec, JobEnd, all_ended, finish};
+use super::phase::Job;
+use super::store::{Store, attempt_of, db, decode, encode};
+use super::transition::Ctx;
+use runstav::methods::runners::{CheckEnded, TestRow};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[cfg(test)]
+use super::super::check::{wire_verdict, worst};
+
+/// What a check row keeps of it: the check, and the ends of the stages a reused pass answered.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Held {
+    rec: CheckRec,
+    reused: BTreeMap<String, JobEnd>,
+}
+
+/// The kind of the outbox effect that tells a check's end; its payload is the check's id.
+const TOLD: &str = "check-ended";
+
+/// How job ID ended as read in C (the transaction that ends it, or the store's own connection): its end, the machine its
+/// last attempt ran on and when that attempt started (its phase history), and its test rows. None while it goes on.
+fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
+    let body: String = c
+        .query_row("select body from job where id = ?1", [id], |r| r.get(0))
+        .ok()?;
+    let job: Job = decode(&body).ok()?;
+    let end = job.phase.ended()?;
+    let events: Vec<(u64, super::phase::Phase)> = {
+        let mut st = c
+            .prepare("select at, phase from job_event where job = ?1 order by id")
+            .ok()?;
+        st.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .ok()?
+            .filter_map(|r| r.ok())
+            .filter_map(|(at, p)| Some((at.max(0) as u64, decode(&p).ok()?)))
+            .collect()
+    };
+    let last = events.iter().rev().find_map(|(_, p)| attempt_of(p));
+    let started = events
+        .iter()
+        .find(|(_, p)| last.is_some() && attempt_of(p) == last)
+        .map_or(end.at, |(at, _)| *at);
+    let machine = match &end.how {
+        super::phase::How::Ran(site) => site.name().to_string(),
+        _ => events
+            .iter()
+            .rev()
+            .find_map(|(_, p)| p.site())
+            .map(|s| s.name().to_string())
+            .unwrap_or_default(),
+    };
+    let kept = c
+        .query_row(
+            "select ran, failed, rows from job_tests where job = ?1",
+            [id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .ok();
+    let tests = kept
+        .as_ref()
+        .map(|(a, b, _)| (((*a).max(0)) as u32, ((*b).max(0)) as u32));
+    let rows: Vec<TestRow> = kept
+        .and_then(|(_, _, rows)| decode(&rows).ok())
+        .unwrap_or_default();
+    Some(JobEnd {
+        verdict: end.verdict.clone(),
+        tests,
+        machine,
+        started,
+        ended: end.at,
+        log: None,
+        rows,
+    })
+}
+
+/// The state of check H as C reads it: its end when every stage ended, else the stages still going on.
+fn state_in(c: &urdr::Connection, h: &Held) -> CheckState {
+    match all_ended(&h.rec, &h.reused, &|j| job_end_in(c, j)) {
+        Some(ends) => CheckState::Ended(finish(&h.rec, &ends)),
+        None => CheckState::Open {
+            waiting: h
+                .rec
+                .stages
+                .iter()
+                .filter(|s| !h.reused.contains_key(&s.job) && job_end_in(c, &s.job).is_none())
+                .map(|s| s.job.clone())
+                .collect(),
+        },
+    }
+}
+
+fn held_rows(
+    c: &urdr::Connection,
+    open_only: bool,
+) -> villa::Result<Vec<(Held, Option<CheckEnded>)>> {
+    let sql = if open_only {
+        "select rec, ended from job_check where ended is null order by seq"
+    } else {
+        "select rec, ended from job_check order by seq"
+    };
+    let mut st = c.prepare(sql).map_err(db)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
+        .map_err(db)?;
+    rows.map(|r| {
+        let (rec, ended) = r.map_err(db)?;
+        Ok((decode(&rec)?, ended.map(|e| decode(&e)).transpose()?))
+    })
+    .collect()
+}
+
+/// The jobs ENDED ended in transaction TX: every open check one of them is a stage of, whose stages have all ended now,
+/// ends in the same transaction, with the effect that tells it (the outbox's `check-ended`).
+pub(super) fn end_checks(tx: &urdr::Connection, ended: &[String]) -> villa::Result<()> {
+    if ended.is_empty() {
+        return Ok(());
+    }
+    for (h, _) in held_rows(tx, true)? {
+        if !h.rec.stages.iter().any(|s| ended.contains(&s.job)) {
+            continue;
+        }
+        if let CheckState::Ended(done) = state_in(tx, &h) {
+            tx.execute(
+                "update job_check set ended = ?2 where id = ?1",
+                (&h.rec.check, encode(&done)?),
+            )
+            .map_err(db)?;
+            urdr::outbox::put(
+                tx,
+                super::publish::STORE,
+                TOLD,
+                &encode(&h.rec.check)?,
+                urdr::outbox::Delivery::AtLeastOnce,
+                done.stages.iter().map(|s| s.ended).max().unwrap_or(0),
+            )
+            .map_err(db)?;
+        }
+    }
+    Ok(())
+}
+
+/// A check's one state.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CheckState {
+    /// The stage jobs not ended yet (at least one).
+    Open { waiting: Vec<String> },
+    /// Every stage ended: the check's end.
+    Ended(CheckEnded),
+}
+
+impl Store {
+    /// Job JOB's test rows: RAN of them ran, FAILED did not pass, ROWS each by name and verdict. Kept beside the job,
+    /// for its stage's row.
+    pub fn put_tests(
+        &mut self,
+        job: &str,
+        ran: u32,
+        failed: u32,
+        rows: &[TestRow],
+    ) -> villa::Result<()> {
+        self.c
+            .execute(
+                "insert or replace into job_tests(job, ran, failed, rows) values (?1, ?2, ?3, ?4)",
+                (job, ran, failed, encode(&rows)?),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// How job ID ended, as a check's stage row says it (none while it goes on): its end, the machine its last attempt
+    /// ran on and when that attempt started (its phase history), and its test rows.
+    pub fn job_end(&self, id: &str) -> Option<JobEnd> {
+        job_end_in(&self.c, id)
+    }
+
+    /// A check REC is under way. REUSED: the stages a pass answered (no job ran them), by job id. It ends at once when no
+    /// stage is left to wait for. A check whose id the store holds is refused.
+    pub fn open_check(
+        &mut self,
+        rec: &CheckRec,
+        reused: &BTreeMap<String, JobEnd>,
+        ctx: &Ctx,
+    ) -> villa::Result<CheckState> {
+        let exists: bool = self
+            .c
+            .query_row(
+                "select count(*) from job_check where id = ?1",
+                [&rec.check],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(db)?
+            > 0;
+        if exists {
+            return Err(villa::Error::invalid(format!(
+                "check {} is in the store already",
+                rec.check
+            )));
+        }
+        let held = Held {
+            rec: rec.clone(),
+            reused: reused.clone(),
+        };
+        let tx = self.c.unchecked_transaction().map_err(db)?;
+        tx.execute(
+            "insert into job_check(id, seq, rec, ended) \
+             values (?1, (select coalesce(max(seq), 0) + 1 from job_check), ?2, null)",
+            (&rec.check, encode(&held)?),
+        )
+        .map_err(db)?;
+        let state = state_in(&tx, &held);
+        if let CheckState::Ended(done) = &state {
+            tx.execute(
+                "update job_check set ended = ?2 where id = ?1",
+                (&rec.check, encode(done)?),
+            )
+            .map_err(db)?;
+            urdr::outbox::put(
+                &tx,
+                super::publish::STORE,
+                TOLD,
+                &encode(&rec.check)?,
+                urdr::outbox::Delivery::AtLeastOnce,
+                ctx.now,
+            )
+            .map_err(db)?;
+        }
+        tx.commit().map_err(db)?;
+        Ok(state)
+    }
+
+    /// Check ID, with its state.
+    pub fn check(&self, id: &str) -> Option<(CheckRec, CheckState)> {
+        let (rec, ended): (String, Option<String>) = self
+            .c
+            .query_row(
+                "select rec, ended from job_check where id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()?;
+        let held: Held = decode(&rec).ok()?;
+        let state = match ended {
+            Some(e) => CheckState::Ended(decode(&e).ok()?),
+            None => state_in(&self.c, &held),
+        };
+        Some((held.rec, state))
+    }
+
+    /// The checks the store holds that have not ended, by id.
+    pub fn open_checks(&self) -> Vec<(CheckRec, CheckState)> {
+        held_rows(&self.c, true)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(h, _)| {
+                let state = state_in(&self.c, &h);
+                (h.rec, state)
+            })
+            .collect()
+    }
+
+    /// The checks that ended and were not told yet, oldest first.
+    pub fn untold(&self) -> Vec<CheckEnded> {
+        let mut out = vec![];
+        for e in self
+            .pending_effects()
+            .into_iter()
+            .filter(|e| e.kind == TOLD)
+        {
+            let Ok(id) = decode::<String>(&e.payload) else {
+                continue;
+            };
+            if let Some((_, CheckState::Ended(done))) = self.check(&id) {
+                out.push(done);
+            }
+        }
+        out
+    }
+
+    /// Check ID's end was told: acknowledged. A second call changes nothing.
+    pub fn told(&mut self, id: &str) -> villa::Result<()> {
+        self.settle_row(TOLD, &encode(&id)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::phase::Site;
+    use super::super::testkit::*;
+    use super::super::transition::Event;
+    use super::*;
+    use crate::runners::checks::StageRec;
+    use forseti::Verdict;
+    use proptest::prelude::*;
+    use runstav::methods::runners::{CheckRole, Verdict as Wire};
+
+    fn rec(check: &str, jobs: &[&str]) -> CheckRec {
+        CheckRec {
+            check: check.into(),
+            project: "p1".into(),
+            tree: "t1".into(),
+            commit: None,
+            worktree: None,
+            tag: None,
+            role: CheckRole::Gate,
+            stages: jobs
+                .iter()
+                .map(|j| StageRec {
+                    stage: format!("s-{j}"),
+                    job: j.to_string(),
+                    command: None,
+                    filter: None,
+                })
+                .collect(),
+            artifacts: vec![],
+        }
+    }
+
+    fn ready(s: &mut Store, ids: &[&str]) {
+        for id in ids {
+            s.submit(job(id, &[]), &ctx(100)).unwrap();
+            s.apply(id, placed(Site::Local, 1, 101), &ctx(101)).unwrap();
+        }
+    }
+
+    fn end(s: &mut Store, id: &str, v: Verdict, at: u64) {
+        s.apply(id, Event::Verdict(v), &ctx(at)).unwrap();
+    }
+
+    fn waiting(s: &Store, check: &str) -> Option<Vec<String>> {
+        match s.check(check)?.1 {
+            CheckState::Open { waiting } => Some(waiting),
+            CheckState::Ended(_) => None,
+        }
+    }
+
+    // [D] pure (a file): the state is a view of the stages' ends, written with the end of the last one
+    #[test]
+    fn a_check_ends_in_the_transaction_that_ends_its_last_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        ready(&mut s, &["xj0", "xj1"]);
+        let state = s
+            .open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        assert_eq!(
+            state,
+            CheckState::Open {
+                waiting: vec!["xj0".into(), "xj1".into()]
+            }
+        );
+        end(&mut s, "xj0", Verdict::Pass, 110);
+        assert_eq!(waiting(&s, "c1"), Some(vec!["xj1".to_string()]));
+        assert!(s.untold().is_empty(), "not over yet");
+        s.put_tests("xj1", 5, 2, &[]).unwrap();
+        end(&mut s, "xj1", Verdict::Red, 120);
+        let (_, state) = s.check("c1").unwrap();
+        let CheckState::Ended(done) = state else {
+            panic!("the last stage ended: {state:?}");
+        };
+        assert_eq!(done.verdict, Wire::Fail, "the worst of its stages");
+        assert_eq!(
+            done.stages
+                .iter()
+                .map(|r| (r.job.as_str(), r.verdict, r.tests))
+                .collect::<Vec<_>>(),
+            vec![("xj0", Wire::Pass, None), ("xj1", Wire::Fail, Some((5, 2)))]
+        );
+        assert_eq!(done.stages[1].machine, "local");
+        assert_eq!((done.stages[1].started, done.stages[1].ended), (101, 120));
+        assert_eq!(s.untold(), vec![done.clone()]);
+        s.told("c1").unwrap();
+        s.told("c1").unwrap();
+        assert!(s.untold().is_empty(), "told once");
+        assert!(s.open_checks().is_empty());
+    }
+
+    // [D] pure (a file): a stage's end carries each test by name, the command and the filter of the stage, and the hash
+    // of the names it listed (the same names in any order are one set)
+    #[test]
+    fn a_stage_row_carries_its_tests_by_name_its_command_and_its_filter() {
+        use runstav::methods::runners::TestVerdict;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        ready(&mut s, &["xj0", "xj1", "xj2"]);
+        let row = |n: &str, v| TestRow {
+            name: n.into(),
+            verdict: v,
+        };
+        let rows = vec![
+            row("a::b", TestVerdict::Pass),
+            row("c::d", TestVerdict::Fail),
+        ];
+        let mut r = rec("c1", &["xj0"]);
+        r.stages[0].command = Some("cargo nextest run".into());
+        r.stages[0].filter = Some("test(b)".into());
+        s.open_check(&r, &BTreeMap::new(), &ctx(101)).unwrap();
+        s.put_tests("xj0", 2, 1, &rows).unwrap();
+        end(&mut s, "xj0", Verdict::Red, 120);
+        // the same two names the other way round, and another set
+        s.open_check(&rec("c2", &["xj1"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        let reversed: Vec<TestRow> = rows.iter().rev().cloned().collect();
+        s.put_tests("xj1", 2, 1, &reversed).unwrap();
+        end(&mut s, "xj1", Verdict::Red, 121);
+        s.open_check(&rec("c3", &["xj2"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        s.put_tests("xj2", 1, 0, &rows[..1]).unwrap();
+        end(&mut s, "xj2", Verdict::Pass, 122);
+        let ended = |c: &str| match s.check(c).unwrap().1 {
+            CheckState::Ended(e) => e.stages[0].clone(),
+            CheckState::Open { .. } => panic!("{c} is open"),
+        };
+        let first = ended("c1");
+        assert_eq!(first.rows, rows);
+        assert_eq!(first.command.as_deref(), Some("cargo nextest run"));
+        assert_eq!(first.filter.as_deref(), Some("test(b)"));
+        let set = first.test_set.clone().expect("the hash of the names");
+        assert_eq!(ended("c2").test_set.as_deref(), Some(set.as_str()));
+        assert_ne!(ended("c3").test_set, Some(set));
+        assert!(ended("c3").command.is_none());
+    }
+
+    // [D] pure (a file): a stage a pass answered has no job; a check of such stages only ends at once
+    #[test]
+    fn reused_stages_answer_without_a_job_and_a_check_of_only_those_ends_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        let reused = |v| JobEnd {
+            verdict: v,
+            tests: Some((3, 0)),
+            machine: "r1".into(),
+            started: 50,
+            ended: 60,
+            log: None,
+            rows: vec![],
+        };
+        let only = BTreeMap::from([("xj9".to_string(), reused(Verdict::Pass))]);
+        let state = s
+            .open_check(&rec("c1", &["xj9"]), &only, &ctx(101))
+            .unwrap();
+        assert!(matches!(state, CheckState::Ended(ref e) if e.verdict == Wire::Pass));
+        assert_eq!(s.untold().len(), 1);
+        // a mix: it waits for the job only
+        ready(&mut s, &["xj0"]);
+        let mix = BTreeMap::from([("xj8".to_string(), reused(Verdict::Pass))]);
+        s.open_check(&rec("c2", &["xj8", "xj0"]), &mix, &ctx(102))
+            .unwrap();
+        assert_eq!(waiting(&s, "c2"), Some(vec!["xj0".to_string()]));
+        end(&mut s, "xj0", Verdict::Pass, 110);
+        assert!(matches!(s.check("c2").unwrap().1, CheckState::Ended(_)));
+        assert!(
+            s.open_check(&rec("c2", &["xj0"]), &BTreeMap::new(), &ctx(111))
+                .is_err(),
+            "a check's id is its own"
+        );
+    }
+
+    // [D] pure (a file): the restart story: an open check is read back and ends when its stages do; an end not told is
+    // told again, one told is not
+    #[test]
+    fn a_restart_reads_the_open_checks_back_and_tells_an_end_once() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut s = store(dir.path());
+            ready(&mut s, &["xj0", "xj1", "xj2"]);
+            s.open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
+                .unwrap();
+            s.open_check(&rec("c2", &["xj2"]), &BTreeMap::new(), &ctx(101))
+                .unwrap();
+            end(&mut s, "xj0", Verdict::Pass, 110);
+            end(&mut s, "xj2", Verdict::Pass, 111);
+            s.told("c2").unwrap();
+        }
+        let mut s = reload(dir.path());
+        assert_eq!(
+            s.open_checks()
+                .iter()
+                .map(|(r, _)| r.check.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c1"]
+        );
+        assert!(s.untold().is_empty(), "c2 was told");
+        end(&mut s, "xj1", Verdict::Pass, 120);
+        assert_eq!(
+            s.untold()
+                .iter()
+                .map(|e| e.check.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c1"]
+        );
+        // a second restart changes nothing
+        let s = reload(dir.path());
+        assert_eq!(s.untold().len(), 1);
+        assert!(s.open_checks().is_empty());
+    }
+
+    // [D] pure (a file): stopping a check is stopping its stages: it ends stopped, from any state of them
+    #[test]
+    fn stopping_every_stage_ends_the_check_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        ready(&mut s, &["xj0"]);
+        s.submit(job("xj1", &[]), &ctx(100)).unwrap();
+        s.open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        let stop = |at| {
+            Event::Stop(super::super::phase::Stop {
+                by: "you".into(),
+                at,
+            })
+        };
+        s.apply("xj1", stop(110), &ctx(110)).unwrap();
+        assert_eq!(waiting(&s, "c1"), Some(vec!["xj0".to_string()]));
+        s.apply("xj0", stop(111), &ctx(111)).unwrap();
+        s.apply("xj0", Event::Verdict(Verdict::Cancelled), &ctx(112))
+            .unwrap();
+        let CheckState::Ended(done) = s.check("c1").unwrap().1 else {
+            panic!("both stages ended");
+        };
+        assert_eq!(done.verdict, Wire::Stopped);
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Place(usize),
+        Verdict(usize, u8),
+        Stop(usize),
+        Told(usize),
+        Restart,
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            (0usize..4).prop_map(Op::Place),
+            (0usize..4, 0u8..4).prop_map(|(i, v)| Op::Verdict(i, v)),
+            (0usize..4).prop_map(Op::Stop),
+            (0usize..2).prop_map(Op::Told),
+            Just(Op::Restart),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+        // [D] property: over any sequence of placings, verdicts, stops, tellings and restarts, a check is open exactly
+        // while one of its stages has not ended (each open check waits for those, and for no other), its end is the worst
+        // of the stages' ends, it is told once, and a restart changes nothing; once every stage is stopped it has ended
+        #[test]
+        fn a_check_is_open_exactly_while_a_stage_goes_on(
+            ops in proptest::collection::vec(op(), 1..30)
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(dir.path());
+            let ids = ["xj0", "xj1", "xj2", "xj3"];
+            for id in ids {
+                s.submit(job(id, &[]), &ctx(100)).unwrap();
+            }
+            // c0 has stages 0 and 1; c1 has stages 1 (shared), 2 and 3
+            let checks = [vec!["xj0", "xj1"], vec!["xj1", "xj2", "xj3"]];
+            for (i, c) in checks.iter().enumerate() {
+                s.open_check(&rec(&format!("c{i}"), c), &BTreeMap::new(), &ctx(100)).unwrap();
+            }
+            let mut now = 100u64;
+            let mut told = [0u32; 2];
+            for op in ops {
+                now += 1;
+                match op {
+                    Op::Place(i) => {
+                        let n = s.get(ids[i]).unwrap().attempt + 1;
+                        tried(&mut s, ids[i], placed(Site::Local, n, now), &ctx(now));
+                    }
+                    Op::Verdict(i, v) => {
+                        let v = match v { 0 => Verdict::Pass, 1 => Verdict::Red, 2 => Verdict::Infra("x".into()), _ => Verdict::Cancelled };
+                        tried(&mut s, ids[i], Event::Verdict(v), &ctx(now));
+                    }
+                    Op::Stop(i) => {
+                        let stop = Event::Stop(super::super::phase::Stop { by: "you".into(), at: now });
+                        tried(&mut s, ids[i], stop, &ctx(now));
+                    }
+                    Op::Told(c) => {
+                        if matches!(s.check(&format!("c{c}")).map(|x| x.1), Some(CheckState::Ended(_)))
+                            && s.untold().iter().any(|e| e.check == format!("c{c}"))
+                        {
+                            told[c] += 1;
+                        }
+                        s.told(&format!("c{c}")).unwrap();
+                    }
+                    Op::Restart => {
+                        let before: Vec<_> = (0..2).map(|c| s.check(&format!("c{c}"))).collect();
+                        s = reload(dir.path());
+                        let after: Vec<_> = (0..2).map(|c| s.check(&format!("c{c}"))).collect();
+                        prop_assert_eq!(before, after);
+                    }
+                }
+                for (i, c) in checks.iter().enumerate() {
+                    let name = format!("c{i}");
+                    let (_, state) = s.check(&name).expect("a check is never forgotten");
+                    let still: Vec<String> = c
+                        .iter()
+                        .filter(|j| s.get(j).unwrap().phase.ended().is_none())
+                        .map(|j| j.to_string())
+                        .collect();
+                    match state {
+                        CheckState::Open { waiting } => {
+                            prop_assert!(!waiting.is_empty(), "an open check has its reason");
+                            prop_assert_eq!(waiting, still);
+                        }
+                        CheckState::Ended(done) => {
+                            prop_assert!(still.is_empty(), "ended with {still:?} going on");
+                            let verdicts: Vec<Wire> = c
+                                .iter()
+                                .map(|j| wire_verdict(&s.get(j).unwrap().phase.ended().unwrap().verdict))
+                                .collect();
+                            prop_assert_eq!(done.verdict, worst(&verdicts));
+                            prop_assert_eq!(done.stages.len(), c.len());
+                        }
+                    }
+                }
+            }
+            // stop works from every state: stop what goes on, and every check has ended
+            for id in ids {
+                now += 1;
+                if s.get(id).unwrap().phase.ended().is_none() {
+                    let stop = Event::Stop(super::super::phase::Stop { by: "you".into(), at: now });
+                    tried(&mut s, id, stop, &ctx(now));
+                    // a stop here ends at its process's exit
+                    tried(&mut s, id, Event::Verdict(Verdict::Cancelled), &ctx(now));
+                }
+            }
+            for i in 0..2 {
+                prop_assert!(
+                    matches!(s.check(&format!("c{i}")).unwrap().1, CheckState::Ended(_)),
+                    "c{i} has ended"
+                );
+            }
+            // each end was told at most once by this run's tellings
+            prop_assert!(told.iter().all(|n| *n <= 1));
+        }
+    }
+}

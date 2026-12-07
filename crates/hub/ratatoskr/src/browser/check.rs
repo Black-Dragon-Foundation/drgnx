@@ -50,9 +50,9 @@ pub fn write(env: &Env, result: &CheckResult) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    crate::fsio::write(&tmp, serde_json::to_vec(result)?)?;
+    eitri::fs::write(&tmp, serde_json::to_vec(result)?)?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    crate::fsio::rename(&tmp, &path)
+    eitri::fs::rename(&tmp, &path)
 }
 
 /// The last result, when there is one and it reads.
@@ -69,7 +69,7 @@ fn failed(browser: Option<Value>, why: String) -> CheckResult {
         sys_missed: false,
         screenshot_bytes: 0,
         why: Some(why),
-        at: crate::log::rfc3339(now()),
+        at: stund::rfc3339(now()),
     }
 }
 
@@ -152,10 +152,17 @@ async fn attempt(
     let dir = paths::make_session_dir(&env, &paths::socket_path(&env), &sid)
         .map_err(|e| format!("the check's session directory: {e}"))?;
     let result = session(front, &env, &sid, &dir, shape, secret, pid).await;
-    crate::soft::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
-    if let Ok(scratch) = launch::scratch_dir(&env, &sid) {
-        crate::soft::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
-    }
+    let scratch = launch::scratch_dir(&env, &sid).ok();
+    annall::done(
+        crate::clock::blocking(move || {
+            annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+            if let Some(scratch) = scratch {
+                annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
+            }
+        })
+        .await,
+        "the check's folders removed",
+    );
     result.map(|mut r| {
         r.browser = browser.clone();
         r
@@ -194,11 +201,12 @@ async fn session(
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
     };
     let pinned = pins(&front.settings.current().loaded.values);
     let mut net = SessionNet::start(dir, sid, Vec::new(), pinned, None)
         .map_err(|e| format!("the check's network: {e}"))?;
-    let launched = launch::spawn_plain(env, &plan, sid, Some(shape))
+    let launched = launch::spawn_plain(env, &plan, sid, Some(shape), None)
         .await
         .map_err(|r| format!("the sandbox refused the launch: {}", r.message))?;
     let hub = launched
@@ -267,7 +275,7 @@ async fn session(
         sys_missed,
         screenshot_bytes: screenshot,
         why: (screenshot == 0).then(|| "the screenshot was empty".to_owned()),
-        at: crate::log::rfc3339(now()),
+        at: stund::rfc3339(now()),
     })
 }
 
@@ -355,7 +363,7 @@ async fn screenshot(
     )
     .await?;
     let bytes = decoded_len(shot["data"].as_str().unwrap_or(""));
-    crate::soft::done(ws.write_frame(Frame::close(1000, b"done")).await, "check");
+    annall::done(ws.write_frame(Frame::close(1000, b"done")).await, "check");
     Ok((start_ms, bytes))
 }
 
@@ -440,7 +448,7 @@ mod tests {
         let failed = failed(None, "no browser".into());
         write(&env, &failed).unwrap();
         assert_eq!(read(&env).unwrap().why.as_deref(), Some("no browser"));
-        crate::fsio::write(result_path(&env), b"{").unwrap();
+        eitri::fs::write(result_path(&env), b"{").unwrap();
         assert!(read(&env).is_none());
     }
 

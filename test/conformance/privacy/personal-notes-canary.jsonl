@@ -1,4 +1,4 @@
-{"scenario": "privacy/personal-notes-canary", "requires": ["v1"], "doc": "The personal-notes canary (Urdr Task 19; storage §5.6). Random bytes made here sit in ~/org/notes.org, ~/org/other.md and ~/org/reading.org (opted in, with notes.org: that opt-in opens nothing). A schema-6 work.db holding the first two (spec, file, link and dot-dot forms) is migrated at hub start; the records import (`records/import`, as the editor's scan calls it: HOME, HOME/org, then HOME/org with only=board) refuses HOME/org before reading anything in it, and reads HOME, where plans name ../../org/notes.org, a link to it, a linked folder into org and the opted-in reading.org as their specs, and the board's TODO is read; a tampered export is imported; Hrafn's index in the hub (ratatoskr search, the hub under test) runs on HOME (as a project holding org/): it holds the home readme and none of the three canaries, a search for each canary returns nothing of it, and a project inside org is refused; reading.org's opt-in is revoked; the store is exported; a note whose data.path is notes.org is planted in work.db past every other door, and a tei provider is configured for the hub's entity embedder (door 4), which skips it and sends stored entities to the mock TEI after a quiet minute (no text written for a minute), and the row waits for that round. No canary is in work.db, its WAL, the code index, the export, the TEI requests or the hub log, and no file under HOME/org changed."}
+{"scenario": "privacy/personal-notes-canary", "requires": ["v1", "test-hooks"], "doc": "The personal-notes canary (Urdr Task 19; storage §5.6). Random bytes made here sit in ~/org/notes.org, ~/org/other.md and ~/org/reading.org (opted in, with notes.org: that opt-in opens nothing). The records import (`records/import`, as the editor's scan calls it: HOME, HOME/org, then HOME/org with only=board) refuses HOME/org before reading anything in it, and reads HOME, where plans name ../../org/notes.org, a link to it, a linked folder into org and the opted-in reading.org as their specs, and the board's TODO is read; a tampered export is imported; Hrafn's index in the hub (ratatoskr search, the hub under test) runs on HOME (as a project holding org/): it holds the home readme and none of the three canaries, a search for each canary returns nothing of it, and a project inside org is refused; reading.org's opt-in is revoked; the store is exported; a note whose data.path is notes.org is planted in work.db past every other door, and a tei provider is configured for the hub's entity embedder (door 4), which skips it and sends stored entities to the mock TEI after its quiet time (1 s on this hub, `--embed-idle-ms`: no text written for that long), and the row waits for that round. No canary is in work.db, its WAL, the code index, the export, the TEI requests or the hub log, and no file under HOME/org changed."}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "c() { od -An -N32 -tx1 /dev/urandom | tr -d ' \\n'; }; printf '{\"notes\": \"%s\", \"other\": \"%s\", \"reading\": \"%s\"}' \"$(c)\" \"$(c)\" \"$(c)\" > $ROOT/canary.json"], "expect_code": 0}
 {"do": "capture_file", "path": "$ROOT/canary.json", "capture": "notes", "json_path": "notes"}
@@ -18,20 +18,17 @@
 {"do": "write_file", "path": "$CONFIG/personal-notes-allow.json", "json": {"version": 1, "paths": ["$HOME/org/notes.org", "$HOME/org/reading.org"]}, "mode": "0600"}
 {"do": "write_file", "path": "$ROOT/tei.json", "json": [{"path": "/info", "body": "{\"model_id\": \"canary/embed\", \"model_sha\": \"rev-canary\", \"model_dtype\": \"float16\", \"model_type\": {\"embedding\": {\"pooling\": \"last-token\"}}, \"max_input_length\": 512, \"max_client_batch_size\": 32, \"version\": \"mock\"}"}, {"path": "/embed", "match": "drgnx fingerprint probe", "body": "[[0.1, 0.2]]"}, {"path": "/embed", "body": "[[0.1, 0.2], [0.3, 0.4]]"}]}
 {"do": "spawn", "capture": "tei", "argv": ["$MOCK", "llm", "--script", "$ROOT/tei.json", "--log", "$ROOT/tei.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-LLM-PORT (\\d+)", "name": "port"}}
-{"do": "write_file", "path": "$CONFIG/settings.el", "text": "(drgnx-settings :version 1 (drgnx-ai-providers ((tei :name \"TEI\" :kind tei :url \"http://127.0.0.1:$port\" :caps (embed)))) (drgnx-ai-roles ((embed (tei)))))\n", "mode": "0600"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "sed -e 's|@HOME@|$HOME|g' -e 's|@NOTES@|$notes|g' -e 's|@OTHER@|$other|g' $SCENARIOS/../fixtures/work-db-6-canary.sql > $ROOT/canary6.sql"], "expect_code": 0}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$ROOT/canary6.sql"}
-{"do": "start", "hub": "h"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "text": "ai.providers = { tei = { caps = [\"embed\"], kind = \"tei\", name = \"TEI\", url = \"http://127.0.0.1:$port\" } }\nai.roles = [{ chain = [{ provider = \"tei\" }], role = \"embed\" }]\n", "mode": "0600"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "start", "hub": "h", "args": ["--embed-idle-ms", "1000"]}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": "$any"}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"schema": 16, "store": {"schema": 16, "writer": "ready"}}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"schema": "$capture:schema", "store": {"schema": "$schema", "writer": "ready"}}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "graph/privacy", "params": {"reload": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"excised": 0}}}
-{"do": "sql_expect", "sql": "select count(*) from entity where id = 'plan:$HOME/proj/plans/old.md'", "rows": [[1]]}
 {"do": "send", "conn": "c", "json": {"id": 11, "method": "records/import", "params": {"root": "$HOME"}}}
 {"do": "expect", "conn": "c", "json": {"id": 11, "result": {"dry_run": false}}}
 {"do": "send", "conn": "c", "json": {"id": 12, "method": "records/import", "params": {"root": "$HOME/org"}}}
@@ -56,13 +53,13 @@
 {"do": "file_grep", "paths": ["$STATE/code/*"], "absent": "$reading"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "$ROOT/bin/ratatoskr search index $HOME/org/proj"], "expect_code": 1, "expect_stderr": "the project root is refused"}
 {"do": "write_file", "path": "$CONFIG/personal-notes-allow.json", "json": {"version": 1, "paths": []}, "mode": "0600"}
-{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"id": "privacy-opt-ins", "text": "$string"}}, "within_ms": 10000}
+{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"key": "privacy-opt-ins", "text": "$string"}}, "within_ms": 10000}
 {"do": "sql_expect", "sql": "select (select count(*) from entity where instr(id || coalesce(title, '') || data, '$reading') > 0) + (select count(*) from entity_hist where instr(coalesce(title, '') || coalesce(data, ''), '$reading') > 0)", "rows": [[0]]}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "graph/export", "params": {"out": "$ROOT/export"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"entities": "$number"}}}
 {"do": "file", "path": "$ROOT/export/entities.jsonl", "contains": "note:plain"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql": ["insert into entity (id, kind, title, data, origin, source, ver, created_tx, updated_tx) values ('note:past-the-doors', 'note', 'planted past the doors marker-denied-19c', json_object('path', '$HOME/org/notes.org'), 'recorded', 'recorded', 1, 1, 1)"]}
-{"do":"send","conn":"c","json":{"id":5,"method":"config/settings","params":{"overrides":[{"name":"drgnx-ai-providers","source":"row","value":{"tei":{"kind":"tei","url":"http://127.0.0.1:$port","caps":["embed"],"messages":false}}}]}}}
+{"do":"send", "confirm": true,"conn":"c","json":{"id":5,"method":"config/settings","params":{"overrides":[{"name":"ai.providers","source":"row","value":{"tei":{"kind":"tei","url":"http://127.0.0.1:$port","caps":["embed"],"messages":false}}}]}}}
 {"do":"expect","conn":"c","json":{"id":5,"result":{"applied":1}}}
 {"do": "file", "path": "$ROOT/tei.log", "contains": "a plain imported note", "within_ms": 120000}
 {"do": "file_grep", "paths": ["$ROOT/tei.log"], "absent": "marker-denied-19c"}

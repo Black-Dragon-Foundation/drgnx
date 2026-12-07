@@ -105,6 +105,7 @@ fn the_host_starts_under_its_layer() {
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
     };
     let data = data_dir();
     let shape = SessionShape {
@@ -115,6 +116,7 @@ fn the_host_starts_under_its_layer() {
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
@@ -188,7 +190,7 @@ fn the_host_starts_under_its_layer() {
         let exited = talk.await;
         // SAFETY: the sandbox's own process group, which draugr made.
         unsafe { libc::kill(-child.id(), libc::SIGKILL) };
-        ratatoskr::soft::done(child.wait().await, "browser_sandboxed");
+        annall::done(child.wait().await, "browser_sandboxed");
         let exited = exited.unwrap_or_else(|e| panic!("{e}\n{}", child.stderr_tail()));
         assert!(
             exited["code"].is_number() || exited["signal"].is_number(),
@@ -246,6 +248,7 @@ fn launch_with(agent: &str, probe: bool) -> Launched {
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
     };
     let data = data_dir();
     let mut read = vec![data.clone()];
@@ -276,6 +279,7 @@ fn launch_with(agent: &str, probe: bool) -> Launched {
             max_message: 1 << 20,
             secret: ratatoskr::browser::Secret::new().unwrap(),
         }),
+        resume: None,
     };
     let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
@@ -302,7 +306,7 @@ fn procs_under(pid: i32, name: &str) -> Vec<i32> {
         let Some(p) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
             continue;
         };
-        let Ok(stat) = ratatoskr::fsio::read_to_string(format!("/proc/{p}/stat")) else {
+        let Ok(stat) = eitri::fs::read_to_string(format!("/proc/{p}/stat")) else {
             continue;
         };
         // the field after the command's closing parenthesis: state, then the parent's pid
@@ -397,7 +401,7 @@ fn a_hub_restart_leaves_no_chromium() {
         );
         // SAFETY: the sandbox's own process group, which draugr made.
         unsafe { libc::kill(-pid, libc::SIGKILL) };
-        ratatoskr::soft::done(child.wait().await, "browser_sandboxed");
+        annall::done(child.wait().await, "browser_sandboxed");
     });
     drop(l);
 }
@@ -441,13 +445,13 @@ fn there_is_no_listening_cdp_port_inside() {
         };
         hub.send(KIND_CONTROL, &json!({"op": "start"}).to_string());
         hub.event("started");
-        ratatoskr::fsio::write(wt.join("go"), "").unwrap();
+        eitri::fs::write(wt.join("go"), "").unwrap();
         until(
             "the agent's look at its listeners",
             Duration::from_secs(10),
             || wt.join("tcp").exists(),
         );
-        let text = ratatoskr::fsio::read_to_string(wt.join("tcp")).unwrap();
+        let text = eitri::fs::read_to_string(wt.join("tcp")).unwrap();
         let mut listening: Vec<u16> = text
             .lines()
             .filter_map(|line| {
@@ -464,7 +468,7 @@ fn there_is_no_listening_cdp_port_inside() {
         assert_eq!(listening, [3128, 3130, 9222], "{text}");
         // SAFETY: the sandbox's own process group, which draugr made.
         unsafe { libc::kill(-child.id(), libc::SIGKILL) };
-        ratatoskr::soft::done(child.wait().await, "browser_sandboxed");
+        annall::done(child.wait().await, "browser_sandboxed");
     });
 }
 
@@ -521,22 +525,21 @@ fn the_check_takes_a_screenshot() {
     let program = data_dir().join("fake-chromium-png.sh");
     c.call(
         "config/settings",
-        json!({"overrides": [{"name": "drgnx-agents-browser-program", "source": "row",
+        json!({"overrides": [{"name": "agents.browser-program", "source": "row",
                               "value": program.to_str().unwrap()}]}),
         Duration::from_secs(10),
     )
     .expect("the browser program setting");
     let r = c.call("browser/check", json!({}), Duration::from_secs(60));
-    let kept = ratatoskr::fsio::read_to_string(
-        runstav::paths::state_dir(&env).join("hub/browser-check.json"),
-    );
+    let kept =
+        eitri::fs::read_to_string(runstav::paths::state_dir(&env).join("hub/browser-check.json"));
     drop(c);
-    ratatoskr::soft::done(hub.kill(), "browser_sandboxed");
-    ratatoskr::soft::done(hub.wait(), "browser_sandboxed");
+    annall::done(hub.kill(), "browser_sandboxed");
+    annall::done(hub.wait(), "browser_sandboxed");
     let r = r.unwrap_or_else(|e| {
         panic!(
             "browser/check: {e}: {}",
-            ratatoskr::fsio::read_to_string(b.join("hub.err")).unwrap_or_default()
+            eitri::fs::read_to_string(b.join("hub.err")).unwrap_or_default()
         )
     });
     assert_eq!(r["ok"], true, "{r}");
@@ -617,14 +620,14 @@ fn a_browser_session_starts_and_reaches_its_dev_server() {
         until("the dev server's report", Duration::from_secs(10), || {
             wt.join("served").exists()
         });
-        let served = ratatoskr::fsio::read_to_string(wt.join("served")).unwrap();
+        let served = eitri::fs::read_to_string(wt.join("served")).unwrap();
         assert!(
             served.contains("\"result\":\"reached\"") && served.contains("served 1"),
             "{served}"
         );
         // SAFETY: the sandbox's own process group, which draugr made.
         unsafe { libc::kill(-child.id(), libc::SIGKILL) };
-        ratatoskr::soft::done(child.wait().await, "browser_sandboxed");
+        annall::done(child.wait().await, "browser_sandboxed");
     });
 }
 
@@ -647,8 +650,8 @@ fn everything_is_gone_after_the_session() {
             "the sandbox, the browser host, Chromium: {ran:?}"
         );
         // the agent ends: so does its session
-        ratatoskr::fsio::write(wt.join("go"), "").unwrap();
-        let status = tokio::time::timeout(Duration::from_secs(20), child.wait())
+        eitri::fs::write(wt.join("go"), "").unwrap();
+        let status = stund::real::timeout(Duration::from_secs(20), child.wait())
             .await
             .unwrap_or_else(|_| {
                 panic!("the agent's exit ended no sandbox\n{}", child.stderr_tail())
@@ -658,16 +661,16 @@ fn everything_is_gone_after_the_session() {
             "no process of the session left",
             Duration::from_secs(10),
             || {
-                ran.iter().all(|p| {
-                    match ratatoskr::fsio::read_to_string(format!("/proc/{p}/stat")) {
+                ran.iter().all(
+                    |p| match eitri::fs::read_to_string(format!("/proc/{p}/stat")) {
                         Err(_) => true,
                         Ok(s) => {
                             s.rsplit_once(')')
                                 .and_then(|(_, rest)| rest.split_whitespace().next())
                                 == Some("Z")
                         }
-                    }
-                })
+                    },
+                )
             },
         );
         assert!(chromiums_under(1).is_empty(), "a stand-in Chromium is left");

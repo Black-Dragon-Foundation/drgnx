@@ -164,7 +164,7 @@ pub struct StartParams {
     /// The machine: `auto` (the default: whichever allowed machine finishes it first), `local`, or a runner's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Id>,
-    /// The job is heavy: under the project's `drgnx-runners-send heavy` (the default) only heavy jobs leave this
+    /// The job is heavy: under the project's `runners.send heavy` (the default) only heavy jobs leave this
     /// machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy: Option<bool>,
@@ -202,50 +202,43 @@ pub struct StartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Bounded<String, 128>>,
     /// Variables the job gets besides its base environment (the user's jobs only; at most 16; a name that looks like
-    /// a key is refused).  Their values are kept nowhere but a queued job's `pending.json`.
+    /// a key is refused). Their values are kept nowhere but the job's row in the job store (its `pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Bounded<Vec<EnvVar>, 16>>,
     /// The most memory the job's unit may use, in systemd's syntax (`512M`, `2G`; the user's jobs only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_max: Option<Bounded<String, 16>>,
+    /// The memory the scheduler reserves for the job, MiB (1 to 1048576; the user's jobs only): the job's expected peak,
+    /// for a container job too, whose unit takes no cap of its own (`jobs run --mem`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_mib: Option<u64>,
     /// How much nicer than the hub the job runs, 0 to 19 (the user's jobs only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nice: Option<i8>,
-    /// A test job whose suite selects rows: its argv holds `{rows}` where the selector of the rows to run goes (an
-    /// Emacs regexp of the names). Every row runs at first; a job a lost runner sends back runs only the rows that have
-    /// no result yet.
+    /// A test job whose suite selects rows: one argv item is exactly `{rows}`, and the selector's items (the dialect's
+    /// syntax) take its place. Every row runs at first; a job a lost runner sends back runs only the rows that have no
+    /// result yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<RowsParam>,
+    /// The runner features the job needs (a name each, at most 16): placement offers it only to a machine that has them
+    /// (`jobs run --feature`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Bounded<Vec<Bounded<String, 64>>, 16>>,
 }
 
-/// `exec/start`'s `rows`: the parser that reads the rows from the job's log, and the rows in listing order.
+/// `exec/start`'s `rows`: the parser that reads the rows from the job's log, the dialect that renders a selection, and
+/// the rows in listing order.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RowsParam {
-    /// `ert`, `cargo-test` or `plist`.
-    pub parser: Bounded<String, 16>,
+    /// One of `exit`, `regex:PATTERN`, `tap`, `junit`.
+    pub parser: Bounded<String, 256>,
+    /// The selector dialect (`args:TEMPLATE`); none: the job cannot select rows, and a
+    /// requeue runs it whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialect: Option<Bounded<String, 256>>,
     /// The rows' names (at most 20000, each at most 512 characters).
     pub listed: Bounded<Vec<Bounded<String, 512>>, 20000>,
-}
-
-impl StartParams {
-    /// The first field only the user may send that this request sets: an agent's job never has its own name,
-    /// environment or limits.
-    pub fn user_only_field(&self) -> Option<&'static str> {
-        if self.name.is_some() {
-            Some("name")
-        } else if self.env.is_some() {
-            Some("env")
-        } else if self.memory_max.is_some() {
-            Some("memory_max")
-        } else if self.nice.is_some() {
-            Some("nice")
-        } else if self.no_timebox == Some(true) {
-            Some("no_timebox")
-        } else {
-            None
-        }
-    }
 }
 
 /// `job_start`'s arguments: `exec/start`'s without `priority` (the hub sets an agent's job's priority; `background`
@@ -411,6 +404,9 @@ fn check_start(p: &StartParams) -> Result<(), Error> {
                 "a size such as 512M or 2G (digits, then K, M or G)",
             ));
         }
+    }
+    if p.mem_mib.is_some_and(|m| !(1..=1_048_576).contains(&m)) {
+        return Err(invalid("mem_mib", "a reservation of 1 to 1048576 MiB"));
     }
     if p.nice.is_some_and(|n| !(0..=19).contains(&n)) {
         return Err(invalid("nice", "a niceness of 0 to 19"));

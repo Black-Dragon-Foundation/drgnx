@@ -200,12 +200,33 @@ pub fn parse(text: &str) -> Result<Scenario, ParseError> {
 }
 
 /// Every `*.jsonl` under `dir`, parsed, in path order.  A file that does not parse is an error naming file and line.
-pub fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
-    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
+/// A folder holding a `REPLACED.md` is reference for a replaced part and not loaded: all of it, or only the paths
+/// (relative to the folder) that its `files:` line lists.
+pub(crate) fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
+    fn walk(
+        dir: &std::path::Path,
+        skip: &mut Vec<std::path::PathBuf>,
+        out: &mut Vec<std::path::PathBuf>,
+    ) -> std::io::Result<()> {
+        if let Ok(text) = eitri::fs::read_to_string(dir.join("REPLACED.md")) {
+            match text.lines().find_map(|l| l.strip_prefix("files:")) {
+                None => return Ok(()),
+                Some(list) => skip.extend(
+                    list.split('#')
+                        .next()
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .map(|f| dir.join(f)),
+                ),
+            }
+        }
         for e in std::fs::read_dir(dir)? {
             let p = e?.path();
+            if skip.iter().any(|s| p.starts_with(s)) {
+                continue;
+            }
             if p.is_dir() {
-                walk(&p, out)?;
+                walk(&p, skip, out)?;
             } else if p.extension().is_some_and(|x| x == "jsonl") {
                 out.push(p);
             }
@@ -213,12 +234,12 @@ pub fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
         Ok(())
     }
     let mut files = Vec::new();
-    walk(dir, &mut files).map_err(|e| format!("{}: {e}", dir.display()))?;
+    walk(dir, &mut Vec::new(), &mut files).map_err(|e| format!("{}: {e}", dir.display()))?;
     files.sort();
     files
         .iter()
         .map(|f| {
-            let text = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            let text = eitri::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
             parse(&text).map_err(|e| format!("{}:{}: {}", f.display(), e.line, e.msg))
         })
         .collect()
@@ -347,7 +368,7 @@ pub fn gate(s: &Scenario, h: &Host) -> Gate {
 /// Has this process `CAP_SYS_PTRACE` (bit 19 of `CapEff` in `/proc/self/status`)?  Linux only; on macOS (and Android,
 /// where the harness does not run) nothing to drop: false.
 pub fn ptrace_effective() -> bool {
-    std::fs::read_to_string("/proc/self/status")
+    eitri::fs::read_sys_to_string("/proc", "self/status")
         .ok()
         .and_then(|s| {
             s.lines()
@@ -360,27 +381,22 @@ pub fn ptrace_effective() -> bool {
 /// Does this process run in SELinux's `user_t` (the type, third field of `/proc/self/attr/current`)?  False without
 /// SELinux.
 pub fn selinux_user_t() -> bool {
-    std::fs::read_to_string("/proc/self/attr/current")
+    eitri::fs::read_sys_to_string("/proc", "self/attr/current")
         .is_ok_and(|c| c.trim_end_matches(['\0', '\n']).split(':').nth(2) == Some("user_t"))
 }
 
 /// Can `setpriv` run here?
 pub fn setpriv_available() -> bool {
-    std::process::Command::new("setpriv")
+    stofn::proc::Command::new("setpriv")
         .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
 }
 
 /// Does `CMD -n true` succeed (passwordless sudo)?
 pub fn probe_sudo(cmd: &str) -> bool {
-    std::process::Command::new(cmd)
+    stofn::proc::Command::new(cmd)
         .args(["-n", "true"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
 }
@@ -393,10 +409,8 @@ pub fn podman_available() -> bool {
 
 /// Why podman here is not rootless (`podman info`'s `host.security.rootless`), or `None` when it is.
 pub fn no_rootless() -> Option<String> {
-    let out = std::process::Command::new("podman")
+    let out = stofn::proc::Command::new("podman")
         .args(["info", "--format", "{{.Host.Security.Rootless}}"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .output();
     match out {
         Ok(o) if o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true" => None,
@@ -455,6 +469,33 @@ mod tests {
 {"do": "file_grep", "paths": ["$ROOT/**"], "absent": "secret"}
 {"do": "db_digest", "capture": "d"}
 "#;
+
+    /// A folder holding `REPLACED.md` stays as reference: its cases are not loaded (the whole folder, or the files its
+    /// `files:` line names).
+    #[test]
+    fn load_dir_skips_replaced_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = "{\"scenario\": \"t/ok\"}\n";
+        eitri::fs::write(dir.path().join("ok.jsonl"), ok).unwrap();
+        let gone = dir.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        eitri::fs::write(gone.join("a.jsonl"), "not json\n").unwrap();
+        eitri::fs::write(gone.join("b.jsonl"), "not json\n").unwrap();
+        assert!(
+            load_dir(dir.path()).is_err(),
+            "the bad cases are loaded without a REPLACED.md"
+        );
+        eitri::fs::write(gone.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
+        let loaded = load_dir(dir.path()).unwrap();
+        assert_eq!(loaded.len(), 1);
+        eitri::fs::write(
+            gone.join("REPLACED.md"),
+            "# Replaced: not compiled\nfiles: a.jsonl   # b.jsonl stays\n",
+        )
+        .unwrap();
+        let e = load_dir(dir.path()).unwrap_err();
+        assert!(e.contains("b.jsonl") && !e.contains("a.jsonl"), "{e}");
+    }
 
     #[test]
     fn every_verb_parses() {

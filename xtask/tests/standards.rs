@@ -2,7 +2,18 @@
 //! rejected, and the owner's silencing shown accepted. Each test runs the xtask binary on its own copy of the fixture.
 
 use std::path::Path;
-use std::process::Command;
+
+use stofn::proc::Command;
+
+/// TEXT as the whole file at PATH, through the files standard's owner.
+fn put(path: impl AsRef<Path>, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+    eitri::fs::write(path, text)
+}
+
+/// The file at PATH as text, through the files standard's owner.
+fn get(path: impl AsRef<Path>) -> std::io::Result<String> {
+    eitri::fs::read_to_string(path)
+}
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -155,6 +166,119 @@ fn layer_violation_fails() {
     );
 }
 
+/// A layer row for `reactive` (which depends on nothing) and a dev-dependency of `reactive` on `glitnir`.
+fn reactive_with_dev_dep_on_glitnir(ws: &Path, row: &str) {
+    let manifest = ws.join("crates/reactive/Cargo.toml");
+    let mut text = get(&manifest).unwrap();
+    text.push_str("\n[dev-dependencies]\nglitnir = { path = \"../glitnir\" }\n");
+    put(&manifest, text).unwrap();
+    let table = ws.join("standards.toml");
+    let mut text = get(&table).unwrap();
+    text.push_str(row);
+    put(&table, text).unwrap();
+}
+
+/// Two files that break `no-env-home` (the fixture's `home.rs` does) under `crates/bad/src/gone/`.
+fn gone_folder(ws: &Path) -> std::path::PathBuf {
+    let dir = ws.join("crates/bad/src/gone");
+    std::fs::create_dir_all(&dir).unwrap();
+    let home = get(ws.join("crates/bad/src/home.rs")).unwrap();
+    put(dir.join("a.rs"), &home).unwrap();
+    put(dir.join("b.rs"), &home).unwrap();
+    dir
+}
+
+#[test]
+fn a_folder_with_replaced_md_is_not_scanned() {
+    let ws = fixture();
+    let dir = gone_folder(ws.path());
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        !lines(&out, "crates/bad/src/gone/a.rs", "[").is_empty(),
+        "{out}"
+    );
+    put(dir.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        lines(&out, "crates/bad/src/gone/a.rs", "[").is_empty(),
+        "{out}"
+    );
+    assert!(
+        lines(&out, "crates/bad/src/gone/b.rs", "[").is_empty(),
+        "{out}"
+    );
+    assert!(
+        !lines(&out, "crates/bad/src/home.rs", "[").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn replaced_md_with_files_skips_only_the_listed_files() {
+    let ws = fixture();
+    let dir = gone_folder(ws.path());
+    put(
+        dir.join("REPLACED.md"),
+        "# Replaced: not compiled\nfiles: a.rs   # b.rs stays\n",
+    )
+    .unwrap();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        lines(&out, "crates/bad/src/gone/a.rs", "[").is_empty(),
+        "{out}"
+    );
+    assert!(
+        !lines(&out, "crates/bad/src/gone/b.rs", "[").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn layer_dev_dependency_back_edge_fails_with_dev_true() {
+    let ws = fixture();
+    reactive_with_dev_dep_on_glitnir(
+        ws.path(),
+        "\n[[layer]]\ncrate = \"reactive\"\nmay_not_depend = [\"glitnir\"]\ndev = true\n",
+    );
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    let found = lines(&out, "crates/reactive/Cargo.toml", "[standards/layer]");
+    assert_eq!(found.len(), 1, "{out}");
+    assert!(
+        found[0].contains("`reactive` may not depend on `glitnir`"),
+        "{out}"
+    );
+}
+
+#[test]
+fn layer_ignores_dev_dependencies_without_dev_true() {
+    let ws = fixture();
+    reactive_with_dev_dep_on_glitnir(
+        ws.path(),
+        "\n[[layer]]\ncrate = \"reactive\"\nmay_not_depend = [\"glitnir\"]\n",
+    );
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        lines(&out, "crates/reactive/Cargo.toml", "[standards/layer]").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn layer_row_naming_a_missing_crate_fails() {
+    let ws = fixture();
+    let table = ws.path().join("standards.toml");
+    let mut text = get(&table).unwrap();
+    text.push_str("\n[[layer]]\ncrate = \"ghost\"\nmay_not_depend = [\"glitnir\"]\n");
+    put(&table, text).unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("[standards/table] [[layer]] `ghost` is not a workspace crate"),
+        "{out}"
+    );
+}
+
 #[test]
 fn cli_out_is_the_only_printer() {
     let ws = fixture();
@@ -212,12 +336,12 @@ fn derive_debug_on_token_type_fails_scan() {
 #[test]
 fn generated_clippy_config_is_checked() {
     let ws = fixture();
-    let bad = std::fs::read_to_string(ws.path().join("crates/bad/clippy.toml")).unwrap();
-    let owner = std::fs::read_to_string(ws.path().join("crates/owner/clippy.toml")).unwrap();
+    let bad = get(ws.path().join("crates/bad/clippy.toml")).unwrap();
+    let owner = get(ws.path().join("crates/owner/clippy.toml")).unwrap();
     assert!(bad.contains("std::process::Command::new"), "{bad}");
     // the owner's own rows are not in its file
     assert!(!owner.contains("std::process::Command::new"), "{owner}");
-    std::fs::write(
+    put(
         ws.path().join("crates/bad/clippy.toml"),
         "disallowed-methods = []\n",
     )
@@ -228,6 +352,37 @@ fn generated_clippy_config_is_checked() {
         out.contains("crates/bad/clippy.toml:1: [standards/clippy-config]"),
         "{out}"
     );
+}
+
+/// A crate that depends on libfuzzer-sys has `std::fs::File::create` out of its generated clippy.toml, because the
+/// macro of that crate expands to it and clippy cannot tell the expansion from our code; no other path, and no other
+/// crate, loses anything. The scanner still bans our own `File::create` inside `fuzz_target!`.
+#[test]
+fn a_fuzz_crate_drops_only_file_create_from_its_clippy_config() {
+    let ws = fixture();
+    let fuzzy = get(ws.path().join("crates/fuzzy/clippy.toml")).unwrap();
+    let bad = get(ws.path().join("crates/bad/clippy.toml")).unwrap();
+    assert!(
+        !fuzzy.contains("path = \"std::fs::File::create\""),
+        "{fuzzy}"
+    );
+    assert!(fuzzy.contains("is not listed"), "{fuzzy}");
+    // every other path stays
+    assert!(fuzzy.contains("std::process::Command::new"), "{fuzzy}");
+    assert!(fuzzy.contains("std::fs::OpenOptions::open"), "{fuzzy}");
+    // a crate without the dependency keeps File::create
+    assert!(bad.contains("path = \"std::fs::File::create\""), "{bad}");
+    assert!(!bad.contains("is not listed"), "{bad}");
+}
+
+#[test]
+fn file_create_in_a_fuzz_target_still_fails_the_scan() {
+    let ws = fixture();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    let hits = lines(&out, "crates/fuzzy/src/lib.rs", "[files/disallowed-path]");
+    assert_eq!(hits.len(), 1, "{out}");
+    assert!(hits[0].starts_with("crates/fuzzy/src/lib.rs:2:"), "{out}");
 }
 
 #[test]
@@ -243,20 +398,20 @@ fn changed_scans_only_the_named_files() {
 fn commit_msg_freezes_a_crate_not_clean() {
     let ws = fixture();
     let table = ws.path().join("standards.toml");
-    let text = std::fs::read_to_string(&table).unwrap();
-    std::fs::write(&table, text.replace("bad = { clean = true }", "bad = {}")).unwrap();
+    let text = get(&table).unwrap();
+    put(&table, text.replace("bad = { clean = true }", "bad = {}")).unwrap();
     let msg = ws.path().join("MSG");
-    std::fs::write(&msg, "bad: a feature\n").unwrap();
+    put(&msg, "bad: a feature\n").unwrap();
     let file = "crates/bad/src/print.rs";
     let (code, out) = run(ws.path(), &["--commit-msg", msg.to_str().unwrap(), file]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("touches bad, not clean yet"), "{out}");
-    std::fs::write(&msg, "migrate(bad): prints through the owner\n").unwrap();
+    put(&msg, "migrate(bad): prints through the owner\n").unwrap();
     assert_eq!(
         run(ws.path(), &["--commit-msg", msg.to_str().unwrap(), file]).0,
         0
     );
-    std::fs::write(&msg, "owner: a feature\n").unwrap();
+    put(&msg, "owner: a feature\n").unwrap();
     assert_eq!(
         run(
             ws.path(),
@@ -268,6 +423,106 @@ fn commit_msg_freezes_a_crate_not_clean() {
         )
         .0,
         0
+    );
+}
+
+/// A member that takes no workspace lints is a finding, marked or not; so is a separate workspace (listed in the
+/// root's `exclude`) that takes none of its own.
+#[test]
+fn a_member_without_the_workspace_lints_fails() {
+    let ws = fixture();
+    let dir = ws.path().join("crates/unmarked");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    put(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"unmarked\"\nversion.workspace = true\nedition.workspace = true\n",
+    )
+    .unwrap();
+    put(dir.join("src/lib.rs"), "").unwrap();
+    let root = ws.path().join("Cargo.toml");
+    let text = get(&root).unwrap();
+    put(
+        &root,
+        text.replace(
+            "\"crates/uiapp\",",
+            "\"crates/uiapp\",\n    \"crates/unmarked\",",
+        ),
+    )
+    .unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("crates/unmarked/Cargo.toml:1: [standards/table] `unmarked` must have `[lints] workspace = true`"),
+        "{out}"
+    );
+}
+
+/// A separate workspace (the root's `exclude`: the fuzz crates, the plugin fixtures) is scanned like a member, and its
+/// manifest must take lints of its own.
+#[test]
+fn a_separate_workspace_is_scanned_and_takes_lints() {
+    let ws = fixture();
+    let dir = ws.path().join("crates/sep");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    put(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"sep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    put(
+        dir.join("src/lib.rs"),
+        "pub fn f() {\n    println!(\"x\");\n}\n",
+    )
+    .unwrap();
+    let root = ws.path().join("Cargo.toml");
+    let text = get(&root).unwrap();
+    put(
+        &root,
+        text.replace(
+            "resolver = \"3\"",
+            "exclude = [\"crates/sep\"]\nresolver = \"3\"",
+        ),
+    )
+    .unwrap();
+    // a separate workspace is marked clean like a member, and then enforced
+    let table = ws.path().join("standards.toml");
+    let text = get(&table).unwrap();
+    put(
+        &table,
+        text.replace("[crates]\n", "[crates]\nsep = { clean = true }\n"),
+    )
+    .unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(
+        lines(&out, "crates/sep/src/lib.rs", "[logging/no-print]").len(),
+        1,
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "crates/sep/Cargo.toml:1: [standards/table] `sep` must have its own `[lints]`"
+        ),
+        "{out}"
+    );
+}
+
+/// The size rule: no code file over 3,000 lines (AGENTS.md, "Size"); 3,000 exactly passes.
+#[test]
+fn a_file_over_3000_lines_fails() {
+    let ws = fixture();
+    let src = ws.path().join("crates/bad/src");
+    put(src.join("big.rs"), "//\n".repeat(3001)).unwrap();
+    put(src.join("edge.rs"), "//\n".repeat(3000)).unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("crates/bad/src/big.rs:3001: [standards/file-size] 3001 lines"),
+        "{out}"
+    );
+    assert!(
+        lines(&out, "crates/bad/src/edge.rs", "[standards/file-size]").is_empty(),
+        "{out}"
     );
 }
 
@@ -456,4 +711,365 @@ fn open_options_open_fails_scan_like_clippy_does() {
     );
     let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
     assert_eq!(at, ["4", "5"], "{out}");
+}
+
+/// The line numbers of the findings of RULE (`[state/RULE]`) in FILE of the fixture's hub crate, in order.
+fn state_lines(out: &str, file: &str, rule: &str) -> Vec<String> {
+    lines(
+        out,
+        &format!("crates/hub/stately/src/{file}"),
+        &format!("[state/{rule}]"),
+    )
+    .iter()
+    .map(|l| l.split(':').nth(1).unwrap().to_string())
+    .collect()
+}
+
+/// The state rules (data-flow design §5): each shown on its planted violations, and not on the code beside them.
+#[test]
+fn global_state_fails_but_atomics_and_a_value_set_once_pass() {
+    let ws = fixture();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    // LOCKED, SHARED, the thread_local! with a RefCell, Box::leak, `.leak()`, FENCE (a product lock around `()` is a
+    // global too); not COUNT (an atomic) nor ONCE (a OnceLock<String>), nor a `#[cfg(test)]` static (a test's fence too)
+    assert_eq!(
+        state_lines(&out, "globals.rs", "no-global-state"),
+        ["6", "7", "10", "15", "19", "24"],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_sleep_in_a_loop_is_a_poll_but_a_closure_in_it_is_not() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(state_lines(&out, "polls.rs", "no-poll"), ["5"], "{out}");
+    // a `tests_*.rs` file is test code as a whole: the same loop there is not scanned
+    assert!(
+        state_lines(&out, "tests_polls.rs", "no-poll").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_tests_prefixed_file_is_test_code_and_its_sleep_in_a_loop_is_not_a_poll() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "tests_polls.rs", "no-poll").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_instant_in_a_map_is_a_ttl_cache() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(state_lines(&out, "ttl.rs", "no-ttl"), ["5"], "{out}");
+}
+
+#[test]
+fn a_local_wrapper_of_instant_in_a_collection_is_a_ttl_cache() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    // by_key (a struct holding an Instant) and by_name (a tuple struct holding one)
+    assert_eq!(
+        state_lines(&out, "ttl_wrapper.rs", "no-ttl"),
+        ["12", "13"],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_tokio_or_std_instant_is_refused_and_stunds_are_not() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    let at: Vec<String> = lines(
+        &out,
+        "crates/hub/stately/src/clocks.rs",
+        "[time/disallowed-type]",
+    )
+    .iter()
+    .map(|l| l.split(':').nth(1).unwrap().to_string())
+    .collect();
+    assert_eq!(at, ["5", "6"], "{out}");
+}
+
+#[test]
+fn the_stated_time_types_are_not_a_ttl_cache() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "ttl_stated.rs", "no-ttl").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_module_under_cfg_all_test_is_test_code() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "cfg_all_test.rs", "no-poll").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_type_the_file_defines_called_instant_is_not_a_clock() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        state_lines(&out, "ttl_own.rs", "no-ttl").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn blocking_calls_in_async_code_fail_but_awaits_and_closures_pass() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(
+        state_lines(&out, "asyncs.rs", "no-blocking-in-async"),
+        ["4", "5"],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_transition_is_a_plain_fn_and_a_change_is_built_only_in_it() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(
+        state_lines(&out, "transition.rs", "sync-transition"),
+        ["8", "18"],
+        "{out}"
+    );
+    assert_eq!(
+        state_lines(&out, "transition.rs", "publish-in-transition"),
+        ["14"],
+        "{out}"
+    );
+    // a type of the same name that is not the bus's `Change` is not a published change
+    assert!(
+        state_lines(&out, "own_change.rs", "publish-in-transition").is_empty(),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_write_outside_the_stores_writer_fails_and_the_writer_and_the_schema_pass() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    // a write of `job`, a table no store names, SQL built at run time; the read, and the test module's scratch table, pass
+    assert_eq!(
+        state_lines(&out, "other.rs", "one-writer"),
+        ["4", "5", "6"],
+        "{out}"
+    );
+    assert!(
+        out.contains("write of table `job` outside the writer of store `jobs`"),
+        "{out}"
+    );
+    assert!(
+        out.contains("table `mystery`, which no `[[store]]` names"),
+        "{out}"
+    );
+    for pass in ["store.rs", "schema.rs"] {
+        assert!(state_lines(&out, pass, "one-writer").is_empty(), "{out}");
+    }
+}
+
+#[test]
+fn a_stores_database_is_named_only_by_its_owner() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(state_lines(&out, "other.rs", "one-door"), ["8"], "{out}");
+}
+
+/// Two stores share `runtime.db` (`jobs` and `notes`): the owner of either names the file; a file that is the writer
+/// of neither (other.rs) still fails.
+#[test]
+fn a_file_two_stores_share_is_named_by_the_owner_of_either() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    for pass in ["notes.rs", "store.rs"] {
+        assert!(state_lines(&out, pass, "one-door").is_empty(), "{out}");
+    }
+    assert_eq!(state_lines(&out, "other.rs", "one-door"), ["8"], "{out}");
+}
+
+#[test]
+fn raw_graph_writes_come_only_from_the_graphs_writers_and_a_kind_from_its_own() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(
+        state_lines(&out, "graph_bad.rs", "raw-graph-write"),
+        ["4", "4", "5"],
+        "{out}"
+    );
+    assert!(
+        state_lines(&out, "graph.rs", "raw-graph-write").is_empty(),
+        "{out}"
+    );
+    // graph_other.rs may write raw, but the kind `task` is graph.rs's: `note` has no store
+    assert_eq!(
+        state_lines(&out, "graph_other.rs", "one-writer"),
+        ["6"],
+        "{out}"
+    );
+    assert!(
+        state_lines(&out, "graph_other.rs", "raw-graph-write").is_empty(),
+        "{out}"
+    );
+}
+
+/// The owners that got a rule with their implementation: a subscriber is annall's, the calendar stund's, a SQLite file is
+/// opened through urdr, and a `Content-Length` frame is vor's. Each shown on its planted violations, and not on the code
+/// beside them (a scope is not an installation, an HTTP head is not a frame, a test may open a scratch database).
+#[test]
+fn a_subscriber_is_set_up_only_by_annall() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    let found = lines(
+        &out,
+        "crates/bad/src/subscriber.rs",
+        "[logging/no-subscriber-init]",
+    );
+    let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+    assert_eq!(at, ["2", "6"], "{out}");
+}
+
+#[test]
+fn calendar_arithmetic_is_stunds() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    let found = lines(
+        &out,
+        "crates/bad/src/calendar.rs",
+        "[time/no-calendar-math]",
+    );
+    let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+    assert_eq!(at, ["1"], "{out}");
+}
+
+#[test]
+fn a_sqlite_file_is_opened_only_through_urdr() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(
+        state_lines(&out, "sqlite.rs", "no-sqlite-open"),
+        ["4", "8"],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_content_length_frame_is_written_only_by_vor() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert_eq!(
+        state_lines(&out, "framing.rs", "no-content-length-framing"),
+        ["2", "6"],
+        "{out}"
+    );
+}
+
+/// A crate not marked `state` has the state rules listed with a count, not enforced.
+#[test]
+fn state_findings_are_enforced_only_on_a_crate_marked_state() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(!out.contains("state finding(s) in `stately`"), "{out}");
+    let table = ws.path().join("standards.toml");
+    let text = get(&table).unwrap();
+    put(
+        &table,
+        text.replace(
+            "stately = { clean = true, state = true }",
+            "stately = { clean = true }",
+        ),
+    )
+    .unwrap();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        out.contains("state finding(s) in `stately`, not marked `state` yet"),
+        "{out}"
+    );
+    // the other findings of the crate stay as they were; the crate's state findings no longer count as enforced
+    assert!(out.contains("crates/hub/stately/src/polls.rs:5:"), "{out}");
+}
+
+/// The store map's own checks: a table named by two stores, and a path that does not exist.
+#[test]
+fn a_table_named_by_two_stores_and_a_missing_writer_fail_the_table() {
+    let ws = fixture();
+    let table = ws.path().join("standards.toml");
+    let text = get(&table).unwrap();
+    put(
+        &table,
+        format!(
+            "{text}\n[[store]]\nname = \"again\"\nowner = \"owner\"\nclass = \"derived\"\ndb = \"runtime.db\"\ntables = [\"job\"]\nwriters = [\"crates/hub/stately/src/gone.rs\"]\nversion = \"v\"\nrestart = \"r\"\n"
+        ),
+    )
+    .unwrap();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("the table `job` is named by two stores (`jobs` and `again`)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("store `again`: the path `crates/hub/stately/src/gone.rs` does not exist"),
+        "{out}"
+    );
+}
+
+/// `docs/develop/store-map.md` is generated from the rows: stale text is a finding, `--write` mends it.
+#[test]
+fn the_store_page_is_generated_from_the_store_map() {
+    let ws = fixture();
+    let page = ws.path().join("docs/develop/store-map.md");
+    let text = get(&page).unwrap();
+    assert!(
+        text.contains("| `jobs` | `owner` | source | `runtime.db` |  | `job` |"),
+        "{text}"
+    );
+    put(&page, "stale\n").unwrap();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(
+        out.contains("docs/develop/store-map.md:1: [standards/clippy-config]"),
+        "{out}"
+    );
+    run(ws.path(), &["--write"]);
+    let (_, out) = run(ws.path(), &[]);
+    assert!(!out.contains("docs/develop/store-map.md:"), "{out}");
+}
+
+/// The exit code of `cargo clippy ARGS` on the feature-gate fixture (its own temp target dir).
+fn clippy_on_feature_gate(args: &[&str]) -> i32 {
+    let target = tempfile::tempdir().unwrap();
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .args(["clippy", "--offline", "--manifest-path"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/feature_gate/Cargo.toml"))
+        .args(args)
+        .args(["--", "-D", "warnings"])
+        .env("CARGO_TARGET_DIR", target.path())
+        .output()
+        .unwrap();
+    out.status.code().unwrap_or(-1)
+}
+
+/// The gate's `clippy` stage passes `--all-features` (tooling/drgnx-cache-lib.sh): an error behind a feature that no
+/// other stage names fails it, and the same crate is clean without the feature.
+#[test]
+fn an_error_behind_a_feature_fails_the_all_features_clippy() {
+    assert_eq!(clippy_on_feature_gate(&[]), 0, "default features are clean");
+    assert_ne!(
+        clippy_on_feature_gate(&["--all-features"]),
+        0,
+        "--all-features must reach the feature-gated error"
+    );
 }

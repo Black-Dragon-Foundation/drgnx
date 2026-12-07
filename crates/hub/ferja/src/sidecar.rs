@@ -283,6 +283,17 @@ pub async fn serve(
     }
 }
 
+/// After a failed accept (EMFILE and friends): a pause instead of a spin. Nothing announces that descriptors are free
+/// again, so the pause is a stated schedule, not a wait on an event.
+async fn accept_backoff() {
+    stund::Schedule::every(
+        "an accept failed: descriptors may be exhausted, nothing announces they are free",
+        Duration::from_millis(100),
+    )
+    .next()
+    .await;
+}
+
 /// Accepts the job's key connections while there is room, each a key stream; never returns.
 async fn key_accept_loop(shell: &Shell<Conn>, listener: &UnixListener) {
     loop {
@@ -291,7 +302,7 @@ async fn key_accept_loop(shell: &Shell<Conn>, listener: &UnixListener) {
             Ok((s, _)) => s,
             Err(e) => {
                 shell.log().line(&format!("accept @keys: {e}"));
-                stund::sleep(Duration::from_millis(100)).await;
+                accept_backoff().await;
                 continue;
             }
         };
@@ -351,7 +362,7 @@ async fn accept_loop(shell: &Shell<Conn>, listener: &TcpListener, job_ip: IpAddr
             Ok(x) => x,
             Err(e) => {
                 shell.log().line(&format!("accept: {e}"));
-                stund::sleep(Duration::from_millis(100)).await;
+                accept_backoff().await;
                 continue;
             }
         };

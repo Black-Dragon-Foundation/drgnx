@@ -19,8 +19,9 @@ pub const PROTO: u32 = 1;
 pub const PROTO_MIN: u32 = 1;
 /// The records layout: 2 is JSON (design 4.5).
 pub const RECORDS: u32 = 2;
-/// The work.db schema this code knows (the hub makes it, or migrates an older file to it at start).
-pub const SCHEMA: u32 = 16;
+/// The work.db schema this code knows: the one number (`norn::schema::SCHEMA` is this). A file of any other schema is
+/// deleted and made again when the hub starts.
+pub const SCHEMA: u32 = 20;
 
 /// What a connection proved (design 4.2): `user` a valid `hello` proof, `agent` the agent socket it came in on,
 /// `service` nothing.
@@ -52,7 +53,7 @@ pub struct Method {
     pub name: &'static str,
     /// The classes that may call it.
     pub classes: &'static [Class],
-    /// It writes work.db, so a read-only hub refuses it (`schema`).
+    /// It writes work.db.
     pub writes: bool,
     /// The [`Params`] variant its params decode to (one per method: [`Params::VARIANTS`]).
     pub variant: &'static str,
@@ -400,6 +401,8 @@ mod tests {
             "agents/kill",
             "agents/pause",
             "agents/permission",
+            // a session that exited or was closed: its agent starts again
+            "agents/resume",
             "agents/send",
             "agents/start",
             "agents/stop",
@@ -416,6 +419,7 @@ mod tests {
         want.extend([
             "search/delete",
             "search/forget-pin",
+            "search/packs-reload",
             "search/pause",
             "search/extra-gpus",
             "search/resume",
@@ -423,11 +427,6 @@ mod tests {
         ]);
         // the vector server: a listener, its token
         want.extend(["embed/serve-start", "embed/serve-stop", "embed/serve-token"]);
-        // the Search view's saved searches: the hub's state, and the project's file on a click
-        // the Search view's writes: project files, on disk or through the editor
-        want.extend(["search/apply", "search/undo"]);
-        // Ask an Agent: a worktree, a session and its brief
-        want.extend(["search/handoff"]);
         want.extend([
             "search/saved/delete",
             "search/saved/put",
@@ -442,7 +441,10 @@ mod tests {
             "runners/remove",
             "runners/set",
             "runners/unbench",
+            "runners/upgrade",
         ]);
+        // the project registry's changes
+        want.extend(["jobs/allow", "jobs/project-add", "jobs/project-remove"]);
         // paragraph comments: a thread, a reply, a resolve
         want.extend(["comments/add", "comments/reply", "comments/resolve"]);
         // say's: a planning session, the proposal it writes, its end
@@ -458,6 +460,8 @@ mod tests {
         ]);
         // one hunk staged in git's index
         want.extend(["git/stage-hunk"]);
+        // a model installed from a folder (its install row, and the files placed)
+        want.extend(["search/model-import"]);
         // a file's folds and pinned regions, as Urdr anchor records
         want.extend(["folds/save"]);
         // the Source Control view's: the index, the working tree, commits, branches, stashes and the remotes
@@ -492,23 +496,13 @@ mod tests {
         assert_eq!(writes, want);
     }
 
-    /// The methods the front writes work.db for: the editor's five and the Lisp job runner's seam (Task 9).
-    const FRONT_WRITES: [&str; 29] = [
+    /// The methods the front writes work.db for: the editor's five and the graph store's.
+    const FRONT_WRITES: [&str; 19] = [
         "cards/settle",
         "messages/send",
         "messages/mark",
         "events/add",
         "review/mark",
-        "coord/job-create",
-        "coord/job-set",
-        "coord/task-status",
-        "coord/leases",
-        "coord/decide",
-        "coord/agent",
-        "coord/card-create",
-        "coord/card-set",
-        "coord/held",
-        "coord/prune",
         // the graph store's (Urdr Task 15a): the tracker scan's door
         "graph/put-parsed",
         "graph/record",
@@ -530,7 +524,7 @@ mod tests {
     ];
 
     /// The agent core's methods that write (agent system part 1, Task 0), besides `agents/*` and `job/*`.
-    const CORE_WRITES: [&str; 17] = [
+    const CORE_WRITES: [&str; 26] = [
         "agents/move",
         "agents/role",
         "exec/bump",
@@ -546,10 +540,89 @@ mod tests {
         "records/import",
         "records/resolve",
         "records/write",
+        "records/forget-root",
+        "records/adopt",
+        "records/claim",
+        "records/release",
+        "records/saved",
+        // a hook's report of an outside agent's edits (work tracking §5.7)
+        "records/edited",
+        // the merge queue (work tracking §5.3)
+        "queue/write",
+        // the flake register (work tracking §5.6)
+        "flakes/write",
+        // memories forgotten or confirmed, a hooked file write made a record write (work tracking §5.12)
+        "memory/write",
         // the user's bindings of outside agents
         "outside/bind",
         "outside/unbind",
         "work/target/set",
+    ];
+
+    /// The Lisp job runner's `coord/*` writes are gone (`coord/notify` stays), and each method a client with buffers
+    /// used is marked for B1's design, none deleted.
+    #[test]
+    fn the_coord_seam_is_gone_and_the_emacs_era_is_marked() {
+        for name in [
+            "coord/job-create",
+            "coord/job-set",
+            "coord/task-status",
+            "coord/leases",
+            "coord/decide",
+            "coord/agent",
+            "coord/card-create",
+            "coord/card-set",
+            "coord/held",
+            "coord/prune",
+        ] {
+            assert!(find(name).is_none(), "{name} is gone");
+        }
+        assert_eq!(
+            registry()
+                .iter()
+                .filter(|m| m.name.starts_with("coord/"))
+                .map(|m| m.name)
+                .collect::<Vec<_>>(),
+            ["coord/notify"]
+        );
+        for name in EMACS_ERA {
+            let m = find(name).unwrap_or_else(|| panic!("{name} stays until B1 decides"));
+            assert!(
+                m.doc.starts_with(EMACS_ERA_MARK),
+                "{name}'s doc says {EMACS_ERA_MARK:?}"
+            );
+        }
+        let marked: Vec<&str> = registry()
+            .iter()
+            .filter(|m| m.doc.starts_with(EMACS_ERA_MARK))
+            .map(|m| m.name)
+            .collect();
+        let mut want = EMACS_ERA.to_vec();
+        want.sort();
+        assert_eq!(marked, want, "no other method carries the mark");
+    }
+
+    /// What the doc of a method that served the Emacs client starts with.
+    const EMACS_ERA_MARK: &str = "Emacs-era, re-decide at B1: ";
+
+    /// The methods that served a client with buffers (the audit's section 5): kept, and marked.
+    const EMACS_ERA: [&str; 16] = [
+        "config/changed",
+        "config/settings",
+        "env/set",
+        "events/add",
+        "folds/load",
+        "folds/save",
+        "history/hunks/head",
+        "pair/answer",
+        "pair/closed",
+        "pair/open",
+        "pair/open-set",
+        "pair/read-answer",
+        "review/mark",
+        "settings/confirm",
+        "settings/explained",
+        "settings/record",
     ];
 
     /// Every method is the hub's own: each name decodes to a `Params` variant of its own, and every variant is some
@@ -582,7 +655,7 @@ mod tests {
             ("job/stop", json!({"id": "j"})),
             ("agents/list", json!({})),
             ("graph/backup", json!({})),
-            ("coord/prune", json!({})),
+            ("coord/notify", json!({})),
         ] {
             let m = find(name).unwrap();
             let (p, _) = (m.decode)(&params).unwrap();
@@ -714,13 +787,16 @@ mod tests {
             let req = required(&schema);
             if [
                 "agents/presence/subscribe",
-                "coord/agent",
                 "debug/heap",
                 "graph/revert",
                 "graph/grants",
                 "graph/proposed",
                 "graph/settings",
                 "plans/write",
+                "queue/write",
+                "flakes/write",
+                "memory/write",
+                "memory/read",
                 "reports/get",
             ]
             .contains(&m.name)
@@ -898,6 +974,20 @@ mod tests {
             .expect("a call without a project is refused");
         assert_eq!(e.code, ErrorCode::InvalidParams);
         assert_eq!(e.path.as_deref(), Some("project"));
+    }
+
+    // `host` (and every allow class) is the user's alone: no agent or service connection may allow or read a list
+    #[test]
+    fn an_agent_cannot_allow_host() {
+        let m = find("jobs/allow").unwrap();
+        assert!(m.allows(Class::User));
+        assert!(!m.allows(Class::Agent) && !m.allows(Class::Service));
+        assert!(
+            (m.decode)(&json!({"project": "p1", "class": "host", "value": "make-docs"})).is_ok()
+        );
+        // a read needs no value; an unknown member is refused
+        assert!((m.decode)(&json!({"project": "p1", "class": "image"})).is_ok());
+        assert!((m.decode)(&json!({"project": "p1", "class": "host", "bogus": 1})).is_err());
     }
 
     #[test]

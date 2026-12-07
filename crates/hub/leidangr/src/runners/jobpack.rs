@@ -1,0 +1,567 @@
+//! Where a job pack comes from, and what its entries' artifact keys cover (the hub's side of `vordr::jobs`).
+//!
+//! - **Discovery.** An author's run reads `.drgnx/jobs.toml` from the frozen tree (the user's work as it is); a gate
+//!   reads it from the base commit, so a branch cannot loosen its own gate. Then the user's overlay (the project
+//!   setting `jobs-overlay`, a folder with its own `jobs.toml`) is merged over it: an overlay entry adds or replaces.
+//! - **The overlay stays home.** A job whose entry comes from the overlay reads files that exist only on the user's
+//!   machine: it places only on a `mine` runner ([`overlay_entry`], `Placement::pack_overlay`), and those files are
+//!   never mirrored to a cloud or shared runner.
+//! - **Keys.** [`key_inputs`] assembles an entry's [`forseti::KeyInputs`] from the frozen tree's listing, the resolved
+//!   entry, its toolchain digest, the keys it uses and the overlay's recipe files.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use forseti::{ArtifactKey, KeyInputs, Role};
+use sleipnir::proto::ManifestEntry;
+use vordr::jobs::{self, JobPack};
+
+/// Where the texts of a pack are read from: the frozen tree, the base commit and the overlay folder.
+pub trait Source {
+    /// `.drgnx/jobs.toml` of the frozen tree (the author's), or none when the tree has none.
+    fn tree(&self) -> villa::Result<Option<String>>;
+    /// The same file at the gate's base commit.
+    fn base(&self) -> villa::Result<Option<String>>;
+    /// The overlay folder's `jobs.toml`, or none when the project has no `jobs-overlay`.
+    fn overlay(&self) -> villa::Result<Option<String>>;
+    /// The project's own presets, `(name, text)` for every `.drgnx/presets/NAME.toml`: the frozen tree's for an author,
+    /// the base commit's for a gate (as the pack itself is read), sorted by name.
+    fn presets(&self, role: Role) -> villa::Result<Vec<(String, String)>>;
+}
+
+/// The pack a job of ROLE runs under, and the names of the entries that came from the overlay.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub pack: JobPack,
+    pub from_overlay: BTreeSet<String>,
+    /// An author's pack: the base commit's [`net_hash`] of each entry that has `hosts`, by name; a gate's is empty (its
+    /// pack is the base's). An author's networked entry that the base has not, or has changed, waits for the user.
+    pub base_net: BTreeMap<String, String>,
+}
+
+/// The identity of a networked entry NAME of PACK: the full SHA-256 (64 hex digits) of its resolved form (command or
+/// steps, `env`, toolchain, `hosts`, and the rest of what it says). None for an entry with no `hosts`.
+pub fn net_hash(pack: &JobPack, name: &str) -> Option<String> {
+    if pack.entry(name)?.hosts.is_empty() {
+        return None;
+    }
+    let canon = pack.resolve(name).ok()?;
+    Some(super::unitcache::entry_hash(&canon))
+}
+
+/// The pack for ROLE from SRC: none when the repo has no pack file (and no overlay).
+pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
+    let text = match role {
+        Role::Author => src.tree()?,
+        Role::Gate => src.base()?,
+    };
+    let repo = text.map(|t| load(&t, jobs::FILE)).transpose()?;
+    let overlay = src
+        .overlay()?
+        .map(|t| load(&t, "jobs-overlay/jobs.toml"))
+        .transpose()?;
+    let found = match (repo, overlay) {
+        (None, None) => None,
+        (Some(pack), None) => Some(Found {
+            pack,
+            from_overlay: BTreeSet::new(),
+            base_net: BTreeMap::new(),
+        }),
+        (repo, Some(o)) => {
+            let mut from_overlay: BTreeSet<String> = o
+                .stages
+                .iter()
+                .chain(&o.artifacts)
+                .map(|e| e.name.clone())
+                .collect();
+            let pack = match repo {
+                Some(r) => jobs::merge_overlay(r, o),
+                None => o,
+            };
+            from_overlay.retain(|n| pack.entry(n).is_some());
+            Some(Found {
+                pack,
+                from_overlay,
+                base_net: BTreeMap::new(),
+            })
+        }
+    };
+    let Some(mut found) = found else {
+        return Ok(None);
+    };
+    // an author's networked entries are compared with the base's: a base that cannot be read has none, so an author's
+    // networked entry then waits for the user (it fails closed)
+    if role == Role::Author
+        && let Some(gate) = discover(Role::Gate, src).ok().flatten()
+    {
+        for e in found.pack.stages.iter().chain(&found.pack.artifacts) {
+            if let Some(h) = net_hash(&gate.pack, &e.name) {
+                found.base_net.insert(e.name.clone(), h);
+            }
+        }
+    }
+    for (name, text) in src.presets(role)? {
+        let file = format!(".drgnx/presets/{name}.toml");
+        let preset = vordr::preset::parse(&text, &file, &name).map_err(|errs| {
+            villa::Error::invalid(
+                errs.iter()
+                    .map(|e| format!("{}:{}: {}", e.file, e.line, e.msg))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        })?;
+        found.pack.presets.push(preset);
+    }
+    Ok(Some(found))
+}
+
+fn load(text: &str, file: &str) -> villa::Result<JobPack> {
+    jobs::load(text, file).map_err(|errs| {
+        villa::Error::invalid(
+            errs.iter()
+                .map(|e| format!("{}:{}: {}", e.file, e.line, e.msg))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    })
+}
+
+/// Whether the entry NAME reads overlay files: it came from the overlay, or it uses an artifact that did.
+pub fn overlay_entry(found: &Found, name: &str) -> bool {
+    if found.from_overlay.contains(name) {
+        return true;
+    }
+    found.pack.entry(name).is_some_and(|e| {
+        e.uses
+            .iter()
+            .any(|u| found.from_overlay.contains(&u.artifact))
+    })
+}
+
+/// The files of LISTING (`(path, blob id)`) that match any of the entry's `inputs` globs and none of its
+/// `key-ignore` globs: what the key covers of the tree.
+pub fn blobs_matching(
+    listing: &[(String, String)],
+    inputs: &[String],
+    ignore: &[String],
+) -> Vec<(String, String)> {
+    listing
+        .iter()
+        .filter(|(p, _)| inputs.iter().any(|g| forseti::artifact::glob_match(g, p)))
+        .filter(|(p, _)| !ignore.iter().any(|g| forseti::artifact::glob_match(g, p)))
+        .cloned()
+        .collect()
+}
+
+/// The key inputs of the entry NAME of FOUND: its tree files from LISTING, its resolved form, TOOLCHAIN's digest, the
+/// keys of the artifacts it USED, and the pack overlay files it reads (OVERLAY: the frozen manifest of the folder). A
+/// fetch's tree files are its `pins` and `config` (a gate's, BASE given: the base's listing) and the paths of its `tree`
+/// (the paths, never their blobs).
+pub fn key_inputs(
+    found: &Found,
+    name: &str,
+    listing: &[(String, String)],
+    base: Option<&[(String, String)]>,
+    toolchain: &str,
+    used: Vec<ArtifactKey>,
+    overlay: &[ManifestEntry],
+) -> villa::Result<KeyInputs> {
+    let entry = found.pack.entry(name).ok_or_else(|| {
+        villa::Error::not_found(format!("the pack has no stage or artifact `{name}`"))
+    })?;
+    let recipe_files = if overlay_entry(found, name) {
+        overlay
+            .iter()
+            .filter_map(|m| match m {
+                ManifestEntry::File { path, sha256, .. } => Some((
+                    String::from_utf8_lossy(path).into_owned(),
+                    sha256
+                        .0
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>(),
+                )),
+                ManifestEntry::Deleted { .. } => None,
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    let blobs = if entry.kind.as_deref() == Some("fetch") {
+        // a fetch's tree is its pins and its config, and the paths of its `tree` (never their contents); a gate's config
+        // is the base's
+        let mut v = blobs_matching(listing, &entry.pins, &[]);
+        v.extend(blobs_matching(base.unwrap_or(listing), &entry.config, &[]));
+        v.extend(
+            blobs_matching(listing, &entry.tree, &[])
+                .into_iter()
+                .map(|(p, _)| (p, String::new())),
+        );
+        v.sort();
+        v.dedup();
+        v
+    } else {
+        blobs_matching(listing, &entry.inputs, &entry.key_ignore)
+    };
+    Ok(KeyInputs {
+        entry: found.pack.resolve(name)?,
+        toolchain: toolchain.to_string(),
+        blobs,
+        overlay: vec![],
+        used,
+        inputs: vec![],
+        recipe_files,
+        period: 0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn pack(extra: &str) -> String {
+        format!(
+            r#"jobs = 1
+project = "p"
+
+[toolchains.gcc]
+image = "registry.example/fedora:45@sha256:{D}"
+
+[[artifact]]
+name = "build"
+kind = "command"
+toolchain = "gcc"
+inputs = ["src/**"]
+steps = [["make"]]
+keep = {{ from = "{{build}}", paths = ["out"] }}
+{extra}
+"#
+        )
+    }
+
+    struct Fixed {
+        tree: Option<String>,
+        base: Option<String>,
+        overlay: Option<String>,
+    }
+
+    impl Source for Fixed {
+        fn tree(&self) -> villa::Result<Option<String>> {
+            Ok(self.tree.clone())
+        }
+        fn base(&self) -> villa::Result<Option<String>> {
+            Ok(self.base.clone())
+        }
+        fn overlay(&self) -> villa::Result<Option<String>> {
+            Ok(self.overlay.clone())
+        }
+        fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(vec![])
+        }
+    }
+
+    /// A source whose presets are given: the tree's (an author's) and the base's (a gate's).
+    struct WithPresets {
+        pack: Fixed,
+        tree: Vec<(String, String)>,
+        base: Vec<(String, String)>,
+    }
+
+    impl Source for WithPresets {
+        fn tree(&self) -> villa::Result<Option<String>> {
+            self.pack.tree()
+        }
+        fn base(&self) -> villa::Result<Option<String>> {
+            self.pack.base()
+        }
+        fn overlay(&self) -> villa::Result<Option<String>> {
+            self.pack.overlay()
+        }
+        fn presets(&self, role: Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(match role {
+                Role::Author => self.tree.clone(),
+                Role::Gate => self.base.clone(),
+            })
+        }
+    }
+
+    fn preset(env: &str) -> String {
+        format!("[env]\nTOOL_MODE = \"{env}\"\n[results]\nparser = \"exit\"\n")
+    }
+
+    fn with_preset_pack(stage_preset: &str) -> Fixed {
+        Fixed {
+            tree: Some(format!(
+                "jobs = 1\nproject = \"p\"\n\n[[stage]]\nname = \"unit\"\npreset = \"{stage_preset}\"\nrun = [\"t\"]\n"
+            )),
+            base: None,
+            overlay: None,
+        }
+    }
+
+    // [D] pure: an author reads the tree's pack, a gate the base's, so a branch cannot loosen its own gate
+    #[test]
+    fn a_gate_reads_the_pack_from_the_base() {
+        let src = Fixed {
+            tree: Some(pack("")),
+            base: Some(pack("").replace("[\"make\"]", "[\"make\", \"-j1\"]")),
+            overlay: None,
+        };
+        let cmd = |f: Found| format!("{:?}", f.pack.resolve("build").unwrap());
+        let author = cmd(discover(Role::Author, &src).unwrap().unwrap());
+        let gate = cmd(discover(Role::Gate, &src).unwrap().unwrap());
+        assert!(
+            author.contains("make") && !author.contains("-j1"),
+            "{author}"
+        );
+        assert!(gate.contains("-j1"), "{gate}");
+        // a base without a pack file: a gate has none, an author still has its tree's
+        let src = Fixed { base: None, ..src };
+        assert!(discover(Role::Gate, &src).unwrap().is_none());
+        assert!(discover(Role::Author, &src).unwrap().is_some());
+    }
+
+    // [D] pure: the overlay's entries are marked, and a job of one (or one that uses one) stays on `mine` runners
+    #[test]
+    fn an_overlay_job_never_places_on_my_cloud_or_shared() {
+        let overlay = format!(
+            r#"jobs = 1
+project = "p"
+
+[[artifact]]
+name = "local-build"
+kind = "command"
+toolchain = "gcc"
+inputs = ["src/**"]
+steps = [["make", "local"]]
+keep = {{ from = "{{build}}", paths = ["out"] }}
+
+[toolchains.gcc]
+image = "registry.example/fedora:45@sha256:{D}"
+"#
+        );
+        let src = Fixed {
+            tree: Some(pack("")),
+            base: None,
+            overlay: Some(overlay),
+        };
+        let found = discover(Role::Author, &src).unwrap().unwrap();
+        assert!(overlay_entry(&found, "local-build"));
+        assert!(
+            !overlay_entry(&found, "build"),
+            "a repo entry stays placeable"
+        );
+    }
+
+    // [D] pure: a file's path and content (the sha256) of the overlay change the key of an entry that reads it
+    #[test]
+    fn overlay_files_enter_the_key() {
+        let src = Fixed {
+            tree: None,
+            base: None,
+            overlay: Some(pack("")),
+        };
+        let found = discover(Role::Author, &src).unwrap().unwrap();
+        let file = |sha: u8| {
+            vec![ManifestEntry::File {
+                path: b"recipe.sh".to_vec(),
+                mode: 0o644,
+                sha256: sleipnir::proto::Sha256([sha; 32]),
+                size: 1,
+            }]
+        };
+        let key = |o: &[ManifestEntry]| {
+            forseti::artifact_key(&key_inputs(&found, "build", &[], None, "d", vec![], o).unwrap())
+        };
+        assert_ne!(key(&file(1)), key(&file(2)));
+        assert_ne!(key(&file(1)), key(&[]));
+    }
+
+    /// A pack with the fetch artifact `pull`: pins, a tree path and a config file.
+    fn fetch_pack() -> String {
+        format!(
+            r#"jobs = 1
+project = "p"
+
+[toolchains.gcc]
+image = "registry.example/fedora:45@sha256:{D}"
+
+[[artifact]]
+name = "pull"
+kind = "fetch"
+toolchain = "gcc"
+hosts = ["crates.io:443"]
+pins = ["Cargo.lock"]
+tree = ["src/lib.rs"]
+config = [".cargo/config.toml"]
+steps = [["get"]]
+"#
+        )
+    }
+
+    fn fetch_key(listing: &[(&str, &str)], base: Option<&[(&str, &str)]>) -> forseti::ArtifactKey {
+        let own = |l: &[(&str, &str)]| -> Vec<(String, String)> {
+            l.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        let src = Fixed {
+            tree: Some(fetch_pack()),
+            base: None,
+            overlay: None,
+        };
+        let found = discover(Role::Author, &src).unwrap().unwrap();
+        let base = base.map(own);
+        forseti::artifact_key(
+            &key_inputs(
+                &found,
+                "pull",
+                &own(listing),
+                base.as_deref(),
+                "d",
+                vec![],
+                &[],
+            )
+            .unwrap(),
+        )
+    }
+
+    // [D] pure: an edit under a `tree` path keeps a fetch's key (the paths are in it, never the contents), and an edit
+    // of a pin or of a `config` file changes it
+    #[test]
+    fn an_edit_under_a_tree_path_keeps_the_fetch_key() {
+        let files = |lib: &'static str, lock: &'static str, cfg: &'static str| {
+            vec![
+                ("src/lib.rs", lib),
+                ("Cargo.lock", lock),
+                (".cargo/config.toml", cfg),
+                ("README.md", "r"),
+            ]
+        };
+        let base = fetch_key(&files("l1", "k1", "c1"), None);
+        assert_eq!(base, fetch_key(&files("l2", "k1", "c1"), None));
+        assert_ne!(base, fetch_key(&files("l1", "k2", "c1"), None));
+        assert_ne!(base, fetch_key(&files("l1", "k1", "c2"), None));
+        let mut no_lib = files("l1", "k1", "c1");
+        no_lib.remove(0);
+        assert_ne!(base, fetch_key(&no_lib, None), "the path is in the key");
+    }
+
+    // [D] pure: a gate's fetch key reads `config` from the base: the branch's own change of it is not in the key
+    #[test]
+    fn a_gates_fetch_key_reads_the_base_config() {
+        let branch = [("Cargo.lock", "k"), (".cargo/config.toml", "c-branch")];
+        let base = [("Cargo.lock", "k0"), (".cargo/config.toml", "c-base")];
+        let as_author = [("Cargo.lock", "k"), (".cargo/config.toml", "c-base")];
+        assert_eq!(
+            fetch_key(&branch, Some(&base)),
+            fetch_key(&as_author, None),
+            "the pins are the branch's, the config is the base's"
+        );
+        assert_ne!(
+            fetch_key(&branch, Some(&base)),
+            fetch_key(
+                &[("Cargo.lock", "k9"), (".cargo/config.toml", "c-base")],
+                None
+            ),
+            "a pin is in the key"
+        );
+        let lacking = [("Cargo.lock", "k0")];
+        let no_config = [("Cargo.lock", "k")];
+        assert_eq!(
+            fetch_key(&branch, Some(&lacking)),
+            fetch_key(&no_config, None)
+        );
+    }
+
+    // [D] pure: the entry's inputs pick the tree's files; key-ignore drops some
+    #[test]
+    fn blobs_follow_inputs_and_key_ignore() {
+        let listing: Vec<(String, String)> =
+            [("src/a.c", "1"), ("src/a.md", "2"), ("doc/x.md", "3")]
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect();
+        let got = blobs_matching(&listing, &["src/**".into()], &["**/*.md".into()]);
+        assert_eq!(got, vec![("src/a.c".to_string(), "1".to_string())]);
+    }
+
+    // [D] pure: the hub's parser list equals the executor's, so a pack the hub accepts is one a runner can read
+    #[test]
+    fn the_pack_parsers_equal_the_executors() {
+        let mut hub: Vec<&str> = jobs::PARSERS.to_vec();
+        let mut exec: Vec<&str> = sleipnir::linux::parse::PARSERS.to_vec();
+        hub.sort();
+        exec.sort();
+        assert_eq!(hub, exec);
+    }
+
+    // [D] pure: a pack with an error is refused with its file and line
+    #[test]
+    fn a_bad_pack_is_refused_with_its_line() {
+        let src = Fixed {
+            tree: Some("jobs = 1\nproject = \"p\"\nbogus = 1\n".into()),
+            base: None,
+            overlay: None,
+        };
+        let err = discover(Role::Author, &src).unwrap_err().to_string();
+        assert!(err.contains(".drgnx/jobs.toml:3"), "{err}");
+    }
+
+    fn mode_of(found: &Found) -> Option<String> {
+        let stage = found.pack.entry("unit").unwrap();
+        let canon = found.pack.resolve("unit").unwrap();
+        let r = vordr::preset::resolve(&found.pack, stage, canon).unwrap();
+        r.env
+            .iter()
+            .find(|(k, _)| k == "TOOL_MODE")
+            .map(|(_, v)| v.clone())
+    }
+
+    // [D] pure: the project's own presets (`.drgnx/presets/NAME.toml`) are read from the tree for an author and from the
+    // base for a gate, and one of the same name as a built-in wins
+    #[test]
+    fn a_project_preset_wins_over_the_builtin_by_name() {
+        let pack = with_preset_pack("cargo");
+        let src = WithPresets {
+            pack: Fixed {
+                base: pack.tree.clone(),
+                ..pack
+            },
+            tree: vec![("cargo".into(), preset("tree"))],
+            base: vec![("cargo".into(), preset("base"))],
+        };
+        let author = discover(Role::Author, &src).unwrap().unwrap();
+        let gate = discover(Role::Gate, &src).unwrap().unwrap();
+        assert_eq!(author.pack.presets.len(), 1);
+        assert_eq!(mode_of(&author).as_deref(), Some("tree"));
+        // a branch cannot loosen its own gate through a preset either: the base's preset decides
+        assert_eq!(mode_of(&gate).as_deref(), Some("base"));
+        // with no project preset the built-in `cargo` is used
+        let src = WithPresets {
+            tree: vec![],
+            base: vec![],
+            ..src
+        };
+        let found = discover(Role::Author, &src).unwrap().unwrap();
+        assert!(found.pack.presets.is_empty());
+        assert_eq!(mode_of(&found), None);
+    }
+
+    // [D] pure: a project preset the pack names that no file defines is refused, and so is one that does not parse
+    #[test]
+    fn a_project_preset_that_does_not_parse_is_refused_with_its_file() {
+        let pack = with_preset_pack("mine");
+        let src = WithPresets {
+            pack: Fixed {
+                base: pack.tree.clone(),
+                ..pack
+            },
+            tree: vec![("mine".into(), "bogus = 1\n".into())],
+            base: vec![],
+        };
+        let err = discover(Role::Author, &src).unwrap_err().to_string();
+        assert!(err.contains("presets/mine.toml"), "{err}");
+    }
+}

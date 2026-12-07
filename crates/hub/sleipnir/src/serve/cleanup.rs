@@ -62,6 +62,32 @@ pub struct Owner<'a> {
     pub own_bundle: &'a str,
 }
 
+/// An [`Owner`] that owns its words, for a pass on a thread of its own.
+#[derive(Clone, Debug)]
+pub struct OwnerBuf {
+    pub hub_id: String,
+    pub prefix: String,
+    pub own_bundle: String,
+}
+
+impl OwnerBuf {
+    pub fn of(o: &Owner) -> OwnerBuf {
+        OwnerBuf {
+            hub_id: o.hub_id.into(),
+            prefix: o.prefix.into(),
+            own_bundle: o.own_bundle.into(),
+        }
+    }
+
+    pub fn owner(&self) -> Owner<'_> {
+        Owner {
+            hub_id: &self.hub_id,
+            prefix: &self.prefix,
+            own_bundle: &self.own_bundle,
+        }
+    }
+}
+
 /// The removals for OWNER over SEEN, in a fixed order: containers, units, folders, bundles.
 pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     let ours = |f: &&Found| f.meta.hub_id == owner.hub_id;
@@ -143,14 +169,14 @@ pub fn containers(prefix: &str, hub: &str) -> serde_json::Value {
     let out = match out {
         Ok(o) if o.status.success() => o,
         Ok(o) => {
-            crate::eline!(
+            annall::eline!(
                 "sleipnir serve: podman ps: {}",
                 String::from_utf8_lossy(&o.stderr).trim()
             );
             return serde_json::Value::Null;
         }
         Err(e) => {
-            crate::eline!("sleipnir serve: podman ps: {e}");
+            annall::eline!("sleipnir serve: podman ps: {e}");
             return serde_json::Value::Null;
         }
     };
@@ -253,7 +279,7 @@ pub fn apply(root: &Path, plan: &[Remove]) {
             }
         };
         if let Err(e) = done {
-            crate::eline!("sleipnir serve: cleanup {r:?}: {e}");
+            annall::eline!("sleipnir serve: cleanup {r:?}: {e}");
         }
     }
 }
@@ -282,6 +308,8 @@ mod tests {
                     mem_cap_mib: 256,
                     reserve_mib: 128,
                 },
+                jobs: 1,
+                probe: false,
                 expected: None,
                 bundle: "v1".into(),
                 unit: Some(format!("run-{job}-1")),

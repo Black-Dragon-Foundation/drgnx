@@ -1,8 +1,8 @@
 {"scenario": "panel/mode-outside-the-lock-is-refused", "requires": ["v1", "test-hooks"], "doc": "[C] A mode off the provider's lock allow-list is refused with its reason and never reaches the agent (Claude: bypassPermissions; Codex: any preset); a mode on the list (Claude: plan) goes through; Kimi Code's plan mode is refused."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\" \"--config-options\" \"--log\" \"$ROOT/claude.log\")) (\"mock-codex\" :provider codex :command (\"$MOCK\" \"acp\" \"--as\" \"codex\" \"--config-options\" \"--log\" \"$ROOT/codex.log\")) (\"mock-kimi\" :provider kimi :command (\"$MOCK\" \"acp\" \"--as\" \"kimi\" \"--config-options\" \"--log\" \"$ROOT/kimi.log\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--config-options\", \"--log\", \"$ROOT/claude.log\"], provider = \"claude\" }, mock-codex = { command = [\"$MOCK\", \"acp\", \"--as\", \"codex\", \"--config-options\", \"--log\", \"$ROOT/codex.log\"], provider = \"codex\" }, mock-kimi = { command = [\"$MOCK\", \"acp\", \"--as\", \"kimi\", \"--config-options\", \"--log\", \"$ROOT/kimi.log\"], provider = \"kimi\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}

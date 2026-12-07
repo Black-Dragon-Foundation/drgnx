@@ -1,5 +1,6 @@
 //! Opening connections: read-only (never writes, never checkpoints) and read-write (created, WAL, migrated).
 
+use crate::schema::{self, Cfg, Schema};
 use crate::{Error, Result, migrate};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
@@ -24,8 +25,9 @@ pub enum Mode {
 pub struct StoreSpec {
     pub path: PathBuf,
     pub mode: Mode,
-    /// `(version, sql)` in ascending version order; each batch runs once, under `BEGIN IMMEDIATE`.
-    pub migrations: &'static [(u32, &'static str)],
+    /// The file's schema chain (`schema::open` makes, keeps or migrates the file by it). `None` only for
+    /// `Mode::ReadOnly` and `Mode::ReadWriteExisting`, which never write a schema.
+    pub schema: Option<&'static Schema>,
 }
 
 /// Percent-encode what a SQLite URI filename treats specially.
@@ -51,6 +53,57 @@ pub fn open_readonly(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// A connection to the file at PATH (made already, empty) for a database written once and shipped, never opened as a
+/// store: no rollback journal, no sync, no WAL, so the one file is the whole database (a vector pack). The caller makes
+/// its schema; dropping the connection closes it.
+pub fn open_scratch(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(BUSY)?;
+    conn.query_row("pragma journal_mode = off", [], |_| Ok(()))?;
+    conn.execute_batch("pragma synchronous = off")?;
+    Ok(conn)
+}
+
+/// A connection to the file at PATH, made when it is missing, with SQLite's own journal: a test fixture's database,
+/// seeded by [`run_script`] and read by a hub or by [`query_json`]. Never a store of the hub's.
+pub fn open_fixture(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(BUSY)?;
+    Ok(conn)
+}
+
+/// The statements of SQL run on CONN, in one batch (a fixture's schema and rows).
+pub fn run_script(conn: &Connection, sql: &str) -> Result<()> {
+    conn.execute_batch(sql)?;
+    Ok(())
+}
+
+/// SQL's rows as JSON: an array of arrays, each value an integer, a real, a string or null (a blob as null).
+pub fn query_json(conn: &Connection, sql: &str) -> Result<serde_json::Value> {
+    use rusqlite::types::ValueRef;
+    use serde_json::{Value, json};
+    let mut st = conn.prepare(sql)?;
+    let n = st.column_count();
+    let rows = st.query_map([], |r| {
+        (0..n)
+            .map(|i| {
+                Ok(match r.get_ref(i)? {
+                    ValueRef::Integer(x) => json!(x),
+                    ValueRef::Real(x) => json!(x),
+                    ValueRef::Text(t) => json!(String::from_utf8_lossy(t)),
+                    ValueRef::Null | ValueRef::Blob(_) => Value::Null,
+                })
+            })
+            .collect::<rusqlite::Result<Vec<Value>>>()
+            .map(Value::Array)
+    })?;
+    Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+}
+
 /// Open per `spec`: a read-only connection, or a read-write one (file created with `file_mode`, WAL, migrated).
 pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
     let (file_mode, synchronous_full) = match spec.mode {
@@ -64,28 +117,24 @@ pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
             synchronous_full,
         } => (file_mode, synchronous_full),
     };
-    let known = spec.migrations.last().map_or(0, |m| m.0);
-    // An existing file is judged read-only first, so a newer one is refused without a byte written.
-    if spec.path.exists() {
-        let found = migrate::schema(&open_readonly(&spec.path)?)?;
-        if found > known {
-            return Err(Error::NewerSchema { found, known });
-        }
-    } else {
-        // a taken name is fine: another opener made it first
-        eitri::create_new(&spec.path, file_mode)?;
+    let Some(chain) = spec.schema else {
+        return Err(Error::Io(std::io::Error::other(
+            "a read-write store needs its schema",
+        )));
+    };
+    let install = schema::install(&spec.path);
+    let cfg = Cfg {
+        file_mode,
+        synchronous_full,
+    };
+    match schema::open_with(chain, &spec.path, &install, cfg)? {
+        (Some(conn), _) => Ok(conn),
+        (None, opened) => Err(Error::Refused(format!(
+            "{} at {}: {opened:?}",
+            chain.file,
+            spec.path.display()
+        ))),
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(&spec.path, flags)?;
-    conn.busy_timeout(BUSY)?;
-    conn.pragma_update(None, "journal_mode", "wal")?;
-    conn.pragma_update(
-        None,
-        "synchronous",
-        if synchronous_full { "FULL" } else { "NORMAL" },
-    )?;
-    migrate::run(&conn, spec.migrations)?;
-    Ok(conn)
 }
 
 /// An existing file, read-write, of exactly schema `expect`. Nothing is created, migrated or written: the schema is
@@ -131,8 +180,41 @@ mod tests {
                 expect_schema,
                 synchronous_full: false,
             },
-            migrations: &[],
+            schema: None,
         }
+    }
+
+    static R: Schema = Schema::once("r.db", || "create table t(x);".into());
+
+    /// A store opened while the last connection to it is still closing (a hub started while the old one ends: the old
+    /// store thread is told to stop and not waited for). Every step of the open waits on the busy timeout; none fails
+    /// with "database is locked" (the install proptest's reopen in mrg-h6).
+    #[test]
+    fn an_open_while_the_last_connection_closes_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("r.db");
+        let spec = || StoreSpec {
+            path: file.clone(),
+            mode: Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: true,
+            },
+            schema: Some(&R),
+        };
+        saman::block_on_current(async {
+            for round in 0..200 {
+                let (store, h) = crate::Store::spawn(spec()).unwrap();
+                h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                    .await
+                    .unwrap();
+                drop(h);
+                // stopped, not joined: its thread closes the connection (checkpoint, WAL removed) while we open
+                drop(store);
+                if let Err(e) = open_store(&spec()) {
+                    panic!("round {round}: the open failed: {e}");
+                }
+            }
+        });
     }
 
     #[test]

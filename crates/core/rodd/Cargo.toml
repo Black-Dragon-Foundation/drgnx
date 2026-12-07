@@ -9,6 +9,9 @@ publish = false
 autotests = false  # tests/main.rs is the one binary of every tests/*.rs
 
 [dependencies]
+saman.workspace = true
+stund.workspace = true  # the civil date of an axis label (`stund::civil_from_days`)
+villa.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars = { workspace = true, optional = true }
@@ -16,6 +19,10 @@ skrifa.workspace = true
 read-fonts.workspace = true
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
+
+[dev-dependencies]
+eitri.workspace = true
+stofn = { path = "../../hub/stofn", version = "0.1.0" }
 
 [features]
 # the JSON Schemas of the wire types, for the hub protocol's registry (runstav)
@@ -26,3 +33,6 @@ schema = ["dep:schemars"]
 [[test]]
 name = "it"
 path = "tests/main.rs"
+
+[lints]
+workspace = true

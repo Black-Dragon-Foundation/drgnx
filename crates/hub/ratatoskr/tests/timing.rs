@@ -99,6 +99,8 @@ fn listed(path: String, text: &str) -> Listed {
         generated: false,
         embed: true,
         size: text.len() as u64,
+        digest: None,
+        parsed: true,
     }
 }
 
@@ -231,14 +233,14 @@ async fn query_row(chunks: usize, budget: Duration) {
     let dir = tempfile::tempdir().unwrap();
     let built = stund::real::instant();
     let (store, cache) = synthetic(dir.path(), chunks, false).await;
-    ratatoskr::soft::out_line(&format!("{chunks} chunks built in {:?}", built.elapsed()));
+    annall::out_line(&format!("{chunks} chunks built in {:?}", built.elapsed()));
     let keyword = ask((&store, &cache), hrafn::View::Base, false, 6).await;
     let full = ask((&store, &cache), hrafn::View::Base, true, 6).await;
     for (what, t) in [
         ("keyword and symbol only", &keyword),
         ("with vectors", &full),
     ] {
-        ratatoskr::soft::out_line(&format!(
+        annall::out_line(&format!(
             "{chunks} chunks, {what}: p50 {:?} p95 {:?} max {:?}",
             percentile(t, 0.5),
             percentile(t, 0.95),
@@ -309,7 +311,7 @@ fn agent_tools_at_50k_chunks() {
             .read(|c| Ok(c.query_row("select sum(n) from ref", [], |r| r.get(0))?))
             .await
             .unwrap();
-        ratatoskr::soft::out_line(&format!(
+        annall::out_line(&format!(
             "50000 chunks with {refs} references built in {:?}",
             built.elapsed()
         ));
@@ -325,13 +327,13 @@ fn agent_tools_at_50k_chunks() {
         let m = repo_map(&store, view, &ask(2_000, vec![])).await.unwrap();
         let cold = started.elapsed();
         assert!(m.built && !m.files.is_empty());
-        ratatoskr::soft::out_line(&format!(
+        annall::out_line(&format!(
             "map cold: {cold:?} ({} files, ~{} tokens)",
             m.files.len(),
             m.tokens
         ));
         let cache = hrafn::graph::cache_bytes(&store);
-        ratatoskr::soft::out_line(&format!(
+        annall::out_line(&format!(
             "graph cache: {:.1} MB",
             cache as f64 / (1 << 20) as f64
         ));
@@ -394,7 +396,7 @@ fn agent_tools_at_50k_chunks() {
             ("symbols", &syms),
             ("outline", &outlined),
         ] {
-            ratatoskr::soft::out_line(&format!(
+            annall::out_line(&format!(
                 "{what}: p50 {:?} p95 {:?} max {:?}",
                 percentile(t, 0.5),
                 percentile(t, 0.95),
@@ -461,7 +463,14 @@ fn worktree_search_p95() {
             let text = line_text(f, line);
             let path = format!("src/m{f}.rs");
             let (chunks, symbols) =
-                hrafn::chunk::chunk_file(&path, Lang::Rust, false, &text, hrafn::chunk::BUDGET);
+                hrafn::chunk::chunk_file(
+                    &ratatoskr::parse_worker::test_set(),
+                    &path,
+                    Lang::Rust,
+                    false,
+                    &text,
+                    hrafn::chunk::BUDGET,
+                );
             let chunks = chunks
                 .into_iter()
                 .map(|c| {
@@ -504,6 +513,7 @@ fn worktree_search_p95() {
                 generated: false,
                 size: text.len() as u64,
                 indexed_at: 1,
+                parsed: true,
             };
             store
                 .write_file(hrafn::View::Tree(t), row, chunks, symbols)
@@ -513,14 +523,14 @@ fn worktree_search_p95() {
         trees.push(t);
     }
     embed_all(&store, &cache, &mut 1_000_000).await;
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "50,000 chunks and 10 trees built in {:?}",
         built.elapsed()
     ));
     let base = ask((&store, &cache), hrafn::View::Base, true, 6).await;
     let tree = ask((&store, &cache), hrafn::View::Tree(trees[7]), true, 6).await;
     let (b, t) = (percentile(&base, 0.95), percentile(&tree, 0.95));
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "base view: p50 {:?} p95 {b:?}; worktree view: p50 {:?} p95 {t:?}; ratio {:.2} (targets {WORKTREE_P95:?}, \
          {WORKTREE_RATIO})",
         percentile(&base, 0.5),
@@ -604,6 +614,8 @@ fn tier1_of_a_checkout_and_one_saved_file() {
                     generated: false,
                     embed: true,
                     size: b.len() as u64,
+                    digest: None,
+                    parsed: true,
                 }
             })
             .collect();
@@ -619,7 +631,7 @@ fn tier1_of_a_checkout_and_one_saved_file() {
         };
         let r = refresh(&store, &list, &read, &[]).await.unwrap();
         let full = started.elapsed();
-        ratatoskr::soft::out_line(&format!(
+        annall::out_line(&format!(
             "tier 1 of {} files, {} chunks: {full:?}",
             list.len(),
             r.chunks_written
@@ -666,7 +678,7 @@ fn tier1_of_a_checkout_and_one_saved_file() {
         .await
         .unwrap();
         let saved = started.elapsed();
-        ratatoskr::soft::out_line(&format!("one saved file, to its symbol found: {saved:?}"));
+        annall::out_line(&format!("one saved file, to its symbol found: {saved:?}"));
         assert_eq!(a.hits[0].path, target);
         assert!(
             saved <= ONE_FILE_SEARCHABLE,
@@ -688,7 +700,7 @@ fn tier1_of_a_checkout_and_one_saved_file() {
             })
             .await
             .unwrap();
-        ratatoskr::soft::out_line(&format!(
+        annall::out_line(&format!(
             "store {total} bytes, of which references {refs}: +{:.1} % over the rest",
             refs as f64 * 100.0 / (total - refs) as f64
         ));
@@ -709,8 +721,7 @@ fn usages_steps_at_50k_chunks() {
         let root = dir.path().join("p");
         std::fs::create_dir_all(root.join("src")).unwrap();
         for f in 0..files {
-            ratatoskr::fsio::write(root.join(format!("src/m{f}.rs")), file_text(f, Some(files)))
-                .unwrap();
+            eitri::fs::write(root.join(format!("src/m{f}.rs")), file_text(f, Some(files))).unwrap();
         }
         for args in [
             &["init", "-q"][..],
@@ -737,10 +748,13 @@ fn usages_steps_at_50k_chunks() {
         let (state, home) = (dir.path().join("state"), dir.path().join("home"));
         std::fs::create_dir_all(&home).unwrap();
         let p = Project::open(ProjectSpec {
+            door: norn::project::Door::in_dir(&state),
             root: root.clone(),
+            caches: ratatoskr::search::caches::Caches::new(&state),
             state,
             home: home.clone(),
             config_dir: home.join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders: Vec::new(),
             power_root: PathBuf::from("/nonexistent"),
@@ -752,7 +766,7 @@ fn usages_steps_at_50k_chunks() {
         .unwrap();
         let built = stund::real::instant();
         let r = p.refresh_now().await.unwrap();
-        ratatoskr::soft::out_line(&format!(
+        annall::out_line(&format!(
             "tier 1: {} chunks in {:?}",
             r.chunks_written,
             built.elapsed()
@@ -783,7 +797,7 @@ fn usages_steps_at_50k_chunks() {
             ("usages", &lookup),
             ("lag", &lag),
         ] {
-            ratatoskr::soft::out_line(&format!(
+            annall::out_line(&format!(
                 "{what}: p50 {:?} p95 {:?} max {:?}",
                 percentile(t, 0.5),
                 percentile(t, 0.95),

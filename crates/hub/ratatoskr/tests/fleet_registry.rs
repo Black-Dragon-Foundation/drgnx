@@ -88,6 +88,7 @@ fn hub(hub_boot: &str, images: Vec<String>) -> Hub {
         exec_root: dir.path().to_path_buf(),
         local: LocalRunner::new(Admission::Fixed(1), dir.path()),
         db: None,
+        store: dir.path().join("runtime.db"),
     });
     let run = dir.path().join("run");
     std::fs::create_dir_all(&run).unwrap();
@@ -100,6 +101,7 @@ fn hub(hub_boot: &str, images: Vec<String>) -> Hub {
         hub_boot_id: hub_boot.into(),
         runtime_dir: run,
         bundles: dir.path().join("bundles"),
+        bundle_foreign: None,
         images: Arc::new(move || images.clone()),
         toolchains: Arc::new(Vec::new),
     });

@@ -67,7 +67,7 @@ async fn open(conn: &Conn) -> hermod::SessionId {
 }
 
 async fn next(rx: &mut Receiver<Event>) -> Event {
-    tokio::time::timeout(Duration::from_secs(10), rx.recv())
+    stund::real::timeout(Duration::from_secs(10), rx.recv())
         .await
         .expect("an event in time")
         .expect("the channel is open")
@@ -304,12 +304,12 @@ fn a_deadline_fails_the_call_not_the_conn() {
 /// A line tap that keeps what it sees: each line with its direction and instant, and the exit.
 #[derive(Default)]
 struct Kept {
-    lines: std::sync::Mutex<Vec<(Dir, String, std::time::Instant)>>,
+    lines: std::sync::Mutex<Vec<(Dir, String, stund::real::Instant)>>,
     exits: std::sync::Mutex<Vec<(Option<i32>, String)>>,
 }
 
 impl LineTap for Kept {
-    fn line(&self, dir: Dir, line: &str, at: std::time::Instant) {
+    fn line(&self, dir: Dir, line: &str, at: stund::real::Instant) {
         saman::lock(&self.lines).push((dir, line.to_owned(), at));
     }
     fn exit(&self, code: Option<i32>, _signal: Option<i32>, stderr: &str) {
@@ -619,6 +619,16 @@ fn unknown_notifications_are_ignored_unknown_requests_get_32601() {
         );
         let (conn, mut rx) = start(&script(&rest), opts()).await;
         open(&conn).await;
+        // each unknown input is shown to the owner (it makes a notice), and the request is also answered
+        let Event::Unrecognised { method, .. } = next(&mut rx).await else {
+            panic!("the unknown notification is reported")
+        };
+        assert_eq!(method, "foo/bar");
+        let Event::Unrecognised { method, params } = next(&mut rx).await else {
+            panic!("the unknown request is reported")
+        };
+        assert_eq!(method, "terminal/create");
+        assert_eq!(params["command"], "ls");
         assert!(
             matches!(next(&mut rx).await, Event::Update { .. }),
             "the update after the unknown ones"
@@ -756,13 +766,13 @@ fn the_agent_survives_its_callers_thread() {
         .expect("spawn");
         // the blocking thread retires after 100 ms idle; wait until its /proc entry is gone (the kernel has sent
         // the signals of its exit by then)
-        let task = tokio::time::timeout(Duration::from_secs(30), stopped.recv())
+        let task = stund::real::timeout(Duration::from_secs(30), stopped.recv())
             .await
             .expect("the blocking thread retired within 30 s")
             .flatten()
             .expect("its /proc entry");
         let entry = Path::new("/proc").join(task);
-        tokio::time::timeout(Duration::from_secs(30), async {
+        stund::real::timeout(Duration::from_secs(30), async {
             while entry.exists() {
                 tokio::task::yield_now().await;
             }

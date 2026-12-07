@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferja::frame::{Decoder, Frame, Kind, MAX_STREAMS, Ready, encode};
+use stund::real::timeout;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
-use tokio::time::timeout;
 
 const BOUND: Duration = Duration::from_secs(30);
 const PX: &str = env!("CARGO_BIN_EXE_drgnx-px");
@@ -485,7 +485,7 @@ fn a_full_stderr_never_stalls_the_relay() {
 #[test]
 fn it_prints_its_version() {
     let out = run_px(&["--version"]);
-    assert!(out.status.success(), "{}", out.stderr);
+    assert!(out.status.success(), "{}", out.stderr_text());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         concat!("drgnx-px ", env!("CARGO_PKG_VERSION"), "\n")
@@ -629,6 +629,6 @@ fn without_test_hooks_their_flags_are_refused() {
     for flag in ["--test-log-frames", "--test-panic-on-beat"] {
         let out = run_px(&["--listen", "127.0.0.2:0", "--job-ip", "127.0.0.3", flag]);
         assert_eq!(out.status.code(), Some(1), "{flag}");
-        assert!(out.stderr.contains("unknown argument"), "{flag}");
+        assert!(out.stderr_text().contains("unknown argument"), "{flag}");
     }
 }

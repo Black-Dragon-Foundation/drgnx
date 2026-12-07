@@ -1,6 +1,6 @@
 #!/bin/sh
 # handshake-shim.sh COMMAND [ARG...] -- run a third-party binary as one job in its own process group and speak the
-# announce-and-park protocol for it (docs/develop/harness.md, "Announce and park").
+# announce-and-park protocol for it.
 #   DRGNX-STATE: RUNNING   the job is started; the shim parks: it waits for a line GO before it waits for the job.
 #   DRGNX-STATE: STOPPED   the job and every process of its group are gone (zombies do not count); the shim parks,
 #                          then exits.

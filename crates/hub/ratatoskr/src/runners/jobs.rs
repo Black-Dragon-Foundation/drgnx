@@ -1,0 +1,400 @@
+//! The `jobs/*` methods of runner jobs (docs/guide/jobs.md; not the plan jobs' `job/*`): a check started and followed,
+//! the live jobs and machines, why a job waits, a name's history, pins, artifacts and a retired worktree. All are the
+//! user's connections' (the registry's classes); `role: gate` and the pins are refused to an agent's session even there.
+
+use crate::dispatch::Caller;
+use crate::front::Front;
+use runstav::methods::Empty;
+use runstav::methods::exec::{ById, ExecStatus};
+use runstav::methods::runners::{
+    Artifacts, ArtifactsParams, CheckParams, CheckRef, CheckRole, CheckStarted, CheckState,
+    History, HistoryParams, JobsPinParams, JobsStatus, PeakLine, Peaks, PeaksParams, Pins,
+    RetireParams, Retired, Why,
+};
+use runstav::wire::{Error, ErrorCode};
+
+fn error(code: ErrorCode, message: impl ToString) -> Error {
+    Error {
+        code,
+        message: message.to_string(),
+        path: None,
+    }
+}
+
+/// Whether C is an agent's session (whatever class its token is on).
+fn is_session(c: &Caller) -> bool {
+    c.sid.is_some() || matches!(c.class, runstav::registry::Class::Agent)
+}
+
+/// Whether C may start a check of ROLE: a merge gate's check is the user's (or the manager's, which holds the user's
+/// connection), never an agent session's.
+pub fn authorize_role(c: &Caller, role: CheckRole) -> Result<(), Error> {
+    if role == CheckRole::Gate && is_session(c) {
+        return Err(error(
+            ErrorCode::NotAllowed,
+            "role: a gate check is the user's: an agent's check is an author's (run it without --role gate)",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether C may change what the hub keeps (a pin, a retire): the user's connection only.
+pub fn user_only(c: &Caller, what: &str) -> Result<(), Error> {
+    if is_session(c) {
+        return Err(error(
+            ErrorCode::NotAllowed,
+            format!("{what}: only the user's connections change what the hub keeps"),
+        ));
+    }
+    Ok(())
+}
+
+/// `jobs/check`.
+pub async fn check(f: &Front, c: &Caller, p: CheckParams) -> Result<CheckStarted, Error> {
+    authorize_role(c, p.role.unwrap_or_default())?;
+    crate::exec::check::start(f, c, p).await
+}
+
+/// `jobs/check-state`.
+pub async fn check_state(f: &Front, _: &Caller, p: CheckRef) -> Result<CheckState, Error> {
+    let q = crate::exec::queue(f)?;
+    q.check_state(p.check.as_str()).ok_or_else(|| {
+        error(
+            ErrorCode::InvalidParams,
+            format!("no check {}", p.check.as_str()),
+        )
+    })
+}
+
+/// `jobs/status`: the jobs waiting or running, and the machines.
+pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error> {
+    let q = crate::exec::queue(f)?;
+    // the user sees every job; a session only its own (the others hold the user's argv and folders)
+    let jobs: Vec<_> = f
+        .core
+        .exec
+        .list(None, false)
+        .into_iter()
+        .filter(|r| matches!(r.status, ExecStatus::Queued | ExecStatus::Running))
+        .filter(|r| !is_session(c) || r.session == c.sid)
+        .collect();
+    let now = crate::clock::wall_secs() as u64;
+    // a place is shown for the jobs the caller may see
+    let waiters = q
+        .waiter_lines()
+        .into_iter()
+        .filter(|w| jobs.iter().any(|j| j.id == w.job))
+        .collect();
+    Ok(JobsStatus {
+        jobs,
+        machines: q.machine_block(now),
+        waiters,
+    })
+}
+
+/// `jobs/why`.
+pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(Why {
+        steps: q.why(p.id.as_str()),
+    })
+}
+
+/// `jobs/history`.
+pub async fn history(f: &Front, _: &Caller, p: HistoryParams) -> Result<History, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(History {
+        lines: q.history_by_name(p.job.as_str()),
+    })
+}
+
+/// `jobs/peaks`: the memory peaks of one job, or of every job here (a session sees its own), biggest first.
+pub async fn peaks(f: &Front, c: &Caller, p: PeaksParams) -> Result<Peaks, Error> {
+    let ids: Vec<String> = match &p.job {
+        Some(j) => vec![j.as_str().to_string()],
+        None => f
+            .core
+            .exec
+            .list(None, false)
+            .into_iter()
+            .filter(|r| !is_session(c) || r.session == c.sid)
+            .map(|r| r.id)
+            .collect(),
+    };
+    Ok(Peaks {
+        lines: pick_peaks(
+            ids.iter().flat_map(|id| f.core.exec.peaks(id)).collect(),
+            p.top,
+            p.over_mib,
+        ),
+    })
+}
+
+/// LINES biggest first, only those over OVER_MIB, the TOP first of them.
+pub fn pick_peaks(
+    mut lines: Vec<PeakLine>,
+    top: Option<u32>,
+    over_mib: Option<u64>,
+) -> Vec<PeakLine> {
+    lines.retain(|l| over_mib.is_none_or(|o| l.peak_mib > o));
+    lines.sort_by(|a, b| b.peak_mib.cmp(&a.peak_mib).then_with(|| a.job.cmp(&b.job)));
+    if let Some(n) = top {
+        lines.truncate(n as usize);
+    }
+    lines
+}
+
+/// `jobs/pin`: the user's pin on an artifact key (or a disk item) added or let go; with no id, the pins listed.
+pub async fn pin(f: &Front, c: &Caller, p: JobsPinParams) -> Result<Pins, Error> {
+    let q = crate::exec::queue(f)?;
+    let Some(id) = p.id else {
+        return Ok(Pins { pins: q.pins() });
+    };
+    user_only(c, "pin")?;
+    let id = id.into_inner();
+    let found = q
+        .pin_artifact(&id, p.on)
+        .map_err(|e| error(ErrorCode::InvalidParams, e.message().to_string()))?;
+    if !found {
+        // a disk item the guard keeps: on every machine that reported it
+        let now = crate::clock::wall_secs() as u64;
+        let holders: Vec<String> = q
+            .disk_view(None, now)
+            .into_iter()
+            .filter(|d| d.items.iter().any(|(i, _)| i.id == id))
+            .map(|d| d.machine)
+            .collect();
+        if holders.is_empty() {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                format!("id: {id} is no artifact key and no item on any machine's disk"),
+            ));
+        }
+        for m in holders {
+            q.disk_pin(&m, &id, p.on)
+                .map_err(|e| error(ErrorCode::InvalidParams, e.message().to_string()))?;
+        }
+    }
+    Ok(Pins { pins: q.pins() })
+}
+
+/// `jobs/artifacts`.
+pub async fn artifacts(f: &Front, _: &Caller, p: ArtifactsParams) -> Result<Artifacts, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(Artifacts {
+        artifacts: q.artifact_lines(p.kind.as_ref().map(|k| k.as_str())),
+    })
+}
+
+/// `jobs/green`: whether the tree has a pass record for every unit of the project's gate. A tree is asked by its keys, and
+/// a unit's key needs the units of each stage: the runner lists them when a stage runs, and the hub keeps the list of
+/// the stage's last run with that tree's key ([`crate::exec::check::green`]). A tree no run listed has no answer, and
+/// `jobs green` exits 2 (never assumed green).
+pub async fn green(
+    f: &Front,
+    c: &Caller,
+    p: runstav::methods::runners::GreenParams,
+) -> Result<runstav::methods::runners::GreenAnswer, Error> {
+    if p.worktree.is_some() == p.commit.is_some() {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "give a worktree or a commit, one of the two",
+        ));
+    }
+    crate::exec::queue(f)?;
+    crate::exec::check::green(f, c, p).await
+}
+
+/// `jobs/records-prune`: the pass records unused for 14 days go now.
+pub async fn records_prune(
+    f: &Front,
+    c: &Caller,
+    _: Empty,
+) -> Result<runstav::methods::runners::RecordsPruned, Error> {
+    user_only(c, "records prune")?;
+    let q = crate::exec::queue(f)?;
+    let now = crate::clock::wall_secs() as u64;
+    Ok(runstav::methods::runners::RecordsPruned {
+        pruned: u32::try_from(q.prune_records(now)).unwrap_or(u32::MAX),
+    })
+}
+
+/// `runners/graph`: the resource graph now or at a past time, or the subgraph around a node.
+pub async fn graph(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::runners::GraphParams,
+) -> Result<runstav::methods::runners::GraphAnswer, Error> {
+    use leidangr::runners::graph as g;
+    let q = crate::exec::queue(f)?;
+    let whole = q.graph_at(p.at);
+    let shown = match &p.around {
+        None => whole,
+        Some(a) => {
+            let name = a.as_str();
+            let centre = whole
+                .nodes
+                .keys()
+                .find(|n| n.as_str() == name || n.rsplit_once(':').is_some_and(|(_, x)| x == name))
+                .cloned()
+                .ok_or_else(|| {
+                    error(
+                        ErrorCode::InvalidParams,
+                        format!("no node {name} in the graph"),
+                    )
+                })?;
+            whole.around(&centre, p.depth.unwrap_or(2))
+        }
+    };
+    Ok(runstav::methods::runners::GraphAnswer {
+        nodes: shown
+            .nodes
+            .iter()
+            .map(|(id, k)| runstav::methods::runners::GraphNode {
+                id: id.clone(),
+                kind: k.name().to_string(),
+            })
+            .collect(),
+        edges: shown
+            .edges
+            .iter()
+            .map(|e: &g::Edge| runstav::methods::runners::GraphEdge {
+                from: e.from.clone(),
+                to: e.to.clone(),
+                rel: e.rel.name().to_string(),
+                note: e.note.clone(),
+            })
+            .collect(),
+    })
+}
+
+/// `runners/why`: a job's wait chain to its root.
+pub async fn runner_why(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::runners::RunnerWhyParams,
+) -> Result<runstav::methods::runners::RunnerWhy, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(runstav::methods::runners::RunnerWhy {
+        lines: leidangr::runners::graph::why(&q.graph_at(p.at), p.job.as_str()),
+    })
+}
+
+/// `runners/uses`: who holds or uses an item.
+pub async fn runner_uses(
+    f: &Front,
+    _: &Caller,
+    p: runstav::methods::runners::RunnerUsesParams,
+) -> Result<runstav::methods::runners::RunnerUses, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(runstav::methods::runners::RunnerUses {
+        holders: leidangr::runners::graph::uses(&q.graph_at(None), p.item.as_str()),
+    })
+}
+
+/// `runners/switch`: this machine's switches, set by the user's connection only.
+pub async fn switch(
+    f: &Front,
+    c: &Caller,
+    p: runstav::methods::runners::SwitchParams,
+) -> Result<runstav::methods::runners::Switches, Error> {
+    if p.battery_ok.is_some() || p.heavy_for_min.is_some() || p.max_job_mib.is_some() {
+        user_only(c, "runner switches")?;
+    }
+    if p.heavy_for_min.is_some_and(|m| m > 24 * 60) {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "heavy_for_min: the laptop-only mode lasts at most a day (1440 minutes)",
+        ));
+    }
+    let q = crate::exec::queue(f)?;
+    let now = crate::clock::wall_secs() as u64;
+    let (battery_ok, heavy_until, max_job_mib) =
+        q.switches(p.battery_ok, p.heavy_for_min, p.max_job_mib, now);
+    Ok(runstav::methods::runners::Switches {
+        battery_ok,
+        heavy_until,
+        max_job_mib,
+    })
+}
+
+/// `jobs/retire`: the queue lets go of what the retired worktrees held.
+pub async fn retire(f: &Front, c: &Caller, p: RetireParams) -> Result<Retired, Error> {
+    user_only(c, "retire")?;
+    let q = crate::exec::queue(f)?;
+    let paths: Vec<String> = p
+        .paths
+        .into_inner()
+        .into_iter()
+        .map(|a| a.as_str().to_string())
+        .collect();
+    Ok(Retired {
+        released: q.retire(&paths),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runstav::registry::Class;
+
+    fn caller(sid: Option<&str>, class: Class) -> Caller {
+        Caller {
+            class,
+            sid: sid.map(String::from),
+            job: None,
+            conn_id: 1,
+        }
+    }
+
+    /// [D] pure
+    #[test]
+    fn role_gate_from_an_agent_is_refused() {
+        let agent = caller(Some("s-1"), Class::Agent);
+        let e = authorize_role(&agent, CheckRole::Gate).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed);
+        assert!(e.message.contains("gate"), "{}", e.message);
+        // an agent's own check is an author's
+        assert!(authorize_role(&agent, CheckRole::Author).is_ok());
+        // the user's connection may mark a gate
+        assert!(authorize_role(&caller(None, Class::User), CheckRole::Gate).is_ok());
+    }
+
+    /// [D] pure
+    #[test]
+    fn pin_from_an_agent_is_refused() {
+        let agent = caller(Some("s-1"), Class::Agent);
+        let e = user_only(&agent, "pin").unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed);
+        assert!(e.message.contains("pin"), "{}", e.message);
+        assert!(user_only(&caller(None, Class::User), "pin").is_ok());
+        // a session's token on the user's class is still a session
+        assert!(user_only(&caller(Some("s-2"), Class::User), "pin").is_err());
+    }
+
+    /// [D] (Task 32) `jobs peaks --over 3G` lists only the units strictly above the bar, biggest first, and `--top`
+    /// keeps the first few of them.
+    #[test]
+    fn jobs_peaks_over_lists_only_units_above_the_bar() {
+        let l = |job: &str, unit: &str, mib: u64| PeakLine {
+            job: job.into(),
+            comm: "rustc".into(),
+            unit: unit.into(),
+            peak_mib: mib,
+        };
+        let all = vec![
+            l("a", "small", 900),
+            l("b", "big", 5000),
+            l("a", "bar", 3072),
+            l("b", "mid", 3500),
+        ];
+        let picked = pick_peaks(all.clone(), None, Some(3072));
+        let over: Vec<&str> = picked.iter().map(|p| p.unit.as_str()).collect();
+        assert_eq!(over, ["big", "mid"]);
+        let top: Vec<u64> = pick_peaks(all, Some(3), None)
+            .iter()
+            .map(|p| p.peak_mib)
+            .collect();
+        assert_eq!(top, [5000, 3500, 3072]);
+    }
+}

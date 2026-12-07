@@ -7,8 +7,80 @@ use crate::model::{Expected, Grant, JobSpec, Verdict};
 
 /// With no history at all, a job is expected to take this long.
 pub const DEFAULT_MINUTES: f64 = 10.0;
-/// The runs a median is taken over.
+/// The runs a median (the time, the CPU, the wall, the disk) is taken over.
 pub const LAST_RUNS: usize = 5;
+/// The runs the expected memory (the p95 that sizes a small job's start gap) is taken over.
+const EXPECTED_RUNS: usize = 10;
+/// Until the two-set prune: how many rows the queue's list keeps per key and machine.
+pub const KEEP_ROWS: usize = 10;
+
+/// Whether a run borrowed an output folder, and whether that folder was built at the same lock and toolchain epoch (the
+/// slot's key). A run with no history of it (a migrated row) counts as `SameEpoch`: warm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reuse {
+    None,
+    OtherEpoch,
+    #[default]
+    SameEpoch,
+}
+
+impl Reuse {
+    /// The word the store keeps.
+    pub fn word(self) -> &'static str {
+        match self {
+            Reuse::None => "none",
+            Reuse::OtherEpoch => "other-epoch",
+            Reuse::SameEpoch => "same-epoch",
+        }
+    }
+
+    /// The value of a stored WORD; an unknown word is a migrated row's, so `SameEpoch`.
+    pub fn from_word(word: &str) -> Reuse {
+        match word {
+            "none" => Reuse::None,
+            "other-epoch" => Reuse::OtherEpoch,
+            _ => Reuse::SameEpoch,
+        }
+    }
+}
+
+/// What a run was predicted to be at its start: a cold build (all of its work) or a warm one (a reused folder at the
+/// same epoch with no heavy unit to rebuild).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Predicted {
+    Cold,
+    Warm,
+}
+
+/// What a row says about the sizing of its run (the design `2026-12-06-job-sizing`, §5.1). The default is a migrated
+/// row's: a warm run that was not censored.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RowSizing {
+    /// The true need is above `mem_peak_mib`: the run ended `oom` (the peak is its cap), or the ladder evicted it
+    /// while it used more than its reservation (the peak is its use then).
+    #[serde(default)]
+    pub censored_mem: bool,
+    /// The `{jobs}` the run had; 0: the run took none.
+    #[serde(default)]
+    pub jobs: u32,
+    #[serde(default)]
+    pub reuse: Reuse,
+    /// The prediction at the run's start; none: made before the prediction existed.
+    #[serde(default)]
+    pub predicted: Option<Predicted>,
+    /// The reservation the run would have had as a warm run (`warm × reserve-margin`), MiB; 0: it had no warm figure.
+    /// A warm prediction is a hit when the peak is at or under it.
+    #[serde(default)]
+    pub warm_figure_mib: u64,
+    /// `cpu_s ≥ 0.9 × cores × wall_s`: the run used all its cores.
+    #[serde(default)]
+    pub censored_cpu: bool,
+    /// The run's biggest processes by unit: `(unit, peak MiB)`, the 20 biggest.
+    #[serde(default)]
+    pub units: Vec<(String, u64)>,
+}
 
 /// One finished run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -26,44 +98,45 @@ pub struct HistRow {
     pub at: u64,
     /// It found its slot and images in place (a warm start).
     pub warm: bool,
+    /// What it left on the disk, GB: its build dir plus its outputs, measured at its end (none: not measured).
+    #[serde(default)]
+    pub disk_gib: Option<u64>,
+    /// What the job's cgroup read and wrote, MiB (`io.stat`); 0: not measured.
+    #[serde(default)]
+    pub io_mib: u64,
+    /// What the row says of the run's sizing.
+    #[serde(default)]
+    pub sz: RowSizing,
 }
 
 /// The key runs of the same work share: the kind, then the suite (a check's stage), the class of the rows selected
-/// ([`selector_class`]) and the tree's size bucket (`Derived::tree_bucket`), or else the command with paths
-/// normalised (the job's tree and any `.claude/worktrees/<name>` path become `{tree}`, a `.claude/tmp` path `{tmp}`),
-/// so a command run from two worktrees has one history.
+/// (the selector dialect and the class it gives the selection, [`crate::dialect::class_of`]) and the tree's size bucket
+/// (`Derived::tree_bucket`), or else the command with paths normalised (the job's tree and any
+/// `.claude/worktrees/<name>` path become `{tree}`, a `.claude/tmp` path `{tmp}`), so a command run from two worktrees
+/// has one history. The project is last in both: one project's runs never size another's (two fixtures' `test` stages
+/// are two histories), and the suite's name stays the third part (`jobs history NAME`).
 pub fn history_key(spec: &JobSpec) -> String {
     const SEP: char = '\u{1f}';
     let kind = spec.kind.name();
+    let project = &spec.project.0;
     if let Some(suite) = &spec.suite {
-        let class = selector_class(spec.select.as_deref());
+        let dialect = spec.derived.dialect.as_deref();
+        let class = crate::dialect::class_of(dialect, spec.select.as_deref());
         let bucket = spec
             .derived
             .tree_bucket
             .map_or(String::new(), |b| b.to_string());
-        return format!("{kind}{SEP}suite{SEP}{suite}{SEP}{class}{SEP}{bucket}");
+        let dialect = dialect.unwrap_or("");
+        return format!(
+            "{kind}{SEP}suite{SEP}{suite}{SEP}{dialect}{SEP}{class}{SEP}{bucket}{SEP}{project}"
+        );
     }
     let tree = spec.tree.to_string_lossy();
-    let args: Vec<String> = spec.command.iter().map(|a| normalise(a, &tree)).collect();
-    format!("{kind}{SEP}cmd{SEP}{}", args.join(&SEP.to_string()))
-}
-
-/// The class of a row selector, so selections of one shape share a history: `all` (none), `alt` (an alternation,
-/// `\|`), `prefix` (one `^name/` or `^name-` prefix: letters, digits and `-`, then `/` or `-`), `other`.
-pub fn selector_class(select: Option<&str>) -> &'static str {
-    let Some(s) = select else {
-        return "all";
-    };
-    if s.contains(r"\|") {
-        return "alt";
-    }
-    let prefix = s.strip_prefix('^').is_some_and(|rest| {
-        let name = rest.trim_end_matches(['/', '-']);
-        name.len() + 1 == rest.len()
-            && !name.is_empty()
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    });
-    if prefix { "prefix" } else { "other" }
+    let args = normalise_args(&spec.command, &tree);
+    format!(
+        "{kind}{SEP}cmd{SEP}{}{SEP}project={project}",
+        args.join(&SEP.to_string())
+    )
 }
 
 /// The start of the path that contains byte `at`: the arg's start, or just after a space, `=` or `:`.
@@ -90,6 +163,41 @@ fn replace_through(s: &str, marker: &str, with_name: bool, token: &str) -> Strin
     out
 }
 
+/// The parallelism flags that name a number of jobs: a change of parallelism is never a new key.
+const JOBS_FLAGS: [&str; 3] = ["-j", "--jobs", "--build-jobs"];
+
+/// ARGS with the paths normalised ([`normalise`]) and every value of a parallelism flag written as `{jobs}`: `-j 6`,
+/// `-j6`, `--jobs=6`, `--build-jobs 4`.
+fn normalise_args(args: &[String], tree: &str) -> Vec<String> {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if JOBS_FLAGS.contains(&a.as_str()) && args.get(i + 1).is_some_and(|n| number(n)) {
+            out.push(a.clone());
+            out.push("{jobs}".into());
+            i += 2;
+            continue;
+        }
+        // `-j6`, `--jobs=6`: written as the two items `-j`, `{jobs}`, the same as `-j 6`
+        let joined = JOBS_FLAGS.iter().find_map(|f| {
+            let rest = a.strip_prefix(f)?;
+            let value = rest.strip_prefix('=').unwrap_or(rest);
+            (number(value) && (rest.starts_with('=') || *f == "-j")).then_some(*f)
+        });
+        match joined {
+            Some(f) => {
+                out.push(f.to_string());
+                out.push("{jobs}".into());
+            }
+            None => out.push(normalise(a, tree)),
+        }
+        i += 1;
+    }
+    out
+}
+
 fn normalise(arg: &str, tree: &str) -> String {
     let mut a = if tree.len() > 1 {
         arg.replace(tree.trim_end_matches('/'), "{tree}")
@@ -100,11 +208,15 @@ fn normalise(arg: &str, tree: &str) -> String {
     replace_through(&a, "/.claude/tmp", false, "{tmp}")
 }
 
-/// The last [`LAST_RUNS`] undisturbed rows, newest first.
-fn last_undisturbed(rows: &[HistRow]) -> Vec<&HistRow> {
-    let mut good: Vec<&HistRow> = rows.iter().filter(|r| !r.disturbed).collect();
+/// The last N undisturbed rows that ran to a pass or a red, newest first: an `oom`, a timeout or an eviction ended the
+/// run early, so its time, CPU and memory say little of a full run (they teach the estimate, [`crate::estimate`]).
+fn last_undisturbed(rows: &[HistRow], n: usize) -> Vec<&HistRow> {
+    let mut good: Vec<&HistRow> = rows
+        .iter()
+        .filter(|r| !r.disturbed && matches!(r.verdict, Verdict::Pass | Verdict::Red))
+        .collect();
     good.sort_by_key(|r| std::cmp::Reverse(r.at));
-    good.truncate(LAST_RUNS);
+    good.truncate(n);
     good
 }
 
@@ -118,8 +230,10 @@ fn median(mut xs: Vec<f64>) -> f64 {
     }
 }
 
-/// Time (minutes, × `ratio`), mean CPU and p95 peak memory (nearest rank) of non-empty `rows`.
-fn from_rows(rows: &[&HistRow], ratio: f64) -> Expected {
+/// Time (minutes, × `ratio`), mean CPU and IO of the newest [`LAST_RUNS`] of non-empty `rows` (newest first), and the
+/// p95 peak memory (nearest rank) of all of them (up to [`EXPECTED_RUNS`]).
+fn from_rows(all: &[&HistRow], ratio: f64) -> Expected {
+    let rows = &all[..all.len().min(LAST_RUNS)];
     let minutes = median(rows.iter().map(|r| r.wall_s / 60.0).collect()) * ratio;
     let cpu = rows
         .iter()
@@ -132,20 +246,37 @@ fn from_rows(rows: &[&HistRow], ratio: f64) -> Expected {
         })
         .sum::<f64>()
         / rows.len() as f64;
-    let mut peaks: Vec<u64> = rows.iter().map(|r| r.mem_peak_mib).collect();
+    let mut peaks: Vec<u64> = all.iter().map(|r| r.mem_peak_mib).collect();
     peaks.sort_unstable();
     let rank = (peaks.len() * 95).div_ceil(100).max(1);
     Expected {
         minutes,
         cpu,
         mem_p95_mib: Some(peaks[rank - 1]),
+        io_p95_mbps: io_p95_mbps(rows),
     }
+}
+
+/// The p95 (nearest rank) of the bandwidth of the `rows` that measured their IO: `io_mib ÷ wall_s`, MiB/s; none when
+/// no row did.
+fn io_p95_mbps(rows: &[&HistRow]) -> Option<f64> {
+    let mut v: Vec<f64> = rows
+        .iter()
+        .filter(|r| r.io_mib > 0 && r.wall_s > 0.0)
+        .map(|r| r.io_mib as f64 / r.wall_s)
+        .collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f64::total_cmp);
+    let rank = (v.len() * 95).div_ceil(100).max(1);
+    Some(v[rank - 1])
 }
 
 /// The expected time, CPU and memory:
 ///
-/// - the median of the last 5 undisturbed `rows` (this machine's), with their mean CPU (cores) and the p95 of their
-///   peak memory;
+/// - the median of the last 5 undisturbed `rows` (this machine's), with their mean CPU (cores) and the p95 of the
+///   peak memory of the last 10;
 /// - else the same from `other` machines' rows, the time × `speed_ratio`;
 /// - else `suite_default` minutes;
 /// - else 10 minutes.
@@ -157,11 +288,11 @@ pub fn expected(
     speed_ratio: f64,
     suite_default: Option<f64>,
 ) -> Expected {
-    let own = last_undisturbed(rows);
+    let own = last_undisturbed(rows, EXPECTED_RUNS);
     if !own.is_empty() {
         return from_rows(&own, 1.0);
     }
-    let elsewhere = last_undisturbed(other);
+    let elsewhere = last_undisturbed(other, EXPECTED_RUNS);
     if !elsewhere.is_empty() {
         return from_rows(&elsewhere, speed_ratio);
     }
@@ -169,16 +300,25 @@ pub fn expected(
         minutes: suite_default.unwrap_or(DEFAULT_MINUTES),
         cpu: 0.0,
         mem_p95_mib: None,
+        io_p95_mbps: None,
     }
 }
 
 /// The p95 of the wall time, in seconds, of the last 5 undisturbed `rows` (this machine's), else of `other` machines'
-/// × `speed_ratio`; none without history. The progress guard's wall is three of it, capped by the pack
+/// × `speed_ratio`; none without history. Only passes count: a red says nothing of how long a pass takes (a stage
+/// whose image lacks its tool fails in a second). The progress guard's wall is three of it, capped by the pack
 /// (`sleipnir::linux::progress::wall_limit`).
 pub fn wall_p95_s(rows: &[HistRow], other: &[HistRow], speed_ratio: f64) -> Option<u64> {
-    let (runs, ratio) = match last_undisturbed(rows) {
+    let passes = |rs: &[HistRow]| -> Vec<HistRow> {
+        rs.iter()
+            .filter(|r| r.verdict == Verdict::Pass)
+            .cloned()
+            .collect()
+    };
+    let (own, other) = (passes(rows), passes(other));
+    let (runs, ratio) = match last_undisturbed(&own, LAST_RUNS) {
         own if !own.is_empty() => (own, 1.0),
-        _ => (last_undisturbed(other), speed_ratio),
+        _ => (last_undisturbed(&other, LAST_RUNS), speed_ratio),
     };
     let mut walls: Vec<f64> = runs.iter().map(|r| r.wall_s).collect();
     if walls.is_empty() {
@@ -189,10 +329,49 @@ pub fn wall_p95_s(rows: &[HistRow], other: &[HistRow], speed_ratio: f64) -> Opti
     Some((walls[rank - 1] * ratio).ceil() as u64)
 }
 
+/// A job's disk need, GB: the p95 (nearest rank) of its build dir plus outputs over the last 5 undisturbed `rows` that
+/// measured it, else `declared` (the pack's or the starter's `disk_gib`). History replaces the declared value once
+/// it has a measurement.
+pub fn disk_need_gib(rows: &[HistRow], declared: u32) -> u64 {
+    let mut sizes: Vec<u64> = last_undisturbed(rows, LAST_RUNS)
+        .iter()
+        .filter_map(|r| r.disk_gib)
+        .collect();
+    if sizes.is_empty() {
+        return u64::from(declared);
+    }
+    sizes.sort_unstable();
+    let rank = (sizes.len() * 95).div_ceil(100).max(1);
+    sizes[rank - 1]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testkit::spec;
+
+    /// [D] pure (old Task 48): the p95 of what the job left on the disk replaces the pack's need once measured.
+    #[test]
+    fn history_replaces_the_packs_need() {
+        assert_eq!(disk_need_gib(&[], 7), 7);
+        let mut rows: Vec<HistRow> = (0..5)
+            .map(|i| HistRow {
+                disk_gib: Some(10 + i),
+                ..row(1.0, 1.0, 512, 100 + i, false)
+            })
+            .collect();
+        assert_eq!(disk_need_gib(&rows, 7), 14);
+        rows[4].disturbed = true;
+        assert_eq!(disk_need_gib(&rows, 7), 13, "a disturbed run says little");
+        for r in &mut rows {
+            r.disk_gib = None;
+        }
+        assert_eq!(
+            disk_need_gib(&rows, 7),
+            7,
+            "no measurement: the declared need"
+        );
+    }
 
     fn row(wall_min: f64, cpu: f64, peak: u64, at: u64, disturbed: bool) -> HistRow {
         HistRow {
@@ -210,7 +389,32 @@ mod tests {
             disturbed,
             at,
             warm: true,
+            disk_gib: None,
+            io_mib: 0,
+            sz: RowSizing::default(),
         }
+    }
+
+    /// [D] pure (Task 10b): the expected IO is the p95 (nearest rank) of the rows' MiB per second; a row that did not
+    /// measure its IO counts for nothing, and a job with none has none.
+    #[test]
+    fn expected_io_is_the_p95_of_the_measured_runs() {
+        let io = |wall_min: f64, io_mib: u64, at: u64| HistRow {
+            io_mib,
+            ..row(wall_min, 1.0, 512, at, false)
+        };
+        let rows = [
+            io(1.0, 600, 1),  // 10 MiB/s
+            io(2.0, 2400, 2), // 20
+            io(1.0, 3000, 3), // 50
+            io(1.0, 0, 4),    // not measured
+        ];
+        let e = expected(&rows, &[], 1.0, None);
+        assert_eq!(e.io_p95_mbps, Some(50.0));
+        let e = expected(&rows[3..], &[], 1.0, None);
+        assert_eq!(e.io_p95_mbps, None);
+        let e = expected(&[], &[], 1.0, None);
+        assert_eq!(e.io_p95_mbps, None);
     }
 
     /// [D] pure (design §5.7, the wall): the p95 of the last 5 undisturbed runs' wall time here, else elsewhere's ×
@@ -231,9 +435,44 @@ mod tests {
         assert_eq!(wall_p95_s(&[], &[], 2.0), None);
     }
 
+    /// [D] pure (step 9 rows v8: a go test stage boxed at 3 s): a red says nothing of how long a pass takes (a stage
+    /// whose image lacks its tool fails in a second), so the wall's p95 reads the passes alone; with no pass, none
+    #[test]
+    fn the_wall_p95_reads_passes_only() {
+        let red = |wall_min: f64, at: u64| HistRow {
+            verdict: Verdict::Red,
+            ..row(wall_min, 1.0, 1, at, false)
+        };
+        let rows = [row(2.0, 1.0, 1, 1, false), red(0.01, 2), red(0.01, 3)];
+        assert_eq!(wall_p95_s(&rows, &[], 1.0), Some(120));
+        assert_eq!(wall_p95_s(&rows[1..], &[], 1.0), None);
+    }
+
+    /// [D] pure (Task 32): the expected memory is the p95 of the last 10 undisturbed runs' peaks, a peak 8 runs back
+    /// still counts, the 11th does not, and the time stays the median of the last 5.
+    #[test]
+    fn expected_memory_is_learned_from_the_last_runs() {
+        let mut rows: Vec<HistRow> = (1..=12).map(|i| row(10.0, 1.0, 1000, i, false)).collect();
+        rows[3].mem_peak_mib = 7000; // the 4th of 12: 9th newest, inside the last 10
+        let e = expected(&rows, &[], 1.0, None);
+        assert_eq!(e.mem_p95_mib, Some(7000));
+        rows[1].mem_peak_mib = 9000; // the 2nd of 12: 11th newest, outside
+        let e = expected(&rows, &[], 1.0, None);
+        assert_eq!(e.mem_p95_mib, Some(7000));
+        assert_eq!(e.minutes, 10.0);
+    }
+
+    /// [D] pure (Task 32): a stage with no history has no learned memory, so admission falls back to the declared one.
+    #[test]
+    fn no_history_falls_back_to_the_declared_memory() {
+        let e = expected(&[], &[], 1.0, Some(5.0));
+        assert_eq!(e.mem_p95_mib, None);
+        assert!(!e.known());
+    }
+
     #[test]
     fn expected_uses_median_of_last_5_undisturbed() {
-        // [D] pure: the oldest run and the disturbed one are left out.
+        // [D] pure: the time and CPU leave the oldest run and the disturbed one out; the memory's p95 keeps the oldest.
         let rows = [
             row(100.0, 1.0, 9000, 1, false), // older than the last 5
             row(10.0, 1.0, 1000, 2, false),
@@ -246,7 +485,7 @@ mod tests {
         let e = expected(&rows, &[], 1.6, Some(99.0));
         assert_eq!(e.minutes, 11.0);
         assert_eq!(e.cpu, 1.0);
-        assert_eq!(e.mem_p95_mib, Some(3000));
+        assert_eq!(e.mem_p95_mib, Some(9000));
         assert!(e.known());
         // An even count takes the middle two.
         let e = expected(&rows[1..3], &[], 1.6, None);
@@ -319,35 +558,46 @@ mod tests {
         assert_ne!(history_key(&s), k);
     }
 
+    /// [D] pure (w5f step 9: the other fixtures' fast `test` passes boxed go's test at 3 s): two projects with the same
+    /// suite, or the same command, keep their own histories, so one project's runs never size another's time box.
     #[test]
-    fn ert_prefixes_of_one_class_share_a_key() {
-        // [D] pure (design §5.3 item 5): `ert=^drgnx-fold/` and `ert=^drgnx-marks/` share a p95.
-        let at = |sel: &str| {
+    fn two_projects_with_one_suite_keep_their_own_history() {
+        let of = |project: &str, suite: Option<&str>| {
             let mut s = spec("j");
-            s.suite = Some("ert".into());
-            s.select = Some(sel.into());
+            s.project = crate::ProjectId(project.into());
+            s.suite = suite.map(String::from);
+            s.command = vec!["make".into(), "test".into()];
             history_key(&s)
         };
-        assert_eq!(at("^drgnx-fold/"), at("^drgnx-marks/"));
-        assert_eq!(at("^drgnx-fold-"), at("^drgnx-marks/"));
-        assert_eq!(selector_class(Some("^drgnx-fold/")), "prefix");
-        assert_eq!(selector_class(None), "all");
+        assert_ne!(of("pgo", Some("test")), of("prust", Some("test")));
+        assert_ne!(of("pgo", None), of("prust", None));
+        assert_eq!(of("pgo", Some("test")), of("pgo", Some("test")));
+    }
+
+    fn keyed(dialect: Option<&str>, sel: Option<&str>) -> String {
+        let mut s = spec("j");
+        s.suite = Some("tests".into());
+        s.derived.dialect = dialect.map(String::from);
+        s.select = sel.map(String::from);
+        history_key(&s)
     }
 
     #[test]
-    fn an_alternation_is_another_class() {
-        // [D] pure
-        let at = |sel: Option<&str>| {
-            let mut s = spec("j");
-            s.suite = Some("ert".into());
-            s.select = sel.map(String::from);
-            history_key(&s)
-        };
-        assert_eq!(selector_class(Some(r"^drgnx-a/\|^drgnx-b/")), "alt");
-        assert_eq!(selector_class(Some("moved-down$")), "other");
-        assert_ne!(at(Some(r"^drgnx-a/\|^drgnx-b/")), at(Some("^drgnx-a/")));
-        assert_ne!(at(None), at(Some("^drgnx-a/")));
-        assert_ne!(at(Some("moved-down$")), at(Some("^drgnx-a/")));
+    fn selections_of_one_class_share_a_key() {
+        // [D] pure: two `args` selections share a p95; all rows is another class
+        let a = keyed(Some("args"), Some("--filter=a --filter=b"));
+        assert_eq!(a, keyed(Some("args"), Some("--filter=c")));
+        assert_ne!(a, keyed(Some("args"), None));
+    }
+
+    #[test]
+    fn two_dialects_never_share_a_key() {
+        // [D] pure: the same selection text under two dialects is two histories (the dialect is in the key)
+        assert_ne!(
+            keyed(Some("args"), Some("--filter=a")),
+            keyed(Some("other"), Some("--filter=a"))
+        );
+        assert_ne!(keyed(Some("args"), None), keyed(Some("other"), None));
     }
 
     #[test]

@@ -71,10 +71,10 @@ impl Hub {
         let report = serde_json::json!({"size": g.h.size()?, "cap": cap, "at": now, "pins": pins});
         // a copy of the report that cannot be written is no reason to fail the sweep: the doctor says it is missing
         let tmp = self.dir.join(format!("{REPORT}.tmp"));
-        if crate::fsio::write(&tmp, report.to_string()).is_ok() {
-            crate::soft::done(
-                crate::fsio::rename(&tmp, self.dir.join(REPORT)),
-                "crate::fsio::rename",
+        if eitri::fs::write(&tmp, report.to_string()).is_ok() {
+            annall::done(
+                eitri::fs::rename(&tmp, self.dir.join(REPORT)),
+                "eitri::fs::rename",
             );
         }
         Ok(Swept { expired, compacted })
@@ -98,12 +98,14 @@ impl Hub {
         crate::clock::spawn("history:settle", {
             let weak = weak.clone();
             async move {
+                let mut due =
+                    stund::Schedule::every("typing that has been quiet is settled", SETTLE_EVERY);
                 loop {
-                    crate::clock::sleep(SETTLE_EVERY).await;
+                    due.next().await;
                     let Some(hub) = weak.upgrade() else { return };
                     // read here: a blocking thread does not carry the virtual clock
                     let now = crate::clock::wall_secs();
-                    crate::soft::done(
+                    annall::done(
                         crate::clock::blocking(move || hub.settle_due(now)).await,
                         "crate::clock::blocking",
                     );
@@ -113,11 +115,13 @@ impl Hub {
         crate::clock::spawn("history:park", {
             let weak = weak.clone();
             async move {
+                let mut due =
+                    stund::Schedule::every("documents unused for a while are parked", PARK_EVERY);
                 loop {
-                    crate::clock::sleep(PARK_EVERY).await;
+                    due.next().await;
                     let Some(hub) = weak.upgrade() else { return };
                     let now = crate::clock::wall_secs();
-                    crate::soft::done(
+                    annall::done(
                         crate::clock::blocking(move || hub.park_idle(now)).await,
                         "crate::clock::blocking",
                     );
@@ -127,11 +131,13 @@ impl Hub {
         crate::clock::spawn("history:sweep", async move {
             let mut wait = SWEEP_FIRST;
             loop {
-                crate::clock::sleep(wait).await;
+                stund::Schedule::every("the history's expiry and compaction sweep", wait)
+                    .next()
+                    .await;
                 wait = SWEEP_EVERY;
                 let Some(hub) = weak.upgrade() else { return };
                 let now = crate::clock::wall_secs();
-                crate::soft::done(
+                annall::done(
                     crate::clock::blocking(move || hub.sweep(now, verdandi::compact::DEFAULT_CAP))
                         .await,
                     "history sweep",
@@ -164,7 +170,7 @@ mod tests {
             )
         };
         git(&["init", "-q", "-b", "main"]);
-        crate::fsio::write(repo.path().join("a.txt"), "one\n").unwrap();
+        eitri::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
         let hist = tempfile::tempdir().unwrap();

@@ -7,7 +7,7 @@
 //! call returns, and the project's tier 2 is waited on by the rows it writes (`skuld::wait_until_async`).
 #![cfg(feature = "test-hooks")]
 
-use crate::search_prefer::{Server, gate, ollama, tei};
+use crate::search_prefer::{Server, gate, ollama, tei, tei_chain};
 use hrafn_embed::fingerprint::{Fingerprint, Pooling};
 use ratatoskr::embed::{record_from_ollama, record_from_tei};
 use ratatoskr::search::DocEmbedder;
@@ -118,7 +118,7 @@ fn add_files(dir: &Path, n: usize, tag: &str) {
     for i in 0..n {
         let f = dir.join(format!("core/{tag}{i}.el"));
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             f,
             format!(";;; {tag}{i}.el\n(defun {tag}{i}-run () \"Run number {i} of {tag}.\" {i})\n"),
         )
@@ -150,10 +150,13 @@ async fn project(embedders: Vec<Arc<dyn DocEmbedder>>) -> Fixture {
     repo(&root);
     let project = Arc::new(
         Project::open(ProjectSpec {
+            door: norn::project::Door::in_dir(state.path()),
             root: root.clone(),
+            caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders,
             power_root: PathBuf::from("/nonexistent"),
@@ -266,7 +269,7 @@ fn swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = Arc::new(g.embedders(&[]).unwrap().remove(0));
+        let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
         let f = project(vec![e.clone() as Arc<dyn DocEmbedder>]).await;
         f.project.start_tier2();
         let keys_a = f.live_keys().await;
@@ -319,7 +322,7 @@ fn sent_text_hashes_to_its_key() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = Arc::new(g.embedders(&[]).unwrap().remove(0));
+        let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
         let f = project(vec![e.clone() as Arc<dyn DocEmbedder>]).await;
         f.project.start_tier2();
         let chunks = f.live_keys().await;
@@ -378,22 +381,23 @@ fn wrong_dims_are_refused_on_write() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = Arc::new(g.embedders(&[]).unwrap().remove(0));
+        let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
         let f = project(vec![e as Arc<dyn DocEmbedder>]).await;
         f.project.start_tier2();
         let mut rx = f.project.status();
-        let why = tokio::time::timeout(
+        let why = stund::real::timeout(
             std::time::Duration::from_secs(60),
-            rx.wait_for(|s| matches!(s.tier2, Tier2::Failed(_))),
+            rx.wait_for(|s| matches!(s.tier2, Tier2::Failed { .. })),
         )
         .await
         .expect("tier 2 never failed")
         .unwrap()
         .tier2
         .clone();
-        let Tier2::Failed(why) = why else {
+        let Tier2::Failed { reason, .. } = why else {
             unreachable!()
         };
+        let why = reason.detail();
         assert!(
             why.contains("5 dims") && why.contains("the fingerprint says 8"),
             "{why}"
@@ -461,7 +465,7 @@ fn no_label_reaches_the_store() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = Arc::new(g.embedders(&[]).unwrap().remove(0));
+        let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
         let f = project(vec![e.clone() as Arc<dyn DocEmbedder>]).await;
         f.project.start_tier2();
         let keys = f.live_keys().await;

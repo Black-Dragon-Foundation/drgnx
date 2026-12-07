@@ -84,7 +84,7 @@ impl Pacer {
 }
 
 /// How long the GPU rests after a batch it was busy with for BUSY, to hold its utilisation to CAP percent
-/// (`drgnx-search-gpu-busy`): busy over busy plus rest is CAP. No rest at 100 percent or over.
+/// (`search.gpu-busy`): busy over busy plus rest is CAP. No rest at 100 percent or over.
 pub fn rest_after(busy: Duration, cap_percent: u32) -> Duration {
     if cap_percent >= 100 {
         return Duration::ZERO;

@@ -2,7 +2,7 @@
 //! detail, a worktree's base.  The hub writes them as `("hub", Class::System)`; an agent, a user connection or the
 //! scan never does, so each writer refuses any other author and nothing is written.
 
-use crate::migrate9::ORIGINS;
+use crate::schema::ORIGINS;
 use crate::store::{CoordError, WTx};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -31,7 +31,7 @@ fn hub_only(tx: &WTx<'_>) -> Result<(), CoordError> {
     }
 }
 
-/// A file (lines optional) or a page.
+/// A file (lines optional), a page, or the user's words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum Source {
@@ -46,9 +46,17 @@ pub enum Source {
         /// A page
         url: String,
     },
+    Said {
+        /// The user's words, quoted (a decision of the user's: origin `needs-user`)
+        said: String,
+    },
 }
 
-/// Refuse more than [`MAX_SOURCES`] sources, an empty path or url, and lines that run backwards.
+/// The longest quote of the user's words a source keeps.
+pub const SAID_MAX: usize = 2000;
+
+/// Refuse more than [`MAX_SOURCES`] sources, an empty path, url or quote, a quote over [`SAID_MAX`] bytes, and lines
+/// that run backwards.
 pub fn check_sources(sources: &[Source]) -> Result<(), CoordError> {
     if sources.len() > MAX_SOURCES {
         return Err(CoordError::Refused(format!(
@@ -61,6 +69,7 @@ pub fn check_sources(sources: &[Source]) -> Result<(), CoordError> {
                 path.is_empty() || lines.is_some_and(|[a, b]| a == 0 || b < a)
             }
             Source::Url { url } => url.is_empty(),
+            Source::Said { said } => said.trim().is_empty() || said.len() > SAID_MAX,
         };
         if bad {
             return Err(CoordError::Refused(format!("a bad source: {s:?}")));

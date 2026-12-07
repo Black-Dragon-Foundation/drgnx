@@ -48,6 +48,7 @@ pub fn unknown(spec: &JobSpec) -> Expected {
         minutes: 10.0,
         cpu: f64::from(spec.cores.min),
         mem_p95_mib: None,
+        io_p95_mbps: None,
     }
 }
 
@@ -60,6 +61,21 @@ pub struct Offer<'a> {
     pub expected: Option<Expected>,
     /// The machine's timing island and the timing job on it (`serve --island`); none: no timing lane.
     pub island: Option<forseti::Island>,
+    /// The running jobs' declared disk need they have not used yet, GiB: admission counts it as taken (§4.8).
+    pub disk_unused_gib: u64,
+    /// What the hub knows of the job's key (its estimate and the machine's settings); none: no history, the defaults.
+    pub basis: Option<forseti::Basis>,
+    /// The jobs of the probe slot running here now ([`forseti::size`] holds a probe while the settings' limit runs).
+    pub probes_running: u32,
+}
+
+/// What an admitted offer holds: the grant, the `{jobs}` the job runs, and what its sizing was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Admitted {
+    pub grant: Grant,
+    pub jobs: u32,
+    pub probe: bool,
+    pub why: forseti::SizeWhy,
 }
 
 /// Admits OFFER on the machine of PLATFORM at NOW under LIMITS for SCHEDULER, whose running jobs are OURS and whose
@@ -74,7 +90,7 @@ pub fn admit(
     last: LastStart,
     now: u64,
     offer: &Offer,
-) -> Result<Grant, Refused> {
+) -> Result<Admitted, Refused> {
     let rs = probe.reservations();
     rs.with_admit_lock(|| {
         let mut m = probe
@@ -84,6 +100,7 @@ pub fn admit(
         m.last_start = last.at;
         m.last_start_small = last.small;
         m.island = offer.island.clone();
+        m.disk_unused_gib = offer.disk_unused_gib;
         let budget = forseti::budget(&m, limits);
         let job = Job {
             id: JobId(offer.id.to_string()),
@@ -97,8 +114,20 @@ pub fn admit(
             blocked_caller: false,
         };
         let exp = offer.expected.unwrap_or_else(|| unknown(offer.spec));
-        forseti::admit(&job, offer.priority, &exp, &m, &budget, limits).map_err(Refused::wait)?;
-        let grant = forseti::size(&job, &exp, &budget, 1);
+        // every other check first (the memory is the grant's: it holds the job's need), then the grant
+        forseti::admit_with_need(&job, offer.priority, &exp, &m, &budget, limits, 0)
+            .map_err(Refused::wait)?;
+        let sized = forseti::size_for(
+            offer.basis.as_ref(),
+            offer.id,
+            offer.spec,
+            &m,
+            limits,
+            &budget,
+            offer.probes_running,
+        )
+        .map_err(Refused::wait)?;
+        let grant = sized.grant;
         let pid = std::process::id();
         let start_time = probe
             .start_time(pid)
@@ -114,7 +143,12 @@ pub fn admit(
             expires: now + offer.spec.timeout_s + RESERVATION_SLACK_S,
         })
         .map_err(|e| Refused::because(format!("the reservation can't be written: {e}")))?;
-        Ok(grant)
+        Ok(Admitted {
+            grant,
+            jobs: sized.jobs,
+            probe: sized.probe,
+            why: sized.why,
+        })
     })
     .map_err(|e| Refused::because(format!("the admission lock: {e}")))?
 }
@@ -241,11 +275,13 @@ mod tests {
             fresh: false,
             stop_on_red: false,
             project: "p".into(),
+            role: Default::default(),
             trust: JobTrust::Private,
             keys: vec![],
             local_only: false,
             writes: vec![],
             derived: Default::default(),
+            artifacts: vec![],
         }
     }
 
@@ -255,25 +291,32 @@ mod tests {
         let proc_root = d.join("proc");
         fs::create_dir_all(proc_root.join("pressure")).unwrap();
         fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
-        crate::fsio::write(
-            proc_root.join("meminfo"),
-            "MemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n",
+        eitri::replace_file(
+            std::path::Path::new(&proc_root.join("meminfo")),
+            "MemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n".as_bytes(),
         )
         .unwrap();
         for what in ["memory", "cpu", "io"] {
-            crate::fsio::write(
-                proc_root.join("pressure").join(what),
-                "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
-            )
+            eitri::replace_file(std::path::Path::new(&proc_root.join("pressure").join(what)), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
             .unwrap();
         }
-        crate::fsio::write(proc_root.join("sys/kernel/random/boot_id"), "b00t\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&proc_root.join("sys/kernel/random/boot_id")),
+            "b00t\n".as_bytes(),
+        )
+        .unwrap();
         let me = std::process::id();
         // this process's own stat line, as the proc root has it (eitri reads through no link)
         fs::create_dir_all(proc_root.join(me.to_string())).unwrap();
-        crate::fsio::write(
-            proc_root.join(me.to_string()).join("stat"),
-            crate::fsio::read_to_string(format!("/proc/{me}/stat")).unwrap(),
+        eitri::replace_file(
+            std::path::Path::new(&proc_root.join(me.to_string()).join("stat")),
+            AsRef::<[u8]>::as_ref(
+                &eitri::read_string(
+                    std::path::Path::new(&format!("/proc/{me}/stat")),
+                    eitri::SMALL_FILE,
+                )
+                .unwrap(),
+            ),
         )
         .unwrap();
         fs::create_dir_all(d.join("sys")).unwrap();
@@ -303,12 +346,19 @@ mod tests {
                 io_full10: 10.0,
                 app_mem_some10: None,
             },
-            disk_guard_gb: 0,
-            disk_guard_pct: 0,
+            // no disk floor here: these rows are about memory and the lock
+            disk: forseti::disk::DiskRules {
+                stop_below_gb: 0,
+                ..forseti::disk::DiskRules::standard()
+            },
+            light_only: false,
             overcommit: 1.0,
             no_jobs_on_battery: false,
             fixed_slots: None,
             start_gap_s: forseti::admit::START_GAP_S,
+            io_device_mbps: None,
+            max_job_mib: None,
+            heavy_until: None,
         }
     }
 
@@ -322,7 +372,8 @@ mod tests {
         let rs = Reservations::at(&p.runtime_dir);
         let (tx, rx) = mpsc::channel();
         let p2 = p.clone();
-        let s = spec(4096);
+        // a job with no history reserves its whole cap (the probe rule), 4 GiB here
+        let s = spec(2048);
         rs.with_admit_lock(|| {
             let s = s.clone();
             saman::spawn_thread("admit-test", move || {
@@ -333,6 +384,9 @@ mod tests {
                     priority: Priority::P3,
                     expected: None,
                     island: None,
+                    disk_unused_gib: 0,
+                    basis: None,
+                    probes_running: 0,
                 };
                 tx.send(admit(
                     &lp(&p2),
@@ -357,7 +411,9 @@ mod tests {
             );
         })
         .unwrap();
-        let grant = skuld::wait_until("the admission", 30, || rx.try_recv().ok()).unwrap();
+        let grant = skuld::wait_until("the admission", 30, || rx.try_recv().ok())
+            .unwrap()
+            .grant;
         assert!(grant.reserve_mib >= 4096, "{grant:?}");
         let on_file = rs.read_others("nobody");
         assert_eq!(on_file.len(), 1, "{on_file:?}");
@@ -376,6 +432,9 @@ mod tests {
             priority: Priority::P3,
             expected: None,
             island: None,
+            disk_unused_gib: 0,
+            basis: None,
+            probes_running: 0,
         };
         let refused = admit(
             &lp(&other),
@@ -430,6 +489,9 @@ mod tests {
             priority: Priority::P3,
             expected: None,
             island: None,
+            disk_unused_gib: 0,
+            basis: None,
+            probes_running: 0,
         };
         let grant = admit(
             &lp(&p),
@@ -440,15 +502,17 @@ mod tests {
             1000,
             &offer,
         )
-        .unwrap();
-        assert_eq!((grant.mem_cap_mib, grant.reserve_mib), (4096, 2048));
+        .unwrap()
+        .grant;
+        // no history: the probe rule reserves the whole cap
+        assert_eq!((grant.mem_cap_mib, grant.reserve_mib), (4096, 4096));
         // long past its start, it uses 3,600 of its 4,096 cap
         let now = 5000;
         let ours = [RunningJob {
             id: JobId("a1".into()),
             priority: Priority::P3,
             started: 1000,
-            reserve_mib: 2048,
+            reserve_mib: 4096,
             current_mib: 3600,
             cores: 1,
             expected: unknown(&s),
@@ -471,13 +535,13 @@ mod tests {
         let held = || rs.read_others("nobody")[0].reserve_mib;
         let grown = grow(&lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| Ok(())).unwrap();
         assert_eq!(grown.as_ref().map(|r| r.to_mib), Some(5120));
-        assert_eq!(held(), 2048 + 1024);
+        assert_eq!(held(), 4096 + 1024);
         // an apply that fails holds nothing more
         let failed = grow(&lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| {
             Err(villa::Error::unavailable("podman update: no"))
         });
         assert!(failed.unwrap_err().why.contains("podman update"));
-        assert_eq!(held(), 3072);
+        assert_eq!(held(), 4096 + 1024);
         // another scheduler holds the room: no grow
         rs.put(&Reservation {
             scheduler: "jobq".into(),
@@ -511,6 +575,9 @@ mod tests {
             priority: Priority::P3,
             expected: None,
             island: None,
+            disk_unused_gib: 0,
+            basis: None,
+            probes_running: 0,
         };
         admit(
             &lp(&p),
@@ -578,10 +645,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = probe(d.path());
         // the host as the desktop was: IO stalled, 44 GB free of 475
-        crate::fsio::write(
-            p.proc_root.join("pressure/io"),
-            "some avg10=30.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=28.13 avg60=0.00 avg300=0.00 total=0\n",
-        )
+        eitri::replace_file(std::path::Path::new(&p.proc_root.join("pressure/io")), "some avg10=30.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=28.13 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
         .unwrap();
         let real = Limits::for_profile(Profile::Dedicated, 16384, 8);
         let small = spec(64);
@@ -592,9 +656,17 @@ mod tests {
             priority: Priority::P3,
             expected: None,
             island: None,
+            disk_unused_gib: 0,
+            basis: None,
+            probes_running: 0,
         };
-        let facts =
-            |json: &str| crate::fsio::write(d.path().join("test-machine.json"), json).unwrap();
+        let facts = |json: &str| {
+            eitri::replace_file(
+                std::path::Path::new(&d.path().join("test-machine.json")),
+                AsRef::<[u8]>::as_ref(&json),
+            )
+            .unwrap()
+        };
         let quiet = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
                         "disk_free_gb": 400, "disk_total_gb": 475, "mem_available_mib": 8192}"#;
         facts(quiet);
@@ -612,8 +684,8 @@ mod tests {
             Ok(()),
             "the host's pressure or disk reached a test build"
         );
-        // the facts are the machine: low disk in them is refused under the profile's floor, as on a real runner
-        facts(&quiet.replace("400", "44"));
+        // the facts are the machine: low disk in them is refused under §4.8's stop floor (20 GB), as on a real runner
+        facts(&quiet.replace("\"disk_free_gb\": 400", "\"disk_free_gb\": 19"));
         assert_eq!(
             admit(
                 &lp(&p),
@@ -647,10 +719,7 @@ mod tests {
         // (a workstation reads its user's apps' pressure too)
         let apps = d.path().join("manager/app.slice");
         fs::create_dir_all(&apps).unwrap();
-        crate::fsio::write(
-            apps.join("memory.pressure"),
-            "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
-        )
+        eitri::replace_file(std::path::Path::new(&apps.join("memory.pressure")), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
         .unwrap();
         let mut wp = p;
         wp.profile = Profile::Workstation;

@@ -1,6 +1,8 @@
 use super::*;
-use crate::runner::clash::{FileDiff, Rule, RunTask, scan};
+use crate::runner::clash::{DiffIndex, FileDiff, Rule, RunSession, RunState, RunTask, scan};
 use skuld::{Bound, Core, Mode, Partial, every_order};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 // ---- every order ----
 
@@ -228,13 +230,13 @@ fn uncommitted_work_counts() {
         None,
         "neither changed it"
     );
-    crate::fsio::write(main.join("x.rs"), "from a\n").unwrap();
+    eitri::fs::write(main.join("x.rs"), "from a\n").unwrap();
     assert_eq!(
         texts(&main, (&main, &head), (&wt, &head), "x.rs"),
         None,
         "b did not change it"
     );
-    crate::fsio::write(wt.join("x.rs"), "from b\n").unwrap();
+    eitri::fs::write(wt.join("x.rs"), "from b\n").unwrap();
     let (base, a, b) = texts(&main, (&main, &head), (&wt, &head), "x.rs").unwrap();
     assert_eq!(
         (base.as_str(), a.as_str(), b.as_str()),

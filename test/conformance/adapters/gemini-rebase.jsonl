@@ -1,14 +1,14 @@
 {"scenario": "adapters/gemini-rebase", "requires": ["v1", "test-hooks"], "doc": "[C] The check of a rebase of the org's gemini-cli fork: against the personality that mirrors it, the fork advertises context, drop, compact-preview and before-tool (no pin: compression has no keep-list), reports that its admin policy loaded, and answers drgnx's methods: the breakdown, drop and the preview are forwarded, pin is refused as not offered, the fork's `_drgnx/before_tool` is answered by the hooks. A feature that drops out, a method the fork stops answering, or an admin policy it stops loading fails here by name."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"fork\" :provider gemini :command (\"$MOCK\" \"acp\" \"--as\" \"gemini\" \"--panel\" \"before-tool,context,drop,compact-preview\" \"--panel-policy\" \"engine\" \"--log\" \"$ROOT/acp.log\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { fork = { command = [\"$MOCK\", \"acp\", \"--as\", \"gemini\", \"--panel\", \"before-tool,context,drop,compact-preview\", \"--panel-policy\", \"engine\", \"--log\", \"$ROOT/acp.log\"], provider = \"gemini\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
-{"do": "send", "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "drgnx-agents-hook-rules", "source": "row", "value": [{"id": "no-rm", "point": "before-tool", "tool-kinds": ["execute"], "command": "^rm ", "verdict": "deny", "reason": "no rm"}]}]}}}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "agents.hook-rules", "source": "row", "value": [{"id": "no-rm", "point": "before-tool", "tool-kinds": ["execute"], "command": "^rm ", "verdict": "deny", "reason": "no rm"}]}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": 1}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "fork", "cwd": "$ROOT/work", "role": "chat"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}

@@ -220,9 +220,9 @@ fn place_of(given: &Path) -> Option<Place> {
             (dot.clone(), dot)
         } else if dot.is_file() {
             // a linked worktree: `gitdir: <main>/.git/worktrees/<name>`, whose `commondir` is the main `.git`
-            let text = crate::fsio::read_to_string(&dot).ok()?;
+            let text = eitri::fs::read_to_string(&dot).ok()?;
             let gitdir = dir.join(text.trim().strip_prefix("gitdir:")?.trim());
-            let common = crate::fsio::read_to_string(gitdir.join("commondir"))
+            let common = eitri::fs::read_to_string(gitdir.join("commondir"))
                 .map(|c| gitdir.join(c.trim()))
                 .unwrap_or_else(|_| gitdir.clone());
             (gitdir, std::fs::canonicalize(&common).unwrap_or(common))
@@ -234,7 +234,7 @@ fn place_of(given: &Path) -> Option<Place> {
             Some(n) if n == ".git" => common.parent().unwrap_or(dir).to_path_buf(),
             _ => dir.to_path_buf(),
         };
-        let branch = crate::fsio::read_to_string(gitdir.join("HEAD"))
+        let branch = eitri::fs::read_to_string(gitdir.join("HEAD"))
             .ok()
             .and_then(|h| {
                 h.trim()
@@ -532,7 +532,7 @@ pub struct Map {
     strip: Mutex<Vec<String>>,
     /// The front, for a session a step or presence names before its first snapshot reached the map.
     front: OnceLock<Weak<Front>>,
-    origin: OnceLock<tokio::time::Instant>,
+    origin: OnceLock<stund::Instant>,
     /// What Detail reads of the plans' forecasts: the forecast of each plan's newest job, filled in the background (a read of the
     /// job store and the history), so the editor never waits for it.
     forecasts: Mutex<budget_detail::ForecastCache>,
@@ -2476,7 +2476,7 @@ async fn refs_of(f: &Front, ws: &Workspace) -> Vec<RefFact> {
 
 /// The map's background: the store's records read again after each write while a map is open, and the clock's minute.
 pub async fn run(front: Arc<Front>) {
-    crate::soft::done(front.core.map.front.set(Arc::downgrade(&front)), "map");
+    annall::done(front.core.map.front.set(Arc::downgrade(&front)), "map");
     let ticks = front.clone();
     crate::clock::spawn("map:ticks", async move {
         loop {

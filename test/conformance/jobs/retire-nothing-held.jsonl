@@ -1,0 +1,5 @@
+{"scenario": "jobs/retire-nothing-held", "requires": ["v1"], "doc": "jobs/retire of a worktree the queue holds nothing for lets go of nothing."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/retire", "params": {"paths": ["/nowhere/at/all"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"released": 0}}, "within_ms": 5000}

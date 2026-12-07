@@ -1,0 +1,39 @@
+[package]
+name = "hattr"
+description = "Hattr, the hub's settings: the settings files and the shipped defaults read through skipan, decoded, checked, overridden per project, kept last-good in runtime.db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+stund.workspace = true   # a held override's deadline
+vitni = { path = "../vitni", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }   # what is in effect, as a change on the bus (`Settings::publish_to`)
+eitri = { path = "../eitri", version = "0.1.0" }
+runstav = { path = "../runstav", version = "0.1.0" }
+norn = { path = "../norn", version = "0.1.0" }  # the matrix and the hook rules' parser
+hrafn = { path = "../hrafn", version = "0.1.0" }  # the search rule set
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # ContainerImage, the container caps
+skipan = { path = "../../std/skipan", version = "0.1.0" }  # the levels, the TOML files and the provenance
+stig.workspace = true  # the user's styles folder
+villa.workspace = true
+annall.workspace = true
+saman.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true  # where in a setting's value a mistake is
+rustix.workspace = true
+sha2.workspace = true  # the project id
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

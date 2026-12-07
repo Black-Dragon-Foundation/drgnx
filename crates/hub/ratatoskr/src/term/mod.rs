@@ -133,7 +133,7 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
 
 fn new_id() -> String {
     let mut b = [0u8; 6];
-    crate::soft::done(getrandom::fill(&mut b), "getrandom::fill");
+    annall::done(getrandom::fill(&mut b), "getrandom::fill");
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -162,8 +162,8 @@ impl Terms {
         if self.inner.dir.set(dir).is_err() {
             return;
         }
-        crate::soft::done(self.inner.sink.set(sink), "mod");
-        crate::soft::done(self.inner.hub.set(hub), "mod");
+        annall::done(self.inner.sink.set(sink), "mod");
+        annall::done(self.inner.hub.set(hub), "mod");
         match private {
             Ok(()) => self.adopt().await,
             Err(e) => tracing::warn!(error = %e, "terminals: their folder is not private"),
@@ -268,7 +268,7 @@ impl Terms {
         let pid = child.id() as i32;
         // reaped by a thread of its own while this hub lives; after a restart, by init
         saman::spawn_thread("ratatoskr:mod", move || {
-            crate::soft::done(child.wait(), "mod");
+            annall::done(child.wait(), "mod");
         })
         .unwrap();
         let start_time = draugr::start_time(pid).unwrap_or(0);
@@ -303,7 +303,7 @@ impl Terms {
                 }
             };
         rec.shell_pid = Some(hello.shell_pid);
-        crate::soft::done(rec.write(&dir), "mod");
+        annall::done(rec.write(&dir), "mod");
         if let Some(sess) = &session {
             lock(&self.inner.state).sessions.insert(conn, sess.clone());
         }
@@ -434,7 +434,7 @@ impl Terms {
             }
             Out::Status { req, .. } | Out::Answer { req, .. } => {
                 if let Some((_, w)) = lock(&self.inner.state).waiting.remove(&req) {
-                    crate::soft::done(w.send(out), "w send");
+                    annall::done(w.send(out), "w send");
                 }
             }
             Out::Hello { proto, .. } => {
@@ -465,7 +465,7 @@ impl Terms {
         self.send_event(t.owner, "term/exit", data);
         if let Some(dir) = self.dir() {
             Record::remove(dir, id);
-            crate::soft::done(std::fs::remove_file(&t.rec.socket), "std::fs::remove_file");
+            annall::done(std::fs::remove_file(&t.rec.socket), "std::fs::remove_file");
         }
     }
 
@@ -523,7 +523,11 @@ impl Terms {
             if !adopt::alive(&rec) {
                 tracing::info!(id = %rec.id, "terminal gone while no hub ran: its record goes");
                 Record::remove(&dir, &rec.id);
-                crate::soft::done(std::fs::remove_file(&rec.socket), "std::fs::remove_file");
+                let socket = rec.socket.clone();
+                annall::done(
+                    crate::clock::blocking(move || std::fs::remove_file(socket)).await,
+                    "a gone terminal's socket removed",
+                );
                 continue;
             }
             match adopt::connect(&rec.socket, Duration::from_secs(5)).await {
@@ -580,7 +584,7 @@ impl Terms {
         };
         if let Some(dir) = self.dir() {
             for rec in back {
-                crate::soft::done(rec.write(dir), "mod");
+                annall::done(rec.write(dir), "mod");
             }
         }
         for id in ids {
@@ -632,7 +636,7 @@ impl Terms {
             t.rec.clone()
         };
         if let Some(dir) = self.dir() {
-            crate::soft::done(rec.write(dir), "mod");
+            annall::done(rec.write(dir), "mod");
         }
         self.send(
             id,
@@ -663,7 +667,7 @@ impl Terms {
             if let Some(t) = st.terms.get(id)
                 && !t.old
             {
-                crate::soft::done(
+                annall::done(
                     t.tx.send(serde_json::to_string(&In::Detach).unwrap_or_default() + "\n"),
                     "tx send",
                 );
@@ -732,7 +736,7 @@ impl Terms {
         };
         if let Some(dir) = self.dir() {
             for rec in &recs {
-                crate::soft::done(rec.write(dir), "mod");
+                annall::done(rec.write(dir), "mod");
             }
         }
         for id in &ids {
@@ -908,7 +912,7 @@ impl Terms {
     fn exited(&self, id: &str, status: Option<i32>) {
         let waiting = lock(&self.inner.state).exits.remove(id);
         for w in waiting.unwrap_or_default() {
-            crate::soft::done(w.send(status), "w send");
+            annall::done(w.send(status), "w send");
         }
     }
 
@@ -933,8 +937,16 @@ pub fn start(f: &crate::front::Front) {
         .unwrap_or_else(|| dirs.hub.join("term"));
     let terms = f.core.terms.clone();
     let sink: Arc<dyn Sink> = f.editors.clone();
-    let hub = f.core.views.hub_id();
+    let hub = instance_id();
     crate::clock::spawn("term:open", async move { terms.open(dir, sink, hub).await });
+}
+
+/// A random instance id below 2^53, so every JSON reader holds it exactly: on every patch, so a patch of an earlier hub
+/// never reads as this one's.
+fn instance_id() -> u64 {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).expect("the system's random source");
+    u64::from_le_bytes(b) & ((1 << 53) - 1)
 }
 
 /// Milliseconds since the epoch (a record's `detached_at` outlives this hub).
@@ -946,7 +958,7 @@ fn epoch_ms() -> u64 {
 
 /// Milliseconds on the hub's clock.
 fn mono_ms() -> u64 {
-    static START: OnceLock<tokio::time::Instant> = OnceLock::new();
+    static START: OnceLock<stund::Instant> = OnceLock::new();
     let start = *START.get_or_init(crate::clock::now);
     crate::clock::now().duration_since(start).as_millis() as u64
 }

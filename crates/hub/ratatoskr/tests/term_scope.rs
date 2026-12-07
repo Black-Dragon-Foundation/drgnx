@@ -72,7 +72,7 @@ fn a_hub_that_opens_one_terminal() {
             .spawn_as(1, Some("s1".into()), spawn, true)
             .await
             .expect("the terminal starts");
-        ratatoskr::fsio::write(dir.join("ready"), &rec.id).unwrap();
+        eitri::fs::write(dir.join("ready"), &rec.id).unwrap();
         std::future::pending::<()>().await;
     })
 }
@@ -128,7 +128,7 @@ fn worker_survives_hub_restart_under_kill_mode_mixed() {
             String::from_utf8_lossy(&ok.stderr)
         );
         let id = skuld::wait_until("the first hub's terminal", WAIT, || {
-            ratatoskr::fsio::read_to_string(dir.join("ready")).ok()
+            eitri::fs::read_to_string(dir.join("ready")).ok()
         });
         let before = the_record(&dir);
         assert_eq!(before.id, id);

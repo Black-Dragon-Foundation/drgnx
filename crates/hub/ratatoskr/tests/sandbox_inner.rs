@@ -19,7 +19,7 @@ const CANARY: &str = "glp-parent-canary-5b7e";
 fn landlock_here(test: &str) -> bool {
     let abi = landlock::kernel_abi();
     if abi == 0 {
-        ratatoskr::soft::err_line(&format!("SKIP {test}: the kernel has no Landlock"));
+        annall::err_line(&format!("SKIP {test}: the kernel has no Landlock"));
     }
     abi > 0
 }
@@ -133,7 +133,7 @@ fn run_fd(spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
     let mut out = child.stdout.take().unwrap();
     let out = saman::spawn_thread("sandbox-inner-out", move || {
         let mut s = String::new();
-        ratatoskr::soft::done(out.read_to_string(&mut s), "sandbox_inner");
+        annall::done(out.read_to_string(&mut s), "sandbox_inner");
         s
     })
     .unwrap();
@@ -552,7 +552,7 @@ fn supervise(sock: &Path, shut: bool) -> std::thread::JoinHandle<AtSocket> {
 /// The supervisor's result once the helper is gone: a connection of our own wakes an `accept` the helper never
 /// reached (it has exited, so it never will), and is then nothing.
 fn supervised(sock: &Path, h: std::thread::JoinHandle<AtSocket>) -> AtSocket {
-    ratatoskr::soft::done(
+    annall::done(
         std::os::unix::net::UnixStream::connect(sock),
         "std::os::unix::net::UnixStream::connect",
     );
@@ -571,7 +571,7 @@ fn a_whole_tree_spec_hands_its_listener_over() {
     let dir = fixture();
     let root = dir.path().canonicalize().unwrap();
     let marker = root.join("marker");
-    ratatoskr::fsio::write(&marker, "seen\n").unwrap();
+    eitri::fs::write(&marker, "seen\n").unwrap();
     let sock = root.join("trace.sock");
     let mut s = spec(&root);
     s.landlock.unix_connect_roots = vec![sock.clone()];
@@ -655,7 +655,7 @@ fn a_whole_tree_spec_hands_its_listener_over() {
 fn a_reduced_run_end_to_end() {
     let abi = landlock::kernel_abi();
     if abi < 9 {
-        ratatoskr::soft::err_line(&format!(
+        annall::err_line(&format!(
             "SKIP a_reduced_run_end_to_end: the kernel's Landlock ABI is {abi}, this needs 9"
         ));
         return;
@@ -737,17 +737,14 @@ fn a_reduced_run_end_to_end() {
         o.stdout,
         format!("{}\nout-refused\ntcp-refused\n", root.join("w").display())
     );
-    assert_eq!(
-        ratatoskr::fsio::read_to_string(root.join("w/f")).unwrap(),
-        "in\n"
-    );
+    assert_eq!(eitri::fs::read_to_string(root.join("w/f")).unwrap(), "in\n");
     assert!(!out.join("f").exists());
 }
 
 fn abi9_here(test: &str) -> bool {
     let abi = landlock::kernel_abi();
     if abi < 9 {
-        ratatoskr::soft::err_line(&format!(
+        annall::err_line(&format!(
             "SKIP {test}: the kernel's Landlock ABI is {abi}, the browser needs 9"
         ));
     }

@@ -514,6 +514,9 @@ impl<C: Consumer> Shell<C> {
             };
             let Some(mut f) = next else {
                 if let Err(e) = output.flush().await {
+                    if e.kind() == io::ErrorKind::BrokenPipe {
+                        return End::Eof;
+                    }
                     return End::Io(format!("writing the channel: {e}"));
                 }
                 self.inner.writer.notified().await;
@@ -538,6 +541,9 @@ impl<C: Consumer> Shell<C> {
                     Ok(0) => return End::Io("the channel's output closed".into()),
                     Ok(n) => off += n,
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    // the peer closed its end of the channel: the same end as the reader's end of file, which of
+                    // the two this end sees first is a race
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return End::Eof,
                     Err(e) => return End::Io(format!("writing the channel: {e}")),
                 }
             }
@@ -551,7 +557,7 @@ impl<C: Consumer> Shell<C> {
         let tick = (limit / 4)
             .min(Duration::from_secs(1))
             .max(Duration::from_millis(1));
-        let mut every = tokio::time::interval(tick);
+        let mut every = stund::real::interval(tick);
         loop {
             every.tick().await;
             let now = Instant::now();

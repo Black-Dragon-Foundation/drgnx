@@ -6,8 +6,8 @@ use std::path::Path;
 use rustix::fs::{FileType, fstat};
 use rustix::io::Errno;
 
-use crate::FsError;
-use crate::open::{How, checked_rel, raw_open};
+use crate::open::{How, checked_rel, meta_of, raw_open};
+use crate::{FsError, Meta};
 
 /// Reads the regular file `rel` beneath `dir`: no link followed, never outside `dir`, at most `cap` bytes.
 ///
@@ -17,6 +17,28 @@ use crate::open::{How, checked_rel, raw_open};
 pub fn read_regular(dir: BorrowedFd<'_>, rel: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
     checked_rel(rel)?;
     let (fd, st) = open_regular(dir, rel)?;
+    read_all(&fd, &st, cap)
+}
+
+/// [`read_regular`], with the file's status as the descriptor that reads it gave it before the first byte and after the
+/// last: a change in between shows as two different statuses (a caller that trusts the bytes by status compares both).
+pub fn read_regular_meta(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    cap: u64,
+) -> Result<(Vec<u8>, Meta, Meta), FsError> {
+    checked_rel(rel)?;
+    let (fd, st) = open_regular(dir, rel)?;
+    let bytes = read_all(&fd, &st, cap)?;
+    let after = fstat(&fd)?;
+    Ok((bytes, meta_of(&st), meta_of(&after)))
+}
+
+fn read_all(
+    fd: &std::os::fd::OwnedFd,
+    st: &rustix::fs::Stat,
+    cap: u64,
+) -> Result<Vec<u8>, FsError> {
     let limit = cap.saturating_add(1);
     let hint = u64::try_from(st.st_size).unwrap_or(0).min(cap).min(1 << 20);
     let mut out = Vec::with_capacity(hint as usize + 1);
@@ -26,7 +48,7 @@ pub fn read_regular(dir: BorrowedFd<'_>, rel: &Path, cap: u64) -> Result<Vec<u8>
         if want == 0 {
             break;
         }
-        let n = match rustix::io::read(&fd, &mut buf[..want]) {
+        let n = match rustix::io::read(fd, &mut buf[..want]) {
             Ok(0) => break,
             Ok(n) => n,
             Err(Errno::INTR) => continue,
@@ -251,5 +273,57 @@ mod tests {
             read_regular(fd.as_fd(), Path::new("d/f"), 16).unwrap(),
             b"secret"
         );
+    }
+}
+
+/// Reads the file at `path` inside the kernel's pseudo-filesystem rooted at `root` (`/sys`, or `/proc`): the links of
+/// `root` are the kernel's own (`/sys/class/drm/card0` is a link into `/sys/devices`, `/proc/self` one to the pid), so
+/// they are resolved first, and the resolved path must still be inside `root` (else `Escapes`). The read itself is
+/// [`read_file`]'s, on the resolved path. Only for a pseudo-filesystem: a hub file is read with [`read_file`], which
+/// follows no link (docs/develop/standards/files.md).
+pub fn read_under(root: &Path, path: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
+    let real_root = std::fs::canonicalize(root)?;
+    let real = std::fs::canonicalize(path)?;
+    if !real.starts_with(&real_root) {
+        return Err(FsError::Escapes);
+    }
+    read_file(&real, cap)
+}
+
+/// [`read_under`], as text: bytes that are not UTF-8 are an `Io` error of kind `InvalidData`.
+pub fn read_under_string(root: &Path, path: &Path, cap: u64) -> Result<String, FsError> {
+    String::from_utf8(read_under(root, path, cap)?).map_err(|e| {
+        FsError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            e.utf8_error(),
+        ))
+    })
+}
+
+#[cfg(test)]
+mod under_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// Pattern D. A link inside the root is followed; one that leaves it is refused.
+    #[test]
+    fn read_under_follows_links_inside_the_root_only() {
+        let d = tempfile::tempdir().unwrap();
+        let (root, out) = (d.path().join("sys"), d.path().join("out"));
+        std::fs::create_dir_all(root.join("devices")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        crate::replace_file(&root.join("devices/vendor"), b"0x10de\n").unwrap();
+        crate::replace_file(&out.join("secret"), b"no\n").unwrap();
+        symlink(root.join("devices"), root.join("class")).unwrap();
+        symlink(out.join("secret"), root.join("devices/leak")).unwrap();
+        assert_eq!(
+            read_under_string(&root, &root.join("class/vendor"), 64).unwrap(),
+            "0x10de\n"
+        );
+        assert!(matches!(
+            read_under(&root, &root.join("devices/leak"), 64),
+            Err(FsError::Escapes)
+        ));
+        assert!(read_file(&root.join("class/vendor"), 64).is_err());
     }
 }

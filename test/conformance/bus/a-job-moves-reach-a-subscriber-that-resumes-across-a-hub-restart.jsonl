@@ -1,0 +1,20 @@
+{"scenario": "bus/a-job-moves-reach-a-subscriber-that-resumes-across-a-hub-restart", "requires": ["v1"], "doc": "The change bus's real path (data-flow design §3, §8): a job submitted through the wire moves through the job store, and each commit reaches a subscriber as a bus/change of `jobs` naming the job. The subscriber disconnects with the last version it saw; the hub restarts on the same root (the store is the same file, so the same instance); a subscriber from that cursor is served from the store's own version: it hears one bus/resync naming the head when the store moved on while it was away, and the job is read at that version."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "s", "hub": "h"}
+{"do": "send", "conn": "s", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "jobs", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "s", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "s", "json": {"event": "bus/resync", "data": {"store": "jobs", "head": {"store": "jobs", "instance_id": "$capture:instance", "version": "$number"}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 10000}
+{"do": "expect", "conn": "s", "json": {"event": "bus/change", "data": {"store": "jobs", "instance_id": "$instance", "version": "$capture:seen", "delta": {"kind": "jobs", "ids": {"$contains": ["$job"]}}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/get", "params": {"id": "$job"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$job"}}, "within_ms": 10000}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "r", "hub": "h2"}
+{"do": "send", "conn": "r", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "jobs", "instance_id": "$instance", "version": "$seen"}]}}}
+{"do": "expect", "conn": "r", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "send", "conn": "r", "json": {"id": 2, "method": "bus/heads"}}
+{"do": "expect", "conn": "r", "json": {"id": 2, "result": {"heads": {"$contains": [{"store": "jobs", "instance_id": "$instance", "version": "$number"}]}}}}

@@ -1,0 +1,490 @@
+//! The hub's embedders and model installs: what `search/embedders` reports, the chain, and the model and engine
+//! downloads and imports (docs/develop/runtime.md, "Hrafn"). A second `impl Hub`: the state is [`Hub`]'s, in `methods`.
+
+use super::super::install::{By, ImportError, Install};
+use super::*;
+use hrafn_embed::cache::model_dir;
+use hrafn_embed::download_bytes;
+
+impl Hub {
+    pub(super) async fn embedders(&self, front: &Front) -> Result<w::EmbeddersAnswer, Error> {
+        let spec = default_model();
+        let search = self.search.get().ok_or_else(|| internal("search"))?;
+        // the install row's state: its files only checked for an installed one
+        let ready = search.builtin_ready().await.is_some();
+        let row = search.installs().row(spec.id).await;
+        let progress = saman::lock(&self.download)
+            .get(spec.id)
+            .copied()
+            .unwrap_or_default();
+        let (st, held, failed) = match &row {
+            _ if ready => ("ready", download_bytes(spec), None),
+            Some(Install::Installing {
+                by: By::Download, ..
+            }) => ("downloading", progress.have.min(progress.total), None),
+            Some(Install::Installing { by: By::Import, .. }) => ("importing", 0, None),
+            Some(r @ Install::Failed { .. }) => ("failed", 0, Some(r.text())),
+            Some(r @ Install::NotInstalled { .. }) => ("gone", 0, Some(r.text())),
+            Some(Install::Installed { .. }) | None => ("missing", 0, None),
+        };
+        let builtin = self.builtin().await;
+        let mut servers = Vec::new();
+        let mut preferred = None;
+        for s in self.servers(front) {
+            let url = front.gate.base_of(s.provider()).unwrap_or_default();
+            let family = crate::embed::answered_family(&url).await;
+            let id = if family.is_some() {
+                self.probed(&s).await
+            } else {
+                None
+            };
+            if let Some(i) = &id
+                && preferred.is_none()
+            {
+                preferred = Some(i.fp.hex());
+            }
+            servers.push(w::ServerInfo {
+                kind: s.kind().to_string(),
+                url,
+                fingerprint: id.as_ref().map(|i| i.fp.hex()),
+                label: id
+                    .as_ref()
+                    .map_or_else(|| s.provider().to_owned(), |i| i.label.clone()),
+                answering: family.is_some(),
+                family: family.map(str::to_string),
+            });
+        }
+        let builtin_id = super::super::builtin_identity(spec);
+        if preferred.is_none() && Self::builtin_on(front) && builtin.is_some() {
+            preferred = Some(builtin_id.fp.hex());
+        }
+        let facts = worker_status(builtin.as_deref());
+        Ok(w::EmbeddersAnswer {
+            builtin: w::BuiltinInfo {
+                model: spec.id.to_string(),
+                fingerprint: builtin_id.fp.hex(),
+                label: builtin_id.label,
+                state: st.to_string(),
+                bytes: download_bytes(spec),
+                downloaded: held,
+                error: failed,
+                device: facts.device,
+            },
+            servers,
+            prefer: preferred,
+            chain: self.chain_entries(),
+        })
+    }
+
+    /// The entity embedder's chain as its last step left it, each entry's state; a wait as wall-clock seconds.
+    fn chain_entries(&self) -> Vec<w::ChainEntry> {
+        let (now, wall) = (crate::clock::now(), crate::clock::wall());
+        let view = saman::lock(&self.embed.view);
+        view.iter()
+            .map(|(l, h)| {
+                let (state, until, why) = match h {
+                    crate::embed::Health::Answering => ("answering", None, None),
+                    crate::embed::Health::Down { until, why, .. } => (
+                        "backing-off",
+                        (wall + until.remaining(now))
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                            .map(|d| d.as_secs()),
+                        Some(why.clone()),
+                    ),
+                };
+                w::ChainEntry {
+                    model: l.model.clone(),
+                    label: l.label.clone(),
+                    state: state.to_owned(),
+                    until,
+                    why,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) async fn model_download(
+        &self,
+        front: &Front,
+        p: w::DownloadParams,
+    ) -> Result<w::Started, Error> {
+        let dirs = self.dirs()?;
+        if p.model.as_str() == hrafn_embed::default_gguf().id {
+            return self.engine_download(front, p).await;
+        }
+        let spec = super::super::model(p.model.as_str()).ok_or_else(|| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("no model {}", p.model.as_str()),
+                Some("model"),
+            )
+        })?;
+        let consent = super::super::Consent {
+            model: spec.id.to_string(),
+            bytes: p.consent.bytes,
+            at: clock::wall_secs(),
+        };
+        if p.consent.bytes != download_bytes(spec) {
+            let items: Vec<(String, u64)> = spec
+                .files
+                .iter()
+                .map(|f| (f.name.to_string(), f.bytes))
+                .collect();
+            let (_, text) =
+                super::super::engine_setup::consent_text(spec.id, p.consent.bytes, &items);
+            return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
+        }
+        let base = super::super::model_base(
+            front
+                .settings
+                .current()
+                .loaded
+                .values
+                .search_model_mirror
+                .as_deref(),
+        )
+        .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
+        let installs = self
+            .search
+            .get()
+            .ok_or_else(|| internal("search"))?
+            .installs()
+            .clone();
+        // one install of a model at a time: a second download while one runs joins it
+        if installs
+            .apply(spec.id, Event::Start(By::Download))
+            .await
+            .is_err()
+        {
+            return Ok(w::Started { started: false });
+        }
+        super::super::store_consent(&dirs.runtime, &consent).await;
+        let total = download_bytes(spec);
+        saman::lock(&self.download).insert(spec.id.to_owned(), Progress { have: 0, total });
+        let (progress_state, projects) = (self.download.clone(), self.projects.clone());
+        let front_weak = self.front.get().cloned();
+        let root = super::super::models_root(&dirs.env);
+        clock::spawn("search:download", async move {
+            let progress = {
+                let state = progress_state.clone();
+                move |have: u64, total: u64| {
+                    saman::lock(&state).insert(spec.id.to_owned(), Progress { have, total });
+                }
+            };
+            let result = download(spec, &root, &base, &consent, &progress).await;
+            let failed = result.as_ref().err().map(|e| format!("{e:?}"));
+            saman::lock(&progress_state).remove(spec.id);
+            annall::done(
+                installs
+                    .apply(spec.id, install_end(spec.revision, Vec::new(), failed))
+                    .await,
+                "search: install",
+            );
+            if result.is_ok() {
+                reopen(&projects, front_weak).await;
+            }
+        });
+        Ok(w::Started { started: true })
+    }
+
+    /// `search/model-download` of the engine's GGUF: the GGUF and this machine's engine asset under one consent, whose
+    /// bytes are their sum. The consent is stored first (the engine runs only with it), then both are fetched, the
+    /// GGUF from the model host (or the mirror), the asset from its pinned URL.
+    async fn engine_download(
+        &self,
+        front: &Front,
+        p: w::DownloadParams,
+    ) -> Result<w::Started, Error> {
+        let dirs = self.dirs()?;
+        let gguf = hrafn_embed::default_gguf();
+        // the assets the settings and this machine's GPUs name: the vendor's build per GPU (CUDA, ROCm, Metal, else Vulkan)
+        let settings = super::super::engine_setup::EngineSettings::from_values(
+            &front.settings.current().loaded.values,
+        );
+        let search = self.search.get().ok_or_else(|| internal("search"))?;
+        let machine = search.machine();
+        let installs = search.installs().clone();
+        let cache = paths::cache_dir(&dirs.env);
+        // the assets the install row names: what an earlier install holds (the download skips what it holds)
+        let held = match installs.row(gguf.id).await {
+            Some(Install::Installed { assets, .. }) => assets,
+            _ => Vec::new(),
+        };
+        let resolved = {
+            let (cache, st) = (cache.clone(), settings.clone());
+            clock::blocking(move || {
+                super::super::engine_setup::resolve(
+                    &cache,
+                    &machine,
+                    &super::super::engine_pick::Visible::from_env(),
+                    &st,
+                    false,
+                    &held,
+                )
+            })
+            .await
+            .map_err(internal)?
+        };
+        let assets: Vec<&'static hrafn_embed::EngineAsset> =
+            resolved.assets.iter().map(|s| s.asset).collect();
+        if assets.is_empty() {
+            return Err(error(
+                ErrorCode::NotAllowed,
+                format!(
+                    "no GPU engine to download for this machine (no usable GPU, or no build pinned for it). Options:\n  {}",
+                    super::super::engine_pick::no_gpu_options().join("\n  ")
+                ),
+                Some("model"),
+            ));
+        }
+        // the pinned models first (the embedder's GGUF, the reranker's), then this machine's engine assets
+        let pins = hrafn_embed::engine_pins();
+        let mut items: Vec<(String, u64)> =
+            pins.iter().map(|p| (p.id.to_string(), p.bytes)).collect();
+        for a in &assets {
+            items.push((a.id(), a.bytes));
+            if let Some(rt) = a.runtime {
+                items.push((rt.dir_name().to_string(), rt.bytes));
+            }
+        }
+        let (total, text) =
+            super::super::engine_setup::consent_text(gguf.id, p.consent.bytes, &items);
+        if p.consent.bytes != total {
+            return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
+        }
+        let base = super::super::model_base(
+            front
+                .settings
+                .current()
+                .loaded
+                .values
+                .search_model_mirror
+                .as_deref(),
+        )
+        .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
+        // one install of a model at a time: a second download while one runs joins it
+        if installs
+            .apply(gguf.id, Event::Start(By::Download))
+            .await
+            .is_err()
+        {
+            return Ok(w::Started { started: false });
+        }
+        saman::lock(&self.download).insert(gguf.id.to_owned(), Progress { have: 0, total });
+        let consent = super::super::Consent {
+            model: gguf.id.to_string(),
+            bytes: total,
+            at: clock::wall_secs(),
+        };
+        super::super::store_engine_consent(&dirs.runtime, &consent).await;
+        let (state, projects) = (self.download.clone(), self.projects.clone());
+        let front_weak = self.front.get().cloned();
+        let models = super::super::models_root(&dirs.env);
+        let engine_dirs: Vec<PathBuf> = assets
+            .iter()
+            .map(|a| super::super::engine_install::dir_for(&cache, a))
+            .collect();
+        clock::spawn("search:download", async move {
+            let held = |have: u64| {
+                saman::lock(&state).insert(gguf.id.to_owned(), Progress { have, total });
+            };
+            let mut result: Result<(), super::super::DownloadError> = Ok(());
+            let mut before: u64 = 0;
+            for pin in &pins {
+                if result.is_err() {
+                    break;
+                }
+                let at = before;
+                result =
+                    super::super::download_pin(pin, &models, &base, &|have| held(at + have)).await;
+                before += pin.bytes;
+            }
+            for (asset, dir) in assets.iter().zip(&engine_dirs) {
+                if result.is_err() {
+                    break;
+                }
+                let asset_consent = super::super::Consent {
+                    model: asset.id(),
+                    bytes: asset.total_bytes(),
+                    at: consent.at,
+                };
+                result = super::super::engine_install::install_with(
+                    asset,
+                    &asset_consent,
+                    dir,
+                    &|have| held(before + have),
+                )
+                .await
+                .map(|_| ());
+                before += asset.total_bytes();
+            }
+            let failed = result.as_ref().err().map(|e| format!("{e:?}"));
+            saman::lock(&state).remove(gguf.id);
+            let ids = assets.iter().map(|a| a.id()).collect();
+            annall::done(
+                installs
+                    .apply(gguf.id, install_end(gguf.sha256, ids, failed))
+                    .await,
+                "search: install",
+            );
+            if result.is_ok() {
+                reopen(&projects, front_weak).await;
+            }
+        });
+        Ok(w::Started { started: true })
+    }
+
+    /// `search/model-import`: a model's files from a folder on this machine (an air-gapped install), through the same
+    /// install transition as a download: the built-in model's files, or the engine's GGUF with this machine's engine
+    /// assets (their archives as the download names them). Every file's sum is checked first; it is linked on the same
+    /// filesystem, copied across. A missing or wrong file fails the import and names it; an import while an install of
+    /// the model runs is refused.
+    pub(super) async fn model_import(
+        &self,
+        front: &Front,
+        p: w::ModelImportParams,
+    ) -> Result<w::ModelImportAnswer, Error> {
+        let dirs = self.dirs()?;
+        let search = self.search.get().ok_or_else(|| internal("search"))?;
+        let installs = search.installs().clone();
+        let model = p.model.as_str().to_owned();
+        let from = PathBuf::from(p.from.as_str());
+        if !from.is_dir() {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                format!("{} is not a folder", from.display()),
+                Some("from"),
+            ));
+        }
+        let gguf = hrafn_embed::default_gguf();
+        let cache = paths::cache_dir(&dirs.env);
+        let engine = model == gguf.id;
+        let (spec, assets) = if engine {
+            let settings = super::super::engine_setup::EngineSettings::from_values(
+                &front.settings.current().loaded.values,
+            );
+            let machine = search.machine();
+            let c = cache.clone();
+            let resolved = clock::blocking(move || {
+                super::super::engine_setup::resolve(
+                    &c,
+                    &machine,
+                    &super::super::engine_pick::Visible::from_env(),
+                    &settings,
+                    false,
+                    &[],
+                )
+            })
+            .await
+            .map_err(internal)?;
+            let assets: Vec<&'static hrafn_embed::EngineAsset> =
+                resolved.assets.iter().map(|s| s.asset).collect();
+            if assets.is_empty() {
+                return Err(error(
+                    ErrorCode::NotAllowed,
+                    "no GPU engine for this machine (no usable GPU, or no build pinned for it)",
+                    Some("model"),
+                ));
+            }
+            (None, assets)
+        } else {
+            let spec = super::super::model(&model).ok_or_else(|| {
+                error(
+                    ErrorCode::InvalidParams,
+                    format!("no model {model}"),
+                    Some("model"),
+                )
+            })?;
+            (Some(spec), Vec::new())
+        };
+        installs
+            .apply(&model, Event::Start(By::Import))
+            .await
+            .map_err(|r| install_refused(&model, r))?;
+        let models = super::super::models_root(&dirs.env);
+        let placed: Result<(String, Vec<String>), ImportError> = match spec {
+            Some(spec) => {
+                let (from, dir) = (from.clone(), model_dir(&models, spec));
+                clock::blocking(move || {
+                    for f in spec.files {
+                        super::super::install::place(&from, &dir, f)?;
+                    }
+                    Ok((spec.revision.to_owned(), Vec::new()))
+                })
+                .await
+                .unwrap_or_else(|e| Err(ImportError::Io(e.to_string())))
+            }
+            None => {
+                let (f, dir) = (from.clone(), models.join(gguf.id));
+                let mut got = clock::blocking(move || {
+                    super::super::install::place(&f, &dir, &gguf.model_file()).map(|_| ())
+                })
+                .await
+                .unwrap_or_else(|e| Err(ImportError::Io(e.to_string())));
+                for a in &assets {
+                    if got.is_err() {
+                        break;
+                    }
+                    let dir = super::super::engine_install::dir_for(&cache, a);
+                    got = super::super::engine_install::import(a, &from, &dir)
+                        .await
+                        .map(|_| ());
+                }
+                got.map(|()| {
+                    (
+                        gguf.sha256.to_owned(),
+                        assets.iter().map(|a| a.id()).collect(),
+                    )
+                })
+            }
+        };
+        let (sha, ids) = match placed {
+            Ok(done) => done,
+            Err(e) => {
+                annall::done(
+                    installs
+                        .apply(
+                            &model,
+                            Event::Fail {
+                                detail: e.to_string(),
+                            },
+                        )
+                        .await,
+                    "search: install",
+                );
+                return Err(error(
+                    ErrorCode::InvalidParams,
+                    format!("{model} was not imported: {e}"),
+                    Some("from"),
+                ));
+            }
+        };
+        if engine {
+            // the import is the user's act: the engine may run, as after a consented download
+            let bytes = gguf.bytes + assets.iter().map(|a| a.total_bytes()).sum::<u64>();
+            let consent = super::super::Consent {
+                model: gguf.id.to_string(),
+                bytes,
+                at: clock::wall_secs(),
+            };
+            super::super::store_engine_consent(&dirs.runtime, &consent).await;
+        }
+        installs
+            .apply(
+                &model,
+                Event::Done {
+                    sha: sha.clone(),
+                    assets: ids.clone(),
+                },
+            )
+            .await
+            .map_err(|r| internal(format!("{model}: {r}")))?;
+        reopen(&self.projects, self.front.get().cloned()).await;
+        Ok(w::ModelImportAnswer {
+            model,
+            sha,
+            assets: ids,
+        })
+    }
+}

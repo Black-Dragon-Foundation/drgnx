@@ -8,7 +8,16 @@ version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "59317f77929f0e679d39364702289274de2f0f0b22cbf50b2b8cff2169a0b27a"
 dependencies = [
- "gimli",
+ "gimli 0.33.0",
+]
+
+[[package]]
+name = "addr2line"
+version = "0.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4"
+dependencies = [
+ "gimli 0.34.0",
 ]
 
 [[package]]
@@ -80,10 +89,15 @@ dependencies = [
 name = "annall"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "hulda",
  "libc",
  "raun",
+ "saman",
+ "skuld",
  "stig",
+ "stund",
+ "tempfile",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -123,7 +137,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73cd58deff2140a0a8eae87e417bd01db68a33e148aa93d1e8cd837e55e312b6"
 dependencies = [
- "object",
+ "object 0.39.1",
 ]
 
 [[package]]
@@ -404,6 +418,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "backtrace"
+version = "0.3.77"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42f4220217f3288537b83684130f42fad43320b1c3b805f1910d683d52ded24f"
+dependencies = [
+ "addr2line 0.27.1",
+ "cfg-if",
+ "libc",
+ "miniz_oxide 0.9.1",
+ "object 0.40.0",
+ "rustc-demangle",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "base64"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -588,6 +617,40 @@ dependencies = [
  "inventory",
  "serde_json",
  "villa",
+]
+
+[[package]]
+name = "bok"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "base64 0.23.1",
+ "bytes",
+ "draugr",
+ "eitri",
+ "eykt",
+ "getrandom 0.4.3",
+ "hmac",
+ "hrafn",
+ "kall",
+ "las",
+ "libc",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skuld",
+ "stig",
+ "stofn",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "villa",
+ "vitni",
+ "zeromq",
 ]
 
 [[package]]
@@ -979,27 +1042,27 @@ dependencies = [
 
 [[package]]
 name = "cranelift-assembler-x64"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da23f7367f4f5d003249eb1067760b3e6f5df82ad61829d40db22fdf8d41fd22"
+checksum = "a100468bf63351648fa50f27ecdc8cf361680bc707bab14cdaf168f8fca62048"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
 
 [[package]]
 name = "cranelift-assembler-x64-meta"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8dbd10a21204ce6ae3786f8369860ec4e10a24913e987d5abe4c3cc0c7195d6"
+checksum = "7b69c441ed6d52e123f6ecb3d0347c6fdf290333f82ee55d153419f250e99f94"
 dependencies = [
  "cranelift-srcgen",
 ]
 
 [[package]]
 name = "cranelift-bforest"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4439be9aa2867bcef9effa83a265f550763a37b2cf4ad560c7bc41cbda947a48"
+checksum = "623f68af32e80294d3b979a94c06d56124891cb6d1fe9a125535cdc5d618505a"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -1007,9 +1070,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-bitset"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9913a7776903ccf6a3172633f59a0d6da2b428ec631c4b999a4b7401efdca1a7"
+checksum = "9787d9909b83e3285efd86d3bed3957ea93d8f5a6aedb0598fb474ea019ec187"
 dependencies = [
  "serde",
  "serde_derive",
@@ -1018,9 +1081,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffc88c2b684ca7df2ed79fa42b38a983e4d3632ee9d57bc2a389f69fc7ff9348"
+checksum = "d88b15d1e66baf56ca818720083a0a2da977bd5f64753e230baf75b445e9198d"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -1031,7 +1094,7 @@ dependencies = [
  "cranelift-control",
  "cranelift-entity",
  "cranelift-isle",
- "gimli",
+ "gimli 0.33.0",
  "hashbrown 0.17.1",
  "libm",
  "log",
@@ -1049,9 +1112,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-meta"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df667a6e48506af68c087cebee157bfe69e04d78df83e243025ce6473a538fcd"
+checksum = "f7d6ac2b767fac71add05f2f83d40529e41aa547c2e0d50b5baeaeb048cb5d71"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -1062,24 +1125,24 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-shared"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed3fdd2cd7bcd83a9263a978ea1d66477742a1a92095fa08f8752cb9a79ece11"
+checksum = "6e240be46447cdb2fd4352df46285409e7dcf01d6275573d5d3d66f496d8beaa"
 
 [[package]]
 name = "cranelift-control"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e1ecc088bd88f5a271f55b1544a8ec60b9d7373f61efe267d54bd2481adf5a3"
+checksum = "d2a44569a8462b4e153652bc84c5431e38ad7a3294adf1ada4faebc10a371174"
 dependencies = [
  "arbitrary",
 ]
 
 [[package]]
 name = "cranelift-entity"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e9e591820d13f0671f879602ff29b241ea8b1dd54a386acbcbf4c3787f41af0"
+checksum = "d76fca35f3d807525c4fbd84907641d20a148f4b4b498b25716feb2500aa8088"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -1089,9 +1152,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-frontend"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b00cf9b20096b09b3499d19f82cca658c13c6988ecbc54881caf12a2f01b2f8c"
+checksum = "85008f31bc7451eff816da043172858760b028bcb395b821a435284b395a1882"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.1",
@@ -1102,15 +1165,15 @@ dependencies = [
 
 [[package]]
 name = "cranelift-isle"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c9fc3f2d35b0b5879107b4c83246e3dfb93bf678e0c68f74f7bd9b7001f7a06"
+checksum = "0b656e66f121bf33cc58adf734b681de36af65cb334cfec26fe2674d1e8f56cc"
 
 [[package]]
 name = "cranelift-native"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c41c07ce15db19296c5ee3bed3019ec95bf2d773fbb28e73bdcb7fbc6ef9196"
+checksum = "5f7365bbcb8a5bc1682cbc98d09405f6f4d3839ef9855201d65842baa2801574"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -1119,9 +1182,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-srcgen"
-version = "0.135.10"
+version = "0.135.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ed086d4ea76eb20e03b689abcc9a34bacaec54b1fc3e04269004acbed4587f0"
+checksum = "f3bf17ca9970796968718fdfc1285ac5ac21e2973e69a494ffb3ddac92263016"
 
 [[package]]
 name = "crc32fast"
@@ -1530,17 +1593,24 @@ dependencies = [
 name = "domr"
 version = "0.1.0"
 dependencies = [
+ "annall",
+ "eitri",
  "getrandom 0.4.3",
  "hlaup",
  "hmac",
  "libc",
  "rcgen",
  "runstav",
- "rusqlite",
  "rustls",
+ "saman",
  "serde_json",
  "sha2 0.11.1",
+ "stig",
+ "stofn",
+ "stund",
  "tempfile",
+ "urdr",
+ "villa",
 ]
 
 [[package]]
@@ -1570,19 +1640,6 @@ name = "drgnx"
 version = "0.1.0"
 dependencies = [
  "annall",
- "eitri",
- "glitnir",
- "kvardi",
- "mot",
- "raun",
- "saman",
- "serde_json",
- "skel",
- "stig",
- "stund",
- "tempfile",
- "tracing",
- "vag",
  "villa",
 ]
 
@@ -1591,6 +1648,36 @@ name = "drm-fourcc"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0aafbcdb8afc29c1a7ee5fbe53b5d62f4565b35a042a662ca9fecd0b54dae6f4"
+
+[[package]]
+name = "dromi"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "eykt",
+ "gleipnir",
+ "hattr",
+ "huginn",
+ "kanna",
+ "las",
+ "libc",
+ "minni",
+ "norn",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "spegill",
+ "stig",
+ "stofn",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "villa",
+]
 
 [[package]]
 name = "dunce"
@@ -1619,6 +1706,50 @@ name = "dyn-stack-macros"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
+
+[[package]]
+name = "einherjar"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "dromi",
+ "eitri",
+ "eykt",
+ "fylgja",
+ "gleipnir",
+ "hattr",
+ "hermod",
+ "kall",
+ "kanna",
+ "las",
+ "leidangr",
+ "mimir",
+ "norn",
+ "rodd",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "similar",
+ "skuld",
+ "spegill",
+ "starf",
+ "stig",
+ "stjorn",
+ "stofn",
+ "straumr",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "verdandi",
+ "villa",
+ "vitni",
+]
 
 [[package]]
 name = "either"
@@ -1670,6 +1801,15 @@ dependencies = [
  "rustversion",
  "scopeguard",
  "simdutf8",
+]
+
+[[package]]
+name = "encoding_rs_io"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fba3fe847045ecff794b9c138293a80db914678c453ad63fbf0c6a9eb6e00b22"
+dependencies = [
+ "encoding_rs",
 ]
 
 [[package]]
@@ -1769,6 +1909,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "eykt"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "eitri",
+ "gleipnir",
+ "libc",
+ "norn",
+ "rustix",
+ "saman",
+ "skuld",
+ "stofn",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
 ]
 
 [[package]]
@@ -2078,6 +2239,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "fylgja"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "dromi",
+ "eitri",
+ "eykt",
+ "hattr",
+ "hermod",
+ "huginn",
+ "inventory",
+ "las",
+ "minni",
+ "norn",
+ "runstav",
+ "rusqlite",
+ "saman",
+ "serde",
+ "serde_json",
+ "skuld",
+ "stofn",
+ "tempfile",
+ "tracing",
+ "urdr",
+ "villa",
+]
+
+[[package]]
 name = "gemm"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2307,6 +2496,12 @@ dependencies = [
  "indexmap 2.14.2",
  "stable_deref_trait",
 ]
+
+[[package]]
+name = "gimli"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
 name = "gix"
@@ -3140,6 +3335,7 @@ dependencies = [
  "png 0.18.1",
  "saman",
  "sja",
+ "smidja",
  "stund",
  "villa",
 ]
@@ -3188,6 +3384,43 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "grep-matcher"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9417543f4870fc8f1c8e1af870afae2431007626d9e703fce6471c468d33847"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "grep-regex"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ce0c256c3ad82bcc07b812c15a45ec1d398122e8e15124f96695234db7112ef"
+dependencies = [
+ "bstr",
+ "grep-matcher",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "grep-searcher"
+version = "0.1.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72348823a0eafc4bc2e9051064f28b5b42cc100b571b3a35d67918d711efcbc6"
+dependencies = [
+ "bstr",
+ "encoding_rs",
+ "encoding_rs_io",
+ "grep-matcher",
+ "log",
+ "memchr",
+ "memmap2",
 ]
 
 [[package]]
@@ -3257,6 +3490,36 @@ dependencies = [
  "foldhash",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "hattr"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "eitri",
+ "eykt",
+ "hrafn",
+ "norn",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2 0.11.1",
+ "skipan",
+ "sleipnir",
+ "stig",
+ "stofn",
+ "straumr",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+ "vitni",
 ]
 
 [[package]]
@@ -3383,19 +3646,27 @@ dependencies = [
  "draugr",
  "eitri",
  "gix",
+ "grep-matcher",
+ "grep-regex",
+ "grep-searcher",
  "hlaup",
  "inotify",
+ "inventory",
  "libc",
  "notify",
+ "proptest",
  "regex",
+ "regex-syntax",
  "rusqlite",
  "saman",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "skald",
  "skuld",
  "stig",
+ "straumr",
  "stund",
  "tempfile",
  "tokio",
@@ -4030,6 +4301,65 @@ dependencies = [
 ]
 
 [[package]]
+name = "kall"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "eykt",
+ "norn",
+ "pulldown-cmark",
+ "runstav",
+ "saman",
+ "serde",
+ "serde_json",
+ "skuld",
+ "stofn",
+ "tokio",
+ "tracing",
+ "villa",
+]
+
+[[package]]
+name = "kanna"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "bifrost",
+ "bytes",
+ "eitri",
+ "eykt",
+ "fastwebsockets",
+ "gleipnir",
+ "hattr",
+ "heimdall",
+ "hlaup",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "lexopt",
+ "libc",
+ "mimir",
+ "notify",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skuld",
+ "stig",
+ "stofn",
+ "stund",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "villa",
+ "zip",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4080,6 +4410,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "las"
+version = "0.1.0"
+dependencies = [
+ "brokkr",
+ "eitri",
+ "eykt",
+ "gleipnir",
+ "hattr",
+ "hermod",
+ "norn",
+ "runstav",
+ "serde_json",
+ "sha2 0.11.1",
+ "sleipnir",
+ "stig",
+ "stofn",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4096,6 +4447,59 @@ name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
+
+[[package]]
+name = "leidangr"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "aws-credential-types",
+ "aws-sigv4",
+ "bifrost",
+ "bytes",
+ "draugr",
+ "dromi",
+ "eitri",
+ "eykt",
+ "ferja",
+ "forseti",
+ "gleipnir",
+ "hattr",
+ "hlaup",
+ "http",
+ "http-body-util",
+ "kall",
+ "kanna",
+ "las",
+ "libc",
+ "mimir",
+ "norn",
+ "openssh",
+ "proptest",
+ "quick-xml 0.42.0",
+ "ring",
+ "runstav",
+ "rustix",
+ "saman",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skuld",
+ "sleipnir",
+ "stig",
+ "stofn",
+ "straumr",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+ "vitni",
+ "vordr",
+ "zeroize",
+]
 
 [[package]]
 name = "lexopt"
@@ -4594,6 +4998,58 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "muninn"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "base64 0.23.1",
+ "bifrost",
+ "bytes",
+ "draugr",
+ "dromi",
+ "eitri",
+ "eykt",
+ "gleipnir",
+ "hattr",
+ "hrafn",
+ "hrafn-embed",
+ "http",
+ "http-body-util",
+ "huginn",
+ "hyper",
+ "hyper-util",
+ "inventory",
+ "lexopt",
+ "libc",
+ "norn",
+ "rcgen",
+ "ring",
+ "runstav",
+ "rusqlite",
+ "rustix",
+ "rustls",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skald",
+ "skuld",
+ "stig",
+ "stofn",
+ "straumr",
+ "stund",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "urdr",
+ "verdandi",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "naga"
 version = "30.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4683,13 +5139,14 @@ dependencies = [
  "draugr",
  "eitri",
  "hlaup",
- "huginn",
  "insta",
+ "inventory",
  "mimir",
  "proptest",
  "ratatoskr",
  "regex",
  "runstav",
+ "saga",
  "saman",
  "schemars 1.2.3",
  "serde",
@@ -5027,6 +5484,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "object"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "oid-registry"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5286,9 +5752,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pixman"
@@ -5517,9 +5983,9 @@ dependencies = [
 
 [[package]]
 name = "pulley-interpreter"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f153f8d747fe1a04a7323d84963bd99a609f41391357da9d35f1965fb2c58b7"
+checksum = "d1510b66d7a8c8bd9f906bea02fcc90c2ca72e34c9620ae23180d55037c2f833"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -5529,9 +5995,9 @@ dependencies = [
 
 [[package]]
 name = "pulley-macros"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90dd329c9c89b9d4cea5803db3399f34f122e93d43549058caf46f5a7d4406ec"
+checksum = "05d8e379d86b1edcfbad8cc4cbde6cd24c23e687bbc2ca9f5550b2135b43d434"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5762,26 +6228,28 @@ name = "ratatoskr"
 version = "0.1.0"
 dependencies = [
  "annall",
- "aws-credential-types",
- "aws-sigv4",
  "base64 0.23.1",
  "bifrost",
+ "bok",
  "brokkr",
  "bytes",
  "draugr",
+ "dromi",
+ "einherjar",
  "eitri",
+ "eykt",
  "fastwebsockets",
- "ferja",
  "flate2",
  "forseti",
+ "fylgja",
  "getrandom 0.4.3",
  "gix-ignore",
  "gleipnir",
  "glugg",
+ "hattr",
  "heimdall",
  "hermod",
  "hlaup",
- "hmac",
  "hrafn",
  "hrafn-embed",
  "http",
@@ -5790,15 +6258,18 @@ dependencies = [
  "hulda",
  "hyper",
  "hyper-util",
- "jsonc-parser",
+ "kall",
+ "kanna",
+ "las",
+ "leidangr",
  "lexopt",
  "libc",
  "memchr",
  "mimir",
  "minni",
+ "muninn",
  "norn",
  "notify",
- "openssh",
  "proptest",
  "pulldown-cmark",
  "quick-xml 0.42.0",
@@ -5812,10 +6283,10 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-platform-verifier",
+ "safn",
  "saga",
  "saman",
  "secrecy",
- "security-framework",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -5823,10 +6294,16 @@ dependencies = [
  "similar",
  "skald",
  "skuld",
+ "skyggna",
  "sleipnir",
+ "spegill",
+ "spurn",
+ "starf",
  "stig",
+ "stjorn",
+ "stofn",
+ "straumr",
  "stund",
- "subtle",
  "tar",
  "tempfile",
  "tokio",
@@ -5841,14 +6318,10 @@ dependencies = [
  "vegvisir",
  "verdandi",
  "villa",
+ "vitni",
  "vor",
  "vordr",
- "xxhash-rust",
- "zbus",
- "zeroize",
- "zeromq",
  "zip",
- "zstd",
 ]
 
 [[package]]
@@ -6130,13 +6603,18 @@ dependencies = [
 name = "rodd"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "read-fonts",
+ "saman",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "skrifa",
+ "stofn",
+ "stund",
  "unicode-segmentation",
  "unicode-width",
+ "villa",
 ]
 
 [[package]]
@@ -6166,8 +6644,11 @@ dependencies = [
  "sha2 0.11.1",
  "skuld",
  "stig",
+ "straumr",
+ "stund",
  "subtle",
  "tempfile",
+ "tidindi",
  "tokio-util",
  "villa",
  "zeroize",
@@ -6390,6 +6871,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "safn"
+version = "0.1.0"
+dependencies = [
+ "huginn",
+ "runstav",
+ "serde",
+ "serde_json",
+ "skald",
+ "skuld",
+ "villa",
+]
+
+[[package]]
 name = "saga"
 version = "0.1.0"
 dependencies = [
@@ -6403,12 +6897,11 @@ dependencies = [
 name = "saman"
 version = "0.1.0"
 dependencies = [
- "rustix",
+ "annall",
  "stund",
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-subscriber",
  "villa",
 ]
 
@@ -6901,6 +7394,7 @@ dependencies = [
  "huginn",
  "libloading",
  "regex",
+ "saman",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -6947,11 +7441,11 @@ name = "skipan"
 version = "0.1.0"
 dependencies = [
  "eitri",
- "huginn",
  "mot",
  "raun",
  "saman",
  "serde_json",
+ "toml_edit",
  "villa",
 ]
 
@@ -6983,6 +7477,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "skyggna"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "dromi",
+ "eitri",
+ "eykt",
+ "flate2",
+ "gleipnir",
+ "hrafn",
+ "huginn",
+ "jsonc-parser",
+ "kall",
+ "kanna",
+ "las",
+ "libc",
+ "regex",
+ "ring",
+ "rodd",
+ "runstav",
+ "rustix",
+ "saman",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skald",
+ "skuld",
+ "stig",
+ "stofn",
+ "stund",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tree-sitter",
+ "villa",
+ "vor",
+ "xxhash-rust",
+ "zbus",
+ "zeroize",
+ "zip",
+ "zstd",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6993,6 +7534,7 @@ name = "sleipnir"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "bifrost",
  "draugr",
  "eitri",
  "ferja",
@@ -7000,7 +7542,10 @@ dependencies = [
  "gleipnir",
  "hlaup",
  "libc",
+ "libloading",
  "proptest",
+ "quick-xml 0.42.0",
+ "regex",
  "rustix",
  "saman",
  "secrecy",
@@ -7090,6 +7635,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "spegill"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "bifrost",
+ "draugr",
+ "eitri",
+ "eykt",
+ "hattr",
+ "hermod",
+ "http",
+ "mimir",
+ "runstav",
+ "saman",
+ "serde_json",
+ "stofn",
+ "stund",
+ "tracing",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7171,6 +7739,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "starf"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "eitri",
+ "eykt",
+ "gleipnir",
+ "hattr",
+ "kall",
+ "leidangr",
+ "muninn",
+ "norn",
+ "proptest",
+ "runstav",
+ "rusqlite",
+ "saga",
+ "saman",
+ "serde_json",
+ "sha2 0.11.1",
+ "similar",
+ "skuld",
+ "stig",
+ "stjorn",
+ "stofn",
+ "straumr",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "vegvisir",
+ "verdandi",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7183,6 +7788,99 @@ dependencies = [
  "rustix",
  "tempfile",
  "villa",
+]
+
+[[package]]
+name = "stjorn"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "brokkr",
+ "bytes",
+ "dromi",
+ "eitri",
+ "eykt",
+ "forseti",
+ "gix-ignore",
+ "gleipnir",
+ "hattr",
+ "hrafn",
+ "http",
+ "http-body-util",
+ "huginn",
+ "hyper",
+ "hyper-util",
+ "kall",
+ "kanna",
+ "las",
+ "leidangr",
+ "libc",
+ "mimir",
+ "norn",
+ "rcgen",
+ "regex",
+ "ring",
+ "runstav",
+ "rustix",
+ "rustls",
+ "rustls-platform-verifier",
+ "saga",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "skuld",
+ "sleipnir",
+ "spegill",
+ "stig",
+ "stofn",
+ "straumr",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "toml_edit",
+ "tracing",
+ "urdr",
+ "verdandi",
+ "villa",
+ "vitni",
+ "vordr",
+]
+
+[[package]]
+name = "stofn"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "flate2",
+ "libc",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "skuld",
+ "stig",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "villa",
+ "zip",
+]
+
+[[package]]
+name = "straumr"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "saman",
+ "schemars 1.2.3",
+ "serde",
+ "tokio",
 ]
 
 [[package]]
@@ -7231,6 +7929,7 @@ dependencies = [
 name = "stund"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "skuld",
  "stund",
  "tokio",
@@ -7450,6 +8149,9 @@ version = "0.1.0"
 dependencies = [
  "rodd",
  "saman",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
  "villa",
 ]
 
@@ -7564,6 +8266,7 @@ version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
+ "backtrace",
  "bytes",
  "libc",
  "mio",
@@ -8029,11 +8732,14 @@ dependencies = [
  "annall",
  "draugr",
  "eitri",
+ "inventory",
+ "proptest",
  "rusqlite",
  "saman",
  "serde",
  "serde_json",
  "skuld",
+ "straumr",
  "stund",
  "tempfile",
  "tokio",
@@ -8116,8 +8822,11 @@ dependencies = [
 name = "vag"
 version = "0.1.0"
 dependencies = [
+ "eitri",
+ "saman",
  "serde",
  "serde_json",
+ "stund",
 ]
 
 [[package]]
@@ -8152,11 +8861,17 @@ dependencies = [
 name = "verdandi"
 version = "0.1.0"
 dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "inventory",
  "loro",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "straumr",
+ "stund",
  "tempfile",
  "urdr",
 ]
@@ -8170,6 +8885,28 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "villa"
 version = "0.1.0"
+
+[[package]]
+name = "vitni"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "eitri",
+ "eykt",
+ "inventory",
+ "mimir",
+ "norn",
+ "runstav",
+ "saman",
+ "skuld",
+ "stofn",
+ "straumr",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+]
 
 [[package]]
 name = "vor"
@@ -8190,9 +8927,14 @@ dependencies = [
 name = "vordr"
 version = "0.1.0"
 dependencies = [
+ "eitri",
+ "forseti",
+ "saga",
  "serde",
  "serde_json",
  "skuld",
+ "stund",
+ "toml_edit",
  "villa",
 ]
 
@@ -8359,11 +9101,11 @@ dependencies = [
 
 [[package]]
 name = "wasmtime"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f47e5ae0d077a8415d626b028a1701fd4d4b3ed4d57e21a0b5daefe99ae81f1"
+checksum = "3059629769d95e301589c3211149aa64f76e5792556e0b6dad5d45c9c62cb1d8"
 dependencies = [
- "addr2line",
+ "addr2line 0.26.1",
  "async-trait",
  "bitflags 2.13.2",
  "bumpalo",
@@ -8374,7 +9116,7 @@ dependencies = [
  "log",
  "mach2",
  "memfd",
- "object",
+ "object 0.39.1",
  "once_cell",
  "postcard",
  "pulley-interpreter",
@@ -8400,20 +9142,20 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-environ"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "956c03e93a68f39d8fb93b5b72885e327b38249272b14cac7a968804f5bad49f"
+checksum = "f25844ee95522f697b1fa2c5ed6c4fd6962e35388de10c1267b29967a9b0f46e"
 dependencies = [
  "anyhow",
  "cpp_demangle",
  "cranelift-bforest",
  "cranelift-bitset",
  "cranelift-entity",
- "gimli",
+ "gimli 0.33.0",
  "hashbrown 0.17.1",
  "indexmap 2.14.2",
  "log",
- "object",
+ "object 0.39.1",
  "postcard",
  "rustc-demangle",
  "semver",
@@ -8431,9 +9173,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-macro"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8009a83c6e6f98392e288d5c4a45f85a71076f6ba34af70e3f23d79f2133c047"
+checksum = "9def04a9272e11a13f4dd579d784d681470f84739cb8b778d130eba5dd6efcba"
 dependencies = [
  "anyhow",
  "proc-macro2",
@@ -8446,15 +9188,15 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-util"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59133f8e0df9cb35ed819c3aad45ca3c5984267ec0a38e9c463d2bfadea01988"
+checksum = "357ba204c96ff48acd8597d18dad31aba5a5f5f438838d6df81aa74b6cbf4791"
 
 [[package]]
 name = "wasmtime-internal-core"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1463b7c70e14ab1db19709f29f298affc1f0ea50ea59b519d8aec8a6f5a56453"
+checksum = "5f3e8ce1ba03e2bb9514396f51c5379f01d3c8713664b3dc90f5484ed8c62eaf"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -8463,19 +9205,19 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-cranelift"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a70ad5c0cf92e3b3f0dc2d15d140b83083170fa31fae5dcdd836cabf66873cb"
+checksum = "32ed8e8f8dc058693c6257e732544a64038d329c2c14e433a9560fa1f20ea6b5"
 dependencies = [
  "cranelift-codegen",
  "cranelift-control",
  "cranelift-entity",
  "cranelift-frontend",
  "cranelift-native",
- "gimli",
+ "gimli 0.33.0",
  "itertools 0.14.0",
  "log",
- "object",
+ "object 0.39.1",
  "pulley-interpreter",
  "smallvec",
  "target-lexicon",
@@ -8489,9 +9231,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-fiber"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cce8b2932cdefb95f711d05e11e5959efad509481f3987917a5ab9b12e784291"
+checksum = "f4b74a1f1a89f159db012ba8453e0b542444bd49b7c2d9a419fd2d6c552d0fce"
 dependencies = [
  "cc",
  "libc",
@@ -8503,9 +9245,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-debug"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e380afb5a32fdb509c2eecd8ab55e8203db6487770738ef96c216fef5ff76aa"
+checksum = "5ee2ad6f8cadcac1f8478099aef284afdbb089d1bc4b3e0c64e7270a47d33d8a"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -8513,9 +9255,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e944d8cec74d9e20db5a874cbc82e1174bf78d1dc092dbf6d79048ff41abfdf"
+checksum = "435d8bd2dea07593271c9869b5e968be7a1afbe936b20447061d3f7262e1032f"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -8524,21 +9266,21 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-unwinder"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ef8cc822d036e5366d9e458cc918f75e08d2faa24115c75ac5f791b45f1c36d"
+checksum = "7d324ca6683cfc1c92638f8a4431324173c19d0571f78c76be35987a0531b798"
 dependencies = [
  "cranelift-codegen",
  "log",
- "object",
+ "object 0.39.1",
  "wasmtime-environ",
 ]
 
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb0a732411dc5a84d071df6f8d773cb84338e4c4cb2dbd21bcc4ccd70754df30"
+checksum = "f27097b3202522e4690c4c5cbc538d28aab6dd4ab7a6121da95144d8d14e3d14"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8547,9 +9289,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-wit-bindgen"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5bc8a4ec2e822054d35c7e5ec800c4a33a3d4199a682a5114ce71e6f63e0de45"
+checksum = "f8791ea51c28020e9379ddafe35d694a419a8af137eb7c9c097770275fcb25f5"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -8561,9 +9303,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-wasi"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f08840e7ecdccdb5c457a017db8f2baa2961bc5d0d25827a955e4398b6275cb"
+checksum = "2490a6df8e530318767aedde70146540080c1b8ec2f57dfb412f8f41669d10fb"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -8585,9 +9327,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-wasi-io"
-version = "48.0.10"
+version = "48.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8db4f10bd916a18bbfe45a51d2cd5794017d0ffb1b93616167694665c72f7202"
+checksum = "7bc5332e7c0d23b645c5d263045aead826f4adf37a057caceb42a68672b64705"
 dependencies = [
  "async-trait",
  "bytes",
@@ -9302,13 +10044,19 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "annall",
+ "eitri",
  "proc-macro2",
  "serde",
  "serde_json",
+ "stig",
+ "stofn",
+ "stund",
  "syn 2.0.119",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "vag",
+ "villa",
  "wit-parser",
 ]
 

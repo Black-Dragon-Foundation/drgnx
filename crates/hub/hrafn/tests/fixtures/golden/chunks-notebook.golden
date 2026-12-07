@@ -1,6 +1,7 @@
 chunk 1 22 2 3 None true 0cc56f8d3af9a9d852fdf334074e61b762986bd10e7eb59de62137f8c9adf35d
 chunk 24 150 5 11 Some("add") true 7fcd0f21b804b8206505f10d6b7dc20f728fe216d22d2bd8330b9a638994acd2
 chunk 152 182 13 14 None true 4b0c756eddb4eb1757b3bd6695fb96da8c2087a6aa319584c46e53e240794c4b
+symbol Adding heading 1 22 0 heading None
 symbol add function 24 85 1 function_definition Some("The sum of A and B.")
 symbol Cache class 87 150 1 class_definition None
 symbol get method 104 150 1 class_definition None

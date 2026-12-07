@@ -69,6 +69,10 @@ pub fn out(dir: &Path, args: &[&str]) -> draugr::Output {
 /// `git -C DIR ARGS`, which must succeed: its stdout, trimmed.
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let o = out(dir, args);
-    assert!(o.status.success(), "git {args:?}: {}", o.stderr.trim());
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        o.stderr_text().trim()
+    );
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }

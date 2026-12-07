@@ -28,7 +28,7 @@ pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
 
 #[derive(Deserialize, JsonSchema)]
 struct GraphReadArgs {
-    /// neighbors, path, history or who_touched
+    /// neighbors, path, history, who_touched or overlap
     op: String,
     /// neighbors, history: the entity's id
     id: Option<String>,
@@ -40,15 +40,15 @@ struct GraphReadArgs {
     depth: Option<i64>,
     /// neighbors, path: the graph at this tx
     as_of: Option<i64>,
-    /// path: from
+    /// path: from; overlap: one side (plan:…, lane:… or branch:NAME)
     start: Option<String>,
-    /// path: to
+    /// path: to; overlap: the other side
     end: Option<String>,
     /// path: max links (1-6, default 3)
     max_depth: Option<i64>,
     /// history, who_touched: changes from this tx on
     since: Option<i64>,
-    /// who_touched: the file's path
+    /// who_touched: the file's path; overlap: a branch side's repository
     path: Option<String>,
 }
 
@@ -81,6 +81,38 @@ fn entity_n(look: &Look<'_>, id: &str) -> Result<i64, CoordError> {
         .ok_or_else(|| CoordError::Refused(format!("no such entity: {id}")))
 }
 
+/// The runners scope of `graph_read` (Task 39): an id `runners:` is the whole resource graph, `runners:NODE` the
+/// subgraph around NODE. Anything else is the work graph's (none).
+fn runners_target(id: &str) -> Option<Option<String>> {
+    let rest = id.strip_prefix("runners:")?;
+    Some((!rest.is_empty()).then(|| rest.to_string()))
+}
+
+/// The resource graph as a walk's answer: its nodes (`id`, `kind`) and links (`src`, `kind` the edge, `dst`).
+async fn runners_answer(coord: &Coord, around: Option<String>) -> Result<Answer, String> {
+    let g = coord.hub().runners_graph(around).await?;
+    let nodes = g["nodes"].as_array().cloned().unwrap_or_default();
+    let links: Vec<Value> = g["edges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| json!({"src": e["from"], "kind": e["rel"], "dst": e["to"], "note": e["note"]}))
+        .collect();
+    let ids: Vec<String> = nodes
+        .iter()
+        .filter_map(|n| n["id"].as_str().map(str::to_owned))
+        .collect();
+    Ok(Answer {
+        text: format!(
+            "{} nodes, {} links of the runners' resource graph (rows in the structured result)",
+            nodes.len(),
+            links.len()
+        ),
+        structured: json!({"nodes": nodes, "links": links, "truncated": null, "hidden": 0}),
+        links: ids,
+    })
+}
+
 fn walk_text(e: WalkError) -> String {
     match e {
         WalkError::Refused(t) => t,
@@ -94,6 +126,10 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
     match a.op.as_str() {
         "neighbors" => {
             let id = need(a.id, "id", "neighbors")?;
+            // `runners:` is the resource graph (jobs, runners, caches, leases, evictions), not the work graph
+            if let Some(around) = runners_target(&id) {
+                return runners_answer(coord, around).await;
+            }
             let depth = a.depth.unwrap_or(1);
             if !(1..=4).contains(&depth) {
                 return Err("depth is 1 to 4".into());
@@ -193,8 +229,29 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
                 .await
                 .map_err(err)
         }
+        "overlap" => {
+            let (a_side, b_side) = (
+                need(a.start, "start", "overlap")?,
+                need(a.end, "end", "overlap")?,
+            );
+            let v = coord.hub().overlap(a_side, b_side, a.path).await?;
+            let shared = v["shared"].as_array().map_or(0, Vec::len);
+            let conflicts = v["shared"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| s["verdict"] == "conflict")
+                .count();
+            Ok(Answer {
+                text: format!(
+                    "{shared} shared paths, {conflicts} of them conflicts (rows in the structured result)"
+                ),
+                structured: v,
+                links: Vec::new(),
+            })
+        }
         other => Err(format!(
-            "op is neighbors, path, history or who_touched, not {other:?}"
+            "op is neighbors, path, history, who_touched or overlap, not {other:?}"
         )),
     }
 }
@@ -241,7 +298,8 @@ async fn walk_answer(coord: &Coord, out: WalkOut) -> Result<Answer, String> {
         .map_err(err)
 }
 
-/// The sessions that touched the file PATH (`file ← touched ← session → run_by → agent`) from tx SINCE, and where
+/// The sessions, lanes and tasks that touched the file PATH (`file ← touched ← session → run_by → agent`; a lane's
+/// agent is its own `data.agent`) from tx SINCE, and where
 /// the file is now: `current`, `moved` (to the end of its `renamed_to` links) or `gone`.
 fn who_touched(
     c: &Connection,
@@ -281,13 +339,15 @@ fn who_touched(
             state = "moved";
             moved_to = entity::by_n(c, at)?.map(|e| e.id);
         }
-        let mut stmt = c.prepare(&format!(
+        let mut stmt = c.prepare(
             "select s.n, l.tx_from from link l join entity s on s.n = l.src \
-             where l.dst = ?1 and l.kind = 'touched' and l.tx_to = {SENTINEL} and l.tx_from >= ?2 \
-             and s.retired_tx is null order by l.tx_from desc limit 200"
-        ))?;
+             where l.dst = ?1 and l.kind = 'touched' and l.tx_to = ?3 and l.tx_from >= ?2 \
+             and s.retired_tx is null order by l.tx_from desc limit 200",
+        )?;
         let rows: Vec<(i64, i64)> = stmt
-            .query_map((file.n, since.unwrap_or(0)), |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map((file.n, since.unwrap_or(0), SENTINEL), |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
             .collect::<Result<_, _>>()?;
         for (sn, tx) in rows {
             let Some(s) = entity::by_n(c, sn)? else {
@@ -304,7 +364,9 @@ fn who_touched(
                 ),
                 [sn],
                 |r| r.get(0),
-            ))?;
+            ))?
+            // a lane names its agent itself (its edits come from `report_edit` and the edit hook)
+            .or_else(|| s.data["agent"].as_str().map(str::to_owned));
             let at: Option<f64> =
                 opt(c.query_row("select at from tx where id = ?1", [tx], |r| r.get(0)))?;
             touched.push(json!({"session": s.id, "agent": agent, "tx": tx, "at": at}));
@@ -507,4 +569,21 @@ async fn my_grants(coord: &Coord, who: &Identity) -> Result<Answer, String> {
         structured: json!({"grants": rows}),
         links: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runners_target;
+
+    /// [D] pure (Task 39): the `runners:` scope names the resource graph, whole or around a node
+    #[test]
+    fn the_runners_scope_names_the_resource_graph() {
+        assert_eq!(runners_target("runners:"), Some(None));
+        assert_eq!(
+            runners_target("runners:job:abc"),
+            Some(Some("job:abc".to_string()))
+        );
+        assert_eq!(runners_target("task:1"), None);
+        assert_eq!(runners_target("runner:x"), None);
+    }
 }

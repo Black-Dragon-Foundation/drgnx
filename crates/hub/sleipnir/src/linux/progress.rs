@@ -32,6 +32,11 @@ pub struct GuardLimits {
 pub const STALL_S: u64 = 20 * 60;
 pub const SILENT_S: u64 = 45 * 60;
 pub const CPU_FLOOR: f64 = 0.10;
+/// The thrash rule (`mem-guard.sh`'s, 2026-11-11): at or above this percent of `memory.max`, with its `max` count
+/// climbing, on under [`THRASH_CPU`] of a core, for [`THRASH_S`] seconds.
+pub const THRASH_AT_PCT: u128 = 95;
+pub const THRASH_CPU: f64 = 0.02;
+pub const THRASH_S: u64 = 300;
 
 impl GuardLimits {
     /// The defaults with WALL_S as the time box.
@@ -54,6 +59,10 @@ pub struct Reading {
     pub cpu_usec: u64,
     pub io_bytes: u64,
     pub rows: u64,
+    /// The slice's `memory.current`, `memory.max` (0: none) and `memory.events` `max` count: the thrash rule's.
+    pub mem_current: u64,
+    pub mem_max: u64,
+    pub max_events: u64,
 }
 
 /// The rule that stopped a job.
@@ -62,6 +71,7 @@ pub enum Rule {
     Stall,
     Silent,
     Wall,
+    Thrash,
 }
 
 impl Rule {
@@ -70,6 +80,7 @@ impl Rule {
             Rule::Stall => "stall",
             Rule::Silent => "silent",
             Rule::Wall => "wall",
+            Rule::Thrash => "thrash",
         }
     }
 }
@@ -91,9 +102,34 @@ pub struct Tracker {
     output_at: Duration,
     /// The last time it made any progress (output, CPU above the floor, IO).
     active_at: Duration,
+    /// Since when the job has been at its cap, reclaiming, on under [`THRASH_CPU`] of a core (none: it is not).
+    thrash_since: Option<Duration>,
+    /// The share of one core the job used over the last reading's window.
+    cpu_share: f64,
+}
+
+/// What `jobs --once` shows of a job under the guard: how long it has printed nothing, its CPU over the last window as
+/// a percent of one core, and the seconds left of its wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    pub silent_s: u64,
+    pub cpu_pct: u64,
+    pub left_s: u64,
 }
 
 impl Tracker {
+    /// The job's view as of its last reading, under limits L.
+    pub fn view(&self, l: &GuardLimits) -> View {
+        let now = self.last.at;
+        View {
+            silent_s: now.saturating_sub(self.output_at).as_secs(),
+            cpu_pct: (self.cpu_share * 100.0).round() as u64,
+            left_s: l
+                .wall_s
+                .saturating_sub(now.saturating_sub(self.start).as_secs()),
+        }
+    }
+
     /// A tracker from the job's first reading.
     pub fn new(start: Reading) -> Tracker {
         Tracker {
@@ -101,6 +137,8 @@ impl Tracker {
             last: start,
             output_at: start.at,
             active_at: start.at,
+            thrash_since: None,
+            cpu_share: 0.0,
         }
     }
 
@@ -110,7 +148,25 @@ impl Tracker {
         let cpu = r.cpu_usec.saturating_sub(self.last.cpu_usec);
         let output = r.log_bytes > self.last.log_bytes || r.rows > self.last.rows;
         let busy = window_usec > 0 && cpu as f64 >= l.cpu_floor * window_usec as f64;
-        let io = r.io_bytes > self.last.io_bytes;
+        self.cpu_share = if window_usec > 0 {
+            cpu as f64 / window_usec as f64
+        } else {
+            0.0
+        };
+        // at its cap, with the kernel reclaiming to stay under it, IO is refaults: no progress
+        let at_cap = r.mem_max > 0
+            && u128::from(r.mem_current) * 100 >= u128::from(r.mem_max) * THRASH_AT_PCT;
+        let reclaiming = r.max_events > self.last.max_events;
+        let io = r.io_bytes > self.last.io_bytes && !at_cap;
+        let starved = at_cap
+            && reclaiming
+            && window_usec > 0
+            && (cpu as f64) < THRASH_CPU * window_usec as f64;
+        if starved {
+            self.thrash_since.get_or_insert(self.last.at);
+        } else {
+            self.thrash_since = None;
+        }
         if output {
             self.output_at = r.at;
         }
@@ -126,6 +182,11 @@ impl Tracker {
             })
         };
         let secs = Duration::from_secs;
+        if let Some(t) = self.thrash_since
+            && since(t) >= secs(THRASH_S)
+        {
+            return stop(Rule::Thrash, since(t));
+        }
         if since(self.active_at) >= secs(l.stall_s) {
             return stop(Rule::Stall, since(self.active_at));
         }
@@ -146,16 +207,25 @@ pub fn wall_limit(pack_max_s: u64, p95_s: Option<u64>) -> u64 {
 
 /// The verdict's reason for a stop, without the `infra: ` prefix: `stuck (stall)`.
 pub fn verdict_text(s: &Stop) -> String {
-    format!("stuck ({})", s.rule.name())
+    match s.rule {
+        Rule::Thrash => "thrash".into(),
+        r => format!("stuck ({})", r.name()),
+    }
 }
 
 /// The line appended to the job's log on a stop.
 pub fn log_line(s: &Stop) -> String {
-    format!(
-        "=== stopped as stuck ({}, {} min): not a test result",
-        s.rule.name(),
-        s.minutes
-    )
+    match s.rule {
+        Rule::Thrash => format!(
+            "=== stopped as thrash ({} min): not a test result",
+            s.minutes
+        ),
+        r => format!(
+            "=== stopped as stuck ({}, {} min): not a test result",
+            r.name(),
+            s.minutes
+        ),
+    }
 }
 
 /// The report's file name in the attempt's (or local job's) folder.
@@ -179,15 +249,21 @@ pub fn read(at: Duration, slice: Option<&Path>, logs: &[PathBuf], prev: &Reading
         .sum();
     // no cgroups to read without the probe (Android): every slice is one that can't be read
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let stat = slice.map(|p| CgroupStat::read(p).map(|s| (s.cpu_usec, s.io_bytes)));
+    let stat = slice.map(|p| {
+        CgroupStat::read(p).map(|s| (s.cpu_usec, s.io_bytes, s.current, s.limit, s.max_events))
+    });
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let stat: Option<io::Result<(u64, u64)>> =
+    let stat: Option<io::Result<(u64, u64, u64, u64, u64)>> =
         slice.map(|_| Err(io::ErrorKind::Unsupported.into()));
-    let (cpu_usec, io_bytes) = match stat {
+    let (cpu_usec, io_bytes, mem_current, mem_max, max_events) = match stat {
         Some(Ok(s)) => s,
+        // no memory reading: never at the cap
         _ => (
             prev.cpu_usec + at.saturating_sub(prev.at).as_micros() as u64,
             prev.io_bytes,
+            0,
+            0,
+            prev.max_events,
         ),
     };
     Reading {
@@ -196,6 +272,9 @@ pub fn read(at: Duration, slice: Option<&Path>, logs: &[PathBuf], prev: &Reading
         cpu_usec,
         io_bytes,
         rows: 0,
+        mem_current,
+        mem_max,
+        max_events,
     }
 }
 
@@ -220,7 +299,11 @@ pub fn stuck_report(dir: &Path, stop: &Stop, slice: Option<&Path>, log: &Path) -
     // /proc counts in USER_HZ, 100 on every Linux the runner supports
     let tick = 100.0;
     for pid in &procs {
-        let stat = crate::fsio::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let stat = eitri::read_string(
+            std::path::Path::new(&format!("/proc/{pid}/stat")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap_or_default();
         // `pid (comm) state …`, comm may hold spaces: the fields after its closing parenthesis
         let (name, rest) = match (stat.find('('), stat.rfind(')')) {
             (Some(a), Some(b)) if a < b => (&stat[a + 1..b], &stat[b + 1..]),
@@ -256,14 +339,27 @@ pub fn stuck_report(dir: &Path, stop: &Stop, slice: Option<&Path>, log: &Path) -
     }
     t.push_str("\n== memory.events\n");
     if let Some(s) = slice {
-        t.push_str(&crate::fsio::read_to_string(s.join("memory.events")).unwrap_or_default());
+        t.push_str(
+            &eitri::read_string(
+                std::path::Path::new(&s.join("memory.events")),
+                eitri::SMALL_FILE,
+            )
+            .unwrap_or_default(),
+        );
     }
-    crate::fsio::write(dir.join(STUCK), t)
+    eitri::replace_file(
+        std::path::Path::new(&dir.join(STUCK)),
+        AsRef::<[u8]>::as_ref(&t),
+    )
+    .map_err(io::Error::from)
 }
 
 /// The pids under cgroup DIR, and the containers (podman's `libpod-<id>.scope`).
 fn walk(dir: &Path, procs: &mut Vec<u32>, containers: &mut Vec<String>) {
-    if let Ok(t) = crate::fsio::read_to_string(dir.join("cgroup.procs")) {
+    if let Ok(t) = eitri::read_string(
+        std::path::Path::new(&dir.join("cgroup.procs")),
+        eitri::SMALL_FILE,
+    ) {
         procs.extend(t.lines().filter_map(|l| l.trim().parse::<u32>().ok()));
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -312,6 +408,10 @@ mod tests {
                 cpu_usec: now.cpu_usec + d.cpu_usec,
                 io_bytes: now.io_bytes + d.io_bytes,
                 rows: now.rows + d.rows,
+                // the memory is a level, the `max` events a count
+                mem_current: d.mem_current,
+                mem_max: d.mem_max,
+                max_events: now.max_events + d.max_events,
             };
             if let Some(s) = t.see(now, &limits()) {
                 return Some((m, s));
@@ -321,6 +421,36 @@ mod tests {
     }
 
     const MINUTE_USEC: u64 = 60_000_000;
+
+    /// [D] (Task 33) the guard's view of a job: the time since it printed, its CPU over the last window and the wall
+    /// left
+    #[test]
+    fn the_view_shows_silence_cpu_and_the_wall_left() {
+        let l = limits();
+        let mut t = Tracker::new(Reading::default());
+        let minute = |m: u64, log: u64, cpu: u64| Reading {
+            at: Duration::from_secs(m * 60),
+            log_bytes: log,
+            cpu_usec: cpu,
+            ..Reading::default()
+        };
+        // printed in minute 1, then nothing for 3 minutes, on a quarter of a core in the last one
+        assert!(t.see(minute(1, 10, MINUTE_USEC), &l).is_none());
+        assert!(t.see(minute(2, 10, 2 * MINUTE_USEC), &l).is_none());
+        assert!(t.see(minute(3, 10, 3 * MINUTE_USEC), &l).is_none());
+        assert!(
+            t.see(minute(4, 10, 3 * MINUTE_USEC + MINUTE_USEC / 4), &l)
+                .is_none()
+        );
+        assert_eq!(
+            t.view(&l),
+            View {
+                silent_s: 3 * 60,
+                cpu_pct: 25,
+                left_s: 2 * 3600 - 4 * 60,
+            }
+        );
+    }
 
     /// [D] A busy loop that prints nothing (a livelock) is never stalled — it uses a whole core — but it stops at
     /// silent, 45 min after its last output.
@@ -505,17 +635,23 @@ mod tests {
         std::fs::create_dir_all(&slice).unwrap();
         for (f, s) in [
             ("memory.current", "1048576\n"),
+            ("memory.max", "2097152\n"),
+            ("memory.events", "low 0\nhigh 0\nmax 7\noom 0\noom_kill 0\n"),
             ("cpu.stat", "usage_usec 5000000\n"),
             (
                 "io.stat",
                 "8:0 rbytes=10 wbytes=20 rios=1 wios=1 dbytes=0 dios=0\n",
             ),
         ] {
-            crate::fsio::write(slice.join(f), s).unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&slice.join(f)),
+                AsRef::<[u8]>::as_ref(&s),
+            )
+            .unwrap();
         }
         let (a, b) = (d.path().join("a.log"), d.path().join("b.log"));
-        crate::fsio::write(&a, "12345").unwrap();
-        crate::fsio::write(&b, "678").unwrap();
+        eitri::replace_file(std::path::Path::new(&a), "12345".as_bytes()).unwrap();
+        eitri::replace_file(std::path::Path::new(&b), "678".as_bytes()).unwrap();
         let prev = Reading {
             at: Duration::from_secs(60),
             cpu_usec: 1,
@@ -530,7 +666,10 @@ mod tests {
                 log_bytes: 8,
                 cpu_usec: 5_000_000,
                 io_bytes: 30,
-                rows: 0
+                rows: 0,
+                mem_current: 1_048_576,
+                mem_max: 2_097_152,
+                max_events: 7,
             }
         );
         let unread = read(
@@ -554,21 +693,29 @@ mod tests {
         let slice = d.path().join("slice");
         let svc = slice.join("job.service");
         std::fs::create_dir_all(&svc).unwrap();
-        crate::fsio::write(
-            svc.join("cgroup.procs"),
-            format!("{}\n", std::process::id()),
+        eitri::replace_file(
+            std::path::Path::new(&svc.join("cgroup.procs")),
+            format!("{}\n", std::process::id()).as_bytes(),
         )
         .unwrap();
-        crate::fsio::write(slice.join("memory.events"), "oom 0\noom_kill 0\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&slice.join("memory.events")),
+            "oom 0\noom_kill 0\n".as_bytes(),
+        )
+        .unwrap();
         let log = d.path().join("job.log");
         let lines: String = (1..=100).map(|i| format!("line {i}\n")).collect();
-        crate::fsio::write(&log, lines).unwrap();
+        eitri::replace_file(std::path::Path::new(&log), AsRef::<[u8]>::as_ref(&lines)).unwrap();
         let stop = Stop {
             rule: Rule::Stall,
             minutes: 20,
         };
         stuck_report(d.path(), &stop, Some(&slice), &log).unwrap();
-        let t = crate::fsio::read_to_string(d.path().join(STUCK)).unwrap();
+        let t = eitri::read_string(
+            std::path::Path::new(&d.path().join(STUCK)),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert!(
             t.starts_with("stuck (stall): no progress for 20 min\n"),
             "{t}"
@@ -586,10 +733,107 @@ mod tests {
         assert!(t.contains("== memory.events\noom 0\noom_kill 0\n"), "{t}");
     }
 
-    /// [D] A stop's verdict is `infra: stuck (<rule>)` through `forseti::classify`, whatever the exit (the kill's
-    /// SIGKILL, a timeout): never red, never a timeout; the log line says so.
+    /// A job at its cap: 99 % of a 1 GiB `memory.max`, the `max` count climbing, CPU at CPU_PCT of a core (percent).
+    fn at_cap(cpu_pct: u64) -> impl Fn(u64) -> Reading {
+        move |_| Reading {
+            cpu_usec: MINUTE_USEC / 100 * cpu_pct,
+            mem_current: (1 << 30) / 100 * 99,
+            mem_max: 1 << 30,
+            max_events: 50,
+            ..Reading::default()
+        }
+    }
+
+    /// [D] A job at its cap, its `max` count climbing, on under 2 % of a core, stops as thrash after 300 s: its
+    /// refaults write no log and move IO, which at the cap counts for nothing.
+    #[test]
+    fn a_job_at_its_cap_without_progress_ends_as_thrash() {
+        let thrash = |m| Reading {
+            io_bytes: 1 << 20,
+            ..at_cap(1)(m)
+        };
+        assert_eq!(
+            run(120, thrash),
+            Some((
+                5,
+                Stop {
+                    rule: Rule::Thrash,
+                    minutes: 5
+                }
+            ))
+        );
+        // below the cap, or with the count still, it is only idle: stall
+        let below = |m| Reading {
+            mem_current: 1 << 29,
+            ..at_cap(1)(m)
+        };
+        assert_eq!(run(120, below).map(|(_, s)| s.rule), Some(Rule::Stall));
+        let still = |m| Reading {
+            max_events: 0,
+            ..at_cap(1)(m)
+        };
+        assert_eq!(run(120, still).map(|(_, s)| s.rule), Some(Rule::Stall));
+        // no limit is never a cap
+        let unlimited = |m| Reading {
+            mem_max: 0,
+            ..at_cap(1)(m)
+        };
+        assert_eq!(run(120, unlimited).map(|(_, s)| s.rule), Some(Rule::Stall));
+    }
+
+    /// [D] CPU progress (2 % of a core or more) restarts the 300 s window: a job that works a minute in every four
+    /// is not thrashing; four idle minutes and then work is not either.
+    #[test]
+    fn the_thrash_window_resets_on_cpu_progress() {
+        let works_now_and_then = |m: u64| at_cap(if m.is_multiple_of(4) { 50 } else { 1 })(m);
+        assert_eq!(
+            run(14, works_now_and_then),
+            None,
+            "a minute of work in every four never fills the window"
+        );
+        // a window of four calm minutes then work, then the window runs again from there
+        let after = |m: u64| at_cap(if m == 4 { 50 } else { 1 })(m);
+        assert_eq!(
+            run(120, after).map(|(m, s)| (m, s.rule)),
+            Some((9, Rule::Thrash))
+        );
+    }
+
+    /// [D] While a job is at its cap IO is no progress, so refaults can't keep it alive; off the cap IO still is.
+    #[test]
+    fn io_at_the_cap_is_not_progress() {
+        let io = |m| Reading {
+            io_bytes: 4096,
+            ..at_cap(1)(m)
+        };
+        assert_eq!(run(120, io).map(|(_, s)| s.rule), Some(Rule::Thrash));
+        let off_cap = |_| Reading {
+            io_bytes: 4096,
+            ..Reading::default()
+        };
+        assert_eq!(run(120, off_cap).map(|(_, s)| s.rule), Some(Rule::Silent));
+    }
+
+    /// [D] A stop's verdict is `infra: stuck (<rule>)` (`infra: thrash` for the thrash rule) through
+    /// `forseti::classify`, whatever the exit (the kill's SIGKILL, a timeout): never red, never a timeout; the log
+    /// line says so.
     #[test]
     fn the_verdict_is_infra_never_red() {
+        let s = Stop {
+            rule: Rule::Thrash,
+            minutes: 5,
+        };
+        assert_eq!(verdict_text(&s), "thrash");
+        assert_eq!(
+            log_line(&s),
+            "=== stopped as thrash (5 min): not a test result"
+        );
+        let ev = ExitEvidence {
+            kill_reason: Some(format!("infra: {}", verdict_text(&s))),
+            exit_code: Some(137),
+            ..ExitEvidence::default()
+        };
+        assert_eq!(classify(&ev), Verdict::Infra("thrash".into()));
         for rule in [Rule::Stall, Rule::Silent, Rule::Wall] {
             let s = Stop { rule, minutes: 20 };
             let ev = ExitEvidence {

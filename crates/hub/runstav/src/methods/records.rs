@@ -4,7 +4,7 @@
 //! record, which the user (or a manager, under `graph.change`) resolves.  The hub never commits the files.
 
 use super::graph::ParsedId;
-use super::{invalid, method};
+use super::{Empty, invalid, method};
 use crate::registry::Method;
 use crate::types::{AbsPath, Bounded, Id, Status, Text, null_as_empty};
 use crate::wire::Error;
@@ -37,6 +37,10 @@ pub struct ImportParams {
     /// Only this record file, which must lie under `root` and be one the importer would find (not ignored).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<AbsPath>,
+    /// Adopt a root that `records/forget-root` turned off ("not for this project") again: its `records.adopt` goes
+    /// back on first.  Without it, an import of such a root is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopt: Option<bool>,
 }
 
 /// One file the importer read.
@@ -101,6 +105,41 @@ pub struct ViewStatus {
 pub struct Views {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub views: Vec<ViewStatus>,
+    /// The files the last full import of each root left out: over 2 MiB, or git-ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<Skipped>,
+}
+
+/// Why the importer left a record file out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SkipWhy {
+    /// Over 2 MiB (by its size; the file is never read).
+    TooBig,
+    /// The root's git ignore rules (`.gitignore` files, `.git/info/exclude`) exclude it.
+    GitIgnored,
+}
+
+/// A record file the importer left out, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Skipped {
+    pub path: String,
+    pub why: SkipWhy,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ForgetRootParams {
+    /// The project root whose records go ("not for this project").
+    pub root: AbsPath,
+}
+
+/// What `records/forget-root` retired: the pieces, and the files they came from (the files themselves are untouched).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Forgotten {
+    pub pieces: u64,
+    pub files: u64,
 }
 
 /// Which version of a conflicted record stays.
@@ -141,13 +180,17 @@ pub struct Resolved {
     pub path: String,
 }
 
-/// The `records-conflict` event: records of a file both its file and the graph changed, newly flagged.
+/// The `mirror-state` event: a mirror moved (one per move).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RecordsConflict {
+pub struct MirrorState {
     pub path: String,
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub ids: Vec<String>,
+    /// `rendering`, `clean`, `applying`, `held` or `detached`.
+    pub state: String,
+    /// Why a held mirror waits (`agent-wrote`, `parse`, `piece-conflict`, `looks-like-checkout`, `needs-confirm`,
+    /// `read-only`, `blocked`); none otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The `records-notice` event: a project's record files were adopted, once per root; the hub rewrites none of them
@@ -161,15 +204,6 @@ pub struct RecordsNotice {
     /// Where the files and the graph store were copied first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
-}
-
-/// The `view-written` event.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ViewWritten {
-    pub path: String,
-    pub kind: RecordKind,
-    pub hash: String,
 }
 
 /// What a written record is.
@@ -281,6 +315,156 @@ pub struct RecordView {
     pub links: Vec<RecordLink>,
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct AdoptParams {
+    /// The org folder the files lie under.
+    pub root: AbsPath,
+    /// The plans, specs and decision records to adopt as views.
+    pub paths: Vec<AbsPath>,
+    /// Read and report, write nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dry_run: Option<bool>,
+    /// Adopt `*.ledger.md` files too (refused by name otherwise, until the user turns ledgers on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledgers: Option<bool>,
+}
+
+/// One file adopted: its head entity and how many pieces it holds (none and 0 on a dry run).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptedFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    pub pieces: u64,
+}
+
+/// What keeps a file from being adopted: the file, the task (when one), the line (1-based) and why.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptProblem {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub line: u32,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptReport {
+    pub dry_run: bool,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub adopted: Vec<AdoptedFile>,
+    /// A file with a problem is not adopted.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub problems: Vec<AdoptProblem>,
+}
+
+/// One mirror, from its row: its file, the entity it shows (none once detached), its state, why it waits when held,
+/// and the digest of its last render when it is clean.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorRow {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    /// `rendering`, `clean`, `applying`, `held` or `detached`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_render: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Mirrors {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub mirrors: Vec<MirrorRow>,
+}
+
+/// `records/saved`: mirror files the user saved by hand (the editor's save, the user's own command).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SavedParams {
+    pub paths: Vec<AbsPath>,
+}
+
+/// `records/claim` and `records/release`: the files a command is about to change, or has changed, and who runs it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ClaimParams {
+    /// The mirror files a command is about to change (claim), or changed (release; none: the agent's session ended,
+    /// and all its claims end).
+    #[serde(default)]
+    pub paths: Vec<AbsPath>,
+    /// Who runs the command (an agent's id): a claim and its release name the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+/// A claim opened or released: it lasts until its release, the agent's session end or a hub restart, never by time.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Claimed {
+    /// How many of the paths are mirrors whose claim was opened (claim) or ended (release); the others are no one's.
+    pub mirrors: u64,
+}
+
+/// What made an edit (`report_edit`'s `tool`, `records/edited`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EditTool {
+    /// An editor tool changed part of a file.
+    Edit,
+    /// A file written whole.
+    Write,
+    /// A shell command.
+    Shell,
+    /// A script (`sed -i`, `perl -i`, a program that rewrites files).
+    Script,
+    /// A formatter (`cargo fmt`).
+    Formatter,
+    /// A registered generator (`methods.json`, the settings reference).
+    Generator,
+}
+
+impl EditTool {
+    pub fn word(self) -> &'static str {
+        match self {
+            EditTool::Edit => "edit",
+            EditTool::Write => "write",
+            EditTool::Shell => "shell",
+            EditTool::Script => "script",
+            EditTool::Formatter => "formatter",
+            EditTool::Generator => "generator",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct EditedParams {
+    /// The files a tool changed (each under a lane's worktree to be linked to it).
+    pub paths: Vec<AbsPath>,
+    pub tool: EditTool,
+    /// Who made the edit (an agent's id), for the event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// A rule note on the lane of the paths (a shell command changed a source file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Text>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Edited {
+    /// How many of the paths were linked to a lane (`touched`).
+    pub touched: u64,
+    /// The lane the note went on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noted: Option<String>,
+}
+
 fn check_write(p: &RecordWrite) -> Result<(), Error> {
     if p.path.is_some() && p.record.is_some() {
         return Err(invalid("path", "a record that exists has its path already"));
@@ -320,6 +504,41 @@ pub(crate) fn methods() -> Vec<Method> {
             "records/resolve", RecordsResolve(ResolveParams) -> Resolved,
             classes: [User], writes: true,
             doc: "a conflicted record resolved: the file's text becomes the record's, or the graph's version is written back to the file",
+        ),
+        method!(
+            "records/forget-root", RecordsForgetRoot(ForgetRootParams) -> Forgotten,
+            classes: [User], writes: true,
+            doc: "not for this project: the root's records retired and its records.adopt turned off (an import refuses it until adopt: true); the files are never touched",
+        ),
+        method!(
+            "records/adopt", RecordsAdopt(AdoptParams) -> AdoptReport,
+            classes: [User], writes: true,
+            doc: "plans, specs and decision records adopted once: the records become the source and each file their view (a file with a status word that maps to none is refused, every problem named)",
+        ),
+        method!(
+            "records/mirrors", RecordsMirrors(Empty) -> Mirrors,
+            classes: [User], writes: false,
+            doc: "every mirror from its row: the file, the entity it shows, its state (rendering, clean, applying, held, detached), why a held one waits, the digest of its last render",
+        ),
+        method!(
+            "records/saved", RecordsSaved(SavedParams) -> Mirrors,
+            classes: [User], writes: true,
+            doc: "mirror files the user saved by hand: each change is the user's (applied, or held only for a text that does not parse, a conflict or a checkout), answered with the mirrors' rows after it",
+        ),
+        method!(
+            "records/claim", RecordsClaim(ClaimParams) -> Claimed,
+            classes: [User], writes: true,
+            doc: "mirror files a shell command is about to change, claimed until its release (records/release), the agent's session end or a hub restart, never by time: a change seen while the claim is open is the agent's and held with its bytes",
+        ),
+        method!(
+            "records/release", RecordsRelease(ClaimParams) -> Claimed,
+            classes: [User], writes: true,
+            doc: "a shell command on mirror files ended: its claims end, and a change it made that the hub has not seen yet is seen as the agent's; with no paths the agent's session ended and all its claims end",
+        ),
+        method!(
+            "records/edited", RecordsEdited(EditedParams) -> Edited,
+            classes: [User], writes: true,
+            doc: "files an outside agent's tool changed (a hook's report): an edit event with the tool, touched links from the lane whose worktree holds each file, and an optional rule note on that lane",
         ),
     ]
 }

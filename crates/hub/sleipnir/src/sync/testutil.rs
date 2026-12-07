@@ -30,7 +30,7 @@ pub fn user_git(dir: &Path, args: &[&str]) -> Vec<u8> {
     spec.args.extend(args.iter().map(std::ffi::OsString::from));
     spec.cwd = Some(dir.to_path_buf());
     let out = draugr::run(spec, std::time::Duration::from_secs(120)).expect("git runs");
-    assert!(out.status.success(), "git {args:?}: {}", out.stderr);
+    assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
     out.stdout
 }
 
@@ -41,15 +41,7 @@ pub fn path(root: &Path, rel: &[u8]) -> PathBuf {
 pub fn write(root: &Path, rel: &[u8], bytes: &[u8]) {
     let p = path(root, rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
-    crate::fsio::write(p, bytes).unwrap();
-}
-
-/// The time as the filesystem under `dir` stamps it now (the mtime of a file written just now): what the files'
-/// ages are measured against, without a read of the process's own clock.
-pub fn fs_now(dir: &Path) -> std::time::SystemTime {
-    let probe = dir.join(".fs-now");
-    crate::fsio::write(&probe, b"").unwrap();
-    fs::metadata(&probe).unwrap().modified().unwrap()
+    eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&bytes)).unwrap();
 }
 
 /// A repository at `dir/repo` with `files` committed; returns its path and the commit.
@@ -99,7 +91,11 @@ impl DirBlobs {
                 } else {
                     fs::read(&src).unwrap()
                 };
-                crate::fsio::write(dir.join(hex(sha256)), bytes).unwrap();
+                eitri::replace_file(
+                    std::path::Path::new(&dir.join(hex(sha256))),
+                    AsRef::<[u8]>::as_ref(&bytes),
+                )
+                .unwrap();
             }
         }
         DirBlobs {

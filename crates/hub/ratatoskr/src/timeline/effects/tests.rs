@@ -2,8 +2,11 @@
 //! network and no hub process.
 
 use super::*;
+use crate::front::Front;
+use crate::timeline::Target;
 use norn::write::decisions::{Decide, DecideResult, decide};
 use norn::write::messages::{self, Send};
+use runstav::methods::history::Blocked;
 use runstav::methods::history::Pushed;
 use serde_json::json;
 use std::path::Path;
@@ -44,7 +47,7 @@ fn repo() -> tempfile::TempDir {
 
 /// Commit TEXT as FILE in DIR; its sha.
 fn commit(dir: &Path, file: &str, text: &str, subject: &str) -> String {
-    crate::fsio::write(dir.join(file), text).unwrap();
+    eitri::fs::write(dir.join(file), text).unwrap();
     sh(dir, &["add", file]);
     sh(dir, &["commit", "-q", "-m", subject]);
     sh(dir, &["rev-parse", "HEAD"])
@@ -312,31 +315,6 @@ fn lists_running_jobs() {
         let e = of(&f, &target("s1", 1)).await.unwrap();
         assert_eq!(e.jobs_running, ["j1 (here)"]);
     })
-}
-
-#[test]
-fn lists_queued_and_remote_jobs() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = tempfile::tempdir().unwrap();
-    let f = front_in(dir.path());
-    let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
-    f.core.agents.open_store(db.clone());
-    step(&f, "s1", 1, 0.0, None, 0).await;
-    db.write(|c| {
-        Ok(c.execute_batch(
-            "insert into rq_job (id, spec, own, effective, trust, project, state, submitted, attempt) values \
-             ('q1', '{\"session\": \"s1\"}', 3, 3, 'own', 'p', 'queued', 1.0, 0), \
-             ('r1', '{\"session\": \"s1\"}', 3, 3, 'own', 'p', 'running', 1.0, 1), \
-             ('q2', '{\"session\": \"s2\"}', 3, 3, 'own', 'p', 'queued', 1.0, 0); \
-             insert into rq_attempt (job, attempt, nonce, runner, placed, state) values \
-             ('r1', 1, 'n', 'box', 2.0, 'running');",
-        )?)
-    })
-    .await
-    .unwrap();
-    let e = of(&f, &target("s1", 1)).await.unwrap();
-    assert_eq!(e.jobs_running, ["q1 (queued)", "r1 (on box)"]);
-})
 }
 
 /// Session S1's decision with a commit on line 3 of a file, and a later commit by AUTHOR on the same line, with its

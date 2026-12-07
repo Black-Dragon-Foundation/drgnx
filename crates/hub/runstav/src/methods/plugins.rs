@@ -1,8 +1,8 @@
 //! The plugins' methods (`docs/guide/plugins.md`, `docs/develop/plugins.md`): which plugins are installed, what each one
 //! reaches, and the user's approval of exactly the files they were shown.  Every method is the user's: no agent, and no
 //! manager tool, approves or disables a plugin.  Installing is the CLI's (`ratatoskr plugins install PATH`), which copies
-//! a folder into the hub's data folder; the hub looks at that folder at every `plugins/list`.  The event `plugin` says
-//! that one plugin's state changed.
+//! a folder into the hub's data folder; the hub looks at that folder at every `plugins/list`.  A plugin's change of
+//! state is a `bus/change` of the store `plugins` (docs/develop/bus.md).
 
 use super::{Empty, method};
 use crate::registry::Method;
@@ -116,15 +116,6 @@ pub struct ApproveParams {
 #[serde(deny_unknown_fields)]
 pub struct DisableParams {
     pub name: Bounded<String, 32>,
-}
-
-/// The event `plugin`: a plugin's state changed.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PluginChanged {
-    pub name: String,
-    /// A [`PluginState`], or `removed` when its folder is gone.
-    pub state: String,
 }
 
 pub(crate) fn methods() -> Vec<Method> {

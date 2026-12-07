@@ -212,7 +212,7 @@ impl Editor {
         let id = self.notices.post(tidindi::Notice {
             level: tidindi::Level::Warning,
             title: title.to_string(),
-            body,
+            text: body,
             actions: vec![tidindi::Action {
                 id: REBIND_ACTION.to_string(),
                 label: "Bind to another key…".to_string(),
@@ -220,6 +220,7 @@ impl Editor {
             key: Some(tidindi::DedupTag(format!(
                 "key-clash:{extension}:{command}:{chord:?}"
             ))),
+            ..tidindi::Notice::default()
         });
         self.rebinds.insert(id.0, (command.to_string(), chord));
     }
@@ -252,12 +253,17 @@ impl Editor {
     }
 
     /// The answers that have come in, and the questions that failed, to deliver to the extensions that asked: an
-    /// extension always hears back. It never waits.
+    /// extension always hears back. It never waits (the host polls it each turn of its loop).
     pub fn poll_answers(&mut self) -> Vec<Delivery> {
-        let mut cx = Context::from_waker(Waker::noop());
+        self.poll_answers_with(&mut Context::from_waker(Waker::noop()))
+    }
+
+    /// [`Self::poll_answers`] with CX's waker registered on every question still open, so a caller that awaits
+    /// (`std::future::poll_fn`) is woken when one is answered or fails, instead of polling in a loop.
+    pub fn poll_answers_with(&mut self, cx: &mut Context<'_>) -> Vec<Delivery> {
         let mut out = Vec::new();
         self.questions
-            .retain_mut(|p| match Pin::new(&mut p.task).poll(&mut cx) {
+            .retain_mut(|p| match Pin::new(&mut p.task).poll(cx) {
                 Poll::Pending => true,
                 Poll::Ready(r) => {
                     let (choice, how) = match r {
@@ -562,9 +568,9 @@ impl api::notices::Api for Editor {
         let id = self.notices.post(tidindi::Notice {
             level,
             title,
-            body,
-            actions: Vec::new(),
+            text: body,
             key,
+            ..tidindi::Notice::default()
         });
         // a posting that updates one of the extension's own notices adds none; any other is capped
         if !self.owners.contains_key(&id.0) {

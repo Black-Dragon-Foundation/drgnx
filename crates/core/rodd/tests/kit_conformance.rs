@@ -8,15 +8,22 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../test/fixtures/kit")
+    // this crate is `crates/core/rodd`: the repository's root is three folders up
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    root.ancestors()
+        .nth(3)
+        .expect("the repository root")
+        .join("test/fixtures/kit")
         .join(name)
+}
+
+fn read(path: &std::path::Path) -> String {
+    eitri::read_string(path, 64 << 20).unwrap()
 }
 
 /// Every case's expansion, as `expected.json` holds it: `[{name, text, runs, props, spaces}…]`.
 fn expansions() -> Value {
-    let cases: Value =
-        serde_json::from_str(&std::fs::read_to_string(fixture("cases.json")).unwrap()).unwrap();
+    let cases: Value = serde_json::from_str(&read(&fixture("cases.json"))).unwrap();
     let mut out = Vec::new();
     for e in cases["envs"].as_array().unwrap() {
         // an ASCII terminal's env sends the kit's glyphs in their ASCII form (`drgnx-view-env--kit-glyphs`)
@@ -78,12 +85,10 @@ fn kit_conformance() {
             text.push_str(if i + 1 < items.len() { ",\n" } else { "\n" });
         }
         text.push_str("]\n");
-        std::fs::write(&path, text).unwrap();
+        eitri::replace_file(&path, text.as_bytes()).unwrap();
         return;
     }
-    let want: Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).expect("expected.json (bless it)"))
-            .unwrap();
+    let want: Value = serde_json::from_str(&read(&path)).unwrap();
     let (got, want) = (got.as_array().unwrap(), want.as_array().unwrap());
     for (g, w) in got.iter().zip(want) {
         assert_eq!(g, w, "{}", g["name"]);

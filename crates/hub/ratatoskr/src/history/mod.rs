@@ -17,7 +17,7 @@
 //! - [`hunk`]: one hunk of an agent's record reverted with later typing kept, and who undid each hunk:
 //!   `history/op/hunks`, `history/revert/hunk`.
 
-pub mod backup;
+pub use stjorn::history_backup as backup;
 pub mod blob;
 pub mod branches;
 mod capture;
@@ -101,6 +101,13 @@ pub struct FileVersion {
     pub blob: Option<String>,
     pub op: i64,
     pub class: Class,
+}
+
+/// What the search index's feed reads of a version (`muninn`'s port).
+impl muninn::search::project::FileVersion for FileVersion {
+    fn worktree_path(self) -> (String, String) {
+        (self.worktree, self.path)
+    }
 }
 
 /// A buffer the editor tracks.
@@ -305,6 +312,9 @@ pub struct Hub {
     pub(crate) dir: std::path::PathBuf,
     /// The last whole-file blames (`git/blame`), by path, HEAD and text.
     pub(crate) blame_cache: Mutex<views::BlameCache>,
+    /// Told when a hold may have ended (a session detached, a step claimed): the watcher's pump then releases the
+    /// events that were held, so no timer looks for it.
+    pub(crate) idle: tokio::sync::Notify,
 }
 
 impl Hub {
@@ -325,6 +335,7 @@ impl Hub {
             events: tokio::sync::broadcast::channel(256).0,
             dir: dir.to_path_buf(),
             blame_cache: Mutex::new(views::BlameCache::default()),
+            idle: tokio::sync::Notify::new(),
         })
     }
 
@@ -344,7 +355,7 @@ impl Hub {
 
     pub(crate) fn publish(&self, v: &[FileVersion]) {
         for e in v {
-            crate::soft::done(self.events.send(e.clone()), "events send");
+            annall::done(self.events.send(e.clone()), "events send");
         }
     }
 

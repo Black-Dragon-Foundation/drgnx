@@ -2,33 +2,42 @@
 //!
 //! The crate is generic: it has no hub types, and the binary passes in its paths. `store` is the code store
 //! (`<state>/code/<project-id>.db`), `schema` its migrations and the symbol encoding. `cache` is the machine-wide vector
-//! cache (`<state>/vectors/<fingerprint-hex16>.db`). `index` is tier 1 and the store side of tier 2, `fresh` when tier 1
-//! runs, and `watch` the file watcher behind a trait.
+//! cache (`<state>/vectors/<fingerprint-hex16>.db`). `index` is tier 1 and the store side of tier 2, `state` tier 1's
+//! state (the dirty set, the pass, fresh, the skipped keys), `fresh` a query's diff of a project with no watches, and
+//! `watch` the file watcher behind a trait.
 
 pub mod cache;
 pub mod chunk;
 pub mod coverage;
 pub mod door;
 pub mod eval;
+pub mod exact;
 pub mod files;
 pub mod fresh;
 pub mod graph;
-pub mod grep;
 pub mod index;
 pub mod inline_scan;
 pub mod map;
 mod memo;
+pub mod ngram;
 pub mod notebook;
 pub mod overlay;
 mod proc;
+mod published;
 pub mod query;
 pub mod rank;
+mod reads;
 pub mod refs;
+pub mod rerank;
 pub mod rules;
+pub mod save;
 pub mod schema;
+pub mod snapshot;
+pub mod state;
 pub mod store;
 pub mod structural;
 pub mod symbols;
+pub mod tokens;
 pub mod tree;
 pub mod vector_pack;
 pub mod watch;
@@ -42,9 +51,10 @@ pub use files::{Change, Class, Commit, Config, Git, Lang, Listed, classify, list
 #[cfg(feature = "host")]
 pub use files::{GitCli, ignored_dirs, is_ignored_dir};
 pub use index::{
-    Lag, Refresh, Window, hold, lag, missing, missing_first, missing_ordered, missing_window,
-    missing_with, refresh, reset,
+    Lag, Refresh, Window, hold, lag, missing, missing_first, missing_of, missing_ordered,
+    missing_window, missing_with, refresh, reset,
 };
+pub use ngram::merge::maintain;
 pub use query::{Answer, Hit, Query, Scope, search};
 pub use watch::{
     AddError, MAIN_TREE, ProjectWatch, Router, TreeSpec, Watch, WatchEvent, WatchState,
@@ -52,12 +62,15 @@ pub use watch::{
 #[cfg(feature = "host")]
 pub use watch::{Adder, HostWatch, Walker};
 
-pub use schema::{MIGRATIONS, encode_symbol};
+pub use schema::{SCHEMA_CHAIN, encode_symbol};
+pub use snapshot::{Applied, Content, Entry, Outcome, Snapshot};
 pub use store::{
     ChunkIn, CodeStore, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError, SymbolIn,
     chunk_key, path_key, path_text,
 };
-pub use tree::{TreeId, TreeRow, TreeState, View};
+pub use tokens::TokenCount;
+pub use tree::{SeedWhy, StaleWhy, TreeId, TreeRow, TreeState, UnwatchedWhy, View};
 pub use vector_pack::{
     ExportScope, PACK_FORMAT, PackHeader, PackReader, export_keys, read_pack, write_pack,
+    write_pack_with_history,
 };

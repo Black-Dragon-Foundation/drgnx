@@ -2,7 +2,8 @@
 //!
 //! [`config`], [`state`], [`cache`], [`data`] and [`runtime`] come from XDG (`XDG_CONFIG_HOME` …, else under `HOME`),
 //! each ending in `drgnx`, plus the profile as a subfolder when it is not the default: `DRGNX_PROFILE=dev` gives
-//! `~/.config/drgnx/dev`, so a dev build never touches the user's own files. A test calls [`init_for_test`] (raun's
+//! `~/.config/drgnx/dev`, so a dev build never touches the user's own files. `DRGNX_CONFIG_DIR` and `DRGNX_DATA_DIR`
+//! (absolute) name the config and data folder themselves, as they are. A test calls [`init_for_test`] (raun's
 //! sandbox does) and every directory is under its temp root, with the `test` profile.
 //!
 //! This crate owns the `paths` standard: nothing else reads `HOME` or an `XDG_` variable.
@@ -77,12 +78,20 @@ impl Dirs {
                 None => p,
             }
         };
+        // `DRGNX_CONFIG_DIR` and `DRGNX_DATA_DIR` name the folder itself (an absolute value; no `drgnx` or profile under it)
+        let own = |var: &str| absolute(var);
         let state = base("XDG_STATE_HOME", ".local/state")?;
         Ok(Dirs {
             profile,
-            config: finish(base("XDG_CONFIG_HOME", ".config")?),
+            config: match own("DRGNX_CONFIG_DIR") {
+                Some(p) => p,
+                None => finish(base("XDG_CONFIG_HOME", ".config")?),
+            },
             cache: finish(base("XDG_CACHE_HOME", ".cache")?),
-            data: finish(base("XDG_DATA_HOME", ".local/share")?),
+            data: match own("DRGNX_DATA_DIR") {
+                Some(p) => p,
+                None => finish(base("XDG_DATA_HOME", ".local/share")?),
+            },
             runtime: finish(absolute("XDG_RUNTIME_DIR").unwrap_or_else(|| state.join("run"))),
             state: finish(state),
         })

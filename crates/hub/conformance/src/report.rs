@@ -1,5 +1,6 @@
 //! What a run prints, and the perf file.
 
+use annall::out_line;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -34,22 +35,22 @@ impl Report {
         match outcome {
             Outcome::Pass => {
                 self.passed += 1;
-                println!("PASS {name}");
+                out_line(&format!("PASS {name}"));
             }
             Outcome::Skip { reason, excused } => {
                 self.skipped += 1;
                 if !excused {
                     self.unexcused_skips += 1;
                 }
-                println!("SKIP {name} ({reason})");
+                out_line(&format!("SKIP {name} ({reason})"));
             }
             Outcome::Fail(what) => {
                 self.failed += 1;
-                println!("FAIL {name}: {what}");
+                out_line(&format!("FAIL {name}: {what}"));
             }
             Outcome::Pending { reason, what } => {
                 self.pending += 1;
-                println!("PENDING {name} ({reason}): {what}");
+                out_line(&format!("PENDING {name} ({reason}): {what}"));
             }
         }
     }
@@ -71,7 +72,7 @@ impl Report {
         i32::from(self.failed > 0 || (require_all && self.unexcused_skips > 0))
     }
 
-    pub fn write_perf(&self, path: &Path) -> Result<(), String> {
+    pub(crate) fn write_perf(&self, path: &Path) -> Result<(), String> {
         let rows: Vec<Value> = self
             .perf
             .iter()
@@ -84,7 +85,7 @@ impl Report {
             .collect();
         let text = serde_json::to_string_pretty(&json!({"measurements": rows}))
             .map_err(|e| e.to_string())?;
-        std::fs::write(path, text + "\n")
+        eitri::fs::write(path, text + "\n")
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 }

@@ -236,7 +236,7 @@ pub fn format_job(job: &JobSummary) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let text = |o: &Option<String>| o.clone().unwrap_or_default();
-    crate::soft::done(
+    annall::done(
         writeln!(
             out,
             "{}  {}  [{}]",
@@ -246,7 +246,7 @@ pub fn format_job(job: &JobSummary) -> String {
         ),
         "writeln",
     );
-    crate::soft::done(writeln!(out, "  repository {}", text(&job.repo)), "writeln");
+    annall::done(writeln!(out, "  repository {}", text(&job.repo)), "writeln");
     for t in &job.tasks {
         let deps: Vec<String> = list(t, "deps")
             .iter()
@@ -257,7 +257,7 @@ pub fn format_job(job: &JobSummary) -> String {
         } else {
             format!(", after {}", deps.join(", "))
         };
-        crate::soft::done(
+        annall::done(
             writeln!(
                 out,
                 "  Task {}: {}  — {} on {}, {}{after}",
@@ -281,7 +281,7 @@ pub fn format_job(job: &JobSummary) -> String {
     } else {
         format!(" (unpriced: {})", unpriced.join(", "))
     };
-    crate::soft::done(
+    annall::done(
         writeln!(
             out,
             "  estimate ~{usd:.2} USD, {} tokens{unpriced}",
@@ -308,7 +308,7 @@ pub fn format_job(job: &JobSummary) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    crate::soft::done(
+    annall::done(
         writeln!(
             out,
             "  budget {budget}, spent {:.2} USD",
@@ -317,10 +317,10 @@ pub fn format_job(job: &JobSummary) -> String {
         "writeln",
     );
     for w in &job.warnings {
-        crate::soft::done(writeln!(out, "  warning: {}", plain(Some(w))), "writeln");
+        annall::done(writeln!(out, "  warning: {}", plain(Some(w))), "writeln");
     }
     for a in &job.agents {
-        crate::soft::done(
+        annall::done(
             writeln!(
                 out,
                 "  agent {} ({}) {} on {}",
@@ -333,7 +333,7 @@ pub fn format_job(job: &JobSummary) -> String {
         );
     }
     for p in &job.permissions {
-        crate::soft::done(
+        annall::done(
             writeln!(out, "  asks: {} ({})", col(p, "title"), col(p, "agent")),
             "writeln",
         );
@@ -343,7 +343,7 @@ pub fn format_job(job: &JobSummary) -> String {
             t if t.is_empty() => t,
             t => format!("{t}: "),
         };
-        crate::soft::done(
+        annall::done(
             writeln!(
                 out,
                 "  card #{} [{}] {task}{}",
@@ -355,7 +355,7 @@ pub fn format_job(job: &JobSummary) -> String {
         );
     }
     for m in &job.messages {
-        crate::soft::done(
+        annall::done(
             writeln!(
                 out,
                 "  message #{} from {}: {}",
@@ -397,7 +397,7 @@ pub fn run(env: &Env, cmd: JobCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr job: no working directory: {e}"));
+            annall::err_line(&format!("ratatoskr job: no working directory: {e}"));
             return 1;
         }
     };
@@ -410,21 +410,21 @@ pub fn run(env: &Env, cmd: JobCommand) -> i32 {
         Client::user(env, Duration::from_secs(5)).and_then(|mut c| c.call(method, params, CALL));
     match answer {
         Ok(a) if cmd.json => {
-            crate::soft::out_line(&a.to_string());
+            annall::out_line(&a.to_string());
             0
         }
         Ok(a) => match render(&cmd.sub, &a) {
             Ok(text) => {
-                crate::soft::out_text(&text);
+                annall::out_text(&text);
                 0
             }
             Err(e) => {
-                crate::soft::err_line(&format!("ratatoskr job: {e}"));
+                annall::err_line(&format!("ratatoskr job: {e}"));
                 1
             }
         },
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr job: {e}"));
+            annall::err_line(&format!("ratatoskr job: {e}"));
             1
         }
     }

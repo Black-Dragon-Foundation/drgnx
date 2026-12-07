@@ -1,0 +1,293 @@
+//! The operator's view of waits (Task 33): what a waiting job says when its wait starts, changes and goes on, the wait
+//! history `jobs why` shows (a view of the job store's phase history, `job_event`), a waiter's place line, and the
+//! stuck report a guard stop leaves as a file.
+//!
+//! Both are pure. A job's waits are read off its phase history ([`rows`]); the queue keeps no wait of its own. What the
+//! announcements said last is the one thing kept beside the store ([`Said`]): it is no job's state, only what the user
+//! was told, and a job leaves it when it no longer waits.
+
+use super::job::render::kind;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// How often a wait that goes on is said again, seconds (the user, 2026-11-06).
+pub const REPEAT_S: u64 = 300;
+
+/// One wait of one job, as its phase history has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitRow {
+    /// When it began (epoch seconds).
+    pub at: u64,
+    /// The reason as it was when the wait began.
+    pub reason: String,
+    /// When it ended; none while it goes on.
+    pub ended: Option<u64>,
+}
+
+/// A job's waits from its phase HISTORY (each step's time, and its wait's words when it was queued then; none when it
+/// was not), oldest first: steps of one kind ([`kind`]) are one wait, which ends at the next step of another.
+pub fn rows(history: &[(u64, Option<String>)]) -> Vec<WaitRow> {
+    let mut out: Vec<WaitRow> = vec![];
+    for (at, text) in history {
+        if let Some(open) = out.last_mut().filter(|r| r.ended.is_none()) {
+            if text.as_deref().map(kind) == Some(kind(&open.reason)) {
+                continue;
+            }
+            open.ended = Some(*at);
+        }
+        if let Some(t) = text {
+            out.push(WaitRow {
+                at: *at,
+                reason: t.clone(),
+                ended: None,
+            });
+        }
+    }
+    out
+}
+
+/// What the announcements said last of each waiting job: the kind of its wait and when.
+#[derive(Default)]
+pub struct Said {
+    last: BTreeMap<String, (String, u64)>,
+}
+
+impl Said {
+    /// JOB waits for REASON since SINCE, at NOW: the line to say, if any. A wait not said yet is said (start), one of
+    /// another kind is said again (change), and one that goes on is said every [`REPEAT_S`] seconds.
+    pub fn say(&mut self, job: &str, reason: &str, since: u64, now: u64) -> Option<String> {
+        let k = kind(reason);
+        let line = match self.last.get(job) {
+            None => format!("job {job} waits: {reason}"),
+            Some((was, _)) if *was != k => format!("job {job} now waits: {reason}"),
+            Some((_, said)) if now.saturating_sub(*said) >= REPEAT_S => format!(
+                "job {job} still waits ({} min): {reason}",
+                now.saturating_sub(since) / 60
+            ),
+            Some(_) => return None,
+        };
+        self.last.insert(job.to_string(), (k, now));
+        Some(line)
+    }
+
+    /// Only the jobs of WAITING still wait: the rest leave (a job that waits again later is a start again).
+    pub fn retain(&mut self, waiting: &[String]) {
+        self.last.retain(|j, _| waiting.contains(j));
+    }
+}
+
+/// `jobs why`'s history lines: each wait with its length ("waited 12 min for ...", "waits since ...").
+pub fn history_lines(rows: &[WaitRow], now: u64) -> Vec<String> {
+    rows.iter()
+        .map(|r| match r.ended {
+            Some(e) => format!("waited {} for: {}", span(e.saturating_sub(r.at)), r.reason),
+            None => format!(
+                "waiting for {}: {}",
+                span(now.saturating_sub(r.at)),
+                r.reason
+            ),
+        })
+        .collect()
+}
+
+fn span(s: u64) -> String {
+    if s < 60 {
+        format!("{s} s")
+    } else {
+        format!("{} min", s / 60)
+    }
+}
+
+/// A waiter's place line: "3rd of 7, oldest first; the head needs 8000 MiB". PLACE counts from 1; the head's need is
+/// said for every waiter but the head itself.
+pub fn place_line(place: usize, total: usize, head_need_mib: Option<u64>) -> String {
+    let ord = ordinal(place);
+    match (place, head_need_mib) {
+        (p, Some(n)) if p > 1 => {
+            format!("{ord} of {total}, oldest first; the head needs {n} MiB")
+        }
+        _ => format!("{ord} of {total}, oldest first"),
+    }
+}
+
+fn ordinal(n: usize) -> String {
+    let suffix = match (n % 100, n % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// Waiters' places: for each job of WAITING (`(id, submitted)`), its place among the waiters, oldest first (ties by
+/// id). Returns `(id, place, total)`.
+pub fn places(waiting: &[(String, u64)]) -> Vec<(String, usize, usize)> {
+    let mut order: Vec<&(String, u64)> = waiting.iter().collect();
+    order.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let total = order.len();
+    order
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, _))| (id.clone(), i + 1, total))
+        .collect()
+}
+
+/// Where a stuck report for JOB at NOW is kept: `<DIR>/<time>-<job>.txt`.
+pub fn report_path(dir: &Path, now: u64, job: &str) -> PathBuf {
+    let safe: String = job
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    dir.join(format!("{now}-{safe}.txt"))
+}
+
+/// The line `jobs --once` shows for local job JOB under the progress guard.
+pub fn guard_line(job: &str, silent_s: u64, cpu_pct: u64, left_s: u64) -> String {
+    format!(
+        "guard {job}: silent {} min, cpu {cpu_pct}%, {} min left",
+        silent_s / 60,
+        left_s / 60
+    )
+}
+
+/// A stuck report written: BODY in [`report_path`], the folder made as needed; the path, and the one notice line that
+/// names it.
+pub fn write_report(
+    dir: &Path,
+    now: u64,
+    job: &str,
+    why: &str,
+    body: &str,
+) -> villa::Result<(PathBuf, String)> {
+    std::fs::create_dir_all(dir)?;
+    let path = report_path(dir, now, job);
+    eitri::replace_file(
+        &path,
+        format!("job {job} stopped: {why}\n\n{body}\n").as_bytes(),
+    )
+    .map_err(|e| villa::Error::io(format!("the stuck report {}: {e}", path.display())))?;
+    let notice = format!("job {job} stopped: {why} (report: {})", path.display());
+    Ok((path, notice))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [D] pure: a wait is said when it starts, when its kind changes and every five minutes while it lasts, and not
+    /// in between; a change of numbers inside one kind is no change; a job that stopped waiting starts again.
+    #[test]
+    fn a_wait_is_announced_at_start_on_a_change_and_every_five_minutes() {
+        let mut w = Said::default();
+        assert_eq!(
+            w.say("j1", "needs 8000 MiB, 1000 free", 1000, 1000)
+                .as_deref(),
+            Some("job j1 waits: needs 8000 MiB, 1000 free")
+        );
+        // the numbers move, the kind does not: silent
+        assert_eq!(w.say("j1", "needs 8000 MiB, 2000 free", 1000, 1060), None);
+        // a new kind: said
+        assert_eq!(
+            w.say("j1", "the machine is on battery", 1100, 1100)
+                .as_deref(),
+            Some("job j1 now waits: the machine is on battery")
+        );
+        // five minutes after the last saying: again, with the length of the wait
+        assert_eq!(w.say("j1", "the machine is on battery", 1100, 1399), None);
+        assert_eq!(
+            w.say("j1", "the machine is on battery", 1100, 1400)
+                .as_deref(),
+            Some("job j1 still waits (5 min): the machine is on battery")
+        );
+        // it no longer waits: the next wait is a start again
+        w.retain(&[]);
+        assert!(w.say("j1", "x", 1600, 1600).unwrap().contains("waits:"));
+    }
+
+    /// [D] pure: a job's waits are its phase history's queued steps, one per kind, each ended by the next step of
+    /// another kind (or by the job leaving the queue); `why` words them oldest first.
+    #[test]
+    fn the_wait_history_is_read_off_the_phase_history() {
+        let w = |t: &str| Some(t.to_string());
+        let history = [
+            (100, w("needs 100 MiB")),
+            (150, w("needs 120 MiB")),
+            (200, w("the machine is on battery")),
+            (300, None),
+            (400, w("r1: unreachable")),
+        ];
+        let r = rows(&history);
+        assert_eq!(
+            r.iter().map(|r| (r.at, r.ended)).collect::<Vec<_>>(),
+            [(100, Some(200)), (200, Some(300)), (400, None)]
+        );
+        assert_eq!(
+            history_lines(&r, 460),
+            [
+                "waited 1 min for: needs 100 MiB",
+                "waited 1 min for: the machine is on battery",
+                "waiting for 1 min: r1: unreachable"
+            ]
+        );
+    }
+
+    /// [D] pure: places count oldest first and the head's need is said to everyone behind it.
+    #[test]
+    fn the_place_line_counts_older_waiters_first() {
+        let waiting: Vec<(String, u64)> = [("c", 30), ("a", 10), ("b", 20)]
+            .iter()
+            .map(|(i, s)| (i.to_string(), *s))
+            .collect();
+        let p = places(&waiting);
+        assert_eq!(
+            p,
+            [("a".into(), 1, 3), ("b".into(), 2, 3), ("c".into(), 3, 3)]
+        );
+        assert_eq!(
+            place_line(3, 7, Some(8000)),
+            "3rd of 7, oldest first; the head needs 8000 MiB"
+        );
+        assert_eq!(place_line(1, 7, Some(8000)), "1st of 7, oldest first");
+        assert_eq!(place_line(2, 2, None), "2nd of 2, oldest first");
+        assert_eq!(place_line(11, 20, None), "11th of 20, oldest first");
+        assert_eq!(place_line(22, 30, None), "22nd of 30, oldest first");
+    }
+
+    /// [D] a temp folder: a stop writes one report file named `<time>-<job>.txt` and one notice naming it.
+    #[test]
+    fn a_stop_writes_a_report_and_one_notice() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("reports");
+        let (path, notice) = write_report(
+            &dir,
+            1234,
+            "a/b",
+            "silent for 20 min",
+            "last lines\nof the log",
+        )
+        .unwrap();
+        assert_eq!(path, dir.join("1234-a_b.txt"));
+        let text = eitri::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("job a/b stopped: silent for 20 min"),
+            "{text}"
+        );
+        assert!(text.contains("last lines"));
+        assert_eq!(
+            notice,
+            format!(
+                "job a/b stopped: silent for 20 min (report: {})",
+                path.display()
+            )
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+}

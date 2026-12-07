@@ -126,7 +126,7 @@ fn fixture() -> tempfile::TempDir {
 /// A store holding the fixture at HEAD (tier 1 only).
 async fn indexed(root: &Path) -> (CodeStore, tempfile::TempDir) {
     let db = tempfile::tempdir().unwrap();
-    let store = CodeStore::open(&db.path().join("code.db")).unwrap();
+    let store = crate::open_store(&db.path().join("code.db")).unwrap();
     let listed = hrafn::list(root, &GitCli, &Config::default(), &|_| true).unwrap();
     let root = root.to_path_buf();
     refresh(&store, &listed, &move |p| std::fs::read(root.join(p)), &[])

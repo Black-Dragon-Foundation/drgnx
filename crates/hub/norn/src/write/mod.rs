@@ -14,20 +14,29 @@ pub mod decisions;
 pub mod event;
 pub mod evidence;
 pub mod exec;
+pub mod flakes;
 pub mod huddles;
 pub mod jobs;
+pub mod lanes;
+pub mod memory;
+pub mod merges;
 pub mod messages;
 pub mod meta;
 pub mod notes;
 pub mod notices;
 pub mod options;
+pub mod package;
+pub mod process;
 pub mod prune;
 pub mod reports;
+pub mod research;
 pub mod review;
 pub mod runners;
+pub mod selfcontained;
 pub mod spend;
 pub mod steps;
 pub mod tasks;
+pub mod touched;
 pub mod work;
 
 /// A coordination writer's error as the graph writer's.
@@ -65,38 +74,39 @@ impl Blanker for CoordBlanker {
     /// The txs of the `event`, `message` and `card` rows [`CoordBlanker::blank`] blanks as about ENTITIES.
     fn txs_about(&self, tx: &Tx<'_>, entities: &[i64]) -> Result<Vec<i64>, WriteError> {
         let mut out = Vec::new();
+        // a macro, so each statement reaches `prepare` as a literal
+        macro_rules! push {
+            ($sql:literal, $key:expr) => {{
+                let mut st = tx.sql().prepare($sql)?;
+                for t in st.query_map([$key], |r| r.get(0))? {
+                    out.push(t?);
+                }
+            }};
+        }
         for id in ids_of(tx, entities)? {
             let short = id.strip_prefix("task:").unwrap_or(&id).to_string();
-            for (sql, key) in [
-                (
-                    "select tx from event where task = ?1 and tx is not null",
-                    &id,
-                ),
-                (
-                    "select tx from event where task = ?1 and tx is not null",
-                    &short,
-                ),
-                (
-                    "select tx from card where json_extract(data, '$.task') = ?1 and tx is not null",
-                    &id,
-                ),
-            ] {
-                let mut st = tx.sql().prepare(sql)?;
-                for t in st.query_map([key], |r| r.get(0))? {
-                    out.push(t?);
-                }
-            }
+            push!(
+                "select tx from event where task = ?1 and tx is not null",
+                &id
+            );
+            push!(
+                "select tx from event where task = ?1 and tx is not null",
+                &short
+            );
+            push!(
+                "select tx from card where json_extract(data, '$.task') = ?1 and tx is not null",
+                &id
+            );
         }
         for n in entities {
-            for sql in [
+            push!(
                 "select tx from message where entity = ?1 and tx is not null",
+                n
+            );
+            push!(
                 "select tx from card where entity = ?1 and tx is not null",
-            ] {
-                let mut st = tx.sql().prepare(sql)?;
-                for t in st.query_map([n], |r| r.get(0))? {
-                    out.push(t?);
-                }
-            }
+                n
+            );
         }
         Ok(out)
     }

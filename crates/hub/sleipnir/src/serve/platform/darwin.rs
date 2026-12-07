@@ -119,6 +119,11 @@ impl Platform for DarwinPlatform {
             psi: Default::default(),
             disk_free_gb: gb(disk.f_bavail),
             disk_total_gb: gb(disk.f_blocks),
+            disk_unused_gib: 0,
+            disk_health: crate::sync::fs::machine_readings(std::slice::from_ref(&self.root))
+                .first()
+                .map(|r| r.health())
+                .unwrap_or_default(),
             on_ac: probe::on_ac(&batt),
             last_start: None,
             last_start_small: false,
@@ -128,6 +133,10 @@ impl Platform for DarwinPlatform {
             others,
             island: None,
         })
+    }
+
+    fn fs_readings(&self, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+        crate::sync::fs::machine_readings(roots)
     }
 
     fn limits(&self, profile: Profile) -> Limits {
@@ -197,20 +206,18 @@ impl Platform for DarwinPlatform {
         } else {
             let text = req.net_hosts.join("\n") + "\n";
             crate::net::allow_list(&text)?;
-            crate::fsio::write(dir.join(proxy::ALLOW), text)
-                .map_err(|e| villa::Error::unavailable(format!("{}: {e}", proxy::ALLOW)))?;
+            eitri::replace_file(
+                std::path::Path::new(&dir.join(proxy::ALLOW)),
+                AsRef::<[u8]>::as_ref(&text),
+            )
+            .map_err(|e| villa::Error::unavailable(format!("{}: {e}", proxy::ALLOW)))?;
             Some(
                 proxy::bind()
                     .map_err(|e| villa::Error::unavailable(format!("the job's proxy port: {e}")))?,
             )
         };
-        let parser: Parser =
-            serde_json::from_value(serde_json::Value::String(if req.parser.is_empty() {
-                "exit".into()
-            } else {
-                req.parser.to_string()
-            }))
-            .map_err(|_| villa::Error::unavailable(format!("no row parser {:?}", req.parser)))?;
+        let parser =
+            Parser::from_name(req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
         let (home, tmp) = sandbox::home_tmp(dir);
         for d in [&home, &tmp] {
             fs::create_dir_all(d)
@@ -264,7 +271,7 @@ impl Platform for DarwinPlatform {
         let profile = gleipnir::sbpl::profile(&valid, &mac)
             .map_err(|r| villa::Error::unavailable(format!("the job's profile: {}", r.message)))?;
         let sb = dir.join("job.sb");
-        crate::fsio::write(&sb, profile)
+        eitri::replace_file(std::path::Path::new(&sb), AsRef::<[u8]>::as_ref(&profile))
             .map_err(|e| villa::Error::unavailable(format!("job.sb: {e}")))?;
         let mut argv = vec![
             jobexec::SANDBOX_EXEC.to_string(),
@@ -282,6 +289,8 @@ impl Platform for DarwinPlatform {
             cwd: Some(valid.spec().chdir.clone()),
             log: dir.join(LOG),
             state_logs: vec![],
+            overlay: None,
+            report: None,
             keyed: false,
             parser,
             expect: meta.spec.expect,
@@ -289,6 +298,7 @@ impl Platform for DarwinPlatform {
             timeout_s: meta.spec.timeout_s,
             stall_s: None,
             silent_s: None,
+            unit_from_argv: None,
             helper: net.as_ref().map(|n| HelperSpec {
                 hub_allow: Some(dir.join(proxy::ALLOW)),
                 proxy_fd: Some(n.v4.as_raw_fd()),
@@ -315,6 +325,34 @@ impl Platform for DarwinPlatform {
         )
         .map_err(|e| villa::Error::unavailable(format!("job-exec: {e}")))?;
         Ok((dir.display().to_string(), pid))
+    }
+
+    /// ARGV in the attempt's source, as a host command (a Mac runs no container), within two minutes.
+    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
+        let Some(program) = argv.first() else {
+            return Err(villa::Error::invalid("the units command is empty"));
+        };
+        let mut args = vec![
+            "-c".to_string(),
+            "cd \"$1\" && shift && exec \"$@\"".to_string(),
+            "sh".to_string(),
+            req.src.display().to_string(),
+            program.clone(),
+        ];
+        args.extend(argv[1..].iter().cloned());
+        let out = crate::tool::limited(
+            Path::new("sh"),
+            &args,
+            &[],
+            std::time::Duration::from_secs(120),
+        )?;
+        if !out.status.success() {
+            return Err(villa::Error::unavailable(format!(
+                "the units command exited {}",
+                out.status
+            )));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     fn active(&self, unit: &str) -> bool {
@@ -365,19 +403,23 @@ impl Platform for DarwinPlatform {
     /// Processes left by this hub's attempts that no longer run (the start-up sweep: under setsid, nothing like
     /// launchd's group cleanup), then attempt folders that ended and bundles no longer used (no units or containers on
     /// a Mac).
-    fn cleanup(&self, root: &Path, owner: &cleanup::Owner) {
-        // SAFETY: getpid has no failure
-        let me = unsafe { libc::getpid() };
-        let runs = |job: &str, n: u32| attempt::active(&attempts::dir(root, job, n));
-        memwatch::kill_all(&memwatch::strays(&memwatch::marked(me), &self.hub_id, runs));
-        let seen = cleanup::Seen {
-            containers: serde_json::Value::Array(vec![]),
-            units: vec![],
-            folders: attempts::scan(root, &|unit: &str| attempt::active(Path::new(unit))),
-            bundles: cleanup::bundles(root),
-            slices: None,
-        };
-        cleanup::apply(root, &cleanup::plan(owner, &seen));
+    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
+        let (hub_id, root) = (self.hub_id.clone(), root.to_path_buf());
+        let owner = cleanup::OwnerBuf::of(owner);
+        Box::new(move || {
+            // SAFETY: getpid has no failure
+            let me = unsafe { libc::getpid() };
+            let runs = |job: &str, n: u32| attempt::active(&attempts::dir(&root, job, n));
+            memwatch::kill_all(&memwatch::strays(&memwatch::marked(me), &hub_id, runs));
+            let seen = cleanup::Seen {
+                containers: serde_json::Value::Array(vec![]),
+                units: vec![],
+                folders: attempts::scan(&root, &|unit: &str| attempt::active(Path::new(unit))),
+                bundles: cleanup::bundles(&root),
+                slices: None,
+            };
+            cleanup::apply(&root, &cleanup::plan(&owner.owner(), &seen));
+        })
     }
 
     /// The kernel's memory-pressure event (no PSI on a Mac).

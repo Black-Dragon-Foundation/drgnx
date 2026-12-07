@@ -2,9 +2,9 @@
 //!
 //! The names ([`names`]) are what a repository's `git ls-files -z --cached --others --exclude-standard` lists, with no
 //! file read; elsewhere a walk that follows no link and applies the `.gitignore` files it meets. Binary, large and
-//! linked files are names like any other. Hrafn's exclude globs apply to both, and the search setting
-//! (`drgnx-search-ignore-rules`, [`Ignore`]) decides whether dot paths and secret-looking names are left out as the
-//! index leaves them out (`index`) or listed (`real`).
+//! linked files are names like any other. Hrafn's exclude globs apply to both, and the one admission's name rule
+//! ([`crate::files::visible_name`]) leaves out dot paths and secret-looking names as every mode does, unless the query
+//! includes ignored files (secret names then only for the user).
 //!
 //! The ranking ([`NameList::top`], and [`rank`] for the overlay's view): every word of the query (case-insensitive) is
 //! in the path; a basename that starts with the first word and holds them all first, then a basename that holds them
@@ -15,8 +15,7 @@
 //! tree's new paths. One base list is shared by every view; a tree adds a small delta.
 
 use crate::CodeStore;
-use crate::files::Glob;
-use crate::grep::{Ignore, searched};
+use crate::files::{Caller, Glob, visible_name};
 use crate::store::StoreError;
 use crate::tree::View;
 use std::collections::HashSet;
@@ -236,8 +235,13 @@ fn runs(path: &str, lower: &str, words: &[String]) -> Vec<(usize, usize)> {
     merged
 }
 
-/// ROOT's names (relative, sorted): see the module's doc. EXCLUDE are Hrafn's exclude globs.
-pub fn names(root: &Path, ignore: Ignore, exclude: &[String]) -> io::Result<Vec<String>> {
+/// ROOT's names (relative, sorted) as CALLER sees them: see the module's doc. EXCLUDE are Hrafn's exclude globs.
+pub fn names(
+    root: &Path,
+    include_ignored: bool,
+    caller: Caller,
+    exclude: &[String],
+) -> io::Result<Vec<String>> {
     let exclude: Vec<Glob> = exclude.iter().map(|g| Glob::config(g)).collect();
     let mut out = if root.ancestors().any(|d| d.join(".git").exists()) {
         git_names(root)?
@@ -246,7 +250,9 @@ pub fn names(root: &Path, ignore: Ignore, exclude: &[String]) -> io::Result<Vec<
         walk(root, "", &mut Vec::new(), &mut out)?;
         out
     };
-    out.retain(|p| searched(ignore, p) && !exclude.iter().any(|g| g.matches(p)));
+    out.retain(|p| {
+        visible_name(p, include_ignored, caller) && !exclude.iter().any(|g| g.matches(p))
+    });
     out.sort_unstable();
     out.dedup();
     Ok(out)
@@ -268,7 +274,7 @@ fn git_names(root: &Path) -> io::Result<Vec<String>> {
     if !out.status.success() {
         return Err(io::Error::other(format!(
             "git ls-files: {}",
-            out.stderr.trim()
+            out.stderr_text().trim()
         )));
     }
     Ok(out

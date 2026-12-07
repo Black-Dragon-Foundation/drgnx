@@ -1,0 +1,8 @@
+{"scenario": "store/a-work-db-of-another-schema-is-made-again", "requires": ["v1"], "doc": "A work.db of an older schema (here with a row) is a source store: the hub refuses it at start and leaves it as it is. The user's update, with the loss accepted, backs it up and makes it again; here the hub is started on a file the update already rebuilt, which has a new instance and a rebuilt note that status shows."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql", "sql": ["update kv set value = '19' where key = 'schema'", "insert into event (at, kind) values (1.0, 'old')"]}
+{"do": "start", "hub": "h"}
+{"do": "sql_expect", "sql": "select count(*) from event", "rows": [[1]]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"store": {"writer": "not-ready", "not_ready": "$string"}}}}

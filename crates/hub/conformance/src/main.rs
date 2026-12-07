@@ -11,11 +11,13 @@ mod matcher;
 mod report;
 mod scenario;
 
+use annall::{err_line, out_line};
 use report::{Outcome, Report};
 use scenario::{Gate, Host};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
+use stofn::proc::Command;
 
 const USAGE: &str = "usage: domr --hub-bin PATH --scenarios DIR [--only GLOB] [--only-tag TAG] [--require-all]\n\
     \x20      [--perf OUT.json] [--shard K/N]\n\
@@ -168,7 +170,8 @@ fn connect_as(argv: &[String]) -> Result<(), String> {
     let sock = std::os::unix::net::UnixStream::connect(path)
         .map_err(|e| format!("cannot connect to {path}: {e}"))?;
     let mut to_hub = sock.try_clone().map_err(|e| e.to_string())?;
-    std::thread::spawn(move || {
+    // detached: it ends with stdin
+    saman::spawn_thread("domr-relay", move || {
         let mut buf = [0u8; 8192];
         let mut stdin = std::io::stdin();
         while let Ok(n) = stdin.read(&mut buf) {
@@ -176,10 +179,15 @@ fn connect_as(argv: &[String]) -> Result<(), String> {
                 break;
             }
         }
-        let _ = to_hub.shutdown(std::net::Shutdown::Write);
-    });
+        // the hub may have closed first
+        annall::done(
+            to_hub.shutdown(std::net::Shutdown::Write),
+            "close the relay's write side",
+        );
+    })
+    .map_err(|e| e.to_string())?;
     let mut from_hub = sock;
-    let mut out = std::io::stdout();
+    let mut out = annall::raw_out();
     let mut buf = [0u8; 8192];
     while let Ok(n) = from_hub.read(&mut buf) {
         if n == 0 || out.write_all(&buf[..n]).and_then(|()| out.flush()).is_err() {
@@ -195,7 +203,7 @@ fn main() -> ExitCode {
         return match connect_as(&argv[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("connect-as: {e}");
+                err_line(&format!("connect-as: {e}"));
                 ExitCode::from(2)
             }
         };
@@ -209,7 +217,7 @@ fn main() -> ExitCode {
         return match status {
             Ok(s) => ExitCode::from(s.code().map_or(1, |c| u8::try_from(c).unwrap_or(1))),
             Err(e) => {
-                eprintln!("domr: cannot run as its own child: {e}");
+                err_line(&format!("domr: cannot run as its own child: {e}"));
                 ExitCode::from(2)
             }
         };
@@ -217,14 +225,14 @@ fn main() -> ExitCode {
     let args = match parse_args(&argv) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("domr: {e}\n{USAGE}");
+            err_line(&format!("domr: {e}\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
     let scenarios = match scenario::load_dir(&args.scenarios) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("domr: {e}");
+            err_line(&format!("domr: {e}"));
             return ExitCode::from(2);
         }
     };
@@ -303,13 +311,13 @@ fn main() -> ExitCode {
             }
         };
         report.add(&s.name, &outcome);
-        let _ = std::io::stdout().flush();
+        // out_line flushes each line already
     }
-    println!("{}", report.summary());
+    out_line(&report.summary());
     if let Some(path) = &args.perf
         && let Err(e) = report.write_perf(path)
     {
-        eprintln!("domr: {e}");
+        err_line(&format!("domr: {e}"));
         return ExitCode::from(2);
     }
     ExitCode::from(report.exit_code(args.require_all) as u8)

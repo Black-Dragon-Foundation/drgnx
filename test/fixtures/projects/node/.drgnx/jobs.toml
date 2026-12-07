@@ -1,0 +1,48 @@
+jobs = 1
+project = "fixture-node"
+default-pipeline = "all"
+
+# the toolchain is the image .drgnx/Containerfile builds (FROM the pinned public image, plus pnpm)
+[toolchains.node]
+image = { artifact = "node-image" }
+
+[[artifact]]
+name = "node-image"
+kind = "image"
+dir = ".drgnx"
+path = ".drgnx/Containerfile"
+inputs = [".drgnx/Containerfile"]
+
+[[stage]]
+name = "build"
+preset = "pnpm"
+toolchain = "node"
+# the workspace links its own packages offline (no package from outside): no network at run time
+run = ["sh", "-c", "pnpm install --offline && pnpm -r build"]
+env = { npm_config_store_dir = "/tmp/pnpm-store" }
+inputs = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "packages/**"]
+
+[[stage]]
+name = "test"
+preset = "pnpm"
+toolchain = "node"
+run = ["sh", "-c", "pnpm install --offline && pnpm -r test"]
+env = { npm_config_store_dir = "/tmp/pnpm-store" }
+inputs = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "packages/**"]
+needs = ["build"]
+split = "units"
+
+[[stage]]
+name = "lint"
+preset = "pnpm"
+toolchain = "node"
+run = ["sh", "-c", "pnpm install --offline && pnpm -r lint"]
+env = { npm_config_store_dir = "/tmp/pnpm-store" }
+inputs = ["packages/**"]
+class = "light"
+
+[pipelines]
+all = ["build", "test", "lint"]
+
+[gate]
+stages = ["build", "test", "lint"]

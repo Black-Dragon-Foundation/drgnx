@@ -1,0 +1,8 @@
+{"scenario": "bus/a-new-subscriber-gets-one-resync-to-the-head", "requires": ["v1"], "doc": "Change bus (data-flow design §3): a subscriber that has seen nothing of a store (a cursor naming no instance) gets one bus/resync naming the store's head, instance and version, and nothing is pushed after it while the store is quiet; the answer to bus/subscribe is the cursors the hub took."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "records", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"cursors": [{"store": "records", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/resync", "data": {"store": "records", "reason": "instance_changed", "head": {"store": "records", "instance_id": "$capture:instance", "version": "$number"}}}, "within_ms": 10000}
+{"do": "count_events", "conn": "c", "for_ms": 300, "none": ["bus/change", "bus/resync"]}

@@ -30,6 +30,12 @@ pub struct Meta {
     pub spec: JobSpec,
     pub priority: Priority,
     pub grant: Grant,
+    /// The `{jobs}` of the grant: the units the attempt's command runs at once (0: an attempt from before sizing: one).
+    #[serde(default)]
+    pub jobs: u32,
+    /// The attempt holds the probe slot: its whole cap is reserved, and at most `probes` such attempts run at once.
+    #[serde(default)]
+    pub probe: bool,
     #[serde(default)]
     pub expected: Option<Expected>,
     /// The `bin/<name>` folder whose `sleipnir` runs the attempt's job-exec.
@@ -65,11 +71,15 @@ pub fn read_meta(dir: &Path) -> io::Result<Meta> {
 /// Writes META by rename, so a reader sees the old record or the new one.
 pub fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
     let tmp = dir.join(format!(".{META}.tmp"));
-    crate::fsio::write(
-        &tmp,
-        serde_json::to_vec_pretty(meta).map_err(io::Error::other)?,
+    eitri::replace_file(
+        std::path::Path::new(&tmp),
+        AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(meta).map_err(io::Error::other)?),
     )?;
-    crate::fsio::rename(&tmp, dir.join(META))
+    eitri::rename_file(
+        std::path::Path::new(&tmp),
+        std::path::Path::new(&dir.join(META)),
+    )
+    .map_err(io::Error::from)
 }
 
 /// One attempt folder as `serve` finds it.

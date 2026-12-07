@@ -1,6 +1,6 @@
 {"scenario": "matrix/browser-card-offers-scopes", "requires": ["v1", "test-hooks"], "doc": "Balanced asks a chat for the browser: the card's title is the hub's own (the session wants a browser in its sandbox), its data lists the choices once (the once window), this session and refuse, and the card event carries them; a session that works for a plan is also offered this plan. What makes it fail: a browser card with only the cockpit's allow and deny, or a plan choice for a session without a plan."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

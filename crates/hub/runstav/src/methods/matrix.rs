@@ -11,8 +11,9 @@ use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// A row of the matrix: one thing an agent may do.  `unsandboxed` and `user.private` are Never in every column of
-/// every preset and no override changes them; `browser.private` is at most Ask, whatever a layer says.
+/// A row of the matrix: one thing an agent may do.  `unsandboxed`, `user.private` and `accept-level.change` are Never
+/// in every column of every preset and no override changes them; `browser.private` is at most Ask, whatever a layer
+/// says.
 ///
 /// The browser rows: `browser` is the in-sandbox browser itself (its relay ports, its host and the CDP endpoint; its
 /// network only the session's own local servers), `browser.web` lets that browser reach any public site on ports 80
@@ -54,7 +55,7 @@ pub enum Action {
     #[serde(rename = "job.container")]
     JobContainer,
     // a job names keys: they reach the job's own process only, and only names on the project's
-    // `drgnx-runners-job-keys` list (a plain comment: a doc comment on one variant makes the schema a `oneOf`)
+    // `runners.job-keys` list (a plain comment: a doc comment on one variant makes the schema a `oneOf`)
     #[serde(rename = "job.keys")]
     JobKeys,
     #[serde(rename = "network")]
@@ -92,11 +93,17 @@ pub enum Action {
     DebugLiveEval,
     #[serde(rename = "debug.drive")]
     DebugDrive,
+    // acceptance (editing-model spec §4.3): accepting a stream's events onto a real branch, and changing a task's or an
+    // agent's acceptance level (off, auto when green, full auto), which only the user does
+    #[serde(rename = "stream.accept")]
+    StreamAccept,
+    #[serde(rename = "accept-level.change")]
+    AcceptLevelChange,
 }
 
 impl Action {
     /// Every action, in the matrix's row order.
-    pub const ALL: [Action; 33] = [
+    pub const ALL: [Action; 35] = [
         Action::AgentsStart,
         Action::AgentsModel,
         Action::AgentsControl,
@@ -130,6 +137,8 @@ impl Action {
         Action::DebugFork,
         Action::DebugLiveEval,
         Action::DebugDrive,
+        Action::StreamAccept,
+        Action::AcceptLevelChange,
     ];
 
     /// The action's id, as the wire and the `agents-matrix` setting spell it.
@@ -168,6 +177,8 @@ impl Action {
             Action::DebugFork => "debug.fork",
             Action::DebugLiveEval => "debug.live-eval",
             Action::DebugDrive => "debug.drive",
+            Action::StreamAccept => "stream.accept",
+            Action::AcceptLevelChange => "accept-level.change",
         }
     }
 
@@ -364,6 +375,22 @@ pub struct MatrixView {
     pub cells: Vec<CellRow>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub effective: Vec<EffectiveRow>,
+    /// What an outside agent (one the user bound) can never be given, whatever a layer says.
+    #[serde(default)]
+    pub outside: OutsideCaps,
+}
+
+/// The caps on outside agents, read from the constants the gate itself uses (no layer, column or override changes
+/// them).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OutsideCaps {
+    /// The actions an outside agent never gets.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub never: Vec<Action>,
+    /// The actions that are at most Ask for an outside agent on a record it did not create (an Allow reads as Ask).
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub ask_at_most: Vec<Action>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

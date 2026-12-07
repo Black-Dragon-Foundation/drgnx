@@ -3,8 +3,14 @@
 use crate::store::{CoordError, Tx};
 use serde::Serialize;
 
-const COLS: &str =
-    "id, job, sender, recipient, text, state, reason, at, delivered, read, acted, answers";
+/// The columns of a message row, as literal text, so a statement is `concat!`ed at compile time.
+macro_rules! cols {
+    () => {
+        "id, job, sender, recipient, text, state, reason, at, delivered, read, acted, answers"
+    };
+}
+
+const COLS: &str = cols!();
 
 /// One message row, typed.  `from_user` is true for a message from the user's own Emacs (sender NULL or `user`);
 /// `answers` is the question it answers (M12f-C7-2).
@@ -51,8 +57,10 @@ macro_rules! row {
 
 /// `recipient`'s messages (only those in `states` when any are given), oldest first.
 pub fn inbox(conn: &Tx, recipient: &str, states: &[&str]) -> Result<Vec<Message>, CoordError> {
-    let mut st = conn.prepare(&format!(
-        "select {COLS} from message where recipient = ?1 order by id"
+    let mut st = conn.prepare(concat!(
+        "select ",
+        cols!(),
+        " from message where recipient = ?1 order by id"
     ))?;
     let rows = st.query_map([recipient], row!())?;
     let mut out = Vec::new();
@@ -80,8 +88,10 @@ pub fn message(conn: &Tx, id: i64) -> Result<Option<Message>, CoordError> {
 
 /// Every message waiting to be delivered, oldest first.
 pub fn queued(conn: &Tx) -> Result<Vec<Message>, CoordError> {
-    let mut st = conn.prepare(&format!(
-        "select {COLS} from message where state = 'queued' order by id"
+    let mut st = conn.prepare(concat!(
+        "select ",
+        cols!(),
+        " from message where state = 'queued' order by id"
     ))?;
     let rows = st.query_map([], row!())?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -89,8 +99,10 @@ pub fn queued(conn: &Tx) -> Result<Vec<Message>, CoordError> {
 
 /// Every message being given to a session (`sending`), oldest first: what a crash left half-done.
 pub fn sending(conn: &Tx) -> Result<Vec<Message>, CoordError> {
-    let mut st = conn.prepare(&format!(
-        "select {COLS} from message where state = 'sending' order by id"
+    let mut st = conn.prepare(concat!(
+        "select ",
+        cols!(),
+        " from message where state = 'sending' order by id"
     ))?;
     let rows = st.query_map([], row!())?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -115,11 +127,10 @@ pub fn message_answers(conn: &Tx, id: i64) -> Result<Option<Message>, CoordError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::DDL;
+    use crate::store::tests::legacy_db;
 
     fn db() -> urdr::Connection {
-        let c = urdr::Connection::open_in_memory().unwrap();
-        c.execute_batch(DDL).unwrap();
+        let c = legacy_db();
         c.execute_batch(
             "insert into message (id, sender, recipient, text, state, at) values
                (1, 'a', 'user', 'q?', 'queued', 1), (2, null, 'a', 'yes', 'queued', 2),

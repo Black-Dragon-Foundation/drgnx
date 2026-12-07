@@ -119,7 +119,7 @@ async fn goes_on(f: &Front, at: RevertStep) -> bool {
         }
     };
     let Some(p) = park else { return true };
-    crate::soft::done(p.reached.send(()), "reached send");
+    annall::done(p.reached.send(()), "reached send");
     p.go.await.unwrap_or(false)
 }
 
@@ -336,7 +336,7 @@ async fn plan_for(f: &Front, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>)
     let caps = f
         .core
         .agents
-        .find(&t.sid)
+        .find_process(&t.sid)
         .ok()
         .and_then(|s| s.capabilities().cloned());
     let provider = session::find_profile(f, &profile).and_then(|p| p.provider());
@@ -923,7 +923,7 @@ async fn expect(f: &Front, s: &Saved, path: &Path) {
         return;
     }
     let (p, rel) = (s.plan.clone(), path.to_string_lossy().into_owned());
-    crate::soft::done(
+    annall::done(
         crate::clock::blocking(move || {
             let hash = match what {
                 Goes::Text(t) => {
@@ -986,9 +986,12 @@ async fn graph(f: &Front, p: &Plan, op: i64) -> villa::Result<()> {
         .map_err(|e| villa::Error::internal(e.to_string()))
 }
 
-/// The session's jobs stopped: every one it runs or queued here or on a runner.
+/// The session's jobs stopped: every one it runs or queued here or on a runner. The queued ones first: a running job
+/// that ends frees its slot, and the queue would start the next one before its turn to be stopped came.
 async fn stop_jobs(f: &Front, sid: &str) {
-    for row in f.core.exec.list(Some(sid), true) {
+    let mut rows = f.core.exec.list(Some(sid), true);
+    rows.sort_by_key(|r| r.status != runstav::methods::exec::ExecStatus::Queued);
+    for row in rows {
         if let Err(e) = f.core.exec.stop(&row.id).await {
             tracing::warn!(
                 sid,
@@ -1049,9 +1052,9 @@ async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> 
         let ev = match e {
             E::Refuse(r) => return Err(refused(r, &why)),
             E::Detach => {
-                if let Ok(sess) = f.core.agents.find(&p.sid) {
+                if let Ok(sess) = f.core.agents.find_process(&p.sid) {
                     sess.detach();
-                    crate::soft::done(
+                    annall::done(
                         f.core.agents.cancel_after_tool(&p.sid, HoldSource::Revert),
                         "revert",
                     );
@@ -1152,7 +1155,7 @@ async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> 
                 }
             }
             E::Reattach => {
-                if !rewound && let Ok(sess) = f.core.agents.find(&p.sid) {
+                if !rewound && let Ok(sess) = f.core.agents.find_process(&p.sid) {
                     sess.reattach(None);
                 }
                 continue;

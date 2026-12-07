@@ -222,7 +222,7 @@ kind (3 200 cases).
 
 ## The hook points
 
-`ratatoskr/src/hook_points.rs` runs the engine where the hub sees a step. Before a tool call is there; after an
+`stjorn/src/hook_points.rs` runs the engine where the hub sees a step. Before a tool call is there; after an
 edit, before a commit and at review use its row.
 
 - **Sites** (`At`): `Seam` (`Session::seam_hooks`, from `permission_request`), `HubServer` (`at_hub_server`: the
@@ -251,7 +251,7 @@ edit, before a commit and at review use its row.
   first, then the deciding reason, then the others' (an annotation at most 200 characters), and when even the
   sources do not fit, the deciding record and `more`. `provenance(conn, sid, step)` reads only `hub:hooks` rows;
   `timeline/get` puts them on each step as `hooks`.
-- **The lock** (`agents/lock.rs`): `subscribed_kinds(plugins, project)` at launch (a rule or hook naming no kind:
+- **The lock** (`crates/hub/las`, the hub's `agents::lock`): `subscribed_kinds(plugins, project)` at launch (a rule or hook naming no kind:
   every kind), `LaunchPlan::with_hook_asks(kinds)` (Claude: managed ask rules of `claude_ask_tools(kind)`, beside
   the user's, never an allow rule) and `hooked(profile, kinds, plan)`, the snapshot's `hooked {before_tool,
   by_adapter, unhooked, why}`. The other providers' locks are in `docs/develop/hub.md` ("Session start: lock, sandbox
@@ -313,7 +313,7 @@ by the `wat` crate (a dev-dependency only) for a disabled proposal and for 1 001
 
 ## Plugins in the hub
 
-`ratatoskr::plugins` (`crates/hub/ratatoskr/src/plugins.rs`) is the hub's side: which plugins are
+`stjorn::plugins` (`crates/hub/stjorn/src/plugins.rs`, the hub's `ratatoskr::plugins`) is the hub's side: which plugins are
 installed, which the user approved and with which files, which run for a project, and the I/O the host's calls get.
 It runs nothing; it hands the host the plugins it would run.
 
@@ -327,7 +327,7 @@ It runs nothing; it hands the host the plugins it would run.
   `approved_reach`), and the five states: `unapproved` (no `approved_hash`), `changed` (`approved_hash` is not the hash
   on disk), `disabled` (`enabled` is 0), `approved`, and `broken` (the manifest does not read; `problem` says why). The
   hash on disk is stored at each look; a row is dropped, with the plugin's `plugin_kv` rows, when its folder is gone.
-  It returns the rows and what changed since the last look; the methods turn changes into `plugin` events and cards.
+  It returns the rows and what changed since the last look; the methods turn changes into one `bus/change` of `plugins` and cards.
 - **`plugins/approve {name, hash}`** (user class only) reads the folder again and refuses a hash that is not the files'
   now (`invalid-params` at `hash`; a name not installed or broken at `name`). It stores the hash and the manifest's
   whole reach as JSON (`approved_reach`), so that a `changed` plugin's `plugins/list` entry carries

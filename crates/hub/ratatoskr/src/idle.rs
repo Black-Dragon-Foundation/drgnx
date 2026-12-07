@@ -6,14 +6,14 @@
 //!   inode, which a rename-replace leaves alone, so it never changes.
 //! - A changed stamp makes `<path> version --json` run (5 s deadline).  Only an answer with another `commit` counts;
 //!   a missing, half-written or failing file is logged and looked at again at the next tick.
-//! - Then the `notice` event goes out, and the hub exits 75 as soon as it is idle: none of its sessions runs a turn.
-//!   A hub is never restarted while anything is busy.
+//! - Then the `notice` event goes out, and the hub exits 75 as soon as it is idle: none of its sessions runs a turn, and none has a
+//!   closed step still to be written.  A hub is never restarted while anything is busy.
 
 use crate::front::Front;
 use serde_json::{Value, json};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How often the binary is looked at.
@@ -25,37 +25,7 @@ pub const VERSION_DEADLINE: Duration = Duration::from_secs(5);
 /// The `notice` event's id (the editor's notices replace by id).
 pub const NOTICE_ID: &str = "restart-when-idle";
 
-static START_EXE: OnceLock<PathBuf> = OnceLock::new();
-
-/// The executable's path as resolved at start (set by [`resolve_exe`]; a re-exec runs this path).
-pub fn start_exe() -> Option<&'static Path> {
-    START_EXE.get().map(PathBuf::as_path)
-}
-
-/// Resolve the running executable's path once.  Linux and Android: `readlink /proc/self/exe`, which at start names the file on
-/// disk; macOS: `_NSGetExecutablePath` (what `current_exe` calls) and `realpath`.
-pub fn resolve_exe() -> std::io::Result<&'static Path> {
-    if let Some(p) = START_EXE.get() {
-        return Ok(p);
-    }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let path = std::fs::read_link("/proc/self/exe")?;
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let path = std::fs::canonicalize(std::env::current_exe()?)?;
-    Ok(START_EXE.get_or_init(|| path).as_path())
-}
-
-/// Tests: take PATH as the executable resolved at start.  A unit test's own binary is libtest's harness, which is no
-/// sandbox helper (it refuses `sandbox-inner --spec-fd`); a test that runs the real sandbox pins the built hub instead.
-/// Panics when another path was resolved first.
-#[cfg(test)]
-pub(crate) fn pin_exe_for_test(path: PathBuf) {
-    let got = START_EXE.get_or_init(|| path.clone());
-    assert_eq!(
-        got, &path,
-        "the executable was resolved before the test pinned it"
-    );
-}
+pub use stofn::exe::{resolve_exe, start_exe};
 
 /// What identifies a file's content for the watch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,8 +228,8 @@ pub fn notice(n: Option<u64>) -> Value {
     };
     json!({
         "source": "hub",
-        "severity": "warn",
-        "id": NOTICE_ID,
+        "level": "warning",
+        "key": NOTICE_ID,
         "life": "condition",
         "text": text,
         "command": "hub-restart-now",
@@ -292,13 +262,38 @@ impl Source for Real {
     }
 }
 
+/// The path whose file the idle watch compares. EXE is the running binary as resolved at start
+/// (`versions/<id>/bin/ratatoskr`); when the install's stable path STABLE (`bin/ratatoskr`, a link through `current`)
+/// leads to it, the watch takes STABLE, so a swap of `current` is a changed file (design §6.3). Any other binary (a
+/// development build) is watched at its own path.
+pub fn watch_path(exe: &Path, stable: &Path) -> PathBuf {
+    match std::fs::canonicalize(stable) {
+        Ok(real) if real == exe => stable.to_path_buf(),
+        _ => exe.to_path_buf(),
+    }
+}
+
+/// The install's stable path in the data folder DATA: `bin/ratatoskr`, the link through `current`.
+pub fn stable_path(data: &Path) -> PathBuf {
+    data.join("bin").join("ratatoskr")
+}
+
+/// What the idle watch of the hub that runs EXE (resolved at start) looks at, with its data folder DATA.
+pub fn watch_target(exe: &Path, data: &Path) -> PathBuf {
+    watch_path(exe, &stable_path(data))
+}
+
 /// The task: every TICK, look; send the notice; ask the front for a restart when idle.  Ends when it has.
 pub async fn run(front: Arc<Front>, tick: Duration) {
     let Some(path) = start_exe() else {
         tracing::warn!("no resolved executable path: restart-when-idle is off");
         return;
     };
-    let watch = match ExeWatch::new(path) {
+    let path = watch_target(
+        path,
+        &runstav::paths::data_dir(&runstav::paths::Env::process()),
+    );
+    let watch = match ExeWatch::new(&path) {
         Ok(w) => w,
         Err(e) => {
             tracing::warn!(
@@ -338,7 +333,7 @@ mod tests {
     fn version_program(dir: &Path, text: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("ratatoskr");
-        crate::fsio::write(&p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n")).unwrap();
+        eitri::fs::write(&p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -514,7 +509,7 @@ mod tests {
     #[test]
     fn the_notice_names_the_command_and_the_turns() {
         let n = notice(Some(3));
-        assert_eq!(n["id"], NOTICE_ID);
+        assert_eq!(n["key"], NOTICE_ID);
         assert_eq!(n["command"], "hub-restart-now");
         assert_eq!(n["life"], "condition");
         assert_eq!(

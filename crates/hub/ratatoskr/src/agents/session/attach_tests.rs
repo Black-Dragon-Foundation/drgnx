@@ -3,36 +3,71 @@
 //! Summary level.
 
 use super::*;
+use crate::front::Front;
+use crate::settings::AgentProfile;
+use hermod::Event;
+use runstav::methods::history::RestoreLevel;
+use runstav::methods::matrix::Role;
+use runstav::wire::Error;
+use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 /// A front whose settings hold the mock profiles, in a folder of its own: `mock-claude` (log `a.log`) and
 /// `mock-claude-refusing` (its `default` mode refused, log `b.log`) on one `--state` folder, `mock-gemini`
 /// (log `g.log`) and `mock-codex` (log `c.log`).  Its hub records sessions in `runtime.db` and keeps transcripts and queues in `hub/`.
 pub(crate) struct Fx {
     pub dir: tempfile::TempDir,
-    pub front: Front,
+    /// In its `Arc` and bound as the sessions' hub, as the server binds it: a session's cell reaches the hub through it
+    /// (its row's writes, its end).
+    pub front: std::sync::Arc<Front>,
     pub runtime: urdr::Handle,
     _store: urdr::Store,
 }
 
 impl Fx {
     pub fn new() -> Fx {
-        let dir = tempfile::tempdir().unwrap();
+        let fx = Fx::at(tempfile::tempdir().unwrap());
+        fx.write_settings(None);
+        fx
+    }
+
+    /// The hub ends and a new one starts on the same folder (its settings as they are): the sessions its rows keep
+    /// come back as a restart brings them ([`crate::agents::Hub::resume_all`]).
+    pub async fn restart(self) -> Fx {
+        self.front.core.agents.shutdown().await;
+        let Fx {
+            dir,
+            front,
+            runtime,
+            _store,
+        } = self;
+        drop((front, runtime, _store));
+        let fx = Fx::at(dir);
+        fx.front.refresh_settings().await;
+        fx.front.core.agents.resume_all(&fx.front).await;
+        fx
+    }
+
+    /// A hub on DIR (made as `new` makes it, or kept from a hub before it).
+    fn at(dir: tempfile::TempDir) -> Fx {
         // the graph writer makes work.db at the current schema
         let db = dir.path().join("work.db");
         let p = |s: &str| dir.path().join(s);
         for d in ["config", "work", "state", "home", "hub"] {
             std::fs::create_dir_all(p(d)).unwrap();
         }
-        let front = Front::new(
+        let front = std::sync::Arc::new(Front::new(
             runstav::proof::Cap::generate().unwrap(),
             dir.path().join("hub-x.sock"),
             crate::store::WorkDb::spawn(db.clone()).unwrap(),
             norn::store::CoordDb::spawn(db),
-        );
+        ));
+        front.tool_hub.bind(&front);
         let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
         front.settings.open(p("config"), runtime.clone());
-        crate::soft::done(
+        annall::done(
             front.dirs.set(crate::graph::StoreDirs {
                 home: p("home"),
                 config: p("config"),
@@ -41,23 +76,21 @@ impl Fx {
             "attach_tests",
         );
         front.core.agents.open_store(runtime.clone());
-        let fx = Fx {
+        Fx {
             dir,
             front,
             runtime,
             _store: store,
-        };
-        fx.write_settings(None);
-        fx
+        }
     }
 
     /// The settings file with every mock profile but WITHOUT.
     pub fn write_settings(&self, without: Option<&str>) {
         let p = |s: &str| self.dir.path().join(s);
-        let mock = crate::embed::tests::mock_binary();
+        let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
         let cmd = |kind: &str, log: &str, extra: &str| {
             format!(
-                "({mock:?} \"acp\" \"--as\" \"{kind}\" \"--state\" {:?} \"--log\" {:?}{extra})",
+                "[{mock:?}, \"acp\", \"--as\", \"{kind}\", \"--state\", {:?}, \"--log\", {:?}{extra}]",
                 p("state"),
                 p(log)
             )
@@ -67,7 +100,7 @@ impl Fx {
             (
                 "mock-claude-refusing",
                 "claude",
-                cmd("claude", "b.log", " \"--refuse-mode\" \"default\""),
+                cmd("claude", "b.log", ", \"--refuse-mode\", \"default\""),
             ),
             ("mock-gemini", "gemini", cmd("gemini", "g.log", "")),
             ("mock-codex", "codex", cmd("codex", "c.log", "")),
@@ -79,24 +112,19 @@ impl Fx {
                 // Claude Code reads a resumed conversation under its config dir: the fixture's own home
                 let env = if *provider == "claude" {
                     format!(
-                        " :env (\"CLAUDE_CONFIG_DIR={}\")",
+                        ", env = [\"CLAUDE_CONFIG_DIR={}\"]",
                         p("home/.claude").display()
                     )
                 } else {
                     String::new()
                 };
-                format!("(\"{name}\" :provider {provider} :command {c}{env})")
+                format!(
+                    "agents.profiles.{name} = {{ provider = \"{provider}\", command = {c}{env} }}"
+                )
             })
             .collect();
-        let file = p("config").join("settings.el");
-        crate::fsio::write(
-            &file,
-            format!(
-                "(drgnx-settings :version 1 (drgnx-agents-profiles ({})))\n",
-                list.join(" ")
-            ),
-        )
-        .unwrap();
+        let file = p("config").join("settings.toml");
+        eitri::fs::write(&file, format!("{}\n", list.join("\n"))).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
@@ -124,14 +152,14 @@ impl Fx {
             &sid,
             &self.work(),
             attach,
-            (None, None, &[]),
+            (None, None, &[], None),
         )
         .await
     }
 
     /// The values of KEY in the mock's LOG, in order.
     pub fn logged(&self, log: &str, key: &str) -> Vec<Value> {
-        crate::fsio::read_to_string(self.dir.path().join(log))
+        eitri::fs::read_to_string(self.dir.path().join(log))
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -224,11 +252,10 @@ fn gemini_lands_as_summary() {
     })
 }
 
-/// A session's file that waits on the disk holds none of the hub's two workers: its queue file is a FIFO with no
-/// reader (an open for writing waits there, as one waits on a slow disk), a reader of the session's state comes
-/// next, and the runtime still runs a task.  The write lands once the disk answers.
+/// The queue is the session's row's: a message queued behind a busy turn is in `asession` once the turn has taken its
+/// own prompt (the row that held both was written again when the turn began), and no queue file is made.
 #[test]
-fn a_write_that_waits_on_the_disk_holds_no_worker() {
+fn the_queue_is_kept_in_the_sessions_row() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new();
         let p: runstav::methods::agents::StartParams =
@@ -239,60 +266,65 @@ fn a_write_that_waits_on_the_disk_holds_no_worker() {
             .await
             .expect("a session")
             .id;
-        // a turn that stays busy, and a message queued behind it: the queue on disk holds "later" alone once the turn has
-        // taken "silent 30" (a file that still held both was written again when the turn began)
         agents.send(&sid, "silent 30".into()).unwrap();
         agents.send(&sid, "later".into()).unwrap();
-        let queue = fx
-            .dir
-            .path()
-            .join(format!("hub/transcripts/{sid}.queue.json"));
-        let q = queue.clone();
-        crate::clock::blocking(move || {
-            skuld::wait_until("the queue on disk", 60, || {
-                crate::fsio::read_to_string(&q)
-                    .ok()
-                    .filter(|t| t.contains("later") && !t.contains("silent 30"))
+        let s = agents.find_process(&sid).unwrap();
+        // the turn takes "silent 30" on a task of its own: the row holds "later" alone once it has
+        let (db, id) = (fx.runtime.clone(), sid.clone());
+        let row = crate::clock::blocking(move || {
+            skuld::wait_until("the queue in the row", 60, || {
+                saman::block_on_current(async {
+                    s.commit().await;
+                    crate::agents::session::store::read(&db, &id)
+                        .await
+                        .ok()
+                        .flatten()
+                })
+                .filter(|r| r.queue.texts() == ["later"])
             })
         })
         .await
         .unwrap();
-        let s = agents.find(&sid).unwrap();
-        s.disk.written().await;
-        // the disk is held: the queue file's write waits until it is let go
-        let slow = crate::fsio::disk::slow(&queue);
-        // the write is queued and the task that asked for it ends, on a worker, while the write waits on the disk (a write
-        // done in the task held its worker and the state lock until a reader came: the test hung here)
-        let w = s.clone();
-        crate::clock::spawn_untracked(module_path!(), async move { w.persist_queue() })
-            .await
-            .unwrap();
-        // the state is free for the next reader, on a worker
-        let r = s.clone();
-        crate::clock::spawn_untracked(module_path!(), async move {
-            r.observe();
-        })
-        .await
-        .unwrap();
-        let mut landed = std::pin::pin!(s.disk.written());
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(row.rev > 0, "{row:?}");
         assert!(
-            std::future::Future::poll(landed.as_mut(), &mut cx).is_pending(),
-            "the queue's write still waits on the disk"
+            !fx.dir
+                .path()
+                .join(format!("hub/transcripts/{sid}.queue.json"))
+                .exists()
         );
-        // the disk answers: the write waiting on it goes on
-        slow.release();
-        landed.await;
-        let written = crate::fsio::read_to_string(&queue).unwrap();
-        assert!(written.contains("later"), "the queue written: {written}");
     })
 }
 
-/// A resume whose files wait on the disk holds no thread of the runtime: the closed session's meta file is held
-/// ([`crate::fsio::disk`]) until the runtime has run another task, on a runtime of one thread.  A read done in the
-/// resume's task held that thread, so the other task never ran and the disk never went on: the test hung here.
+/// `status` names the busy sessions (`ratatoskr update` waits on them and names them when it gives up).
 #[test]
-fn a_resume_that_waits_on_the_disk_holds_no_thread() {
+fn the_status_names_the_busy_sessions() {
+    saman::block_on_current(async move {
+        let fx = Fx::new();
+        let p: runstav::methods::agents::StartParams =
+            serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
+        let sid = fx
+            .front
+            .core
+            .agents
+            .start(&fx.front, p, &crate::runner::user())
+            .await
+            .expect("a session")
+            .id;
+        let s = fx.front.core.agents.find_process(&sid).unwrap();
+        s.steps_written().await;
+        assert!(fx.front.status().busy.is_empty(), "an idle session");
+        s.flow.sent.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(fx.front.status().busy, vec![sid.clone()]);
+        s.flow.written.send_modify(|w| *w += 1);
+        assert!(fx.front.status().busy.is_empty(), "written: idle again");
+    })
+}
+
+/// A turn counts as busy until its last step is written: restart-when-idle asks [`Agents::busy_count`], and a restart that
+/// began while the step writer still held a closed step lost its anchors ("the store is closed").  A step handed to the
+/// writer and not yet written (`sent` ahead of `written`) is busy; once the row is written the session is idle again.
+#[test]
+fn a_session_is_busy_until_its_last_step_is_written() {
     saman::block_on_current(async move {
         let fx = Fx::new();
         let p: runstav::methods::agents::StartParams =
@@ -303,27 +335,22 @@ fn a_resume_that_waits_on_the_disk_holds_no_thread() {
             .await
             .expect("a session")
             .id;
-        agents.find(&sid).unwrap().close_now().await;
-        let meta = fx
-            .dir
-            .path()
-            .join(format!("hub/transcripts/{sid}.meta.json"));
-        // the disk: the resume's read of the meta file waits until it is told to go on
-        let slow = crate::fsio::disk::slow(&meta);
-        let slow = std::sync::Arc::new(slow);
-        let waiting = slow.clone();
-        let other = async {
-            crate::clock::blocking(move || waiting.reached())
-                .await
-                .unwrap();
-            // another task runs while the resume waits on the disk
-            tokio::task::yield_now().await;
-            slow.release();
-        };
-        let (resumed, ()) = tokio::join!(
-            crate::agents::session::resume_closed(agents, &fx.front, &sid),
-            other
+        let s = agents.find_process(&sid).unwrap();
+        s.steps_written().await;
+        assert_eq!(
+            agents.busy_count(),
+            0,
+            "an idle session with its steps written"
         );
-        resumed.expect("the session resumes");
+        // a step closed and handed to the writer, its row not yet written
+        s.flow.sent.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            agents.busy_count(),
+            1,
+            "the last step is still to be written"
+        );
+        // the writer wrote it
+        s.flow.written.send_modify(|w| *w += 1);
+        assert_eq!(agents.busy_count(), 0, "written: idle again");
     })
 }

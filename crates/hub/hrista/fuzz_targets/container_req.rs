@@ -48,7 +48,7 @@ fuzz_target!(|data: &[u8]| {
         pids: 512,
         // the job's own sidecar (a job id that has none makes the builder refuse it anyway)
         proxy: Some(JobNet {
-            sidecar: net_names(&placement(TAG), &job)
+            sidecar: net_names(&placement(TAG, None), &job)
                 .map(|n| n.sidecar)
                 .unwrap_or_default(),
         }),
@@ -56,15 +56,17 @@ fuzz_target!(|data: &[u8]| {
         pins: Vec::new(),
     };
     let req = ContainerReq {
-        image: name,
+        image: name.as_str().into(),
         argv: cmd.clone(),
         worktree: worktree.into(),
         subdir: "".into(),
         job: job.clone(),
         net,
+        keys: None,
         runner: None,
+        features: Vec::new(),
     };
-    let Ok(a) = argv(&req, &caps, TAG) else {
+    let Ok(a) = argv(&req, &caps, TAG, None) else {
         return;
     };
     let a: Vec<String> = a

@@ -1,0 +1,55 @@
+# pnpm: a reused node_modules (a bind mount), only for the same lockfile hash.
+tools = ["node", "pnpm"]
+
+[outputs.node_modules]
+path = "node_modules"
+point = { mount = true }
+mtime = false
+reuse = { lock = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"] }
+trim = { unread-days = 7 }
+
+[caches.pnpm]
+kind = "packages"
+env = { npm_config_store_dir = "{cache:pnpm}" }
+
+[units]
+# the workspaces' package.json files, one unit a line: NAME DIR DEP… (the deps are the workspace packages it names)
+command = ["node", "-e", '''
+const fs = require("fs");
+const w = JSON.parse(fs.readFileSync("package.json")).workspaces || [];
+const dirs = [];
+for (const x of Array.isArray(w) ? w : w.packages || []) {
+  if (x.endsWith("/*")) {
+    const b = x.slice(0, -2);
+    for (const n of fs.readdirSync(b)) if (fs.existsSync(`${b}/${n}/package.json`)) dirs.push(`${b}/${n}`);
+  } else if (fs.existsSync(`${x}/package.json`)) dirs.push(x);
+}
+const pk = dirs.map((d) => [d, JSON.parse(fs.readFileSync(`${d}/package.json`))]);
+const names = pk.map(([, v]) => v.name);
+const tables = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+for (const [d, v] of pk) {
+  const deps = new Set(tables.flatMap((t) => Object.keys(v[t] || {})).filter((n) => names.includes(n) && n !== v.name));
+  console.log([v.name, d, ...deps].join(" "));
+}
+''']
+reader = "lines"
+dialect = "args:--filter={name}"
+name = "the workspace name"
+
+[results]
+parser = "junit"
+report = "junit.xml"
+unit = "workspace"
+
+# The packages a stage installs, offline (`deps = true`): `pnpm fetch` fills the store from the lock file alone.
+[fetch]
+shape = "cache"
+pins = ["pnpm-lock.yaml", "pnpm-workspace.yaml", "**/package.json"]
+config = [".npmrc"]
+hosts = ["registry.npmjs.org:443"]
+steps = [["pnpm", "fetch"]]
+fetch-env = { npm_config_store_dir = "{out}" }
+use = { mode = "cow" }
+use-env = { npm_config_store_dir = "{art}", npm_config_offline = "true" }
+prepare = [["pnpm", "install", "--offline", "--frozen-lockfile", "--ignore-scripts"]]
+pinned = "integrity"

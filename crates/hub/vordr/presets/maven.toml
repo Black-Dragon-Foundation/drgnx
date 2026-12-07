@@ -1,0 +1,37 @@
+# Maven: target/ per module, hashed inputs (no mtime trust).
+tools = ["mvn"]
+
+[outputs.target]
+path = "target"
+point = { mount = true }
+mtime = false
+reuse = "always"
+trim = { unread-days = 7 }
+
+[caches.m2]
+kind = "packages"
+env = { MAVEN_OPTS = "-Dmaven.repo.local={cache:m2}" }
+
+[units]
+command = ["true"]
+reader = "lines"
+dialect = "args:-pl={name}"
+name = "the module"
+
+[results]
+parser = "junit"
+report = "target/surefire-reports"
+unit = "module"
+
+# The artifacts a stage resolves, offline (`deps = true`): `dependency:go-offline` fills a local repository; the stage
+# mounts it `cow` and runs with `-o`. Maven checks no pin of its own, so a refresh period keeps the data from going
+# stale. `go-offline` can miss some plugin dependencies: prefer gradle with verification metadata where there is a choice.
+[fetch]
+shape = "cache"
+pins = ["**/pom.xml"]
+config = [".mvn/**", "settings.xml"]
+hosts = ["repo.maven.apache.org:443"]
+steps = [["mvn", "-B", "-q", "dependency:go-offline", "-Dmaven.repo.local={out}"]]
+use = { mode = "cow" }
+use-env = { MAVEN_OPTS = "-Dmaven.repo.local={art}", MAVEN_ARGS = "-o" }
+pinned = "none"

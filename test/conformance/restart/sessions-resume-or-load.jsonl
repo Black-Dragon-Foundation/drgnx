@@ -1,8 +1,8 @@
 {"scenario": "restart/sessions-resume-or-load", "requires": ["v1", "test-hooks"], "doc": "Task 24: after a hub restart each recorded session is brought back on the same agent session: session/resume where the agent has it (Claude), else session/load (Gemini loads only). Both are listed again on the same profile and directory and their earlier turns are still in the transcript. The hub serves while it brings the sessions back (a test-hooks hub puts each back in its table 1.5 s after its agent resumed or loaded it, as a loaded machine once did), so the list is awaited until both are in, not asked once."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-resume\" :command (\"$MOCK\" \"acp\" \"--as\" \"claude\" \"--state\" \"$ROOT/mock-state\" \"--log\" \"$ROOT/resume.log\")) (\"mock-load\" :command (\"$MOCK\" \"acp\" \"--as\" \"gemini\" \"--log\" \"$ROOT/load.log\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-load = { command = [\"$MOCK\", \"acp\", \"--as\", \"gemini\", \"--log\", \"$ROOT/load.log\"] }, mock-resume = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/mock-state\", \"--log\", \"$ROOT/resume.log\"] } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-resume", "cwd": "$ROOT/work"}}}

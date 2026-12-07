@@ -1,7 +1,10 @@
-//! Grants (Task 10; storage §5.5, §12.2 answers 1–2): only the user writes them, checked in urdr's write path
-//! ([`register`] puts norn's rules into the [`Guard`]: kind `grant` and `kv` keys `setting:*` need `Class::User`).
+//! Grants (Task 10; storage §5.5, §12.2 answers 1–2): only the user makes and revokes them, checked in urdr's write
+//! path ([`register`] puts norn's rules into the [`Guard`]: kind `grant` is the user's, and the `hub` actor may
+//! write a stored grant (its timer expires and retires them), never make one; `kv` keys `setting:*` need
+//! `Class::User`).
 //!
-//! A grant is an entity of kind `grant` (id `grant:<8 base36>`, no project), `status` `active` or `revoked`, `data`
+//! A grant is an entity of kind `grant` (id `grant:<8 base36>`, no project), `status` its lifecycle's word (`active`,
+//! `spent`, `revoked`, `expired`: [`crate::lifecycle::grant`], the one writer of it; an expired grant is retired), `data`
 //! `{"who": {"project": N} | {"profile": NAME} | {"session": SID}, "what": {"project": N} | "*" | {"task": N} |
 //! "options:global" | "options:project", "access": "read" | "edit-user-tasks" | "options", "names"?: [GLOB],
 //! "expires"?: unix seconds}`. An `options` grant (Urdr Task 10b; unified-settings design §13) lets agents write
@@ -24,19 +27,19 @@ use std::fmt;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes};
 use urdr::graph::guard::{self, Guard};
-use urdr::graph::{Class, Tx, WriteError};
+use urdr::graph::{Class, Tx, TxMeta, WriteError};
 
 use crate::project::base36;
-use crate::scope::{self, Caller};
+use crate::scope::Caller;
 
 /// The refusal of a grant write by any class but the user's.
 pub const GRANTS_ARE_THE_USERS: &str = "grants are the user's";
-/// The refusal of a `setting:*` key written by any class but the user's.
+/// The refusal of a run (kind `run`) written by any class but the hub's own (`Class::System`).
+pub const RUNS_ARE_THE_HUBS: &str = "runs are the hub's";
+/// The refusal of a hub setting written by any class but the user's (`graph/settings`, the options an agent asks for).
 pub const SETTINGS_ARE_THE_USERS: &str = "settings are the user's";
-/// The `kv` keys of store settings (`setting:only-user-closes`, call 17).
-pub const SETTING_PREFIX: &str = "setting:";
 
 /// Who a grant is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,7 +184,7 @@ pub enum What {
     Task(i64),
     /// For `TaskWrite`: a plan (its entity's id) and every task under it.
     Plan(String),
-    /// For `Options`: the global settings (`settings.el`).
+    /// For `Options`: the global settings (`settings.toml`).
     OptionsGlobal,
     /// For `Options`: the private and shared settings of the agent's own project.
     OptionsProject,
@@ -475,7 +478,7 @@ pub struct Grant {
     /// A `task-write` grant's operations ([`op_ok`]).
     pub ops: Option<Vec<String>>,
     pub expires: Option<f64>,
-    /// `active` or `revoked`.
+    /// Its lifecycle's word: `active`, `spent`, `revoked` (an expired grant is retired, never live).
     pub status: String,
     /// A settings card's "Allow once" ([`create_options_once`]): the card whose change alone it covers.
     pub card: Option<i64>,
@@ -502,13 +505,12 @@ pub struct Filter {
     pub active: Option<bool>,
 }
 
-/// Put norn's class rules into GUARD: entities of kind `grant` and `kv` keys `setting:*` and `privacy:*` are the
-/// user's; entities of kind `option` are the user's, or an agent's under a matching `options` grant
+/// Put norn's class rules into GUARD: entities of kind `grant` and `kv` keys `privacy:*` are the user's; entities of kind `option` are the user's, or an agent's under a matching `options` grant
 /// ([`crate::options::rule`]).
 pub fn register(guard: &mut Guard) {
-    guard::register(guard, "grant", Class::User, GRANTS_ARE_THE_USERS);
+    guard::register_rule(guard, "grant", grant_rule);
+    guard::register(guard, "run", Class::System, RUNS_ARE_THE_HUBS);
     guard::register_rule(guard, "option", crate::options::rule);
-    guard::register_key_prefix(guard, SETTING_PREFIX, Class::User, SETTINGS_ARE_THE_USERS);
     crate::privacy::register(guard);
     crate::write::work::register(guard);
     crate::write::runners::register(guard);
@@ -695,7 +697,7 @@ fn create_with(
     expires: Option<f64>,
 ) -> Result<Grant, WriteError> {
     let Extras { names, ops, card } = extras;
-    guard::check(tx.guard(), tx.meta(), "grant")?;
+    user_only(tx)?;
     if !fits(access, &what) {
         return Err(refused(match access {
             Access::Read => "a read grant opens a project or every project (*)",
@@ -820,23 +822,7 @@ fn create_with(
         }
     }
     let id = id.ok_or_else(|| refused("no free grant id"))?;
-    let ent = entity::create(
-        tx,
-        EntityNew {
-            id: id.clone(),
-            kind: "grant".into(),
-            project: None,
-            title: Some(title),
-            status: Some("active".into()),
-            body: None,
-            priority: None,
-            assignee: None,
-            data,
-            origin: Origin::Recorded,
-            source: None,
-        },
-    )?;
-    scope::grants_changed(tx.sql());
+    let ent = crate::lifecycle::grant::create(tx, id.clone(), title, data)?;
     Ok(Grant {
         n: ent.n,
         id,
@@ -939,26 +925,62 @@ pub fn matrix_grants_for(
         .collect())
 }
 
-/// Set grant ID `revoked`; false when there was no active one. The guard refuses any class but `User`, found or not.
+/// Set grant ID `revoked` ([`crate::lifecycle::grant::transition`]); false when there was no active one. Refused for
+/// any class but `User`, found or not.
 pub fn revoke(tx: &mut Tx<'_>, id: &str) -> Result<bool, WriteError> {
-    guard::check(tx.guard(), tx.meta(), "grant")?;
-    let Some(e) = entity::by_id(tx.sql(), id)? else {
-        return Ok(false);
-    };
-    if e.kind != "grant" || e.retired_tx.is_some() || e.status.as_deref() != Some("active") {
+    user_only(tx)?;
+    let active = entity::by_id(tx.sql(), id)?.is_some_and(|e| {
+        e.kind == "grant" && e.retired_tx.is_none() && e.status.as_deref() == Some("active")
+    });
+    if !active {
         return Ok(false);
     }
-    entity::update(
-        tx,
-        e.n,
-        None,
-        Changes {
-            status: Some(Some("revoked".into())),
-            ..Changes::default()
-        },
-    )?;
-    scope::grants_changed(tx.sql());
+    let caller = crate::lifecycle::caller_of(tx);
+    crate::lifecycle::grant::transition(tx, id, crate::lifecycle::grant::Event::Revoke, &caller)?;
     Ok(true)
+}
+
+/// Active grant ID covered the one change of CARD it was made for (a settings card's "Allow once"): it is spent
+/// ([`crate::lifecycle::grant::transition`]). False when it was no active grant. The user's or the hub's.
+pub fn spend(tx: &mut Tx<'_>, id: &str, card: i64) -> Result<bool, WriteError> {
+    let active = entity::by_id(tx.sql(), id)?.is_some_and(|e| {
+        e.kind == "grant" && e.retired_tx.is_none() && e.status.as_deref() == Some("active")
+    });
+    if !active {
+        return Ok(false);
+    }
+    let caller = crate::lifecycle::caller_of(tx);
+    crate::lifecycle::grant::transition(
+        tx,
+        id,
+        crate::lifecycle::grant::Event::Spend { card },
+        &caller,
+    )?;
+    Ok(true)
+}
+
+/// Making, editing and revoking a grant is the user's alone.
+fn user_only(tx: &Tx<'_>) -> Result<(), WriteError> {
+    if tx.meta().class != Class::User {
+        return Err(refused(GRANTS_ARE_THE_USERS));
+    }
+    Ok(())
+}
+
+/// The guard's rule for kind `grant`: the user's, and the hub's own moves of a stored grant's lifecycle (its timer
+/// expires and retires them: a write by the `hub` actor to a grant that exists, never a create); never an agent's,
+/// an outside agent's, an import's or a scan's.
+fn grant_rule(
+    _: &Connection,
+    meta: &TxMeta,
+    _: f64,
+    target: urdr::graph::guard::Target<'_>,
+) -> Result<(), WriteError> {
+    match meta.class {
+        Class::User => Ok(()),
+        Class::System if meta.actor == "hub" && target.origin.is_none() => Ok(()),
+        _ => Err(refused(GRANTS_ARE_THE_USERS)),
+    }
 }
 
 /// The grants CALLER may see that match FILTER (an agent or ext caller: only grants whose `who` is its own; the
@@ -1060,10 +1082,11 @@ fn ancestor(
 
 /// Whether CALLER holds an active `task-write` grant that names every one of OPS for TASK (an entity `n`). The user
 /// always may. A grant opens writes across projects when it names that project, plan or task. `status.done` grants
-/// are inert while "only I close my tasks" is on ([`crate::tracker::only_user_closes`]).
+/// are inert while "only I close my tasks" is on ([`crate::tracker::CloseRule`]).
 pub fn may_write_task(
     conn: &Connection,
     caller: &Caller,
+    closes: &crate::tracker::CloseRule,
     task: i64,
     ops: &[&str],
     now: f64,
@@ -1077,7 +1100,7 @@ pub fn may_write_task(
     if t.kind != "task" || t.retired_tx.is_some() {
         return Ok(false);
     }
-    let inert = ops.contains(&"status.done") && crate::tracker::only_user_closes(conn)?;
+    let inert = ops.contains(&"status.done") && closes.only_user_closes(conn, t.project)?;
     if inert {
         return Ok(false);
     }
@@ -1111,7 +1134,7 @@ pub fn edit(
     ops: Option<Vec<String>>,
     expires: Option<Option<f64>>,
 ) -> Result<bool, WriteError> {
-    guard::check(tx.guard(), tx.meta(), "grant")?;
+    user_only(tx)?;
     let Some(e) = entity::by_id(tx.sql(), id)? else {
         return Ok(false);
     };
@@ -1152,7 +1175,6 @@ pub fn edit(
             ..Changes::default()
         },
     )?;
-    scope::grants_changed(tx.sql());
     Ok(true)
 }
 
@@ -1183,6 +1205,7 @@ mod tests {
     use super::*;
     use crate::options;
     use crate::scope::testkit::{db, project, task, user, write};
+    use urdr::graph::entity::{EntityNew, Origin};
     use urdr::graph::guard::Target;
     use urdr::graph::walk::{Scope as _, Seen};
     use urdr::graph::{TxMeta, TxState};
@@ -1331,7 +1354,7 @@ mod tests {
         );
         let other = project(&mut conn, "other");
         let me = agent(None, "s1", None);
-        let s = scope::for_caller(&conn, &me, NOW).unwrap();
+        let s = crate::scope::for_caller(&conn, &me, NOW).unwrap();
         assert_eq!(s.allows(Some(other)), Seen::Hidden);
         // malformed ones are refused: another row, a host on browser, a private grant without its target, a plan
         // that is not one, a plan for another access, a project for a matrix grant, a bad host
@@ -1465,22 +1488,57 @@ mod tests {
         assert!(matches!(r, Err(WriteError::Refused(_))));
     }
 
+    /// A run is recorded by the hub itself: an agent tx, an `ext` tx and a user tx are each refused (the user's
+    /// edit of a run would be a forged record too); `Class::System` writes one.
     #[test]
-    fn an_agent_cannot_write_a_setting() {
-        let mut g = Guard::default();
-        register(&mut g);
-        for class in [Class::Agent, Class::Ext, Class::System] {
-            let meta = TxMeta::new("x", class, "test");
+    fn a_run_written_by_an_agent_or_the_user_is_refused() {
+        let (_d, _p, mut conn) = db();
+        let run = |id: &str| EntityNew {
+            id: id.into(),
+            kind: "run".into(),
+            project: None,
+            title: Some("a run".into()),
+            status: Some("done".into()),
+            body: None,
+            priority: None,
+            assignee: None,
+            data: json!({}),
+            origin: Origin::Recorded,
+            source: None,
+        };
+        for (i, meta) in [
+            TxMeta::new("agent:s1", Class::Agent, "mcp:task_write/create"),
+            TxMeta::new("ext:claude:1-ab", Class::Ext, "mcp:note_add"),
+            user(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let class = meta.class;
+            let r = write(&mut conn, meta, |tx| {
+                entity::create(tx, run(&format!("run:forged{i}")))
+            });
             assert_eq!(
-                guard::check_key(&g, &meta, "setting:only-user-closes"),
-                Err(WriteError::Refused(SETTINGS_ARE_THE_USERS.into()))
+                r.map(drop),
+                Err(WriteError::Refused(RUNS_ARE_THE_HUBS.into())),
+                "{class:?}"
             );
-            assert_eq!(guard::check_key(&g, &meta, "seen:agent:s1"), Ok(()));
         }
-        assert_eq!(
-            guard::check_key(&g, &user(), "setting:only-user-closes"),
-            Ok(())
-        );
+        let made = write(
+            &mut conn,
+            TxMeta::new("hub", Class::System, "proto:coord/x"),
+            |tx| entity::create(tx, run("run:made")),
+        )
+        .unwrap();
+        assert_eq!(made.id, "run:made");
+        // `graph/import` (the user's own restore of an export) writes as the system, so a backup keeps its runs
+        let restored = write(
+            &mut conn,
+            TxMeta::new("import", Class::System, "import"),
+            |tx| entity::create(tx, run("run:restored")),
+        )
+        .unwrap();
+        assert_eq!(restored.id, "run:restored");
     }
 
     /// Every way a write of kind `grant` (or a `setting:` key) reaches the store, from every class: only `User`
@@ -1587,12 +1645,6 @@ mod tests {
                 "entity::retire",
                 Box::new(move |tx: &mut Tx<'_>, _: Origin, _: usize| entity::retire(tx, gn)),
             ),
-            (
-                "kv setting:",
-                Box::new(|tx: &mut Tx<'_>, _: Origin, _: usize| {
-                    guard::check_key(tx.guard(), tx.meta(), "setting:only-user-closes")
-                }),
-            ),
         ];
         let mut i = 0;
         for (who, meta, origin) in &metas {
@@ -1604,15 +1656,18 @@ mod tests {
                     op(&mut tx, *origin, i)
                     // Dropped: rolled back, so every case starts from the same rows.
                 };
-                if meta.class == Class::User {
+                // the hub's own timer moves a stored grant's lifecycle (expires, retires it): the store lets the
+                // `hub` actor write a grant that exists, never make one
+                let hub_move =
+                    *who == "hub" && matches!(*what, "entity::update" | "entity::retire");
+                if meta.class == Class::User || hub_move {
                     assert_eq!(got, Ok(()), "{who}: {what}");
                 } else {
-                    let want = if *what == "kv setting:" {
-                        SETTINGS_ARE_THE_USERS
-                    } else {
-                        GRANTS_ARE_THE_USERS
-                    };
-                    assert_eq!(got, Err(WriteError::Refused(want.into())), "{who}: {what}");
+                    assert_eq!(
+                        got,
+                        Err(WriteError::Refused(GRANTS_ARE_THE_USERS.into())),
+                        "{who}: {what}"
+                    );
                 }
             }
         }
@@ -1623,7 +1678,8 @@ mod tests {
         );
 
         // Kind `option` (Urdr Task 10b): the user writes any well-formed id; an agent only under a matching
-        // `options` grant, never a deny-listed name; every other class never.
+        // `options` grant, never a deny-listed name; an outside agent only under its card's own grant; every other
+        // class never.
         let (pa, pb) = (bare(&conn, a), bare(&conn, b));
         let ids = [
             "option:global:fill-column".to_string(),
@@ -1800,13 +1856,13 @@ mod tests {
             (
                 "deny-listed under *",
                 agent_in("s2", Some(a), false),
-                new_at("option:global:drgnx-agents-allow-unsandboxed".into(), None),
+                new_at("option:global:agents.allow-unsandboxed".into(), None),
                 Err(options::DENIED),
             ),
             (
                 "deny-listed by prefix under *",
                 agent_in("s2", Some(a), false),
-                new_at("option:global:safe-local-variable-values".into(), None),
+                new_at("option:global::a-keyword".into(), None),
                 Err(options::DENIED),
             ),
             (
@@ -1848,14 +1904,15 @@ mod tests {
             (
                 "a proposed tx, deny-listed",
                 agent_in("s2", Some(a), true),
-                new_at("option:global:load-path".into(), None),
+                new_at("option:global:agents.hook-rules".into(), None),
                 Err(options::DENIED),
             ),
+            // an outside agent is checked as an agent, but only its card's own grant covers it (work tracking §5.11)
             (
                 "an outside agent with a grant",
                 ext,
                 new_at(ids[0].clone(), None),
-                Err(options::SETTINGS_ARE_THE_USERS),
+                Err(options::NO_GRANT),
             ),
             (
                 "the hub",
@@ -1999,7 +2056,7 @@ mod tests {
                 "an outside agent's tx with the scan's tool",
                 ext_scan,
                 parsed_at(format!("option:shared/{pa}:fill-column"), Some(a)),
-                Err(options::SETTINGS_ARE_THE_USERS),
+                Err(options::NO_GRANT),
             ),
             (
                 "control: put-parsed, its shared id",
@@ -2056,7 +2113,7 @@ mod tests {
             (
                 "control: the user, deny-listed",
                 user(),
-                new_at("option:global:load-path".into(), None),
+                new_at("option:global:agents.hook-rules".into(), None),
                 Ok(()),
             ),
             (
@@ -2080,7 +2137,7 @@ mod tests {
                 Err(text) => assert_eq!(got, Err(WriteError::Refused((*text).into())), "{what}"),
             }
         }
-        // put-parsed itself: a repository's `.drgnx/settings.el` brings its shared settings in as parsed entities of
+        // put-parsed itself: a repository's `.drgnx/settings.toml` brings its shared settings in as parsed entities of
         // the repository's project; a global or private id there, or an option of any other file, refuses its source.
         conn.execute_batch(
             "create table if not exists parsed_file (path text primary key, mtime real);
@@ -2090,16 +2147,16 @@ mod tests {
         let home = _d.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         let deny = crate::deny::DenyList::load(&home, &_d.path().join("config"));
-        let file = "/w/a/.drgnx/settings.el";
+        let file = "/w/a/.drgnx/settings.toml";
         let opt = |id: String| json!({"id": id, "kind": "option", "data": {"value": "80", "file": file, "line": 1}});
         let shared = format!("option:shared/{pa}:fill-column");
         let req: crate::parsed::PutParsed = serde_json::from_value(json!({"sources": [
             {"source": {"kind": "file", "path": file}, "mtime": 1.0, "entities": [opt(shared.clone())]},
             {"source": {"kind": "file", "path": "/w/a/.drgnx/global.el"},
              "entities": [opt("option:global:fill-column".into())]},
-            {"source": {"kind": "file", "path": "/w/b/.drgnx/settings.el"},
+            {"source": {"kind": "file", "path": "/w/b/.drgnx/settings.toml"},
              "entities": [opt("option:global:tab-width".into())]},
-            {"source": {"kind": "file", "path": "/w/c/.drgnx/settings.el"},
+            {"source": {"kind": "file", "path": "/w/c/.drgnx/settings.toml"},
              "entities": [opt(format!("option:private/{pa}:tab-width"))]},
         ]}))
         .unwrap();
@@ -2174,7 +2231,7 @@ mod tests {
             body: None,
             priority: None,
             assignee: None,
-            data: json!({"value": "100", "file": "settings.el", "line": 3}),
+            data: json!({"value": "100", "file": "settings.toml", "line": 3}),
             origin: Origin::Recorded,
             source: None,
         }
@@ -2554,7 +2611,16 @@ mod tests {
         parent(&mut conn, plan, tp);
         let me = ext(Some(a), "claude");
         let may = |conn: &Connection, c: &Caller, t: i64, ops: &[&str]| {
-            may_write_task(conn, c, t, ops, NOW).unwrap()
+            // "only I close my tasks" off: unset is on (fail closed), which makes status.done grants inert
+            may_write_task(
+                conn,
+                c,
+                &crate::tracker::CloseRule::fixed(false),
+                t,
+                ops,
+                NOW,
+            )
+            .unwrap()
         };
         // no grant: nothing, for any op
         assert!(!may(&conn, &me, t1, &["note"]));
@@ -2625,8 +2691,9 @@ mod tests {
             )
         })
         .unwrap();
-        assert!(may_write_task(&conn, &me, t, &["note"], NOW).unwrap());
-        assert!(!may_write_task(&conn, &me, t, &["note"], NOW + 200.0).unwrap());
+        let rule = crate::tracker::CloseRule::default();
+        assert!(may_write_task(&conn, &me, &rule, t, &["note"], NOW).unwrap());
+        assert!(!may_write_task(&conn, &me, &rule, t, &["note"], NOW + 200.0).unwrap());
         // edit: new ops, the expiry cleared
         assert!(
             write(&mut conn, user(), |tx| edit(
@@ -2637,8 +2704,8 @@ mod tests {
             ))
             .unwrap()
         );
-        assert!(!may_write_task(&conn, &me, t, &["note"], NOW).unwrap());
-        assert!(may_write_task(&conn, &me, t, &["claim"], NOW + 200.0).unwrap());
+        assert!(!may_write_task(&conn, &me, &rule, t, &["note"], NOW).unwrap());
+        assert!(may_write_task(&conn, &me, &rule, t, &["claim"], NOW + 200.0).unwrap());
         // an expiry in the past is refused, as at the grant
         let past = write(&mut conn, user(), |tx| {
             edit(tx, &g.id, None, Some(Some(1.0)))
@@ -2675,7 +2742,7 @@ mod tests {
             );
         }
         assert!(write(&mut conn, user(), |tx| revoke(tx, &g.id)).unwrap());
-        assert!(!may_write_task(&conn, &me, t, &["claim"], NOW).unwrap());
+        assert!(!may_write_task(&conn, &me, &rule, t, &["claim"], NOW).unwrap());
         // refused at the grant: parked, an unknown op, no ops, every project, a read grant with ops
         for (what, ops) in [
             (What::Project(a), vec!["status.parked"]),
@@ -2718,8 +2785,6 @@ mod tests {
     #[test]
     fn only_user_closes_makes_status_done_grants_inert() {
         let (_d, _p, mut conn) = db();
-        conn.execute_batch("create table if not exists kv (key text primary key, value text)")
-            .unwrap();
         let a = project(&mut conn, "a");
         let t = task(&mut conn, user(), a, "one");
         let me = ext(Some(a), "claude");
@@ -2729,15 +2794,16 @@ mod tests {
             What::Project(a),
             &["status.done", "note"],
         );
-        assert!(may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
-        write(&mut conn, user(), |tx| {
-            crate::write::meta::put_text(tx, "setting:only-user-closes", "1")
-                .map_err(|e| WriteError::Sql(e.to_string()))
-        })
-        .unwrap();
-        assert!(!may_write_task(&conn, &me, t, &["status.done"], NOW).unwrap());
-        assert!(!may_write_task(&conn, &me, t, &["status.done", "note"], NOW).unwrap());
-        assert!(may_write_task(&conn, &me, t, &["note"], NOW).unwrap());
+        // unset is on (fail closed): the grant counts only while the setting is off
+        use crate::tracker::CloseRule;
+        let may =
+            |rule: &CloseRule, ops: &[&str]| may_write_task(&conn, &me, rule, t, ops, NOW).unwrap();
+        assert!(!may(&CloseRule::default(), &["status.done"]));
+        assert!(may(&CloseRule::fixed(false), &["status.done"]));
+        let on = CloseRule::fixed(true);
+        assert!(!may(&on, &["status.done"]));
+        assert!(!may(&on, &["status.done", "note"]));
+        assert!(may(&on, &["note"]));
     }
 
     #[test]

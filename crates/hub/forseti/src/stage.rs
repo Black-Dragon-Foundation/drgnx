@@ -1,0 +1,397 @@
+//! One stage identity (runners rebuild, item 1): everything that decides what a stage's pass means, built once in the
+//! hub's `plan_stage` and read by everyone after it: the join of a job in flight, the reuse of a pass, the keys of its
+//! units, `jobs green`, and where it may be placed. No other code derives a stage's identity or a unit's key.
+//!
+//! - **Who:** the project, the role (a gate's pass is never an author's), the stage and its selection.
+//! - **What:** the resolved canon's `entry_hash` (tools, `env`, argv and dialect are in it), the toolchain, the artifact
+//!   keys it uses and the environment stamp.
+//! - **Where:** the target architecture, which the plan chooses: a pass on one architecture never counts on another,
+//!   and placement takes only a machine of it.
+//!
+//! A unit's key is `StageId::unit_key`; the whole tree's is the unit [`PROJECT`](crate::passkey::PROJECT).
+
+use std::collections::BTreeMap;
+
+use sha2::{Digest, Sha256};
+
+use crate::cachekey::Feed;
+use crate::model::Role;
+use crate::passkey::{self, Extras, StageKey, UnitDef};
+
+/// What a stage's unit keys read besides its identity: the files its `inputs` and `key-ignore` pick, and the extras the
+/// project file adds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KeyCfg {
+    /// The stage has a `units` command: its keys need the unit list a job of it listed.
+    pub lists: bool,
+    pub inputs: Vec<String>,
+    pub key_ignore: Vec<String>,
+    pub extras: Extras,
+}
+
+/// A stage's identity.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StageId {
+    pub project: String,
+    pub role: Role,
+    pub stage: String,
+    /// `STAGE=a,b`: the selection words, or empty.
+    pub selector: String,
+    /// The hash of the stage's resolved canon.
+    pub entry_hash: String,
+    /// The toolchain's identity (`sha256:…`, the image's platform digest or an image artifact's key), or empty.
+    pub toolchain: String,
+    /// The keys of the artifacts the stage uses, sorted.
+    pub artifacts: Vec<String>,
+    /// The machine's toolchain stamp and platform.
+    pub env_stamp: String,
+    /// The target architecture (`x86_64`, `aarch64`).
+    pub arch: String,
+    pub key: KeyCfg,
+}
+
+impl StageId {
+    /// The identity as 64 hex digits: what two jobs of one stage at one tree join on, with the tree.
+    pub fn digest(&self) -> String {
+        let mut f = Feed(Sha256::new());
+        f.str("stage-id-v1");
+        f.str(&self.platform());
+        f.str(&self.stage);
+        f.str(&self.selector);
+        f.str(&self.entry_hash);
+        f.0.update((self.key.lists as u8).to_le_bytes());
+        for list in [&self.key.inputs, &self.key.key_ignore] {
+            f.0.update((list.len() as u64).to_le_bytes());
+            for s in list {
+                f.str(s);
+            }
+        }
+        let x = &self.key.extras;
+        for s in x.files.iter().chain(&x.whole_tree).chain(&x.global_dirs) {
+            f.str(s);
+        }
+        for (a, b) in &x.deps {
+            f.str(a);
+            f.str(b);
+        }
+        for (u, ps) in &x.key_paths {
+            f.str(u);
+            for p in ps {
+                f.str(p);
+            }
+        }
+        hex(f)
+    }
+
+    /// What a job of this identity joins and is reused by at the tree TREE_KEY.
+    pub fn join_key(&self, tree_key: &str) -> String {
+        let mut f = Feed(Sha256::new());
+        f.str("stage-join-v1");
+        f.str(&self.digest());
+        f.str(tree_key);
+        hex(f)
+    }
+
+    /// The platform text every unit key of the stage carries: who (project, role), what it runs on (toolchain, stamp,
+    /// artifacts) and where (architecture).
+    pub fn platform(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}",
+            self.project,
+            self.role.name(),
+            self.toolchain,
+            self.artifacts.join(","),
+            self.env_stamp,
+            self.arch
+        )
+    }
+
+    /// The architecture a job of this stage is placed on.
+    pub fn arch(&self) -> &str {
+        &self.arch
+    }
+
+    fn stage_key<'a>(&'a self, platform: &'a str) -> StageKey<'a> {
+        StageKey {
+            stage: &self.stage,
+            options: &self.selector,
+            platform,
+            entry_hash: &self.entry_hash,
+            inputs: &self.key.inputs,
+            key_ignore: &self.key.key_ignore,
+        }
+    }
+
+    /// The key of every unit of UNITS at the tree FILES (`(path, git blob id)`). The unit `.` is the whole tree.
+    pub fn unit_keys(
+        &self,
+        units: &[UnitDef],
+        files: &[(String, String)],
+    ) -> BTreeMap<String, String> {
+        let platform = self.platform();
+        passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
+    }
+
+    /// Whether the keys of this stage need its unit list: it lists units, and none of them is keyed by claims (a stage
+    /// with `key-paths` is asked for its one whole-tree key).
+    pub fn needs_listing(&self) -> bool {
+        self.key.lists && self.key.extras.key_paths.is_empty()
+    }
+
+    /// The keys `jobs green` asks for: a stage with `key-paths` its one whole-tree key (the unit `.`), any other the
+    /// keys of UNITS.
+    pub fn gate_keys(
+        &self,
+        units: &[UnitDef],
+        files: &[(String, String)],
+    ) -> BTreeMap<String, String> {
+        if self.key.extras.key_paths.is_empty() {
+            let platform = self.platform();
+            passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
+        } else {
+            self.unit_key(passkey::PROJECT, &[], files)
+                .map(|k| BTreeMap::from([(passkey::PROJECT.to_string(), k)]))
+                .unwrap_or_default()
+        }
+    }
+
+    /// The key of UNIT among UNITS at FILES: the one function; the whole tree is `unit_key(".", …)`.
+    pub fn unit_key(
+        &self,
+        unit: &str,
+        units: &[UnitDef],
+        files: &[(String, String)],
+    ) -> Option<String> {
+        let platform = self.platform();
+        let key = self.stage_key(&platform);
+        if unit == passkey::PROJECT {
+            // the whole tree: every file the stage reads, whatever the units are
+            let extras = Extras {
+                key_paths: vec![],
+                ..self.key.extras.clone()
+            };
+            return passkey::unit_keys(&key, &[], files, &extras).remove(passkey::PROJECT);
+        }
+        passkey::unit_keys(&key, units, files, &self.key.extras).remove(unit)
+    }
+}
+
+fn hex(f: Feed) -> String {
+    f.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id() -> StageId {
+        StageId {
+            project: "p1".into(),
+            role: Role::Gate,
+            stage: "test".into(),
+            selector: String::new(),
+            entry_hash: "e1".into(),
+            toolchain: "sha256:aa".into(),
+            artifacts: vec!["k1".into()],
+            env_stamp: "stamp".into(),
+            arch: "x86_64".into(),
+            key: KeyCfg::default(),
+        }
+    }
+
+    fn tree() -> Vec<(String, String)> {
+        vec![
+            ("src/a.rs".into(), "b1".into()),
+            ("crates/x/lib.rs".into(), "b2".into()),
+        ]
+    }
+
+    fn unit(name: &str, dir: &str) -> UnitDef {
+        UnitDef {
+            name: name.into(),
+            dir: dir.into(),
+            deps: vec![],
+        }
+    }
+
+    // [D] pure: every field of the identity changes it (the `env` of a stage is in the entry hash)
+    #[test]
+    fn each_part_of_the_identity_changes_the_digest_and_every_unit_key() {
+        let base = id();
+        assert_eq!(base.digest().len(), 64);
+        let units = [unit("x", "crates/x"), unit("y", "crates/y")];
+        let was = base.unit_keys(&units, &tree());
+        assert_eq!(was.len(), 2);
+        let edits: Vec<(&str, StageId)> = vec![
+            (
+                "project",
+                StageId {
+                    project: "p2".into(),
+                    ..id()
+                },
+            ),
+            (
+                "role",
+                StageId {
+                    role: Role::Author,
+                    ..id()
+                },
+            ),
+            (
+                "stage",
+                StageId {
+                    stage: "lint".into(),
+                    ..id()
+                },
+            ),
+            (
+                "selector",
+                StageId {
+                    selector: "a".into(),
+                    ..id()
+                },
+            ),
+            // a stage whose `env` changed has another resolved canon, so another entry hash: it is not reused
+            (
+                "entry_hash",
+                StageId {
+                    entry_hash: "e2".into(),
+                    ..id()
+                },
+            ),
+            (
+                "toolchain",
+                StageId {
+                    toolchain: "sha256:bb".into(),
+                    ..id()
+                },
+            ),
+            (
+                "artifacts",
+                StageId {
+                    artifacts: vec!["k2".into()],
+                    ..id()
+                },
+            ),
+            (
+                "env_stamp",
+                StageId {
+                    env_stamp: "other".into(),
+                    ..id()
+                },
+            ),
+            (
+                "arch",
+                StageId {
+                    arch: "aarch64".into(),
+                    ..id()
+                },
+            ),
+        ];
+        for (what, e) in edits {
+            assert_ne!(e.digest(), base.digest(), "{what}: the digest");
+            assert_ne!(
+                e.unit_keys(&units, &tree()),
+                was,
+                "{what}: the unit keys carry it too"
+            );
+        }
+    }
+
+    // [D] pure: the hub's and the runner's architectures differ: the one identity says which one a pass is of
+    #[test]
+    fn the_arch_is_a_placement_constraint_and_part_of_every_key() {
+        let on_x86 = id();
+        let on_arm = StageId {
+            arch: "aarch64".into(),
+            ..id()
+        };
+        assert_eq!(on_x86.arch(), "x86_64");
+        assert_eq!(on_arm.arch(), "aarch64");
+        assert_ne!(
+            on_x86.unit_key(".", &[], &tree()),
+            on_arm.unit_key(".", &[], &tree()),
+            "a pass on one architecture is no pass on another"
+        );
+        assert!(on_x86.platform().contains("x86_64"));
+    }
+
+    // [D] pure: one function; the whole tree is the unit `.`, and a key follows the tree
+    #[test]
+    fn one_unit_key_function_and_the_whole_tree_is_the_dot_unit() {
+        let s = id();
+        let whole = s.unit_key(".", &[], &tree()).expect("the whole tree's key");
+        assert_eq!(whole.len(), 64);
+        assert_eq!(s.unit_keys(&[], &tree()).get("."), Some(&whole));
+        let mut moved = tree();
+        moved[0].1 = "b9".into();
+        assert_ne!(s.unit_key(".", &[], &moved), Some(whole));
+        let units = [unit("x", "crates/x"), unit("y", "crates/y")];
+        assert!(s.unit_key("x", &units, &tree()).is_some());
+        assert_eq!(
+            s.unit_key("zz", &units, &tree()),
+            None,
+            "a unit the stage does not have"
+        );
+    }
+
+    // [D] pure: green asks the whole tree's one key of a stage with `key-paths`, the unit keys of any other
+    #[test]
+    fn green_asks_the_whole_key_of_a_claiming_stage_and_the_unit_keys_of_the_others() {
+        let plain = StageId {
+            key: KeyCfg {
+                lists: true,
+                ..KeyCfg::default()
+            },
+            ..id()
+        };
+        let units = [unit("x", "crates/x"), unit("y", "crates/y")];
+        assert!(plain.needs_listing());
+        assert_eq!(
+            plain.gate_keys(&units, &tree()).keys().collect::<Vec<_>>(),
+            vec!["x", "y"]
+        );
+        let claiming = StageId {
+            key: KeyCfg {
+                lists: true,
+                extras: Extras {
+                    key_paths: vec![("x".into(), vec!["docs/x/".into()])],
+                    ..Extras::default()
+                },
+                ..KeyCfg::default()
+            },
+            ..id()
+        };
+        assert!(
+            !claiming.needs_listing(),
+            "the whole tree's key needs no list"
+        );
+        let keys = claiming.gate_keys(&units, &tree());
+        assert_eq!(keys.keys().collect::<Vec<_>>(), vec!["."]);
+        assert_eq!(keys.get("."), claiming.unit_key(".", &[], &tree()).as_ref());
+        let flat = StageId {
+            key: KeyCfg::default(),
+            ..id()
+        };
+        assert!(
+            !flat.needs_listing(),
+            "a stage that lists nothing has the one unit"
+        );
+    }
+
+    // [D] pure: a joining job is the same identity at the same tree, and no other
+    #[test]
+    fn two_jobs_join_only_at_one_identity_and_one_tree() {
+        let s = id();
+        assert_eq!(s.join_key("t1"), id().join_key("t1"));
+        assert_ne!(s.join_key("t1"), s.join_key("t2"));
+        assert_ne!(
+            s.join_key("t1"),
+            StageId {
+                role: Role::Author,
+                ..id()
+            }
+            .join_key("t1")
+        );
+    }
+}

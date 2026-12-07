@@ -1,0 +1,347 @@
+//! Reading the settings files (design §11.1, §5.2): the stack of levels through `skipan`, the file checks, and the
+//! fallbacks.
+//!
+//! - The levels the hub reads are the shipped defaults (`built-in`), `<config>/settings.toml` (`user`),
+//!   `<config>/machine.toml` (`machine`), and per served project its `.drgnx/settings.toml` (`project`) and its
+//!   project-local file under `<config>/projects/<id>/` (`project-local`).
+//! - A user, machine or project-local file is checked on open: a link is followed (a stow link); what it points at
+//!   must be a regular file of at most 1 MiB, owned by the user, writable by nobody else.  A project's file is in the
+//!   repository: it gets the size and depth limits only.
+//! - A file that does not read (refused, or not well-formed): its level stays as it was, so every `strict` setting has
+//!   its shipped default and every other one its last good value from `kv` (else its default).  One problem says why.
+//! - An entry whose value does not fit falls back alone, by the same rule; its problem names the file and the line.
+//! - Every other key is skipped (the editor's, a package's, an unknown name): never an error.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::sync::Arc;
+
+use runstav::methods::gateway::ProviderConfig;
+use serde_json::Value;
+use skipan::{Kind, Level, Merge, Options, Scope, SettingsSnapshot};
+
+use super::{OnError, RUNTIME, RuntimeValues, defaults, overrides, providers};
+
+/// The user's file, in the config folder.
+pub const FILE: &str = "settings.toml";
+
+/// The machine's file, in the config folder.
+pub const MACHINE_FILE: &str = "machine.toml";
+/// A repository's shared settings file, under the worktree.
+pub const PROJECT_FILE: &str = ".drgnx/settings.toml";
+/// The folder of the project-local files in the config folder: `projects/<id>/settings.toml`.
+pub const PROJECTS_DIR: &str = "projects";
+
+/// The `kv` key of the last good values: a JSON object, setting → the JSON text of its value.
+pub const KV_LAST_GOOD: &str = "settings-last-good";
+
+/// The largest settings file read (the config layer's limit).
+pub const MAX_BYTES: u64 = 1 << 20;
+
+/// The last good values of the `LastGood` settings, as `runtime.db` keeps them: setting → the JSON text of the value
+/// that last decoded.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kv {
+    pub last_good: BTreeMap<String, String>,
+}
+
+impl Kv {
+    /// The kept JSON TEXT (none, or one that does not read: no last good value).
+    pub fn from_text(text: Option<&str>) -> Kv {
+        Kv {
+            last_good: text
+                .and_then(|t| serde_json::from_str(t).ok())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn to_text(&self) -> String {
+        serde_json::to_string(&self.last_good).expect("a map of strings serializes")
+    }
+}
+
+/// How the user's file read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileState {
+    /// There is none: every setting has its default.
+    Absent,
+    Ok,
+    /// Refused, or not well-formed: the fallbacks hold for every runtime setting.
+    Failed,
+}
+
+/// Something the user should hear about (one `notice` each): a file, or one runtime setting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// The setting it is about; none for a file.
+    pub setting: Option<&'static str>,
+    /// The line in the file, when it is at one.
+    pub line: Option<u32>,
+    pub text: String,
+}
+
+/// One read: the values, the provider table they give, the problems, and the last good values to keep.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loaded {
+    pub file: FileState,
+    pub values: RuntimeValues,
+    /// The provider table: the presets with the user's providers over them by id ([`providers::table`]).
+    pub providers: Vec<ProviderConfig>,
+    pub problems: Vec<Problem>,
+    /// What `kv` keeps after this read.
+    pub kv: Kv,
+}
+
+/// What a file looked like when it was read: a change of any part reads it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stamp {
+    Absent,
+    /// It could not be looked at (its problem stands until it can).
+    Unreadable,
+    File {
+        dev: u64,
+        ino: u64,
+        len: u64,
+        mtime: i64,
+        mtime_nsec: i64,
+        mode: u32,
+        uid: u32,
+    },
+}
+
+/// PATH's stamp, through a link.
+pub fn stamp(path: &Path) -> Stamp {
+    match std::fs::metadata(path) {
+        Ok(m) => Stamp::File {
+            dev: m.dev(),
+            ino: m.ino(),
+            len: m.len(),
+            mtime: m.mtime(),
+            mtime_nsec: m.mtime_nsec(),
+            mode: m.mode(),
+            uid: m.uid(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stamp::Absent,
+        Err(_) => Stamp::Unreadable,
+    }
+}
+
+/// PATH's bytes, or none when there is no file, or why it is refused.  The checks are made on the file opened (a
+/// link followed), so what is checked is what is read; a FIFO or device is opened without waiting and refused.
+pub fn read_checked(path: &Path) -> villa::Result<Option<Vec<u8>>> {
+    let file = match eitri::open_following(path) {
+        Ok(f) => f,
+        Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(villa::Error::io(format!("cannot be opened: {e}"))),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| villa::Error::io(format!("cannot be looked at: {e}")))?;
+    if !meta.is_file() {
+        return Err(villa::Error::invalid("is not a regular file"));
+    }
+    if meta.len() > MAX_BYTES {
+        return Err(villa::Error::invalid(format!(
+            "is over 1 MiB ({} bytes)",
+            meta.len()
+        )));
+    }
+    if meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(villa::Error::invalid(format!(
+            "is owned by user {}, not by you",
+            meta.uid()
+        )));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(villa::Error::invalid(format!(
+            "is writable by others (mode {:o}): chmod go-w it",
+            meta.mode() & 0o777
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| villa::Error::invalid(format!("cannot be read: {e}")))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(villa::Error::invalid("is over 1 MiB"));
+    }
+    Ok(Some(bytes))
+}
+
+/// The key's definition for the stack: a value of any shape, checked by the one decoder (`overrides::from_json`).
+fn decoder(name: &'static str) -> skipan::Decoder {
+    Arc::new(move |v| {
+        overrides::from_json(name, v, &mut RuntimeValues::default()).map_err(|r| {
+            if r.path.is_empty() {
+                villa::Error::invalid(r.message)
+            } else {
+                villa::Error::invalid(format!("{}: {}", r.path, r.message))
+            }
+        })
+    })
+}
+
+/// A stack with every runtime setting defined, the last good values of KV seeded at the user level, and the checks
+/// of the files in place.  No file is attached yet.
+pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
+    let stack = skipan::Settings::new();
+    stack.skip_unknown_keys();
+    let d = defaults();
+    for s in RUNTIME {
+        let default = d.json.get(s.name).cloned().unwrap_or(Value::Null);
+        stack
+            .define_with(
+                s.name,
+                Kind::Value,
+                default,
+                Options {
+                    merge: Merge::Replace,
+                    on_error: match s.on_error {
+                        OnError::Strict => skipan::OnError::Strict,
+                        OnError::LastGood => skipan::OnError::LastGood,
+                    },
+                    decoder: Some(decoder(s.name)),
+                },
+            )
+            .expect("a runtime setting defines");
+    }
+    stack
+        .restrict(Level::Project, crate::trust::rules())
+        .expect("the project level takes rules");
+    let checked: skipan::FileReader = Arc::new(read_checked);
+    for level in [Level::User, Level::Machine, Level::ProjectLocal] {
+        stack.read_files_with(level, checked.clone());
+    }
+    for (name, text) in &kv.last_good {
+        if let Ok(v) = serde_json::from_str::<Value>(text) {
+            // a name that is no longer a setting, or a value that no longer fits, is simply not kept
+            annall::done(
+                stack.seed(name, v, Level::User, ""),
+                "seeding a last good value",
+            );
+        }
+    }
+    stack
+}
+
+/// The user's and the machine's file of CONFIG_DIR, attached to STACK.
+pub(crate) fn attach_config(stack: &skipan::Settings, config_dir: &Path) {
+    for (level, file) in [(Level::User, FILE), (Level::Machine, MACHINE_FILE)] {
+        stack
+            .attach(level, config_dir.join(file))
+            .expect("the user and machine levels take a file");
+    }
+}
+
+/// The settings files in CONFIG_DIR with KV's last good values for the fallbacks (no file: the defaults).
+pub fn load(config_dir: &Path, kv: &Kv) -> Loaded {
+    let stack = build_stack(kv);
+    attach_config(&stack, config_dir);
+    let problems = stack
+        .reload()
+        .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
+    assemble(&stack, Some(&config_dir.join(FILE)), problems)
+}
+
+/// The user's file at PATH (none: a front with no config folder), as the last read found it.
+pub(crate) fn file_state(path: Option<&Path>) -> FileState {
+    let Some(path) = path else {
+        return FileState::Absent;
+    };
+    match read_checked(path) {
+        Ok(None) => FileState::Absent,
+        Err(_) => FileState::Failed,
+        Ok(Some(bytes)) => match std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|t| skipan::parse_toml(t).ok())
+        {
+            Some(_) => FileState::Ok,
+            None => FileState::Failed,
+        },
+    }
+}
+
+/// STACK's global values as one read of USER_FILE and its PROBLEMS (skipan's messages).
+pub(crate) fn assemble(
+    stack: &skipan::Settings,
+    user_file: Option<&Path>,
+    problems: Vec<String>,
+) -> Loaded {
+    let snap = stack.snapshot();
+    let values = values_in(&snap, &Scope::default());
+    let d = defaults();
+    let (providers, skipped) = providers::table(&d.presets, &values.ai_providers);
+    let mut problems: Vec<Problem> = problems.into_iter().map(|t| problem(&t)).collect();
+    problems.extend(skipped_problems(skipped));
+    let mut kept = Kv::default();
+    for s in RUNTIME.iter().filter(|s| s.on_error == OnError::LastGood) {
+        if snap
+            .provenance(s.name)
+            .is_ok_and(|p| p.level == Level::User)
+            && let Ok(v) = snap.value_in(s.name, &Scope::default())
+        {
+            kept.last_good.insert(s.name.to_string(), v.to_string());
+        }
+    }
+    Loaded {
+        file: file_state(user_file),
+        values,
+        providers,
+        problems,
+        kv: kept,
+    }
+}
+
+/// SNAP's runtime values for SCOPE: each setting's value in effect, decoded.  A value that does not decode (only a
+/// seeded one can not) leaves the shipped default.
+pub(crate) fn values_in(snap: &SettingsSnapshot, scope: &Scope) -> RuntimeValues {
+    let mut values = defaults().values.clone();
+    for s in RUNTIME {
+        if let Ok(v) = snap.value_in(s.name, scope)
+            && let Err(e) = overrides::from_json(s.name, &v, &mut values)
+        {
+            tracing::warn!("the value of {} is not used: {}", s.name, e.message);
+        }
+    }
+    values
+}
+
+/// A problem skipan reported (`PATH:LINE: message`, or `PATH: message`) as the hub's: the setting it names in
+/// backticks, the line, and what the fallback was.
+fn problem(text: &str) -> Problem {
+    let setting = RUNTIME
+        .iter()
+        .find(|s| text.contains(&format!("`{}`", s.name)));
+    let line = text.find(".toml:").and_then(|i| {
+        text[i + ".toml:".len()..]
+            .split(':')
+            .next()
+            .and_then(|n| n.parse().ok())
+    });
+    let falls_back = ["does not fit", "was refused", "not usable"]
+        .iter()
+        .any(|m| text.contains(m));
+    let text = match (setting, falls_back) {
+        (Some(s), true) if s.on_error == OnError::Strict => {
+            format!("{text}; it uses the shipped default")
+        }
+        (Some(_), true) => format!("{text}; it keeps its last good value, else its default"),
+        _ => text.to_string(),
+    };
+    Problem {
+        setting: setting.map(|s| s.name),
+        line,
+        text,
+    }
+}
+
+/// The problems of the providers [`providers::table`] left out (SKIPPED: each with why).
+pub(crate) fn skipped_problems(skipped: Vec<String>) -> impl Iterator<Item = Problem> {
+    skipped.into_iter().map(|text| Problem {
+        setting: Some("ai.providers"),
+        line: None,
+        text: format!("ai.providers: {text}; that provider is left out"),
+    })
+}

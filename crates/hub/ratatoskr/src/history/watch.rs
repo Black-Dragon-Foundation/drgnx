@@ -4,7 +4,6 @@
 
 use super::{FileVersion, Hub, Tree, blob};
 use hrafn::WatchEvent;
-use std::sync::mpsc::Receiver;
 
 /// What EV did to the history of TREE, which the watcher knows by KEY: only that tree's events count, and their
 /// paths are relative to TREE's root. An overflow lost events of every tree, so it rescans.
@@ -25,16 +24,16 @@ pub fn feed(hub: &Hub, tree: &Tree, key: &str, ev: &WatchEvent, now: f64) -> Vec
     })
 }
 
-/// Everything RX holds now, fed in order, then the held events no step claimed in time ([`Hub::release_held`]).
+/// EVENTS, fed in order, then the held events no step claimed ([`Hub::release_held`], once no session is busy).
 pub fn pump(
     hub: &Hub,
     tree: &Tree,
     key: &str,
-    rx: &Receiver<WatchEvent>,
+    events: impl IntoIterator<Item = WatchEvent>,
     now: f64,
 ) -> Vec<FileVersion> {
-    let mut done: Vec<FileVersion> = rx
-        .try_iter()
+    let mut done: Vec<FileVersion> = events
+        .into_iter()
         .flat_map(|e| feed(hub, tree, key, &e, now))
         .collect();
     match hub.release_held(tree, now) {
@@ -65,13 +64,13 @@ mod tests {
             )
         };
         run(&["init", "-q", "-b", "main"]);
-        crate::fsio::write(repo.path().join("a.txt"), "one\n").unwrap();
+        eitri::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
         run(&["add", "."]);
         run(&["commit", "-q", "-m", "base"]);
         let hist = tempfile::tempdir().unwrap();
         let hub = Hub::open(hist.path()).unwrap();
         let tree = Tree::new(repo.path(), &repo.path().join(".git"), None);
-        crate::fsio::write(repo.path().join("a.txt"), "one\ntwo\n").unwrap();
+        eitri::fs::write(repo.path().join("a.txt"), "one\ntwo\n").unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let file = |t: &str| WatchEvent::File {
             tree: t.into(),
@@ -85,7 +84,7 @@ mod tests {
         .unwrap();
         // the same content again (a second event for one save) is no new version
         tx.send(file("t")).unwrap();
-        let v = pump(&hub, &tree, "t", &rx, 1.0);
+        let v = pump(&hub, &tree, "t", rx.try_iter(), 1.0);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(
             hub.text(&tree, "a.txt").unwrap().as_deref(),
@@ -110,7 +109,7 @@ mod tests {
             )
         };
         run(repo.path(), &["init", "-q", "-b", "main"]);
-        crate::fsio::write(repo.path().join("a.txt"), "one\n").unwrap();
+        eitri::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
         run(repo.path(), &["add", "."]);
         run(repo.path(), &["commit", "-q", "-m", "base"]);
         // a linked worktree, nested in the main checkout like the agents' ones
@@ -123,7 +122,7 @@ mod tests {
         let hist = tempfile::tempdir().unwrap();
         let hub = Hub::open(hist.path()).unwrap();
         let tree = Tree::new(&wt, &git_dir, None);
-        crate::fsio::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         // the watcher's events for the worktree carry its own key and a path relative to it; another tree's are not ours
         tx.send(WatchEvent::File {
@@ -131,13 +130,13 @@ mod tests {
             rel: "a.txt".into(),
         })
         .unwrap();
-        crate::fsio::write(wt.join("b.txt"), "other\n").unwrap();
+        eitri::fs::write(wt.join("b.txt"), "other\n").unwrap();
         tx.send(WatchEvent::File {
             tree: "other".into(),
             rel: "b.txt".into(),
         })
         .unwrap();
-        let v = pump(&hub, &tree, "x", &rx, 1.0);
+        let v = pump(&hub, &tree, "x", rx.try_iter(), 1.0);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].path, "a.txt");
         assert_eq!(

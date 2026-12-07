@@ -20,9 +20,17 @@
 pub mod admit;
 pub mod attempts;
 pub mod cleanup;
+#[cfg(test)]
+mod config_tests;
+pub mod disk;
+mod ladder_link;
 pub mod platform;
 #[cfg(test)]
 mod platform_tests;
+pub mod telemetry;
+mod telemetry_link;
+pub mod telemetry_nvml;
+pub mod telemetry_store;
 
 use crate::linux::jobexec::{self, KEY_USE};
 use crate::linux::reserve::Reservation;
@@ -36,11 +44,11 @@ use crate::sync::blobs::Store;
 use crate::sync::bundle::{BundleRef, Receiver};
 use crate::sync::capture::Entry;
 use crate::sync::mirror::{self, Mirror};
-use crate::sync::slot::{self, Overlay, SlotId};
+use crate::sync::outputs;
+use crate::sync::slot::{self, Overlay, SlotFamily};
 use attempts::{CANCELLED, COLLECTED, LOG, Meta};
 use forseti::classify::infra;
-use forseti::safety::Level;
-use forseti::{Action, JobId, Kind, Limits, Profile, RunningJob, Verdict};
+use forseti::{JobId, Kind, Limits, Profile, RunningJob, Verdict};
 use platform::{LaunchReq, Platform};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -84,12 +92,23 @@ pub struct Config {
     pub allow: crate::darwin::probe::Allow,
     /// A workstation's reserve for its user, MiB (`--reserve-mib`); none: the profile's.
     pub reserve_mib: Option<u64>,
+    /// The IO gate's limit, percent (`--io-pct`, 1 to 100); none: the profile's.
+    pub io_pct: Option<u64>,
     /// The timing island (`--island`, a CPU list of whole L3 groups): timing jobs run on it, work on the rest while one
     /// runs (design §5.6). None: no timing lane here.
     pub island: Option<String>,
     /// The opt-in container features the user allowed here, as `PROJECT:FEATURE` (`--feature`, repeatable): a job of
     /// PROJECT gets the feature only if it is listed (D2).
     pub features: Vec<String>,
+    /// The installed `sleipnir` this `serve` runs from, when it is not the process's own binary (the hub's in-process
+    /// runner: its bundle is installed under the root, and the hub is the binary that runs). None: this process's.
+    pub exe: Option<PathBuf>,
+    /// The scheduler name of its reservations, when not `drgnx-<hub_id>` (the hub's own machine keeps two schedulers,
+    /// the in-place jobs' and this one's, so their reservation files never collide). None: the default.
+    pub scheduler: Option<String>,
+    /// A light runner (the laptop, §4.8): light jobs only and the user's reserve ([`forseti::Limits::light_runner`]), and
+    /// the hub's live switches ([`Frame::Rules`]) change its admission.
+    pub light: bool,
 }
 
 /// Letters, digits and `-`, not at either end: a prefix and a hub id are parts of unit, slice, container and file
@@ -103,10 +122,11 @@ fn plain(s: &str) -> bool {
 
 impl Config {
     /// `--root DIR --prefix P --hub-id H --profile dedicated|workstation [--watchdog DIR] [--allow-own-account]
-    /// [--allow-admin] [--reserve-mib N] [--island CPUS] [--feature PROJECT:FEATURE]…` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]).
+    /// [--allow-admin] [--reserve-mib N] [--io-pct N] [--island CPUS] [--feature PROJECT:FEATURE]…` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]).
     pub fn parse(args: &[&str]) -> villa::Result<Config> {
         let (mut root, mut prefix, mut hub_id, mut profile) = (None, None, None, None);
         let (mut watchdog, mut reserve_mib, mut island) = (None, None, None);
+        let mut io_pct: Option<u64> = None;
         let mut features: Vec<String> = vec![];
         let mut allow = crate::darwin::probe::Allow::default();
         let mut it = args.iter();
@@ -144,6 +164,19 @@ impl Config {
                 "--allow-own-account" => allow.own_account = true,
                 "--allow-admin" => allow.admin = true,
                 "--island" => island = Some(val()?),
+                "--io-pct" => {
+                    let v = val()?;
+                    io_pct = Some(
+                        v.parse::<u64>()
+                            .ok()
+                            .filter(|n| (1..=100).contains(n))
+                            .ok_or_else(|| {
+                                villa::Error::invalid(format!(
+                                    "--io-pct is a percent, 1 to 100, not {v}"
+                                ))
+                            })?,
+                    );
+                }
                 "--feature" => {
                     let v = val()?;
                     match v.split_once(':') {
@@ -178,9 +211,12 @@ impl Config {
                 "--prefix and --hub-id are letters, digits and inner dashes",
             ));
         }
-        let name = crate::fsio::read_to_string("/proc/sys/kernel/hostname")
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| "runner".into());
+        let name = eitri::read_string(
+            std::path::Path::new("/proc/sys/kernel/hostname"),
+            eitri::SMALL_FILE,
+        )
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "runner".into());
         let profile = profile.ok_or_else(|| villa::Error::invalid("--profile is needed"))?;
         Limits::for_profile(profile, 0, 1)
             .with_reserve(profile, reserve_mib)
@@ -194,21 +230,44 @@ impl Config {
             watchdog,
             allow,
             reserve_mib,
+            io_pct,
             island,
             features,
+            exe: None,
+            scheduler: None,
+            light: false,
         })
+    }
+
+    /// The binary this `serve` runs from: [`Config::exe`], else this process's own.
+    pub fn exe_path(&self) -> villa::Result<PathBuf> {
+        match &self.exe {
+            Some(e) => Ok(e.clone()),
+            None => std::env::current_exe()
+                .map_err(|e| villa::Error::io(format!("this binary's path: {e}")).with_source(e)),
+        }
+    }
+
+    /// BASE (the platform's limits for the profile) with what `runner add` set: the workstation's reserve and the IO
+    /// limit.
+    pub fn limits(&self, base: Limits) -> villa::Result<Limits> {
+        base.with_reserve(self.profile, self.reserve_mib)
+            .and_then(|l| l.with_io_pct(self.io_pct.map(|n| n as f64)))
+            .map_err(|e| villa::Error::invalid(e.to_string()))
     }
 
     /// This hub's scheduler name in the reservation files.
     pub fn scheduler(&self) -> String {
-        format!("drgnx-{}", self.hub_id)
+        self.scheduler
+            .clone()
+            .unwrap_or_else(|| format!("drgnx-{}", self.hub_id))
     }
 }
 
 /// A write or removal of a mark that failed: said, never fatal to the attempt it belongs to.
 fn note<T, E: std::fmt::Display>(what: &str, done: Result<T, E>) {
     if let Err(e) = done {
-        crate::eline!("sleipnir serve: {what}: {e}");
+        annall::eline!("sleipnir serve: {what}: {e}");
     }
 }
 
@@ -216,6 +275,13 @@ fn now_s() -> u64 {
     stund::wall()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn now_ms() -> u64 {
+    stund::wall()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
@@ -239,6 +305,51 @@ struct Live {
     /// The read lock on the slot its running job reads, from the checkout until the attempt goes from here (its
     /// job-exec holds its own for the job's life).
     slot_held: Option<slot::Held>,
+    /// The output folders the pool lent it, from the start until its result; in memory only (a `serve` that restarts
+    /// loses them: the folders' manifests stay unknown and the next borrow touches them whole).
+    pool: Option<PoolLent>,
+}
+
+/// The output-pool folders an attempt holds, and what they are released with.
+struct PoolLent {
+    leases: Vec<outputs::Lease>,
+    /// The attempt's worktree and the files it read (path, blob id).
+    worktree: String,
+    tree: Vec<(String, String)>,
+}
+
+/// How long an attempt whose units were listed waits for the hub's plan before it runs as it is, seconds.
+const UNITS_WAIT_S: u64 = 60;
+
+/// An attempt ready to launch: everything `start` made of it. One that keeps pass records per unit waits parked with
+/// this until the hub's plan.
+struct Prepared {
+    dir: PathBuf,
+    meta: Meta,
+    src: villa::Result<PathBuf>,
+    image: Option<String>,
+    env: Vec<(String, String)>,
+    net_hosts: Vec<String>,
+    /// The `start` frame's project `net` entries: what [`crate::net::check_launch_hosts`] checks `net_hosts` against.
+    net: Vec<String>,
+    pins: Pins,
+    parser: String,
+    git_ro: Option<PathBuf>,
+    jobserver: Option<PathBuf>,
+    pooled: Vec<(String, PathBuf)>,
+    lent: Option<PoolLent>,
+    slot_held: Option<slot::Held>,
+}
+
+/// What a checkout leaves an attempt: the source it runs on, its slot instance's id, the read lock that keeps the
+/// instance at its inputs (none for a job that reads a private copy), the read-only git dir of a `git = "ro"` job and,
+/// for a job with pooled outputs, the files it reads with their blob ids.
+struct CheckedOut {
+    src: PathBuf,
+    slot: String,
+    held: Option<slot::Held>,
+    git_ro: Option<PathBuf>,
+    tree: Vec<(String, String)>,
 }
 
 impl Live {
@@ -253,6 +364,7 @@ impl Live {
             fetching: false,
             origin_cred: None,
             slot_held: None,
+            pool: None,
         }
     }
 }
@@ -307,6 +419,12 @@ enum Event {
     Broken(String),
     /// An attempt's origin fetch ended: done, or why not.
     Fetched(JobRef, Result<(), String>),
+    /// A disk guard pass ended (for the hub's order, when one asked): what went and what stayed.
+    Guarded(Option<u64>, Vec<forseti::disk::Evicted>),
+    /// The telemetry thread made a frame for the hub.
+    Telemetry(Frame),
+    /// A cleanup pass on its thread ended.
+    Cleaned,
 }
 
 /// What the loop does after a frame.
@@ -327,25 +445,48 @@ pub struct Serve<W: Write> {
     /// The `bin/<name>` folder this one runs from (empty outside a bundle).
     bundle: String,
     live: BTreeMap<(String, u32), Live>,
+    /// The units commands the hub sent (`units-ask`) for attempts that have not started, by attempt.
+    units_ask: BTreeMap<(String, u32), Vec<String>>,
+    /// Attempts whose units were listed and that wait for the hub's plan, with when they began waiting.
+    parked: BTreeMap<(String, u32), (Prepared, u64)>,
     hello: bool,
     last_start: forseti::LastStart,
     stop_admitting: bool,
-    level2_since: Option<Instant>,
-    last_kill: Option<Instant>,
-    /// The jobs the ladder paused, until the pressure is gone.
-    paused: BTreeSet<String>,
+    /// The ladder's state: what it did last and for how long it waits, and how long each signal has held its bar.
+    ladder_state: forseti::Ladder,
+    /// The machine's job-sizing settings (the ladder's triggers and settle times among them).
+    sizing: forseti::SizingSettings,
+    /// The last `MemAvailable` read and when: the fall of memory is read from two reads.
+    last_avail: Option<(Instant, u64)>,
+    /// The measured unit peaks each jobserver job was admitted with, MiB, by job (the pool's tokens follow the biggest).
+    pool_units: BTreeMap<String, Vec<u64>>,
+    /// The jobs the ladder paused, the oldest first, until the pressure is gone.
+    paused: Vec<String>,
+    /// The calm ticks counted toward the next resume.
+    resume: forseti::Resume,
     /// The hub's head reserved here (its last `head` frame), which a grow leaves its room.
     head: Option<admit::HeadHere>,
     /// The CPU weights set on job slices (the others are at systemd's default).
     weights: BTreeMap<String, u32>,
+    /// The `IOWeight` set on each unit (set once per change).
+    io_weights: BTreeMap<String, u32>,
     /// A P1–P2 offer was refused for CPU since the last `ready`.
     p12_waiting: bool,
+    /// The most cores such a refused offer needs (the jobserver leaves them tokens first).
+    p12_cores: u32,
+    /// The machine's jobserver, made when the first job that takes part starts ([`Serve::jobserver_for`]).
+    jobserver: Option<crate::linux::jobserver::Pool>,
+    /// The jobs whose IO the runner capped under pressure, and the cap's device (`io.max`).
+    io_capped: Vec<JobId>,
     last_ready: Instant,
     last_ping: Instant,
     last_frame: Instant,
     last_units: Instant,
     /// The last cleanup (at start, at a job's end, or by the timer: [`CLEANUP_EVERY`]).
     last_cleanup: Instant,
+    /// A cleanup pass runs on its thread now; and another was asked for meanwhile (it runs when this one ends).
+    cleaning: bool,
+    clean_again: bool,
     /// Where a thread of this `serve` (an origin fetch) tells the loop it ended; none: such work runs in the loop.
     events: Option<mpsc::Sender<Event>>,
     /// The images the attempts it started ran in (so present here), for `ready`.
@@ -358,10 +499,31 @@ pub struct Serve<W: Write> {
     sent_idle: Option<u64>,
     /// Whether the island was last set on or off (none: not since this `serve` started; its start sets it).
     island_held: Option<bool>,
+    /// The disk guard's state: the hub's last pins, the last pass and report ([`disk`]).
+    disk: disk::DiskState,
+    /// The resource sampler's thread, started at the first hello ([`telemetry_link`]); none where there are no files
+    /// to read.
+    telemetry: Option<mpsc::Sender<telemetry::Cmd>>,
+    telemetry_pushed: Option<Instant>,
+    /// The rates last given to the sampler (`runner.conf` `[telemetry]`).
+    telemetry_rates: telemetry::Rates,
+    /// The jobs a `waited` marker was left for since they were last admitted.
+    waited: BTreeSet<String>,
 }
 
 /// Runs `serve` with CFG on INPUT and OUTPUT until the link ends; the exit status.
 pub fn run<R: Read + Send + 'static, W: Write>(cfg: Config, input: R, output: W) -> i32 {
+    run_on(cfg, input, output, platform::native)
+}
+
+/// [`run`] on the platform MAKE builds for the config (the machine's own: [`platform::native`]).  MAKE runs on the
+/// calling thread, which is the one `serve` runs on: a platform need not be `Send`.
+pub fn run_on<R: Read + Send + 'static, W: Write>(
+    cfg: Config,
+    input: R,
+    output: W,
+    make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
+) -> i32 {
     let (tx, rx) = mpsc::channel();
     let ended = tx.clone();
     let reading = saman::spawn_thread("serve-link", move || {
@@ -379,13 +541,13 @@ pub fn run<R: Read + Send + 'static, W: Write>(cfg: Config, input: R, output: W)
         }
     });
     if let Err(e) = reading {
-        crate::eline!("sleipnir serve: {e}");
+        annall::eline!("sleipnir serve: {e}");
         return 2;
     }
-    let mut s = match Serve::new(cfg, output) {
+    let mut s = match make(&cfg).and_then(|p| Serve::with_platform(cfg, output, p)) {
         Ok(s) => s,
         Err(e) => {
-            crate::eline!("sleipnir serve: {e}");
+            annall::eline!("sleipnir serve: {e}");
             return 2;
         }
     };
@@ -405,10 +567,21 @@ pub fn run<R: Read + Send + 'static, W: Write>(cfg: Config, input: R, output: W)
                     return 0;
                 }
             }
+            Ok(Event::Guarded(order, done)) => {
+                if s.guarded(order, done) == Next::Stop {
+                    return 0;
+                }
+            }
+            Ok(Event::Telemetry(f)) => {
+                if s.send(&f) == Next::Stop {
+                    return 0;
+                }
+            }
+            Ok(Event::Cleaned) => s.cleaned(),
             // an end without `bye` is the hub's link-lost; the attempts run on in their units
             Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
             Ok(Event::Broken(e)) => {
-                crate::eline!("sleipnir serve: the channel: {e}");
+                annall::eline!("sleipnir serve: the channel: {e}");
                 return 1;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -419,16 +592,18 @@ pub fn run<R: Read + Send + 'static, W: Write>(cfg: Config, input: R, output: W)
     }
 }
 
+/// A `serve` that ends lets the jobs it paused go on.
+impl<W: Write> Drop for Serve<W> {
+    fn drop(&mut self) {
+        self.resume_all(false);
+    }
+}
+
 impl<W: Write> Serve<W> {
     /// `serve` on this machine's platform.
     pub fn new(cfg: Config, output: W) -> villa::Result<Serve<W>> {
-        let exe = std::env::current_exe()
-            .map_err(|e| villa::Error::io(format!("this binary's path: {e}")).with_source(e))?;
-        #[cfg(target_os = "linux")]
-        let platform = platform::LinuxPlatform::new(&cfg, &exe)?;
-        #[cfg(target_os = "macos")]
-        let platform = platform::DarwinPlatform::new(&cfg, &exe)?;
-        Serve::with_platform(cfg, output, Box::new(platform))
+        let platform = platform::native(&cfg)?;
+        Serve::with_platform(cfg, output, platform)
     }
 
     /// `serve` on PLATFORM.
@@ -437,15 +612,24 @@ impl<W: Write> Serve<W> {
         output: W,
         platform: Box<dyn Platform>,
     ) -> villa::Result<Serve<W>> {
+        // git run in a cache or job folder climbs to a repository above the runner folder (the 2026-11-12 reset of the
+        // org folder): the folder is in no git work tree
+        if let Some(tree) = crate::sync::git::git_above(&cfg.root) {
+            return Err(villa::Error::refused(format!(
+                "the runner folder {} is inside the git work tree {}: a git run in a cache would climb into it; choose a folder outside every repository",
+                cfg.root.display(),
+                tree.display()
+            )));
+        }
         fs::create_dir_all(attempts::jobs(&cfg.root))
             .map_err(|e| villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e))?;
         let scheduler = cfg.scheduler();
-        let limits = platform
-            .limits(cfg.profile)
-            .with_reserve(cfg.profile, cfg.reserve_mib)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let exe = std::env::current_exe()
-            .map_err(|e| villa::Error::io(format!("this binary's path: {e}")).with_source(e))?;
+        let mut limits = cfg.limits(platform.limits(cfg.profile))?;
+        if cfg.light {
+            limits = limits.light_runner();
+        }
+        limits.io_device_mbps = platform.io_device_mbps();
+        let exe = cfg.exe_path()?;
         let bin = cfg.root.join("bin");
         let bundle = exe
             .parent()
@@ -454,6 +638,7 @@ impl<W: Write> Serve<W> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let now = Instant::now();
+        let root = cfg.root.clone();
         let mut s = Serve {
             cfg,
             w: FrameWriter::new(output),
@@ -462,20 +647,35 @@ impl<W: Write> Serve<W> {
             scheduler,
             bundle,
             live: BTreeMap::new(),
+            units_ask: BTreeMap::new(),
+            parked: BTreeMap::new(),
             hello: false,
             last_start: forseti::LastStart::default(),
             stop_admitting: false,
-            level2_since: None,
-            last_kill: None,
-            paused: BTreeSet::new(),
+            // a new `serve` waits one settle before its first step: it has not yet seen what the last one did
+            ladder_state: forseti::Ladder::restart(
+                now_s(),
+                forseti::SizingSettings::default().settle_s,
+            ),
+            sizing: forseti::SizingSettings::default(),
+            last_avail: None,
+            pool_units: BTreeMap::new(),
+            paused: Vec::new(),
+            resume: forseti::Resume::default(),
             head: None,
             weights: BTreeMap::new(),
+            io_weights: BTreeMap::new(),
             p12_waiting: false,
+            p12_cores: 0,
+            jobserver: None,
+            io_capped: Vec::new(),
             last_ready: now,
             last_ping: now,
             last_frame: now,
             last_units: now,
             last_cleanup: now,
+            cleaning: false,
+            clean_again: false,
             events: None,
             images: BTreeSet::new(),
             heartbeat: Default::default(),
@@ -483,11 +683,18 @@ impl<W: Write> Serve<W> {
             sent_preempting: false,
             sent_idle: None,
             island_held: None,
+            disk: disk::DiskState::load(&root, now),
+            telemetry: None,
+            telemetry_pushed: None,
+            telemetry_rates: telemetry::Rates::default(),
+            waited: BTreeSet::new(),
         };
         if let Some(i) = &s.cfg.island {
             s.platform.island_check(i)?;
         }
         s.load_running();
+        // a ladder that is gone pauses nothing more: what an earlier `serve` left paused goes on
+        s.resume_all(true);
         // a timing job that ended while no `serve` ran (killed, a restart) gave nothing back: the work slice's CPUs
         // come back here, before anything else starts
         s.island_sync();
@@ -552,7 +759,7 @@ impl<W: Write> Serve<W> {
         }
         match self.platform.island(want.then_some(island.as_str())) {
             Ok(()) => self.island_held = Some(want),
-            Err(e) => crate::eline!("sleipnir serve: the timing island {island}: {e}"),
+            Err(e) => annall::eline!("sleipnir serve: the timing island {island}: {e}"),
         }
     }
 
@@ -560,7 +767,7 @@ impl<W: Write> Serve<W> {
         match self.w.write(f) {
             Ok(()) => Next::Go,
             Err(e) => {
-                crate::eline!("sleipnir serve: the channel: {e}");
+                annall::eline!("sleipnir serve: the channel: {e}");
                 Next::Stop
             }
         }
@@ -569,7 +776,12 @@ impl<W: Write> Serve<W> {
     fn handle(&mut self, f: Frame) -> Next {
         match f {
             Frame::Hello { version, hub_id } => self.hello(version, &hub_id),
-            Frame::Ping { at } => self.send(&Frame::Pong { at }),
+            // the hub reads this runner's clock from the answer: NOW_MS as it is sent
+            Frame::Ping { at, ms } => self.send(&Frame::Pong {
+                at,
+                ms,
+                now_ms: now_ms(),
+            }),
             Frame::Bye { .. } => {
                 self.send(&Frame::Bye {
                     why: "the hub said bye".into(),
@@ -584,14 +796,18 @@ impl<W: Write> Serve<W> {
                 Next::Stop
             }
             Frame::Probe => self.probe_result(),
+            f @ (Frame::TelemetryWatch { .. }
+            | Frame::TelemetryUnwatch { .. }
+            | Frame::TelemetryRange { .. }) => self.telemetry_frame(f),
             Frame::Offer {
                 r,
                 spec,
                 priority,
                 expected,
                 input_key,
+                sizing,
                 ..
-            } => self.offer(r, *spec, priority, expected, input_key),
+            } => self.offer(r, *spec, priority, expected, input_key, sizing.map(|b| *b)),
             Frame::SyncHave {
                 r,
                 repo,
@@ -622,9 +838,15 @@ impl<W: Write> Serve<W> {
                 image,
                 env,
                 net_hosts,
+                net,
                 pins,
                 parser,
-            } => self.start(&r, image, env, (net_hosts, pins), &parser),
+            } => self.start(&r, image, env, (net_hosts, net, pins), &parser),
+            Frame::UnitsAsk { r, argv } => {
+                self.units_ask.insert((r.job, r.attempt), argv);
+                Next::Go
+            }
+            Frame::UnitsPlan { r, argv, skip } => self.units_plan(&r, argv, skip),
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
             Frame::Cancel { r } => self.cancel(&r),
             Frame::Head { at, mem_mib, cpu } => {
@@ -634,15 +856,46 @@ impl<W: Write> Serve<W> {
                 });
                 Next::Go
             }
+            Frame::Rules {
+                battery_ok,
+                heavy_until,
+                max_job_mib,
+            } => self.rules(battery_ok, heavy_until, max_job_mib),
             Frame::Done { r } => self.done(&r),
             Frame::Key(k) => self.key(k),
+            Frame::Pins { pins } => self.pins(pins),
+            Frame::Evict { order, ids, why } => self.evict(order, ids, why),
             other => {
                 if let Some(line) = other.loggable() {
-                    crate::eline!("sleipnir serve: not handled here: {line}");
+                    annall::eline!("sleipnir serve: not handled here: {line}");
                 }
                 Next::Go
             }
         }
+    }
+
+    /// The hub's live switches for a light runner, from the next admission on: jobs may start on battery, the
+    /// laptop-only mode ends at HEAVY_UNTIL, the per-job memory ceiling. Any other runner keeps its own rules.
+    fn rules(
+        &mut self,
+        battery_ok: bool,
+        heavy_until: Option<u64>,
+        max_job_mib: Option<u64>,
+    ) -> Next {
+        if !self.cfg.light {
+            annall::eline!("sleipnir serve: rules are a light runner's: ignored here");
+            return Next::Go;
+        }
+        let next = self
+            .limits
+            .with_battery_ok(battery_ok)
+            .with_heavy_until(heavy_until)
+            .with_max_job_mib(max_job_mib);
+        match next {
+            Ok(l) => self.limits = l,
+            Err(e) => annall::eline!("sleipnir serve: rules refused: {e}"),
+        }
+        Next::Go
     }
 
     fn hello(&mut self, version: u32, hub_id: &str) -> Next {
@@ -653,11 +906,12 @@ impl<W: Write> Serve<W> {
             return Next::Stop;
         }
         if version != PROTO_VERSION {
-            crate::eline!(
+            annall::eline!(
                 "sleipnir serve: the hub speaks version {version}, this runner {PROTO_VERSION}"
             );
         }
         self.hello = true;
+        self.telemetry_start();
         self.load_running();
         let missing = self.platform.contract().err().unwrap_or_default();
         let attempts = self.ours().iter().map(attempts::Found::info).collect();
@@ -671,10 +925,15 @@ impl<W: Write> Serve<W> {
             attempts,
             missing,
         };
-        if self.send(&ok) == Next::Stop {
+        if self.send(&ok) == Next::Stop || self.ready() == Next::Stop {
             return Next::Stop;
         }
-        self.ready()
+        if self.inventory() == Next::Stop {
+            return Next::Stop;
+        }
+        // a new link hears the whole disk
+        self.disk.reported.clear();
+        self.disk_report()
     }
 
     fn probe_result(&mut self) -> Next {
@@ -727,7 +986,7 @@ impl<W: Write> Serve<W> {
         let mut m = match self.platform.machine(now_s(), &self.limits) {
             Ok(m) => m,
             Err(e) => {
-                crate::eline!("sleipnir serve: the machine can't be read: {e}");
+                annall::eline!("sleipnir serve: the machine can't be read: {e}");
                 return self.send(&Frame::Ready {
                     free_mib: 0,
                     mem_available_mib: 0,
@@ -750,7 +1009,9 @@ impl<W: Write> Serve<W> {
             .collect();
         self.ladder(&m);
         self.grow(&m.running);
+        self.jobserver_tick(&m, &b);
         self.weigh(&m.running);
+        self.io_tick(&m);
         // what makes a start warm here: the job's slot, and its image
         let images = self.images.iter().cloned().collect();
         self.send(&Frame::Ready {
@@ -765,56 +1026,35 @@ impl<W: Write> Serve<W> {
         })
     }
 
-    /// The runner-wide ladder on our slice tree: tight stops admissions; at pressure and danger the scheduler
-    /// holding the most memory evicts (dedicated) or kills our newest (workstation), writing the reason first.
-    fn ladder(&mut self, m: &forseti::MachineState) {
-        // a platform with the kernel's own pressure event (a Mac) sets the level, and evicts rather than kills
-        let event = self.platform.pressure();
-        let level = event.unwrap_or_else(|| forseti::ladder_level(m, &self.limits));
-        self.stop_admitting = level != Level::Normal;
-        if level < Level::Pressure {
-            self.level2_since = None;
-            // the pressure is gone: the paused builds go on
-            for id in std::mem::take(&mut self.paused) {
-                if let Err(e) = self.platform.unpause(&id) {
-                    crate::eline!("sleipnir serve: {e}");
-                }
-            }
-            return;
+    /// Lets job ID go on after a pause.
+    fn unpause(&mut self, id: &str) {
+        match self.platform.unpause(id) {
+            Ok(()) => self.mark(id, "resumed", ""),
+            Err(e) => annall::eline!("sleipnir serve: {e}"),
         }
-        let since = *self.level2_since.get_or_insert_with(Instant::now);
-        if !forseti::ladder_acts(&self.scheduler, &m.running, &m.others) {
-            return;
+    }
+
+    /// Lets every job go on that is paused: what this `serve` paused, and (at its start) what an earlier one left
+    /// paused, which its attempt's `disturbed` mark says.
+    fn resume_all(&mut self, left: bool) {
+        for id in std::mem::take(&mut self.paused) {
+            self.unpause(&id);
         }
-        let acts = forseti::ladder_actions(
-            level,
-            self.cfg.profile,
-            &m.running,
-            since.elapsed().as_secs(),
-            self.last_kill.map(|k| k.elapsed().as_secs()),
-        );
-        for a in acts {
-            let a = match a {
-                Action::Kill(id) if event.is_some() => Action::Evict(id),
-                a => a,
-            };
-            let (id, reason) = match &a {
-                Action::Evict(id) => (id, jobexec::EVICTED.to_string()),
-                Action::Kill(id) => (id, format!("infra: {}", infra::KILLED)),
-                // a long build pauses (dedicated only); it is disturbed, so its red is suspect
-                Action::Pause(id) if self.cfg.profile == Profile::Dedicated => {
-                    self.pause(&id.0);
-                    continue;
-                }
-                Action::Pause(_) | Action::StopAdmitting => continue,
-            };
-            if let Some(l) = self.live.values().find(|l| l.meta.r.job == id.0) {
-                crate::eline!("sleipnir serve: the ladder at {level:?}: {reason} {}", id.0);
-                if matches!(a, Action::Evict(_)) {
-                    note("evicted mark", jobexec::disturbed(&l.dir, "evicted"));
-                }
-                self.kill(&l.dir.clone(), &l.meta.r.job.clone(), &reason);
-                self.last_kill = Some(Instant::now());
+        if left {
+            let ids: Vec<String> = self
+                .live
+                .values()
+                .filter(|l| {
+                    eitri::read_string(
+                        std::path::Path::new(&l.dir.join(jobexec::DISTURBED)),
+                        eitri::SMALL_FILE,
+                    )
+                    .is_ok_and(|s| s.trim() == "paused")
+                })
+                .map(|l| l.meta.r.job.clone())
+                .collect();
+            for id in ids {
+                self.unpause(&id);
             }
         }
     }
@@ -824,16 +1064,17 @@ impl<W: Write> Serve<W> {
         let Some(l) = self.live.values().find(|l| l.meta.r.job == id) else {
             return;
         };
-        if self.paused.contains(id) {
+        if self.paused.iter().any(|p| p == id) {
             return;
         }
         note("paused mark", jobexec::disturbed(&l.dir, "paused"));
         match self.platform.pause(id) {
             Ok(()) => {
-                crate::eline!("sleipnir serve: the ladder pauses {id}");
-                self.paused.insert(id.to_string());
+                annall::eline!("sleipnir serve: the ladder pauses {id}");
+                self.paused.push(id.to_string());
+                self.mark(id, "paused", "memory pressure");
             }
-            Err(e) => crate::eline!("sleipnir serve: {e}"),
+            Err(e) => annall::eline!("sleipnir serve: {e}"),
         }
     }
 
@@ -876,7 +1117,7 @@ impl<W: Write> Serve<W> {
                 |r| self.platform.resize(r),
             ) {
                 Ok(Some(r)) => {
-                    crate::eline!(
+                    annall::eline!(
                         "sleipnir serve: {id} grows from {} to {} MiB",
                         r.from_mib,
                         r.to_mib
@@ -885,12 +1126,12 @@ impl<W: Write> Serve<W> {
                         l.meta.grant.mem_cap_mib = r.to_mib;
                         l.meta.grant.reserve_mib += r.delta_mib();
                         if let Err(e) = attempts::write_meta(&l.dir, &l.meta) {
-                            crate::eline!("sleipnir serve: {id}'s grown grant: {e}");
+                            annall::eline!("sleipnir serve: {id}'s grown grant: {e}");
                         }
                     }
                 }
                 Ok(None) => {}
-                Err(e) => crate::eline!("sleipnir serve: {id} can't grow: {}", e.why),
+                Err(e) => annall::eline!("sleipnir serve: {id} can't grow: {}", e.why),
             }
         }
     }
@@ -918,7 +1159,150 @@ impl<W: Write> Serve<W> {
                 Ok(()) => {
                     self.weights.insert(unit, w);
                 }
-                Err(e) => crate::eline!("sleipnir serve: {e}"),
+                Err(e) => annall::eline!("sleipnir serve: {e}"),
+            }
+        }
+    }
+
+    /// The machine's jobserver fifo for a job of SPEC that takes part in it (its pack says `jobserver`); the pool is
+    /// made with the first such job and sized at once, then on every `ready` ([`Serve::jobserver_tick`]).
+    fn jobserver_for(&mut self, spec: &forseti::JobSpec) -> Option<PathBuf> {
+        if !spec.derived.jobserver {
+            return None;
+        }
+        if self.jobserver.is_none() {
+            // jobs of a `serve` before that still run may hold its tokens
+            let alive = self
+                .live
+                .values()
+                .any(|l| l.meta.started.is_some() && l.meta.spec.derived.jobserver);
+            match crate::linux::jobserver::Pool::open(&self.cfg.root.join("jobserver"), alive) {
+                Ok(pool) => self.jobserver = Some(pool),
+                Err(e) => {
+                    annall::eline!("sleipnir serve: {e}");
+                    return None;
+                }
+            }
+            if let Ok(m) = self.platform.machine(now_s(), &self.limits) {
+                let mut m = m;
+                m.running = self.running_jobs();
+                let b = forseti::budget(&m, &self.limits);
+                self.jobserver_tick(&m, &b);
+            }
+        }
+        self.jobserver.as_ref().map(|p| p.path().to_path_buf())
+    }
+
+    /// Sizes the jobserver's pool to the budget now ([`forseti::jobserver::tokens`]): the CPU and memory the machine can
+    /// still give it plus what its own jobs hold, less the cores a refused P1–P2 offer needs. A rise is tokens at once;
+    /// a fall takes tokens back only as the jobs return them.
+    fn jobserver_tick(&mut self, m: &forseti::MachineState, b: &forseti::Budget) {
+        let cores = std::mem::take(&mut self.p12_cores);
+        if self.jobserver.is_none() {
+            return;
+        }
+        let mine: BTreeSet<String> = self
+            .live
+            .values()
+            .filter(|l| l.meta.started.is_some() && l.meta.spec.derived.jobserver)
+            .map(|l| l.meta.r.job.clone())
+            .collect();
+        let unit_mib = self
+            .live
+            .values()
+            .filter(|l| l.meta.spec.derived.jobserver)
+            .filter_map(|l| l.meta.spec.derived.unit_mib)
+            .min()
+            .unwrap_or(self.sizing.unit_mib);
+        // the measured peaks of the pool's units, biggest first, from the estimates its jobs were admitted with
+        self.pool_units.retain(|id, _| mine.contains(id));
+        let mut units: Vec<u64> = self.pool_units.values().flatten().copied().collect();
+        units.sort_unstable_by(|a, b| b.cmp(a));
+        units.truncate(256);
+        let (mut pool_cpu, mut pool_mib) = (0.0, 0);
+        for r in m.running.iter().filter(|r| mine.contains(&r.id.0)) {
+            pool_cpu += if r.expected.known() {
+                r.expected.cpu
+            } else {
+                f64::from(r.cores)
+            };
+            pool_mib += r.reserve_mib.saturating_sub(r.current_mib);
+        }
+        let n = forseti::jobserver::tokens(&forseti::jobserver::PoolInput {
+            units,
+            budget: *b,
+            pool_cpu,
+            pool_mib,
+            unit_mib,
+            waiting_p12_cores: cores,
+        });
+        if let Some(pool) = self.jobserver.as_mut()
+            && let Err(e) = pool.set_target(n)
+        {
+            annall::eline!("sleipnir serve: {e}");
+        }
+    }
+
+    /// IO as a budget: every running job's `IOWeight` follows its priority, and under IO pressure the lowest-priority
+    /// `io_heavy` job is capped (`io.max`) until the pressure falls ([`forseti::io::steps`]). A weight or cap the
+    /// platform can't set is said once, never silently dropped.
+    fn io_tick(&mut self, m: &forseti::MachineState) {
+        let running: Vec<(String, forseti::Priority)> = m
+            .running
+            .iter()
+            .filter_map(|r| Some((self.platform.weight_unit(&r.id.0)?, r.priority)))
+            .collect();
+        self.io_weights
+            .retain(|u, _| running.iter().any(|(w, _)| w == u));
+        for (unit, p) in running {
+            let w = forseti::io::weight_of(p);
+            if self.io_weights.get(&unit) == Some(&w) {
+                continue;
+            }
+            if let Err(e) = self.platform.set_io_weight(&unit, w) {
+                annall::eline!("sleipnir serve: {e}");
+            }
+            // tried: a platform without weights is said once, not at every `ready`
+            self.io_weights.insert(unit, w);
+        }
+        let jobs: Vec<forseti::io::IoJob> = m
+            .running
+            .iter()
+            .map(|r| forseti::io::IoJob {
+                id: r.id.clone(),
+                priority: r.priority,
+                io_heavy: self
+                    .live
+                    .values()
+                    .any(|l| l.meta.r.job == r.id.0 && l.meta.spec.derived.io_heavy),
+                expected_mbps: r.expected.io_p95_mbps,
+            })
+            .collect();
+        self.io_capped.retain(|j| jobs.iter().any(|x| x.id == *j));
+        let steps = forseti::io::steps(
+            m.psi.io_full10,
+            self.limits.psi.io_full10,
+            &self.io_capped,
+            &jobs,
+        );
+        for step in steps {
+            match step {
+                forseti::io::IoStep::Cap { job, mbps } => match self
+                    .platform
+                    .io_cap(&job.0, Some(mbps))
+                {
+                    Ok(()) => {
+                        annall::eline!("sleipnir serve: IO pressure caps {job} at {mbps:.0} MiB/s");
+                        self.io_capped.push(job);
+                    }
+                    Err(e) => annall::eline!("sleipnir serve: {e}"),
+                },
+                forseti::io::IoStep::Lift(job) => {
+                    if let Err(e) = self.platform.io_cap(&job.0, None) {
+                        annall::eline!("sleipnir serve: {e}");
+                    }
+                    self.io_capped.retain(|j| *j != job);
+                }
             }
         }
     }
@@ -927,11 +1311,12 @@ impl<W: Write> Serve<W> {
     /// names.
     fn kill(&self, dir: &Path, id: &str, reason: &str) {
         if let Err(e) = jobexec::kill_reason(dir, reason) {
-            crate::eline!("sleipnir serve: the kill reason of {id}: {e}");
+            annall::eline!("sleipnir serve: the kill reason of {id}: {e}");
         }
         if let Err(e) = self.platform.kill(id) {
-            crate::eline!("sleipnir serve: {e}");
+            annall::eline!("sleipnir serve: {e}");
         }
+        self.mark(id, "killed", reason);
     }
 
     fn refuse(&mut self, r: JobRef, why: impl Into<String>) -> Next {
@@ -949,22 +1334,41 @@ impl<W: Write> Serve<W> {
         priority: forseti::Priority,
         expected: Option<forseti::Expected>,
         input_key: String,
+        sizing: Option<forseti::Basis>,
     ) -> Next {
         if r.job.is_empty() || !r.job.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return self.refuse(r, "a job id is letters and digits");
         }
-        // a slot moves to new inputs only once no running job reads it at others (a writer reads its own copy)
-        let slot = SlotId::of(&spec).id();
-        let busy = !input_key.is_empty()
-            && self.live.values().any(|l| {
+        // a slot instance moves to new inputs only once no running job reads it at others (a writer reads its own
+        // copy); with the family at its limit and every instance read at other inputs, the job waits and holds nothing
+        let family = SlotFamily::of(&spec).id();
+        let holders: Vec<(&str, &str)> = self
+            .live
+            .values()
+            .filter(|l| {
                 l.meta.started.is_some()
                     && !l.meta.spec.writes_tree
-                    && l.meta.slot.as_deref() == Some(slot.as_str())
-                    && l.meta.input_key != input_key
+                    && l.meta
+                        .slot
+                        .as_deref()
+                        .and_then(slot::split_instance)
+                        .is_some_and(|(f, _)| f == family)
                     && !l.dir.join(RESULT).exists()
+            })
+            .map(|l| (l.meta.r.job.as_str(), l.meta.input_key.as_str()))
+            .collect();
+        if !input_key.is_empty()
+            && let Some(holder) = slot::wait_for(&holders, &input_key, self.slot_limit())
+        {
+            let reason = forseti::WaitReason::State {
+                dir: self.cfg.root.join("slots").join(&family),
+                holder: JobId(holder.to_string()),
+            };
+            return self.send(&Frame::Refuse {
+                r,
+                why: format!("every checkout slot of its family is in use by jobs at other inputs ({holder} first)"),
+                reason: Some(reason),
             });
-        if busy {
-            return self.refuse(r, "its checkout slot is in use by a job at other inputs");
         }
         let dir = attempts::dir(&self.cfg.root, &r.job, r.attempt);
         if let Ok(meta) = attempts::read_meta(&dir) {
@@ -980,8 +1384,23 @@ impl<W: Write> Serve<W> {
                 "this runner already holds that job's attempt from another placement",
             );
         }
+        if let Some(output) = self.outputs_busy(&spec) {
+            return self.send(&Frame::Refuse {
+                r,
+                why: format!("every build folder of its `{output}` output is held by running jobs"),
+                reason: Some(forseti::WaitReason::OutputBusy { output }),
+            });
+        }
         if self.stop_admitting {
             return self.refuse(r, "the runner's memory ladder stops admissions");
+        }
+        // below the evict floor the guard runs first; while its pass runs the offer waits
+        if self.guard_before_admission() {
+            return self.send(&Frame::Refuse {
+                r,
+                why: "the disk guard is freeing space".into(),
+                reason: Some(forseti::WaitReason::DiskLow),
+            });
         }
         let offer = admit::Offer {
             id: &r.job,
@@ -990,8 +1409,19 @@ impl<W: Write> Serve<W> {
             priority,
             expected,
             island: self.island_state(),
+            disk_unused_gib: self.disk_unused_gib(),
+            basis: sizing,
+            probes_running: u32::try_from(self.live.values().filter(|l| l.meta.probe).count())
+                .unwrap_or(u32::MAX),
         };
         let ours = self.running_jobs();
+        let unit_peaks: Vec<u64> = match &offer.basis {
+            Some(forseti::Basis {
+                estimate: forseti::Estimate::Known { units, .. },
+                ..
+            }) => units.iter().map(|u| u.1).collect(),
+            _ => vec![],
+        };
         match admit::admit(
             &*self.platform,
             &self.limits,
@@ -1007,6 +1437,11 @@ impl<W: Write> Serve<W> {
                     && matches!(priority, forseti::Priority::P1 | forseti::Priority::P2)
                 {
                     self.p12_waiting = true;
+                    self.p12_cores = self.p12_cores.max(spec.cores.min);
+                }
+                // once per wait: the offer comes again until it is admitted
+                if self.waited.insert(r.job.clone()) {
+                    self.mark(&r.job, "waited", &no.why);
                 }
                 self.send(&Frame::Refuse {
                     r,
@@ -1014,13 +1449,16 @@ impl<W: Write> Serve<W> {
                     reason: no.reason,
                 })
             }
-            Ok(grant) => {
+            Ok(admitted) => {
+                let grant = admitted.grant;
                 let meta = Meta {
                     hub_id: self.cfg.hub_id.clone(),
                     r: r.clone(),
                     spec,
                     priority,
                     grant,
+                    jobs: admitted.jobs,
+                    probe: admitted.probe,
                     expected,
                     bundle: self.bundle.clone(),
                     unit: None,
@@ -1029,7 +1467,7 @@ impl<W: Write> Serve<W> {
                     input_key,
                     slot: None,
                 };
-                let made = ["src", "target"]
+                let made = ["src", platform::OUTPUTS_DIR]
                     .iter()
                     .try_for_each(|d| fs::create_dir_all(dir.join(d)))
                     .and_then(|()| attempts::write_meta(&dir, &meta));
@@ -1037,8 +1475,14 @@ impl<W: Write> Serve<W> {
                     self.unreserve(&r);
                     return self.refuse(r, format!("the attempt's folder: {e}"));
                 }
+                self.register_job(&dir, &meta.spec);
                 self.live
                     .insert((r.job.clone(), r.attempt), Live::new(dir, meta));
+                self.waited.remove(&r.job);
+                if !unit_peaks.is_empty() {
+                    self.pool_units.insert(r.job.clone(), unit_peaks);
+                }
+                self.mark(&r.job, "admitted", "");
                 self.send(&Frame::Admit { r, grant })
             }
         }
@@ -1065,11 +1509,11 @@ impl<W: Write> Serve<W> {
         r: &JobRef,
         image: Option<String>,
         env: Vec<(String, String)>,
-        (net_hosts, pins): (Vec<String>, Pins),
+        (net_hosts, net, pins): (Vec<String>, Vec<String>, Pins),
         parser: &str,
     ) -> Next {
         let Some(l) = self.find(r) else {
-            crate::eline!("sleipnir serve: start for an attempt not admitted here: {r:?}");
+            annall::eline!("sleipnir serve: start for an attempt not admitted here: {r:?}");
             return Next::Go;
         };
         if l.meta.started.is_some() || l.fetching {
@@ -1085,23 +1529,178 @@ impl<W: Write> Serve<W> {
         }
         // synced inputs: the attempt reads its slot (or a private copy of it); none: an empty source
         let mut slot_held = None;
+        let mut git_ro = None;
+        let mut tree = vec![];
         let src = match &l.sync {
             Some(s) => self
                 .checkout(&dir, &meta, s)
-                .map(|(src, id, held)| {
-                    meta.slot = Some(id);
-                    slot_held = held;
-                    src
+                .map(|c| {
+                    meta.slot = Some(c.slot);
+                    slot_held = c.held;
+                    git_ro = c.git_ro;
+                    tree = c.tree;
+                    c.src
                 })
                 .map_err(villa::Error::unavailable),
             None => Ok(dir.join("src")),
         };
+        // the slot instance and its build dir join the disk register, or are used again
+        if let Some((_, n)) = meta.slot.as_deref().and_then(slot::split_instance) {
+            self.register_slot(&meta.spec, n);
+        }
+        let jobserver = self.jobserver_for(&meta.spec);
         // work leaves the island before the timing job starts on it
         if timing {
             self.island_sync();
         }
+        // the output folders: mountpoints in the source, and the pool's folders for the pooled outputs
+        let lent = src
+            .as_ref()
+            .ok()
+            .and_then(|s| self.lend(&dir, &meta, s, tree));
+        let pooled: Vec<(String, PathBuf)> = lent
+            .iter()
+            .flat_map(|p| p.leases.iter().map(|l| (l.output.clone(), l.path.clone())))
+            .collect();
+        let mut prep = Prepared {
+            dir,
+            meta,
+            src,
+            image,
+            env,
+            net_hosts,
+            net,
+            pins,
+            parser: parser.to_string(),
+            git_ro,
+            jobserver,
+            pooled,
+            lent,
+            slot_held,
+        };
+        // a stage that keeps pass records per unit: list its units in the attempt's own container, tell the hub, and
+        // wait for its plan (`units-plan`) before the job runs
+        let key = (r.job.clone(), r.attempt);
+        if let (Some(argv), Ok(src)) = (self.units_ask.remove(&key), prep.src.as_ref()) {
+            let listed = if argv.is_empty() {
+                Ok(String::new())
+            } else {
+                self.platform.list_units(
+                    &LaunchReq {
+                        dir: &prep.dir,
+                        meta: &prep.meta,
+                        src,
+                        image: prep.image.clone(),
+                        env: &prep.env,
+                        net_hosts: &prep.net_hosts,
+                        pins: prep.pins.clone(),
+                        parser: &prep.parser,
+                        git_ro: prep.git_ro.as_deref(),
+                        jobserver: prep.jobserver.as_deref(),
+                        pooled: &prep.pooled,
+                    },
+                    &argv,
+                )
+            };
+            // what the attempt holds is in its record already, so a cancel or an end while it waits lets go of it
+            if let Some(l) = self.live.get_mut(&key) {
+                l.slot_held = prep.slot_held.take();
+                l.pool = prep.lent.take();
+                l.meta.slot = prep.meta.slot.clone();
+            }
+            let frame = match listed {
+                Ok(text) => Frame::Units {
+                    r: r.clone(),
+                    text,
+                    err: None,
+                },
+                Err(e) => Frame::Units {
+                    r: r.clone(),
+                    text: String::new(),
+                    err: Some(e.to_string()),
+                },
+            };
+            self.parked.insert(key, (prep, now_s()));
+            return self.send(&frame);
+        }
+        self.launch_prepared(r, prep)
+    }
+
+    /// The hub's plan for a parked attempt (`units-plan`): its command in place of the job's own, or nothing to run
+    /// (`skip`: every unit has a record, so the attempt passes with no rows), or the job as it is.
+    fn units_plan(&mut self, r: &JobRef, argv: Option<Vec<String>>, skip: bool) -> Next {
+        let key = (r.job.clone(), r.attempt);
+        if self.find(r).is_none() {
+            return Next::Go;
+        }
+        let Some((mut prep, _)) = self.parked.remove(&key) else {
+            return Next::Go;
+        };
+        if skip {
+            let (dir, meta) = (prep.dir.clone(), prep.meta.clone());
+            self.write_result(&dir, &meta, Verdict::Pass);
+            if let Some(l) = self.live.get_mut(&key) {
+                l.pump = Some(0);
+            }
+            return Next::Go;
+        }
+        if let Some(argv) = argv {
+            prep.meta.spec.command = argv;
+        }
+        self.launch_prepared(r, prep)
+    }
+
+    /// Parked attempts the hub never answered within [`UNITS_WAIT_S`] run as they are: the cache is off for them.
+    fn units_unparked(&mut self) -> Vec<Next> {
+        let now = now_s();
+        let late: Vec<(String, u32)> = self
+            .parked
+            .iter()
+            .filter(|(_, (_, since))| now.saturating_sub(*since) > UNITS_WAIT_S)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut out = vec![];
+        for key in late {
+            if let Some((prep, _)) = self.parked.remove(&key) {
+                let r = prep.meta.r.clone();
+                annall::eline!(
+                    "sleipnir serve: {}: no units plan from the hub: running it whole",
+                    r.job
+                );
+                out.push(self.launch_prepared(&r, prep));
+            }
+        }
+        out
+    }
+
+    /// Launches the prepared attempt: `started` on success, `infra: setup` otherwise.
+    fn launch_prepared(&mut self, r: &JobRef, p: Prepared) -> Next {
+        let Prepared {
+            dir,
+            mut meta,
+            src,
+            image,
+            env,
+            net_hosts,
+            net,
+            pins,
+            parser,
+            git_ro,
+            jobserver,
+            pooled,
+            lent,
+            slot_held,
+        } = p;
         let ran_in = image.clone();
         let launched = src.and_then(|src| {
+            // the runner's own check of the hub's hosts, whatever the hub sent (a pack job: only what its entry declares
+            // and the project's `net` list covers)
+            crate::net::check_launch_hosts(
+                meta.spec.derived.expand,
+                &meta.spec.derived.hosts,
+                &net_hosts,
+                &net,
+            )?;
             self.platform.launch(&LaunchReq {
                 dir: &dir,
                 meta: &meta,
@@ -1110,7 +1709,10 @@ impl<W: Write> Serve<W> {
                 env: &env,
                 net_hosts: &net_hosts,
                 pins,
-                parser,
+                parser: &parser,
+                git_ro: git_ro.as_deref(),
+                jobserver: jobserver.as_deref(),
+                pooled: &pooled,
             })
         });
         match launched {
@@ -1119,7 +1721,7 @@ impl<W: Write> Serve<W> {
                 meta.unit = Some(unit.clone());
                 meta.started = Some(at);
                 if let Err(e) = attempts::write_meta(&dir, &meta) {
-                    crate::eline!("sleipnir serve: the attempt's record: {e}");
+                    annall::eline!("sleipnir serve: the attempt's record: {e}");
                 }
                 self.hand_reservation(&meta, pid);
                 self.last_start = forseti::LastStart {
@@ -1130,7 +1732,13 @@ impl<W: Write> Serve<W> {
                 if let Some(l) = self.live.get_mut(&(r.job.clone(), r.attempt)) {
                     l.meta = meta;
                     l.pump = Some(0);
-                    l.slot_held = slot_held;
+                    // a parked attempt put what it holds in its record already
+                    if slot_held.is_some() {
+                        l.slot_held = slot_held;
+                    }
+                    if lent.is_some() {
+                        l.pool = lent;
+                    }
                 }
                 self.send(&Frame::Started {
                     r: r.clone(),
@@ -1139,8 +1747,14 @@ impl<W: Write> Serve<W> {
                 })
             }
             Err(why) => {
-                // never run some other way: the attempt ends `infra: setup`, with the reason in its log
-                self.setup_failed(&dir, &meta, &why.to_string());
+                // never run some other way: the attempt ends `infra: setup` (or `infra: pack`, the pack's own refusal,
+                // which is never a strike), with the reason in its log
+                self.setup_failed(
+                    &dir,
+                    &meta,
+                    &why.to_string(),
+                    forseti::classify::cant_start(&why),
+                );
                 if let Some(l) = self.live.get_mut(&(r.job.clone(), r.attempt)) {
                     l.pump = Some(0);
                 }
@@ -1149,19 +1763,15 @@ impl<W: Write> Serve<W> {
         }
     }
 
-    /// Moves the attempt's slot to its synced inputs S unless a job of any `serve` reads it at others (`slot::hold`):
-    /// the source it runs on, the slot itself (read-only) or a private copy of it in DIR for a job that writes the tree,
-    /// the slot's id, and for a job that reads the slot its read lock, which this `serve` keeps until the attempt ends
-    /// (its job-exec takes its own: `slot::hold_for_job`, named in DIR).
-    fn checkout(
-        &self,
-        dir: &Path,
-        meta: &Meta,
-        s: &SyncIn,
-    ) -> Result<(PathBuf, String, Option<slot::Held>), String> {
+    /// Leases an instance of the attempt's slot family at its synced inputs S (`slot::lease`: the same tree's, the
+    /// worktree's own, a new one under the limit, else a free one; never one a job of any `serve` reads at others):
+    /// the source it runs on (the slot itself, read-only, or a private copy of it in DIR for a job that writes the
+    /// tree), the instance's id, for a job that reads the slot its read lock, which this `serve` keeps until the
+    /// attempt ends (its job-exec takes its own: `slot::hold_for_job`, named in DIR), and the read-only git dir of a
+    /// `git = "ro"` job.
+    fn checkout(&self, dir: &Path, meta: &Meta, s: &SyncIn) -> Result<CheckedOut, String> {
         let root = &self.cfg.root;
-        let key = SlotId::of(&meta.spec);
-        let p = slot::paths(root, &key);
+        let key = SlotFamily::of(&meta.spec);
         let sync_err = |e: crate::sync::SyncError| format!("the checkout: {e}");
         let m = Mirror::ensure(root, &s.repo).map_err(sync_err)?;
         let store = Store::open(root).map_err(|e| format!("the blob store: {e}"))?;
@@ -1170,11 +1780,31 @@ impl<W: Write> Serve<W> {
             extras: &[],
             blobs: &store,
         };
-        let held = slot::hold(&p, &meta.input_key, || {
-            slot::update(&p, &m.git_dir, &s.commit, &overlay)
-        })
+        let worktree = Some(meta.spec.tree.as_path()).filter(|t| !t.as_os_str().is_empty());
+        let lease = slot::lease(
+            root,
+            &key,
+            &meta.input_key,
+            worktree,
+            self.slot_limit(),
+            |p| slot::update(p, &m.git_dir, &s.commit, &overlay),
+        )
         .map_err(sync_err)?
-        .ok_or("the checkout: its slot is in use by a job at other inputs")?;
+        .ok_or("the checkout: every slot of its family is in use by jobs at other inputs")?;
+        let (p, held, id) = (lease.paths, lease.held, key.instance_id(lease.n));
+        // the files the job reads, for the output pool's manifests
+        let tree = if outputs::pooled(&meta.spec.derived, meta.spec.trust) {
+            slot::tree_blobs(&p).map_err(sync_err)?
+        } else {
+            vec![]
+        };
+        let git_ro = if meta.spec.derived.git_ro {
+            let git = dir.join("git");
+            slot::git_ro(&git, &p, &m.git_dir, &s.commit).map_err(sync_err)?;
+            Some(git)
+        } else {
+            None
+        };
         if meta.spec.writes_tree {
             let copy = dir.join("tree");
             slot::private_copy(&p, &copy).map_err(sync_err)?;
@@ -1184,17 +1814,126 @@ impl<W: Write> Serve<W> {
                 slot::private_copy(&p, &dir.join(BASE)).map_err(sync_err)?;
             }
             // it reads its own copies from here on: the slot may move
-            return Ok((copy, key.id(), None));
+            return Ok(CheckedOut {
+                src: copy,
+                slot: id,
+                held: None,
+                git_ro,
+                tree,
+            });
         }
         slot::write_job_hold(dir, &p, &meta.input_key)
             .map_err(|e| format!("the checkout: {}: {e}", slot::JOB_HOLD))?;
-        Ok((p.slot, key.id(), Some(held)))
+        Ok(CheckedOut {
+            src: p.slot,
+            slot: id,
+            held: Some(held),
+            git_ro,
+            tree,
+        })
+    }
+
+    /// The output pool of this runner, with the `runner.conf`'s numbers (`[outputs]`).
+    fn pool(&self) -> Option<outputs::Pool> {
+        let conf = eitri::read_string(
+            std::path::Path::new(&self.cfg.root.join("runner.conf")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap_or_default();
+        let cap = platform::output_cap_gb(&conf).saturating_mul(crate::sync::guard::GB);
+        match outputs::Pool::open(&self.cfg.root, platform::outputs_max(&conf), cap) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                annall::eline!("sleipnir serve: the output pool: {e}");
+                None
+            }
+        }
+    }
+
+    /// The attempt's output folders: a mountpoint in SRC for each output the tool reaches through a mount, and, for
+    /// pooled outputs, a folder borrowed from the pool for each (all or none), named in DIR for its job-exec to hold.
+    /// None when nothing is pooled, or when every folder of one is held: the job then builds in folders of its own
+    /// (the hub's wait for a busy pool is the offer's, [`Serve::outputs_busy`]).
+    fn lend(
+        &self,
+        dir: &Path,
+        meta: &Meta,
+        src: &Path,
+        tree: Vec<(String, String)>,
+    ) -> Option<PoolLent> {
+        // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a private
+        // copy, mounted as it is, needs them in the source
+        for d in &meta.spec.derived.outputs {
+            if d.point == forseti::Point::Mount && meta.spec.writes_tree {
+                note(
+                    "an output's mountpoint",
+                    fs::create_dir_all(src.join(&d.path)),
+                );
+            }
+        }
+        if !outputs::pooled(&meta.spec.derived, meta.spec.trust) {
+            return None;
+        }
+        let mut pool = self.pool()?;
+        let wants: Vec<_> = meta
+            .spec
+            .derived
+            .outputs
+            .iter()
+            .map(|d| (outputs::key_of(&meta.spec, d, &tree), d.clone()))
+            .collect();
+        let worktree = meta.spec.tree.display().to_string();
+        match pool.borrow_all(&wants, src, &worktree, &tree) {
+            Ok(leases) => {
+                note("the pool's hold file", outputs::write_hold(dir, &leases));
+                Some(PoolLent {
+                    leases,
+                    worktree,
+                    tree,
+                })
+            }
+            Err(e) => {
+                annall::eline!(
+                    "sleipnir serve: {}: no pool folder ({e:?}): its outputs are folders of its own",
+                    meta.r.job
+                );
+                None
+            }
+        }
+    }
+
+    /// The attempt ended with RESULT: a pass or a red leaves its folders' manifests as built; any other end leaves them
+    /// unknown (the next borrow touches them whole).
+    fn release_pool(&self, p: PoolLent, result: &serde_json::Value) {
+        if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
+            return;
+        }
+        let Some(mut pool) = self.pool() else { return };
+        for l in p.leases {
+            note("the output pool", pool.release(l, &p.worktree, &p.tree));
+        }
+    }
+
+    /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
+    /// made. Outputs tied to lock files are not asked here (the lock files are not read yet): a job that finds them
+    /// busy at its start builds in folders of its own.
+    fn outputs_busy(&self, spec: &forseti::JobSpec) -> Option<String> {
+        if !outputs::pooled(&spec.derived, spec.trust) {
+            return None;
+        }
+        let pool = self.pool()?;
+        spec.derived
+            .outputs
+            .iter()
+            .filter(|d| d.reuse == forseti::Reuse::Always)
+            .find(|d| pool.busy(&outputs::key_of(spec, d, &[])))
+            .map(|d| d.name.clone())
     }
 
     /// The attempt's reservation passes to its job-exec (PID), which outlives this `serve`.
     fn hand_reservation(&self, meta: &Meta, pid: u32) {
         let Ok(start_time) = self.platform.start_time(pid) else {
-            crate::eline!(
+            annall::eline!(
                 "sleipnir serve: {}'s job-exec pid {pid}: its reservation stays with this serve",
                 meta.r.job
             );
@@ -1211,19 +1950,20 @@ impl<W: Write> Serve<W> {
             expires: now_s() + meta.spec.timeout_s + admit::RESERVATION_SLACK_S,
         };
         if let Err(e) = self.platform.reservations().put(&r) {
-            crate::eline!("sleipnir serve: the reservation of {}: {e}", meta.r.job);
+            annall::eline!("sleipnir serve: the reservation of {}: {e}", meta.r.job);
         }
     }
 
-    /// Ends an attempt that couldn't start: `infra: setup`, the reason in its log.
-    fn setup_failed(&self, dir: &Path, meta: &Meta, why: &str) {
-        crate::eline!("sleipnir serve: {}: {why}", meta.r.job);
+    /// Ends an attempt that couldn't start: `infra: REASON` (setup, or the pack's refusal), WHY in its log.
+    fn setup_failed(&self, dir: &Path, meta: &Meta, why: &str, reason: &str) {
+        annall::eline!("sleipnir serve: {}: {why}", meta.r.job);
         note(
             "attempt log",
-            crate::fsio::append(dir.join(LOG), true)
+            eitri::open_append(std::path::Path::new(&dir.join(LOG)), Some(0o644))
+                .map_err(io::Error::from)
                 .and_then(|mut f| writeln!(f, "sleipnir serve: the attempt can't start: {why}")),
         );
-        self.write_result(dir, meta, Verdict::Infra(infra::SETUP.into()));
+        self.write_result(dir, meta, Verdict::Infra(reason.into()));
     }
 
     fn write_result(&self, dir: &Path, meta: &Meta, verdict: Verdict) {
@@ -1242,12 +1982,14 @@ impl<W: Write> Serve<W> {
             wall_s: 0.0,
             cpu_s: 0.0,
             mem_peak_mib: 0,
+            io_mib: 0,
             mem_overshoot_mib: None,
+            peaks: vec![],
             disturbed: false,
             log: dir.join(LOG).display().to_string(),
         };
         if let Err(e) = r.write(dir) {
-            crate::eline!("sleipnir serve: {}'s result: {e}", meta.r.job);
+            annall::eline!("sleipnir serve: {}'s result: {e}", meta.r.job);
         }
     }
 
@@ -1261,7 +2003,7 @@ impl<W: Write> Serve<W> {
                     self.live.insert(key.clone(), Live::new(dir, meta));
                 }
                 _ => {
-                    crate::eline!(
+                    annall::eline!(
                         "sleipnir serve: attach for an attempt this runner doesn't hold: {r:?}"
                     );
                     return Next::Go;
@@ -1270,7 +2012,7 @@ impl<W: Write> Serve<W> {
         }
         match self.live.get_mut(&key) {
             Some(l) if l.meta.r == *r => l.pump = Some(offset),
-            _ => crate::eline!("sleipnir serve: attach with another nonce: {r:?}"),
+            _ => annall::eline!("sleipnir serve: attach with another nonce: {r:?}"),
         }
         Next::Go
     }
@@ -1280,9 +2022,11 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         };
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
+        self.units_ask.remove(&(r.job.clone(), r.attempt));
+        self.parked.remove(&(r.job.clone(), r.attempt));
         note(
             "cancelled mark",
-            crate::fsio::write(dir.join(CANCELLED), b""),
+            eitri::replace_file(std::path::Path::new(&dir.join(CANCELLED)), b""),
         );
         if meta.started.is_some() {
             self.kill(&dir, &meta.r.job, "cancelled");
@@ -1302,13 +2046,15 @@ impl<W: Write> Serve<W> {
             Ok(meta) if meta.hub_id == self.cfg.hub_id && meta.r == *r => {
                 note(
                     "collected mark",
-                    crate::fsio::write(dir.join(COLLECTED), b""),
+                    eitri::replace_file(std::path::Path::new(&dir.join(COLLECTED)), b""),
                 );
                 self.live.remove(&(r.job.clone(), r.attempt));
                 self.cleanup();
             }
             _ => {
-                crate::eline!("sleipnir serve: done for an attempt this runner doesn't hold: {r:?}")
+                annall::eline!(
+                    "sleipnir serve: done for an attempt this runner doesn't hold: {r:?}"
+                )
             }
         }
         Next::Go
@@ -1327,7 +2073,7 @@ impl<W: Write> Serve<W> {
             Some(l) if l.meta.r == k.r && l.sync.is_some() && !l.fetching => {
                 l.origin_cred = Some(k);
             }
-            _ => crate::eline!(
+            _ => annall::eline!(
                 "sleipnir serve: key {} for {:?}: not a started attempt of this hub's",
                 k.name,
                 k.r
@@ -1356,7 +2102,7 @@ impl<W: Write> Serve<W> {
                     true
                 }
                 Err(e) => {
-                    crate::eline!("sleipnir serve: key {} for {}: {e}", k.name, k.r.job);
+                    annall::eline!("sleipnir serve: key {} for {}: {e}", k.name, k.r.job);
                     false
                 }
             },
@@ -1365,13 +2111,18 @@ impl<W: Write> Serve<W> {
 
     /// Sends the attempt's new `key-use` lines (names and times only) as `key-use` frames, each once.
     fn send_key_uses(&mut self, dir: &Path, r: &JobRef) -> Next {
-        let Ok(text) = crate::fsio::read_to_string(dir.join(KEY_USE)) else {
+        let Ok(text) =
+            eitri::read_string(std::path::Path::new(&dir.join(KEY_USE)), eitri::SMALL_FILE)
+        else {
             return Next::Go;
         };
-        let sent: usize = crate::fsio::read_to_string(dir.join(KEY_USE_SENT))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0);
+        let sent: usize = eitri::read_string(
+            std::path::Path::new(&dir.join(KEY_USE_SENT)),
+            eitri::SMALL_FILE,
+        )
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
         let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
         for (i, line) in lines.iter().enumerate().skip(sent) {
             let v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
@@ -1385,7 +2136,10 @@ impl<W: Write> Serve<W> {
             }
             note(
                 "key-use mark",
-                crate::fsio::write(dir.join(KEY_USE_SENT), (i + 1).to_string()),
+                eitri::replace_file(
+                    std::path::Path::new(&dir.join(KEY_USE_SENT)),
+                    AsRef::<[u8]>::as_ref(&(i + 1).to_string()),
+                ),
             );
         }
         Next::Go
@@ -1410,7 +2164,7 @@ impl<W: Write> Serve<W> {
         manifest: Vec<ManifestEntry>,
     ) -> Next {
         let Some(key) = self.syncing(&r) else {
-            crate::eline!("sleipnir serve: sync-have for an attempt not waiting here: {r:?}");
+            annall::eline!("sleipnir serve: sync-have for an attempt not waiting here: {r:?}");
             return Next::Go;
         };
         if let Err(e) = mirror::check_id(&repo) {
@@ -1466,7 +2220,7 @@ impl<W: Write> Serve<W> {
     /// `sync-need` asks for the blob again.
     fn blob(&mut self, r: &JobRef, sha: Sha256, offset: u64, total: u64, bytes: &[u8]) -> Next {
         if self.syncing(r).is_none() {
-            crate::eline!("sleipnir serve: a blob for an attempt not waiting here: {r:?}");
+            annall::eline!("sleipnir serve: a blob for an attempt not waiting here: {r:?}");
             return Next::Go;
         }
         let root = &self.cfg.root;
@@ -1479,9 +2233,9 @@ impl<W: Write> Serve<W> {
                 .join("blobs")
                 .join(format!(".{}.part", crate::sync::hex(&sha.0)));
             if offset == 0 {
-                crate::fsio::write(&part, b"")?;
+                eitri::replace_file(std::path::Path::new(&part), b"")?;
             }
-            let mut f = crate::fsio::append(&part, false)?;
+            let mut f = eitri::open_append(std::path::Path::new(&part), None)?;
             let end = offset + bytes.len() as u64;
             if f.metadata()?.len() != offset || end > total {
                 note("partial blob", fs::remove_file(&part));
@@ -1499,7 +2253,7 @@ impl<W: Write> Serve<W> {
             Ok(())
         })();
         if let Err(e) = kept {
-            crate::eline!("sleipnir serve: {}'s blob: {e}", r.job);
+            annall::eline!("sleipnir serve: {}'s blob: {e}", r.job);
         }
         Next::Go
     }
@@ -1516,7 +2270,7 @@ impl<W: Write> Serve<W> {
         bytes: &[u8],
     ) -> Next {
         let Some(key) = self.syncing(r) else {
-            crate::eline!("sleipnir serve: a bundle for an attempt not waiting here: {r:?}");
+            annall::eline!("sleipnir serve: a bundle for an attempt not waiting here: {r:?}");
             return Next::Go;
         };
         let root = self.cfg.root.clone();
@@ -1524,7 +2278,7 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         };
         let (Some(sha), Some(repo)) = (sha, l.sync.as_ref().map(|s| s.repo.clone())) else {
-            crate::eline!("sleipnir serve: a bundle chunk without its hash or its inputs: {r:?}");
+            annall::eline!("sleipnir serve: a bundle chunk without its hash or its inputs: {r:?}");
             return Next::Go;
         };
         if l.bundle.as_ref().is_none_or(|(s, _)| *s != sha) {
@@ -1543,7 +2297,9 @@ impl<W: Write> Serve<W> {
         let held = rx.offset();
         if offset > held {
             // a gap: this chunk is dropped; the hub sends the bundle again from its start, and what is held is skipped
-            crate::eline!("sleipnir serve: a bundle chunk at {offset}, past the {held} bytes held");
+            annall::eline!(
+                "sleipnir serve: a bundle chunk at {offset}, past the {held} bytes held"
+            );
             return Next::Go;
         }
         let skip = (held - offset) as usize;
@@ -1569,7 +2325,7 @@ impl<W: Write> Serve<W> {
     /// meanwhile); its end comes back to the loop ([`Serve::fetched`]).
     fn origin_fetch(&mut self, r: JobRef, repo: String, url: String, cred: Option<String>) -> Next {
         let Some(key) = self.syncing(&r) else {
-            crate::eline!("sleipnir serve: origin-fetch for an attempt not waiting here: {r:?}");
+            annall::eline!("sleipnir serve: origin-fetch for an attempt not waiting here: {r:?}");
             return Next::Go;
         };
         let Some(l) = self.live.get_mut(&key) else {
@@ -1607,7 +2363,7 @@ impl<W: Write> Serve<W> {
                     saman::delivered(tx.send(Event::Fetched(r, fetch())), "origin fetch result");
                 });
                 if let Err(e) = started {
-                    crate::eline!("sleipnir serve: origin-fetch: {e}");
+                    annall::eline!("sleipnir serve: origin-fetch: {e}");
                     return Next::Stop;
                 }
                 Next::Go
@@ -1641,7 +2397,7 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         };
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
-        self.setup_failed(&dir, &meta, &format!("its inputs: {why}"));
+        self.setup_failed(&dir, &meta, &format!("its inputs: {why}"), infra::SETUP);
         if let Some(l) = self.live.get_mut(key) {
             l.pump = Some(0);
             l.bundle = None;
@@ -1649,13 +2405,40 @@ impl<W: Write> Serve<W> {
         Next::Go
     }
 
-    fn cleanup(&self) {
+    /// A cleanup pass ([`Platform::cleanup_pass`]), on a thread of its own when the loop has its events: one at a time,
+    /// and one asked for while a pass runs runs when that one ends ([`Event::Cleaned`]).
+    fn cleanup(&mut self) {
+        if self.cleaning {
+            self.clean_again = true;
+            return;
+        }
         let owner = cleanup::Owner {
             hub_id: &self.cfg.hub_id,
             prefix: &self.cfg.prefix,
             own_bundle: &self.bundle,
         };
-        self.platform.cleanup(&self.cfg.root, &owner);
+        let pass = self.platform.cleanup_pass(&self.cfg.root, &owner);
+        match self.events.clone() {
+            Some(tx) => {
+                let started = saman::spawn_thread("serve-cleanup", move || {
+                    pass();
+                    saman::delivered(tx.send(Event::Cleaned), "cleanup end");
+                });
+                match started {
+                    Ok(_) => self.cleaning = true,
+                    Err(e) => annall::eline!("sleipnir serve: serve-cleanup: {e}"),
+                }
+            }
+            None => pass(),
+        }
+    }
+
+    /// A cleanup pass ended: the one asked for meanwhile starts.
+    fn cleaned(&mut self) {
+        self.cleaning = false;
+        if std::mem::take(&mut self.clean_again) {
+            self.cleanup();
+        }
     }
 
     /// A frame from the hub: with `--watchdog`, the heartbeat the watchdog reads (`contact` at every frame, `offer` at
@@ -1678,9 +2461,9 @@ impl<W: Write> Serve<W> {
         }
         let path = self.cfg.root.join(crate::watchdog::HEARTBEAT);
         let body = serde_json::to_vec(&self.heartbeat).unwrap_or_default();
-        match crate::fsio::write(&path, body) {
+        match eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body)) {
             Ok(()) => self.heartbeat_written = Some(Instant::now()),
-            Err(e) => crate::eline!("sleipnir serve: the heartbeat {}: {e}", path.display()),
+            Err(e) => annall::eline!("sleipnir serve: the heartbeat {}: {e}", path.display()),
         }
     }
 
@@ -1716,7 +2499,7 @@ impl<W: Write> Serve<W> {
 
     fn tick(&mut self) -> Next {
         if self.last_frame.elapsed() >= LINK_LOST_AFTER {
-            crate::eline!(
+            annall::eline!(
                 "sleipnir serve: no frame for {} s: the link is lost",
                 LINK_LOST_AFTER.as_secs()
             );
@@ -1726,9 +2509,20 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         }
         self.island_sync();
+        self.telemetry_push();
+        // an attempt whose units plan never came runs as it is
+        for next in self.units_unparked() {
+            if next == Next::Stop {
+                return Next::Stop;
+            }
+        }
         if self.last_ping.elapsed() >= PING_EVERY {
             self.last_ping = Instant::now();
-            if self.send(&Frame::Ping { at: now_s() }) == Next::Stop {
+            if self.send(&Frame::Ping {
+                at: now_s(),
+                ms: now_ms(),
+            }) == Next::Stop
+            {
                 return Next::Stop;
             }
         }
@@ -1736,6 +2530,13 @@ impl<W: Write> Serve<W> {
         if self.last_cleanup.elapsed() >= CLEANUP_EVERY {
             self.last_cleanup = Instant::now();
             self.cleanup();
+        }
+        // the disk guard's timer pass, beside the cleanup's (a pass a moment ago counts)
+        if self.disk.last_pass.elapsed() >= CLEANUP_EVERY
+            && !self.disk.guarding
+            && self.guard_timer() == Next::Stop
+        {
+            return Next::Stop;
         }
         let check_units = self.last_units.elapsed() >= READY_EVERY;
         if check_units {
@@ -1780,12 +2581,14 @@ impl<W: Write> Serve<W> {
             if !up && !dir.join(RESULT).exists() {
                 note(
                     "attempt log",
-                    crate::fsio::append(dir.join(LOG), false).and_then(|mut f| {
-                        writeln!(
-                            f,
-                            "sleipnir serve: the attempt's unit ended without a result"
-                        )
-                    }),
+                    eitri::open_append(std::path::Path::new(&dir.join(LOG)), None)
+                        .map_err(io::Error::from)
+                        .and_then(|mut f| {
+                            writeln!(
+                                f,
+                                "sleipnir serve: the attempt's unit ended without a result"
+                            )
+                        }),
                 );
                 self.write_result(&dir, &meta, Verdict::Infra(infra::KILLED.into()));
             }
@@ -1862,14 +2665,73 @@ impl<W: Write> Serve<W> {
             o.insert("infra".into(), serde_json::Value::Null);
             note(
                 "cancelled result",
-                crate::fsio::write(
-                    dir.join(RESULT),
-                    serde_json::to_vec_pretty(&result).unwrap_or_default(),
+                eitri::replace_file(
+                    std::path::Path::new(&dir.join(RESULT)),
+                    AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(&result).unwrap_or_default()),
                 ),
             );
         }
+        if let Some(p) = self.live.get_mut(key).and_then(|l| l.pool.take()) {
+            self.release_pool(p, &result);
+        }
+        if meta.spec.derived.build.is_some() {
+            // an artifact build's output is committed only when the job passed (a failure leaves nothing); a key the
+            // store held already is the same artifact, so the pass stands, with its reason
+            let passed = result["verdict"].as_str() == Some("Pass");
+            match (
+                self.platform.artifact_done(dir, &meta.spec, passed),
+                result.as_object_mut(),
+            ) {
+                (Err(e), Some(o)) => {
+                    note("artifact commit", Err::<(), _>(&e));
+                    if passed {
+                        o.insert("verdict".into(), serde_json::json!({ "Infra": "artifact" }));
+                        o.insert("infra".into(), serde_json::json!("infra: artifact"));
+                    }
+                }
+                (Ok(platform::ArtifactEnd::AlreadyPresent), Some(o)) if passed => {
+                    o.insert("reason".into(), serde_json::json!("already-present"));
+                }
+                _ => {}
+            }
+            // the runner's own word that it holds the artifact now (the passed build's, or the one it held already)
+            if result["verdict"].as_str() == Some("Pass")
+                && let Some(b) = &meta.spec.derived.build
+                && self.send(&disk::committed(&meta.spec.project, meta.spec.role, &b.key))
+                    == Next::Stop
+            {
+                return Err(());
+            }
+        }
+        // a job that failed after its proxy refused a target names it, and the command that allows it
+        if result["verdict"].as_str() != Some("Pass")
+            && let Ok(text) = eitri::fs::read_to_string(dir.join(crate::net::REFUSED_FILE))
+        {
+            let why = crate::net::refusal_why(meta.spec.project.as_str(), &text);
+            if !why.is_empty()
+                && let Some(o) = result.as_object_mut()
+            {
+                o.insert("net_refused".into(), serde_json::json!(why));
+            }
+        }
+        note(
+            "private caches",
+            self.platform.attempt_ended(
+                dir,
+                &meta.spec,
+                &format!("{}.{}", meta.r.job, meta.r.attempt),
+            ),
+        );
         if self.give_back(&meta.r, dir, &meta.spec) == Next::Stop {
             return Err(());
+        }
+        // what it took on the disk, for the hub's history (§4.8: the job's disk need learned)
+        let disk_gib = self.measured_gib(dir, meta.slot.as_deref());
+        if let Some(o) = result.as_object_mut() {
+            o.insert("disk_gib".into(), serde_json::json!(disk_gib));
+            // the sizing facts of the run, for the hub's history (job-sizing design §5.1)
+            o.insert("jobs".into(), serde_json::json!(meta.jobs));
+            o.insert("probe".into(), serde_json::json!(meta.probe));
         }
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
         for row in rows {
@@ -1928,8 +2790,11 @@ impl<W: Write> Serve<W> {
         let o = returned::outputs(&copy, &spec.outputs).map_or_else(unread, |o| (o.tar, o.left));
         parts.push(("outputs", "returned.tar", OUTPUTS_MAX, o));
         for (what, file, max, (bytes, left)) in parts {
-            if let Err(e) = crate::fsio::write(dir.join(file), &bytes) {
-                crate::eline!("sleipnir serve: {}: {e}", dir.join(file).display());
+            if let Err(e) = eitri::replace_file(
+                std::path::Path::new(&dir.join(file)),
+                AsRef::<[u8]>::as_ref(&bytes),
+            ) {
+                annall::eline!("sleipnir serve: {}: {e}", dir.join(file).display());
             }
             let total = bytes.len() as u64;
             let kept = total > max;
@@ -2017,11 +2882,13 @@ pub(crate) fn tests_spec() -> forseti::JobSpec {
         fresh: false,
         stop_on_red: false,
         project: "p".into(),
+        role: Default::default(),
         trust: JobTrust::Private,
         keys: vec![],
         local_only: false,
         writes: vec![],
         derived: Default::default(),
+        artifacts: vec![],
     }
 }
 
@@ -2051,6 +2918,7 @@ mod caps_tests {
             image: None,
             env: vec![],
             net_hosts: vec![],
+            net: vec![],
             pins,
             parser: String::new(),
         };
@@ -2104,66 +2972,5 @@ mod net_tests {
         // a helper spec from before the relay still reads, with none
         let old: HelperSpec = serde_json::from_str(r#"{"root":"/r","keys":[]}"#).unwrap();
         assert_eq!((old.net, old.sidecar_argv.len()), (None, 0));
-    }
-}
-
-#[cfg(test)]
-mod config_tests {
-    use super::*;
-
-    /// [D] `--allow-own-account` and `--allow-admin` reach the config (none given: neither allowed).
-    #[test]
-    fn the_allowances_are_parsed() {
-        let base = [
-            "--root",
-            "/r",
-            "--prefix",
-            "p",
-            "--hub-id",
-            "h",
-            "--profile",
-            "dedicated",
-        ];
-        assert_eq!(Config::parse(&base).unwrap().allow, Default::default());
-        let mut args = base.to_vec();
-        args.extend(["--allow-own-account", "--allow-admin"]);
-        let a = Config::parse(&args).unwrap().allow;
-        assert!(a.own_account && a.admin);
-    }
-
-    /// [D] `--reserve-mib N` sets a workstation's reserve for its user (none given: the profile's 4096); below 1024,
-    /// or on a dedicated runner, `serve` refuses to start.
-    #[test]
-    fn the_reserve_is_parsed_and_checked() {
-        let with = |profile: &str, extra: &[&str]| {
-            let mut a = vec![
-                "--root",
-                "/r",
-                "--prefix",
-                "p",
-                "--hub-id",
-                "h",
-                "--profile",
-                profile,
-            ];
-            a.extend(extra);
-            a.iter().map(|s| s.to_string()).collect::<Vec<_>>()
-        };
-        let parse =
-            |a: Vec<String>| Config::parse(&a.iter().map(String::as_str).collect::<Vec<_>>());
-        assert_eq!(parse(with("workstation", &[])).unwrap().reserve_mib, None);
-        assert_eq!(
-            parse(with("workstation", &["--reserve-mib", "1024"]))
-                .unwrap()
-                .reserve_mib,
-            Some(1024)
-        );
-        for bad in [
-            with("workstation", &["--reserve-mib", "1023"]),
-            with("workstation", &["--reserve-mib", "lots"]),
-            with("dedicated", &["--reserve-mib", "2048"]),
-        ] {
-            assert!(parse(bad.clone()).is_err(), "{bad:?}");
-        }
     }
 }

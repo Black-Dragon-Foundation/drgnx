@@ -1,4 +1,4 @@
-//! The minimap's hub layers (docs/develop/core.md, "Minimap"): what the hub knows of a file that the editor's line
+//! The minimap's hub layers: what the hub knows of a file that the editor's line
 //! model does not (labels, fold ranges for buffers with no parser, heat, a huge file's density buckets) goes to
 //! Nidhogg's Sjá on the model's raw path, never through Lisp. A layer is one line, `view-model` like a model so the
 //! framed reader hands it to Sjá whole:
@@ -104,12 +104,12 @@ fn data(file: &str, version: u64, name: &str, items: Value) -> Value {
 }
 
 /// The labels of TEXT of PATH: each definition's line, depth, kind and name; none past [`LABELS_MAX`].
-pub fn labels_of(path: &str, text: &str) -> Layer {
+pub fn labels_of(set: &hrafn::chunk::ParserSet, path: &str, text: &str) -> Layer {
     if text.len() > LABELS_MAX {
         return Layer::Labels(Vec::new());
     }
     Layer::Labels(
-        hrafn::symbols::outline_text(path, text)
+        hrafn::symbols::outline_text(set, path, text)
             .map(|(_, entries)| {
                 entries
                     .into_iter()
@@ -122,12 +122,12 @@ pub fn labels_of(path: &str, text: &str) -> Layer {
 
 /// The fold ranges of TEXT of PATH by its pack's grammar (lines from 1); none for a file no tree-sitter pack parses
 /// (the editor folds those itself), past [`LABELS_MAX`], or when it does not parse.
-pub fn folds_of(path: &str, text: &str) -> Option<Layer> {
+pub fn folds_of(set: &hrafn::chunk::ParserSet, path: &str, text: &str) -> Option<Layer> {
     if text.len() > LABELS_MAX {
         return None;
     }
     let (lang, _) = hrafn::files::classify(path, text.as_bytes());
-    let folds = hrafn::chunk::folds::of_file(path, lang, text)?;
+    let folds = hrafn::chunk::folds::of_file(set, path, lang, text)?;
     Some(Layer::Folds(
         folds
             .into_iter()
@@ -383,9 +383,10 @@ async fn push(f: &Front, conn: u64, file: &str, generation: u64) {
     let mut layers = match text {
         Ok(text) => {
             let path = file.to_owned();
+            let set = f.search.parsers().current();
             crate::clock::blocking(move || {
-                let mut v = vec![labels_of(&path, &text)];
-                v.extend(folds_of(&path, &text));
+                let mut v = vec![labels_of(&set, &path, &text)];
+                v.extend(folds_of(&set, &path, &text));
                 v
             })
             .await
@@ -711,7 +712,8 @@ mod tests {
     #[test]
     fn labels_are_the_definitions_with_their_depth_and_none_past_the_limit() {
         let text = "fn main() {}\n\nstruct S;\nimpl S {\n    fn go(&self) {}\n}\n";
-        let Layer::Labels(l) = labels_of("/r/a.rs", text) else {
+        let set = crate::parse_worker::test_set();
+        let Layer::Labels(l) = labels_of(&set, "/r/a.rs", text) else {
             panic!("labels");
         };
         let names: Vec<(u32, u32, &str)> =
@@ -722,10 +724,10 @@ mod tests {
             "{names:?}"
         );
         let big = "fn f() {}\n".repeat(LABELS_MAX / 10 + 1);
-        assert_eq!(labels_of("/r/a.rs", &big), Layer::Labels(Vec::new()));
+        assert_eq!(labels_of(&set, "/r/a.rs", &big), Layer::Labels(Vec::new()));
         // between the Outline's limit and the minimap's: labelled
         let mid = "fn f() {}\n".repeat((1 << 20) / 10 + 100);
-        let Layer::Labels(m) = labels_of("/r/a.rs", &mid) else {
+        let Layer::Labels(m) = labels_of(&set, "/r/a.rs", &mid) else {
             panic!("labels");
         };
         assert!(!m.is_empty());
@@ -752,9 +754,9 @@ mod tests {
             "/tests/fixtures/minimap-push.json"
         );
         if std::env::var_os("UPDATE_SJA_FIXTURES").is_some() {
-            crate::fsio::write(path, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
+            eitri::fs::write(path, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
         }
-        let held: Option<Value> = crate::fsio::read_to_string(path)
+        let held: Option<Value> = eitri::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok());
         assert!(
@@ -769,9 +771,9 @@ mod tests {
     #[cfg(feature = "test-hooks")]
     #[test]
     fn a_fetched_packs_file_folds_through_its_worker_as_a_built_in_one() {
-        let _pack = crate::parse_worker::fixture::install_csharp("csharpx", "xcs");
+        let set = crate::parse_worker::fixture::install_csharp("csharpx", "xcs");
         let text = "class G\n{\n    [Fact]\n    void M()\n    {\n        Foo(1);\n    }\n}\n";
-        let fetched = folds_of("/r/a.xcs", text).expect("the worker folds it");
+        let fetched = folds_of(&set, "/r/a.xcs", text).expect("the worker folds it");
         assert_eq!(
             fetched,
             Layer::Folds(vec![
@@ -781,8 +783,8 @@ mod tests {
                 (5, 7, "block".into()),
             ])
         );
-        assert_eq!(folds_of("/r/a.cs", text), Some(fetched));
+        assert_eq!(folds_of(&set, "/r/a.cs", text), Some(fetched));
         // a file no pack parses folds by the editor's own rules: no layer
-        assert_eq!(folds_of("/r/a.txt", "a\n  b\n"), None);
+        assert_eq!(folds_of(&set, "/r/a.txt", "a\n  b\n"), None);
     }
 }

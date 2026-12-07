@@ -1,0 +1,68 @@
+[package]
+name = "einherjar"
+description = "Einherjar, the hub's agent sessions: each session's ACP connection, turns, steps and wheel, the rewind and fork, the pair door, the follow feed, the browser's web door and the provider proxy, without the hub's front"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The test-only surfaces: `die_at`, the mock agent outside a sandbox, the delays the timing rows set, the web door's
+# redirect and pinned resolver
+test-hooks = []
+# The hub's unit tests: the unsandboxed test launch, as einherjar's own tests have it
+test-support = []
+# The fuzz crate's entry into the session reducer (`session::fuzz_apply`, `fuzz_context`); off everywhere else
+fuzzing = []
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+stund.workspace = true   # a refusal's pace
+vitni = { path = "../vitni", version = "0.1.0" }  # the writer of work.db (coord)
+hattr = { path = "../hattr", version = "0.1.0" }
+kall = { path = "../kall", version = "0.1.0" }  # the editors' feed and the entries on the wire
+las = { path = "../las", version = "0.1.0" }  # the agent CLIs' lock
+spegill = { path = "../spegill", version = "0.1.0" }  # recording a run
+kanna = { path = "../kanna", version = "0.1.0" }  # the browser core (the web door)
+dromi = { path = "../dromi", version = "0.1.0" }  # the sandbox a session launches in
+leidangr = { path = "../leidangr", version = "0.1.0" }  # the jobs a turn waits on
+stjorn = { path = "../stjorn", version = "0.1.0" }
+starf = { path = "../starf", version = "0.1.0" }
+fylgja = { path = "../fylgja", version = "0.1.0" }  # what goes with a session: identity, trust, grants, the queue, transcripts
+runstav = { path = "../runstav", version = "0.1.0" }
+rodd = { path = "../../core/rodd", version = "0.1.0" }  # the rows' text widths
+draugr = { path = "../draugr", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }   # the job store's changes (`wake::watch`)
+gleipnir = { path = "../gleipnir", version = "0.1.0" }
+eitri = { path = "../eitri", version = "0.1.0" }
+mimir = { path = "../mimir", version = "0.1.0" }  # the provider proxy's keys
+norn = { path = "../norn", version = "0.1.0" }
+hermod = { path = "../hermod", version = "0.1.0" }  # the ACP client of every session
+verdandi = { path = "../verdandi", version = "0.1.0" }  # an edit's cause in the history
+similar = "2.7"
+sha2.workspace = true  # a pair write's content hash (pair::disk)
+rustix = { workspace = true, features = ["pipe"] }  # the keychain bus's ready pipe (net::SecretsBus)
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+saman.workspace = true
+villa.workspace = true
+annall.workspace = true
+stig.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+kall = { path = "../kall", version = "0.1.0", features = ["test-hooks"] }  # the tests read what an outbox was given
+starf = { path = "../starf", version = "0.1.0", features = ["test-support"] }  # timeline::Snap::for_test
+tokio = { workspace = true, features = ["test-util"] }
+saman = { workspace = true, features = ["test-util"] }
+skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests; every order of a session's turn
+tempfile.workspace = true
+
+[lints]
+workspace = true

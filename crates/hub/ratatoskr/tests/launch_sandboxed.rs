@@ -37,9 +37,9 @@ impl Fx {
         ] {
             std::fs::create_dir_all(b.join(d)).unwrap();
         }
-        ratatoskr::fsio::write(b.join("home/.codex/auth.json"), "codex-token").unwrap();
-        ratatoskr::fsio::write(b.join("home/secret.txt"), "home-file").unwrap();
-        ratatoskr::fsio::write(b.join("wt/.codex/config.toml"), "orig").unwrap();
+        eitri::fs::write(b.join("home/.codex/auth.json"), "codex-token").unwrap();
+        eitri::fs::write(b.join("home/secret.txt"), "home-file").unwrap();
+        eitri::fs::write(b.join("wt/.codex/config.toml"), "orig").unwrap();
         Fx { _dir: dir, b }
     }
 
@@ -72,6 +72,7 @@ impl Fx {
             trace: None,
             ro_files: Vec::new(),
             gateway_url_env: Vec::new(),
+            secrets_bus: false,
         }
     }
 
@@ -114,6 +115,7 @@ impl Fx {
             net,
             sockets: vec![],
             browser: None,
+            resume: None,
         }
     }
 }
@@ -131,7 +133,7 @@ fn reduced() -> Tier {
     if abi >= 9 {
         Tier::Reduced
     } else {
-        ratatoskr::soft::err_line(&format!(
+        annall::err_line(&format!(
             "the kernel's Landlock ABI is {abi}, below the reduced tier's 9: this row runs on the full tier"
         ));
         Tier::Full
@@ -293,7 +295,7 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
                                 "caps": ["chat"], "messages": true}});
     c.call(
         "config/settings",
-        json!({"overrides": [{"name": "drgnx-ai-providers", "source": "row", "value": provider}]}),
+        json!({"overrides": [{"name": "ai.providers", "source": "row", "value": provider}]}),
         within,
     )
     .expect("the provider table");
@@ -336,13 +338,13 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
         (status.code().unwrap_or(-1), child.stderr_tail())
     });
     drop(c);
-    ratatoskr::soft::done(hub.kill(), "launch_sandboxed");
-    ratatoskr::soft::done(hub.wait(), "launch_sandboxed");
-    ratatoskr::soft::done(llm.kill(), "launch_sandboxed");
-    ratatoskr::soft::done(llm.wait(), "launch_sandboxed");
+    annall::done(hub.kill(), "launch_sandboxed");
+    annall::done(hub.wait(), "launch_sandboxed");
+    annall::done(llm.kill(), "launch_sandboxed");
+    annall::done(llm.wait(), "launch_sandboxed");
     assert_eq!(code, 0, "the gateway was not reached: {tail}");
     assert!(
-        ratatoskr::fsio::read_to_string(&log).is_ok_and(|t| t.contains("\"request\"")),
+        eitri::fs::read_to_string(&log).is_ok_and(|t| t.contains("\"request\"")),
         "the mock saw no request"
     );
 }
@@ -444,9 +446,9 @@ fn hub_socket_identifies_its_session() {
         (status.code().unwrap_or(-1), child.stderr_tail())
     });
     drop(c);
-    ratatoskr::soft::done(hub.kill(), "launch_sandboxed");
-    ratatoskr::soft::done(hub.wait(), "launch_sandboxed");
-    let said = ratatoskr::fsio::read_to_string(&out).unwrap_or_default();
+    annall::done(hub.kill(), "launch_sandboxed");
+    annall::done(hub.wait(), "launch_sandboxed");
+    let said = eitri::fs::read_to_string(&out).unwrap_or_default();
     assert_eq!(code, 0, "the child: {said} {tail}");
     let line = |tag: &str| -> serde_json::Value {
         let l = said
@@ -502,11 +504,11 @@ fn a_session_reaches_its_provider_through_the_proxy() {
         drop(net);
         (status.code().unwrap_or(-1), tail)
     });
-    ratatoskr::soft::done(llm.kill(), "launch_sandboxed");
-    ratatoskr::soft::done(llm.wait(), "launch_sandboxed");
+    annall::done(llm.kill(), "launch_sandboxed");
+    annall::done(llm.wait(), "launch_sandboxed");
     assert_eq!(code.0, 0, "the provider was not reached: {}", code.1);
     assert!(
-        ratatoskr::fsio::read_to_string(&log).is_ok_and(|t| t.contains("\"request\"")),
+        eitri::fs::read_to_string(&log).is_ok_and(|t| t.contains("\"request\"")),
         "the mock saw no request"
     );
     assert!(std::fs::symlink_metadata(dir.join(paths::SESSION_PROXY_SOCKET)).is_err());
@@ -548,7 +550,7 @@ fn codex_config_is_read_only() {
     );
     assert_eq!(code, 0);
     assert_eq!(
-        ratatoskr::fsio::read_to_string(fx.p("wt/.codex/config.toml")).unwrap(),
+        eitri::fs::read_to_string(fx.p("wt/.codex/config.toml")).unwrap(),
         "orig"
     );
 }
@@ -595,10 +597,10 @@ fn the_login_dir_takes_only_the_token_and_the_sessions_state() {
     for d in ["hooks", "commands", "shell-snapshots"] {
         std::fs::create_dir_all(c.join(d)).unwrap();
     }
-    ratatoskr::fsio::write(c.join("settings.json"), "{}").unwrap();
-    ratatoskr::fsio::write(c.join("commands/c.md"), "orig").unwrap();
-    ratatoskr::fsio::write(c.join(".credentials.json"), "old").unwrap();
-    ratatoskr::fsio::write(c.join("shell-snapshots/snapshot-zsh-1.sh"), "orig").unwrap();
+    eitri::fs::write(c.join("settings.json"), "{}").unwrap();
+    eitri::fs::write(c.join("commands/c.md"), "orig").unwrap();
+    eitri::fs::write(c.join(".credentials.json"), "old").unwrap();
+    eitri::fs::write(c.join("shell-snapshots/snapshot-zsh-1.sh"), "orig").unwrap();
     let project = c.join("projects").join(claude_folder(&fx.p("wt")));
     let script = format!(
         "cat {c}/settings.json >/dev/null || exit 10; \
@@ -625,11 +627,7 @@ fn the_login_dir_takes_only_the_token_and_the_sessions_state() {
         ("commands/c.md", "orig"),
         ("shell-snapshots/snapshot-zsh-1.sh", "orig"),
     ] {
-        assert_eq!(
-            ratatoskr::fsio::read_to_string(c.join(f)).unwrap(),
-            was,
-            "{f}"
-        );
+        assert_eq!(eitri::fs::read_to_string(c.join(f)).unwrap(), was, "{f}");
     }
     for f in [
         "settings.local.json",
@@ -641,7 +639,7 @@ fn the_login_dir_takes_only_the_token_and_the_sessions_state() {
         assert!(!c.join(f).exists(), "{f} was made");
     }
     assert_eq!(
-        ratatoskr::fsio::read_to_string(c.join(".credentials.json")).unwrap(),
+        eitri::fs::read_to_string(c.join(".credentials.json")).unwrap(),
         "new\n"
     );
     assert!(project.join("s.jsonl").exists());
@@ -659,8 +657,8 @@ fn a_project_chat_has_a_claude_project_folder_of_its_own() {
     std::fs::create_dir_all(&project).unwrap();
     let yours = fx.p("home/.claude/projects").join(claude_folder(&project));
     std::fs::create_dir_all(yours.join("memory")).unwrap();
-    ratatoskr::fsio::write(yours.join("you.jsonl"), "yours").unwrap();
-    ratatoskr::fsio::write(yours.join("memory/MEMORY.md"), "yours").unwrap();
+    eitri::fs::write(yours.join("you.jsonl"), "yours").unwrap();
+    eitri::fs::write(yours.join("memory/MEMORY.md"), "yours").unwrap();
     let script = format!(
         "cat {y}/you.jsonl 2>/dev/null && exit 11; echo x >> {y}/memory/MEMORY.md 2>/dev/null; \
          echo t > {y}/chat.jsonl || exit 12; exit 0",
@@ -670,7 +668,7 @@ fn a_project_chat_has_a_claude_project_folder_of_its_own() {
     let code = fx.run(Tier::Full, &plan, &shape);
     assert_eq!(code, 0);
     assert_eq!(
-        ratatoskr::fsio::read_to_string(yours.join("memory/MEMORY.md")).unwrap(),
+        eitri::fs::read_to_string(yours.join("memory/MEMORY.md")).unwrap(),
         "yours"
     );
     assert!(!yours.join("chat.jsonl").exists());
@@ -696,6 +694,7 @@ fn plain_chat_cannot_read_home() {
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     // Home lists nothing but the login dir: on the full tier home is the empty folder bwrap makes for that bind, on the
     // reduced tier it cannot be listed at all.
@@ -718,8 +717,8 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
     let env = fx.env();
     let project = fx.p("proj");
     std::fs::create_dir_all(project.join(".git/hooks")).unwrap();
-    ratatoskr::fsio::write(project.join(".git/config"), "[core]\n").unwrap();
-    ratatoskr::fsio::write(project.join("README"), "readme").unwrap();
+    eitri::fs::write(project.join(".git/config"), "[core]\n").unwrap();
+    eitri::fs::write(project.join("README"), "readme").unwrap();
     let scratch = scratch_dir(&env, "C1").unwrap();
     let script = format!(
         "[ \"$(pwd)\" = {p} ] || exit 11; grep -q readme README || exit 12; echo n > {s}/note || exit 13; \
@@ -734,7 +733,7 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
     assert!(scratch.join("note").exists());
     assert!(!project.join("new").exists() && !project.join(".envrc").exists());
     assert_eq!(
-        ratatoskr::fsio::read_to_string(project.join(".git/config")).unwrap(),
+        eitri::fs::read_to_string(project.join(".git/config")).unwrap(),
         "[core]\n"
     );
 
@@ -762,7 +761,7 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
     let linked = fx.p("lw");
     let (r, l) = (repo.to_str().unwrap(), linked.to_str().unwrap());
     git(&["init", "-q", r]);
-    ratatoskr::fsio::write(repo.join("f"), "one\n").unwrap();
+    eitri::fs::write(repo.join("f"), "one\n").unwrap();
     git(&["-C", r, "add", "f"]);
     git(&["-C", r, "commit", "-q", "-m", "first"]);
     git(&["-C", r, "worktree", "add", "-q", l]);
@@ -773,14 +772,14 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
          echo x > {c}/hooks/post-checkout 2>/dev/null && exit 25; exit 0",
         c = common.display()
     );
-    let config = ratatoskr::fsio::read_to_string(common.join("config")).unwrap();
+    let config = eitri::fs::read_to_string(common.join("config")).unwrap();
     let (plan, shape) = chat_launch(&env, &fx.plan(&script), "C2", &linked).unwrap();
     assert!(shape.read.contains(&common) && !shape.write.iter().any(|w| common.starts_with(w)));
     let code = fx.run(reduced(), &plan, &shape);
     assert_eq!(code, 0);
     assert!(!common.join("planted").exists() && !common.join("hooks/post-checkout").exists());
     assert_eq!(
-        ratatoskr::fsio::read_to_string(common.join("config")).unwrap(),
+        eitri::fs::read_to_string(common.join("config")).unwrap(),
         config
     );
 }
@@ -812,10 +811,10 @@ fn the_login_dir_shows_only_what_the_cli_loads() {
         "shell-snapshots/snapshot-zsh-1.sh",
         "commands/c.md",
     ] {
-        ratatoskr::fsio::write(c.join(f), "x").unwrap();
+        eitri::fs::write(c.join(f), "x").unwrap();
     }
     std::fs::create_dir_all(fx.p("home/dotfiles")).unwrap();
-    ratatoskr::fsio::write(fx.p("home/dotfiles/settings.json"), "dotfile").unwrap();
+    eitri::fs::write(fx.p("home/dotfiles/settings.json"), "dotfile").unwrap();
     std::os::unix::fs::symlink(fx.p("home/dotfiles/settings.json"), c.join("settings.json"))
         .unwrap();
     let script = format!(
@@ -845,7 +844,7 @@ fn a_codex_session_records_into_a_sessions_folder_of_its_own() {
     let env = fx.env();
     let s = fx.p("home/.codex/sessions");
     std::fs::create_dir_all(s.join("2026")).unwrap();
-    ratatoskr::fsio::write(s.join("2026/old.jsonl"), "yours").unwrap();
+    eitri::fs::write(s.join("2026/old.jsonl"), "yours").unwrap();
     let script = format!(
         "cat {s}/2026/old.jsonl 2>/dev/null && exit 11; echo x >> {s}/2026/old.jsonl 2>/dev/null; \
          mkdir -p {s}/2026/11 && echo t > {s}/2026/11/new.jsonl || exit 12; exit 0",
@@ -856,7 +855,7 @@ fn a_codex_session_records_into_a_sessions_folder_of_its_own() {
     let code = fx.run(Tier::Full, &plan, &fx.shape(NetCell::ProviderOnly));
     assert_eq!(code, 0);
     assert_eq!(
-        ratatoskr::fsio::read_to_string(s.join("2026/old.jsonl")).unwrap(),
+        eitri::fs::read_to_string(s.join("2026/old.jsonl")).unwrap(),
         "yours"
     );
     assert!(!s.join("2026/11").exists());
@@ -893,6 +892,7 @@ fn a_worker_under_the_hub_run_root_cannot_write_the_protected_files() {
         net: NetCell::ProviderOnly,
         sockets: vec![],
         browser: None,
+        resume: None,
     };
     let code = fx.run(Tier::Full, &plan, &shape);
     assert_eq!(code, 0);

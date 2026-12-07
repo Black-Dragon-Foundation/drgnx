@@ -54,6 +54,8 @@ fn listed(path: &str, text: &str) -> Listed {
         generated: false,
         embed: true,
         size: text.len() as u64,
+        digest: None,
+        parsed: true,
     }
 }
 
@@ -80,7 +82,7 @@ async fn index(s: &CodeStore, files: &[(&str, &str)]) {
 
 async fn store() -> (tempfile::TempDir, CodeStore, TreeId) {
     let dir = tempfile::tempdir().unwrap();
-    let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+    let s = crate::open_store(&dir.path().join("code.db")).unwrap();
     index(&s, BASE).await;
     let t = s
         .tree_open("t", "/w/t", "/g/t", DoorKind::Cli)
@@ -92,7 +94,7 @@ async fn store() -> (tempfile::TempDir, CodeStore, TreeId) {
 /// TREE's version of PATH with TEXT, chunked as tier 1 chunks it.
 async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
-    let (chunks, symbols) = hrafn::index::built(&l, text.as_bytes());
+    let (chunks, symbols) = hrafn::index::built(crate::set(), &l, text.as_bytes());
     let row = FileRow {
         path: path.into(),
         blob: Some(l.blob),
@@ -101,6 +103,7 @@ async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
         generated: false,
         size: text.len() as u64,
         indexed_at: 1,
+        parsed: true,
     };
     s.write_file(View::Tree(tree), row, chunks, symbols)
         .await
@@ -327,12 +330,13 @@ fn outline_is_in_file_order_with_nesting() {
             vec![
                 ("make_widget", "function", 2, 4, 0),
                 ("Widget", "struct", 6, 8, 0),
+                ("n", "field", 7, 7, 1),
                 ("Widget", "impl", 10, 15, 0),
                 ("size", "method", 12, 14, 1),
             ]
         );
-        assert_eq!(o.entries[3].doc1.as_deref(), Some("The size."));
-        assert_eq!(o.entries[3].sig, "pub fn size(&self) -> u32");
+        assert_eq!(o.entries[4].doc1.as_deref(), Some("The size."));
+        assert_eq!(o.entries[4].sig, "pub fn size(&self) -> u32");
         assert!(matches!(
             outline(&s, View::Base, "src/none.rs").await,
             Err(SymbolsError::NotIndexed)
@@ -347,13 +351,14 @@ fn a_text_outlines_as_the_indexed_file() {
     saman::block_on_current(async {
         let (_d, s, _t) = store().await;
         let indexed = outline(&s, View::Base, "src/a.rs").await.unwrap();
-        let (lang, entries) = outline_text("src/a.rs", RS).expect("rust has definitions");
+        let (lang, entries) =
+            outline_text(crate::set(), "src/a.rs", RS).expect("rust has definitions");
         assert_eq!((lang.as_str(), &entries), ("rust", &indexed.entries));
         let edited = format!("{RS}\nfn later() {{}}\n");
-        let (_, more) = outline_text("src/a.rs", &edited).unwrap();
+        let (_, more) = outline_text(crate::set(), "src/a.rs", &edited).unwrap();
         assert_eq!(more.len(), entries.len() + 1);
-        assert_eq!((more[4].name.as_str(), more[4].depth), ("later", 0));
-        assert!(outline_text("notes.txt", "just words\n").is_none());
+        assert_eq!((more[5].name.as_str(), more[5].depth), ("later", 0));
+        assert!(outline_text(crate::set(), "notes.txt", "just words\n").is_none());
     })
 }
 
@@ -367,7 +372,7 @@ fn a_new_parse_version_re_derives_without_re_embedding() {
             let s = s.handle().clone();
             async move {
                 s.read(|c| {
-                    let mut q = c.prepare("select key from chunk order by path, start")?;
+                    let mut q = c.prepare("select key from chunk order by parse, start")?;
                     let v = q
                         .query_map([], |r| r.get::<_, Vec<u8>>(0))?
                         .collect::<Result<Vec<_>, _>>()?;
@@ -378,19 +383,13 @@ fn a_new_parse_version_re_derives_without_re_embedding() {
             }
         };
         let before = keys(&s).await;
-        s.handle()
-            .write(|c| {
-                c.execute(
-                    "update symbol set line_start = 0, line_end = 0, sig = ''",
-                    [],
-                )?;
-                c.execute(
-                    "update meta set value = '0' where key = 'parse_version'",
-                    [],
-                )?;
-                Ok(())
-            })
-            .await
+        // an old store's rows, written from outside the hub (the store's own writer never writes these)
+        rusqlite::Connection::open(s.path())
+            .unwrap()
+            .execute_batch(
+                "update symbol set line_start = 0, line_end = 0, sig = '';
+                 update meta set value = '0' where key = 'parse_version'",
+            )
             .unwrap();
         index(&s, BASE).await;
         assert_eq!(keys(&s).await, before);
@@ -406,6 +405,122 @@ fn a_new_parse_version_re_derives_without_re_embedding() {
             Some(hrafn::chunk::PARSE_VERSION.to_string().as_str())
         );
     })
+}
+
+/// A plan: ATX headings of three levels, and a fenced block whose `#` line is code, not a heading.
+const MD: &str = "\
+# Plan
+
+Intro.
+
+## Task 1: one
+
+text
+```sh
+# not a heading
+```
+
+### Step a
+
+## Task 23: the real one
+
+more
+";
+
+/// `(name, kind, line_start, line_end, depth)` of each entry.
+fn shape(entries: &[hrafn::symbols::OutlineEntry]) -> Vec<(&str, &str, u32, u32, u32)> {
+    entries
+        .iter()
+        .map(|e| {
+            (
+                e.name.as_str(),
+                e.kind.as_str(),
+                e.line_start,
+                e.line_end,
+                e.depth,
+            )
+        })
+        .collect()
+}
+
+/// A markdown file's outline is its headings: each runs to the next heading of the same or a higher level, nests under
+/// the one above it by level, and a `#` line inside a fence is no heading.
+#[test]
+fn a_markdown_files_outline_is_its_headings() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        index(&s, &[("docs/plan.md", MD)]).await;
+        let o = outline(&s, View::Base, "docs/plan.md").await.unwrap();
+        assert_eq!(o.lang, "markdown");
+        assert_eq!(
+            shape(&o.entries),
+            vec![
+                ("Plan", "heading", 1, 16, 0),
+                ("Task 1: one", "heading", 5, 13, 1),
+                ("Step a", "heading", 12, 13, 2),
+                ("Task 23: the real one", "heading", 14, 16, 1),
+            ]
+        );
+        assert_eq!(o.entries[1].sig, "## Task 1: one");
+        // an editor's buffer outlines the same
+        let (_, text) =
+            outline_text(crate::set(), "docs/plan.md", MD).expect("markdown has headings");
+        assert_eq!(text, o.entries);
+    })
+}
+
+/// `symbols` finds a heading by its text: kind `heading`, in the docs scope.
+#[test]
+fn symbols_finds_a_heading_by_its_text() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let mut files = BASE.to_vec();
+        files.push(("docs/plan.md", MD));
+        index(&s, &files).await;
+        let mut q = f("Task 23", Match::Prefix);
+        q.scope = Scope::Docs;
+        let found = find(&s, View::Base, &q).await.unwrap();
+        let got: Vec<(&str, &str, &str, u32, u32)> = found
+            .hits
+            .iter()
+            .map(|h| {
+                (
+                    h.path.as_str(),
+                    h.name.as_str(),
+                    h.kind.as_str(),
+                    h.line_start,
+                    h.line_end,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![("docs/plan.md", "Task 23: the real one", "heading", 14, 16)]
+        );
+        let mut q = f("Step a", Match::Exact);
+        q.kinds = vec!["heading".into()];
+        let found = find(&s, View::Base, &q).await.unwrap();
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].container.as_deref(), Some("Task 1: one"));
+    })
+}
+
+/// A setext heading (a line underlined with `===` or `---`) counts too; a `---` after a blank line is a rule.
+#[test]
+fn a_setext_heading_counts_too() {
+    let text = "Title\n=====\n\nPara.\n\nPart\n----\n\ntext\n\n---\n\nafter the rule\n";
+    let (lang, entries) =
+        outline_text(crate::set(), "notes.md", text).expect("markdown has headings");
+    assert_eq!(lang.as_str(), "markdown");
+    assert_eq!(
+        shape(&entries),
+        vec![
+            ("Title", "heading", 1, 13, 0),
+            ("Part", "heading", 6, 13, 1),
+        ]
+    );
 }
 
 #[cfg(feature = "host")]
@@ -443,7 +558,7 @@ mod listed {
                 ..Config::default()
             };
             let l = list(dir.path(), &GitCli, &config, &|_: &str| true).unwrap();
-            let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+            let s = crate::open_store(&dir.path().join("code.db")).unwrap();
             let root = dir.path().to_path_buf();
             refresh(&s, &l, &move |p: &str| std::fs::read(root.join(p)), &[])
                 .await

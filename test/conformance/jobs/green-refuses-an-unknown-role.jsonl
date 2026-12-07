@@ -1,0 +1,5 @@
+{"scenario": "jobs/green-refuses-an-unknown-role", "requires": ["v1"], "doc": "jobs/green takes role author or gate; any other word is refused with invalid-params."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/green", "params": {"worktree": "/tmp/none", "role": "referee"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 5000}

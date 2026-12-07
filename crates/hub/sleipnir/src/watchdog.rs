@@ -170,45 +170,11 @@ impl Watch {
     }
 }
 
-/// `2026-11-06T00:02:00Z` (fractions and `+hh:mm` taken) as Unix seconds.
-pub fn parse_iso(s: &str) -> Option<u64> {
-    let (date, rest) = s.trim().split_once('T')?;
-    let mut d = date.split('-');
-    let (y, m, day): (i64, i64, i64) = (
-        d.next()?.parse().ok()?,
-        d.next()?.parse().ok()?,
-        d.next()?.parse().ok()?,
-    );
-    let (clock, offset) = match rest.find(['Z', '+', '-']) {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "Z"),
-    };
-    let mut t = clock.split(':');
-    let h: i64 = t.next()?.parse().ok()?;
-    let mi: i64 = t.next()?.parse().ok()?;
-    let sec: i64 = t.next()?.split('.').next()?.parse().ok()?;
-    let off = match offset {
-        "Z" => 0,
-        o => {
-            let sign = if o.starts_with('-') { -1 } else { 1 };
-            let (oh, om) = o[1..].split_once(':').unwrap_or((&o[1..], "0"));
-            sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60)
-        }
-    };
-    // days from the civil date (Howard Hinnant's algorithm)
-    let yy = if m <= 2 { y - 1 } else { y };
-    let era = yy.div_euclid(400);
-    let yoe = yy - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
-    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + sec - off).ok()
-}
-
 /// IMDSv2 `spot/instance-action`'s answer (`{"action": "terminate"|"stop"|"hibernate", "time": …}`): when.
 pub fn aws_notice(body: &str) -> Option<u64> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     v["action"].as_str()?;
-    parse_iso(v["time"].as_str()?)
+    stund::parse_rfc3339(v["time"].as_str()?)
 }
 
 /// GCE's `instance/preempted`: `TRUE` once the machine is being preempted.
@@ -391,7 +357,11 @@ pub fn read_small(path: &Path) -> Option<String> {
 
 /// Writes TEXT to DIR/NAME by rename (a new file each time: never through a link).
 fn put(dir: &Path, name: &str, text: &str) -> io::Result<()> {
-    crate::fsio::write(dir.join(name), text)
+    eitri::replace_file(
+        std::path::Path::new(&dir.join(name)),
+        AsRef::<[u8]>::as_ref(&text),
+    )
+    .map_err(io::Error::from)
 }
 
 /// The attempts under ROOT the hub hasn't collected: running, or a result waiting for the hub.
@@ -473,13 +443,13 @@ fn booted(args: &Args, now: u64) -> u64 {
 /// Runs the watchdog with ARGS until it is stopped (it never exits on its own once it has started).
 pub fn run(args: Args) -> i32 {
     if let Err(e) = fs::create_dir_all(&args.dir) {
-        crate::eline!("sleipnir watchdog: {}: {e}", args.dir.display());
+        annall::eline!("sleipnir watchdog: {}: {e}", args.dir.display());
         return 1;
     }
     let mut now = clock(&args, 0);
     let mut w = Watch::new(args.provider, args.limits, booted(&args, now), now);
     let (mut noticed, mut idle, mut off) = (false, None, false);
-    crate::eline!(
+    annall::eline!(
         "sleipnir watchdog: {:?}, idle {} s, lifetime {} s, unattended {} s",
         args.provider,
         args.limits.idle_s,
@@ -492,20 +462,20 @@ pub fn run(args: Args) -> i32 {
             match put(&args.dir, PREEMPTING, &at.to_string()) {
                 Ok(()) => {
                     noticed = true;
-                    crate::eline!(
+                    annall::eline!(
                         "sleipnir watchdog: the provider's notice: the machine goes at {at}"
                     );
                 }
-                Err(e) => crate::eline!("sleipnir watchdog: writing the notice: {e}"),
+                Err(e) => annall::eline!("sleipnir watchdog: writing the notice: {e}"),
             }
         }
         let hb = read_small(&args.root.join(HEARTBEAT)).and_then(|s| serde_json::from_str(&s).ok());
         match w.step(now, jobs(&args.root), hb) {
             Some(Act::Poweroff(why)) if !off => {
                 if let Err(e) = put(&args.dir, POWEROFF, why.as_str()) {
-                    crate::eline!("sleipnir watchdog: writing the power-off mark: {e}");
+                    annall::eline!("sleipnir watchdog: writing the power-off mark: {e}");
                 }
-                crate::eline!("sleipnir watchdog: powering off ({})", why.as_str());
+                annall::eline!("sleipnir watchdog: powering off ({})", why.as_str());
                 match crate::tool::limited(
                     Path::new(&args.poweroff[0]),
                     &args.poweroff[1..],
@@ -514,8 +484,10 @@ pub fn run(args: Args) -> i32 {
                 ) {
                     Ok(o) if o.status.success() => off = true,
                     // tried again at the next look
-                    Ok(o) => crate::eline!("sleipnir watchdog: the power-off failed: {}", o.status),
-                    Err(e) => crate::eline!("sleipnir watchdog: the power-off: {e}"),
+                    Ok(o) => {
+                        annall::eline!("sleipnir watchdog: the power-off failed: {}", o.status)
+                    }
+                    Err(e) => annall::eline!("sleipnir watchdog: the power-off: {e}"),
                 }
             }
             Some(Act::Idle { since }) if idle != Some(since) => {
@@ -528,7 +500,7 @@ pub fn run(args: Args) -> i32 {
                 if let Err(e) = fs::remove_file(args.dir.join(IDLE))
                     && e.kind() != io::ErrorKind::NotFound
                 {
-                    crate::eline!("sleipnir watchdog: removing the idle mark: {e}");
+                    annall::eline!("sleipnir watchdog: removing the idle mark: {e}");
                 }
                 idle = None;
             }
@@ -703,8 +675,6 @@ mod tests {
             Some(1_793_923_320)
         );
         assert_eq!(aws_notice("not json"), None);
-        assert_eq!(parse_iso("2026-11-06T00:00:00.250Z"), Some(1_793_923_200));
-        assert_eq!(parse_iso("2026-11-06"), None);
         // GCE's `instance/preempted`
         assert!(gcp_preempted("TRUE\n"));
         assert!(!gcp_preempted("FALSE"));

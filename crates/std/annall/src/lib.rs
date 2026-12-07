@@ -7,6 +7,8 @@
 
 use std::io::Write;
 
+pub mod daily;
+
 /// The log file's name, under `<state>/log/`.
 pub const LOG_FILE: &str = "drgnx.log";
 
@@ -65,6 +67,19 @@ pub fn init(cfg: LogConfig) -> villa::Result<Guard> {
     Ok(Guard { _worker: worker })
 }
 
+/// A command's warnings on stderr as plain lines (no time, target or colour), for a command whose stdout is a wire (an
+/// MCP bridge) and whose stderr its host keeps. Whether it took effect: a subscriber already set is kept (false).
+pub fn init_cli_warnings() -> bool {
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_writer(raw_err)
+        .with_max_level(tracing::Level::WARN)
+        .try_init()
+        .is_ok()
+}
+
 /// One error event for E: its kind, its sentence, and everything `Debug` shows (detail and source chain).
 pub fn log_error(e: &villa::Error) {
     tracing::error!(kind = e.kind().wire(), error = ?e, "{e}");
@@ -95,4 +110,48 @@ pub fn raw_err() -> std::io::Stderr {
 /// LINE and a newline on stderr: a command's diagnostics.
 pub fn cli_err(line: &str) -> villa::Result<()> {
     writeln!(std::io::stderr().lock(), "{line}").map_err(villa::Error::from)
+}
+
+/// Whether R succeeded, for a result the caller means to go on past (a best-effort cleanup, a note for a human, a line
+/// to a terminal that may be gone). A failure is logged at debug as WHAT that failed, so it is never silent. The error's
+/// type is any: a closed channel's carries the message it could not send, which has no business in a log.
+pub fn done<T, E>(r: Result<T, E>, what: &str) -> bool {
+    let ok = r.is_ok();
+    if !ok {
+        tracing::debug!(what, "went on past a failure");
+    }
+    ok
+}
+
+/// [`cli_err`] for a line that has nobody to tell when it cannot be written (the pipe is closed): the failure is logged
+/// at debug and the caller goes on.
+pub fn err_line(line: &str) {
+    done(cli_err(line), "a line to stderr");
+}
+
+/// [`cli_out`] for a line that has nobody to tell when it cannot be written: the failure is logged at debug and the
+/// caller goes on.
+pub fn out_line(line: &str) {
+    done(cli_out(line), "a line to stdout");
+}
+
+/// TEXT on stdout as it is (no newline added), flushed; a stdout that is gone is logged at debug and the caller goes on.
+pub fn out_text(text: &str) {
+    let mut out = raw_out();
+    done(
+        out.write_all(text.as_bytes()).and_then(|()| out.flush()),
+        "text to stdout",
+    );
+}
+
+/// `eline!("…{x}")`: a formatted line on stderr, as [`err_line`].
+#[macro_export]
+macro_rules! eline {
+    ($($arg:tt)*) => { $crate::err_line(&format!($($arg)*)) };
+}
+
+/// `oline!("…{x}")`: a formatted line on stdout, as [`out_line`].
+#[macro_export]
+macro_rules! oline {
+    ($($arg:tt)*) => { $crate::out_line(&format!($($arg)*)) };
 }

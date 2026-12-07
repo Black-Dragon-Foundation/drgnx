@@ -1,0 +1,208 @@
+//! Waking instead of polling (agent system part 1, Task 15; `docs/guide/jobs.md`): the hub listens to the runner and
+//! prompts the session that started a job when the job ends, with its summary.  The session between the job's start
+//! and its end spends no model request; one idle past `agents-close-idle-after` is closed and resumed here.
+
+use crate::exec::JobEvent;
+use crate::host::Host;
+use runstav::methods::exec::{ExecDone, ExecStatus};
+use std::sync::Arc;
+
+/// What the woken agent reads: the job, how it ended, the parsed summary and where the whole log is.
+/// What the session's prompt for JOB's end is keyed by.
+pub fn wake_key(job: &str) -> String {
+    format!("wake:{job}")
+}
+
+// the text lives with the job's end, in `leidangr`
+pub use crate::exec::ends::wake_text;
+
+pub fn now() -> f64 {
+    crate::clock::wall_secs()
+}
+
+/// A wake that has to be delivered is a `wake` row of `runtime.db` (migration 7).  It is deleted in the transaction
+/// that writes the session's row holding its prompt ([`crate::session::store::write`]), so a restart wakes once: a row
+/// still on file is delivered at the next start, and a session that holds the prompt already does not take it twice.
+pub async fn write<R: Send + 'static>(
+    front: &dyn Host,
+    f: impl FnOnce(&urdr::Connection) -> Result<R, urdr::Error> + Send + 'static,
+) -> Option<R> {
+    match front.agent_hub().db()?.write(f).await {
+        Ok(r) => Some(r),
+        Err(e) => {
+            tracing::warn!("wake not kept: {e}");
+            None
+        }
+    }
+}
+
+/// File the end of a job as a wake to deliver (once).
+pub async fn record(front: &dyn Host, done: &ExecDone) {
+    let Some(sid) = done.session.clone() else {
+        return;
+    };
+    let (job, at) = (done.id.clone(), now());
+    write(front, move |c| {
+        Ok(c.execute(
+            "insert or ignore into wake(job, session, at) values (?1, ?2, ?3)",
+            (job, sid, at),
+        )?)
+    })
+    .await;
+}
+
+/// Deliver JOB's end to its session's cell ([`crate::Hub::wake`]): its row takes the prompt (a closed session is
+/// resumed by it) and the wake row goes with that row's write.  A session that is not there yet, or that holds the
+/// prompt already, leaves the row as it is.
+pub async fn deliver(front: &dyn Host, done: &ExecDone) {
+    let Some(sid) = done.session.clone() else {
+        return;
+    };
+    if let Err(e) = front
+        .agent_hub()
+        .wake(front, &sid, wake_text(done), wake_key(&done.id))
+        .await
+    {
+        tracing::warn!(sid, job = done.id, "no wake yet: {}", e.message);
+    }
+}
+
+/// After the sessions' cells are back: every wake still on file is delivered (a session that holds its prompt already
+/// does not take it twice).
+pub async fn recover(front: &dyn Host) {
+    let Some(rows) = write(front, |c| {
+        let mut q = c.prepare("select job from wake order by at")?;
+        let rows = q
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(rows)
+    })
+    .await
+    else {
+        return;
+    };
+    let known: std::collections::HashSet<String> = rows.iter().cloned().collect();
+    let drop_row = |job: String| {
+        write(front, move |c| {
+            Ok(c.execute("delete from wake where job = ?1", [job])?)
+        })
+    };
+    for job in rows {
+        let Some(done) = front.exec().done(&job) else {
+            drop_row(job).await;
+            continue;
+        };
+        // a session with no process has no transcript read in: one that took this wake before the restart has it
+        // on disk (the hub went down between its transcript and the row's write)
+        if let Some(sid) = &done.session
+            && let Ok(cell) = front.agent_hub().find_cell(sid)
+            && cell.process().is_none()
+            && transcript_holds(front, sid, &job).await
+        {
+            drop_row(job).await;
+            continue;
+        }
+        deliver(front, &done).await;
+    }
+    // a job that ended with no row on file: the hub died between its result and the row
+    for r in front.exec().list(None, false) {
+        let Some(sid) = r.session.clone() else {
+            continue;
+        };
+        if matches!(r.status, ExecStatus::Running | ExecStatus::Queued) || known.contains(&r.id) {
+            continue;
+        }
+        let held = match front.agent_hub().find_cell(&sid) {
+            Ok(cell) => {
+                cell.holds_key(&wake_key(&r.id))
+                    || (cell.process().is_none() && transcript_holds(front, &sid, &r.id).await)
+            }
+            Err(_) => true,
+        };
+        let Some(done) = front.exec().done(&r.id) else {
+            continue;
+        };
+        if held {
+            continue;
+        }
+        record(front, &done).await;
+        deliver(front, &done).await;
+    }
+}
+
+/// Does the transcript on disk of session SID hold JOB's wake?  (A session with no process since the hub started has
+/// none read in: one woken before the restart has the wake there, its row on file gone with it.)
+async fn transcript_holds(front: &dyn Host, sid: &str, job: &str) -> bool {
+    let Some(store) = front
+        .dirs()
+        .get()
+        .map(|d| crate::transcript::Store::new(&d.hub))
+    else {
+        return false;
+    };
+    let (id, key) = (sid.to_owned(), wake_key(job));
+    let entries = crate::clock::blocking(move || store.load(&id))
+        .await
+        .unwrap_or_default();
+    entries.iter().any(|e| {
+        e.kind == runstav::methods::agents::EntryType::User
+            && e.rest.get("key").and_then(serde_json::Value::as_str) == Some(key.as_str())
+    })
+}
+
+/// Until the hub ends: every change of the job store on the bus (CHANGES, followed from the start: a resync first, then
+/// each commit) looks at which sessions' running jobs it moved and tells those cells, so a session waiting on a job (or
+/// no longer) shows it from the store's change, not from a turn's end.  A session's jobs are read from the store
+/// (`Live`); what this keeps between two changes is only what it last told, to tell a cell once.
+pub async fn watch(front: Arc<dyn Host>, mut changes: straumr::Subscription) {
+    let mut told: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    loop {
+        // a change or a resync alike: the jobs are read from the store, which is the truth
+        changes.next().await;
+        let mut now: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for r in front.exec().list(None, true) {
+            if let Some(sid) = r.session {
+                now.entry(sid).or_default().push(r.id);
+            }
+        }
+        for v in now.values_mut() {
+            v.sort();
+        }
+        for sid in now.keys().chain(told.keys()) {
+            if now.get(sid) != told.get(sid)
+                && let Ok(cell) = front.agent_hub().find_cell(sid)
+            {
+                cell.changed();
+            }
+        }
+        told = now;
+    }
+}
+
+/// Until the hub ends: a job's end is a prompt to its starter.  EVENTS was subscribed before
+/// the jobs of a hub before this one were watched again, so none of their ends is missed.
+pub async fn run(front: Arc<dyn Host>, mut events: tokio::sync::broadcast::Receiver<JobEvent>) {
+    loop {
+        match events.recv().await {
+            Ok(JobEvent::Done(done)) => {
+                front.manager().job_ended(&done);
+                if done.session.is_some() {
+                    let front = front.clone();
+                    crate::clock::spawn("wake:job-end", async move {
+                        super::die_at("before-wake-row");
+                        record(&front, &done).await;
+                        deliver(&front, &done).await;
+                    });
+                }
+            }
+            Ok(_) => {}
+            // the receiver fell behind: the job store is the truth, and the owner catches up from it (data-flow design
+            // §8.7): every job end with no wake row is filed and delivered, as after a restart
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                tracing::warn!("{n} job events missed: catching up from the job store");
+                recover(front.as_ref()).await;
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}

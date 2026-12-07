@@ -579,7 +579,7 @@ fn reason(status: u16) -> &'static str {
 fn serve(mut s: TcpStream, st: Shared) {
     let mut buf = Vec::new();
     while let Some(req) = read_req(&mut s, &mut buf) {
-        let out = handle(&mut st.lock().unwrap(), &req);
+        let out = handle(&mut saman::lock(&st), &req);
         let close = req.header("connection") == Some("close");
         match out {
             Out::Reply(r) => {
@@ -611,7 +611,7 @@ fn serve(mut s: TcpStream, st: Shared) {
 
 pub(crate) fn unknown(st: &mut State, req: &Req, what: &str) -> Out {
     let line = format!("{} {} ({what})", req.method, req.path);
-    eprintln!("ratatoskr-mock cloud: unknown request: {line}");
+    annall::err_line(&format!("ratatoskr-mock cloud: unknown request: {line}"));
     st.log(&json!({"unknown": line}));
     st.unknown.push(line.clone());
     Out::json(501, json!({"mock": "unknown request", "request": line}))
@@ -875,17 +875,17 @@ pub fn run(args: &[String]) {
     )));
     if let Some(pid) = one("--parent").and_then(|p| p.parse::<i32>().ok()) {
         let st = st.clone();
-        std::thread::spawn(move || {
+        crate::go(move || {
             while !crate::parent_gone(pid) {
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                stund::sleep_blocking(std::time::Duration::from_secs(1));
             }
-            st.lock().unwrap().reset_data();
+            saman::lock(&st).reset_data();
             std::process::exit(0);
         });
     }
     crate::announce("MOCK-CLOUD-PORT", &listener);
     for c in listener.incoming().flatten() {
         let st = st.clone();
-        std::thread::spawn(move || serve(c, st));
+        crate::go(move || serve(c, st));
     }
 }

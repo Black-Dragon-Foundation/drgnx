@@ -1,0 +1,965 @@
+//! The state rules (data-flow design §1, §3a, §5, §8.4, §8.8; docs/develop/standards/state.md): the scanner's checks that
+//! one owner holds each piece of state and one writer changes it. They are enforced on a crate marked `state` in
+//! standards.toml; on the others they are listed, with a count, until the crate's plan fixes them.
+//!
+//! - `no-global-state`: a `static` holding a `Mutex`, `RwLock` or `RefCell`, `thread_local!` with a `RefCell`,
+//!   `lazy_static`, `once_cell`, `Box::leak` (hub crates; atomics are allowed).
+//! - `no-poll`: `sleep` or an interval inside a loop (hub crates).
+//! - `no-ttl`: a cache-shaped field that holds an `Instant`: a cache is keyed by a version, never by time.
+//! - `no-blocking-in-async`: `std::fs`, `rusqlite`, `block_on` and a blocking `recv`, `join` or `wait` in `async` code.
+//! - `sync-transition`: an owner's `transition` is a plain `fn`: no `async`, no `.await`, no blocking receive in it.
+//! - `publish-in-transition`: the bus's `Change` (`straumr::Change`, by path or `use`) is built only inside `transition`;
+//!   another type called `Change` is not a published change.
+//! - `one-writer`: SQL that writes a table, or a raw graph write of a lifecycle kind, only from the store's writer modules;
+//!   a table no store names is a finding; SQL built at run time lives only in a writer (`stores.rs`).
+//! - `one-door`: a store's database file is named only by its owner.
+//! - `raw-graph-write`: `entity::create`, `link::add` and `EntityNew` only from the graph's writers.
+//!
+//! Test code (a `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is not scanned: a test's scratch tables,
+//! sleeps and locks cannot be told from a store's own, and the writers' own tests sit under their paths.
+
+use std::collections::BTreeMap;
+
+use proc_macro2::Span;
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{Expr, UseTree};
+
+use super::scan::{Aliases, Hit, segments};
+use super::stores::{self, Class, RawGraph, Store};
+
+/// The rules this module implements.
+const RULES: &[&str] = &[
+    "no-global-state",
+    "no-poll",
+    "no-ttl",
+    "no-blocking-in-async",
+    "sync-transition",
+    "publish-in-transition",
+    "one-writer",
+    "one-door",
+    "raw-graph-write",
+    "no-sqlite-open",
+    "no-content-length-framing",
+];
+
+/// The crate that opens SQLite files (urdr), and the one that frames `Content-Length` messages (vor).
+const SQLITE_OWNER: &str = "crates/hub/urdr/";
+const FRAMING_OWNER: &str = "crates/hub/vor/";
+
+/// The `Connection` calls that open a file or a memory database.
+const SQLITE_OPENS: &[&str] = &[
+    "open",
+    "open_with_flags",
+    "open_in_memory",
+    "open_with_flags_and_vfs",
+    "open_in_memory_with_flags",
+];
+
+/// Whether V is a message's header block, ending in the `Content-Length` line and the blank one (not an HTTP request or
+/// answer: those start with a line that has no `Name: value`, or go on after the length).
+fn is_frame_head(v: &str) -> bool {
+    let Some(head) = v.strip_suffix("\r\n\r\n") else {
+        return false;
+    };
+    head.split("\r\n").all(|l| l.contains(": "))
+        && head
+            .rsplit("\r\n")
+            .next()
+            .is_some_and(|l| l.starts_with("Content-Length:"))
+}
+
+/// The rules of hub crates only (`crates/hub/`): the editor's own crates keep thread-bound state by design.
+const HUB_ONLY: &[&str] = &[
+    "no-global-state",
+    "no-poll",
+    "no-ttl",
+    "no-blocking-in-async",
+    "sync-transition",
+    "publish-in-transition",
+];
+
+/// Functions that wait for time: inside a loop, a poll.
+const POLL: &[&str] = &["sleep", "sleep_until", "interval", "interval_at"];
+
+/// What the scanner knows of the file and the table.
+pub struct Ctx<'a> {
+    /// The scan rules the standards name, each with its standard's id.
+    pub scan: &'a BTreeMap<String, String>,
+    /// The file is in a hub crate.
+    pub hub: bool,
+    /// The file's path relative to the repository.
+    pub rel: &'a str,
+    /// The file is a test file (`tests/`, `tests.rs`, a bench, a fuzz target).
+    pub test_file: bool,
+    /// The file talks to SQLite (its text names `rusqlite`, `WTx` or `.sql()`): its `execute` calls are SQL.
+    pub uses_sql: bool,
+    pub stores: &'a [Store],
+    pub raw: &'a RawGraph,
+}
+
+impl Ctx<'_> {
+    /// Whether any state rule is asked for here.
+    pub fn wanted(&self) -> bool {
+        RULES.iter().any(|r| self.scan.contains_key(*r))
+    }
+}
+
+pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
+    let mut aliases = Aliases::default();
+    aliases.collect(file);
+    let mut v = State {
+        ctx,
+        aliases: &aliases,
+        hits: Vec::new(),
+        tests: u32::from(ctx.test_file),
+        loops: 0,
+        saved: Vec::new(),
+        asyncs: vec![false],
+        fns: Vec::new(),
+        static_params: Vec::new(),
+        static_marks: Vec::new(),
+        local_types: instant_wrappers(file),
+        own_instant: file.items.iter().any(|i| match i {
+            syn::Item::Struct(s) => s.ident == "Instant",
+            syn::Item::Enum(e) => e.ident == "Instant",
+            _ => false,
+        }),
+    };
+    v.visit_file(file);
+    v.hits
+}
+
+struct State<'a> {
+    ctx: &'a Ctx<'a>,
+    aliases: &'a Aliases,
+    hits: Vec<Hit>,
+    /// Depth of test code (a `#[cfg(test)]` module, a `#[test]` function) the visit is in.
+    tests: u32,
+    /// Loops around the node, in the function (or closure, or async block) being visited.
+    loops: u32,
+    /// The `loops` of the enclosing functions.
+    saved: Vec<u32>,
+    /// Whether each enclosing function, closure or block is async, innermost last.
+    asyncs: Vec<bool>,
+    /// The names of the enclosing functions, innermost last.
+    fns: Vec<String>,
+    /// The parameters typed `&'static str` of the enclosing functions, and where each function's begin.
+    static_params: Vec<String>,
+    static_marks: Vec<usize>,
+    /// The structs, enums and aliases of the file's top level that hold an `Instant`: a wrapper is the same as a bare one.
+    local_types: Vec<String>,
+    /// The file defines a struct or an enum called `Instant` (a date of its own, not a clock's).
+    own_instant: bool,
+}
+
+impl State<'_> {
+    /// The standard's id of RULE when it applies to this node.
+    fn rule(&self, name: &str) -> Option<String> {
+        if self.tests > 0 || (HUB_ONLY.contains(&name) && !self.ctx.hub) {
+            return None;
+        }
+        self.ctx.scan.get(name).cloned()
+    }
+
+    fn hit(&mut self, span: Span, id: &str, rule: &str, message: String) {
+        self.hits.push(Hit {
+            line: span.start().line,
+            id: id.to_string(),
+            rule: rule.to_string(),
+            message,
+        });
+    }
+
+    /// `no-content-length-framing`: a string that is a message's header block, written by hand.
+    fn check_framing(&mut self, s: &syn::LitStr) {
+        if is_frame_head(&s.value())
+            && !self.ctx.rel.starts_with(FRAMING_OWNER)
+            && let Some(id) = self.rule("no-content-length-framing")
+        {
+            self.hit(
+                s.span(),
+                &id,
+                "no-content-length-framing",
+                "a `Content-Length` frame head written by hand: the framing is vor's (`vor::frame`)".into(),
+            );
+        }
+    }
+
+    fn in_async(&self) -> bool {
+        self.asyncs.last().copied().unwrap_or(false)
+    }
+
+    /// Whether PATH names the bus's `Change` (`straumr::Change`, as written or through a `use`): another type that is
+    /// called `Change` (a file's, a text edit's) is not a published change.
+    fn is_bus_change(&self, path: &[String]) -> bool {
+        self.aliases.resolve(path).iter().any(|full| {
+            full.first().map(String::as_str) == Some("straumr")
+                && full.last().map(String::as_str) == Some("Change")
+        })
+    }
+
+    /// Whether E is a parameter of an enclosing function typed `&'static str`: the caller fixed its text in the program,
+    /// so it cannot have been built at run time.
+    fn is_static_param(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Reference(r) => self.is_static_param(&r.expr),
+            Expr::Path(p) => p
+                .path
+                .get_ident()
+                .is_some_and(|i| self.static_params.iter().any(|n| i == n)),
+            _ => false,
+        }
+    }
+
+    fn in_transition(&self) -> bool {
+        self.fns.last().is_some_and(|f| f == "transition")
+    }
+
+    fn enter_fn(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature) -> bool {
+        let test = is_test(attrs);
+        self.tests += u32::from(test);
+        self.asyncs.push(sig.asyncness.is_some());
+        self.fns.push(sig.ident.to_string());
+        let before = self.static_params.len();
+        for arg in &sig.inputs {
+            if let syn::FnArg::Typed(t) = arg
+                && let syn::Pat::Ident(name) = &*t.pat
+                && is_static_str(&t.ty)
+            {
+                self.static_params.push(name.ident.to_string());
+            }
+        }
+        self.static_marks.push(before);
+        self.saved.push(self.loops);
+        self.loops = 0;
+        if sig.ident == "transition"
+            && sig.asyncness.is_some()
+            && let Some(id) = self.rule("sync-transition")
+        {
+            self.hit(
+                sig.ident.span(),
+                &id,
+                "sync-transition",
+                "a `transition` is a plain `fn` taking the transaction: it cannot be `async`"
+                    .into(),
+            );
+        }
+        test
+    }
+
+    fn leave_fn(&mut self, test: bool) {
+        self.tests -= u32::from(test);
+        self.asyncs.pop();
+        self.fns.pop();
+        let keep = self.static_marks.pop().unwrap_or(0);
+        self.static_params.truncate(keep);
+        self.loops = self.saved.pop().unwrap_or(0);
+    }
+
+    /// `no-ttl`: a type that holds an `Instant` inside a map or a list.
+    fn check_ttl(&mut self, span: Span, ty: &syn::Type) {
+        let names = type_idents(ty);
+        // an `Instant` the file defines itself (a struct or an enum of its own) is not a clock's
+        let own = self.own_instant;
+        let held = names
+            .iter()
+            .any(|n| (n == "Instant" && !own) || self.local_types.contains(n));
+        let cache = names.iter().any(|n| {
+            matches!(
+                n.as_str(),
+                "HashMap"
+                    | "BTreeMap"
+                    | "IndexMap"
+                    | "HashSet"
+                    | "BTreeSet"
+                    | "Vec"
+                    | "VecDeque"
+                    | "LruCache"
+                    | "Cache"
+            )
+        });
+        if held
+            && cache
+            && let Some(id) = self.rule("no-ttl")
+        {
+            self.hit(
+                span,
+                &id,
+                "no-ttl",
+                "a cache-shaped field holds an `Instant`: an entry that expires by time can be stale; key the cache by the store's version (a request's give-up time is a `stund::Deadline`, a minimum gap between sends a `stund::Pace`: the only stored times allowed)".into(),
+            );
+        }
+    }
+
+    /// `one-writer`: a statement that writes TABLE.
+    fn check_write(&mut self, span: Span, id: &str, class: Class, table: &str) {
+        let ctx = self.ctx;
+        let rel = ctx.rel;
+        let what = match class {
+            Class::Row => "write of",
+            Class::Schema => "schema change of",
+        };
+        // a table name can be in two databases: each is a store of its own, and either one's module may write it
+        let named: Vec<&Store> = ctx
+            .stores
+            .iter()
+            .filter(|s| s.tables.iter().any(|t| t == table))
+            .collect();
+        if named.iter().any(|s| s.writes_in(rel) || s.migrates_in(rel)) {
+            return;
+        }
+        let message = if named.is_empty() {
+            format!(
+                "{what} table `{table}`, which no `[[store]]` names: every table has one owner (docs/develop/store-map.md)"
+            )
+        } else {
+            let stores: Vec<String> = named
+                .iter()
+                .map(|s| format!("`{}` ({})", s.name, s.writers.join(", ")))
+                .collect();
+            format!(
+                "{what} table `{table}` outside the writer of store {}: call its writer",
+                stores.join(" or ")
+            )
+        };
+        self.hit(span, id, "one-writer", message);
+    }
+
+    /// `one-writer`: an `execute`, `execute_batch` or `prepare` whose statement is built at run time, outside a writer.
+    fn check_dynamic_sql(&mut self, m: &syn::ExprMethodCall) {
+        let wanted = match m.method.to_string().as_str() {
+            "execute" => 2,
+            "execute_batch" | "prepare" | "prepare_cached" => 1,
+            _ => return,
+        };
+        if m.args.len() != wanted || !self.ctx.uses_sql {
+            return;
+        }
+        let Some(first) = m.args.first() else {
+            return;
+        };
+        if is_static_sql(first) || self.is_static_param(first) {
+            return;
+        }
+        let rel = self.ctx.rel;
+        if self
+            .ctx
+            .stores
+            .iter()
+            .any(|s| s.writes_in(rel) || s.migrates_in(rel))
+        {
+            return;
+        }
+        if let Some(id) = self.rule("one-writer") {
+            self.hit(
+                m.method.span(),
+                &id,
+                "one-writer",
+                "SQL built at run time outside a store's writer module: dynamic statements live only in a writer".into(),
+            );
+        }
+    }
+
+    /// `raw-graph-write`: a call of one of the graph's raw writers, outside the graph's writer paths.
+    fn check_raw_graph(&mut self, span: Span, segs: &[String]) {
+        let Some(id) = self.rule("raw-graph-write") else {
+            return;
+        };
+        if self
+            .ctx
+            .raw
+            .writers
+            .iter()
+            .any(|w| stores::under(self.ctx.rel, w))
+        {
+            return;
+        }
+        for full in self.aliases.resolve(segs) {
+            let n = full.len();
+            if n < 2 {
+                continue;
+            }
+            let (module, name) = (full[n - 2].as_str(), full[n - 1].as_str());
+            let raw = (module == "entity"
+                && matches!(
+                    name,
+                    "create" | "update" | "retire" | "unretire" | "set_alias"
+                ))
+                || (module == "link" && matches!(name, "add" | "retire" | "retire_by_source"));
+            if raw {
+                self.hit(
+                    span,
+                    &id,
+                    "raw-graph-write",
+                    format!("`{}` is a raw graph write: only the graph's writers make one; use norn's typed writer", full.join("::")),
+                );
+                return;
+            }
+        }
+    }
+}
+
+/// Whether T is `&'static str`.
+fn is_static_str(t: &syn::Type) -> bool {
+    matches!(t, syn::Type::Reference(r)
+        if r.lifetime.as_ref().is_some_and(|l| l.ident == "static")
+            && matches!(&*r.elem, syn::Type::Path(p) if p.path.is_ident("str")))
+}
+
+/// Whether ATTRS mark test code: `#[cfg(test)]` or `#[test]`.
+fn is_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        a.path().is_ident("test")
+            || (a.path().is_ident("cfg")
+                && matches!(&a.meta, syn::Meta::List(l)
+                    if l.parse_args::<syn::Meta>().is_ok_and(|m| cfg_is_test(&m))))
+    })
+}
+
+/// Whether a `cfg` predicate holds only in a test build: `test`, or `all(…)` with `test` among its terms.
+fn cfg_is_test(m: &syn::Meta) -> bool {
+    match m {
+        syn::Meta::Path(p) => p.is_ident("test"),
+        syn::Meta::List(l) if l.path.is_ident("all") => l
+            .parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            .is_ok_and(|terms| terms.iter().any(cfg_is_test)),
+        _ => false,
+    }
+}
+
+/// A statement that is fixed text: a literal, a `concat!`, or a constant (an upper-case name).
+fn is_static_sql(e: &Expr) -> bool {
+    match e {
+        Expr::Lit(_) => true,
+        Expr::Reference(r) => is_static_sql(&r.expr),
+        Expr::Paren(p) => is_static_sql(&p.expr),
+        Expr::Macro(m) => m.mac.path.is_ident("concat") || m.mac.path.is_ident("include_str"),
+        Expr::Path(p) => p.path.segments.last().is_some_and(|s| {
+            s.ident
+                .to_string()
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        }),
+        _ => false,
+    }
+}
+
+/// The structs, enums and aliases of FILE's top level that hold an `Instant` (or another such type): wrapping the time in
+/// a type of one's own is the same as holding it bare. Only the stated time types (`stund::Deadline`, `stund::Pace`) are
+/// allowed to.
+fn instant_wrappers(file: &syn::File) -> Vec<String> {
+    let mut held: Vec<String> = Vec::new();
+    loop {
+        let before = held.len();
+        for i in &file.items {
+            let (name, tys): (String, Vec<&syn::Type>) = match i {
+                syn::Item::Struct(s) => (
+                    s.ident.to_string(),
+                    s.fields.iter().map(|f| &f.ty).collect(),
+                ),
+                syn::Item::Enum(e) => (
+                    e.ident.to_string(),
+                    e.variants
+                        .iter()
+                        .flat_map(|v| v.fields.iter().map(|f| &f.ty))
+                        .collect(),
+                ),
+                syn::Item::Type(t) => (t.ident.to_string(), vec![&*t.ty]),
+                _ => continue,
+            };
+            if !held.contains(&name)
+                && tys.iter().any(|t| {
+                    type_idents(t)
+                        .iter()
+                        .any(|n| n == "Instant" || held.contains(n))
+                })
+            {
+                held.push(name);
+            }
+        }
+        if held.len() == before {
+            return held;
+        }
+    }
+}
+
+/// Every path segment name in a type: `HashMap<String, (Instant, u8)>` gives HashMap, String, Instant, u8.
+fn type_idents(ty: &syn::Type) -> Vec<String> {
+    struct Idents(Vec<String>);
+    impl<'ast> Visit<'ast> for Idents {
+        fn visit_path_segment(&mut self, s: &'ast syn::PathSegment) {
+            self.0.push(s.ident.to_string());
+            visit::visit_path_segment(self, s);
+        }
+    }
+    let mut v = Idents(Vec::new());
+    v.visit_type(ty);
+    v.0
+}
+
+/// The first string literal in an expression (`"task".into()` gives `task`).
+fn first_lit(e: &Expr) -> Option<String> {
+    struct First(Option<String>);
+    impl<'ast> Visit<'ast> for First {
+        fn visit_lit_str(&mut self, s: &'ast syn::LitStr) {
+            if self.0.is_none() {
+                self.0 = Some(s.value());
+            }
+        }
+    }
+    let mut v = First(None);
+    v.visit_expr(e);
+    v.0
+}
+
+/// The first name of a `use` tree: `once_cell` in `use once_cell::sync::Lazy`.
+fn use_root(t: &UseTree) -> Option<String> {
+    match t {
+        UseTree::Path(p) => Some(p.ident.to_string()),
+        UseTree::Name(n) => Some(n.ident.to_string()),
+        UseTree::Rename(r) => Some(r.ident.to_string()),
+        _ => None,
+    }
+}
+
+impl<'ast> Visit<'ast> for State<'_> {
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+        let test = is_test(&m.attrs);
+        self.tests += u32::from(test);
+        visit::visit_item_mod(self, m);
+        self.tests -= u32::from(test);
+    }
+
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        let test = is_test(&i.attrs);
+        self.tests += u32::from(test);
+        visit::visit_item_impl(self, i);
+        self.tests -= u32::from(test);
+    }
+
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+        let test = self.enter_fn(&f.attrs, &f.sig);
+        visit::visit_item_fn(self, f);
+        self.leave_fn(test);
+    }
+
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        let test = self.enter_fn(&f.attrs, &f.sig);
+        visit::visit_impl_item_fn(self, f);
+        self.leave_fn(test);
+    }
+
+    fn visit_expr_closure(&mut self, c: &'ast syn::ExprClosure) {
+        self.asyncs.push(c.asyncness.is_some());
+        self.saved.push(self.loops);
+        self.loops = 0;
+        let before = self.static_params.len();
+        for input in &c.inputs {
+            if let syn::Pat::Type(t) = input
+                && let syn::Pat::Ident(name) = &*t.pat
+                && is_static_str(&t.ty)
+            {
+                self.static_params.push(name.ident.to_string());
+            }
+        }
+        visit::visit_expr_closure(self, c);
+        self.static_params.truncate(before);
+        self.loops = self.saved.pop().unwrap_or(0);
+        self.asyncs.pop();
+    }
+
+    fn visit_expr_async(&mut self, a: &'ast syn::ExprAsync) {
+        self.asyncs.push(true);
+        self.saved.push(self.loops);
+        self.loops = 0;
+        visit::visit_expr_async(self, a);
+        self.loops = self.saved.pop().unwrap_or(0);
+        self.asyncs.pop();
+    }
+
+    fn visit_expr_loop(&mut self, l: &'ast syn::ExprLoop) {
+        self.loops += 1;
+        visit::visit_expr_loop(self, l);
+        self.loops -= 1;
+    }
+
+    fn visit_expr_while(&mut self, l: &'ast syn::ExprWhile) {
+        self.loops += 1;
+        visit::visit_expr_while(self, l);
+        self.loops -= 1;
+    }
+
+    fn visit_expr_for_loop(&mut self, l: &'ast syn::ExprForLoop) {
+        self.loops += 1;
+        visit::visit_expr_for_loop(self, l);
+        self.loops -= 1;
+    }
+
+    fn visit_item_static(&mut self, s: &'ast syn::ItemStatic) {
+        if is_test(&s.attrs) {
+            return;
+        }
+        let held = type_idents(&s.ty);
+        if held
+            .iter()
+            .any(|n| matches!(n.as_str(), "Mutex" | "RwLock" | "RefCell"))
+            && let Some(id) = self.rule("no-global-state")
+        {
+            self.hit(
+                s.ident.span(),
+                &id,
+                "no-global-state",
+                format!("`static {}` holds a lock or a cell: process-wide mutable state has no owner, no writer and no restart story; keep it in the owner's state (atomics are fine)", s.ident),
+            );
+        }
+        self.check_ttl(s.ident.span(), &s.ty);
+        visit::visit_item_static(self, s);
+    }
+
+    fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
+        let name = m
+            .mac
+            .path
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default();
+        let global = name == "lazy_static"
+            || (name == "thread_local" && m.mac.tokens.to_string().contains("RefCell"));
+        if global && let Some(id) = self.rule("no-global-state") {
+            self.hit(
+                m.mac.path.span(),
+                &id,
+                "no-global-state",
+                format!("`{name}!` holds process-wide mutable state: keep it in the owner's state"),
+            );
+        }
+        visit::visit_item_macro(self, m);
+    }
+
+    /// The text a message macro builds (`format!("Content-Length: {}\r\n\r\n", …)`): its string literals are checked for
+    /// a hand-written frame head (only that rule looks into macros).
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        let name = m.path.segments.last().map(|s| s.ident.to_string());
+        if matches!(
+            name.as_deref(),
+            Some("format" | "format_args" | "write" | "writeln")
+        ) && let Ok(args) =
+            m.parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
+        {
+            for e in &args {
+                if let Expr::Lit(l) = e
+                    && let syn::Lit::Str(s) = &l.lit
+                {
+                    self.check_framing(s);
+                }
+            }
+        }
+        visit::visit_macro(self, m);
+    }
+
+    fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+        if use_root(&u.tree).is_some_and(|r| r == "once_cell" || r == "lazy_static")
+            && let Some(id) = self.rule("no-global-state")
+        {
+            self.hit(
+                u.use_token.span,
+                &id,
+                "no-global-state",
+                "`once_cell` and `lazy_static` hold process-wide state: keep it in the owner's state (`std::sync::OnceLock` for a value set once)".into(),
+            );
+        }
+        visit::visit_item_use(self, u);
+    }
+
+    fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
+        for f in &s.fields {
+            self.check_ttl(f.ty.span(), &f.ty);
+        }
+        visit::visit_item_struct(self, s);
+    }
+
+    fn visit_expr_await(&mut self, a: &'ast syn::ExprAwait) {
+        if self.in_transition()
+            && let Some(id) = self.rule("sync-transition")
+        {
+            self.hit(
+                a.await_token.span,
+                &id,
+                "sync-transition",
+                "`.await` inside a `transition`: it is a plain `fn`; no waiting, no owner-to-owner call".into(),
+            );
+        }
+        // an awaited `recv()`, `join()` or `wait()` is async, not blocking: scan what it is called on, not the call
+        if let Expr::MethodCall(m) = &*a.base
+            && matches!(m.method.to_string().as_str(), "recv" | "join" | "wait")
+            && m.args.is_empty()
+        {
+            self.visit_expr(&m.receiver);
+            return;
+        }
+        // `timeout(d, rx.recv()).await`: the future is handed to a call that is awaited, so it is async too
+        if let Expr::Call(c) = &*a.base {
+            self.visit_expr(&c.func);
+            for arg in &c.args {
+                match arg {
+                    Expr::MethodCall(m)
+                        if matches!(m.method.to_string().as_str(), "recv" | "join" | "wait")
+                            && m.args.is_empty() =>
+                    {
+                        self.visit_expr(&m.receiver);
+                    }
+                    other => self.visit_expr(other),
+                }
+            }
+            return;
+        }
+        visit::visit_expr_await(self, a);
+    }
+
+    fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
+        if self.in_async()
+            && let Some(id) = self.rule("no-blocking-in-async")
+        {
+            for full in self.aliases.resolve(&segments(&e.path)) {
+                let fs = full.first().map(String::as_str) == Some("std")
+                    && full.get(1).map(String::as_str) == Some("fs");
+                let sql = full.first().map(String::as_str) == Some("rusqlite");
+                if fs || sql {
+                    self.hit(
+                        e.path.span(),
+                        &id,
+                        "no-blocking-in-async",
+                        format!("`{}` blocks in `async` code: take saman's blocking pool, or an owner thread", full.join("::")),
+                    );
+                    break;
+                }
+            }
+        }
+        if let Some(id) = self.rule("no-sqlite-open")
+            && !self.ctx.rel.starts_with(SQLITE_OWNER)
+        {
+            for full in self.aliases.resolve(&segments(&e.path)) {
+                let [first, .., conn, open] = full.as_slice() else {
+                    continue;
+                };
+                if (first == "rusqlite" || first == "urdr")
+                    && conn == "Connection"
+                    && SQLITE_OPENS.contains(&open.as_str())
+                {
+                    self.hit(
+                        e.path.span(),
+                        &id,
+                        "no-sqlite-open",
+                        format!("`{}` opens a SQLite file: every store is opened through urdr (`open_store`, `open_readonly`)", full.join("::")),
+                    );
+                    break;
+                }
+            }
+        }
+        visit::visit_expr_path(self, e);
+    }
+
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let Expr::Path(p) = &*c.func {
+            let segs = segments(&p.path);
+            let last = segs.last().map(String::as_str).unwrap_or_default();
+            let before = segs
+                .len()
+                .checked_sub(2)
+                .and_then(|i| segs.get(i))
+                .map(String::as_str);
+            let span = p.path.span();
+            if self.loops > 0
+                && POLL.contains(&last)
+                && let Some(id) = self.rule("no-poll")
+            {
+                self.hit(
+                    span,
+                    &id,
+                    "no-poll",
+                    format!("`{last}` inside a loop is a poll: wait on the event, or on stund's lease or schedule"),
+                );
+            }
+            if last == "block_on"
+                && self.in_async()
+                && let Some(id) = self.rule("no-blocking-in-async")
+            {
+                self.hit(
+                    span,
+                    &id,
+                    "no-blocking-in-async",
+                    "`block_on` in `async` code blocks the executor".into(),
+                );
+            }
+            if before == Some("Box")
+                && last == "leak"
+                && let Some(id) = self.rule("no-global-state")
+            {
+                self.hit(
+                    span,
+                    &id,
+                    "no-global-state",
+                    "`Box::leak` makes process-wide state: keep it in the owner's state".into(),
+                );
+            }
+            if before == Some("Change")
+                && self.is_bus_change(&segs[..segs.len() - 1])
+                && !self.in_transition()
+                && let Some(id) = self.rule("publish-in-transition")
+            {
+                self.hit(
+                    span,
+                    &id,
+                    "publish-in-transition",
+                    "a `Change` is built only inside the owner's `transition`".into(),
+                );
+            }
+            self.check_raw_graph(span, &segs);
+        }
+        visit::visit_expr_call(self, c);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        let name = m.method.to_string();
+        let blocks = matches!(
+            name.as_str(),
+            "block_on" | "blocking_recv" | "blocking_send" | "blocking_lock" | "recv_timeout"
+        ) || (matches!(name.as_str(), "recv" | "join" | "wait") && m.args.is_empty());
+        if blocks {
+            if self.in_async()
+                && let Some(id) = self.rule("no-blocking-in-async")
+            {
+                self.hit(
+                    m.method.span(),
+                    &id,
+                    "no-blocking-in-async",
+                    format!("`.{name}()` blocks in `async` code: await the async form, or move the work to a blocking pool"),
+                );
+            }
+            if self.in_transition()
+                && let Some(id) = self.rule("sync-transition")
+            {
+                self.hit(
+                    m.method.span(),
+                    &id,
+                    "sync-transition",
+                    format!("`.{name}()` inside a `transition`: no blocking send, receive or wait; no owner-to-owner call"),
+                );
+            }
+        }
+        if name == "leak"
+            && m.args.is_empty()
+            && let Some(id) = self.rule("no-global-state")
+        {
+            self.hit(
+                m.method.span(),
+                &id,
+                "no-global-state",
+                "`.leak()` makes process-wide state: keep it in the owner's state".into(),
+            );
+        }
+        self.check_dynamic_sql(m);
+        visit::visit_expr_method_call(self, m);
+    }
+
+    fn visit_expr_struct(&mut self, s: &'ast syn::ExprStruct) {
+        let last = s
+            .path
+            .segments
+            .last()
+            .map(|x| x.ident.to_string())
+            .unwrap_or_default();
+        let span = s.path.span();
+        if last == "Change"
+            && self.is_bus_change(&segments(&s.path))
+            && !self.in_transition()
+            && let Some(id) = self.rule("publish-in-transition")
+        {
+            self.hit(
+                span,
+                &id,
+                "publish-in-transition",
+                "a `Change` is built only inside the owner's `transition`".into(),
+            );
+        }
+        if last == "EntityNew" {
+            let outside = !self
+                .ctx
+                .raw
+                .writers
+                .iter()
+                .any(|w| stores::under(self.ctx.rel, w));
+            if outside {
+                if let Some(id) = self.rule("raw-graph-write") {
+                    self.hit(
+                        span,
+                        &id,
+                        "raw-graph-write",
+                        "an `EntityNew` is a raw graph write: only the graph's writers make one; use norn's typed writer".into(),
+                    );
+                }
+            } else if let Some(id) = self.rule("one-writer") {
+                let kind = s.fields.iter().find_map(|f| match &f.member {
+                    syn::Member::Named(n) if n == "kind" => first_lit(&f.expr),
+                    _ => None,
+                });
+                let ctx = self.ctx;
+                let rel = ctx.rel;
+                if let Some(kind) = kind
+                    && let Some(store) = ctx.stores.iter().find(|st| st.kinds.contains(&kind))
+                    && !store.writes_in(rel)
+                {
+                    let message = format!(
+                        "a raw graph write of kind `{kind}` outside the writer of store `{}` ({}): call its writer",
+                        store.name,
+                        store.writers.join(", ")
+                    );
+                    self.hit(span, &id, "one-writer", message);
+                }
+            }
+        }
+        visit::visit_expr_struct(self, s);
+    }
+
+    fn visit_lit_str(&mut self, s: &'ast syn::LitStr) {
+        let v = s.value();
+        self.check_framing(s);
+        if let Some(id) = self.rule("one-writer") {
+            for (class, table) in stores::sql_writes(&v) {
+                self.check_write(s.span(), &id, class, &table);
+            }
+        }
+        if let Some(id) = self.rule("one-door") {
+            let ctx = self.ctx;
+            let rel = ctx.rel;
+            // several stores share one file (`work.db`): any of their owners may name it
+            let on_file = |st: &&stores::Store| {
+                st.db
+                    .as_deref()
+                    .is_some_and(|db| v == db || v.ends_with(&format!("/{db}")))
+            };
+            let named = if ctx
+                .stores
+                .iter()
+                .filter(on_file)
+                .any(|st| st.writes_in(rel) || st.migrates_in(rel))
+            {
+                None
+            } else {
+                ctx.stores.iter().find(on_file)
+            };
+            if let Some(st) = named {
+                let message = format!(
+                    "\"{v}\" is the database of store `{}`: only its owner opens it, through eitri ({})",
+                    st.name,
+                    st.writers.join(", ")
+                );
+                self.hit(s.span(), &id, "one-door", message);
+            }
+        }
+    }
+}

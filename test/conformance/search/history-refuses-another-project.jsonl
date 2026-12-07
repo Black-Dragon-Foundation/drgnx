@@ -1,0 +1,17 @@
+{"scenario": "search/history-refuses-another-project", "requires": ["v1"], "doc": "Hrafn §11B with the H1 rule: the MCP history tools answer only for the project the session is pinned to and its worktrees. `commits` and `commit` with a `worktree` of another repository, or a path with .., are refused with the rule; with the project's own worktree they answer."}
+{"do": "root"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.mcp = [\"coordination\", \"search\"]\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q -b main && printf 'one\\n' > a.txt && git add a.txt && git -c user.name=t -c user.email=t@t commit -q -m 'mine alone' && git worktree add -q -b topic $ROOT/wt && mkdir -p $ROOT/other && cd $ROOT/other && git init -q -b main && printf 'two\\n' > b.txt && git add b.txt && git -c user.name=t -c user.email=t@t commit -q -m 'theirs alone'"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "mcp/session", "params": {"agent": "s-other", "cwd": "$ROOT/p", "owner": "$HARNESS_PID"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"sid": "$capture:sid", "socket": "$string"}}}
+{"do": "connect", "conn": "m", "hub": "h", "socket": "path:$SOCKET_DIR/s/$sid/search.sock", "as": "raw"}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "commits", "arguments": {"query": "alone", "worktree": "$ROOT/other"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["worktree: ", "git worktree list"]}}], "isError": true}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "commit", "arguments": {"sha": "HEAD", "worktree": "$ROOT/p/../other"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["worktree: ", "git worktree list"]}}], "isError": true}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "commits", "arguments": {"query": "alone", "worktree": "$ROOT/wt"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["mine alone"]}}], "isError": "$absent"}}, "within_ms": 30000}

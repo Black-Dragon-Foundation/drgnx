@@ -36,7 +36,7 @@ mod sync {
     fn ok(c: draugr::Spec) -> String {
         let name = format!("{} {:?}", c.program.display(), c.args);
         let out = support::run(c);
-        assert!(out.status.success(), "{name}: {}", out.stderr);
+        assert!(out.status.success(), "{name}: {}", out.stderr_text());
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
@@ -125,7 +125,11 @@ mod sync {
                 x as u8
             })
             .collect();
-        sleipnir::fsio::write(repo.join("noise"), &noise).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&repo.join("noise")),
+            AsRef::<[u8]>::as_ref(&noise),
+        )
+        .unwrap();
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-qm", "one"]);
         let commit = git(&repo, &["rev-parse", "HEAD"]);

@@ -93,10 +93,17 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// Re-measured 17,295 when `links` joined every tracker tool, `task_read` took `kind` and `work_status` took its paging
 /// arguments (174 bytes over the old figure); 17,365 when `task_write` named the states accepted, superseded and parked
 /// and a plan task took a status `reason` (user doors, Task 3b: 70 bytes); 17,686 when `my_grants` joined the tracker
-/// set (hub flakes: 321 bytes).
-const BUDGET_BYTES: usize = 17_686;
-/// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823).
-const BUDGET_BYTES_16: usize = 10_047;
+/// set (hub flakes: 321 bytes); 17,810 when `task_read get` read a note by its id, `work_status` named its counts and
+/// `report_edit` took `claim` (work tracking, Tasks 0, 5 and 7: 124 bytes); 17,945 when `task_write`'s link took
+/// `wait` (work tracking, Task 8: 135 bytes); 18,071 when `graph_read` took `op=overlap` (Task 13: 126 bytes); 18,622
+/// when `report_edit` took `tool` (listed as a string) and the sources of `record_decision` and the notes took the
+/// user's words (Tasks 16 and 17: 551 bytes, measured in run wt-w3-mut); 18,900 when `report_test` took `run` and
+/// `plan_write` took `spec` (Wave 5: 187 bytes over; the gate measured 18,809).
+const BUDGET_BYTES: usize = 18_900;
+/// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
+/// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7);
+/// 10,489 when `report_edit` took `tool` and the sources the user's words (Tasks 16 and 17: 318 bytes, measured).
+const BUDGET_BYTES_16: usize = 10_700; // 10,676 measured (10,489 before `report_test` took `run`, Wave 5)
 /// The four job tools (agent system part 1, Task 15) on top of the 18; the whole list stays under 40,000 bytes.
 const BUDGET_JOBS: usize = 6_000;
 /// The three tools the rest of part 1 added for every worker (Task 21): `report_submit`, `plan_read`, `plan_write`.
@@ -106,7 +113,7 @@ const BUDGET_JOBS: usize = 6_000;
 /// a new plan's view file, `path` (182 bytes with its description); 6,868 since every session also gets
 /// `records_read` and `records_write` (norn outside agents, Task 11: 2,420 bytes, their schemas the record methods').; 6,920 since a plan task takes a
 /// status `reason` (user doors, Task 3b: 20 bytes, no description).
-const BUDGET_PART1: usize = 6_950;
+const BUDGET_PART1: usize = 7_200; // 7,085 measured since `plan_write` names its spec (Wave 5)
 /// `extensions_suggest`, which every agent has (the Extensions view: an agent suggests, the user installs).
 const BUDGET_EXTENSIONS: usize = 800;
 /// `huddle_reply`, which every agent has (a huddle's position).
@@ -130,8 +137,19 @@ const _: () = assert!(
 );
 
 /// What a bound outside agent's list adds to every outside agent's (`records::outside_tools`: the plan and record
-/// tools, MP-3).
-const BUDGET_OUTSIDE: usize = 4_900;
+/// tools, MP-3).  6,083 since `queue_read` and `queue_write` joined it (work tracking, Task 9: 1,183 bytes over 4,900);
+/// 7,559 since `lane_read`, `lane_write` and `flake_read` did (Tasks 14 and 15: 1,476 bytes more); 8,069 since the
+/// lifecycles (w5: `queue_write`'s `repo`, `lane_write`'s states and `reason`, 510 bytes more); 17,500 since the
+/// memory and research tools joined it (work tracking, Wave 4: nine write tools and the recall tools; the gate
+/// measured 17,229 bytes, in the line `the outside tools: N bytes`); 21,500 since the loop tools joined it (Wave 5:
+/// `work_next`, `dispatch`, `impl_report`, `review_finding_add`, `review_done` and `ruling_add`; the gate measured
+/// 20,853 bytes).
+const BUDGET_OUTSIDE: usize = 21_500;
+
+/// What the full tier's whole `tools/list` may weigh: the process tier's (at most 40,000) and the debugger's six
+/// (`BUDGET_DEBUG`) and the two record-conflict tools (under 1,000).  Set before its first measurement (Task 36): the
+/// gate prints the figure in the line `the full tier's list: N bytes`.
+const BUDGET_FULL: usize = 46_000;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",
@@ -179,6 +197,19 @@ fn the_tool_list_fits_the_budget() {
         "the outside tools are {outside} bytes, over {BUDGET_OUTSIDE}"
     );
     assert!(bytes + outside <= 40_000, "a bound outside agent's list");
+    // the full tier: the process tier's list, the debugger's six and the two record-conflict tools
+    let full =
+        json!({"tools": listing(norn::tools::outside_tools_for_tier(norn::tools::ToolTier::Full))})
+            .to_string()
+            .len();
+    annall::cli_err(&format!(
+        "the full tier's list: {full} bytes (budget {BUDGET_FULL})"
+    ))
+    .unwrap();
+    assert!(
+        full <= BUDGET_FULL,
+        "the full tier's list is {full} bytes, over {BUDGET_FULL}"
+    );
     let debug = json!({"tools": listing(norn::tools::debug::tools())})
         .to_string()
         .len();
@@ -237,6 +268,7 @@ fn the_tool_list_fits_the_budget() {
     );
     // the 18 alone: what the list weighs without the job tools, part 1's three and extensions_suggest
     let base = bytes16 - jobs - part1 - ext - huddle - comment - procedure - debug;
+    annall::cli_err(&format!("the 18 alone: {base} bytes")).unwrap();
     assert!(
         base <= BUDGET_BYTES_16,
         "tools/list without the tracker, job and part-1 tools is {base} bytes, over {BUDGET_BYTES_16}"

@@ -278,7 +278,7 @@ impl Letters {
         lock(&self.statuses).retain(|(c, _), _| *c != conn);
         lock(&self.watches).retain(|(c, _), w| {
             if *c == conn {
-                crate::soft::done(w.tx.send(Heard::Stop), "tx send");
+                annall::done(w.tx.send(Heard::Stop), "tx send");
             }
             *c != conn
         });
@@ -298,7 +298,7 @@ impl Letters {
                     .iter()
                     .any(|p| p.starts_with(root) || root.starts_with(p))
             {
-                crate::soft::done(w.tx.send(Heard::Changed), "tx send");
+                annall::done(w.tx.send(Heard::Changed), "tx send");
             }
         }
     }
@@ -328,7 +328,7 @@ impl Letters {
         lock(&self.watches).retain(|(c, _), w| {
             let mine = *c == conn && w.view == view;
             if mine {
-                crate::soft::done(w.tx.send(Heard::Stop), "tx send");
+                annall::done(w.tx.send(Heard::Stop), "tx send");
             }
             !mine
         });
@@ -472,7 +472,7 @@ pub fn letters(f: &Front, c: &Caller, p: LettersParams) -> Result<bool, Error> {
                     tx,
                 },
             ) {
-                crate::soft::done(old.tx.send(Heard::Stop), "tx send");
+                annall::done(old.tx.send(Heard::Stop), "tx send");
             }
         }
     }
@@ -541,9 +541,9 @@ pub(crate) fn git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
     if dot.is_dir() {
         return Some((dot.clone(), dot));
     }
-    let text = crate::fsio::read_to_string(&dot).ok()?;
+    let text = eitri::fs::read_to_string(&dot).ok()?;
     let gitdir = root.join(text.strip_prefix("gitdir:")?.trim());
-    let common = crate::fsio::read_to_string(gitdir.join("commondir"))
+    let common = eitri::fs::read_to_string(gitdir.join("commondir"))
         .map(|c| gitdir.join(c.trim()))
         .unwrap_or_else(|_| gitdir.clone());
     Some((gitdir, common))
@@ -577,7 +577,7 @@ pub(crate) fn watch_repo(
             };
             if let Some(held) = held {
                 for p in ev.paths.iter().filter(|p| is_lock(p)) {
-                    crate::soft::done(tx.send(Heard::Lock(p.clone(), held)), "tx send");
+                    annall::done(tx.send(Heard::Lock(p.clone(), held)), "tx send");
                 }
             }
             let locks = !ev.paths.is_empty() && ev.paths.iter().all(is_lock);
@@ -585,15 +585,15 @@ pub(crate) fn watch_repo(
                 return;
             }
         }
-        crate::soft::done(tx.send(Heard::Changed), "tx send");
+        annall::done(tx.send(Heard::Changed), "tx send");
     })
     .ok();
     if let (Some(w), Some((gitdir, common))) = (watcher.as_mut(), git_dirs(root)) {
-        crate::soft::done(w.watch(&gitdir, RecursiveMode::NonRecursive), "git");
+        annall::done(w.watch(&gitdir, RecursiveMode::NonRecursive), "git");
         if common != gitdir {
-            crate::soft::done(w.watch(&common, RecursiveMode::NonRecursive), "git");
+            annall::done(w.watch(&common, RecursiveMode::NonRecursive), "git");
         }
-        crate::soft::done(
+        annall::done(
             w.watch(&common.join("refs"), RecursiveMode::Recursive),
             "git",
         );

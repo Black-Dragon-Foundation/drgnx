@@ -19,8 +19,9 @@ with drgnx, and nothing is downloaded by a build script.
   `zig build --system <deps> -Doptimize=ReleaseFast -Dcpu=baseline -Dtarget=<the Cargo target>` with a fresh, empty
   `ZIG_GLOBAL_CACHE_DIR` (a non-empty cache can crash Zig 0.17, and an empty one proves nothing else was used). It then
   links `libghostty-vt.a`. The build takes a few minutes on first use and is cached in the target directory.
-- **Zig:** a `zig` 0.17.x on PATH (or `ZIG`). `install.sh` and `drgnx update` fetch a pinned, checksummed one when there is
-  none (see [the runtime](runtime.md#zig)); a missing or other Zig stops the build with a message naming 0.17.x.
+- **Zig:** a `zig` 0.17.x on PATH (or `ZIG`); nothing installs it for you. CI's images get the same pinned Zig from
+  `test/container/zig.sh` (see [the runtime](runtime.md#zig)); a missing or other Zig stops the build with a message
+  naming 0.17.x.
 - **Your own library:** `GHOSTTY_VT_LIB=<dir holding libghostty-vt.a>` links that instead and runs no Zig. At run time
   `ghostty_vt_check()` compares the library's `ghostty_build_info` with the pin.
 - **Features:** `ghostty` (default) builds and links the engine; with it off the crate is empty, which is how a target
@@ -472,7 +473,7 @@ image) is drawn by the next Emacs pixel for pixel as before, the cursor's row as
   only your patterns (`drgnx-term-link`, `(REGEXP TARGET)`), over the text that changed and only when you set some.
   Without Sjá, `drgnx-term--match-links` gives the same props to text with no OSC 8 link that your patterns or, with
   `drgnx-term-link-url`, a plain URL matches, per patched row.
-- **Rows held in Sjá** (a Nidhogg with `nidhogg-view-rows`; `docs/develop/core.md`, "rows held in Sjá"): `term/open`
+- **Rows held in Sjá** (a Nidhogg with `nidhogg-view-rows`): `term/open`
   and `term/attach` carry `rows_in_sja`, the patches come to Sjá on the raw `view-model` line, and the buffer draws
   Sjá's edits (`drgnx-term--attach-view`). Per property the draw puts, an image slice gets its display
   (`drgnx-term--sja-image`); per stop, a wide cell its fit (`drgnx-term--sja-stop`, the cell guard's memo); after a

@@ -1009,7 +1009,7 @@ fn sudo(args: &[&str]) -> villa::Result<()> {
         Err(villa::Error::invalid(format!(
             "{} failed: {}",
             args.join(" "),
-            tail(&out.stderr)
+            tail(&out.stderr_text())
         )))
     }
 }
@@ -1090,7 +1090,7 @@ fn setup(fx: &mut Fixture, row: &Row, control: bool) -> villa::Result<Prepared> 
                 if !out.status.success() {
                     return Err(villa::Error::invalid(format!(
                         "fake-bwrap: mktemp failed: {}",
-                        tail(&out.stderr)
+                        tail(&out.stderr_text())
                     )));
                 }
                 let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());

@@ -13,7 +13,6 @@ pub const JOB_OWNED: &[&str] = &[
     "TMPDIR",
     "PATH",
     "LANG",
-    "CARGO_HOME",
     super::memwatch::MARKER,
 ];
 
@@ -70,12 +69,9 @@ pub fn installed(root: &Path) -> Vec<String> {
 }
 
 /// The record of `mise env --json`'s ENV, run with BASE_PATH as its `PATH`: the `PATH` folders mise put before
-/// BASE_PATH, and every other variable but mise's own and the job's (EXTRA, the install's own homes, come last).
-pub fn record(
-    env: &serde_json::Map<String, serde_json::Value>,
-    base_path: &str,
-    extra: &[(String, String)],
-) -> Record {
+/// BASE_PATH, and every other variable but mise's own and the job's. A tool's own homes are whatever `mise env` reports
+/// for its pin, for any language.
+pub fn record(env: &serde_json::Map<String, serde_json::Value>, base_path: &str) -> Record {
     let base: Vec<&str> = base_path.split(':').collect();
     let path = env
         .get("PATH")
@@ -92,11 +88,6 @@ pub fn record(
         .filter(|(k, _)| !k.starts_with("MISE_") && !JOB_OWNED.contains(&k.as_str()))
         .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
         .collect();
-    for (k, v) in extra {
-        if !vars.iter().any(|(x, _)| x == k) {
-            vars.push((k.clone(), v.clone()));
-        }
-    }
     vars.sort();
     Record { path, env: vars }
 }
@@ -132,7 +123,7 @@ pub fn records_for(root: &Path, features: &[String]) -> villa::Result<Vec<Record
         .filter_map(|f| f.strip_prefix("tool:"))
         .map(|pin| {
             let file = env_dir(root).join(format!("{pin}.json"));
-            crate::fsio::read(&file)
+            eitri::read_file(std::path::Path::new(&file), eitri::SMALL_FILE)
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .ok_or_else(|| {
@@ -164,13 +155,11 @@ pub struct Outcome {
 const MISE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// PINS installed by MISE into ROOT, each recorded (`mise install`, then `mise env --json`), with BASE_PATH as their
-/// `PATH`. mise's data, cache, state and config, and Rust's homes, are all under ROOT; HOME stays the account's.
+/// `PATH`. mise's data, cache, state and config are under ROOT, and so is the HOME mise runs with (`tools/home`): a
+/// tool that keeps its own home in `$HOME` (`~/.name`) keeps it there, for any language, and nothing lands in the
+/// account's own home. What a tool exports comes back through `mise env`.
 pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Vec<Outcome> {
     let tools = root.join("tools");
-    let homes = vec![(
-        "RUSTUP_HOME".to_string(),
-        tools.join("rustup").display().to_string(),
-    )];
     let vars: Vec<(String, String)> = [
         ("MISE_DATA_DIR", tools.join("mise")),
         ("MISE_STATE_DIR", tools.join("mise-state")),
@@ -181,13 +170,10 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
         ),
         ("MISE_CACHE_DIR", root.join("cache").join("mise")),
         ("MISE_CEILING_PATHS", root.to_path_buf()),
-        ("MISE_RUSTUP_HOME", tools.join("rustup")),
-        ("MISE_CARGO_HOME", tools.join("cargo")),
-        ("CARGO_HOME", tools.join("cargo")),
+        (stig::HOME_VAR, tools.join("home")),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.display().to_string()))
-    .chain(homes.iter().cloned())
     .chain([
         ("MISE_YES".to_string(), "1".to_string()),
         ("PATH".to_string(), base_path.to_string()),
@@ -202,7 +188,7 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
         let spec = draugr::Spec {
             program: mise.to_path_buf(),
             args: args.iter().map(std::ffi::OsString::from).collect(),
-            env: draugr::env::build(&[stig::HOME_VAR, "USER", "LOGNAME", "LANG"], &[], &set),
+            env: draugr::env::build(&["USER", "LOGNAME", "LANG"], &[], &set),
             cwd: Some(root.to_path_buf()),
             stdin_null: true,
             pass_fds: vec![],
@@ -212,7 +198,7 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
-            let err = &out.stderr;
+            let err = out.stderr_text();
             let last = err
                 .lines()
                 .rev()
@@ -231,15 +217,20 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
         .map(|pin| {
             let failed = (|| -> Result<(), String> {
                 parse_pin(pin).ok_or_else(|| format!("{pin:?} is not NAME@VERSION"))?;
-                std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                for d in [&dir, &tools.join("home")] {
+                    std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+                }
                 run(&["install", pin])?;
                 let out = run(&["env", "--json", pin])?;
                 let env: serde_json::Map<String, serde_json::Value> =
                     serde_json::from_str(&out).map_err(|e| format!("mise env: {e}"))?;
-                let rec = record(&env, base_path, &homes);
+                let rec = record(&env, base_path);
                 let file = dir.join(format!("{pin}.json"));
-                crate::fsio::write(&file, serde_json::to_vec(&rec).expect("record"))
-                    .map_err(|e| format!("{}: {e}", file.display()))
+                eitri::replace_file(
+                    std::path::Path::new(&file),
+                    AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).expect("record")),
+                )
+                .map_err(|e| format!("{}: {e}", file.display()))
             })()
             .err();
             Outcome {
@@ -288,13 +279,9 @@ mod tests {
             "RUSTUP_TOOLCHAIN": "1.95",
             "MISE_SHELL": "zsh",
             "HOME": "/Users/x",
-            "CARGO_HOME": "/r/tools/cargo"
+            "CARGO_HOME": "/r/tools/home/.cargo"
         });
-        let rec = record(
-            env.as_object().unwrap(),
-            "/opt/homebrew/bin:/usr/bin:/bin",
-            &[("RUSTUP_HOME".into(), "/r/tools/rustup".into())],
-        );
+        let rec = record(env.as_object().unwrap(), "/opt/homebrew/bin:/usr/bin:/bin");
         assert_eq!(
             rec.path,
             ["/r/tools/cargo/bin", "/r/tools/mise/installs/rust/1.95/bin"]
@@ -302,8 +289,33 @@ mod tests {
         assert_eq!(
             rec.env,
             [
-                ("RUSTUP_HOME".to_string(), "/r/tools/rustup".to_string()),
+                ("CARGO_HOME".to_string(), "/r/tools/home/.cargo".to_string()),
                 ("RUSTUP_TOOLCHAIN".to_string(), "1.95".to_string())
+            ]
+        );
+    }
+
+    /// [D] (Task B4) No language is special: a Go pin's record carries `GOPATH` and `GOROOT` from `mise env` with no
+    /// code that knows Go, and no tool's variable is the job's own but the sandbox's own five.
+    #[test]
+    fn a_go_pin_record_carries_gopath_from_mise_env() {
+        let env = serde_json::json!({
+            "PATH": "/r/tools/mise/installs/go/1.24/bin:/usr/bin:/bin",
+            "GOPATH": "/r/tools/home/go",
+            "GOROOT": "/r/tools/mise/installs/go/1.24",
+            "MISE_SHELL": "zsh",
+            "TMPDIR": "/evil"
+        });
+        let rec = record(env.as_object().unwrap(), "/usr/bin:/bin");
+        assert_eq!(rec.path, ["/r/tools/mise/installs/go/1.24/bin"]);
+        assert_eq!(
+            rec.env,
+            [
+                ("GOPATH".to_string(), "/r/tools/home/go".to_string()),
+                (
+                    "GOROOT".to_string(),
+                    "/r/tools/mise/installs/go/1.24".to_string()
+                )
             ]
         );
     }
@@ -347,9 +359,9 @@ mod tests {
             path: vec!["/x/bin".into()],
             env: vec![],
         };
-        crate::fsio::write(
-            env_dir(root.path()).join("rust@1.95.json"),
-            serde_json::to_vec(&rec).unwrap(),
+        eitri::replace_file(
+            std::path::Path::new(&env_dir(root.path()).join("rust@1.95.json")),
+            AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
         )
         .unwrap();
         let f = ["xcode-clt", "tool:rust@1.95"].map(String::from);
@@ -440,7 +452,7 @@ mod tests {
             .unwrap();
         let profile = gleipnir::sbpl::profile(&valid, &mac).unwrap();
         let sb = dir.join("job.sb");
-        crate::fsio::write(&sb, profile).unwrap();
+        eitri::replace_file(std::path::Path::new(&sb), AsRef::<[u8]>::as_ref(&profile)).unwrap();
         // a command inside the job's profile, with exactly the job's environment, in its working directory
         let in_job = |args: &[&str]| {
             let mut a: Vec<std::ffi::OsString> = vec!["-f".into(), sb.clone().into()];
@@ -465,19 +477,27 @@ mod tests {
             .unwrap()
         };
         let run = in_job(&["cargo", "--version"]);
-        let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), run.stderr);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            run.stderr_text()
+        );
         assert!(run.status.success(), "{said}");
         assert!(said.starts_with(&format!("cargo {ver}")), "{said}");
 
         // a configure asks brew where a package is: brew runs in the job, read-only (mise is installed, from Homebrew)
         let brew = in_job(&["brew", "--prefix", "--installed", "mise"]);
-        let said = format!("{}{}", String::from_utf8_lossy(&brew.stdout), brew.stderr);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&brew.stdout),
+            brew.stderr_text()
+        );
         assert!(brew.status.success(), "{said}");
         assert!(said.trim().ends_with("/opt/mise"), "{said}");
 
         // what needs the network or writes Homebrew fails loudly, naming the shim
         let install = in_job(&["brew", "install", "gmp"]);
-        let said = install.stderr;
+        let said = install.stderr_text();
         assert!(
             !install.status.success() && said.contains("brew shim"),
             "{said}"
@@ -486,7 +506,11 @@ mod tests {
         // the account's real home is out of reach: listing it fails (read only; nothing is written there)
         let real_home = std::env::var(stig::HOME_VAR).expect("the home variable");
         let ls = in_job(&["/bin/ls", &real_home]);
-        let said = format!("{}{}", String::from_utf8_lossy(&ls.stdout), ls.stderr);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&ls.stdout),
+            ls.stderr_text()
+        );
         assert!(
             !ls.status.success() && said.contains("Operation not permitted"),
             "{said}"
@@ -499,7 +523,7 @@ mod tests {
             let o = in_job(&["/bin/sh", "-c", script]);
             (
                 o.status.success(),
-                format!("{}{}", String::from_utf8_lossy(&o.stdout), o.stderr),
+                format!("{}{}", String::from_utf8_lossy(&o.stdout), o.stderr_text()),
             )
         };
         // from `/`, which nobody writes: this row's root is in the account's per-user folder, which a build writes, so
@@ -533,7 +557,7 @@ mod tests {
         )));
     }
 
-    /// [D] The install: mise runs in the root with its folders and Rust's homes there, and each pin is recorded; a
+    /// [D] The install: mise runs in the root with its folders and its HOME there, and each pin is recorded; a
     /// failing pin is named with mise's last line and leaves no record (a fake `mise`, on Linux).
     #[cfg(unix)]
     #[test]
@@ -546,7 +570,7 @@ mod tests {
         hlaup::write(
             &mise,
             "#!/bin/sh\n\
-             echo \"$PWD|$MISE_DATA_DIR|$CARGO_HOME|$RUSTUP_HOME|$*\" >> \"$MISE_DATA_DIR.log\"\n\
+             echo \"$PWD|$MISE_DATA_DIR|$HOME|${CARGO_HOME-unset}${RUSTUP_HOME-unset}${MISE_CARGO_HOME-unset}|$*\" >> \"$MISE_DATA_DIR.log\"\n\
              case \"$1 $2\" in\n\
              'install bad@1') echo 'downloading'; echo 'no such version' >&2; exit 1;;\n\
              'env --json') printf '{\"PATH\":\"%s/installs/x/bin:%s\",\"X_HOME\":\"1\"}' \"$MISE_DATA_DIR\" \"$PATH\";;\n\
@@ -588,20 +612,21 @@ mod tests {
             rec.path,
             [format!("{}/installs/x/bin", tools.join("mise").display())]
         );
-        assert!(rec.env.contains(&(
-            "RUSTUP_HOME".into(),
-            tools.join("rustup").display().to_string()
-        )));
-        let log = crate::fsio::read_to_string(tools.join("mise.log")).unwrap();
+        assert_eq!(rec.env, [("X_HOME".to_string(), "1".to_string())]);
+        // mise's own folders and its HOME are under the root, and no language's variable is set by name
+        let log = eitri::read_string(
+            std::path::Path::new(&tools.join("mise.log")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         let first = log.lines().next().unwrap();
         assert_eq!(
             first,
             format!(
-                "{}|{}|{}|{}|install rust@1.95",
+                "{}|{}|{}|unsetunsetunset|install rust@1.95",
                 root.as_path().display(),
                 tools.join("mise").display(),
-                tools.join("cargo").display(),
-                tools.join("rustup").display()
+                tools.join("home").display(),
             )
         );
     }

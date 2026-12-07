@@ -1,0 +1,5 @@
+{"scenario": "jobs/green-needs-a-tree", "requires": ["v1"], "doc": "jobs/green with neither a worktree nor a commit is refused with invalid-params."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/green", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 5000}

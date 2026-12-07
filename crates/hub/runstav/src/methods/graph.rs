@@ -62,7 +62,7 @@ pub struct SourceRef {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct ParsedEntity {
     pub id: ParsedId,
-    /// spec, plan, task, step, ruling, todo, file, commit or branch; option from a repository's `.drgnx/settings.el`.
+    /// spec, plan, task, step, ruling, todo, file, commit or branch; option from a repository's `.drgnx/settings.toml`.
     pub kind: Bounded<String, 32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<Text>,
@@ -82,7 +82,7 @@ pub enum LinkOrigin {
 }
 
 /// One link a source holds, by the ids of its ends.  `kind` is a link kind of storage §5.4 (`on-branch` is read as
-/// `on_branch`); `ledger-of` (a ledger's plan) is kept as `relates` with `data.was`, as the migration keeps it.
+/// `on_branch`); `ledger-of` (a ledger's plan) is kept as `relates` with `data.was`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct ParsedLink {
     pub src: ParsedId,
@@ -274,7 +274,7 @@ pub struct EntityAnswer {
     pub entity: Value,
     /// The authors: `{created: {tx, actor, class, at}, updated: {…}}`.
     pub by: Value,
-    /// An as-of read of a version the migration synthesized (its time is the migration's).
+    /// An as-of read of a version whose tx was synthesized (its time is only approximate).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approximate: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -722,9 +722,12 @@ pub struct CompactAnswer {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct SettingsSet {
-    /// "Only I close my tasks" (`setting:only-user-closes`).
+    /// "Only I close my tasks" (the hub setting `work.only-user-closes`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_user_closes: Option<bool>,
+    /// The project's folder: set the value for that project only (its project-local settings file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -747,7 +750,7 @@ pub struct PrivacyParams {
     /// Read `personal-notes-allow.json` and `personal-notes-deny.json` again now and apply the change.
     pub reload: bool,
     /// Delete these copies, as an earlier answer's `backups_holding` named them, after the user confirmed: only the
-    /// backups, `work.db.schema5` and the set-aside `work.db.schema7-*` count; exports are never deleted.
+    /// backups count; exports are never deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_copies: Option<Bounded<Vec<String>, 1000>>,
 }
@@ -989,7 +992,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "graph/settings", GraphSettings(SettingsParams) -> Settings,
             classes: [User], writes: true,
-            doc: "the store's settings (only_user_closes: only I close my tasks), written in a user-class tx only",
+            doc: "the hub's work setting (only_user_closes: only I close my tasks, `work.only-user-closes`), set for the user or for one project (set.project), the user's connection only",
             check: check_settings,
         ),
         method!(

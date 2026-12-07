@@ -13,7 +13,7 @@
 use crate::cache::QuantRow;
 use crate::store::{CodeStore, KeyKind, StoreError};
 use crate::tree::View;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use std::io;
 use std::path::Path;
@@ -42,6 +42,17 @@ create table vec(
   vec blob not null,
   scale real not null,
   primary key(kind, key)
+) without rowid;
+";
+
+/// The history table, made only by a pack exported with `--history` (a commit message can name people and machines):
+/// which commit each of the pack's history vectors is of. Commits are named by sha; no message, path or text.
+const HISTORY_SCHEMA: &str = "
+create table history(
+  sha text not null,
+  kind integer not null,
+  key blob not null,
+  primary key(sha, kind, key)
 ) without rowid;
 ";
 
@@ -95,6 +106,43 @@ impl PackReader {
                 <[u8; 32]>::try_from(k?.as_slice())
                     .map_err(|_| refuse("a key that is not 32 bytes"))?,
             );
+        }
+        Ok(out)
+    }
+
+    /// The history rows (a commit's sha and one vector key of it); none in a pack exported without `--history`.
+    pub fn history_rows(&self) -> Result<Vec<(String, KeyKind, [u8; 32])>, StoreError> {
+        let c = self.conn();
+        let has: i64 = c.query_row(
+            "select count(*) from sqlite_master where type = 'table' and name = 'history'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has == 0 {
+            return Ok(Vec::new());
+        }
+        let mut st = c.prepare("select sha, kind, key from history order by sha, kind, key")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (sha, kind, key) = row?;
+            let kind = match kind {
+                0 => KeyKind::Chunk,
+                1 => KeyKind::Path,
+                _ => return Err(refuse("a history row of a kind that is not 0 or 1")),
+            };
+            out.push((
+                sha,
+                kind,
+                <[u8; 32]>::try_from(key.as_slice())
+                    .map_err(|_| refuse("a key that is not 32 bytes"))?,
+            ));
         }
         Ok(out)
     }
@@ -155,7 +203,7 @@ pub async fn export_keys(
                     concat!(
                         "select distinct c.key from chunk c cross join ",
                         crate::query::seen_through!("c", "?1"),
-                        " where c.embed = 1 and f.blob = c.blob"
+                        " where c.embed = 1"
                     ),
                     &[&v.tree()],
                 )?,
@@ -176,6 +224,22 @@ pub fn write_pack(
     header: &PackHeader,
     rows: impl Iterator<Item = (KeyKind, QuantRow)>,
 ) -> Result<[u8; 32], StoreError> {
+    write_pack_with_history(out, header, rows, &[])
+}
+
+/// [`write_pack`] with HISTORY's rows too (a commit's sha, the kind and key of a vector it uses); no rows, no table.
+pub fn write_pack_with_history(
+    out: &Path,
+    header: &PackHeader,
+    rows: impl Iterator<Item = (KeyKind, QuantRow)>,
+    history: &[(String, KeyKind, [u8; 32])],
+) -> Result<[u8; 32], StoreError> {
+    let mut history: Vec<(String, i64, [u8; 32])> = history
+        .iter()
+        .map(|(s, k, key)| (s.clone(), k.as_i64(), *key))
+        .collect();
+    history.sort();
+    history.dedup();
     let mut rows: Vec<(i64, QuantRow)> = rows.map(|(k, r)| (k.as_i64(), r)).collect();
     rows.sort_by_key(|a| (a.0, a.1.key));
     rows.dedup_by(|a, b| a.0 == b.0 && a.1.key == b.1.key);
@@ -188,11 +252,18 @@ pub fn write_pack(
         return Err(StoreError::Io(io::ErrorKind::AlreadyExists.into()));
     }
     {
-        let mut c = Connection::open(out)?;
-        c.query_row("pragma journal_mode = off", [], |_| Ok(()))?;
-        c.execute_batch("pragma synchronous = off")?;
+        let mut c = urdr::open_scratch(out)?;
         c.execute_batch(SCHEMA)?;
+        if !history.is_empty() {
+            c.execute_batch(HISTORY_SCHEMA)?;
+        }
         let tx = c.transaction()?;
+        if !history.is_empty() {
+            let mut put = tx.prepare("insert into history(sha, kind, key) values (?1, ?2, ?3)")?;
+            for (sha, kind, key) in &history {
+                put.execute(params![sha, kind, key.as_slice()])?;
+            }
+        }
         {
             let mut put = tx.prepare("insert into meta(key, value) values (?1, ?2)")?;
             let mut meta = vec![
@@ -239,14 +310,14 @@ pub fn read_pack(path: &Path) -> Result<(PackHeader, PackReader), StoreError> {
     if !path.is_file() {
         return Err(refuse(format!("{}: no such file", path.display())));
     }
-    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let c = urdr::open_readonly(path)?;
     let not_a_pack = |e: StoreError| refuse(format!("{}: not a vector pack ({e})", path.display()));
     let tables = names(
         &c,
         "select name from sqlite_master where type = 'table' and name not like 'sqlite_%'",
     )
     .map_err(not_a_pack)?;
-    if tables != ["meta", "vec"] {
+    if tables != ["meta", "vec"] && tables != ["history", "meta", "vec"] {
         return Err(refuse(format!(
             "{}: not a vector pack (its tables are {tables:?})",
             path.display()
@@ -261,10 +332,14 @@ pub fn read_pack(path: &Path) -> Result<(PackHeader, PackReader), StoreError> {
             "a pack has no views or triggers ({other:?})"
         )));
     }
-    for (table, want) in [
+    let mut checked = vec![
         ("meta", &["key", "value"][..]),
         ("vec", &["bits", "key", "kind", "scale", "vec"][..]),
-    ] {
+    ];
+    if tables.iter().any(|t| t == "history") {
+        checked.push(("history", &["key", "kind", "sha"][..]));
+    }
+    for (table, want) in checked {
         let got = names(
             &c,
             &format!("select name from pragma_table_info('{table}')"),

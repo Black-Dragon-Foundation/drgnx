@@ -14,14 +14,14 @@ pub mod prelude {
     pub use super::exports::drgnx::agent_tools::{ability, hook};
 }
 
-/// The answer of a fixture that has no abilities (the world has both interfaces).
-pub fn no_ability(tool: &str) -> Result<String, String> {
-    Err(format!("no ability {tool}"))
+/// The refusal of a fixture that has no abilities (the world has both interfaces): the error text of its `call`.
+pub fn no_ability(tool: &str) -> String {
+    format!("no ability {tool}")
 }
 
-/// The answer of a fixture that has no hook.
-pub fn no_hook() -> Result<prelude::Verdict, String> {
-    Ok(prelude::Verdict::Allow)
+/// The verdict of a fixture that has no hook: its `run` answers `Ok` of it.
+pub fn no_hook() -> prelude::Verdict {
+    prelude::Verdict::Allow
 }
 
 /// An argument of a call, from the JSON the host passed.

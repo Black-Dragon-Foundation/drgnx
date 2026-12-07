@@ -17,7 +17,7 @@
 use super::memwatch::{self, MARKER};
 use crate::linux::disk;
 use crate::linux::jobexec::{HelperSpec, JobExec, KILL_REASON, read_kill_reason};
-use crate::linux::parse::{self, RowVerdict};
+use crate::linux::parse;
 use crate::linux::probe::Probe;
 use crate::linux::result::{ResultJson, RowResult};
 use forseti::Verdict;
@@ -123,7 +123,7 @@ fn run_unchecked(dir: &Path, spec: &JobExec, refused: Option<String>) -> (Result
         ..Seen::default()
     };
     if seen.setup.is_none() {
-        let log = crate::fsio::append(&spec.log, true);
+        let log = eitri::open_append(std::path::Path::new(&spec.log), Some(0o644));
         match log {
             Err(e) => seen.setup = Some(format!("the log {}: {e}", spec.log.display())),
             Ok(log) => {
@@ -187,7 +187,7 @@ fn run_unchecked(dir: &Path, spec: &JobExec, refused: Option<String>) -> (Result
     let stop = seen.timed_out || seen.stopped;
     let result = judge(dir, spec, &seen, mono_s() - t0);
     if let Err(e) = result.write(dir) {
-        crate::eline!("sleipnir job-exec: result.json: {e}");
+        annall::eline!("sleipnir job-exec: result.json: {e}");
     }
     (result, stop)
 }
@@ -207,7 +207,7 @@ fn copy_into(mut r: std::io::PipeReader, mut log: fs::File) -> std::sync::mpsc::
         saman::delivered(tx.send(()), "the log copy's end");
     });
     if let Err(e) = started {
-        crate::eline!("sleipnir job-exec: the log copy: {e}");
+        annall::eline!("sleipnir job-exec: the log copy: {e}");
     }
     rx
 }
@@ -232,7 +232,7 @@ impl Awake {
     /// Stops it: its group is killed at once, and it is reaped.
     fn end(mut self) {
         if let Err(e) = self.pool.block_on(self.child.wait_deadline(Duration::ZERO)) {
-            crate::eline!("sleipnir job-exec: stopping caffeinate: {e}");
+            annall::eline!("sleipnir job-exec: stopping caffeinate: {e}");
         }
     }
 }
@@ -248,8 +248,11 @@ fn watch(
     // SAFETY: getpid has no failure
     let me = unsafe { libc::getpid() };
     // what the disk watch counts this job's growth from
-    if let Err(e) = crate::fsio::write(dir.join(disk::DISK_START), disk::size(dir).to_string()) {
-        crate::eline!("sleipnir job-exec: the disk start record: {e}");
+    if let Err(e) = eitri::replace_file(
+        std::path::Path::new(&dir.join(disk::DISK_START)),
+        AsRef::<[u8]>::as_ref(&disk::size(dir).to_string()),
+    ) {
+        annall::eline!("sleipnir job-exec: the disk start record: {e}");
     }
     let started = draugr::spawn_std(&job, &opts);
     // our ends of the log's pipe closed: only the job holds them now
@@ -348,7 +351,7 @@ fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
             tracing::debug!(error = %e, "reading the job's log");
         }
     }
-    let parsed = parse::parse(spec.parser, &log);
+    let parsed = parse::parse(&spec.parser, &log);
     let reason = read_kill_reason(dir);
     let evicted = reason.as_deref() == Some(crate::linux::jobexec::EVICTED);
     let ev = ExitEvidence {
@@ -378,7 +381,7 @@ fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
         _ => None,
     };
     if let Some(why) = &seen.setup {
-        crate::eline!("sleipnir job-exec: {why}");
+        annall::eline!("sleipnir job-exec: {why}");
     }
     // the children's CPU and peak memory (ru_maxrss: bytes on macOS, KiB on Linux)
     // SAFETY: a valid rusage to fill
@@ -395,28 +398,24 @@ fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
         verdict,
         infra,
         counts: parsed.counts,
-        failing: parsed
-            .rows
-            .iter()
-            .filter(|(_, v)| matches!(v, RowVerdict::Fail | RowVerdict::Crash))
-            .map(|(n, _)| n.clone())
-            .collect(),
+        failing: parsed.failing(),
         rows: parsed
             .rows
             .iter()
-            .map(|(name, v)| RowResult {
-                name: name.clone(),
-                verdict: *v,
-                attempt: spec.attempt,
-                machine: spec.machine.clone(),
-            })
+            .map(|r| RowResult::of(r, spec.attempt, &spec.machine))
             .collect(),
         machine: spec.machine.clone(),
         grant: spec.grant,
         wall_s,
         cpu_s: tv(ru.ru_utime) + tv(ru.ru_stime),
         mem_peak_mib: peak_bytes / (1024 * 1024),
+        // getrusage counts 512-byte blocks the job's processes read and wrote (no per-job io.stat here)
+        io_mib: (u64::try_from(ru.ru_inblock).unwrap_or(0)
+            + u64::try_from(ru.ru_oublock).unwrap_or(0))
+        .saturating_mul(512)
+        .div_ceil(1024 * 1024),
         mem_overshoot_mib: Some(seen.peak.saturating_sub(spec.grant.mem_cap_mib << 20) >> 20),
+        peaks: vec![],
         disturbed,
         log: spec.log.display().to_string(),
     }
@@ -440,6 +439,8 @@ mod tests {
             cwd: Some(dir.to_path_buf()),
             log: dir.join("log"),
             state_logs: vec![],
+            overlay: None,
+            report: None,
             keyed: false,
             parser: Parser::Exit,
             expect: Expect::default(),
@@ -451,6 +452,7 @@ mod tests {
             timeout_s: 600,
             stall_s: None,
             silent_s: None,
+            unit_from_argv: None,
             helper: None,
         }
     }
@@ -557,7 +559,11 @@ mod tests {
         let (r, stop) = run_unchecked(d.path(), &s, None);
         assert_eq!(r.verdict, Verdict::Pass);
         assert!(!stop);
-        let log = crate::fsio::read_to_string(d.path().join("log")).unwrap();
+        let log = eitri::read_string(
+            std::path::Path::new(&d.path().join("log")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert!(
             log.contains("out") && log.contains("err") && log.contains("home=unset"),
             "{log}"
@@ -572,7 +578,11 @@ mod tests {
     #[test]
     fn the_job_writes_a_pipe_that_job_exec_copies_into_the_log() {
         let d = tempfile::tempdir().unwrap();
-        crate::fsio::write(d.path().join("in.txt"), "from a file\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.path().join("in.txt")),
+            "from a file\n".as_bytes(),
+        )
+        .unwrap();
         let s = spec(
             d.path(),
             &[
@@ -582,7 +592,11 @@ mod tests {
             ],
         );
         let (r, _) = run_unchecked(d.path(), &s, None);
-        let log = crate::fsio::read_to_string(d.path().join("log")).unwrap();
+        let log = eitri::read_string(
+            std::path::Path::new(&d.path().join("log")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert_eq!(r.verdict, Verdict::Pass, "{log}");
         assert_eq!(log, "piped\nfrom a file\nlast\n");
     }
@@ -598,7 +612,11 @@ mod tests {
         let (r, stop) = run_unchecked(d.path(), &s, None);
         assert_eq!(r.verdict, Verdict::Pass, "{r:?}");
         assert!(!stop);
-        let pid = crate::fsio::read_to_string(d.path().join("left")).unwrap();
+        let pid = eitri::read_string(
+            std::path::Path::new(&d.path().join("left")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         // gone, or a zombie its new parent hasn't reaped yet: either way not running
         let ps = crate::linux::run::limited(
             Path::new("ps"),
@@ -641,11 +659,8 @@ mod tests {
     #[test]
     fn a_job_below_the_disk_floor_is_stopped() {
         let root = tempfile::tempdir().unwrap();
-        crate::fsio::write(
-            root.path().join(crate::linux::probe::TEST_MACHINE),
-            r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
-                "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#,
-        )
+        eitri::replace_file(std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)), AsRef::<[u8]>::as_ref(&r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+                "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#))
         .unwrap();
         let dir = root.path().join("jobs").join("m1.1");
         fs::create_dir_all(&dir).unwrap();

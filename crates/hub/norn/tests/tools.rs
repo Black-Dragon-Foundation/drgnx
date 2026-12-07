@@ -31,7 +31,7 @@ impl Hub for CountingHub {
     }
 }
 
-/// A schema-6 `work.db` in a temporary directory, the tools' `Coord` on it, and its clock.
+/// A `work.db` in a temporary directory, the tools' `Coord` on it, and its clock.
 struct World {
     dir: tempfile::TempDir,
     file: PathBuf,
@@ -45,14 +45,7 @@ impl World {
     fn new(setup: &[&str]) -> World {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("work.db");
-        {
-            let c = Connection::open(&file).unwrap();
-            c.execute_batch(&crate::read_file(fixtures().join("work-db-6.sql")))
-                .unwrap();
-            for sql in setup {
-                c.execute_batch(sql).unwrap();
-            }
-        }
+        crate::seeded_work_db(&file, setup);
         let db = CoordDb::spawn(&file);
         let hub = Arc::new(CountingHub::default());
         let time = Arc::new(AtomicU64::new(1_000.5f64.to_bits()));
@@ -104,7 +97,7 @@ impl World {
             "select (select count(*) from event) + (select count(*) from message) + (select count(*) from card)
                   + (select count(*) from decision)
                   + (select count(*) from agent where seen > 1.0)
-                  + (select count(*) from meta where key not in ('schema', 'compat-read', 'migrate-6-dropped', 'migrate-7'))",
+                  + (select count(*) from meta where key not in ('schema', 'compat-read', 'instance'))",
         )
     }
 }
@@ -215,7 +208,7 @@ fn none_identity_reads_but_never_writes() {
 fn outside_is_refused_the_job_tools() {
     saman::block_on_current(async {
         let w = World::new(&[
-            "insert into job values ('j1', 'Job', null, null, 'running', 1.0, null)",
+            "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
             "insert into jtask (id, job, n, title, role, status) values ('j1#1', 'j1', 1, 'One', 'implement', 'ready')",
         ]);
         let out = Identity::outside(
@@ -248,17 +241,17 @@ fn outside_is_refused_the_job_tools() {
             (
                 "claim_task",
                 json!({"task": "j1#1", "seen_version": 0}),
-                "claim_task is for drgnx's own job agents",
+                "claim_task needs the user's binding for claude agents in this folder",
             ),
             (
                 "update_task",
                 json!({"task": "j1#1", "status": "running", "seen_version": 0}),
-                "update_task is for drgnx's own job agents",
+                "update_task needs the user's binding for claude agents in this folder",
             ),
             (
                 "complete_task",
                 json!({"task": "j1#1", "seen_version": 0}),
-                "complete_task is for drgnx's own job agents",
+                "complete_task needs the user's binding for claude agents in this folder",
             ),
             (
                 "escalate",
@@ -389,6 +382,32 @@ fn report_rate_holds_the_21st_and_tells_once_an_hour() {
         assert!(
             w.hub.notified.load(Ordering::SeqCst) >= 80,
             "every report tells the hub"
+        );
+    })
+}
+
+/// Pattern D. `report_edit` with `claim: true` (the org folder's shell hook, for a view file a command changed)
+/// records the claim in the edit event, which the view watcher reads.
+#[test]
+fn report_edit_records_a_claim() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let proj = std::fs::canonicalize(w.dir.path()).unwrap().join("org");
+        std::fs::create_dir(&proj).unwrap();
+        let who = session("s-1", None, &proj);
+        let (error, text) = w
+            .call(
+                &who,
+                "report_edit",
+                json!({"paths": ["docs/plans/drgnx/p.md"], "claim": true, "summary": "sed -i"}),
+            )
+            .await;
+        assert!(!error, "{text}");
+        let data: Value =
+            serde_json::from_str(&w.text("select data from event where id = 1").unwrap()).unwrap();
+        assert_eq!(
+            data,
+            json!({"root": proj.to_str().unwrap(), "paths": ["docs/plans/drgnx/p.md"], "claim": true})
         );
     })
 }
@@ -691,8 +710,8 @@ fn dump(conn: &Connection, table: &str) -> Value {
 
 /// A scan's nodes and edges as the oracle's setup inserts them (`insert into node ...`, `insert into edge ...`).  The
 /// migration would not carry them (the toy sources `f1` are an unknown form, the paths are relative, and an edge may
-/// end at a node that is not there), and the scan's own door is Task 15a/16: the replay makes them as entities, the
-/// way `graph/put-parsed` will.
+/// end at a node that is not there), and the scan's own door is Task 15a/16: the replay makes them as entities, as an
+/// old scan stored them (`graph/put-parsed` now refuses a plan or task: those are `records import`'s).
 struct Scanned {
     nodes: Vec<[Option<String>; 10]>,
     edges: Vec<[Option<String>; 5]>,
@@ -702,8 +721,13 @@ impl Scanned {
     /// The rows the statements insert, read back from a scratch schema-6 database.
     fn of(statements: &[&str]) -> Scanned {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(&crate::read_file(fixtures().join("work-db-6.sql")))
-            .unwrap();
+        // schema 6's two tables, only to hold the statements' rows
+        c.execute_batch(
+            "create table node (id text primary key, kind text, title text, path text, line integer, status text,
+               parent text, ord integer, source text, data text check (data is null or json_valid(data)), updated real);
+             create table edge (src text, dst text, kind text, origin text, source text, primary key (src, dst, kind));",
+        )
+        .unwrap();
         for sql in statements {
             c.execute_batch(sql).unwrap();
         }
@@ -865,8 +889,7 @@ fn tidy(table: &str, mut rows: Value) -> Value {
     let list = rows.as_array_mut().unwrap();
     match table {
         "meta" => list.retain(|r| {
-            !["schema", "compat-read", "migrate-6-dropped", "migrate-7"]
-                .contains(&r["key"].as_str().unwrap_or(""))
+            !["schema", "compat-read", "instance"].contains(&r["key"].as_str().unwrap_or(""))
         }),
         "jtask" | "jdep" => list.sort_by_key(|r| r.to_string()),
         _ => {}
@@ -1082,8 +1105,9 @@ fn read_decisions_sets_seen_only_when_it_changed() {
 #[test]
 fn a_held_write_is_counted_and_a_good_one_clears_it() {
     saman::block_on_current(async {
-        let w =
-            World::new(&["insert into job values ('j1', 'Job', null, null, 'running', 1.0, null)"]);
+        let w = World::new(&[
+            "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
+        ]);
         let who = session("s-1", Some("j1"), w.dir.path());
         let (error, text) = w
             .call(
@@ -1126,40 +1150,23 @@ fn a_held_write_is_counted_and_a_good_one_clears_it() {
     })
 }
 
-/// A hub that started on a file it cannot open yet (a schema 5): the first tool call after a schema-6 file replaced it
-/// is answered, with no schema tick between (the store asks the writer to look at the file once more itself, and the
-/// opening rule migrates it).
+/// A hub that started where it cannot open the file yet (its folder is not there): the first tool call after the
+/// folder and a `work.db` are there is answered, with no schema tick between (the store asks the writer to look at the
+/// file once more itself).
 #[test]
 fn a_work_db_made_after_the_start_is_used_by_the_next_tool_call() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("work.db");
-        Connection::open(&file)
-        .unwrap()
-        .execute_batch(
-            "create table meta (key text primary key, value text); insert into meta values ('schema', '5');",
-        )
-        .unwrap();
+        let folder = dir.path().join("later");
+        let file = folder.join("work.db");
         let db = CoordDb::spawn(&file);
         let hub = Arc::new(CountingHub::default());
         let coord = Arc::new(Coord::new(db, hub));
         let who = session("s-1", None, dir.path());
         let (error, text) = call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
-        assert!(
-            error && text.contains("work.db is schema 5; open it once with drgnx 6 first"),
-            "{text}"
-        );
-        let next = dir.path().join("next.db");
-        Connection::open(&next)
-            .unwrap()
-            .execute_batch(&crate::read_file(fixtures().join("work-db-6.sql")))
-            .unwrap();
-        for ext in ["-wal", "-shm"] {
-            if let Err(e) = std::fs::remove_file(dir.path().join(format!("work.db{ext}"))) {
-                assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{ext}: {e}");
-            }
-        }
-        eitri::rename_file(&next, &file).unwrap();
+        assert!(error && text.contains("cannot open"), "{text}");
+        std::fs::create_dir_all(&folder).unwrap();
+        crate::seeded_work_db(&file, &[]);
         let (error, text) = call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
         assert!(!error, "{text}");
         let events: i64 = Connection::open(&file)
@@ -1222,10 +1229,10 @@ fn work_status_defaults_to_plans_not_done() {
         assert_eq!(done["plans"].as_array().unwrap().len(), 1);
         // the compact row
         let row = &got["plans"][0];
-        for k in ["id", "title", "path", "status", "tasks", "steps"] {
+        for k in ["id", "title", "path", "status", "counts", "steps"] {
             assert!(row.get(k).is_some(), "{k}");
         }
-        for k in ["spec", "branch", "merged", "todos", "commits"] {
+        for k in ["tasks", "spec", "branch", "merged", "todos", "commits"] {
             assert!(row.get(k).is_none(), "{k}");
         }
     })
@@ -1263,6 +1270,174 @@ fn work_status_path_prefix_filters() {
         let got = work_status(&w, json!({"path_prefix": "docs/plans/x/"})).await;
         assert_eq!(got["plans"].as_array().unwrap().len(), 1);
         assert_eq!(got["plans"][0]["id"], "plan:a");
+    })
+}
+
+/// A plan `plan:p` at PATH with STATUS and one task per status in TASKS (`task:p#N`, under the plan).
+async fn world_with_tasks(path: &str, status: &str, tasks: &[&str]) -> World {
+    let w = World::new(&[]);
+    let mut stmts = vec![format!(
+        "insert into node values ('plan:p', 'plan', 'Plan p', '{path}', 1, '{status}', null, 0, 'f', null, 1.0)"
+    )];
+    for (i, s) in tasks.iter().enumerate() {
+        stmts.push(format!(
+            "insert into node values ('task:p#{i}', 'task', 'Task {i}', null, {i}, '{s}', 'plan:p', {i}, 'f', null, 1.0)"
+        ));
+    }
+    let refs: Vec<&str> = stmts.iter().map(String::as_str).collect();
+    w.put_scanned(Scanned::of(&refs)).await;
+    w
+}
+
+/// Pattern D. The 2026-11-27 bug: tasks in review are counted as in review, apart from done and open, and every
+/// status the tracker knows has its count.
+#[test]
+fn work_status_counts_in_review_apart_from_done() {
+    saman::block_on_current(async {
+        let w = world_with_tasks(
+            "docs/plans/p.md",
+            "running",
+            &[
+                "done",
+                "done",
+                "in-review",
+                "in-review",
+                "in-review",
+                "blocked",
+                "waiting",
+                "running",
+                "open",
+                "open",
+            ],
+        )
+        .await;
+        let got = work_status(&w, json!({})).await;
+        assert_eq!(
+            got["plans"][0]["counts"],
+            json!({"done": 2, "in_review": 3, "blocked": 1, "waiting": 1, "running": 1, "open": 2, "all": 10}),
+            "{got}"
+        );
+    })
+}
+
+/// Pattern D. A plan's row names its view file and its own status.
+#[test]
+fn work_status_shows_the_plans_view_path() {
+    saman::block_on_current(async {
+        let w = world_with_tasks("docs/plans/drgnx/p.md", "in-review", &["in-review"]).await;
+        let got = work_status(&w, json!({})).await;
+        let row = &got["plans"][0];
+        assert_eq!(row["path"], "docs/plans/drgnx/p.md");
+        assert_eq!(row["status"], "in-review");
+        assert_eq!(row["counts"]["all"], 1, "{row}");
+    })
+}
+
+/// A plan `plan:p` with open tasks `task:/p#N` of the given estimates (days) and `blocks` links (blocker, blocked) by
+/// task index.
+async fn world_with_estimates(estimates: &[f64], blocks: &[(usize, usize)]) -> World {
+    let w = World::new(&[]);
+    let mut stmts = vec![
+        "insert into node values ('plan:p', 'plan', 'Plan p', 'docs/plans/p.md', 1, 'open', null, 0, 'f', null, 1.0)"
+            .to_owned(),
+    ];
+    for (i, e) in estimates.iter().enumerate() {
+        stmts.push(format!(
+            "insert into node values ('task:p#{i}', 'task', 'Task {i}', null, {i}, 'open', 'plan:p', {i}, 'f', \
+             '{{\"estimate_days\": {e}}}', 1.0)"
+        ));
+    }
+    for (a, b) in blocks {
+        stmts.push(format!(
+            "insert into edge values ('task:p#{a}', 'task:p#{b}', 'blocks', 'recorded', 'recorded')"
+        ));
+    }
+    let refs: Vec<&str> = stmts.iter().map(String::as_str).collect();
+    w.put_scanned(Scanned::of(&refs)).await;
+    w
+}
+
+/// [work tracking §5.9] A task's actual is the time a lane was working on it plus its runs' time: half a day of a lane
+/// `working` on task 0 (then idle, which counts nothing) and a quarter-day run for it make 0.75 days.
+#[test]
+fn actual_days_sum_working_time_and_runs() {
+    saman::block_on_current(async {
+        let w = world_with_estimates(&[1.0], &[]).await;
+        let system = || urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "test");
+        let put = |state: norn::write::lanes::LaneState| norn::write::lanes::LanePut {
+            plan: "plan:p".into(),
+            name: "A".into(),
+            agent: Some("a1".into()),
+            branch: Some("task/a".into()),
+            worktree: Some("/w/a".into()),
+            base: Some("rel".into()),
+            current: Some("task:/p#0".into()),
+            state: Some(state),
+            ..Default::default()
+        };
+        let p = put(norn::write::lanes::LaneState::Working);
+        let lane =
+            w.db.write(system(), move |tx| Ok(norn::write::lanes::put(tx, p)?))
+                .await
+                .unwrap();
+        let p = put(norn::write::lanes::LaneState::Idle);
+        w.db.write(system(), move |tx| Ok(norn::write::lanes::put(tx, p)?))
+            .await
+            .unwrap();
+        w.db.write(system(), |tx| {
+            use urdr::graph::entity::{self, EntityNew, Origin};
+            let run = entity::create(
+                tx,
+                EntityNew {
+                    id: "run:r1".into(),
+                    kind: "run".into(),
+                    project: None,
+                    title: Some("gate".into()),
+                    status: Some("passed".into()),
+                    body: None,
+                    priority: None,
+                    assignee: None,
+                    data: json!({"started": 20_000.0, "ended": 41_600.0, "verdict": "passed"}),
+                    origin: Origin::Recorded,
+                    source: None,
+                },
+            )?;
+            let task = entity::by_id(tx.sql(), "task:/p#0")?.unwrap();
+            urdr::graph::link::add(tx, run.n, "ran_for", task.n, None, Origin::Recorded, None)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        // the lane worked from 10 000 s to 53 200 s (half a day), then idled
+        w.conn()
+            .execute_batch(&format!(
+                "update tx set at = 10000 where id = (select h.tx_from from entity_hist h join entity e on e.n = h.n \
+                 where e.id = '{lane}' and h.ver = 1);
+                 update tx set at = 53200 where id = (select updated_tx from entity where id = '{lane}');"
+            ))
+            .unwrap();
+        w.at(100_000.0);
+        let got = work_status(&w, json!({})).await;
+        let row = &got["plans"][0];
+        assert_eq!(row["estimate_days"], 1.0, "{row}");
+        assert_eq!(row["actual_days"], 0.75, "{row}");
+    })
+}
+
+/// [work tracking §5.9] The critical path is the longest chain of open tasks through `blocks`, blocker first, by
+/// forecast: 0 (2 days) blocks 2 (3 days), 1 (1 day) blocks 3 (1 day), so the path is 0 then 2, of 7 days left.
+#[test]
+fn the_critical_path_follows_blocks_by_forecast() {
+    saman::block_on_current(async {
+        let w = world_with_estimates(&[2.0, 1.0, 3.0, 1.0], &[(0, 2), (1, 3)]).await;
+        let got = work_status(&w, json!({})).await;
+        let row = &got["plans"][0];
+        assert_eq!(
+            row["critical_path"],
+            json!(["task:/p#0", "task:/p#2"]),
+            "{row}"
+        );
+        assert_eq!(row["forecast_days"], 7.0, "{row}");
     })
 }
 
@@ -1367,7 +1542,7 @@ fn the_outside_tools_reach_the_hub_as_a_bound_agent() {
         let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
         let list = norn::tools::records::outside_tools();
         let names: Vec<&str> = list.iter().map(|t| t.name()).collect();
-        assert_eq!(names, norn::tools::OUTSIDE_TOOLS);
+        assert_eq!(names, norn::tools::outside_tool_names());
         let me = bound(w.dir.path(), norn::matrix::Role::Worker);
         let id = me.id().unwrap().to_owned();
         let calls = [
@@ -1452,7 +1627,8 @@ fn record_decision_of_a_bound_outside_agent_is_proposed_with_sources() {
             &coord,
             &me,
             "record_decision",
-            with(json!({"origin": "needs-user", "sources": src})),
+            // a worker's own decision comes from its brief (`needs-user` is the manager's: work tracking §5.8)
+            with(json!({"origin": "from-brief", "sources": src})),
         )
         .await;
         assert!(!error, "{text}");
@@ -1512,16 +1688,83 @@ fn record_decision_of_a_bound_outside_agent_is_proposed_with_sources() {
     })
 }
 
-/// [MP-3] Binding opens no job tool: `claim_task`, `update_task`, `complete_task` and `report_submit` refuse a bound
-/// outside agent as an unbound one, and write nothing.
+/// A decision's arguments: the user's words as its source (`said`) besides ORIGIN.
+fn users_decision(origin: &str) -> Value {
+    json!({"kind": "build", "subject": "one worktree per plan", "reason": "the user said so",
+           "seen_version": 0, "origin": origin,
+           "sources": [{"said": "one worktree per plan, kept for its whole life"}]})
+}
+
+/// [work tracking §5.8] The manager records what the user decided (`origin: needs-user`, the user's words its source):
+/// proposed, with the words kept; without the user's words it is refused.
 #[test]
-fn the_job_tools_still_refuse_a_bound_outside_agent() {
+fn the_manager_records_a_users_decision_as_proposed() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let hub = GateHub::new(Ok(()));
+        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+        let me = bound(w.dir.path(), norn::matrix::Role::Manager);
+        let (error, text) = call_on(
+            &coord,
+            &me,
+            "record_decision",
+            json!({"kind": "build", "subject": "s", "reason": "r", "seen_version": 0,
+                   "origin": "needs-user", "sources": [{"path": "docs/x.md"}]}),
+        )
+        .await;
+        assert!(error && text.contains("the user's words"), "{text}");
+        let (error, text) =
+            call_on(&coord, &me, "record_decision", users_decision("needs-user")).await;
+        assert!(!error, "{text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["status"],
+            "proposed"
+        );
+        assert_eq!(
+            w.text(
+                "select json_extract(data, '$.sources[0].said') from entity where kind = 'decision'"
+            ),
+            Some("one worktree per plan, kept for its whole life".into())
+        );
+        assert_eq!(
+            w.text("select json_extract(data, '$.origin') from entity where kind = 'decision'"),
+            Some("needs-user".into())
+        );
+    })
+}
+
+/// [work tracking §5.8] Only the manager records the user's decisions: a bound worker's `needs-user` is refused and
+/// writes nothing, its `from-brief` still records.
+#[test]
+fn a_worker_cannot_record_needs_user() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let hub = GateHub::new(Ok(()));
+        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+        let me = bound(w.dir.path(), norn::matrix::Role::Worker);
+        let (error, text) =
+            call_on(&coord, &me, "record_decision", users_decision("needs-user")).await;
+        assert!(error && text.contains("only the manager"), "{text}");
+        assert_eq!(w.count("select count(*) from decision"), 0);
+        assert!(hub.calls().is_empty(), "{:?}", hub.calls());
+        let (error, text) =
+            call_on(&coord, &me, "record_decision", users_decision("from-brief")).await;
+        assert!(!error, "{text}");
+        assert_eq!(w.count("select count(*) from decision"), 1);
+    })
+}
+
+/// A bound outside agent's `claim_task`, `update_task` and `complete_task` ask the matrix first and write nothing when
+/// it refuses; `report_submit` still refuses it as an unbound one.
+#[test]
+fn the_task_tools_of_a_bound_outside_agent_ask_the_matrix_first() {
     saman::block_on_current(async {
         let w = World::new(&[
-            "insert into job values ('j1', 'Job', null, null, 'running', 1.0, null)",
+            "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
             "insert into jtask (id, job, n, title, role, status) values ('j1#1', 'j1', 1, 'One', 'implement', 'ready')",
         ]);
-        let hub = GateHub::new(Ok(()));
+        let asks = "the matrix asks the user first (card 7)";
+        let hub = GateHub::new(Err(asks.into()));
         let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
         let me = bound(w.dir.path(), norn::matrix::Role::Manager);
         for (name, args) in [
@@ -1533,15 +1776,7 @@ fn the_job_tools_still_refuse_a_bound_outside_agent() {
             ("complete_task", json!({"task": "j1#1", "seen_version": 0})),
         ] {
             let (error, text) = call_on(&coord, &me, name, args).await;
-            assert_eq!(
-                (error, text),
-                (
-                    true,
-                    format!(
-                        "{name} is for drgnx's own job agents: the user starts jobs; report your work with report_edit and report_test"
-                    )
-                )
-            );
+            assert_eq!((error, text), (true, asks.to_owned()), "{name}");
         }
         let reports = norn::tools::reports::tools();
         let (error, text) = call_in(
@@ -1557,7 +1792,8 @@ fn the_job_tools_still_refuse_a_bound_outside_agent() {
             "{text}"
         );
         assert_eq!(w.written(), 0);
-        assert!(hub.calls().is_empty(), "{:?}", hub.calls());
+        // each of the three asked the matrix first
+        assert_eq!(hub.calls().len(), 3, "{:?}", hub.calls());
     })
 }
 
@@ -1576,4 +1812,90 @@ fn limit_over_50_is_refused() {
             .await;
         assert!(!ok);
     })
+}
+
+/// A git that answers a repository of its own for any folder, and holds every call while the gate is shut; the calls
+/// it was asked, as `ARGS`.
+struct HeldGit {
+    note: Arc<tokio::sync::Notify>,
+    open: tokio::sync::watch::Sender<bool>,
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl HeldGit {
+    fn new(open: bool) -> (HeldGit, norn::tools::gitfacts::GitRun) {
+        let (tx, rx) = tokio::sync::watch::channel(open);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let note = Arc::new(tokio::sync::Notify::new());
+        let ping = note.clone();
+        let run: norn::tools::gitfacts::GitRun = Arc::new(move |dir, args| {
+            let (mut rx, log, ping) = (rx.clone(), log.clone(), ping.clone());
+            Box::pin(async move {
+                let what = args.join(" ");
+                saman::lock(&log).push(what.clone());
+                ping.notify_one();
+                rx.wait_for(|open| *open).await.ok()?;
+                Some(match what.as_str() {
+                    "rev-parse --show-toplevel" => dir.display().to_string(),
+                    "rev-parse HEAD" => "abc123".into(),
+                    _ => "main".into(),
+                })
+            })
+        });
+        (
+            HeldGit {
+                note,
+                open: tx,
+                asked,
+            },
+            run,
+        )
+    }
+
+    fn count(&self, what: &str) -> usize {
+        let asked = saman::lock(&self.asked);
+        asked.iter().filter(|a| *a == what).count()
+    }
+}
+
+/// Registers agent AGENT as `hello` does, in the repository folder HOME.
+async fn hello_in(coord: &Arc<Coord>, agent: &str, home: &Path) -> (bool, String) {
+    call_on(coord, &session(agent, None, home), "hello", json!({})).await
+}
+
+#[test]
+fn hello_reads_git_at_each_call_and_keeps_nothing() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let home = std::fs::canonicalize(w.dir.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        let (git, run) = HeldGit::new(true);
+        let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
+        let (error, text) = hello_in(&coord, "s-1", &home).await;
+        assert!(!error, "{text}");
+        assert!(text.contains("abc123"), "the base from git: {text}");
+        let (error, text) = hello_in(&coord, "s-2", &home).await;
+        assert!(!error && text.contains("abc123"), "{text}");
+        // each hello asked git itself: nothing was kept from the first
+        assert_eq!(git.count("rev-parse --show-toplevel"), 2, "{:?}", git.asked);
+    });
+}
+
+#[test]
+fn a_hello_waits_for_git_and_answers_when_it_does() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let home = std::fs::canonicalize(w.dir.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        let (git, run) = HeldGit::new(false);
+        let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
+        // git is held until it is asked, so the hello waits for it; then it is let go
+        let release = async {
+            git.note.notified().await;
+            git.open.send(true).unwrap();
+        };
+        let (a, ()) = tokio::join!(hello_in(&coord, "s-1", &home), release);
+        assert!(!a.0 && a.1.contains("abc123"), "{a:?}");
+    });
 }

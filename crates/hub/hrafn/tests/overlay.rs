@@ -15,7 +15,11 @@ use std::path::{Path, PathBuf};
 
 fn git_out(dir: &Path, args: &[&str]) -> String {
     let o = crate::gitfx::out(dir, args);
-    assert!(o.status.success(), "git {args:?}: {}", o.stderr.trim());
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        o.stderr_text().trim()
+    );
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
@@ -66,7 +70,7 @@ impl Fixture {
             &main,
             &["worktree", "add", "-q", "-b", "t", t.to_str().unwrap()],
         );
-        let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let store = crate::open_store(&dir.path().join("code.db")).unwrap();
         let gitdir = git_out(&t, &["rev-parse", "--git-dir"]);
         let tree = store
             .tree_open("wt-t", t.to_str().unwrap(), &gitdir, DoorKind::Cli)
@@ -153,15 +157,15 @@ impl Fixture {
         out
     }
 
-    /// Every `(path, blob)` a row names has its chunks.
+    /// Every `(path, blob)` a parsed row names has its chunks (an unparsed row, a dot path or a big file, has none).
     async fn content_complete(&self) -> Result<(), String> {
         let missing: Vec<(i64, String, String)> = self
             .store
             .handle()
             .read(|c| {
                 let mut st = c.prepare(
-                    "select f.tree, f.path, f.blob from file f where f.blob is not null and not exists
-                       (select 1 from chunk c where c.path = f.path and c.blob = f.blob)",
+                    "select f.tree, f.path, f.blob from file f where f.blob is not null and f.parsed = 1 and not exists
+                       (select 1 from chunk c where c.parse = f.parse)",
                 )?;
                 Ok(st
                     .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -338,7 +342,7 @@ async fn chunk_ids(s: &CodeStore, path: &str, blob: &str) -> Vec<i64> {
     s.handle()
         .read(move |c| {
             let mut st =
-                c.prepare("select id from chunk where path = ?1 and blob = ?2 order by id")?;
+                c.prepare("select distinct c.id from file f join chunk c on c.parse = f.parse where f.path = ?1 and f.blob = ?2 order by c.id")?;
             Ok(st
                 .query_map([p, b], |r| r.get(0))?
                 .collect::<Result<_, _>>()?)
@@ -347,8 +351,8 @@ async fn chunk_ids(s: &CodeStore, path: &str, blob: &str) -> Vec<i64> {
         .unwrap()
 }
 
-/// Pattern D. Admission runs on each view's own bytes: p over 1 MiB in T but not in the base is a tombstone in T; q
-/// over 1 MiB in the base but not in T is a row.
+/// Pattern D. Admission runs on each view's own bytes: p over 1 MiB in T but not in the base is an unparsed row naming
+/// T's bytes; q over 1 MiB in the base but not in T is a parsed row.
 #[test]
 fn content_admission_per_view() {
     saman::block_on_current(async {
@@ -362,9 +366,11 @@ fn content_admission_per_view() {
         write(&f.t, &[("p.txt", &big), ("q.txt", "small q\n")]);
         overlay::seed(&f.cx(&GitCli)).await.unwrap();
         let rows = f.rows().await;
-        assert_eq!(rows.get("p.txt"), Some(&None), "{rows:?}");
+        let raw = git_out(&f.t, &["hash-object", "--no-filters", "p.txt"]);
+        assert_eq!(rows.get("p.txt"), Some(&Some(raw)), "{rows:?}");
         assert!(matches!(rows.get("q.txt"), Some(Some(_))), "{rows:?}");
         f.at_invariant().await.unwrap();
+        f.content_complete().await.unwrap();
     })
 }
 
@@ -484,7 +490,7 @@ fn crash_mid_seed_reseeds() {
             .unwrap()
             .join()
             .unwrap();
-        let store = CodeStore::open(&path).unwrap();
+        let store = crate::open_store(&path).unwrap();
         let f = Fixture {
             _dir,
             main,
@@ -495,7 +501,7 @@ fn crash_mid_seed_reseeds() {
             repo,
             allow,
         };
-        assert_eq!(f.state().await, TreeState::Seeding);
+        assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));
         overlay::seed(&f.cx(&GitCli)).await.unwrap();
         assert_eq!(f.state().await, TreeState::Live);
         f.at_invariant().await.unwrap();
@@ -680,7 +686,7 @@ fn row_blob_matches_the_bytes_chunked() {
             .handle()
             .read(move |c| {
                 Ok(c.query_row(
-                    "select group_concat(embed_text, '') from chunk where path = 'b.txt' and blob = ?1",
+                    "select group_concat(embed_text, '') from chunk where parse like ?1 || ':%'",
                     [blob],
                     |r| r.get(0),
                 )?)

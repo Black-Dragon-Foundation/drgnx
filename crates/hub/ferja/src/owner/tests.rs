@@ -6,8 +6,8 @@ use std::net::Ipv4Addr;
 
 use gleipnir::net::host::parse_target;
 use gleipnir::net::proxy::{self, Listener, ProxyConfig, ProxyEvent, SystemResolver};
+use stund::real::timeout;
 use tokio::io::AsyncWriteExt;
-use tokio::time::timeout;
 
 use super::*;
 use crate::frame::{WINDOW, encode};
@@ -458,7 +458,7 @@ fn stop_finishes_while_the_sidecar_floods() {
         let podman = dir.path().join("podman");
         hlaup::write(
         &podman,
-        // the loop ends when a write fails: draugr's children ignore SIGPIPE, so a closed stdout is an error, not a signal
+        // the loop ends when a write fails or SIGPIPE comes: a closed stdout ends it either way
         "#!/bin/sh\ncase \"$1\" in\nrun) while echo flood && echo flood >&2; do :; done ;;\nrm) exit 0 ;;\nesac\n",
     )
     .unwrap();

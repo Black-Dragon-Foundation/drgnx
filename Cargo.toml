@@ -39,11 +39,19 @@ serde_path_to_error = "0.1"
 regex = "1.13"
 # the minimap density scan's line search (already in the lock through regex)
 memchr = "2.8"
+# Hrafn's exact search (one-engine design §4): ripgrep's own matcher and line searcher as libraries, in process (no child
+# `rg`, no output parsing); linear-time regex-automata underneath, the same engine as `regex`
+grep-regex = "0.1"
+grep-searcher = { version = "0.1", default-features = false }
+grep-matcher = "0.1"
+# the exact index's literal extraction (`hrafn::ngram`): the regex crate's own parser (already in the lock)
+regex-syntax = "0.8"
 serde_ignored = "0.1"
 hmac = "0.13"
 sha2 = "0.11"
-# Hrafn's `.drgnx/search.toml` (read as data; already in the lock through proc-macro-crate)
-toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+# Hrafn's `.drgnx/search.toml` (read as data; already in the lock through proc-macro-crate) and skipan's settings files
+# (read with spans, edited keeping comments: `display` writes them back)
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 sha1 = "0.11"             # the socket name is sha1(data-dir)[0:8] (design 3.1); one addition to section 17
 subtle = "2.6"
 getrandom = "0.4"
@@ -124,9 +132,9 @@ rayon = "1"
 # brokkr's plugin engine: the 48 LTS (rustc 1.95, supported to 2028-08-20), only these features; no `wat`, `cache`,
 # `gc`, `threads`, pooling allocator, Winch or WASI p1/p3/http. wasmtime-wasi-io links wasi:io on its own, so brokkr
 # links each WASI interface it provides one by one (docs/develop/plugins.md, "What a plugin can reach")
-wasmtime = { version = "=48.0.10", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std"] }
-wasmtime-wasi = { version = "=48.0.10", default-features = false, features = ["p2"] }
-wasmtime-wasi-io = { version = "=48.0.10", default-features = false, features = ["std"] }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std"] }
+wasmtime-wasi = { version = "=48.0.11", default-features = false, features = ["p2"] }
+wasmtime-wasi-io = { version = "=48.0.11", default-features = false, features = ["std"] }
 bytes = "1"
 # brokkr's tests only: component text for what no toolchain emits on purpose (a disabled proposal, many handles)
 wat = "=1.263.0"
@@ -171,6 +179,13 @@ unused_result_ok = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
 dbg_macro = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+
+# `tokio_unstable` is set on Linux by `.cargo/config.toml` (the hub's task dump) and unset elsewhere: a `cfg(tokio_unstable)`
+# in the hub's code is expected on every platform.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tokio_unstable)"] }
 
 [profile.release]
 strip = true

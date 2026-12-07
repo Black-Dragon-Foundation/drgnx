@@ -41,7 +41,10 @@ impl Store {
                 "the bytes don't hash to the blob's name",
             ));
         }
-        crate::fsio::write(self.path(sha), bytes)?;
+        eitri::replace_file(
+            std::path::Path::new(&self.path(sha)),
+            AsRef::<[u8]>::as_ref(&bytes),
+        )?;
         Ok(())
     }
 }

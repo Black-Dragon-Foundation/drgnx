@@ -10,11 +10,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use stig::Xdg;
+use stofn::proc::{Command, Io};
+use stund::Instant;
 
 // ---------------------------------------------------------------- proofs (an implementation independent of any hub)
 
@@ -61,7 +64,7 @@ pub struct Root {
 pub const HUB_LOG: &str = "info,ratatoskr::agents::session=debug,ratatoskr::stages=debug";
 
 impl Root {
-    pub fn new() -> Result<Arc<Root>, String> {
+    pub(crate) fn new() -> Result<Arc<Root>, String> {
         let roots = std::env::var_os("DRGNX_CONFORMANCE_ROOTS").map(PathBuf::from);
         let (parent, prefix) = match &roots {
             Some(r) => (
@@ -131,12 +134,12 @@ impl Root {
                 .unwrap_or_else(|| HUB_LOG.into()),
         );
         for (k, v) in [
-            ("HOME", dir("home")),
-            ("XDG_RUNTIME_DIR", dir("run")),
-            ("XDG_STATE_HOME", dir("state")),
-            ("XDG_CACHE_HOME", dir("cache")),
-            ("XDG_DATA_HOME", dir("xdg-data")),
-            ("XDG_CONFIG_HOME", dir("xdg-config")),
+            (stig::HOME_VAR, dir("home")),
+            (Xdg::Runtime.var(), dir("run")),
+            (Xdg::State.var(), dir("state")),
+            (Xdg::Cache.var(), dir("cache")),
+            (Xdg::Data.var(), dir("xdg-data")),
+            (Xdg::Config.var(), dir("xdg-config")),
             ("DRGNX_DATA_DIR", dir("data")),
             ("DRGNX_CONFIG_DIR", dir("config")),
             ("TMPDIR", dir("tmp")),
@@ -148,13 +151,20 @@ impl Root {
         // the stand-in machine the hub reads for the battery, the load and the disk floor: on AC, quiet, with room,
         // whatever the build machine's state (a full desktop disk paused tier 2 in the hub tests, 2026-11-24)
         let q = self.path().join("q");
-        let _ = std::fs::create_dir_all(q.join("devices/system/cpu"));
+        // a stand-in that is missing reads as the machine's own state: not fatal to the scenario
+        annall::done(
+            std::fs::create_dir_all(q.join("devices/system/cpu")),
+            "make the stand-in machine's folder",
+        );
         for (f, text) in [
             ("devices/system/cpu/online", "0-3\n"),
             ("loadavg", "0.00 0.00 0.00 1/100 1\n"),
             ("statvfs", "1099511627776 2199023255552\n"),
         ] {
-            let _ = std::fs::write(q.join(f), text);
+            annall::done(
+                eitri::fs::write(q.join(f), text),
+                "write a stand-in machine file",
+            );
         }
         vars.extend(extra);
         vars
@@ -187,7 +197,7 @@ fn layout_vars(root: &Root, env: &Env) -> BTreeMap<&'static str, String> {
     lock.push(".lock");
     BTreeMap::from([
         ("ROOT", s(root.path())),
-        ("HOME", s(&root.path().join("home"))),
+        (stig::HOME_VAR, s(&root.path().join("home"))),
         ("RUN", s(&root.path().join("run"))),
         ("STATE", s(&root.path().join("state").join("drgnx"))),
         ("DATA", data.trim_end_matches('/').to_string()),
@@ -224,7 +234,7 @@ pub fn stop_detached(root: &Root) {
     let mut files = Vec::new();
     locks(root.path(), 4, &mut files);
     for f in files {
-        let text = std::fs::read_to_string(&f).unwrap_or_default();
+        let text = eitri::fs::read_to_string(&f).unwrap_or_default();
         let mut it = text.split_whitespace();
         let (Some(pid), Some(start)) = (it.next(), it.next()) else {
             continue;
@@ -238,7 +248,7 @@ pub fn stop_detached(root: &Root) {
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
         let deadline = Instant::now() + Duration::from_secs(3);
         while unsafe { libc::kill(pid as i32, 0) } == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(25));
+            stund::sleep_blocking(Duration::from_millis(25));
         }
         if unsafe { libc::kill(pid as i32, 0) } == 0 {
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
@@ -253,14 +263,15 @@ pub fn remove_containers(root: &Root) {
     if !root.path().join("xdg-data/containers").is_dir() {
         return;
     }
-    let _ = std::process::Command::new("podman")
-        .args(["rm", "--all", "--force", "--time", "0"])
-        .env_clear()
-        .envs(root.base_env(vec![]))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    // best effort: a store with nothing to remove, or no podman, leaves nothing to report
+    annall::done(
+        Command::new("podman")
+            .args(["rm", "--all", "--force", "--time", "0"])
+            .env_clear()
+            .envs(root.base_env(vec![]))
+            .status(),
+        "remove a scenario's containers",
+    );
 }
 
 // ---------------------------------------------------------------- hubs
@@ -287,7 +298,7 @@ pub struct StartSpec<'a> {
 }
 
 impl Hub {
-    pub fn start(spec: StartSpec) -> Result<Hub, String> {
+    pub(crate) fn start(spec: StartSpec) -> Result<Hub, String> {
         let r = spec.root.path();
         let vars = spec.root.base_env(spec.env);
         let env = Env {
@@ -295,8 +306,8 @@ impl Hub {
             uid: unsafe { libc::geteuid() },
         };
         let log = r.join(format!("{}-{}.log", spec.name, spec.index));
-        let out =
-            std::fs::File::create(&log).map_err(|e| format!("cannot make the hub's log: {e}"))?;
+        let out = eitri::open_append(&log, Some(0o644))
+            .map_err(|e| format!("cannot make the hub's log: {e}"))?;
         let child = Command::new(spec.bin)
             .args([
                 "serve",
@@ -308,10 +319,13 @@ impl Hub {
             .env_clear()
             .envs(&vars)
             .current_dir(r)
-            .stdin(Stdio::null())
-            .stdout(out.try_clone().map_err(|e| e.to_string())?)
-            .stderr(out)
-            .spawn()
+            .spawn(
+                Io::Null,
+                Io::file(std::os::fd::OwnedFd::from(
+                    out.try_clone().map_err(|e| e.to_string())?,
+                )),
+                Io::file(std::os::fd::OwnedFd::from(out)),
+            )
             .map_err(|e| format!("cannot start {}: {e}", spec.bin.display()))?;
         let pid = child.id();
         let socket = paths::socket_path(&env);
@@ -365,7 +379,7 @@ impl Hub {
         files.sort();
         let text = files
             .last()
-            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|f| eitri::fs::read_to_string(f).ok())
             .unwrap_or_default();
         // loro's block diagnostics come by the dozen per export and would push the hub's own lines out
         let lines: Vec<&str> = text
@@ -381,15 +395,15 @@ impl Hub {
 
     /// The last N lines of what the hub wrote to its stderr and stdout.
     pub fn log_tail_n(&self, n: usize) -> String {
-        let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let text = eitri::fs::read_to_string(&self.log).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
         let from = lines.len().saturating_sub(n);
         lines[from..].join("\n")
     }
 
     /// Wait until `ping` is answered on the socket.
-    pub fn wait_ready(&mut self, within: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + within;
+    pub(crate) fn wait_ready(&mut self, within: Duration) -> Result<(), String> {
+        let mut deadline = Deadline::new(within, Some(self.pid));
         loop {
             if let Some(status) = self.exited() {
                 return Err(format!(
@@ -401,7 +415,7 @@ impl Hub {
             if ping(&self.socket) {
                 return Ok(());
             }
-            if Instant::now() > deadline {
+            if deadline.left().is_zero() {
                 return Err(format!(
                     "no ping answer on {} within {} ms; the hub's log:\n{}",
                     self.socket.display(),
@@ -409,7 +423,7 @@ impl Hub {
                     self.log_tail()
                 ));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            stund::sleep_blocking(Duration::from_millis(50));
         }
     }
 
@@ -421,11 +435,12 @@ impl Hub {
         unsafe { libc::kill(self.pid as i32, libc::SIGTERM) };
         let deadline = Instant::now() + Duration::from_secs(3);
         while self.exited().is_none() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(25));
+            stund::sleep_blocking(Duration::from_millis(25));
         }
         if self.exited().is_none() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            // the hub may have exited just now
+            annall::done(self.child.kill(), "end the hub");
+            annall::done(self.child.wait(), "reap the hub");
         }
     }
 }
@@ -439,12 +454,68 @@ pub fn describe(status: std::process::ExitStatus) -> String {
     }
 }
 
+/// Whether any thread of process PID is in uninterruptible sleep (state `D`) now: blocked in the kernel on the disk,
+/// as a hub is while its writer waits on a busy disk's checkpoint.  Only Linux says so (`/proc`); elsewhere no.
+pub fn blocked_on_disk(pid: u32) -> bool {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return false;
+    };
+    tasks.flatten().any(|t| {
+        eitri::fs::read_to_string(t.path().join("stat")).is_ok_and(|s| {
+            // `pid (comm) S ...`: the state follows the last `)`, the name may hold one
+            s.rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('D'))
+        })
+    })
+}
+
+/// How often a wait looks at what the hub is doing.
+pub const SLICE: Duration = Duration::from_millis(100);
+
+/// A wait's deadline that does not run while the hub is blocked on the disk.  A hub on a loaded machine answers late
+/// because the disk made it wait, not because it hangs or is slow in its own work; that time is not charged, so the
+/// limit still ends a hub that has stopped answering while it is idle or running.
+pub struct Deadline {
+    end: Instant,
+    last: Instant,
+    pid: Option<u32>,
+}
+
+impl Deadline {
+    pub fn new(within: Duration, pid: Option<u32>) -> Deadline {
+        let now = Instant::now();
+        Deadline {
+            end: now + within,
+            last: now,
+            pid,
+        }
+    }
+
+    /// The time left at NOW: the stretch since the last look is not charged when the hub was BLOCKED on the disk.
+    fn left_at(&mut self, now: Instant, blocked: bool) -> Duration {
+        if blocked {
+            self.end += now.saturating_duration_since(self.last);
+        }
+        self.last = now;
+        self.end.saturating_duration_since(now)
+    }
+
+    /// The time left now (zero: the wait is over), looking at the hub.
+    pub fn left(&mut self) -> Duration {
+        let blocked = self.pid.is_some_and(blocked_on_disk);
+        self.left_at(Instant::now(), blocked)
+    }
+}
+
 /// Does a hub answer `ping` here?  (On a v1 hub the first line is its challenge: lines are read until the answer.)
 pub fn ping(socket: &Path) -> bool {
     let Ok(mut s) = UnixStream::connect(socket) else {
         return false;
     };
-    let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+    annall::done(
+        s.set_read_timeout(Some(Duration::from_millis(500))),
+        "set a read timeout",
+    );
     if s.write_all(b"{\"id\":0,\"method\":\"ping\"}\n").is_err() {
         return false;
     }
@@ -484,17 +555,20 @@ pub struct Conn {
     helper: Option<Child>,
     /// The hub's challenge nonce, once read.
     hub_nonce: Option<String>,
+    /// The hub this connection is to: an `expect` does not charge the time that hub is blocked on the disk ([`Deadline`]).
+    pub hub_pid: Option<u32>,
     pub next_id: u64,
 }
 
 fn spawn_reader(r: impl Read + Send + 'static, pause: Arc<AtomicBool>) -> Receiver<Msg> {
     let (tx, rx) = channel();
-    std::thread::spawn(move || {
+    // detached: it ends at the connection's end
+    saman::spawn_thread("domr-reader", move || {
         let mut r = BufReader::new(r);
         let mut raw = Vec::new();
         loop {
             while pause.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(20));
+                stund::sleep_blocking(Duration::from_millis(20));
             }
             raw.clear();
             match r.read_until(b'\n', &mut raw) {
@@ -512,8 +586,9 @@ fn spawn_reader(r: impl Read + Send + 'static, pause: Arc<AtomicBool>) -> Receiv
                 }
             }
         }
-        let _ = tx.send(Msg::Eof);
-    });
+        saman::delivered(tx.send(Msg::Eof), "the reader's end");
+    })
+    .expect("the reader thread starts");
     rx
 }
 
@@ -528,7 +603,7 @@ impl Conn {
     }
 
     /// Connect to a Unix socket, retrying for up to `retry` (agent sockets appear a moment after the hub).
-    pub fn open(path: &Path, retry: Duration) -> Result<Conn, String> {
+    pub(crate) fn open(path: &Path, retry: Duration) -> Result<Conn, String> {
         let deadline = Instant::now() + retry;
         let stream = loop {
             match UnixStream::connect(path) {
@@ -536,10 +611,13 @@ impl Conn {
                 Err(e) if Instant::now() > deadline => {
                     return Err(format!("cannot connect to {}: {e}", path.display()));
                 }
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => stund::sleep_blocking(Duration::from_millis(50)),
             }
         };
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+        annall::done(
+            stream.set_write_timeout(Some(Duration::from_secs(10))),
+            "set a write timeout",
+        );
         let reader = stream.try_clone().map_err(|e| e.to_string())?;
         let socket = stream.try_clone().map_err(|e| e.to_string())?;
         let pause = Arc::new(AtomicBool::new(false));
@@ -552,13 +630,14 @@ impl Conn {
             eof: false,
             helper: None,
             hub_nonce: None,
+            hub_pid: None,
             next_id: 1,
         })
     }
 
     /// Connect as another uid: `connect-as` of this program, run as `nobody` (setpriv as root, else `sudo -n -u nobody`),
     /// relays the connection over its stdio.  The program is copied into `dir` first, which must be reachable by that uid.
-    pub fn open_as_other_uid(path: &Path, dir: &Path) -> Result<Conn, String> {
+    pub(crate) fn open_as_other_uid(path: &Path, dir: &Path) -> Result<Conn, String> {
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         let copy = dir.join("connect-as");
         // run at once: copied through hlaup, never held open for writing by another thread's fork
@@ -571,8 +650,6 @@ impl Conn {
         // setpriv is util-linux's (Fedora's util-linux-core has none): without it root goes through sudo too
         let setpriv = Command::new("setpriv")
             .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
         let mut cmd = if unsafe { libc::geteuid() } == 0 && setpriv {
@@ -588,10 +665,7 @@ impl Conn {
             .arg(&copy)
             .args(["connect-as", "--socket"])
             .arg(path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
+            .spawn(Io::Pipe, Io::Pipe, Io::Inherit)
             .map_err(|e| format!("cannot start connect-as: {e}"))?;
         let writer = child.stdin.take().expect("piped");
         let reader = child.stdout.take().expect("piped");
@@ -604,12 +678,13 @@ impl Conn {
             eof: false,
             helper: Some(child),
             hub_nonce: None,
+            hub_pid: None,
             next_id: 1,
         })
     }
 
     /// A child's stdin and stdout as a connection (both piped).  It is killed when the connection is dropped.
-    pub fn from_child(mut child: Child) -> Result<Conn, String> {
+    pub(crate) fn from_child(mut child: Child) -> Result<Conn, String> {
         let writer = child.stdin.take().ok_or("the child has no piped stdin")?;
         let reader = child.stdout.take().ok_or("the child has no piped stdout")?;
         Ok(Conn {
@@ -621,12 +696,21 @@ impl Conn {
             eof: false,
             helper: Some(child),
             hub_nonce: None,
+            hub_pid: None,
             next_id: 1,
         })
     }
 
+    /// The pid of the child this connection talks to (none: a socket's connection).
+    pub(crate) fn child_pid(&self) -> Option<u32> {
+        self.helper.as_ref().map(Child::id)
+    }
+
     /// The child's exit status, waiting up to `within` (an error when the connection is not a child's or it runs on).
-    pub fn wait_exit(&mut self, within: Duration) -> Result<std::process::ExitStatus, String> {
+    pub(crate) fn wait_exit(
+        &mut self,
+        within: Duration,
+    ) -> Result<std::process::ExitStatus, String> {
         let child = self
             .helper
             .as_mut()
@@ -642,12 +726,12 @@ impl Conn {
                     within.as_millis()
                 ));
             }
-            std::thread::sleep(Duration::from_millis(20));
+            stund::sleep_blocking(Duration::from_millis(20));
         }
     }
 
     /// Write one line.  A hub that closed the connection meanwhile is not an error here: the next `expect_closed` says so.
-    pub fn send_line(&mut self, text: &str, newline: bool) -> Result<(), String> {
+    pub(crate) fn send_line(&mut self, text: &str, newline: bool) -> Result<(), String> {
         let mut data = text.as_bytes().to_vec();
         if newline {
             data.push(b'\n');
@@ -655,7 +739,7 @@ impl Conn {
         self.send_bytes(&data)
     }
 
-    pub fn send_bytes(&mut self, data: &[u8]) -> Result<(), String> {
+    pub(crate) fn send_bytes(&mut self, data: &[u8]) -> Result<(), String> {
         match self
             .writer
             .write_all(data)
@@ -675,7 +759,7 @@ impl Conn {
     }
 
     /// End what this side sends (the hub reads EOF; the connection still reads): a client that vanished mid-line.
-    pub fn close_write(&mut self) -> Result<(), String> {
+    pub(crate) fn close_write(&mut self) -> Result<(), String> {
         match &self.socket {
             Some(s) => s
                 .shutdown(std::net::Shutdown::Write)
@@ -719,7 +803,7 @@ impl Conn {
     }
 
     /// The first buffered or arriving line that matches; earlier non-matching lines stay buffered.
-    pub fn expect(
+    pub(crate) fn expect(
         &mut self,
         pattern: &Value,
         within: Duration,
@@ -740,11 +824,13 @@ impl Conn {
             }
             i += 1;
         }
-        let deadline = Instant::now() + within;
+        let mut deadline = Deadline::new(within, self.hub_pid);
         let mut seen: Vec<String> = Vec::new();
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.fetch(left) {
+            let left = deadline.left();
+            // in slices, so the hub is looked at while the line is awaited
+            match self.fetch(left.min(SLICE)) {
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
                 Ok(Some(line)) => {
                     let v = as_json(&line);
                     let mut trial = caps.clone();
@@ -776,8 +862,79 @@ impl Conn {
         }
     }
 
+    /// The answer to the `config/settings` request ID: the overrides it holds for the user (`pending`: trust keys)
+    /// are allowed at once with `config/settings-confirm`, and the answer then reads as if they had applied
+    /// (`applied` is REQUESTED, the overrides the call sent, no `pending`). The lines that arrive meanwhile stay
+    /// buffered for the next `expect`.
+    pub(crate) fn settle_pending(
+        &mut self,
+        id: i64,
+        requested: i64,
+        within: Duration,
+    ) -> Result<(), String> {
+        let mut held = Vec::new();
+        let mut reply = self.answer(id, within, &mut held)?;
+        let pending = reply
+            .pointer("/result/pending")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut allowed = 0;
+        for (k, p) in pending.iter().enumerate() {
+            let confirm = 9_000_000 + k as i64;
+            let request = serde_json::json!({"id": confirm, "method": "config/settings-confirm",
+                "params": {"id": p["id"], "allow": true}});
+            self.send_line(&request.to_string(), true)?;
+            let answer = self.answer(confirm, within, &mut held)?;
+            if answer.pointer("/result/applied") != Some(&Value::Bool(true)) {
+                return Err(format!("the confirm of {p} was not applied: {answer}"));
+            }
+            allowed += 1;
+        }
+        if allowed > 0 {
+            reply["result"]["applied"] = requested.into();
+            if let Some(r) = reply["result"].as_object_mut() {
+                r.remove("pending");
+            }
+        }
+        self.buf.extend(held);
+        self.buf.push_back(reply.to_string());
+        Ok(())
+    }
+
+    /// The reply (a result or an error) to the request ID; the lines before it go to HELD.
+    fn answer(
+        &mut self,
+        id: i64,
+        within: Duration,
+        held: &mut Vec<String>,
+    ) -> Result<Value, String> {
+        let mut deadline = Deadline::new(within, self.hub_pid);
+        loop {
+            let left = deadline.left();
+            match self.fetch(left.min(SLICE)) {
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
+                Ok(Some(line)) => {
+                    let v = as_json(&line);
+                    let reply = v.get("result").is_some() || v.get("error").is_some();
+                    if reply && v.get("id").and_then(Value::as_i64) == Some(id) {
+                        return Ok(v);
+                    }
+                    held.push(line);
+                }
+                Ok(None) => return Err(format!("the connection closed before the answer to {id}")),
+                Err(_) => {
+                    return Err(format!(
+                        "no answer to {id} within {} ms",
+                        within.as_millis()
+                    ));
+                }
+            }
+        }
+    }
+
     /// The very next line must match.
-    pub fn expect_next(
+    pub(crate) fn expect_next(
         &mut self,
         pattern: &Value,
         within: Duration,
@@ -801,7 +958,7 @@ impl Conn {
     }
 
     /// The connection is closed within WITHIN; SILENT: with no line before (a refusal answers nothing).
-    pub fn expect_closed(&mut self, within: Duration, silent: bool) -> Result<(), String> {
+    pub(crate) fn expect_closed(&mut self, within: Duration, silent: bool) -> Result<(), String> {
         let deadline = Instant::now() + within;
         loop {
             match self.fetch(deadline.saturating_duration_since(Instant::now())) {
@@ -823,8 +980,8 @@ impl Conn {
     /// Every line that is buffered or arrives in the next FOR (a quiet connection ends early only at the deadline).
     pub fn drain_for(&mut self, window: Duration) -> Vec<String> {
         let mut lines: Vec<String> = self.buf.drain(..).collect();
-        let end = std::time::Instant::now() + window;
-        while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+        let end = Instant::now() + window;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
             match self.fetch(left) {
                 Ok(Some(l)) => lines.push(l),
                 _ => break,
@@ -833,7 +990,7 @@ impl Conn {
         lines
     }
 
-    pub fn expect_silent(&mut self, quiet: Duration) -> Result<(), String> {
+    pub(crate) fn expect_silent(&mut self, quiet: Duration) -> Result<(), String> {
         match self.fetch(quiet) {
             Err(_) => Ok(()),
             Ok(Some(line)) => {
@@ -849,7 +1006,7 @@ impl Conn {
 
     /// Wait for the `challenge` event and return the hub's nonce (earlier lines stay buffered).  A connection is
     /// challenged once: a second hello on it uses the nonce the first one read.
-    pub fn challenge(&mut self, within: Duration) -> Result<String, String> {
+    pub(crate) fn challenge(&mut self, within: Duration) -> Result<String, String> {
         if let Some(n) = &self.hub_nonce {
             return Ok(n.clone());
         }
@@ -868,8 +1025,9 @@ impl Conn {
 impl Drop for Conn {
     fn drop(&mut self) {
         if let Some(mut c) = self.helper.take() {
-            let _ = c.kill();
-            let _ = c.wait();
+            // the helper may have exited already
+            annall::done(c.kill(), "end a connection's helper");
+            annall::done(c.wait(), "reap a connection's helper");
         }
     }
 }
@@ -877,6 +1035,25 @@ impl Drop for Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deadline_does_not_run_while_the_hub_is_blocked_on_the_disk() {
+        let mut d = Deadline::new(Duration::from_secs(5), None);
+        let end0 = d.end;
+        let ms = Duration::from_millis;
+        // 3 s with the hub free: charged
+        assert_eq!(d.left_at(d.last + ms(3000), false), ms(2000));
+        // 4 s with the hub blocked: not charged, the 2 s are still left
+        assert_eq!(d.left_at(d.last + ms(4000), true), ms(2000));
+        // 2 s free: over
+        assert!(d.left_at(d.last + ms(2000), false).is_zero());
+        assert_eq!(d.end, end0 + ms(4000));
+    }
+
+    #[test]
+    fn a_missing_process_is_not_blocked_on_the_disk() {
+        assert!(!blocked_on_disk(u32::MAX));
+    }
 
     // HMAC-SHA256 computed with `openssl dgst -sha256 -hmac` (a separate implementation) over the same texts.
     const CAP: &str = "abababababababababababababababababababababababababababababababab";

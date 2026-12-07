@@ -29,8 +29,43 @@ fn paths(l: &[Listed]) -> Vec<&str> {
     l.iter().map(|x| x.path.as_str()).collect()
 }
 
+/// The paths listed with their content parsed, or (PARSED false) listed unparsed, for the exact modes.
+fn parsed_paths(l: &[Listed], parsed: bool) -> Vec<&str> {
+    l.iter()
+        .filter(|x| x.parsed == parsed)
+        .map(|x| x.path.as_str())
+        .collect()
+}
+
 fn run(dir: &Path, cfg: &Config) -> std::io::Result<Vec<Listed>> {
     list(dir, &GitCli, cfg, &all)
+}
+
+/// Task 36 Wave B. The globs a query narrows its files with: include, exclude, comma lists, the depth rules.
+#[test]
+fn path_globs_include_exclude_and_comma_lists() {
+    use hrafn::files::PathGlobs;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let none = PathGlobs::new(&[], &[]);
+    assert!(none.is_empty() && none.allows("any/file.rs"));
+    // a glob without a slash matches at any depth
+    let rs = PathGlobs::new(&s(&["*.rs"]), &[]);
+    assert!(!rs.is_empty());
+    assert!(rs.allows("a.rs") && rs.allows("src/deep/b.rs"));
+    assert!(!rs.allows("src/b.el"));
+    // a trailing slash is everything below; include and exclude together
+    let both = PathGlobs::new(&s(&["src/"]), &s(&["src/gen/", "*.md"]));
+    assert!(both.allows("src/a.rs"));
+    assert!(!both.allows("src/gen/b.rs"), "excluded below src/gen/");
+    assert!(!both.allows("src/notes.md"), "excluded by *.md");
+    assert!(!both.allows("tests/a.rs"), "not under an include");
+    // one string holds several globs
+    let list = PathGlobs::new(&s(&["core/*.el, tests/"]), &[]);
+    assert!(list.allows("core/hub.el") && list.allows("tests/x/y.rs"));
+    assert!(!list.allows("core/sub/hub.el"), "* stays in one component");
+    // only an exclude: everything else stays
+    let ex = PathGlobs::new(&[], &s(&["tests/"]));
+    assert!(ex.allows("src/a.rs") && !ex.allows("tests/a.rs"));
 }
 
 #[test]
@@ -48,7 +83,25 @@ fn lists_el_and_shebang_script() {
     ]);
     let l = run(d.path(), &Config::default()).unwrap();
     // (LICENSE is a licence text: ignored by the built-in rules)
-    assert_eq!(paths(&l), ["bin/tool", "core/a.el", "src/lib.rs"]);
+    assert_eq!(
+        parsed_paths(&l, true),
+        ["bin/tool", "core/a.el", "src/lib.rs"]
+    );
+    // dot paths, secret-looking names and binary files: listed by their blob alone, for the exact modes
+    assert_eq!(
+        parsed_paths(&l, false),
+        [
+            ".env",
+            ".hidden/x.el",
+            "app/secrets.txt",
+            "blob.bin",
+            "keys/server.pem"
+        ]
+    );
+    assert!(
+        l.iter()
+            .all(|x| x.parsed || (!x.embed && x.digest.is_none()))
+    );
     let by = |p: &str| l.iter().find(|x| x.path == p).unwrap();
     assert_eq!(by("bin/tool").lang, Lang::Shell);
     assert_eq!(by("core/a.el").lang, Lang::Elisp);
@@ -84,9 +137,18 @@ fn generated_marked_not_dropped() {
         ("app.min.js", "x\n"),
     ]);
     let l = run(d.path(), &Config::default()).unwrap();
-    let marks: Vec<(&str, bool)> = l.iter().map(|x| (x.path.as_str(), x.generated)).collect();
-    // a marker in the file or a generated name is a mark; what `.gitattributes` calls generated or vendored, a lock
-    // file and a minified file are ignored by the built-in rules (Cargo.lock, app.min.js, d.el, vend/v.el)
+    let marks: Vec<(&str, bool)> = l
+        .iter()
+        .filter(|x| x.parsed)
+        .map(|x| (x.path.as_str(), x.generated))
+        .collect();
+    // a marker in the file or a generated name is a mark; what `.gitattributes` calls generated or vendored is listed
+    // unparsed (d.el, vend/v.el); a lock file and a minified file are ignored by the built-in rules (Cargo.lock,
+    // app.min.js)
+    assert_eq!(
+        parsed_paths(&l, false),
+        [".gitattributes", "d.el", "vend/v.el"]
+    );
     assert_eq!(
         marks,
         [
@@ -162,10 +224,10 @@ fn include_exclude_globs_narrow_the_list() {
     assert_eq!(p(cfg(&["sub/**/*.el"], &[])), ["sub/b.el", "sub/deep/c.el"]);
     assert_eq!(p(cfg(&["sub/**"], &["**/deep/**"])), ["sub/b.el"]);
     assert_eq!(p(cfg(&[], &["*.el", "*.md"])), ["README"]);
-    // it only narrows: a dot file stays out whatever is included
+    // it only narrows: a dot file stays unparsed whatever is included
     let d2 = repo(&[(".x.el", "x\n"), ("y.el", "y\n")]);
     assert_eq!(
-        paths(&run(d2.path(), &cfg(&["*.el"], &[])).unwrap()),
+        parsed_paths(&run(d2.path(), &cfg(&["*.el"], &[])).unwrap(), true),
         ["y.el"]
     );
 }
@@ -219,6 +281,9 @@ struct Hashes(std::cell::RefCell<Vec<Vec<String>>>);
 impl hrafn::Git for Hashes {
     fn ls_files(&self, root: &Path) -> std::io::Result<Vec<String>> {
         GitCli.ls_files(root)
+    }
+    fn ignored(&self, root: &Path) -> std::io::Result<Vec<String>> {
+        GitCli.ignored(root)
     }
     fn blobs(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<String>> {
         self.0.borrow_mut().push(paths.to_vec());
@@ -278,8 +343,9 @@ fn a_second_listing_hashes_only_what_changed() {
         (l, hashed)
     };
     let (l, hashed) = list_again();
-    assert_eq!(hashed, ["a.el", "b.el", "c.rs"]);
-    assert!(l[0].generated && !l[1].generated);
+    // `.gitattributes` is a dot path: listed unparsed, by its blob
+    assert_eq!(hashed, [".gitattributes", "a.el", "b.el", "c.rs"]);
+    assert!(!l[0].parsed && l[1].generated && !l[2].generated);
     assert!(list_again().1.is_empty(), "nothing changed, nothing hashed");
     eitri::replace_file(&file("b.el"), b"b two\n").unwrap();
     backdate(&file("b.el"));
@@ -294,14 +360,18 @@ fn a_second_listing_hashes_only_what_changed() {
     assert!(list_again().1.is_empty());
     std::fs::remove_file(file("a.el")).unwrap();
     let (l, hashed) = list_again();
-    assert_eq!((paths(&l), hashed.len()), (vec!["b.el", "c.rs", "d.el"], 0));
+    assert_eq!(
+        (paths(&l), hashed.len()),
+        (vec![".gitattributes", "b.el", "c.rs", "d.el"], 0)
+    );
     // .gitattributes moves the attributes and the clean filters a blob goes through: everything is read again
     eitri::replace_file(&file(".gitattributes"), b"c.rs linguist-generated\n").unwrap();
     backdate(&file(".gitattributes"));
     let (l, hashed) = list_again();
-    // (c.rs is now ignored by default: the attribute marks it generated)
-    assert_eq!(hashed, ["b.el", "d.el"]);
-    assert_eq!(paths(&l), ["b.el", "d.el"]);
+    // (c.rs is now listed unparsed: the attribute marks it generated)
+    assert_eq!(hashed, [".gitattributes", "b.el", "c.rs", "d.el"]);
+    assert_eq!(paths(&l), [".gitattributes", "b.el", "c.rs", "d.el"]);
+    assert!(!l[2].parsed);
 }
 
 fn listed(path: &str, class: Class, size: u64) -> Listed {
@@ -313,6 +383,8 @@ fn listed(path: &str, class: Class, size: u64) -> Listed {
         generated: false,
         embed: true,
         size,
+        digest: None,
+        parsed: true,
     }
 }
 

@@ -1,0 +1,34 @@
+# Go: the build cache is the output, so no output folder; `{jobs}` goes to -p.
+tools = ["go"]
+jobs-flag = ["-p", "{jobs}"]
+
+[caches.gocache]
+kind = "compiler"
+env = { GOCACHE = "{cache:gocache}" }
+
+[caches.gomodcache]
+kind = "packages"
+env = { GOMODCACHE = "{cache:gomodcache}" }
+
+[units]
+command = ["go", "list", "-f", "{{.ImportPath}} {{.Dir}}", "./..."]
+reader = "lines"
+dialect = "args:{dir}"
+name = "the package"
+
+[results]
+parser = "junit"
+report = "junit.xml"
+unit = "package"
+
+# The modules a stage builds with, offline (`deps = true`): `go mod vendor` writes the `vendor/` folder, which a stage
+# sees at `vendor/` (the fetch's module cache is removed).
+[fetch]
+shape = "vendor"
+pins = ["**/go.mod", "**/go.sum"]
+config = ["go.work", "go.work.sum"]
+hosts = ["proxy.golang.org:443", "sum.golang.org:443"]
+steps = [["sh", "-c", 'export GOMODCACHE="$0/.gomod" && go mod vendor -o "$0/.v" && cp -a "$0/.v/." "$0/" && chmod -R u+w "$0/.gomod" && rm -r "$0/.gomod" "$0/.v"', "{out}"]]
+use = { mode = "ro", at = "vendor" }
+use-env = { GOFLAGS = "-mod=vendor", GOPROXY = "off" }
+pinned = "go.sum"

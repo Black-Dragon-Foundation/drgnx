@@ -8,7 +8,14 @@ fn fixture(name: &str) -> (String, PathBuf) {
 }
 
 fn chunks(text: &str, budget: usize) -> (Vec<Chunk>, Vec<Symbol>) {
-    chunk_file("core/sample.el", Lang::Elisp, false, text, budget)
+    chunk_file(
+        crate::set(),
+        "core/sample.el",
+        Lang::Elisp,
+        false,
+        text,
+        budget,
+    )
 }
 
 fn names(syms: &[Symbol]) -> Vec<&str> {
@@ -176,7 +183,7 @@ fn elisp_title_never_carries_the_file_name() {
         let text = format!("{first}\n{body}");
         let mut headers = Vec::new();
         for path in ["core/foo.el", "moved/elsewhere/bar.el"] {
-            let (cs, _) = chunk_file(path, Lang::Elisp, false, &text, BUDGET);
+            let (cs, _) = chunk_file(crate::set(), path, Lang::Elisp, false, &text, BUDGET);
             for c in &cs {
                 // the title is the first line; a `;;;` first line is also the file's first section heading, which
                 // is the file's own text (the same wherever it is), not its name
@@ -227,7 +234,14 @@ fn header_not_in_body() {
 #[test]
 fn generated_file_fts_only() {
     let (text, _) = fixture("basic.el");
-    let (cs, syms) = chunk_file("loaddefs.el", Lang::Elisp, true, &text, BUDGET);
+    let (cs, syms) = chunk_file(
+        crate::set(),
+        "loaddefs.el",
+        Lang::Elisp,
+        true,
+        &text,
+        BUDGET,
+    );
     assert!(!cs.is_empty());
     assert!(cs.iter().all(|c| !c.embed));
     assert!(cs.iter().all(|c| !c.fts.body.is_empty()));

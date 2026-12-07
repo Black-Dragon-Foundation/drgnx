@@ -9,6 +9,9 @@ use tokio::sync::{mpsc, oneshot};
 
 const QUEUE: usize = 256;
 
+/// What a [`Handle::write_then`] runs after the transaction: the committed value, or none.
+type Then<R> = Box<dyn FnOnce(Option<&R>) + Send>;
+
 enum Job {
     /// A request: where it was asked from (the `read` or `write` call's place), and what to run.
     Run(
@@ -104,7 +107,7 @@ impl Handle {
         f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
     ) -> impl std::future::Future<Output = Result<R>> + Send {
         let at = std::panic::Location::caller();
-        self.submit(at, f, false)
+        self.submit(at, f, false, None)
     }
 
     /// Run `f` on the store thread inside `BEGIN IMMEDIATE`; committed on `Ok`, rolled back on `Err` or panic.
@@ -119,7 +122,27 @@ impl Handle {
             if !writable {
                 return Err(Error::ReadOnly);
             }
-            self.submit(at, f, true).await
+            self.submit(at, f, true, None).await
+        }
+    }
+
+    /// [`write`](Self::write), then `then` on the store thread, in the same request, once the transaction has ended: with
+    /// the value after a commit, with none after a rollback or a panic. The caller's reply follows `then`, so what `then`
+    /// publishes is there before the writer's `await` returns, even when that future was dropped.
+    #[track_caller]
+    pub fn write_then<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
+        then: impl FnOnce(Option<&R>) + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<R>> + Send {
+        let at = std::panic::Location::caller();
+        let writable = self.writable;
+        async move {
+            if !writable {
+                then(None);
+                return Err(Error::ReadOnly);
+            }
+            self.submit(at, f, true, Some(Box::new(then))).await
         }
     }
 
@@ -128,6 +151,7 @@ impl Handle {
         at: &'static std::panic::Location<'static>,
         f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
         in_txn: bool,
+        then: Option<Then<R>>,
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
@@ -157,6 +181,15 @@ impl Handle {
                 }));
                 if out.is_err() && in_txn {
                     rollback(conn);
+                }
+                if let Some(then) = then {
+                    let value = match &out {
+                        Ok(Ok(v)) => Some(v),
+                        _ => None,
+                    };
+                    if catch_unwind(AssertUnwindSafe(|| then(value))).is_err() {
+                        tracing::warn!("a store closure's follow-up panicked");
+                    }
                 }
                 saman::delivered(
                     reply.send(out.unwrap_or(Err(Error::Panicked))),
@@ -190,7 +223,7 @@ mod tests {
                     file_mode: 0o600,
                     synchronous_full: false,
                 },
-                migrations: &[(1, "create table t(x);")],
+                schema: Some(&TABLE_T),
             };
             let (store, h) = Store::spawn(spec).unwrap();
             assert!(h.running().is_none(), "idle at first");
@@ -230,7 +263,14 @@ mod tests {
         })
     }
 
-    use crate::{Mode, Store, StoreSpec};
+    use crate::{Mode, Schema, Store, StoreSpec};
+
+    static TABLE_T: Schema = Schema::once("t.db", || "create table t(x);".into());
+    static DEFERRED: Schema = Schema::once("a.db", || {
+        "create table p(id integer primary key);
+         create table c(p integer references p(id) deferrable initially deferred);"
+            .into()
+    });
 
     #[test]
     fn reads_never_run_on_the_caller_thread() {
@@ -242,7 +282,7 @@ mod tests {
                     file_mode: 0o600,
                     synchronous_full: false,
                 },
-                migrations: &[(1, "create table t(x);")],
+                schema: Some(&TABLE_T),
             };
             let (store, handle) = Store::spawn(spec).unwrap();
             let me = std::thread::current().id();
@@ -296,11 +336,7 @@ mod tests {
                     file_mode: 0o600,
                     synchronous_full: false,
                 },
-                migrations: &[(
-                    1,
-                    "create table p(id integer primary key);
-                     create table c(p integer references p(id) deferrable initially deferred);",
-                )],
+                schema: Some(&DEFERRED),
             };
             let (store, handle) = Store::spawn(spec).unwrap();
             handle

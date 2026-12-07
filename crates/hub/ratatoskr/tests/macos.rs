@@ -2,7 +2,7 @@
 //! also runs on Linux, which is where they are written): placement and the trust filter, a runner's returned files
 //! never written through a link, the generated ssh config
 //! against a localhost `sshd`, a sync into a local mirror, an agent's job with no eligible runner, and `runner add` of
-//! a macOS host. A Mac is a hub here and never a runner. The sshd row is `#[ignore = "macos-sshd"]`: the lane turns
+//! a macOS host (a Mac is a hub and a runner). The sshd row is `#[ignore = "macos-sshd"]`: the lane turns
 //! on Remote Login with a throwaway key and a `localhost` entry in `~/.ssh/config`, names the host in
 //! `DRGNX_TEST_SSHD_HOST` and runs `cargo test --test macos -- --ignored` (docs/develop/ci.md, "macOS").
 //!
@@ -62,11 +62,13 @@ fn spec(trust: JobTrust, keys: &[&str]) -> JobSpec {
         fresh: false,
         stop_on_red: false,
         project: "alpha".into(),
+        role: Default::default(),
         trust,
         keys: keys.iter().map(|k| k.to_string()).collect(),
         local_only: false,
         writes: vec![],
         derived: Default::default(),
+        artifacts: vec![],
     }
 }
 
@@ -142,7 +144,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn commit(dir: &Path, file: &str, text: &str) -> String {
-    ratatoskr::fsio::write(dir.join(file), text).unwrap();
+    eitri::fs::write(dir.join(file), text).unwrap();
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-qm", file]);
     git(dir, &["rev-parse", "HEAD"])
@@ -164,18 +166,18 @@ mod macos {
         let private = job(JobTrust::Private, &[]);
         for r in [&shared, &cloud, &mine] {
             assert_eq!(
-                filter(&public, r, send, c.machines_cell_allows),
+                filter(&public, r, send, c.machines_cell_allows, 0),
                 Ok(()),
                 "{}",
                 r.name
             );
         }
         assert!(matches!(
-            filter(&private, &shared, send, true),
+            filter(&private, &shared, send, true, 0),
             Err(WaitReason::Trust(_))
         ));
-        assert_eq!(filter(&private, &cloud, send, true), Ok(()));
-        assert_eq!(filter(&private, &mine, send, true), Ok(()));
+        assert_eq!(filter(&private, &cloud, send, true, 0), Ok(()));
+        assert_eq!(filter(&private, &mine, send, true, 0), Ok(()));
         let keyed = job(JobTrust::Public, &["TOKEN"]);
         assert!(!trust_ok(
             JobTrust::Public,
@@ -211,7 +213,7 @@ mod macos {
         let job: OwnedFd = std::fs::File::open(d.path()).unwrap().into();
         let outside = tempfile::tempdir().unwrap();
         let sentinel = outside.path().join("sentinel");
-        ratatoskr::fsio::write(&sentinel, "keep").unwrap();
+        eitri::fs::write(&sentinel, "keep").unwrap();
         symlink(outside.path(), d.path().join("reports")).unwrap();
         symlink(&sentinel, d.path().join("out.txt")).unwrap();
         std::fs::create_dir(d.path().join("real")).unwrap();
@@ -243,7 +245,7 @@ mod macos {
                 .unwrap()
                 .is_file()
         );
-        assert_eq!(ratatoskr::fsio::read_to_string(&sentinel).unwrap(), "keep");
+        assert_eq!(eitri::fs::read_to_string(&sentinel).unwrap(), "keep");
         assert_eq!(
             write(job.as_fd(), b"a/b/c.txt", b"c").unwrap(),
             PathBuf::from("a/b/c.txt")
@@ -274,6 +276,7 @@ mod macos {
             exec_root: dir.path().join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir.path()),
             db: None,
+            store: dir.path().join("runtime.db"),
         });
         q.submit(
             Submit {
@@ -378,7 +381,7 @@ mod macos {
                     tokio::process::ChildStderr::from_std(stderr).unwrap(),
                 ));
                 saman::spawn_blocking("macos-wait", move || {
-                    ratatoskr::soft::done(child.wait(), "macos");
+                    annall::done(child.wait(), "macos");
                 })
                 .detach("the child's wait ends with the child");
                 let idle =
@@ -440,12 +443,13 @@ mod macos {
             let bundle = dir.path().join("bundles/aarch64-apple-darwin");
             std::fs::create_dir_all(&bundle).unwrap();
             let fake = b"#!/bin/sh\nexit 3\n";
-            ratatoskr::fsio::write(bundle.join("sleipnir"), fake).unwrap();
+            eitri::fs::write(bundle.join("sleipnir"), fake).unwrap();
             let (queue, _events) = Queue::new(QueueCfg {
                 hub_id: "hub".into(),
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
                 db: None,
+                store: dir.path().join("runtime.db"),
             });
             let store = Arc::new(MemStore::default());
             let reg = Registry::new(Cfg {
@@ -459,6 +463,7 @@ mod macos {
                 hub_boot_id: "boot".into(),
                 runtime_dir: dir.path().to_path_buf(),
                 bundles: dir.path().join("bundles"),
+                bundle_foreign: None,
                 images: Arc::new(Vec::new),
                 toolchains: Arc::new(Vec::new),
             });
@@ -480,7 +485,7 @@ mod macos {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700);
-            let tm = ratatoskr::fsio::read_to_string(&tm).unwrap();
+            let tm = eitri::fs::read_to_string(&tm).unwrap();
             assert_eq!(tm.trim(), format!("addexclusion {}", root.display()));
             use ratatoskr::runners::registry::Store;
             assert!(store.list().await.unwrap().is_empty());
@@ -501,7 +506,7 @@ mod macos {
             let bundle = dir.path().join("bundles/aarch64-apple-darwin");
             std::fs::create_dir_all(&bundle).unwrap();
             let log = dir.path().join("sleipnir.log");
-            ratatoskr::fsio::write(
+            eitri::fs::write(
             bundle.join("sleipnir"),
             format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" = tools ] && {{ echo '{{\"outcomes\":[],\"features\":[]}}'; exit 0; }}\nexit 3\n",
@@ -514,6 +519,7 @@ mod macos {
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
                 db: None,
+                store: dir.path().join("runtime.db"),
             });
             let reg = Registry::new(Cfg {
                 transport: Arc::new(MacHost {
@@ -526,6 +532,7 @@ mod macos {
                 hub_boot_id: "boot".into(),
                 runtime_dir: dir.path().to_path_buf(),
                 bundles: dir.path().join("bundles"),
+                bundle_foreign: None,
                 images: Arc::new(Vec::new),
                 toolchains: Arc::new(|| vec!["node@22".into(), "rust@1.95".into()]),
             });
@@ -534,7 +541,7 @@ mod macos {
                     .unwrap();
             assert!(reg.add(p).await.is_err(), "the fake bundle served");
             let root = home.join(".drgnx-runner.noindex");
-            let calls = ratatoskr::fsio::read_to_string(&log).unwrap();
+            let calls = eitri::fs::read_to_string(&log).unwrap();
             assert_eq!(
                 calls.lines().next(),
                 Some(format!("tools --root {} node@22 rust@1.95", root.display()).as_str()),
@@ -554,7 +561,7 @@ mod macos {
                 let home = dir.path().join("home");
                 std::fs::create_dir_all(&home).unwrap();
                 mac_tools(&bin, translated, &dir.path().join("tm.log"));
-                ratatoskr::fsio::write(
+                eitri::fs::write(
                     bin.join("uname"),
                     "#!/bin/sh\ncase \"$1\" in -m) echo x86_64 ;; -s) echo Darwin ;; esac\n",
                 )
@@ -564,6 +571,7 @@ mod macos {
                     exec_root: dir.path().join("exec"),
                     local: LocalRunner::new(Admission::Fixed(1), dir.path()),
                     db: None,
+                    store: dir.path().join("runtime.db"),
                 });
                 let reg = Registry::new(Cfg {
                     transport: Arc::new(MacHost { bin, home }),
@@ -573,6 +581,7 @@ mod macos {
                     hub_boot_id: "boot".into(),
                     runtime_dir: dir.path().to_path_buf(),
                     bundles: dir.path().join("bundles"),
+                    bundle_foreign: None,
                     images: Arc::new(Vec::new),
                     toolchains: Arc::new(Vec::new),
                 });
@@ -611,6 +620,7 @@ mod macos {
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
                 db: None,
+                store: dir.path().join("runtime.db"),
             });
             let store = Arc::new(MemStore::default());
             let reg = Registry::new(Cfg {
@@ -624,6 +634,7 @@ mod macos {
                 hub_boot_id: "boot".into(),
                 runtime_dir: dir.path().to_path_buf(),
                 bundles: dir.path().join("bundles"),
+                bundle_foreign: None,
                 images: Arc::new(Vec::new),
                 toolchains: Arc::new(Vec::new),
             });

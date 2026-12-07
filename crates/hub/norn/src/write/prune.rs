@@ -12,10 +12,7 @@ const DAY: f64 = 86_400.0;
 
 /// Forget the events older than BEFORE, except questions, answers and decisions: how many.
 pub fn events_prune_before(tx: &mut WTx<'_>, before: f64) -> Result<usize, CoordError> {
-    Ok(tx.sql().execute(
-        "delete from event where at < ?1 and kind not in ('question', 'answer', 'decision')",
-        [before],
-    )?)
+    Ok(super::event::delete_before(tx, before)?)
 }
 
 /// [`events_prune_before`] the retention (30 days) ago (`drgnx-coord-events-prune`).
@@ -32,11 +29,7 @@ pub fn events_cap_to(tx: &mut WTx<'_>, max: i64) -> Result<Option<usize>, CoordE
     if n <= max {
         return Ok(None);
     }
-    Ok(Some(tx.sql().execute(
-        "delete from event where id in (select id from event \
-         where kind not in ('question', 'answer', 'decision') order by id limit ?1)",
-        [n - max],
-    )?))
+    Ok(Some(super::event::delete_oldest(tx, n - max)?))
 }
 
 /// [`events_cap_to`] [`MAX_ROWS`].

@@ -16,21 +16,27 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+pub mod fs;
 mod open;
 mod read;
 mod trusted;
 mod write;
 
 pub use open::{Kind, Meta, Pinned, open_beneath, open_path, stat_beneath, stat_in};
-pub use read::{read_file, read_regular, read_string};
+pub use read::{
+    read_file, read_regular, read_regular_meta, read_string, read_under, read_under_string,
+};
 pub use trusted::{
     TrustedProgram, pin_system_owned_file, root_only_file, system_owned_file, trusted_program,
 };
 pub use write::{
-    create_exclusive, create_new, open_append, open_existing, open_following, open_lock, open_read,
-    remove_beneath, rename_dir, rename_file, rename_socket, replace_file, replace_file_mode,
-    replace_via, symlink_beneath, write_in_place, write_regular,
+    create_exclusive, create_new, exchange, open_append, open_existing, open_following, open_lock,
+    open_read, remove_beneath, rename_dir, rename_file, rename_socket, replace_file,
+    replace_file_mode, replace_via, symlink_beneath, write_in_place, write_regular,
 };
+
+/// The most a read of a small file may hold (`/proc` and `/sys` figures, state records, scripts): 16 MiB.
+pub const SMALL_FILE: u64 = 16 << 20;
 
 /// Why an eitri call refused or failed. Nothing here is ever retried by resolving the path another way.
 #[derive(Debug)]

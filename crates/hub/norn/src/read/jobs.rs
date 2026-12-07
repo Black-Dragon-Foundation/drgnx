@@ -56,15 +56,14 @@ pub fn jobs(conn: &Tx, status: Option<&str>) -> Result<Vec<String>, CoordError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::DDL;
+    use crate::store::tests::legacy_db;
 
     #[test]
     fn jobs_newest_first_and_by_status() {
-        let c = urdr::Connection::open_in_memory().unwrap();
-        c.execute_batch(DDL).unwrap();
+        let c = legacy_db();
         c.execute_batch(
-            "insert into job values ('old', 't', null, null, 'proposed', 1.0, null);
-             insert into job values ('new', 't', null, null, 'running', 2.0, '{\"a\":1}');",
+            "insert into job (id, title, plan, repo, status, created, data) values ('old', 't', null, null, 'proposed', 1.0, null);
+             insert into job (id, title, plan, repo, status, created, data) values ('new', 't', null, null, 'running', 2.0, '{\"a\":1}');",
         )
         .unwrap();
         assert_eq!(jobs(&c, None).unwrap(), ["new", "old"]);

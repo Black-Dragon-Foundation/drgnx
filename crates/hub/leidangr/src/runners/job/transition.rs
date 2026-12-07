@@ -1,0 +1,526 @@
+//! The job's one writer's rule: [`transition`], pure. The store ([`super::store`]) applies its result in one
+//! transaction; nothing else changes a job's phase.
+
+use super::phase::{Class, End, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop, Why};
+use forseti::Verdict;
+
+/// What a transition needs besides the job and the event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ctx {
+    /// The queue's clock, seconds since the epoch.
+    pub now: u64,
+    /// `jobs.wait-limit`, seconds: how long a job may wait on machines that may still take it.
+    pub wait_limit_s: u64,
+    /// How long a stopped attempt's end is awaited before the job ends cancelled anyway, seconds.
+    pub stop_wait_s: u64,
+}
+
+/// How long an attempt on a runner keeps its place after a hub restart, until its runner lists it again.
+pub const RESTART_GRACE_S: u64 = 600;
+/// How long a job may wait on machines that may still take it, by default (`jobs.wait-limit`): an hour.
+pub const WAIT_LIMIT_S: u64 = 3600;
+/// How long a stopped attempt's end is awaited before its job ends cancelled anyway.
+pub const STOP_WAIT_S: u64 = 30;
+
+/// An attempt that ended `oom`: what it had, and what the next one may have (the inputs of [`forseti::rerun::next`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OomRun {
+    /// The cap and `{jobs}` the attempt ran with.
+    pub grant: forseti::OomGrant,
+    /// What the estimate wants now, after the attempt's censored row (MiB).
+    pub want_mib: u64,
+    /// The most memory a job may be given (MiB).
+    pub ceiling_mib: u64,
+    pub mode: forseti::RerunMode,
+    /// `oom-rerun-max`.
+    pub max: u32,
+}
+
+/// What happens to a job.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A job it needs ended so (the store sends it to every consumer in the same transaction).
+    NeedEnded { job: String, verdict: Verdict },
+    /// A path it holds exclusively is held by HOLDER: it waits, holding nothing, until the holder lets go.
+    Holds {
+        path: std::path::PathBuf,
+        holder: String,
+    },
+    /// The holder of a path it holds exclusively let go of it.
+    HolderGone,
+    /// The tick looked at it and it waits, for WHY.
+    Waits(Why),
+    /// The tick placed it: started here, or offered to a runner, as ATTEMPT. ROOM: what it holds here (its grant), kept
+    /// on the job in the same transaction; none on a runner.
+    Placed {
+        site: Site,
+        attempt: u32,
+        room: Option<Room>,
+    },
+    /// Its runner admitted (or started) the offered attempt.
+    Accepted,
+    /// Its attempt went back to the queue, for REQUEUE.
+    Requeued(Requeue),
+    /// Its current attempt's verdict.
+    Verdict(Verdict),
+    /// Its current attempt ended `oom` ([`OomRun`]): it goes back to the queue larger, or it ends `oom` for its reason.
+    Oom(OomRun),
+    /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
+    LinkLost { grace_until: Option<u64> },
+    /// Its runner listed the detached attempt again.
+    Reattached,
+    /// The detached attempt's grace ended.
+    GraceEnded,
+    /// The user (or the hub) stops it.
+    Stop(Stop),
+    /// The user answered its card.
+    CardAnswered(bool),
+    /// The clock moved: deadlines, graces and stop waits.
+    Clock,
+    /// The hub started again; ALIVE: its attempt here still runs (adopted by its unit).
+    HubRestarted { alive: bool },
+    /// Its process started here: the store keeps it as the job's [`Job::proc`], what a restarted hub finds it by and stops
+    /// it by. Its phase doesn't change.
+    Launched(Proc),
+    /// Its process here exited with this code (none: a signal, or never started): kept as [`Job::exit`] before the
+    /// verdict that ends the job. Its phase doesn't change.
+    Exited(Option<i32>),
+}
+
+/// What the caller carries out once the transition is stored.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Effect {
+    /// Cancel ATTEMPT of the job on RUNNER.
+    Cancel { runner: String, attempt: u32 },
+    /// Stop the job's unit here.
+    Kill,
+    /// The job ended: its end goes to the job layer and to its consumers.
+    Ended(Verdict),
+    /// Drop every map keyed by (job, ATTEMPT).
+    Forget { attempt: u32 },
+}
+
+/// How long JOB may wait on machines: its own time box, at most `jobs.wait-limit`.
+pub fn wait_limit(job: &Job, ctx: &Ctx) -> u64 {
+    job.spec.timeout_s.min(ctx.wait_limit_s).max(1)
+}
+
+/// A new wait of JOB at CTX's now, for WHY: a card, or a wait the jobs ahead bound, has no deadline
+/// ([`Why::has_deadline`]).
+pub fn ready(job: &Job, why: Why, ctx: &Ctx) -> Phase {
+    let deadline = why.has_deadline().then(|| ctx.now + wait_limit(job, ctx));
+    Phase::Ready {
+        why,
+        since: ctx.now,
+        deadline,
+    }
+}
+
+/// Whether a verdict lets the jobs that need it go on.
+pub fn passed(v: &Verdict) -> bool {
+    matches!(v, Verdict::Pass | Verdict::Cached(_))
+}
+
+fn refused(why: impl Into<String>) -> villa::Error {
+    villa::Error::invalid(why.into())
+}
+
+/// JOB's next phase after EV at CTX, and what to carry out; an error for an event its phase can't take (the job is then
+/// unchanged).
+pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec<Effect>)> {
+    let now = ctx.now;
+    let attempt = job.attempt;
+    let end = |verdict: Verdict, how: How| -> (Phase, Vec<Effect>) {
+        let mut fx = vec![Effect::Ended(verdict.clone())];
+        if attempt > 0 {
+            fx.push(Effect::Forget { attempt });
+        }
+        (
+            Phase::Ended(End {
+                verdict,
+                at: now,
+                how,
+            }),
+            fx,
+        )
+    };
+    let requeue = |r: Requeue| -> (Phase, Vec<Effect>) {
+        (
+            ready(job, Why::New(Some(r)), ctx),
+            vec![Effect::Forget { attempt }],
+        )
+    };
+    let lost = |runner: &str| -> (Phase, Vec<Effect>) {
+        // a canary that loses its runner ends: it is never in the queue (the check offers a new one)
+        if job.spec.restartable && job.kind != Kind::Canary {
+            requeue(Requeue::RunnerLost)
+        } else {
+            end(
+                Verdict::Infra("runner lost".into()),
+                How::Lost(runner.into()),
+            )
+        }
+    };
+    let same = || Ok((job.phase.clone(), vec![]));
+    match (&job.phase, ev) {
+        (Phase::Ended(_), Event::HubRestarted { .. } | Event::Clock) => same(),
+        (Phase::Ended(_), _) => Err(refused(format!("job {} has ended", job.id))),
+
+        (Phase::Held(_) | Phase::Ready { .. }, Event::Stop(stop)) => {
+            Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
+        }
+        (
+            Phase::Offered { runner, attempt }
+            | Phase::Detached {
+                runner, attempt, ..
+            },
+            Event::Stop(stop),
+        )
+        | (
+            Phase::Running {
+                site: Site::Runner(runner),
+                attempt,
+            },
+            Event::Stop(stop),
+        ) => Ok((
+            Phase::Stopping {
+                stop: stop.clone(),
+                site: Site::Runner(runner.clone()),
+                attempt: *attempt,
+                since: now,
+            },
+            vec![Effect::Cancel {
+                runner: runner.clone(),
+                attempt: *attempt,
+            }],
+        )),
+        (
+            Phase::Running {
+                site: Site::Local,
+                attempt,
+            },
+            Event::Stop(stop),
+        ) => Ok((
+            Phase::Stopping {
+                stop: stop.clone(),
+                site: Site::Local,
+                attempt: *attempt,
+                since: now,
+            },
+            vec![Effect::Kill],
+        )),
+        (Phase::Stopping { .. }, Event::Stop(_)) => same(),
+
+        (Phase::Held(Held::Needs(left)), Event::NeedEnded { job: need, verdict }) => {
+            if !passed(verdict) {
+                let text = format!("needed job {need} failed");
+                return Ok(end(
+                    Verdict::Infra(text),
+                    How::Need {
+                        job: need.clone(),
+                        verdict: verdict.clone(),
+                    },
+                ));
+            }
+            let rest: Vec<String> = left.iter().filter(|n| *n != need).cloned().collect();
+            if rest.is_empty() {
+                Ok((ready(job, Why::New(None), ctx), vec![]))
+            } else {
+                Ok((Phase::Held(Held::Needs(rest)), vec![]))
+            }
+        }
+        (_, Event::NeedEnded { .. }) => same(),
+        (
+            Phase::Ready { .. } | Phase::Held(Held::StatePath { .. }),
+            Event::Holds { path, holder },
+        ) => Ok((
+            Phase::Held(Held::StatePath {
+                path: path.clone(),
+                holder: holder.clone(),
+            }),
+            vec![],
+        )),
+        (Phase::Held(Held::StatePath { .. }), Event::HolderGone) => {
+            Ok((ready(job, Why::New(None), ctx), vec![]))
+        }
+
+        (
+            Phase::Ready {
+                since, deadline, ..
+            },
+            Event::Waits(why),
+        ) => match why {
+            Why::Machines(each) if !each.iter().any(|r| r.class == Class::Transient) => {
+                let text = super::render::machines(each);
+                Ok(end(
+                    Verdict::Infra(format!("no machine can take it: {text}")),
+                    How::NoMachine(each.clone()),
+                ))
+            }
+            // a card waits for the user, a wait the jobs ahead bound for their ends: neither has a deadline
+            w if !w.has_deadline() => Ok((
+                Phase::Ready {
+                    why: why.clone(),
+                    since: *since,
+                    deadline: None,
+                },
+                vec![],
+            )),
+            // the deadline counts from the wait's start; a wait that had none (a card, the jobs ahead) starts again
+            _ => match deadline {
+                None => Ok((ready(job, why.clone(), ctx), vec![])),
+                d => Ok((
+                    Phase::Ready {
+                        why: why.clone(),
+                        since: *since,
+                        deadline: *d,
+                    },
+                    vec![],
+                )),
+            },
+        },
+        (
+            Phase::Ready {
+                why: Why::Card(card),
+                ..
+            },
+            Event::CardAnswered(yes),
+        ) => {
+            if *yes {
+                Ok((ready(job, Why::New(None), ctx), vec![]))
+            } else {
+                Ok(end(
+                    Verdict::Infra("you denied it".into()),
+                    How::Denied(card.clone()),
+                ))
+            }
+        }
+        (
+            Phase::Ready { .. },
+            Event::Placed {
+                site, attempt: n, ..
+            },
+        ) => {
+            if *n <= attempt {
+                return Err(refused(format!(
+                    "attempt {n} of job {} is not new (it had {attempt})",
+                    job.id
+                )));
+            }
+            Ok((
+                match site {
+                    Site::Local => Phase::Running {
+                        site: Site::Local,
+                        attempt: *n,
+                    },
+                    Site::Runner(r) => Phase::Offered {
+                        runner: r.clone(),
+                        attempt: *n,
+                    },
+                },
+                vec![],
+            ))
+        }
+        (Phase::Offered { runner, attempt }, Event::Accepted) => Ok((
+            Phase::Running {
+                site: Site::Runner(runner.clone()),
+                attempt: *attempt,
+            },
+            vec![],
+        )),
+        (Phase::Running { .. }, Event::Accepted) => same(),
+        // a server is never placed: nothing puts it back in the queue
+        (_, Event::Requeued(_)) if job.kind == Kind::Server => Err(refused(format!(
+            "job {} is the user's server: it never goes back to the queue",
+            job.id
+        ))),
+        // a canary is never queued: a refused or lost one ends, and the runner's next check makes a new one
+        (_, Event::Requeued(_)) if job.kind == Kind::Canary => Err(refused(format!(
+            "job {} is a runner's canary: it never goes back to the queue",
+            job.id
+        ))),
+        // an attempt here leaves only at its process's exit (its verdict, or a stop and then it), never back to the
+        // queue with its process still holding the room
+        (
+            Phase::Offered { .. }
+            | Phase::Running {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Detached { .. },
+            Event::Requeued(r),
+        ) => Ok(requeue(*r)),
+        // an `oom` goes back larger when the rule gives a strictly larger attempt; else it ends for the rule's reason. A
+        // server or a canary is never queued again, so its `oom` is its end.
+        (Phase::Stopping { stop, .. }, Event::Oom(_)) => {
+            Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
+        }
+        (
+            Phase::Running { .. } | Phase::Offered { .. } | Phase::Detached { .. },
+            Event::Oom(run),
+        ) => {
+            let site = match &job.phase {
+                Phase::Running { site, .. } => site.clone(),
+                Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => {
+                    Site::Runner(runner.clone())
+                }
+                _ => Site::Local,
+            };
+            if matches!(job.kind, Kind::Server | Kind::Canary) {
+                return Ok(end(Verdict::Oom, How::Ran(site)));
+            }
+            let mut prior = job.oom_grants.clone();
+            prior.push(run.grant);
+            Ok(
+                match forseti::rerun::next(run.mode, run.max, &prior, run.want_mib, run.ceiling_mib)
+                {
+                    forseti::Rerun::Again { .. } => requeue(Requeue::Oom),
+                    forseti::Rerun::End(why) => end(Verdict::Oom, How::Oom(why)),
+                },
+            )
+        }
+        (Phase::Running { site, .. }, Event::Verdict(v)) => {
+            Ok(end(v.clone(), How::Ran(site.clone())))
+        }
+        (Phase::Offered { runner, .. } | Phase::Detached { runner, .. }, Event::Verdict(v)) => {
+            Ok(end(v.clone(), How::Ran(Site::Runner(runner.clone()))))
+        }
+        (Phase::Stopping { stop, .. }, Event::Verdict(_)) => {
+            Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
+        }
+        (
+            Phase::Offered { runner, attempt }
+            | Phase::Running {
+                site: Site::Runner(runner),
+                attempt,
+            },
+            Event::LinkLost { grace_until },
+        ) => Ok(match grace_until {
+            Some(g) => (
+                Phase::Detached {
+                    runner: runner.clone(),
+                    attempt: *attempt,
+                    grace_until: *g,
+                },
+                vec![],
+            ),
+            None => lost(runner),
+        }),
+        (Phase::Detached { .. }, Event::LinkLost { .. }) => same(),
+        (
+            Phase::Stopping {
+                stop,
+                site: Site::Runner(_),
+                ..
+            },
+            Event::LinkLost { .. },
+        ) => Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone()))),
+        (
+            Phase::Detached {
+                runner, attempt, ..
+            },
+            Event::Reattached,
+        ) => Ok((
+            Phase::Running {
+                site: Site::Runner(runner.clone()),
+                attempt: *attempt,
+            },
+            vec![],
+        )),
+        (Phase::Detached { runner, .. }, Event::GraceEnded) => Ok(lost(runner)),
+
+        (
+            Phase::Ready {
+                why,
+                deadline: Some(d),
+                ..
+            },
+            Event::Clock,
+        ) if now > *d => {
+            let machines = match why {
+                Why::Machines(each) => each.clone(),
+                _ => vec![],
+            };
+            let limit_s = wait_limit(job, ctx);
+            let text = super::render::machines(&machines);
+            Ok(end(
+                Verdict::Infra(format!("waited past the limit ({limit_s} s): {text}")),
+                How::WaitedPast { limit_s, machines },
+            ))
+        }
+        // a stop on a runner ends after its wait however the runner answers; one here ends at its process's exit
+        // (its verdict), which holds its room until then
+        (
+            Phase::Stopping {
+                stop,
+                since,
+                site: Site::Runner(_),
+                ..
+            },
+            Event::Clock,
+        ) if now >= since + ctx.stop_wait_s => {
+            Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
+        }
+        (
+            Phase::Detached {
+                runner,
+                grace_until,
+                ..
+            },
+            Event::Clock,
+        ) if now >= *grace_until => Ok(lost(runner)),
+        (_, Event::Clock) => same(),
+
+        // a process is the job's only while an attempt runs here: the store keeps it beside the phase
+        (p, Event::Launched(_) | Event::Exited(_)) if p.here() => same(),
+
+        // a runner's health canary is worth no reattach, from any phase: the runner's next check makes a new one
+        (_, Event::HubRestarted { .. }) if job.kind == Kind::Canary => Ok(end(
+            Verdict::Infra("hub restarted".into()),
+            How::HubRestarted,
+        )),
+        (
+            Phase::Offered { runner, attempt }
+            | Phase::Running {
+                site: Site::Runner(runner),
+                attempt,
+            },
+            Event::HubRestarted { .. },
+        ) => Ok((
+            Phase::Detached {
+                runner: runner.clone(),
+                attempt: *attempt,
+                grace_until: now + RESTART_GRACE_S,
+            },
+            vec![],
+        )),
+        (
+            Phase::Running {
+                site: Site::Local, ..
+            },
+            Event::HubRestarted { alive: false },
+        ) => Ok(end(
+            Verdict::Infra(if job.kind == Kind::Server {
+                format!("hub restarted: the server {} was gone", job.id)
+            } else {
+                "hub restarted".into()
+            }),
+            How::HubRestarted,
+        )),
+        (
+            Phase::Stopping {
+                stop,
+                site: Site::Local,
+                ..
+            },
+            Event::HubRestarted { alive: false },
+        ) => Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone()))),
+        (_, Event::HubRestarted { .. }) => same(),
+
+        (p, ev) => Err(refused(format!(
+            "job {} is {}: {ev:?} doesn't apply",
+            job.id,
+            p.word()
+        ))),
+    }
+}

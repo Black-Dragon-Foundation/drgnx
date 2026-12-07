@@ -1,6 +1,6 @@
 {
   "setup": [
-    "insert into job values ('j1', 'Messages', null, null, 'running', 1.0, null)",
+    "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Messages', null, null, 'running', 1.0, null)",
     "insert into jtask (id, job, n, title, role, status, agent, lease_until) values ('j1#1', 'j1', 1, 'One', 'implement', 'running', 's-1', 9000.0)",
     "insert into jtask (id, job, n, title, role, status, agent, lease_until) values ('j1#2', 'j1', 2, 'Two', 'test', 'running', 's-2', 9000.0)"
   ],

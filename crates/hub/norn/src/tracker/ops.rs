@@ -2,19 +2,21 @@
 //! adds the op's event. Times are the tx's (`tx.at()`).
 
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Lease, Origin, Update};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin, Update};
 use urdr::graph::link;
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, Tx, WriteError};
 
 use super::notices;
 use super::{
-    CLOSED, LEASE_SECS, LostHow, STATUSES, TaskAnswer, clean_labels, clean_text, clean_title,
-    creator, from_a_file, is_parsed, is_ready, job_of, labels_of, live, new_id, of_a_job,
-    only_user_closes, refused, user_made, visible, writable_task,
+    CloseRule, LostHow, STATUSES, TaskAnswer, clean_labels, clean_text, clean_title, creator,
+    from_a_file, is_parsed, is_ready, job_of, labels_of, live, new_id, of_a_job, refused,
+    user_made, visible, writable_task, writable_task_with,
 };
 use crate::grants;
 use crate::kinds;
+use crate::lifecycle::task::{self, Wrote};
+use crate::lifecycle::{Reason, Refused};
 use crate::scope::Caller;
 use crate::write::notices::{Close, close_card};
 
@@ -136,18 +138,9 @@ fn fence(
     }))
 }
 
-/// A lease with no holder (the epoch kept, for the next claim to move on).
-fn cleared(e: &Ent, bump: bool) -> Lease {
-    Lease {
-        holder: None,
-        epoch: e.lease.epoch + i64::from(bump),
-        until: None,
-    }
-}
-
-/// A `note` about E (kind KIND: `progress`, `handoff`, `reassign`), linked `about` → E: its id. The text passes the
-/// secret check and the cut; an empty one makes nothing.
-fn add_note(
+/// A `note` about E (kind KIND: `progress`, `handoff`, `reassign`, `rule`),
+/// linked `about` → E: its id. The text passes the secret check and the cut; an empty one makes nothing.
+pub fn add_note(
     tx: &mut Tx<'_>,
     e: &Ent,
     kind: &str,
@@ -176,6 +169,162 @@ fn add_note(
     )?;
     link::add(tx, note.n, "about", e.n, None, Origin::Recorded, None)?;
     Ok(Some(id))
+}
+
+/// The lifecycle event an `update`'s status S asks for, from E's state ([`crate::lifecycle::task`]): `None` when E
+/// is in it already. `waiting`, `needs-input` and `blocked` name nothing to wait on, so an update cannot set them.
+fn status_event(tx: &Tx<'_>, e: &Ent, s: &str) -> Result<Option<task::Event>, WriteError> {
+    use task::{Close as As, Event as Ev, State as St};
+    let from = task::of_ent(e).map_err(|c| WriteError::from(Refused::Corrupt(c)))?;
+    if from.word() == s {
+        return Ok(None);
+    }
+    let note = || reason(&format!("set {s}"), "set");
+    Ok(Some(match s {
+        "open" => match from {
+            St::Claimed { .. } | St::Running { .. } => Ev::Release { note: note()? },
+            St::Waiting { .. } => Ev::WaitCleared,
+            St::NeedsInput { card } => Ev::Answered { card },
+            St::InReview { .. } => Ev::Reassign {
+                to: e.assignee.clone(),
+                note: note()?,
+            },
+            _ => Ev::Reopen,
+        },
+        "running" => Ev::Start,
+        "in-review" => Ev::Review,
+        "done" => Ev::Close { as_: As::Done },
+        "accepted" => Ev::Close { as_: As::Accepted },
+        "parked" => Ev::Close { as_: As::Parked },
+        "dropped" => Ev::Close {
+            as_: As::Dropped(note()?),
+        },
+        "superseded" => {
+            let by: String = tx.sql().query_row(
+                &format!(
+                    "select s.id from link l join entity s on s.n = l.src where l.kind = 'supersedes' \
+                     and l.dst = ?1 and l.tx_to = {SENTINEL} order by l.tx_from desc limit 1"
+                ),
+                [e.n],
+                |r| r.get(0),
+            )?;
+            Ev::Close {
+                as_: As::Superseded { by },
+            }
+        }
+        other => {
+            return Err(refused(format!(
+                "{other} is not set by an update: it says what the task waits on. Link its blocker \
+                 (task_write op=link kind=blocks), ask the user (ask_user), or write `**Status:** blocked — <a task, \
+                 a merge or the user>` in its plan"
+            )));
+        }
+    }))
+}
+
+/// E's status changed (E is the row before): the tasks it frees hear of it ([`notices::on_status_changed`]).
+fn status_changed(tx: &mut Tx<'_>, caller: &Caller, e: &Ent) -> Result<(), WriteError> {
+    let new = reload(tx, e)?.status.unwrap_or_default();
+    let old = e.status.clone().unwrap_or_default();
+    notices::on_status_changed(tx, caller, e.n, &old, &new)
+}
+
+/// E after EVENT by CALLER with EXTRA in the same write ([`task::write`]): its version (a write without an expected
+/// version never conflicts).
+fn moved(
+    tx: &mut Tx<'_>,
+    e: &Ent,
+    event: task::Event,
+    caller: &Caller,
+    extra: Changes,
+) -> Result<i64, WriteError> {
+    let now = tx.at();
+    Ok(match task::write(tx, e, event, caller, extra, None, now)? {
+        Wrote::Done { ver, .. } | Wrote::Conflict { ver, .. } => ver,
+    })
+}
+
+/// Whether a record's piece E (a plan's head or a task) may be written: refused while its file is only imported,
+/// not adopted ([`task::imported_not_adopted`]).
+pub fn piece_writable(e: &Ent) -> Result<(), WriteError> {
+    match task::imported_not_adopted(e) {
+        Some(r) => Err(r.into()),
+        None => Ok(()),
+    }
+}
+
+/// `plans/write`'s change of a plan's task E, as the tx's writer: STATUS (with REASON) through the task's lifecycle
+/// ([`task::write`]; `blocked` is the plan's `**Status:** blocked — REASON`) with CHANGES in the same write, else
+/// CHANGES alone.  CHANGES never hold the status.  Refused for a task of a file only imported.
+pub fn write_plan_task(
+    tx: &mut Tx<'_>,
+    e: &Ent,
+    status: Option<&str>,
+    reason: Option<&str>,
+    changes: Changes,
+) -> Result<(), WriteError> {
+    task::writable(e)?;
+    let caller = crate::lifecycle::caller_of(tx);
+    let event = match status {
+        Some(s) if e.status.as_deref() == Some(s) => None,
+        Some("blocked") => Some(task::Event::Blocked {
+            reason: reason.unwrap_or_default().to_owned(),
+        }),
+        Some(s) => status_event(tx, e, s)?,
+        None => None,
+    };
+    match event {
+        Some(ev) => {
+            moved(tx, e, ev, &caller, changes)?;
+            status_changed(tx, &caller, e)?;
+        }
+        None if changes != Changes::default() => {
+            entity::update(tx, e.n, None, changes)?;
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+/// The `parent_of` link from PARENT to CHILD, a task being born in this tx ([`task::born`]): the link writer's, with
+/// a parsed parent admitted for its own new part only (an adopted mirror's or a graph plan; never a file only
+/// imported).
+pub(crate) fn link_birth(
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    parent: &Ent,
+    child: &Ent,
+) -> Result<(), WriteError> {
+    let (s, d, _) = ends(tx, caller, &parent.id, "parent_of", &child.id, Why::Birth)?;
+    link::add(tx, s.n, "parent_of", d.n, None, Origin::Recorded, None)?;
+    Ok(())
+}
+
+/// `plans/write`'s `blocks` of a plan's task: TASK waits on DEPS now, as the tx's writer.  The links it had and keeps
+/// stay; the others end ([`unlink`]) and the new ones are made ([`link`]: a cycle refused, the notices sent).
+pub fn write_plan_blocks(tx: &mut Tx<'_>, task: &Ent, deps: &[Ent]) -> Result<(), WriteError> {
+    let caller = crate::lifecycle::caller_of(tx);
+    let had: Vec<String> = {
+        let mut stmt = tx.sql().prepare(
+            "select s.id from link l join entity s on s.n = l.src where l.kind = 'blocks' and l.dst = ?1 \
+             and l.tx_to = ?2",
+        )?;
+        stmt.query_map((task.n, SENTINEL), |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    for old in had.iter().filter(|o| !deps.iter().any(|d| &d.id == *o)) {
+        unlink(tx, &caller, old, "blocks", &task.id)?;
+    }
+    for d in deps.iter().filter(|d| !had.contains(&d.id)) {
+        link(tx, &caller, &d.id, "blocks", &task.id)?;
+    }
+    Ok(())
+}
+
+/// TEXT (cut to [`super::TEXT_MAX`]) as an event's reason; FALLBACK when it is empty.
+fn reason(text: &str, fallback: &str) -> Result<Reason, WriteError> {
+    let cut = runstav::text::cut(text, super::TEXT_MAX).0;
+    Ok(Reason::new(&cut).or_else(|_| Reason::new(fallback))?)
 }
 
 /// A required note.
@@ -230,23 +379,27 @@ fn session_entity(tx: &mut Tx<'_>, caller: &Caller) -> Result<Option<i64>, Write
 /// Why E cannot be claimed: its status, its open blockers, its open parts.
 fn not_ready(tx: &Tx<'_>, e: &Ent) -> Result<WriteError, WriteError> {
     let status = e.status.as_deref().unwrap_or("");
-    if status != "open" {
+    // a held task whose lease ran out is claimed like an open one
+    if !matches!(status, "open" | "claimed" | "running") {
         return Ok(refused(format!(
             "{} is {status}, not open: only an open task is claimed",
             e.id
         )));
     }
-    let ids = |sql: &str| -> Result<Vec<String>, WriteError> {
-        let mut stmt = tx.sql().prepare(sql)?;
-        let rows = stmt
-            .query_map((e.n, SENTINEL), |r| r.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-        Ok(rows)
-    };
-    let blockers = ids(
+    // a macro, so each statement reaches `prepare` as a literal
+    macro_rules! ids {
+        ($sql:literal) => {{
+            let mut stmt = tx.sql().prepare($sql)?;
+            let rows = stmt
+                .query_map((e.n, SENTINEL), |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            rows
+        }};
+    }
+    let blockers = ids!(
         "select b.id from link l join entity b on b.n = l.src where l.dst = ?1 and l.kind = 'blocks' \
-         and l.tx_to = ?2 and b.retired_tx is null and coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') order by b.n",
-    )?;
+         and l.tx_to = ?2 and b.retired_tx is null and coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') order by b.n"
+    );
     if !blockers.is_empty() {
         return Ok(refused(format!(
             "{} is not ready: blocked by {} (they finish first)",
@@ -254,10 +407,10 @@ fn not_ready(tx: &Tx<'_>, e: &Ent) -> Result<WriteError, WriteError> {
             blockers.join(", ")
         )));
     }
-    let parts = ids(
+    let parts = ids!(
         "select c.id from link l join entity c on c.n = l.dst where l.src = ?1 and l.kind = 'parent_of' \
-         and l.tx_to = ?2 and c.retired_tx is null and coalesce(c.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') order by c.n",
-    )?;
+         and l.tx_to = ?2 and c.retired_tx is null and coalesce(c.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') order by c.n"
+    );
     if !parts.is_empty() {
         return Ok(refused(format!(
             "{} is not ready: it waits for its parts {}",
@@ -301,24 +454,23 @@ pub fn create(tx: &mut Tx<'_>, caller: &Caller, t: NewTask) -> Result<TaskAnswer
         data["acceptance"] = json!(a);
     }
     let id = new_id(tx, "task", Some(project))?;
-    let e = entity::create(
+    let under = parent.clone();
+    let (e, _) = task::born(
         tx,
-        EntityNew {
+        task::Birth {
             id,
-            kind: "task".into(),
             project: Some(project),
             title: Some(title),
-            status: Some("open".into()),
             body,
             priority: t.priority,
-            assignee: None,
             data,
-            origin: Origin::Recorded,
+            parent,
             source: None,
+            from: task::BirthFrom::Tracker,
         },
+        caller,
     )?;
-    if let Some(p) = parent {
-        link::add(tx, p.n, "parent_of", e.n, None, Origin::Recorded, None)?;
+    if let Some(p) = under {
         notices::changed(tx, caller, &p, &["parts"], None, None)?;
     }
     Ok(done(&e, e.ver, None))
@@ -334,6 +486,7 @@ pub(crate) fn replaced(tx: &Tx<'_>, e: &Ent) -> Result<bool, WriteError> {
 pub fn update(
     tx: &mut Tx<'_>,
     caller: &Caller,
+    closes: &CloseRule,
     id: &str,
     ver: i64,
     f: Fields,
@@ -353,13 +506,13 @@ pub fn update(
         needs.push(format!("status.{s}"));
     }
     let needs: Vec<&str> = needs.iter().map(String::as_str).collect();
-    let e = writable_task(tx, caller, id, false, &needs)?;
+    let e = writable_task_with(tx, caller, closes, id, false, &needs)?;
     let now = tx.at();
     let agent = caller.class != Class::User;
     let users = agent && user_made(tx, &e)?;
     let grant = users && grants::may_edit_user_task(tx.sql(), caller, e.n, now)?;
     // a `task-write` grant for an operation lifts the user's-task rule for that operation only
-    let written = |op: &str| grants::may_write_task(tx.sql(), caller, e.n, &[op], now);
+    let written = |op: &str| grants::may_write_task(tx.sql(), caller, closes, e.n, &[op], now);
     for (set, op) in [
         (f.title.is_some(), "update.title"),
         (f.body.is_some(), "update.body"),
@@ -413,7 +566,7 @@ pub fn update(
                     "{id} is the user's task: without the user's permission an agent sets only in-review"
                 )));
             }
-            propose = s == "done" && only_user_closes(tx.sql())?;
+            propose = s == "done" && closes.only_user_closes(tx.sql(), e.project)?;
         }
     }
     let title = f.title.as_deref().map(clean_title).transpose()?;
@@ -428,7 +581,10 @@ pub fn update(
         .map(|a| clean_text("acceptance", a))
         .transpose()?;
     let status = if propose { None } else { f.status.clone() };
-    let closes = status.as_deref().is_some_and(|s| CLOSED.contains(&s));
+    let event = match status.as_deref() {
+        Some(s) => status_event(tx, &e, s)?,
+        None => None,
+    };
     let mut fields: Vec<&str> = Vec::new();
     let mut changes = Changes::default();
     if let Some(t) = title {
@@ -447,22 +603,26 @@ pub fn update(
         changes.data_patch = Some(json!({ "acceptance": a }));
         fields.push("acceptance");
     }
-    if let Some(s) = &status {
-        changes.status = Some(Some(s.clone()));
-        fields.push("status");
-        if closes && e.lease.holder.is_some() {
-            changes.lease = Some(cleared(&e, false));
+    let ver = match event {
+        Some(ev) => {
+            fields.push("status");
+            match task::write(tx, &e, ev, caller, changes, Some(ver), now)? {
+                Wrote::Done { ver, .. } => ver,
+                Wrote::Conflict { ver, changed_since } => {
+                    return Ok(conflict(&e, ver, changed_since));
+                }
+            }
         }
-    }
-    let ver = match apply(tx, &e, Some(ver), changes)? {
-        Ok(v) => v,
-        Err(c) => return Ok(c),
+        None => match apply(tx, &e, Some(ver), changes)? {
+            Ok(v) => v,
+            Err(c) => return Ok(c),
+        },
     };
     if !fields.is_empty() {
         notices::changed(tx, caller, &e, &fields, None, None)?;
     }
-    if closes {
-        notices::now_ready(tx, caller, e.n)?;
+    if fields.contains(&"status") {
+        status_changed(tx, caller, &e)?;
     }
     if propose {
         return propose_close(tx, caller, &reload(tx, &e)?, None);
@@ -515,19 +675,16 @@ pub fn accept_close(
         return Err(refused("only the user accepts a close"));
     }
     let e = writable_task(tx, caller, id, false, &[])?;
-    let mut changes = Changes {
-        status: Some(Some("done".into())),
-        ..Changes::default()
+    let close = task::Event::Close {
+        as_: task::Close::Done,
     };
-    if e.lease.holder.is_some() {
-        changes.lease = Some(cleared(&e, false));
-    }
-    let ver = match apply(tx, &e, Some(ver), changes)? {
-        Ok(v) => v,
-        Err(c) => return Ok(c),
+    let now = tx.at();
+    let ver = match task::write(tx, &e, close, caller, Changes::default(), Some(ver), now)? {
+        Wrote::Done { ver, .. } => ver,
+        Wrote::Conflict { ver, changed_since } => return Ok(conflict(&e, ver, changed_since)),
     };
     notices::changed(tx, caller, &e, &["status"], None, None)?;
-    notices::now_ready(tx, caller, e.n)?;
+    status_changed(tx, caller, &e)?;
     Ok(done(&e, ver, None))
 }
 
@@ -550,26 +707,12 @@ pub fn claim(tx: &mut Tx<'_>, caller: &Caller, id: &str) -> Result<TaskAnswer, W
         });
     }
     let expired = e.lease.holder.is_some();
-    if !expired && !is_ready(tx.sql(), e.n, now)? {
+    // the one readiness check, whether the task was open or its lease ran out (C6)
+    if !is_ready(tx.sql(), e.n, now)? {
         return Err(not_ready(tx, &e)?);
     }
     let epoch = e.lease.epoch + 1;
-    let mut changes = Changes {
-        status: Some(Some("claimed".into())),
-        assignee: Some(Some(caller.actor.clone())),
-        lease: Some(Lease {
-            holder: Some(caller.actor.clone()),
-            epoch,
-            until: Some(now + LEASE_SECS),
-        }),
-        ..Changes::default()
-    };
-    if expired {
-        changes.data_patch = Some(json!({"lease_end": {
-            "epoch": e.lease.epoch, "how": "reclaimed", "by": caller.actor, "tx": tx.id(), "note": null,
-        }}));
-    }
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(tx, &e, task::Event::Claim, caller, Changes::default())?;
     if let Some(s) = session_entity(tx, caller)? {
         link::add(tx, s, "works_on", e.n, None, Origin::Recorded, None)?;
     }
@@ -589,14 +732,7 @@ pub fn heartbeat(
     if let Some(lost) = fence(tx, caller, &e, lease)? {
         return Ok(lost);
     }
-    let changes = Changes {
-        lease: Some(Lease {
-            until: Some(tx.at() + LEASE_SECS),
-            ..e.lease.clone()
-        }),
-        ..Changes::default()
-    };
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(tx, &e, task::Event::Heartbeat, caller, Changes::default())?;
     Ok(done(&e, ver, Some(lease)))
 }
 
@@ -612,17 +748,20 @@ pub fn release(
     if let Some(lost) = fence(tx, caller, &e, lease)? {
         return Ok(lost);
     }
+    let why = reason(note.unwrap_or(""), "released")?;
     let note = match note {
         Some(t) => add_note(tx, &e, "progress", t)?,
         None => None,
     };
-    let changes = Changes {
-        status: Some(Some("open".into())),
-        lease: Some(cleared(&e, false)),
-        ..Changes::default()
-    };
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(
+        tx,
+        &e,
+        task::Event::Release { note: why },
+        caller,
+        Changes::default(),
+    )?;
     notices::changed(tx, caller, &e, &["status"], note.as_deref(), None)?;
+    status_changed(tx, caller, &e)?;
     Ok(done(&e, ver, None))
 }
 
@@ -641,14 +780,15 @@ pub fn handoff(
     }
     need_note(note, "a handoff")?;
     check_to(&to)?;
+    let why = reason(note, "handed off")?;
     let note = add_note(tx, &e, "handoff", note)?;
-    let changes = Changes {
-        status: Some(Some("open".into())),
-        assignee: Some(to),
-        lease: Some(cleared(&e, false)),
-        ..Changes::default()
-    };
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(
+        tx,
+        &e,
+        task::Event::Handoff { to, note: why },
+        caller,
+        Changes::default(),
+    )?;
     notices::changed(
         tx,
         caller,
@@ -676,19 +816,22 @@ pub fn reassign(
     if let Some(c) = check_ver(tx, &e, ver)? {
         return Ok(c);
     }
+    let why = reason(note, "reassigned")?;
     let note = add_note(tx, &e, "reassign", note)?;
-    let mut changes = Changes {
-        status: Some(Some("open".into())),
-        assignee: Some(to),
-        lease: Some(cleared(&e, true)),
-        ..Changes::default()
-    };
+    let mut changes = Changes::default();
     if e.lease.holder.is_some() {
         changes.data_patch = Some(json!({"lease_end": {
             "epoch": e.lease.epoch, "how": "reassign", "by": caller.actor, "tx": tx.id(), "note": note,
         }}));
     }
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(
+        tx,
+        &e,
+        task::Event::Reassign { to, note: why },
+        caller,
+        changes,
+    )?;
+    status_changed(tx, caller, &e)?;
     let says = e.lease.holder.is_some().then_some("lease lost");
     notices::changed(
         tx,
@@ -754,41 +897,41 @@ pub fn split(
             data["labels"] = json!(labels);
         }
         let part_id = new_id(tx, "task", e.project)?;
-        let part = entity::create(
+        // a part of the split (children) is born under it; a replacement duplicates it
+        let (part, _) = task::born(
             tx,
-            EntityNew {
+            task::Birth {
                 id: part_id,
-                kind: "task".into(),
                 project: e.project,
                 title: Some(title),
-                status: Some("open".into()),
                 body: None,
                 priority: e.priority,
-                assignee: None,
                 data,
-                origin: Origin::Recorded,
+                parent: (!replace).then(|| e.clone()),
                 source: None,
+                from: task::BirthFrom::Tracker,
             },
+            caller,
         )?;
         link::add(tx, part.n, "split_from", e.n, None, Origin::Recorded, None)?;
-        let (kind, src, dst) = if replace {
-            ("duplicates", e.n, part.n)
-        } else {
-            ("parent_of", e.n, part.n)
-        };
-        link::add(tx, src, kind, dst, None, Origin::Recorded, None)?;
+        if replace {
+            link::add(tx, e.n, "duplicates", part.n, None, Origin::Recorded, None)?;
+        }
         made.push(part.id);
     }
     let mut ver = ver;
     if replace {
-        let changes = Changes {
-            status: Some(Some("dropped".into())),
-            lease: e.lease.holder.is_some().then(|| cleared(&e, false)),
-            ..Changes::default()
-        };
-        ver = apply(tx, &e, None, changes)?.unwrap_or(ver);
+        ver = moved(
+            tx,
+            &e,
+            task::Event::Split {
+                parts: made.clone(),
+            },
+            caller,
+            Changes::default(),
+        )?;
         notices::changed(tx, caller, &e, &["status", "parts"], None, None)?;
-        notices::now_ready(tx, caller, e.n)?;
+        status_changed(tx, caller, &e)?;
     } else {
         notices::changed(tx, caller, &e, &["parts"], None, None)?;
     }
@@ -807,20 +950,21 @@ pub fn split(
 pub fn complete(
     tx: &mut Tx<'_>,
     caller: &Caller,
+    closes: &CloseRule,
     id: &str,
     lease: i64,
     note: Option<&str>,
 ) -> Result<TaskAnswer, WriteError> {
-    let e = writable_task(tx, caller, id, false, &["status.in-review"])?;
+    let e = writable_task_with(tx, caller, closes, id, false, &["status.in-review"])?;
     if let Some(lost) = fence(tx, caller, &e, lease)? {
         return Ok(lost);
     }
     let now = tx.at();
-    let status = if grants::may_write_task(tx.sql(), caller, e.n, &["status.done"], now)? {
+    let status = if grants::may_write_task(tx.sql(), caller, closes, e.n, &["status.done"], now)? {
         "done"
     } else if user_made(tx, &e)? {
         if grants::may_edit_user_task(tx.sql(), caller, e.n, now)? {
-            if only_user_closes(tx.sql())? {
+            if closes.only_user_closes(tx.sql(), e.project)? {
                 let note = match note {
                     Some(t) => add_note(tx, &e, "progress", t)?,
                     None => None,
@@ -838,19 +982,20 @@ pub fn complete(
         Some(t) => add_note(tx, &e, "progress", t)?,
         None => None,
     };
-    let changes = Changes {
-        status: Some(Some(status.into())),
-        lease: Some(cleared(&e, false)),
-        ..Changes::default()
+    // an agent's complete is a review; done (the user's own, or by a grant) closes it
+    let event = if status == "done" && caller.class != Class::User {
+        task::Event::Close {
+            as_: task::Close::Done,
+        }
+    } else {
+        task::Event::Complete
     };
-    let ver = apply(tx, &e, None, changes)?.unwrap_or(e.ver);
+    let ver = moved(tx, &e, event, caller, Changes::default())?;
     notices::changed(tx, caller, &e, &["status"], note.as_deref(), None)?;
     if let Some(maker) = creator(tx, &e)? {
         notices::tell(tx, caller, &e, &maker, &["status"], note.as_deref(), None)?;
     }
-    if CLOSED.contains(&status) {
-        notices::now_ready(tx, caller, e.n)?;
-    }
+    status_changed(tx, caller, &e)?;
     Ok(done(&e, ver, None))
 }
 
@@ -902,14 +1047,27 @@ pub fn label(
     Ok(done(&e, ver, None))
 }
 
-/// The two ends of a link op: SRC (CALLER's to change: in its project, not parsed, no job's task) and DST (in scope;
-/// for a link that changes readiness, in CALLER's project, not parsed and no job's task).
+/// Why a link is made ([`ends`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// A link op of the tracker (`link`, `unlink`, a wait, plans/write's blocks).
+    Op,
+    /// A task's birth ([`task::born`], through [`link_birth`] only): `parent_of` from its parent to it, the child made
+    /// in this tx.  It admits a parsed parent (a plan, a file's task) for its own new part, never one of a file only
+    /// imported; the birth's door checked the caller's scope.
+    Birth,
+}
+
+/// The two ends of a link: SRC (CALLER's to change: in its project, not parsed, no job's task) and DST (in scope;
+/// for a link that changes readiness, in CALLER's project, not parsed and no job's task).  A [`Why::Birth`] link
+/// admits a parsed SRC only as `parent_of` to a DST born in this tx.
 fn ends(
     tx: &Tx<'_>,
     caller: &Caller,
     src: &str,
     kind: &str,
     dst: &str,
+    why: Why,
 ) -> Result<(Ent, Ent, &'static kinds::LinkKind), WriteError> {
     let Some(lk) = kinds::link_kind(kind) else {
         let names: Vec<&str> = kinds::LINKS.iter().map(|l| l.name).collect();
@@ -918,29 +1076,58 @@ fn ends(
             names.join(", ")
         )));
     };
-    let (s, full) = visible(tx, caller, src, "entity")?;
-    if is_parsed(&s) {
+    // an adopted file's tasks are records the file only mirrors: they link like tracker tasks (wait points across
+    // plans); an imported file's, not adopted, are read-only
+    let view = |e: &Ent| e.kind == "task" && e.data["records"]["mirror"] == json!(true);
+    let birth = why == Why::Birth;
+    // a birth's ends are the entities its door already holds (and checked the scope of)
+    let end = |id: &str| -> Result<(Ent, bool), WriteError> {
+        if birth {
+            let e = entity::by_id(tx.sql(), id)?
+                .filter(|e| e.retired_tx.is_none())
+                .ok_or_else(|| refused(format!("no such entity: {id}")))?;
+            Ok((e, true))
+        } else {
+            visible(tx, caller, id, "entity")
+        }
+    };
+    // the child of a birth's `parent_of`, born in this tx
+    let own_part = |d: &Ent| birth && kind == "parent_of" && d.created_tx == tx.id();
+    let (s, full) = end(src)?;
+    if let Some(r) = crate::lifecycle::task::imported_not_adopted(&s) {
+        return Err(r.into());
+    }
+    if is_parsed(&s) && !view(&s) && !(birth && own_part(&end(dst)?.0)) {
         return Err(from_a_file(&s, full));
     }
     if let Some(job) = job_of(&s) {
         return Err(of_a_job(&job));
     }
-    if !caller.may_write_into(s.project)
-        && !(s.kind == "task" && grants::may_write_task(tx.sql(), caller, s.n, &["link"], tx.at())?)
+    if !birth
+        && !caller.may_write_into(s.project)
+        && !(s.kind == "task"
+            && grants::may_write_task(
+                tx.sql(),
+                caller,
+                &CloseRule::default(),
+                s.n,
+                &["link"],
+                tx.at(),
+            )?)
     {
         return Err(refused(format!(
             "{src} is in another project: a read grant opens reading only; link from a task of your project, or ask the user for a write grant"
         )));
     }
-    let (d, full) = visible(tx, caller, dst, "entity")?;
+    let (d, full) = end(dst)?;
     if lk.affects_ready {
-        if is_parsed(&d) {
+        if is_parsed(&d) && !view(&d) && !own_part(&d) {
             return Err(from_a_file(&d, full));
         }
         if let Some(job) = job_of(&d) {
             return Err(of_a_job(&job));
         }
-        if !caller.may_write_into(d.project) {
+        if !birth && !caller.may_write_into(d.project) {
             return Err(refused(format!(
                 "a {kind} link changes what is ready in {dst}'s project, and writes into another project are not \
                  grantable; link with relates instead"
@@ -1014,22 +1201,9 @@ pub fn link(
     kind: &str,
     dst: &str,
 ) -> Result<TaskAnswer, WriteError> {
-    let (s, d, _) = ends(tx, caller, src, kind, dst)?;
-    if kind == "blocks"
-        && let Some(path) = blocks_path(tx, s.n, d.n)?
-    {
-        let mut ids = vec![s.id.clone()];
-        for n in path {
-            ids.push(
-                entity::by_n(tx.sql(), n)?
-                    .map(|e| e.id)
-                    .unwrap_or_else(|| n.to_string()),
-            );
-        }
-        return Err(refused(format!(
-            "this would make a blocks cycle: {}",
-            ids.join(" → ")
-        )));
+    let (s, d, _) = ends(tx, caller, src, kind, dst, Why::Op)?;
+    if kind == "blocks" {
+        no_cycle(tx, &s, &d)?;
     }
     let added = link::add(tx, s.n, kind, d.n, None, Origin::Recorded, None)?;
     if !added.existed {
@@ -1041,6 +1215,59 @@ pub fn link(
     Ok(done(&s, s.ver, None))
 }
 
+/// Refused when S blocks D would close a `blocks` cycle (the refusal names its path).
+fn no_cycle(tx: &Tx<'_>, s: &Ent, d: &Ent) -> Result<(), WriteError> {
+    let Some(path) = blocks_path(tx, s.n, d.n)? else {
+        return Ok(());
+    };
+    let mut ids = vec![s.id.clone()];
+    for n in path {
+        ids.push(
+            entity::by_n(tx.sql(), n)?
+                .map(|e| e.id)
+                .unwrap_or_else(|| n.to_string()),
+        );
+    }
+    Err(refused(format!(
+        "this would make a blocks cycle: {}",
+        ids.join(" → ")
+    )))
+}
+
+/// `link kind=blocks` with a wait: SRC blocks DST until WAIT, in or across plans (a link already there takes the new
+/// wait).
+pub fn wait_link(
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    src: &str,
+    dst: &str,
+    wait: &super::Wait,
+) -> Result<TaskAnswer, WriteError> {
+    let (s, d, _) = ends(tx, caller, src, "blocks", dst, Why::Op)?;
+    no_cycle(tx, &s, &d)?;
+    let want = wait.data();
+    let had: Option<Option<String>> = super::opt(tx.sql().query_row(
+        "select data from link where src = ?1 and kind = 'blocks' and dst = ?2 and tx_to = ?3",
+        (s.n, d.n, SENTINEL),
+        |r| r.get(0),
+    ))?;
+    let same = had
+        .as_ref()
+        .and_then(|t| t.as_deref())
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+        .is_some_and(|v| v == want);
+    if same {
+        return Ok(done(&s, s.ver, None));
+    }
+    if had.is_some() {
+        link::retire(tx, s.n, "blocks", d.n)?;
+    }
+    link::add(tx, s.n, "blocks", d.n, Some(want), Origin::Recorded, None)?;
+    notices::changed(tx, caller, &s, &["links"], None, None)?;
+    notices::changed(tx, caller, &d, &["links"], None, None)?;
+    Ok(done(&s, s.ver, None))
+}
+
 /// `unlink`: retire SRC KIND DST; a `blocks` gone tells the dependent's assignee when it is ready now.
 pub fn unlink(
     tx: &mut Tx<'_>,
@@ -1049,7 +1276,7 @@ pub fn unlink(
     kind: &str,
     dst: &str,
 ) -> Result<TaskAnswer, WriteError> {
-    let (s, d, _) = ends(tx, caller, src, kind, dst)?;
+    let (s, d, _) = ends(tx, caller, src, kind, dst, Why::Op)?;
     if link::retire(tx, s.n, kind, d.n)? {
         notices::changed(tx, caller, &s, &["links"], None, None)?;
         if d.kind == "task" {

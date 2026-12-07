@@ -105,23 +105,19 @@ pub fn notice(tx: &mut Tx<'_>, n: Notice, now: f64) -> Result<i64, WriteError> {
         "changes": changes,
     })
     .to_string();
-    let by = tx.id();
     match open {
         Some((id, _)) => {
-            tx.sql().execute(
-                "update message set text = ?1, at = ?2, tx = ?3 where id = ?4",
-                (&text, now, by, id),
-            )?;
+            super::messages::rewrite_notice(tx, id, &text, now)?;
             Ok(id)
         }
-        None => {
-            tx.sql().execute(
-                "insert into message (sender, recipient, text, state, at, tx, entity) \
-                 values (?1, ?2, ?3, 'queued', ?4, ?5, ?6)",
-                (SENDER, &n.recipient, &text, now, by, n.entity),
-            )?;
-            Ok(tx.sql().last_insert_rowid())
-        }
+        None => Ok(super::messages::queue_notice(
+            tx,
+            SENDER,
+            &n.recipient,
+            &text,
+            now,
+            n.entity,
+        )?),
     }
 }
 
@@ -153,33 +149,7 @@ pub struct Close<'a> {
 pub fn close_card(tx: &mut Tx<'_>, c: Close<'_>, now: f64) -> Result<i64, WriteError> {
     let data = json!({"task": c.task, "ver": c.ver, "by": c.by, "note": c.note}).to_string();
     let title = runstav::text::one_line(&format!("close {}: {}?", c.task, c.title), 200, false);
-    let stamp = tx.id();
-    let open: Option<i64> = tx
-        .sql()
-        .query_row(
-            "select id from card where kind = 'close' and entity = ?1 and state = 'open' order by id desc limit 1",
-            [c.entity],
-            |r| r.get(0),
-        )
-        .map(Some)
-        .or_else(|e| match e {
-            urdr::SqliteError::QueryReturnedNoRows => Ok(None),
-            e => Err(e),
-        })?;
-    match open {
-        Some(id) => {
-            tx.sql().execute(
-                "update card set title = ?1, data = ?2, at = ?3, tx = ?4 where id = ?5",
-                (&title, &data, now, stamp, id),
-            )?;
-            Ok(id)
-        }
-        None => {
-            tx.sql().execute(
-                "insert into card (kind, title, data, state, at, tx, entity) values ('close', ?1, ?2, 'open', ?3, ?4, ?5)",
-                (&title, &data, now, stamp, c.entity),
-            )?;
-            Ok(tx.sql().last_insert_rowid())
-        }
-    }
+    Ok(crate::lifecycle::card::upsert_close(
+        tx, c.entity, &title, &data, now,
+    )?)
 }

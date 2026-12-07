@@ -28,6 +28,15 @@ pub const HARDENING: [&str; 6] = [
     "transfer.fsckObjects=true",
 ];
 
+/// The nearest folder at or above PATH that holds a `.git` (a git work tree: a git run in PATH would climb into it),
+/// none when PATH is in no work tree. A runner's folder must have none ([`super::super::serve`] refuses it), so no
+/// cache or job folder under it ever has a repository above it.
+pub fn git_above(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|p| fs::symlink_metadata(p.join(".git")).is_ok())
+        .map(Path::to_path_buf)
+}
+
 /// A git dir and, unless it is bare, the work tree git acts on.
 #[derive(Clone, Debug)]
 pub struct Git {
@@ -139,7 +148,7 @@ pub(crate) fn spawn(mut cmd: draugr::Spec, input: Option<&[u8]>) -> io::Result<R
     Ok(Ran {
         code: out.status.code(),
         stdout: out.stdout,
-        stderr: out.stderr.into_bytes(),
+        stderr: out.stderr,
     })
 }
 
@@ -157,4 +166,39 @@ pub(crate) fn run(what: &'static str, cmd: draugr::Spec, input: Option<&[u8]>) -
 pub(crate) fn line(out: &[u8]) -> String {
     let end = out.iter().position(|&b| b == b'\n').unwrap_or(out.len());
     String::from_utf8_lossy(&out[..end]).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [D] (container-git-reset-org-folder) A folder in a git work tree names it: a `.git` directory, or the `.git`
+    /// file of a linked worktree, at or above the path; a folder in none has none.
+    #[test]
+    fn git_above_finds_the_work_tree_a_path_is_in() {
+        let d = tempfile::tempdir().unwrap();
+        let clean = d.path().join("clean/deep/er");
+        fs::create_dir_all(&clean).unwrap();
+        assert_eq!(git_above(&clean), None);
+        let tree = d.path().join("tree");
+        let inside = tree.join("a/b");
+        fs::create_dir_all(tree.join(".git")).unwrap();
+        fs::create_dir_all(&inside).unwrap();
+        assert_eq!(git_above(&inside), Some(tree.clone()));
+        assert_eq!(git_above(&tree), Some(tree.clone()), "the work tree itself");
+        // a linked worktree has a `.git` file
+        let linked = d.path().join("linked");
+        fs::create_dir_all(linked.join("x")).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&linked.join(".git")),
+            "gitdir: /elsewhere\n".as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(git_above(&linked.join("x")), Some(linked));
+        // the nearest one
+        let nested = tree.join("a/inner");
+        fs::create_dir_all(nested.join(".git")).unwrap();
+        fs::create_dir_all(nested.join("c")).unwrap();
+        assert_eq!(git_above(&nested.join("c")), Some(nested));
+    }
 }

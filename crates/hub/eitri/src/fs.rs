@@ -1,0 +1,256 @@
+//! The `io::Result` form of eitri's calls: `std::fs`-shaped functions (a path of any kind, an `io::Error`) over the ones
+//! in this crate, so a caller that speaks `io::Result` never follows a link in a path and never sees a write half done
+//! (docs/develop/standards/files.md). The one place this shape is written; the hub's crates call it as `eitri::io::…`.
+//!
+//! A path may be relative: it is made absolute against the working directory first. A read is capped at [`MAX_TEXT`].
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// The most a text file read here may hold: a hub file this large is a mistake, never a document.
+pub const MAX_TEXT: u64 = 256 << 20;
+
+/// P made absolute, with `/proc/self` and `/proc/net` as the process's own pid names them: eitri follows no link, and
+/// both are links.
+fn absolute(p: &Path) -> io::Result<PathBuf> {
+    let abs = std::path::absolute(p)?;
+    if let Ok(rest) = abs.strip_prefix("/proc") {
+        let mut parts = rest.components();
+        if let Some(first) = parts.next()
+            && (first.as_os_str() == "self" || first.as_os_str() == "net")
+        {
+            let pid = std::process::id().to_string();
+            let mut out = PathBuf::from("/proc").join(&pid);
+            if first.as_os_str() == "net" {
+                out.push("net");
+            }
+            out.extend(parts);
+            return Ok(out);
+        }
+    }
+    Ok(abs)
+}
+
+fn io_of(e: crate::FsError) -> io::Error {
+    match e {
+        crate::FsError::Io(e) => e,
+        other => io::Error::other(other),
+    }
+}
+
+/// BYTES as the whole content of the file at PATH (a link there is replaced, never followed; a reader sees the old bytes
+/// or the new ones).
+pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    crate::replace_file(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
+}
+
+/// [`write`] for a file others must not read: the new file has exactly MODE (less the umask).
+pub fn write_mode(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    crate::replace_file_mode(&absolute(path.as_ref())?, bytes.as_ref(), mode).map_err(io_of)
+}
+
+/// The file at PATH as text (at most [`MAX_TEXT`]; not UTF-8 is `InvalidData`).
+pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    crate::read_string(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
+}
+
+/// The file at PATH inside the kernel pseudo-filesystem ROOT (`/sys`, `/proc`, or a test's stand-in tree) as text: the
+/// kernel's own links are followed (`/sys/class/drm/card0` is a link), and a path that resolves outside ROOT is refused.
+/// Never for a hub file ([`read_to_string`] follows no link).
+pub fn read_sys_to_string(root: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    crate::read_under_string(root.as_ref(), path.as_ref(), MAX_TEXT).map_err(io_of)
+}
+
+/// The file at PATH as bytes (at most [`MAX_TEXT`]).
+pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    crate::read_file(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
+}
+
+/// FROM renamed to TO: a folder, a socket or a regular file; a link is refused (eitri follows none).
+pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(to.as_ref());
+    use std::os::unix::fs::FileTypeExt;
+    let (from, to) = (absolute(from.as_ref())?, absolute(to.as_ref())?);
+    let kind = std::fs::symlink_metadata(&from)?.file_type();
+    let done = if kind.is_dir() {
+        crate::rename_dir(&from, &to)
+    } else if kind.is_socket() {
+        crate::rename_socket(&from, &to)
+    } else {
+        crate::rename_file(&from, &to)
+    };
+    done.map_err(io_of)
+}
+
+/// BYTES as the whole content of the existing file at PATH, written where it stands (its inode, and a lock held on it,
+/// stay).
+pub fn write_in_place(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    crate::write_in_place(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
+}
+
+/// BYTES into the named pipe (FIFO) at PATH: the open waits for a reader. eitri writes regular files only, and a pipe
+/// is the one thing a test of a job that waits for a line needs to write to.
+pub fn write_pipe(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    let fd = rustix::fs::open(
+        absolute(path.as_ref())?.as_path(),
+        rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?;
+    let mut rest = bytes.as_ref();
+    while !rest.is_empty() {
+        match rustix::io::write(&fd, rest) {
+            Ok(n) => rest = &rest[n..],
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+/// BYTES to DEST through the temporary TMP the caller names (see [`crate::replace_via`]).
+pub fn write_via(
+    tmp: impl AsRef<Path>,
+    dest: impl AsRef<Path>,
+    bytes: impl AsRef<[u8]>,
+) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(dest.as_ref());
+    crate::replace_via(
+        &std::path::absolute(tmp.as_ref())?,
+        &std::path::absolute(dest.as_ref())?,
+        bytes.as_ref(),
+    )
+    .map_err(io_of)
+}
+
+/// TEXT to PATH: a temporary file beside it, synced, then a rename (the old file is never truncated, so an editor's
+/// own atomic save cannot interleave with half of ours).
+pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".drgnx-tmp");
+    write_via(PathBuf::from(tmp), path, text)
+}
+
+/// The log at PATH opened for appending, made first (mode 0o644, less the umask) when CREATE and absent; a link at
+/// PATH is refused.
+pub fn append(path: impl AsRef<Path>, create: bool) -> io::Result<std::fs::File> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    let abs = std::path::absolute(path.as_ref())?;
+    crate::open_append(&abs, create.then_some(0o644)).map_err(io::Error::from)
+}
+
+/// A slow disk for a test: while a [`disk::slow`] gate holds a path, every call of this module on it waits, so a test can
+/// prove that nothing the hub needs runs on the thread that waits (no FIFO standing in for the disk: the files stay plain).
+#[cfg(any(test, feature = "test-support"))]
+///
+/// One path is held at a time per process (the hub's tests run one test per process); the gate is three atomics, so it
+/// keeps no lock or cell of its own.
+pub mod disk {
+    use std::hash::{Hash, Hasher};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+
+    /// The held path's hash (never 0), or 0 when none is held.
+    static HELD: AtomicU64 = AtomicU64::new(0);
+    /// 0: held, nobody waiting; 1: a call is waiting; 2: released.
+    static STATE: AtomicU8 = AtomicU8::new(0);
+
+    fn key(path: &Path) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        path.hash(&mut h);
+        h.finish() | 1
+    }
+
+    /// A held path: [`Slow::reached`] waits until a call is waiting on it, [`Slow::release`] lets every call go on.
+    pub struct Slow(());
+
+    /// Hold PATH: calls on it wait until [`Slow::release`].
+    pub fn slow(path: &Path) -> Slow {
+        STATE.store(0, Ordering::SeqCst);
+        HELD.store(key(path), Ordering::SeqCst);
+        Slow(())
+    }
+
+    pub(super) fn gate(path: &Path) {
+        let held = HELD.load(Ordering::SeqCst);
+        if held != 0 && held == key(path) {
+            STATE.fetch_max(1, Ordering::SeqCst);
+            while STATE.load(Ordering::SeqCst) != 2 {
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    impl Slow {
+        /// Wait (this thread blocks) until a call is waiting on the path.
+        pub fn reached(&self) {
+            while STATE.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+        }
+
+        /// Let every call waiting on the path, and any later one, go on.
+        pub fn release(&self) {
+            STATE.store(2, Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            self.release();
+            HELD.store(0, Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_is_read_back_and_replaces_what_was_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        write(&file, "one").unwrap();
+        write(&file, b"two".as_slice()).unwrap();
+        assert_eq!(read_to_string(&file).unwrap(), "two");
+        assert_eq!(read(&file).unwrap(), b"two");
+    }
+
+    #[test]
+    fn a_write_replaces_a_link_and_never_follows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, link) = (dir.path().join("target"), dir.path().join("link"));
+        write(&target, "kept").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write(&link, "through the link").unwrap();
+        assert_eq!(read_to_string(&target).unwrap(), "kept");
+        assert_eq!(read_to_string(&link).unwrap(), "through the link");
+    }
+
+    #[test]
+    fn a_missing_file_is_not_found_and_a_rename_moves_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = read_to_string(dir.path().join("none")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        write(&a, "x").unwrap();
+        rename(&a, &b).unwrap();
+        assert_eq!(read_to_string(&b).unwrap(), "x");
+        assert!(read_to_string(&a).is_err());
+    }
+}

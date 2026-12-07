@@ -1,9 +1,9 @@
-//! The front writes work.db (docs/develop/coordination.md, "Who writes what"): the editor's five methods and the
-//! seam's `coord/*`, each decoded by the registry, written by norn's writer in one transaction and answered typed.
+//! The front writes work.db (docs/develop/coordination.md, "Who writes what"): the editor's five methods, each decoded
+//! by the registry, written by norn's writer in one transaction and answered typed.
 //!
 //! - **Errors:** a file that is not ready is `internal` with its text (looked at once more first: the schema tick's
-//!   open, now); a newer one is `schema`; a busy one `internal` "work.db is busy; retry" (a best-effort event and
-//!   `coord/agent seen` answer `{}` instead); a writer's refusal `invalid-params` with its text.
+//!   open, now); a newer one is `schema`; a busy one `internal` "work.db is busy; retry" (a best-effort event
+//!   answers `{}` instead); a writer's refusal `invalid-params` with its text.
 //! - **`events`:** every committed write wakes [`broadcast_events`], which reads the new `event` rows on the reader's
 //!   thread and sends `events` `{since, last, events}` to the subscribers: at most 200 rows a batch, every 0.25 s at
 //!   most.  The 2 s schema tick wakes it too.
@@ -17,182 +17,24 @@ use crate::dispatch::Caller;
 use crate::front::Front;
 use mimir::BoxFuture;
 use norn::read::decisions::{self as decision_log, Decision as Logged};
-use norn::store::{CoordDb, CoordError, WTx};
+#[cfg(test)]
+use norn::store::CoordDb;
+use norn::store::CoordError;
 use norn::tools::{Hub, SessionRow};
-use norn::write::{agents, cards, decisions, event, jobs, messages, meta, prune, review, tasks};
+use norn::write::{event, messages, review};
 use runstav::methods::Params;
 use runstav::methods::coord as api;
 use runstav::registry::{self, Class};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::sync::Notify;
-use urdr::graph::{Class as TxClass, TxMeta};
+#[cfg(test)]
+use urdr::graph::Class as TxClass;
 
-/// The `events` broadcast's pace.
-pub const PACE: Duration = Duration::from_millis(250);
-/// The most event rows one `events` event carries.
-pub const EVENTS_BATCH: u64 = 200;
-
-/// What a write wakes, and the writes counted for `status`.
-#[derive(Default)]
-pub struct Signals {
-    events: Notify,
-    /// A message may be waiting for a hub session (delivery, Task 24).
-    pub deliver: Notify,
-    writes: AtomicU64,
-    /// A write the record views may follow ([`crate::records::follow`]).
-    pub records: Notify,
-    /// A write the Work map may follow: asks, specs, plans, tasks, worktree bases, cards ([`crate::work::map::run`]).
-    pub map: Notify,
-    /// A write or a closed step the trails may follow ([`crate::work::trail::run`]).
-    pub trail: Notify,
-    /// What the proposal tools ask of the records (set once the hub's front is built).
-    pub records_tool: std::sync::OnceLock<RecordsTool>,
-    /// Counts the changes that may change what a browser session may reach ([`Signals::answers_changed`]): each
-    /// session's web proxy reads its cells, grants and cards again at once ([`crate::browser::web`]).
-    pub answers: tokio::sync::watch::Sender<u64>,
-}
-
-/// The conflict tools' door into the records: the conflicted record's ID, `None` to read it or `Some(keep_file)` to
-/// resolve it, and the session asking (always an agent: the user resolves through `records/resolve`); the answer is the
-/// tool's text.
-pub type RecordsTool = Arc<
-    dyn Fn(String, Option<bool>, Option<String>) -> BoxFuture<'static, Result<String, String>>
-        + Send
-        + Sync,
->;
-
-impl Signals {
-    /// A transaction of the front's methods committed: counted, and its events go out.
-    pub fn wrote(&self) {
-        self.writes.fetch_add(1, Ordering::Relaxed);
-        self.records.notify_one();
-        self.map.notify_one();
-        self.trail.notify_one();
-        self.deliver.notify_one();
-        self.events_soon();
-    }
-
-    /// New `event` rows may be there: the broadcaster looks (once, however often it is woken meanwhile).
-    pub fn events_soon(&self) {
-        self.events.notify_one();
-    }
-
-    /// A message may be waiting for a hub session: the delivery looks (coalesced).
-    pub fn notify_soon(&self) {
-        self.deliver.notify_one();
-    }
-
-    /// What the user answered may have changed: a write of theirs (a card settled, a grant made or revoked, a plan's or
-    /// a project's matrix override), the settings in effect, or the away flag.  Every web proxy reads again.
-    pub fn answers_changed(&self) {
-        self.answers.send_modify(|n| *n += 1);
-    }
-
-    /// The transactions the front's methods committed since the hub started.
-    pub fn writes(&self) -> u64 {
-        self.writes.load(Ordering::Relaxed)
-    }
-}
-
-/// The front's writer: norn's store and what its writes wake.
-#[derive(Clone)]
-pub struct Writer {
-    pub db: CoordDb,
-    pub signals: Arc<Signals>,
-}
-
-impl Writer {
-    /// F in one transaction of the graph writer, its `tx` row from CALLER and METHOD (see [`tx_meta`]).  A store that
-    /// was not ready is looked at again first (norn's store does, for the tools too): a work.db the migration just
-    /// finished is written at once, not at the next tick.
-    pub(crate) async fn write<R, F>(
-        &self,
-        caller: &Caller,
-        method: &'static str,
-        f: F,
-    ) -> Result<R, CoordError>
-    where
-        R: Send + 'static,
-        F: FnOnce(&mut WTx<'_>) -> Result<R, CoordError> + Send + 'static,
-    {
-        let r = self.db.write(tx_meta(caller, method), f).await;
-        if r.is_ok() {
-            self.signals.wrote();
-            if caller.class == Class::User || matches!(method, "cards/settle" | "graph/grants") {
-                self.signals.answers_changed();
-            }
-        }
-        r
-    }
-}
-
-/// The method name of the hub's hook records (`hook_points`): not a wire method.
-pub const HOOKS_METHOD: &str = "hub/hooks";
-/// The `tx` actor of those records, and only of those.
-pub const HOOKS_ACTOR: &str = "hub:hooks";
-
-/// The `tx` row of a front method's write (Urdr Task 12): who it is comes from the connection, never from a param.
-/// The hub is the one writer; the actor is
-/// - for a seam method (`coord/*`, the hub's own housekeeping): `hub`, class `system`;
-/// - for the editor's own methods (`cards/settle`, `messages/*`, `events/add`, `review/mark`) from the user's
-///   connection: `user`, class `user`;
-/// - for an agent socket's session: `agent:SID`, class `agent`;
-/// - for an outside agent (`ext:KIND:PID-HASH`, through the tools' `exec` only): that id, class `ext`;
-/// - for anyone else (a service connection, the front's own timers): `hub`, class `system`;
-/// - for the hub's hook records ([`HOOKS_METHOD`], whoever the caller): `hub:hooks`, class `system`. No wire method
-///   has that name, so no connection writes as `hub:hooks`, and a step's provenance reads only its rows.
-///
-/// `tool` is `proto:<method>`.
-pub fn tx_meta(caller: &Caller, method: &str) -> TxMeta {
-    let tool = format!("proto:{method}");
-    let mut meta = if method == HOOKS_METHOD {
-        TxMeta::new(HOOKS_ACTOR, TxClass::System, tool)
-    } else if method.starts_with("coord/") {
-        TxMeta::new("hub", TxClass::System, tool)
-    } else {
-        match (caller.class, &caller.sid) {
-            (Class::User, _) => TxMeta::new("user", TxClass::User, tool),
-            // an outside agent (only ever through the tools' `exec`, after `crate::outside` found it bound): its own
-            // id, class `ext`
-            (Class::Agent, Some(sid)) if crate::outside::is_ext(sid) => {
-                let mut m = TxMeta::new(sid.clone(), TxClass::Ext, tool);
-                m.session = Some(sid.clone());
-                m
-            }
-            (Class::Agent, Some(sid)) => {
-                let mut m = TxMeta::new(format!("agent:{sid}"), TxClass::Agent, tool);
-                m.session = Some(sid.clone());
-                m
-            }
-            _ => TxMeta::new("hub", TxClass::System, tool),
-        }
-    };
-    meta.job = caller.job.clone();
-    meta
-}
-
-/// A writer's error as the method answers it.
-pub(crate) fn fail(e: CoordError) -> Error {
-    let (code, message) = match &e {
-        CoordError::ReadOnly { .. } => (ErrorCode::Schema, e.to_string()),
-        CoordError::Busy => (ErrorCode::Internal, "work.db is busy; retry".into()),
-        CoordError::Refused(text) => (ErrorCode::InvalidParams, text.clone()),
-        CoordError::NotReady(_) => (ErrorCode::Internal, e.to_string()),
-        CoordError::Sql(_) => {
-            tracing::warn!("a coordination write failed: {e}");
-            (ErrorCode::Internal, e.to_string())
-        }
-    };
-    Error {
-        code,
-        message,
-        path: None,
-    }
-}
+// the writer (what a write wakes, its `tx` row, a writer's error as a method answers it) lives in `vitni`, so the
+// jobs (`leidangr`) write through it too
+pub use vitni::coord::*;
 
 /// Seconds since the epoch, as `float-time` gives them.
 fn now() -> f64 {
@@ -239,12 +81,7 @@ pub async fn serve(
 ) -> Result<Result<Value, Error>, Box<Params>> {
     let now = now();
     let answer = match params {
-        // an access card settles into a grant, a close card into done (crate::graph); the rest as they are
-        Params::CardsSettle(p) => {
-            let (card, choice) = (int(p.card), p.choice.as_str().to_owned());
-            // the front's goes through crate::graph::serve, which has the tools a settings card needs
-            return Ok(crate::graph::settle(w, caller, card, choice, now).await);
-        }
+        // a card's answer is the graph's (`crate::graph::serve`, which holds the mirrors' lane); no client reaches it here
         Params::MessagesSend(p) => {
             // the sender is the connection's, never a param: no caller names one
             if p.sender.is_some() {
@@ -343,241 +180,6 @@ pub async fn serve(
             .await
             .map(|ok| json!(ok))
         }
-        Params::CoordJobCreate(p) => {
-            let j = jobs::NewJob {
-                id: p.id.as_str().to_owned(),
-                title: p.title.as_str().to_owned(),
-                plan: p.plan.map(|s| s.into_inner()),
-                repo: p.repo.map(|s| s.into_inner()),
-                tasks: p
-                    .tasks
-                    .map(|t| t.into_inner())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|t| jobs::NewTask {
-                        n: int(t.n),
-                        title: t.title.as_str().to_owned(),
-                        role: t.role.map(|r| r.into_inner()),
-                        deps: t
-                            .deps
-                            .map(|d| d.into_inner())
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(int)
-                            .collect(),
-                    })
-                    .collect(),
-                data: p.data.map(|d| Value::Object(d.into_inner())),
-            };
-            w.write(caller, "coord/job-create", move |tx| {
-                jobs::job_create(tx, j.clone(), now)
-            })
-            .await
-            .map(|id| json!(api::JobCreated { id }))
-        }
-        Params::CoordJobSet(p) => {
-            let id = p.id.as_str().to_owned();
-            let status = p.status.map(|s| s.as_str().to_owned());
-            let data = p.data.map(|d| Value::Object(d.into_inner()));
-            w.write(caller, "coord/job-set", move |tx| {
-                jobs::job_set(tx, &id, status.as_deref(), data.as_ref(), now)
-            })
-            .await
-            .map(|()| json!(true))
-        }
-        Params::CoordTaskStatus(p) => {
-            let task = p.task.as_str().to_owned();
-            let status = p.status.as_str().to_owned();
-            let agent = p.agent.map(|a| a.as_str().to_owned());
-            w.write(caller, "coord/task-status", move |tx| {
-                tasks::force_status(tx, &task, &status, agent.as_deref(), now)
-            })
-            .await
-            .map(|ok| json!(ok))
-        }
-        Params::CoordLeases(p) => {
-            let renew: Vec<String> = p
-                .renew
-                .map(|r| r.into_inner())
-                .unwrap_or_default()
-                .iter()
-                .map(|a| a.as_str().to_owned())
-                .collect();
-            let stale = p.release_stale == Some(true);
-            w.write(caller, "coord/leases", move |tx| {
-                for agent in &renew {
-                    tasks::renew(tx, agent, now)?;
-                }
-                if stale {
-                    tasks::release_stale(tx, now)
-                } else {
-                    Ok(Vec::new())
-                }
-            })
-            .await
-            .map(|released| {
-                json!(api::Leases {
-                    released: released
-                        .into_iter()
-                        .map(|r| api::Released {
-                            task: r.task,
-                            agent: r.agent,
-                            job: r.job,
-                        })
-                        .collect(),
-                })
-            })
-        }
-        Params::CoordDecide(p) => {
-            let d = decisions::Decide {
-                kind: p.kind.into_inner(),
-                subject: p.subject.as_str().to_owned(),
-                task: p.task.map(|t| t.as_str().to_owned()),
-                paths: p.paths.map(|s| s.as_str().to_owned()),
-                reason: p.reason.map(|s| s.as_str().to_owned()),
-                author: p.author.as_str().to_owned(),
-                seen: p.seen,
-                replaces: p.replaces.map(int),
-                job: p.job.map(|j| j.as_str().to_owned()),
-            };
-            w.write(caller, "coord/decide", move |tx| {
-                decisions::decide(tx, d.clone(), now)
-            })
-            .await
-            .map(|r| {
-                json!(match r {
-                    decisions::DecideResult::Ok { n, status, version } => api::Decided {
-                        ok: Some(true),
-                        n: Some(n),
-                        status: Some(status),
-                        version: Some(version),
-                        ..Default::default()
-                    },
-                    decisions::DecideResult::Held(h) => api::Decided {
-                        held: Some(true),
-                        version: Some(h.version),
-                        changes: Some(h.changes.into_iter().map(decision).collect()),
-                        ..Default::default()
-                    },
-                    decisions::DecideResult::Error(text) => api::Decided {
-                        error: Some(text),
-                        ..Default::default()
-                    },
-                })
-            })
-        }
-        Params::CoordAgent(p) => match (p.register, p.seen) {
-            (Some(a), _) => {
-                let r = agents::AgentRegister {
-                    id: a.id.as_str().to_owned(),
-                    kind: a.kind.map(|s| s.into_inner()),
-                    name: a.name.map(|s| s.into_inner()),
-                    cwd: a.cwd.map(|s| s.into_inner()),
-                    worktree: a.worktree.map(|s| s.into_inner()),
-                    branch: a.branch.map(|s| s.into_inner()),
-                    base: a.base.map(|s| s.into_inner()),
-                    plan: a.plan.map(|s| s.into_inner()),
-                    task: a.task.map(|t| t.as_str().to_owned()),
-                    pid: a.pid.map(int),
-                    clear: a
-                        .clear
-                        .map(|c| c.into_inner())
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(|f| agents::AgentField::parse(f.as_str()))
-                        .collect(),
-                };
-                w.write(caller, "coord/agent", move |tx| {
-                    agents::agent_register(tx, r.clone(), now)
-                })
-                .await
-                .map(|id| {
-                    json!(api::AgentResult {
-                        id: Some(id),
-                        ..Default::default()
-                    })
-                })
-            }
-            (None, Some(id)) => {
-                let id = id.as_str().to_owned();
-                match w
-                    .write(caller, "coord/agent", move |tx| {
-                        agents::agent_seen(tx, &id, now)
-                    })
-                    .await
-                {
-                    // telemetry: a busy file is no error
-                    Err(CoordError::Busy) => Ok(json!({})),
-                    r => r.map(|seen| {
-                        json!(api::AgentResult {
-                            seen,
-                            ..Default::default()
-                        })
-                    }),
-                }
-            }
-            // the registry's check takes one of the two
-            (None, None) => Err(CoordError::Refused(
-                "coord/agent takes one of register or seen".into(),
-            )),
-        },
-        Params::CoordCardCreate(p) => {
-            let c = cards::NewCard {
-                job: p.job.map(|j| j.as_str().to_owned()),
-                task: p.task.map(|t| t.as_str().to_owned()),
-                kind: p.kind.map(|k| k.into_inner()),
-                title: p.title.map(|t| t.as_str().to_owned()),
-                data: p.data.map(|d| Value::Object(d.into_inner())),
-            };
-            w.write(caller, "coord/card-create", move |tx| {
-                cards::card_create(tx, c.clone(), now)
-            })
-            .await
-            .map(|id| {
-                json!(api::CardCreated {
-                    id: id.max(0) as u64
-                })
-            })
-        }
-        Params::CoordCardSet(p) => {
-            let id = int(p.id);
-            let set = cards::CardSet {
-                title: p.title.map(|t| t.as_str().to_owned()),
-                data: p.data.map(|d| Value::Object(d.into_inner())),
-                state: p.state.map(|s| s.as_str().to_owned()),
-            };
-            w.write(caller, "coord/card-set", move |tx| {
-                cards::card_set(tx, id, set.clone(), now)
-            })
-            .await
-            .map(|()| json!(true))
-        }
-        Params::CoordHeld(p) => {
-            let agent = p.agent.as_str().to_owned();
-            // the Lisp's argument counts only as non-nil
-            let held = p.held.then_some(0);
-            w.write(caller, "coord/held", move |tx| {
-                meta::note_held(tx, &agent, held)
-            })
-            .await
-            .map(|()| json!(true))
-        }
-        Params::CoordPrune(_) => {
-            // the daily prune never fails its caller: the next day's runs
-            let pruned = match w
-                .write(caller, "coord/prune", move |tx| {
-                    prune::prune_daily_tx(tx, now)
-                })
-                .await
-            {
-                Ok(ran) => ran,
-                Err(e) => {
-                    tracing::info!("the daily event prune did not run: {e}");
-                    false
-                }
-            };
-            Ok(json!(api::Pruned { pruned }))
-        }
         other => return Err(Box::new(other)),
     };
     Ok(answer.map_err(fail))
@@ -591,8 +193,10 @@ pub async fn broadcast_events(front: Arc<Front>) {
         tracing::warn!("cannot read work.db's newest event: {e}");
         0
     });
+    // the pace between batches: set by the batch size, not a wait for a state (the writer's signal wakes each round)
+    let mut pace = stund::Schedule::every("the events feed's batch pace", PACE);
     loop {
-        signals.events.notified().await;
+        signals.events_wanted().await;
         loop {
             match front
                 .work_db
@@ -606,7 +210,7 @@ pub async fn broadcast_events(front: Arc<Front>) {
                     if !full {
                         break;
                     }
-                    crate::clock::sleep(PACE).await;
+                    pace.next().await;
                 }
                 Ok(_) => break,
                 Err(e) => {
@@ -615,7 +219,7 @@ pub async fn broadcast_events(front: Arc<Front>) {
                 }
             }
         }
-        crate::clock::sleep(PACE).await;
+        pace.next().await;
     }
 }
 
@@ -624,16 +228,20 @@ pub struct ToolHub {
     pub signals: Arc<Signals>,
     /// The editors the settings tools ask (unified-settings Task 32).
     pub editors: Arc<crate::settings::agents::Editors>,
-    /// What the hub read of `settings.el`, for a `settings_get` with no editor.
+    /// What the hub read of the settings files, for a `settings_get` with no editor.
     pub settings: Arc<crate::settings::Settings>,
     /// The front the job tools call (set once the front is in its `Arc`: [`ToolHub::bind`]).
     pub front: std::sync::OnceLock<std::sync::Weak<Front>>,
+    /// The same front as the sessions hold it (einherjar's host), bound with it.
+    pub cell: Arc<einherjar::host::HubCell>,
 }
 
 impl ToolHub {
-    /// The front the job tools reach `exec/*` through.
+    /// The front the job tools reach `exec/*` through, and the sessions their hub.
     pub fn bind(&self, front: &Arc<Front>) {
-        crate::soft::done(self.front.set(Arc::downgrade(front)), "coord");
+        annall::done(self.front.set(Arc::downgrade(front)), "coord");
+        let host: Arc<dyn einherjar::host::Host> = front.clone();
+        self.cell.bind(Arc::downgrade(&host));
     }
 
     /// The front, once bound and while it lives.
@@ -647,7 +255,7 @@ impl ToolHub {
         front
             .core
             .agents
-            .find(sid)
+            .find_process(sid)
             .map_err(|_| "only a chat drgnx runs edits your checkout".to_string())
     }
 }
@@ -669,6 +277,23 @@ impl Hub for ToolHub {
                     .await
                     .map_err(|e| e.message().to_owned()),
                 None => Err("drgnx refused the tool call: the hub is starting".into()),
+            }
+        })
+    }
+
+    /// The hub's own decoder for a runtime setting's value: an agent's `settings_change` is refused here, with the
+    /// decoder's words and the place in the value, when it would not decode. A name that is not a runtime setting is
+    /// the editor's to judge.
+    fn check_value(&self, name: &str, value: &Value) -> Result<(), String> {
+        if !crate::settings::RUNTIME.iter().any(|s| s.name == name) {
+            return Ok(());
+        }
+        let mut values = crate::settings::RuntimeValues::default();
+        crate::settings::overrides::from_json(name, value, &mut values).map_err(|r| {
+            if r.path.is_empty() {
+                r.message
+            } else {
+                format!("{}: {}", r.path, r.message)
             }
         })
     }
@@ -712,8 +337,9 @@ impl Hub for ToolHub {
                 .get()
                 .and_then(std::sync::Weak::upgrade)
                 .ok_or("jobs are not ready: the hub is starting")?;
-            // `agent_core::serve` checks no registry class: an outside actor reaches its four methods only
-            if crate::outside::is_ext(&sid) && !crate::outside::OUTSIDE_METHODS.contains(&method) {
+            // `agent_core::serve` checks no registry class: an outside actor reaches its listed methods only
+            if crate::outside::is_ext(&sid) && !crate::outside::outside_methods().contains(&method)
+            {
                 return Err(format!("{method} is not open to an outside agent"));
             }
             let m = registry::find(method).ok_or_else(|| format!("no method {method}"))?;
@@ -728,6 +354,83 @@ impl Hub for ToolHub {
                 Ok(answer) => answer.map_err(|e| e.message),
                 Err(_) => Err(format!("{method} is not a job method")),
             }
+        })
+    }
+
+    /// The runners' resource graph now (`graph_read`'s `runners:` scope), as `runners/graph` answers it.
+    fn runners_graph(&self, around: Option<String>) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async move {
+            let front = self
+                .front
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .ok_or("the hub is starting")?;
+            let caller = Caller {
+                class: Class::Agent,
+                sid: None,
+                job: None,
+                conn_id: 0,
+            };
+            let p = runstav::methods::runners::GraphParams {
+                at: None,
+                around: around.and_then(|a| serde_json::from_value(Value::String(a)).ok()),
+                depth: None,
+            };
+            let a = crate::runners::jobs::graph(&front, &caller, p)
+                .await
+                .map_err(|e| e.message)?;
+            serde_json::to_value(a).map_err(|e| e.to_string())
+        })
+    }
+
+    /// The overlap forecast (`graph_read op=overlap`): `starf::work::overlap` between the sides A and B.
+    fn overlap(
+        &self,
+        a: String,
+        b: String,
+        repo: Option<String>,
+    ) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async move {
+            use starf::work::overlap;
+            use stjorn::host::Host as _;
+            let front = self.front().ok_or("the hub is starting")?;
+            let repo = repo.map(std::path::PathBuf::from);
+            let (a, b) = (
+                overlap::side_of(&a, repo.as_deref()).map_err(|e| e.to_string())?,
+                overlap::side_of(&b, repo.as_deref()).map_err(|e| e.to_string())?,
+            );
+            let shared = overlap::overlap(front.tools().db(), a, b)
+                .await
+                .map_err(|e| e.to_string())?;
+            let rows: Vec<Value> = shared.iter().map(overlap::Shared::to_json).collect();
+            Ok(serde_json::json!({ "shared": rows }))
+        })
+    }
+
+    /// A lane's resume brief (`lane_read`): `starf::work::brief`.
+    fn lane_brief(&self, lane: String) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move {
+            use stjorn::host::Host as _;
+            let front = self.front().ok_or("the hub is starting")?;
+            starf::work::brief::lane_brief(front.tools().db(), &lane)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// The memory layer's reads that need Hrafn (`crate::memory`).
+    fn memory_op(
+        &self,
+        op: &str,
+        args: Value,
+        home: Option<std::path::PathBuf>,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        let op = op.to_owned();
+        Box::pin(async move {
+            let front = self.front().ok_or("the hub is starting")?;
+            crate::memory::op(&front, &op, args, home)
+                .await
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -808,19 +511,21 @@ impl Hub for ToolHub {
         })
     }
 
-    /// A session's tool call ended: its graph writes link to its current ask before it answers.
-    fn after_tool(&self, _sid: &str, _tool: &str) -> BoxFuture<'_, ()> {
+    /// A session's tool call ended: its graph writes link to its current ask before it answers (after a restart, to
+    /// the ask its launch restores).
+    fn after_tool(&self, sid: &str, _tool: &str) -> BoxFuture<'_, ()> {
         let front = self.front.get().and_then(std::sync::Weak::upgrade);
+        let sid = sid.to_owned();
         Box::pin(async move {
             if let Some(f) = front {
-                f.core.asks.handle().flush().await;
+                f.core.asks.handle().flush(Some(&sid)).await;
             }
         })
     }
 
     fn wait_refused(&self, sid: &str) {
         if let Some(front) = self.front.get().and_then(std::sync::Weak::upgrade)
-            && let Ok(s) = front.core.agents.find(sid)
+            && let Ok(s) = front.core.agents.find_process(sid)
         {
             s.refuse_wait();
         }
@@ -829,7 +534,7 @@ impl Hub for ToolHub {
     /// A chat's `read_file`: its session's read through the pair door.
     fn pair_read(&self, sid: &str, path: String) -> BoxFuture<'_, Result<String, String>> {
         let found = self.session(sid);
-        Box::pin(async move { found?.pair_read(path).await })
+        Box::pin(async move { stjorn::host::AgentSession::pair_read(&*found?.port(), path).await })
     }
 
     /// A chat's `edit_file` or `write_file`: its session's write through the pair door.
@@ -867,9 +572,15 @@ impl Hub for ToolHub {
         })
     }
 
+    /// A session's role, as the hub's session table has it now (its matrix column).
+    fn session_role(&self, sid: &str) -> Option<norn::matrix::Role> {
+        use stjorn::host::Host as _;
+        self.front()?.agents().who(sid)?.role
+    }
+
     fn escalated(&self, sid: &str) {
         if let Some(f) = self.front() {
-            f.core.huddles.escalated(&f, sid);
+            f.core.huddles.escalated(&f.host(), sid);
         }
     }
 
@@ -879,7 +590,7 @@ impl Hub for ToolHub {
         w: norn::tools::pair::PairWrite,
     ) -> BoxFuture<'_, Result<String, String>> {
         let found = self.session(sid);
-        Box::pin(async move { found?.pair_write(w).await })
+        Box::pin(async move { stjorn::host::AgentSession::pair_write(&*found?.port(), w).await })
     }
 
     fn propose(
@@ -934,8 +645,6 @@ mod tests {
     use super::*;
     use runstav::registry::find;
 
-    const DDL: &str = include_str!("../../../../test/fixtures/work-db-6.sql");
-
     fn caller() -> Caller {
         Caller {
             class: Class::User,
@@ -970,11 +679,11 @@ mod tests {
             (user.actor.as_str(), user.class, user.tool.as_str()),
             ("user", TxClass::User, "proto:cards/settle")
         );
-        // the seam's methods are the hub's, and so is a service connection's write
-        let seam = tx_meta(&caller(), "coord/decide");
+        // the hub's own housekeeping writes are the hub's, and so is a service connection's write
+        let seam = tx_meta(&caller(), "coord/agent-register");
         assert_eq!(
             (seam.actor.as_str(), seam.class, seam.tool.as_str()),
-            ("hub", TxClass::System, "proto:coord/decide")
+            ("hub", TxClass::System, "proto:coord/agent-register")
         );
         let service = tx_meta(
             &Caller {
@@ -1027,87 +736,37 @@ mod tests {
     }
 
     #[test]
-    fn not_ready_is_internal_with_its_text() {
+    fn a_file_of_another_schema_is_refused_and_no_write_goes_through() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            // a schema-5 file: the opening rule's text, as an internal error
+            // a file of another schema is there when the hub starts: work.db is a source store, so the schema manager
+            // refuses it (a rebuild would empty it) and the first write says how to go on
             let file = dir.path().join("work.db");
+            norn::schema::make_file(&file).unwrap();
             urdr::Connection::open(&file)
-            .unwrap()
-            .execute_batch(
-                "create table meta (key text primary key, value text); insert into meta values ('schema', '5');",
-            )
-            .unwrap();
+                .unwrap()
+                .execute("update kv set value = '5' where key = 'schema'", [])
+                .unwrap();
             let w = writer(dir.path());
-            let e = call(&w, "cards/settle", json!({"card": 1, "choice": "ok"}))
-                .await
-                .unwrap_err();
-            assert_eq!(
-                (e.code, e.message.as_str()),
-                (
-                    ErrorCode::Internal,
-                    "work.db is schema 5; open it once with drgnx 6 first, or remove it (installs are disposable)"
-                )
-            );
             assert_eq!(w.signals.writes(), 0);
-            // the daily prune never fails its caller
-            assert_eq!(
-                call(&w, "coord/prune", json!({})).await.unwrap(),
-                json!({"pruned": false})
-            );
             // another method's params come back
             assert!(
                 serve(&w, &caller(), params("job/status", json!({})))
                     .await
                     .is_err()
             );
-            // once a schema-6 file is there (made, say, by an older drgnx), the next write migrates it and goes through
-            // (no tick needed)
-            let next = dir.path().join("next.db");
-            urdr::Connection::open(&next)
-                .unwrap()
-                .execute_batch(DDL)
-                .unwrap();
-            for ext in ["-wal", "-shm"] {
-                crate::soft::done(
-                    std::fs::remove_file(dir.path().join(format!("work.db{ext}"))),
-                    "std::fs::remove_file",
-                );
-            }
-            crate::fsio::rename(&next, &file).unwrap();
-            let card = call(
+            let refused = call(
                 &w,
-                "coord/card-create",
-                json!({"kind": "ask", "title": "t"}),
+                "messages/send",
+                json!({"recipient": "a1", "text": "hi"}),
             )
             .await
-            .unwrap();
-            assert!(card["id"].as_u64().is_some(), "{card}");
-            assert_eq!(w.signals.writes(), 1);
-        })
-    }
-
-    #[test]
-    fn read_only_is_schema() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            urdr::Connection::open(dir.path().join("work.db"))
-            .unwrap()
-            .execute_batch(
-                "create table meta (key text primary key, value text); insert into meta values ('schema', '99');",
-            )
-            .unwrap();
-            let w = writer(dir.path());
-            let e = call(&w, "events/add", json!({"kind": "job"}))
-                .await
-                .unwrap_err();
-            assert_eq!(
-                (e.code, e.message.as_str()),
-                (
-                    ErrorCode::Schema,
-                    "work.db is schema 99, newer than this drgnx: read-only"
-                )
+            .unwrap_err();
+            assert!(
+                refused.message.contains("ratatoskr store reset work.db"),
+                "{refused:?}"
             );
+            assert_eq!(w.signals.writes(), 0);
         })
     }
 
@@ -1115,28 +774,8 @@ mod tests {
     fn writes_are_typed_and_counted() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            urdr::Connection::open(dir.path().join("work.db"))
-                .unwrap()
-                .execute_batch(DDL)
-                .unwrap();
+            norn::schema::make_file(&dir.path().join("work.db")).unwrap();
             let w = writer(dir.path());
-            let card = call(
-                &w,
-                "coord/card-create",
-                json!({"kind": "ask", "title": "t"}),
-            )
-            .await
-            .unwrap();
-            let id = card["id"].clone();
-            let settle = json!({"card": id, "choice": "yes"});
-            assert_eq!(
-                call(&w, "cards/settle", settle.clone()).await.unwrap(),
-                json!({"settled": true})
-            );
-            assert_eq!(
-                call(&w, "cards/settle", settle).await.unwrap(),
-                json!({"settled": false})
-            );
             let e = call(
                 &w,
                 "messages/send",
@@ -1163,18 +802,14 @@ mod tests {
             let added = call(&w, "events/add", json!({"kind": "comment", "summary": "s"}))
                 .await
                 .unwrap();
-            for (method, v) in [
-                ("coord/card-create", card),
-                ("messages/send", sent),
-                ("events/add", added),
-            ] {
+            for (method, v) in [("messages/send", sent), ("events/add", added)] {
                 assert_eq!(
                     (find(method).unwrap().check_result)(&v).unwrap(),
                     v,
                     "{method}"
                 );
             }
-            assert_eq!(w.signals.writes(), 5);
+            assert_eq!(w.signals.writes(), 2);
             // the refused send wrote nothing
             let n: i64 = urdr::Connection::open(dir.path().join("work.db"))
                 .unwrap()
@@ -1193,10 +828,11 @@ mod tests {
                 editors: Arc::new(Default::default()),
                 settings: Arc::new(crate::settings::Settings::new()),
                 front: Default::default(),
+                cell: Default::default(),
             };
             // the tools call `notify` after each write: the records' follower wakes
             hub.notify();
-            tokio::time::timeout(Duration::from_millis(500), signals.records.notified())
+            stund::real::timeout(Duration::from_millis(500), signals.records.notified())
                 .await
                 .expect("the follower was not woken");
         })
@@ -1206,10 +842,7 @@ mod tests {
     fn sender_is_refused_for_every_class() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            urdr::Connection::open(dir.path().join("work.db"))
-                .unwrap()
-                .execute_batch(DDL)
-                .unwrap();
+            norn::schema::make_file(&dir.path().join("work.db")).unwrap();
             let w = writer(dir.path());
             for c in [
                 caller(),
@@ -1248,19 +881,16 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let db = dir.path().join("work.db");
-            urdr::Connection::open(&db)
-                .unwrap()
-                .execute_batch(DDL)
-                .unwrap();
+            norn::schema::make_file(&db).unwrap();
             let (config, work) = (dir.path().join("config"), dir.path().join("work"));
             std::fs::create_dir_all(&config).unwrap();
             std::fs::create_dir_all(&work).unwrap();
-            let mock = crate::embed::tests::mock_binary();
-            let file = config.join("settings.el");
-            crate::fsio::write(
+            let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
+            let file = config.join("settings.toml");
+            eitri::fs::write(
             &file,
             format!(
-                "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :command ({mock:?} \"acp\" \"--as\" \"claude\")))))\n"
+                "agents.profiles.mock-claude.command = [{mock:?}, \"acp\", \"--as\", \"claude\"]\n"
             ),
         )
         .unwrap();
@@ -1295,7 +925,7 @@ mod tests {
                 rows.iter().map(|r| &r.id).collect::<Vec<_>>()
             );
             let kill = params("agents/kill", json!({"id": id}));
-            crate::soft::done(
+            annall::done(
                 crate::agent_core::serve(&front, &user, kill).await,
                 "crate::agent_core::serve",
             );

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::time::Instant;
+use stund::Instant;
 
 /// The brief's match lines at most; the rest are `search_results`'.
 pub(super) const BRIEF_LINES: usize = 300;
@@ -339,7 +339,7 @@ pub(super) async fn state_of(
     let t2 = tree.clone();
     let (done, left, unknown) = crate::clock::blocking(move || {
         map_back(&matches, &taken, |rel| {
-            crate::fsio::read_to_string(t2.join(rel)).ok()
+            eitri::fs::read_to_string(t2.join(rel)).ok()
         })
     })
     .await

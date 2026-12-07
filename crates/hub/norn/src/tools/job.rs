@@ -14,6 +14,7 @@ use urdr::graph::link;
 
 use super::guard::{CoordTool, guarded, text_cut};
 use super::{Coord, Ctx, Identity};
+use crate::matrix::Action;
 use crate::read::decisions::{Decision, decisions_since};
 use crate::read::tasks::tasks;
 use crate::store::{CoordError, WTx};
@@ -312,6 +313,25 @@ async fn record_decision(
             "origin is from-brief, own or needs-user, not {o:?}"
         ));
     }
+    // the user's decisions are the manager's to record (work tracking §5.8), with the user's words as a source
+    if args.origin.as_deref() == Some("needs-user") {
+        if who.outside_role() != Some(crate::matrix::Role::Manager) {
+            return Err(
+                "only the manager records the user's decisions (needs-user): record yours from-brief, or ask the manager"
+                    .into(),
+            );
+        }
+        if !args
+            .sources
+            .iter()
+            .flatten()
+            .any(|s| matches!(s, crate::write::work::Source::Said { .. }))
+        {
+            return Err(
+                "a needs-user decision quotes the user's words among its sources ({\"said\": \"…\"})".into(),
+            );
+        }
+    }
     if bound {
         match args.origin.as_deref() {
             Some("from-brief" | "needs-user") => {}
@@ -517,9 +537,56 @@ impl CoordTool for ClaimTask {
     }
 }
 
+/// A bound outside agent claims and moves tasks under the matrix: ACTION (`graph.change` for a claim or a status
+/// change, `task.done` for done) on TASK, which it did not make, so an Allow reads as an Ask (a card, never a prompt).
+/// A drgnx session passes; an unbound outside agent is told how to be bound.
+async fn outside_task_gate(
+    coord: &Coord,
+    who: &Identity,
+    tool: &str,
+    action: Action,
+    task: &str,
+    what: &str,
+) -> Result<(), String> {
+    match who {
+        Identity::Outside {
+            id, role: Some(_), ..
+        } => {
+            let change = crate::grants::Change::of(tool, task, &(task, what));
+            coord.hub().gate(id, action, false, change).await
+        }
+        other => other.not_outside(tool),
+    }
+}
+
 async fn claim_task(coord: &Coord, who: &Identity, args: ClaimArgs) -> Result<String, String> {
-    who.not_outside("claim_task")?;
+    outside_task_gate(
+        coord,
+        who,
+        "claim_task",
+        Action::GraphChange,
+        &args.task,
+        "claim",
+    )
+    .await?;
     let me = who.me()?.to_owned();
+    // a task whose paths another claimed or dispatched task of its wave owns is not claimed: that agent finishes first
+    let named = args.task.clone();
+    let clash = coord
+        .db()
+        .read(move |c| {
+            Ok(crate::write::process::claim_overlap(c, &named)
+                .ok()
+                .flatten())
+        })
+        .await
+        .map_err(err)?;
+    if let Some((with, path)) = clash {
+        return Err(format!(
+            "{} overlaps {with} (both own {path}): it is held by another agent; take another task or wait for it",
+            args.task
+        ));
+    }
     let (task, seen, agent) = (args.task, args.seen_version, me.clone());
     task_write(coord, who, "mcp:claim_task", move |tx, now| {
         claim(tx, &task, &agent, Some(seen), now)
@@ -557,7 +624,15 @@ impl CoordTool for UpdateTask {
 /// `update_task`: in a job a task is done when its review passed and it is merged, never by its agent's word;
 /// outside one an agent may also fail it, and `complete_task` finishes it.
 async fn update_task(coord: &Coord, who: &Identity, args: UpdateArgs) -> Result<String, String> {
-    who.not_outside("update_task")?;
+    outside_task_gate(
+        coord,
+        who,
+        "update_task",
+        Action::GraphChange,
+        &args.task,
+        &args.status,
+    )
+    .await?;
     let job = who.job().is_some();
     let allowed = matches!(
         args.status.as_str(),
@@ -604,7 +679,15 @@ impl CoordTool for CompleteTask {
         args: ClaimArgs,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            who.not_outside("complete_task")?;
+            outside_task_gate(
+                coord,
+                who,
+                "complete_task",
+                Action::TaskDone,
+                &args.task,
+                "done",
+            )
+            .await?;
             let status = if who.job().is_some() {
                 "in-review"
             } else {

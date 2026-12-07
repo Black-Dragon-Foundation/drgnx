@@ -36,6 +36,7 @@ static GLOBAL: OnceLock<Arc<Sequencer>> = OnceLock::new();
 pub fn install() {
     let seq = Arc::new(Sequencer::new());
     if GLOBAL.set(seq.clone()).is_ok() {
+        kall::set_hold(hold);
         // not a clock task: a barrier's advance runs inside it, and must not wait for the task it runs in
         crate::clock::spawn_untracked(module_path!(), SERVING.scope((), seq.run()));
     }
@@ -43,6 +44,17 @@ pub fn install() {
 
 pub fn current() -> Option<Arc<Sequencer>> {
     GLOBAL.get().cloned()
+}
+
+/// An outbox's push outside a serving step: held by the sequencer until it releases it (`Ok`), or handed back.
+fn hold(conn: u64, line: Arc<str>) -> Result<(), Arc<str>> {
+    match current() {
+        Some(seq) if !serving() => {
+            seq.hold(conn, line);
+            Ok(())
+        }
+        _ => Err(line),
+    }
 }
 
 /// Is this task's write a serving step (a connection's own task, or the sequencer's)?
@@ -452,7 +464,7 @@ impl Sequencer {
         let Some(mail) = mail else { return };
         let (tx, rx) = oneshot::channel();
         if mail.send(Msg::Serve(text, tx)).is_ok() {
-            crate::soft::done(rx.await, "sequencer");
+            annall::done(rx.await, "sequencer");
         }
     }
 
@@ -465,7 +477,7 @@ impl Sequencer {
             }
             let mail = lock(&self.conns).get(&conn).map(|h| h.mail.clone());
             if let Some(mail) = mail {
-                crate::soft::done(mail.send(Msg::Finish), "mail send");
+                annall::done(mail.send(Msg::Finish), "mail send");
             }
             lock(&self.eof).remove(&conn);
         }

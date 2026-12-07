@@ -125,7 +125,7 @@ pub async fn wait_ready(
     want: SocketAddr,
     limit: Duration,
 ) -> Result<(), End> {
-    match tokio::time::timeout(limit, read_ready(out)).await {
+    match stund::real::timeout(limit, read_ready(out)).await {
         Err(_) => Err(End::Ready(format!("no READY within {limit:?}"))),
         Ok(Err(e)) => Err(e),
         Ok(Ok(got)) if got == want => Ok(()),
@@ -381,7 +381,7 @@ async fn carry(
 }
 
 async fn beats(shell: &Shell<Stream>, every: Duration) {
-    let mut tick = tokio::time::interval(every);
+    let mut tick = stund::real::interval(every);
     loop {
         tick.tick().await;
         shell.send(Frame::empty(0, Kind::Beat));

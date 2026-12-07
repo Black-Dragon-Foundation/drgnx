@@ -72,8 +72,11 @@ impl Probe {
         profile: Profile,
     ) -> io::Result<Probe> {
         let uid = rustix::process::getuid().as_raw();
-        let own = crate::fsio::read_to_string(format!("/proc/{}/cgroup", std::process::id()))
-            .unwrap_or_default();
+        let own = eitri::read_string(
+            std::path::Path::new(&format!("/proc/{}/cgroup", std::process::id())),
+            eitri::SMALL_FILE,
+        )
+        .unwrap_or_default();
         let manager = manager_cgroup(&own, uid);
         let runtime_dir =
             stig::system_runtime_dir().unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
@@ -108,7 +111,7 @@ impl Probe {
             cpu_some10: some("cpu")?,
             io_full10: self.pressure("io")?.full.map(|f| f.avg10).unwrap_or(0.0),
             app_mem_some10: match limits.psi.app_mem_some10 {
-                Some(_) => Some(self.app_pressure()?.some.avg10),
+                Some(_) => self.app_pressure()?.map(|p| p.some.avg10),
                 None => None,
             },
         };
@@ -130,6 +133,8 @@ impl Probe {
             psi,
             disk_free_gb: disk.free_gb,
             disk_total_gb: disk.size_gb,
+            disk_unused_gib: 0,
+            disk_health: Default::default(),
             on_ac: self.power().on_ac,
             last_start: None,
             last_start_small: false,
@@ -161,6 +166,8 @@ impl Probe {
                 psi: Psi::default(),
                 disk_free_gb: d.free_gb,
                 disk_total_gb: d.size_gb,
+                disk_unused_gib: 0,
+                disk_health: Default::default(),
                 on_ac: true,
                 last_start: None,
                 last_start_small: false,
@@ -193,10 +200,10 @@ impl Probe {
             on_ac: Option<bool>,
         }
         let path = self.folder.join(TEST_MACHINE);
-        let text = match crate::fsio::read_to_string(&path) {
+        let text = match eitri::read_string(std::path::Path::new(&path), eitri::SMALL_FILE) {
             Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(m),
-            Err(e) => return Err(e),
+            Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(m),
+            Err(e) => return Err(e.into()),
         };
         let f: Facts = serde_json::from_str(&text).map_err(|e| {
             io::Error::new(
@@ -224,71 +231,66 @@ impl Probe {
 
     /// `/proc/meminfo`.
     pub fn memory(&self) -> io::Result<Mem> {
-        Ok(parse_meminfo(&crate::fsio::read_to_string(
-            self.proc_root.join("meminfo"),
+        Ok(parse_meminfo(&eitri::read_string(
+            std::path::Path::new(&self.proc_root.join("meminfo")),
+            eitri::SMALL_FILE,
         )?))
     }
 
     /// `/proc/pressure/WHAT` (`cpu`, `memory`, `io`).
     pub fn pressure(&self, what: &str) -> io::Result<Pressure> {
-        parse_pressure(&crate::fsio::read_to_string(
-            self.proc_root.join("pressure").join(what),
+        parse_pressure(&eitri::read_string(
+            std::path::Path::new(&self.proc_root.join("pressure").join(what)),
+            eitri::SMALL_FILE,
         )?)
     }
 
-    /// The pressure of the user's own work: `app.slice` under the user manager (a workstation's yardstick).
-    pub fn app_pressure(&self) -> io::Result<Pressure> {
-        parse_pressure(&crate::fsio::read_to_string(
-            self.manager.join("app.slice/memory.pressure"),
-        )?)
+    /// The pressure of the user's own work: `app.slice` under the user manager (a workstation's yardstick). None: this
+    /// host has no such slice (no user systemd, a container): there is no yardstick, which is no error.
+    pub fn app_pressure(&self) -> io::Result<Option<Pressure>> {
+        match eitri::read_string(
+            std::path::Path::new(&self.manager.join("app.slice/memory.pressure")),
+            eitri::SMALL_FILE,
+        )
+        .map_err(io::Error::from)
+        {
+            Ok(text) => parse_pressure(&text).map(Some),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// `/proc/sys/kernel/random/boot_id`.
     pub fn boot_id(&self) -> io::Result<String> {
-        Ok(
-            crate::fsio::read_to_string(self.proc_root.join("sys/kernel/random/boot_id"))?
-                .trim()
-                .to_string(),
-        )
+        Ok(eitri::read_string(
+            std::path::Path::new(&self.proc_root.join("sys/kernel/random/boot_id")),
+            eitri::SMALL_FILE,
+        )?
+        .trim()
+        .to_string())
     }
 
     /// The power supplies: whether one is a battery, and whether the machine is on mains power (true with no supply
     /// at all, as a desktop is).
     pub fn power(&self) -> Power {
-        let mut p = Power {
-            battery: false,
-            on_ac: true,
-        };
-        let mut mains_online = false;
-        let Ok(dir) = fs::read_dir(self.sys_root.join("class/power_supply")) else {
-            return p;
-        };
-        for e in dir.flatten() {
-            let read = |f: &str| {
-                crate::fsio::read_to_string(e.path().join(f)).map(|s| s.trim().to_string())
-            };
-            match read("type").as_deref() {
-                Ok("Battery") => p.battery = true,
-                Ok("Mains") | Ok("USB") => mains_online |= read("online").is_ok_and(|s| s == "1"),
-                _ => {}
-            }
-        }
-        // with a battery, mains power counts only when a supply says it is online
-        p.on_ac = !p.battery || mains_online;
-        p
+        power_at(&self.sys_root)
     }
 
     /// The CPUs online, as the kernel lists them (`0-7,16`).
     pub fn cpus_online(&self) -> io::Result<Vec<u32>> {
-        parse_cpu_list(&crate::fsio::read_to_string(
-            self.sys_root.join("devices/system/cpu/online"),
+        parse_cpu_list(&eitri::read_string(
+            std::path::Path::new(&self.sys_root.join("devices/system/cpu/online")),
+            eitri::SMALL_FILE,
         )?)
     }
 
     /// The CPUs our jobs may use: the user manager's `cpuset.cpus.effective`, which is narrower than the CPUs online
     /// when the machine (a container, a pinned session) is itself confined; the CPUs online when it can't be read.
     pub fn cpus_usable(&self) -> io::Result<Vec<u32>> {
-        match crate::fsio::read_to_string(self.manager.join("cpuset.cpus.effective")) {
+        match eitri::read_string(
+            std::path::Path::new(&self.manager.join("cpuset.cpus.effective")),
+            eitri::SMALL_FILE,
+        ) {
             Ok(s) if !s.trim().is_empty() => parse_cpu_list(&s),
             _ => self.cpus_online(),
         }
@@ -385,7 +387,10 @@ impl Probe {
         let mem = self.memory().unwrap_or_default();
         FileFacts {
             arch: std::env::consts::ARCH.to_string(),
-            os: os_release(&crate::fsio::read_to_string("/etc/os-release").unwrap_or_default()),
+            os: os_release(
+                &eitri::read_string(std::path::Path::new("/etc/os-release"), eitri::SMALL_FILE)
+                    .unwrap_or_default(),
+            ),
             cores: self.cpus_usable().map(|c| c.len() as u32).unwrap_or(0),
             mem_mib: mem.total_mib,
             disk_free_gb: self.disk().map(|d| d.free_gb).unwrap_or(0),
@@ -395,6 +400,22 @@ impl Probe {
             swap_max_settable: self.swap_max_settable(),
             others_present: self.others_present(),
         }
+    }
+
+    /// The timing lane needs the cpuset controller in the user's slice: refused with the reason when the manager's
+    /// `cgroup.controllers` lacks it, so an island job never runs on the whole machine unasked.
+    pub fn island_cpuset(&self) -> villa::Result<()> {
+        let have = eitri::read_string(
+            std::path::Path::new(&self.manager.join("cgroup.controllers")),
+            eitri::SMALL_FILE,
+        )
+        .map_err(|e| villa::Error::unavailable(format!("the user slice's controllers: {e}")))?;
+        if have.split_whitespace().any(|c| c == "cpuset") {
+            return Ok(());
+        }
+        Err(villa::Error::refused(
+            "an island needs the cpuset controller, which this user's slice lacks, and without it the timing job would run on the whole machine: add `cpuset` to `Delegate=` in /etc/systemd/system/user@.service.d/delegate.conf (`Delegate=memory pids cpu cpuset io`), run `systemctl daemon-reload`, then log in again",
+        ))
     }
 
     /// Whether systemd applies `AllowedCPUs` on our slices: set it on our own probe slice and read `cpuset.cpus`
@@ -415,8 +436,11 @@ impl Probe {
             &slice,
             &format!("AllowedCPUs={first}"),
         ]);
-        let read = crate::fsio::read_to_string(self.slice_dir(&slice).join("cpuset.cpus"))
-            .map(|s| s.trim().to_string());
+        let read = eitri::read_string(
+            std::path::Path::new(&self.slice_dir(&slice).join("cpuset.cpus")),
+            eitri::SMALL_FILE,
+        )
+        .map(|s| s.trim().to_string());
         // the probe slice is only a probe: if undoing it fails, the next probe sets it again
         for undo in [
             &["set-property", "--runtime", &slice, "AllowedCPUs="][..],
@@ -576,6 +600,10 @@ pub struct CgroupStat {
     pub oom_kill: u64,
     /// `memory.events`' `oom_group_kill`.
     pub oom_group_kill: u64,
+    /// `memory.events`' `max`: how often the cgroup hit its `memory.max` (the kernel reclaimed to stay under it).
+    pub max_events: u64,
+    /// `memory.max` (0 when it is `max`, no limit, or unreadable).
+    pub limit: u64,
     /// `cpu.stat`'s `usage_usec`.
     pub cpu_usec: u64,
     /// `io.stat`: bytes read and written, over every device.
@@ -587,7 +615,8 @@ pub struct CgroupStat {
 impl CgroupStat {
     /// Reads the cgroup at DIR.
     pub fn read(dir: &Path) -> io::Result<CgroupStat> {
-        let read = |f: &str| crate::fsio::read_to_string(dir.join(f));
+        let read =
+            |f: &str| eitri::read_string(std::path::Path::new(&dir.join(f)), eitri::SMALL_FILE);
         let num = |s: &str| s.trim().parse::<u64>().unwrap_or(0);
         let key = |text: &str, k: &str| {
             text.lines()
@@ -603,6 +632,8 @@ impl CgroupStat {
             peak: read("memory.peak").map(|s| num(&s)).unwrap_or(0),
             oom_kill: key(&events, "oom_kill"),
             oom_group_kill: key(&events, "oom_group_kill"),
+            max_events: key(&events, "max"),
+            limit: read("memory.max").map(|s| num(&s)).unwrap_or(0),
             cpu_usec: key(&read("cpu.stat").unwrap_or_default(), "usage_usec"),
             io_bytes: io_bytes(&read("io.stat").unwrap_or_default()),
             memory_pressure: read("memory.pressure")
@@ -639,7 +670,7 @@ pub struct PsiTrigger {
 /// `some|full <stall µs> <window µs>` (`some 150000 1000000`).
 pub fn psi_trigger(path: &Path, spec: &str) -> io::Result<PsiTrigger> {
     use std::io::Write;
-    let mut file = crate::fsio::open_existing(path)?;
+    let mut file = eitri::open_existing(std::path::Path::new(&path))?;
     let mut bytes = spec.as_bytes().to_vec();
     bytes.push(0);
     file.write_all(&bytes)?;
@@ -673,6 +704,38 @@ impl PsiTrigger {
 pub struct Power {
     pub battery: bool,
     pub on_ac: bool,
+}
+
+/// The power supplies under SYS_ROOT (`/sys`): whether one is a battery, and whether the machine is on mains power
+/// (true with no supply at all, as a desktop is).
+pub fn power_at(sys_root: &std::path::Path) -> Power {
+    let mut p = Power {
+        battery: false,
+        on_ac: true,
+    };
+    let mut mains_online = false;
+    let Ok(dir) = fs::read_dir(sys_root.join("class/power_supply")) else {
+        return p;
+    };
+    for e in dir.flatten() {
+        let read = |f: &str| {
+            // `class/power_supply/NAME` is a link into the device tree
+            eitri::read_under_string(
+                std::path::Path::new(&sys_root),
+                std::path::Path::new(&e.path().join(f)),
+                eitri::SMALL_FILE,
+            )
+            .map(|s| s.trim().to_string())
+        };
+        match read("type").as_deref() {
+            Ok("Battery") => p.battery = true,
+            Ok("Mains") | Ok("USB") => mains_online |= read("online").is_ok_and(|s| s == "1"),
+            _ => {}
+        }
+    }
+    // with a battery, mains power counts only when a supply says it is online
+    p.on_ac = !p.battery || mains_online;
+    p
 }
 
 /// The runner folder's filesystem, in whole GB.
@@ -1177,7 +1240,8 @@ mod tests {
                 "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=60.00 avg60=0.00 avg300=0.00 total=5\n",
             ),
         ] {
-            crate::fsio::write(cg.join(f), s).unwrap();
+            eitri::replace_file(std::path::Path::new(&cg.join(f)), AsRef::<[u8]>::as_ref(&s))
+                .unwrap();
         }
         let s = CgroupStat::read(&cg).unwrap();
         assert_eq!(
@@ -1210,9 +1274,17 @@ mod tests {
         let supply = |sys: &Path, name: &str, kind: &str, online: Option<&str>| {
             let p = sys.join("class/power_supply").join(name);
             fs::create_dir_all(&p).unwrap();
-            crate::fsio::write(p.join("type"), format!("{kind}\n")).unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&p.join("type")),
+                format!("{kind}\n").as_bytes(),
+            )
+            .unwrap();
             if let Some(o) = online {
-                crate::fsio::write(p.join("online"), format!("{o}\n")).unwrap();
+                eitri::replace_file(
+                    std::path::Path::new(&p.join("online")),
+                    format!("{o}\n").as_bytes(),
+                )
+                .unwrap();
             }
         };
         let desktop = d.path().join("sys-desktop");
@@ -1234,7 +1306,11 @@ mod tests {
                 on_ac: false
             }
         );
-        crate::fsio::write(laptop.join("class/power_supply/AC/online"), "1\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&laptop.join("class/power_supply/AC/online")),
+            "1\n".as_bytes(),
+        )
+        .unwrap();
         assert_eq!(
             probe(&laptop).power(),
             Power {
@@ -1247,23 +1323,24 @@ mod tests {
         let pr = d.path().join("proc");
         fs::create_dir_all(pr.join("pressure")).unwrap();
         fs::create_dir_all(pr.join("sys/kernel/random")).unwrap();
-        crate::fsio::write(
-            pr.join("meminfo"),
-            "MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n",
+        eitri::replace_file(
+            std::path::Path::new(&pr.join("meminfo")),
+            "MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n".as_bytes(),
         )
         .unwrap();
-        crate::fsio::write(pr.join("sys/kernel/random/boot_id"), "b1\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&pr.join("sys/kernel/random/boot_id")),
+            "b1\n".as_bytes(),
+        )
+        .unwrap();
         for (f, s) in [("memory", "3.00"), ("cpu", "12.50"), ("io", "1.00")] {
-            crate::fsio::write(
-                pr.join("pressure").join(f),
-                format!("some avg10={s} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=1\n"),
-            )
+            eitri::replace_file(std::path::Path::new(&pr.join("pressure").join(f)), format!("some avg10={s} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=1\n").as_bytes())
             .unwrap();
         }
         fs::create_dir_all(d.path().join("mgr/app.slice")).unwrap();
-        crate::fsio::write(
-            d.path().join("mgr/app.slice/memory.pressure"),
-            "some avg10=7.00 avg60=0 avg300=0 total=0\n",
+        eitri::replace_file(
+            std::path::Path::new(&d.path().join("mgr/app.slice/memory.pressure")),
+            "some avg10=7.00 avg60=0 avg300=0 total=0\n".as_bytes(),
         )
         .unwrap();
         let p = probe(&laptop);
@@ -1298,6 +1375,45 @@ mod tests {
 
     // [D] pure (a fixture /dev and /sys): `kvm` for /dev/kvm, `gpu` for a render node of a real driver or NVIDIA's
     // control device with a card; a vgem or vkms node, NVIDIA's control device alone, or nothing gives none
+    /// [D] (perf-exclusive.sh) A user slice without the cpuset controller refuses an island with the reason and the
+    /// fix; one with it is fine.
+    #[test]
+    fn an_island_without_cpuset_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let mgr = d.path().join("mgr");
+        fs::create_dir_all(&mgr).unwrap();
+        let p = Probe {
+            name: "m".into(),
+            proc_root: d.path().join("proc"),
+            sys_root: d.path().join("sys"),
+            manager: mgr.clone(),
+            runtime_dir: d.path().join("run"),
+            folder: d.path().to_path_buf(),
+            slice_root: "t".into(),
+            scheduler: "me".into(),
+            profile: Profile::Dedicated,
+        };
+        eitri::replace_file(
+            std::path::Path::new(&mgr.join("cgroup.controllers")),
+            "cpu memory pids io\n".as_bytes(),
+        )
+        .unwrap();
+        let e = p.island_cpuset().unwrap_err().to_string();
+        assert!(
+            e.contains("cpuset") && e.contains("Delegate=") && e.contains("whole machine"),
+            "{e}"
+        );
+        eitri::replace_file(
+            std::path::Path::new(&mgr.join("cgroup.controllers")),
+            "cpuset cpu io memory pids\n".as_bytes(),
+        )
+        .unwrap();
+        p.island_cpuset().unwrap();
+        // a manager that can't be read is no cpuset either
+        fs::remove_file(mgr.join("cgroup.controllers")).unwrap();
+        assert!(p.island_cpuset().is_err());
+    }
+
     #[test]
     fn devices_are_the_gpu_and_kvm_this_user_can_open() {
         let d = tempfile::tempdir().unwrap();
@@ -1314,7 +1430,7 @@ mod tests {
             scheduler: "me".into(),
             profile: Profile::Dedicated,
         };
-        let node = |path: &Path| crate::fsio::write(path, b"").unwrap();
+        let node = |path: &Path| eitri::replace_file(std::path::Path::new(&path), b"").unwrap();
         let driver = |n: &str, name: &str| {
             let at = sys.join("class/drm").join(n).join("device");
             fs::create_dir_all(&at).unwrap();

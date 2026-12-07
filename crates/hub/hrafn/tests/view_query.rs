@@ -37,13 +37,15 @@ fn listed(path: &str, text: &str) -> Listed {
         generated: false,
         embed: true,
         size: text.len() as u64,
+        digest: None,
+        parsed: true,
     }
 }
 
 /// A store with the base built from BASE, and two trees.
 async fn store() -> (tempfile::TempDir, CodeStore, TreeId, TreeId) {
     let dir = tempfile::tempdir().unwrap();
-    let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+    let s = crate::open_store(&dir.path().join("code.db")).unwrap();
     let l: Vec<Listed> = BASE.iter().map(|(p, t)| listed(p, t)).collect();
     let texts: HashMap<&str, &str> = BASE.iter().copied().collect();
     refresh(
@@ -73,8 +75,14 @@ async fn store() -> (tempfile::TempDir, CodeStore, TreeId, TreeId) {
 /// TREE's version of PATH with TEXT, written the way the overlay writes it (tier 1's own chunker).
 async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
-    let (chunks, symbols) =
-        hrafn::chunk::chunk_file(path, Lang::Rust, false, text, hrafn::chunk::BUDGET);
+    let (chunks, symbols) = hrafn::chunk::chunk_file(
+        crate::set(),
+        path,
+        Lang::Rust,
+        false,
+        text,
+        hrafn::chunk::BUDGET,
+    );
     let chunks: Vec<hrafn::ChunkIn> = chunks
         .into_iter()
         .map(|c| {
@@ -117,6 +125,7 @@ async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
         generated: false,
         size: text.len() as u64,
         indexed_at: 1,
+        parsed: true,
     };
     s.write_file(View::Tree(tree), row, chunks, symbols)
         .await
@@ -473,8 +482,7 @@ fn overlay_predicates_use_indexes() {
                 assert!(!scans, "{line}\n{plan}\n{sql}");
             }
             assert!(
-                plan.contains("PRIMARY KEY (tree=")
-                    || plan.contains("file_path_blob (path=? AND blob=? AND tree=?)"),
+                plan.contains("PRIMARY KEY (tree=") || plan.contains("file_parse (parse=?)"),
                 "file by (tree, path):\n{plan}\n{sql}"
             );
         }

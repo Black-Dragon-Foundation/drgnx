@@ -34,7 +34,7 @@ async fn start_in(fx: &Fx, profile: &str, role: Option<&str>) -> String {
 fn repo(fx: &Fx) {
     let wt = fx.work();
     git(&wt, &["init", "-q", "-b", "main"]);
-    crate::fsio::write(wt.join("a.txt"), FIVE).unwrap();
+    eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
     git(&wt, &["add", "-A"]);
     git(&wt, &["commit", "-q", "-m", "base"]);
 }
@@ -97,7 +97,7 @@ fn second_agent_runs_from_the_checkpoint() {
         assert_eq!(f.level, RestoreLevel::Message);
         assert_ne!(f.branch, f.source_branch);
         assert_eq!(
-            crate::fsio::read_to_string(Path::new(&f.path).join("a.txt")).unwrap(),
+            eitri::fs::read_to_string(Path::new(&f.path).join("a.txt")).unwrap(),
             FIVE
         );
         assert_eq!(l.fx.read("a.txt"), edited, "the source's files stay");
@@ -122,7 +122,7 @@ fn second_agent_runs_from_the_checkpoint() {
                 .any(|p| p["sessionId"] == json!(b) && p["text"] == json!("try it the other way")),
             "{prompts:?}"
         );
-        let src = l.fx.front.core.agents.find(&l.sid).unwrap();
+        let src = l.fx.front.core.agents.find_process(&l.sid).unwrap();
         assert!(!src.is_closed());
         assert_eq!(
             row_acp(&l.fx, &l.sid).await.as_deref(),
@@ -226,7 +226,7 @@ async fn two() -> Two {
     let f = fork_at(&fx, &sid, target, "fs:write b.txt one\\nthree\\n").await;
     turn_end(&mut steps, &f.id).await;
     assert_eq!(
-        crate::fsio::read_to_string(Path::new(&f.path).join("b.txt")).unwrap(),
+        eitri::fs::read_to_string(Path::new(&f.path).join("b.txt")).unwrap(),
         "one\nthree\n",
         "the fork's agent wrote over the checkpoint"
     );
@@ -315,10 +315,13 @@ fn drop_frees_the_tree_and_keeps_compare() {
         .await
         .unwrap();
         assert!(!Path::new(&t.f.path).exists());
-        assert_eq!(
-            row_acp(&t.fx, &t.f.id).await,
-            None,
-            "the fork's agent ended"
+        let life = crate::agents::session::store::read(&t.fx.runtime, &t.f.id)
+            .await
+            .unwrap()
+            .map(|r| r.life);
+        assert!(
+            matches!(life, Some(crate::agents::session::life::Life::Ended { .. })),
+            "the fork's agent ended, its row a tombstone: {life:?}"
         );
         let listed = git(&t.fx.work(), &["worktree", "list", "--porcelain"]);
         assert!(!listed.contains(&t.f.path), "{listed}");
@@ -327,7 +330,15 @@ fn drop_frees_the_tree_and_keeps_compare() {
             .into_iter()
             .any(|p| p.name == t.f.branch && p.kind == verdandi::PinKind::Frozen);
         assert!(frozen, "the fork's branch is frozen");
-        assert!(!t.fx.front.core.agents.find(&t.sid).unwrap().is_closed());
+        assert!(
+            !t.fx
+                .front
+                .core
+                .agents
+                .find_process(&t.sid)
+                .unwrap()
+                .is_closed()
+        );
         // the source is no fork
         let r = drop_fork(
             &t.fx.front,
@@ -369,14 +380,14 @@ fn take_writes_whole_hunks_into_the_worktree() {
         };
         let part = take(&t.fx.front, &user(), taking(h.theirs_end - 1)).await;
         assert!(part.is_err(), "{part:?}");
-        crate::fsio::write(wt.join("b.txt"), "mine\n").unwrap();
+        eitri::fs::write(wt.join("b.txt"), "mine\n").unwrap();
         let r = take(&t.fx.front, &user(), taking(h.theirs_end)).await;
         assert!(
             r.as_ref().is_err_and(|e| e.message.contains("stale")),
             "{r:?}"
         );
         assert_eq!(t.fx.read("b.txt"), "mine\n");
-        crate::fsio::write(wt.join("b.txt"), "one\ntwo\n").unwrap();
+        eitri::fs::write(wt.join("b.txt"), "one\ntwo\n").unwrap();
         let r = take(&t.fx.front, &user(), taking(h.theirs_end))
             .await
             .unwrap();
@@ -425,7 +436,7 @@ fn redo_puts_back_what_the_revert_undid() {
         let edited = l.fx.read("a.txt");
         let a = reverted(&l).await;
         assert_eq!(l.fx.read("a.txt"), FIVE);
-        crate::fsio::write(l.wt().join("a.txt"), FIVE.replace("l1", "L1")).unwrap();
+        eitri::fs::write(l.wt().join("a.txt"), FIVE.replace("l1", "L1")).unwrap();
         let head = crate::timeline::snapshot::head_of(&l.wt());
         let r = redone(&l, a.op).await;
         assert_eq!(l.fx.read("a.txt"), edited.replace("l1", "L1"));
@@ -452,7 +463,7 @@ fn redo_keeps_the_users_conflicting_edit() {
         let l = Live::new().await;
         let a = reverted(&l).await;
         let mine = format!("{FIVE}mine\n");
-        crate::fsio::write(l.wt().join("a.txt"), &mine).unwrap();
+        eitri::fs::write(l.wt().join("a.txt"), &mine).unwrap();
         let r = redone(&l, a.op).await;
         assert_eq!(l.fx.read("a.txt"), mine);
         assert!(r.written.is_empty(), "{r:?}");

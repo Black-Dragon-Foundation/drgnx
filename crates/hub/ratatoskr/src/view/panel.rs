@@ -244,11 +244,23 @@ impl Panels {
                         let Some(me) = me.upgrade() else { return };
                         me.step(&ev.session, &ev.step);
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    // steps were dropped: the facts of every session a panel shows are read again from the `step` table
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let Some(me) = me.upgrade() else { return };
+                        me.catch_up();
+                    }
                     Err(_) => return,
                 }
             }
         });
+    }
+
+    /// The facts of every session a panel shows, read again from the `step` table (the steps' feed lost some).
+    fn catch_up(self: &Arc<Self>) {
+        let shown: Vec<String> = lock(&self.facts).keys().cloned().collect();
+        for sid in shown {
+            self.load_facts(&sid);
+        }
     }
 
     fn front(&self) -> Option<Arc<Front>> {

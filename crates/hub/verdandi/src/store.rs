@@ -151,10 +151,13 @@ pub struct History {
     pub(crate) active: crate::docs::Active,
     /// The folder `history.db` is in.
     pub(crate) dir: std::path::PathBuf,
+    /// The bus this store's records are published on, and its name there ([`History::publish_to`]).
+    bus: Option<(straumr::Bus, straumr::StoreId)>,
 }
 
 impl History {
-    /// `DIR/history.db`, made at the current schema or moved to it; a newer file is refused untouched.
+    /// `DIR/history.db`, made at the current schema or moved forward to it (after a backup, through `urdr::schema`); a
+    /// newer file, and a file a rebuild would empty, is refused untouched (`urdr::Error::Refused`).
     pub fn open(dir: &Path) -> Result<History> {
         History::open_with(dir, true)
     }
@@ -173,14 +176,46 @@ impl History {
                 file_mode: 0o600,
                 synchronous_full,
             },
-            migrations: crate::schema::MIGRATIONS,
+            schema: Some(&crate::schema::SCHEMA_CHAIN),
         })?;
         conn.pragma_update(None, "foreign_keys", "on")?;
         Ok(History {
             conn,
             active: Default::default(),
             dir: dir.to_path_buf(),
+            bus: None,
         })
+    }
+
+    /// This store is the owner of NAME on BUS: registered at the instance and version its file holds, and every record
+    /// committed from now on is published there once it is made (data-flow design §3, §8.5).
+    pub fn publish_to(&mut self, bus: straumr::Bus, name: &str) -> Result<()> {
+        let store = straumr::StoreId::from(name);
+        bus.register(store.clone(), &self.instance_id()?, self.version()?);
+        self.bus = Some((bus, store));
+        Ok(())
+    }
+
+    /// The change of the record just committed: the documents it wrote, by path. After the commit, never waiting for a
+    /// subscriber.
+    fn transition(&self, view: &[(DocId, BranchId, Frontier)]) {
+        let Some((bus, store)) = &self.bus else {
+            return;
+        };
+        let (Ok(instance), Ok(version)) = (self.instance_id(), self.version()) else {
+            return;
+        };
+        let docs = view
+            .iter()
+            .filter_map(|(doc, ..)| self.path_of(*doc).ok())
+            .collect();
+        bus.publish(straumr::Change::new(
+            store.clone(),
+            instance,
+            version,
+            None,
+            straumr::Delta::History { docs },
+        ));
     }
 
     /// The store's schema.
@@ -310,8 +345,62 @@ impl History {
         let tx = self.conn.transaction()?;
         let id = put_op_tx(&tx, r, view, updates)?;
         tx.commit()?;
+        self.transition(view);
         Ok(id)
     }
+
+    /// [`History::put_op`] as the command CMD (data-flow design §8.2): a duplicate of `(actor, req)` returns the first
+    /// outcome, writes nothing and bumps no version. The outcome is kept in the record's own transaction.
+    pub fn put_op_as(
+        &mut self,
+        cmd: &Cmd,
+        r: &Record,
+        view: &[(DocId, BranchId, Frontier)],
+        updates: &[DocUpdate],
+    ) -> Result<Done> {
+        if let Some(body) = urdr::req::seen(&self.conn, STORE, cmd.actor, cmd.req)? {
+            return serde_json::from_str(&body).map_err(|e| Error::Refused(e.to_string()));
+        }
+        let tx = self.conn.transaction()?;
+        let op = put_op_tx(&tx, r, view, updates)?;
+        let done = Done {
+            op: op.0,
+            version: urdr::version::current(&tx, STORE)?,
+        };
+        let body = serde_json::to_string(&done).map_err(|e| Error::Refused(e.to_string()))?;
+        urdr::req::keep(&tx, STORE, cmd.actor, cmd.req, &body, r.at.max(0.0) as u64)?;
+        tx.commit()?;
+        self.transition(view);
+        Ok(done)
+    }
+
+    /// The store's version: one more for every record committed, durable.
+    pub fn version(&self) -> Result<u64> {
+        Ok(urdr::version::current(&self.conn, STORE)?)
+    }
+
+    /// The file's instance: made with the file, new when the file is made again (a cursor of another instance resyncs).
+    pub fn instance_id(&self) -> Result<String> {
+        Ok(urdr::version::instance(&self.conn)?)
+    }
+}
+
+/// The store's name in a change and in the version and command tables.
+pub const STORE: &str = "history";
+
+/// Who asks, and which request: a duplicate of `(actor, req)` returns the first outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cmd<'a> {
+    pub actor: &'a str,
+    pub req: &'a str,
+}
+
+/// What [`History::put_op_as`] did, kept with its `(actor, req)` for a duplicate: the record and the store's version
+/// after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Done {
+    pub op: i64,
+    pub version: u64,
 }
 
 /// [`History::put_op`] inside the caller's transaction TX.
@@ -342,6 +431,8 @@ pub(crate) fn put_op_tx(
         ],
     )?;
     let id = tx.last_insert_rowid();
+    // the store's version goes up with each record, in the record's own transaction (data-flow design §8.5)
+    urdr::version::bump(tx, STORE)?;
     for p in &r.parents {
         tx.execute(
             "insert into op_parent (op, parent) values (?1, ?2)",

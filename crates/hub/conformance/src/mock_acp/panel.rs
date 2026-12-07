@@ -14,10 +14,6 @@
 
 use super::{Agent, send};
 use serde_json::{Value, json};
-use std::sync::Mutex;
-
-/// What the next compaction preview answers, when a turn set it.
-static NEXT_PREVIEW: Mutex<Option<Value>> = Mutex::new(None);
 
 /// `--panel`'s features, when the flag is there.
 fn features(argv: &[String]) -> Option<Vec<String>> {
@@ -57,11 +53,7 @@ pub(super) fn answer(a: &mut Agent, id: &Value, method: &str, params: &Value) {
     a.log("panel", json!({"method": method, "params": params}));
     let result = match method {
         "_drgnx/context/drop" | "_drgnx/context/pin" => json!({}),
-        "_drgnx/compact/preview" => NEXT_PREVIEW
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap_or_else(|| {
+        "_drgnx/compact/preview" => a.next_preview.take().unwrap_or_else(|| {
                 json!({"frees": 1200, "kept": [{"id": "f1", "label": "src/a.rs", "tokens": 300}],
                        "summarised": [{"id": "t3", "label": "Bash ls", "tokens": 1200}], "note": "no model call"})
             }),
@@ -111,7 +103,7 @@ pub(super) fn word(a: &mut Agent, sid: &str, turn: u64, what: &str, rest: &str) 
             let p = serde_json::from_str(json.trim()).unwrap_or(json!({}));
             ask(a, sid, turn, method, p);
         }
-        "preview" => *NEXT_PREVIEW.lock().unwrap() = Some(parsed()),
+        "preview" => a.next_preview = Some(parsed()),
         _ => a.say(sid, turn, &format!("no panel word {what}\n")),
     }
 }

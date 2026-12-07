@@ -1,0 +1,43 @@
+[package]
+name = "fylgja"
+description = "Fylgja, what goes with every agent session and outlives it: other CLIs' past sessions and their index, identity, trusted folders, mode and model switches, the panel's facts, Always grants, the prompt queue and transcripts, without the hub's front"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# `past::fixture`: a past session's file for the hub's resume tests
+test-support = []
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+hattr = { path = "../hattr", version = "0.1.0" }  # the agent profiles (config, explain)
+las = { path = "../las", version = "0.1.0" }  # the lock's allowed modes
+runstav = { path = "../runstav", version = "0.1.0" }
+eitri = { path = "../eitri", version = "0.1.0" }  # the past sessions' reads, the transcripts' mode-0600 files
+hermod = { path = "../hermod", version = "0.1.0" }  # the ACP calls a mode or model switch makes (config)
+urdr = { path = "../urdr", version = "0.1.0" }
+minni = { path = "../minni", version = "0.1.0" }  # other CLIs' session files, read for the past sessions
+huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # trusted-folders.eld, as data
+rusqlite.workspace = true  # the past sessions' index (history.db)
+serde.workspace = true
+serde_json.workspace = true
+saman.workspace = true
+villa.workspace = true
+annall.workspace = true
+tracing.workspace = true
+inventory.workspace = true  # the past sessions' `Schema` in urdr's registry
+
+[dev-dependencies]
+stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+skuld = { path = "../skuld", version = "0.1.0" }  # every order of identity's core
+dromi = { path = "../dromi", version = "0.1.0" }  # the resume grant's file check (past's tests)
+norn = { path = "../norn", version = "0.1.0" }  # no agent's coordination tool reads past sessions (past's tests)
+tempfile.workspace = true
+
+[lints]
+workspace = true

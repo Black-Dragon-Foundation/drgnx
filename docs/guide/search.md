@@ -3,30 +3,185 @@
 Hrafn, drgnx's code and docs search, makes its vectors on your GPU with a llama.cpp engine it runs itself. It never
 indexes on the CPU unless you say so.
 
+## Agents that work in a worktree
+
+An agent's search tools (`search`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`, `why`,
+`symbol_at`, `scope_bases`, `searches`) answer for the project folder the
+agent started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
+to get answers from the worktree: its uncommitted and branch changes over the base, and the last line says "worktree: N
+files differ from the base". Only a worktree that `git worktree list` names for the project is accepted; any other path
+is refused, so an agent cannot search another project. With `base: true` the answer comes from the base (the main
+checkout's files) even in a worktree; `search`, `symbols`, `outline`, `repo_map` and `find_usages` take it.
+
+## Narrowing a search: globs and git scopes
+
+`search` takes `include` and `exclude`, lists of up to 20 globs. A glob without a `/` matches at any depth (`*.rs`), one
+with a trailing `/` is everything below that folder (`src/`), `*` stays in one folder level and `**` crosses them, and
+one string may hold several globs, comma-separated. A file stays when it matches an `include` (any file, when there is
+none) and no `exclude`. `find_usages` takes the same two lists for the files that use a name.
+
+`git_scope` keeps only the files git sees as `changed` (modified, added or untracked), `staged`, or changed on the
+`branch` since its merge base with `git_base` (the upstream, else `main`, else `master`). The `scope_bases` tool lists the
+current branch, its upstream and the recent branches. The globs and the git scope cut the exact modes (`text`, `regex`,
+`name`, `pattern`) before they read, so the answer is still complete for the files in scope. The ranked hits are the top
+100 of the fused list, cut to the files in scope, then to `k`. A `git_base` without `git_scope: branch`, and a base
+that is no branch, are refused on `git_base`.
+
+Four more read-only tools: `why` says which layer (built-in, repo, user) and which rule decide whether a file is indexed;
+`symbol_at` names the definition around a line of a file (read from disk, up to 2 MB); `scope_bases`, above; `searches`
+lists the searches you ran (`recent`) or saved (`kind: saved`, with the project's own) in the Search view. No tool saves,
+deletes or runs a replacement, and none pauses, stops or deletes an index: those stay yours.
+
+## Symbols need the language grammars
+
+`symbols`, `outline` and `find_usages` read code through tree-sitter grammars. Without them every file reads as text:
+words and vectors still answer, but symbols say "no definitions", and `ratatoskr doctor` prints `pack rust not built`
+for each one missing. Build them once with `ratatoskr packs install` (it needs git, the network and a C compiler, and
+takes a few minutes). It tells a running hub to read them (no restart); a hub that is not running reads them when it
+starts. The index parses its files again by itself; nothing needs an edit.
+
+## Markdown headings are definitions
+
+A markdown file's headings need no grammar: `outline` of a `.md` file lists them, nested by level, each from its line
+to the next heading of the same or a higher level. Both forms count: `#` to `######`, and a line underlined with `===`
+or `---` (a `---` after a blank line is a rule, and a `#` line inside a fenced block is code). `symbols` finds them as
+kind `heading` by their text, so `symbols name="Task 23" match=prefix scope=docs` gives a plan's task and its lines.
+
+## Several names in one call
+
+`symbols` and `find_usages` take `names`, a list of up to 20, instead of `name`: each is answered under its own name, in
+the order given, and one with no definition says `not found`. For `symbols` the match is exact unless `match` says
+otherwise. `match=regex` with `^(a|b|c)$` works too, as one list of hits.
+
+## Exact names, keys and fields
+
+A `search` that is one identifier or setting key as written (it holds `-`, `_`, `:`, `/` or `.`, such as
+`drgnx-agents-browser-memory-high` or `search.fresh-ms`) lists the chunks that hold it literally right after its
+definitions: a key in a string or in a data file is found first even where it is no symbol, code before tests. A word
+on its own (`timer`) ranks as before. A call as written (`TreeSpec::main(`) finds its callers the same way.
+
+A `search` of three words or more lists first the chunks that hold them as written, in any case: a log line
+(`work.db is open`), an error text, or a test row's name in a table of rows. Every line of a file is in some chunk,
+strings and tests included. Data files (JSON, TOML, YAML) are searched as text; a file over 1 MiB is not indexed, so
+a generated file that large (the wire's `methods.json`) is found through its source (`runstav`'s types).
+
+## Every match: the modes
+
+`search` takes `mode`:
+
+- `auto` (the default): every line that holds the text as written comes first, as `path:line: text` in path and line
+  order, then the ranked hits.
+- `text` and `regex` (the regex crate's syntax; a `\n` in it lets a match span lines): every match and nothing else.
+  The list is complete: every file of the snapshot was searched, a file over 1 MiB, a generated one and a data file
+  included. A file changed after the index read it is named, not searched.
+- `name`: the text as a whole word, then the ranked hits. `pattern`: a structural pattern (`$A` metavariables) in the
+  language `lang` names (`rust`, `python`, …).
+- `meaning`: the ranked hits alone.
+
+`case` is `smart` by default (any case unless the text has an upper-case letter), or `sensitive`, or `insensitive`;
+`word: true` matches whole words only. `include_ignored: true` searches dot paths (`.github/`) and gitignored files too;
+a file whose name looks like a key or a secret (`*.pem`, `.env`, `id_rsa`) is never in an agent's answer, and a file
+on your deny-list (`personal-notes-deny.json`) is never in any answer.
+
+The text and regex modes read only the files that can hold a match: an index of short byte sequences (sparse n-grams)
+names them, and a file the index does not hold yet (one you just saved) is always read. The index only narrows, so the
+answer is the one a search of every file gives; it is built with the rest of the index and rebuilt with it.
+
+A file you just saved is found by the next text or regex search, with no wait. Its symbols, chunks and references come
+with the next indexing pass, a moment later; until then the other modes (`name`, `meaning`, `symbols`) do not have the
+new version, and the answer says `pending: N saved files not parsed yet`. How it works:
+[Hrafn's exact index and snapshot](../develop/hrafn-index.md).
+
+`find_usages` pages: `k` is the page size, and an answer with more says `next`, a cursor for the next page. A cursor
+is of the index as it was; once a file changed, it is refused, and the first page is asked again.
+
+In Rust, every segment of a path is a use: `Params::Variant` in a pattern, an expression or a type uses both names.
+`find_usages` also counts a call through a path (`tools::names()`), a call inside a macro (`assert!(f())`), a
+constant or static used as a value (an upper-case name), a function passed as a value (`Some(on_hold)`, `on_hold as Callback`), a struct
+field (read, set in a literal, matched in a pattern), and a type (a parameter, a return type, a literal, a generic
+argument, or a path's qualifier such as `TreeSpec` in `TreeSpec::main()` or `KeepWarm` in `engine::KeepWarm::Always`); `symbols` lists a struct's named fields as
+kind `field`. A method call is one use; a name used inside its own definition (a recursive call, a method that calls
+`Self::` of the same name) is not. `find_usages name="TreeSpec::main"` gives `main`'s definition inside `TreeSpec` (an
+impl, a trait or a module, also one written `impl crate::x::TreeSpec`) and only the uses written through that path,
+not every `main`; `flakes::on_hold` gives the one at the top of `flakes.rs` (or `flakes/mod.rs`).
+
+## Asking about the history
+
+Hrafn also indexes a project's commits: their messages, the lines they changed, and which definitions each one added,
+changed or removed. Agents ask with the `commits` tool, or with `search` and `scope: history`:
+
+- a question (`query`): "why is TEI off" finds the commit that turned it off, with the hunk that did it;
+- `path`: the commits that touched a file, newest first, through its renames (commits made in the same second keep the
+  order they were made in);
+- `symbol`: a definition's life, oldest first (`added`, `changed`, `removed`); with `exact: true`, git's own line
+  history of it (`git log -L`), at most 50 commits;
+- `author`, `since` and `until` (seconds), and `ref` (a branch or tag) narrow any of them.
+
+The `commit` tool shows one commit: its message, its files and its changed lines (with `query`, only the hunks that hold
+one of its words). From a terminal: `ratatoskr search commits ROOT why is TEI off`, or `--path`, `--symbol`, `--author`.
+
+What is kept follows the file index's rules. A file your `.drgnx/search.toml` or `search.rules` ignores, or marks
+`no-embed`, is found by its words but gets no vectors; a lock, vendored, generated or secret-named file is listed by name
+only. A merge keeps its file list and how it resolved conflicts, not what it brought in. A commit of more than 200 files
+keeps its whole list and the changed lines of its first 50 files.
+
+The local branches and tags are read; each new commit is read once. A commit that no branch or tag reaches any more (a
+rebase, a deleted branch) stays 14 days, then goes. Its vectors are made by the same engine, under the same pauses
+(battery, load, the disk floor, your pause) as the files', after them; until then the words and paths still answer, and
+the last line says how many vectors wait and why.
+
+A vector pack holds the history only when exported with `--history` (a commit message can name people and machines). On
+import, rows of commits your clone does not have are dropped with their vectors.
+
 ## The download and its total
 
 `ratatoskr search download qwen3-embedding-0.6b-q8_0` lists every file it would fetch, each with its bytes, the total
 and the exact command to run. Run that command (`--consent-bytes N`) to consent and start the download. A wrong number
 is refused with the right command.
 
-The model is 639,150,592 bytes. The engine is the build for your GPU, and the total is the sum:
+The download holds two models, both Apache-2.0 and pinned by their sha256: the embedding model (639,150,592 bytes) and
+the reranker, Qwen3-Reranker-0.6B (639,153,184 bytes; used only when `search.rerank` is on). The engine is the build
+for your GPU, and the total is the sum:
 
 | Your GPU | Engine build | Total download (bytes) |
 |---|---|---|
-| NVIDIA, Linux x64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 1,252,982,236 |
-| NVIDIA, Linux x64, driver 570 to 579 | CUDA 12.8 (plus its runtime libraries) | 1,421,666,499 |
-| NVIDIA, Linux arm64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 1,363,796,812 |
-| AMD, Linux x64, with ROCm 7.x installed | ROCm | 894,679,652 |
-| Apple silicon | Metal | 655,859,017 |
-| Intel, and any GPU the vendor build cannot drive, Linux x64 | Vulkan | 675,033,530 |
-| The same, Linux arm64 | Vulkan | 668,343,524 |
+| NVIDIA, Linux x64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 1,892,135,420 |
+| NVIDIA, Linux x64, driver 570 to 579 | CUDA 12.8 (plus its runtime libraries) | 2,060,819,683 |
+| NVIDIA, Linux arm64, driver 580 or newer | CUDA 13.5 (plus its runtime libraries) | 2,002,949,996 |
+| AMD, Linux x64, with ROCm 7.x installed | ROCm | 1,533,832,836 |
+| Apple silicon | Metal | 1,295,012,201 |
+| Intel, and any GPU the vendor build cannot drive, Linux x64 | Vulkan | 1,314,186,714 |
+| The same, Linux arm64 | Vulkan | 1,307,496,708 |
 
 `ratatoskr doctor` names the build chosen for your machine and why a vendor build was not used (an old driver, no
 `/dev/kfd`, an AMD card outside ROCm's list).
 
+## The air-gapped install
+
+On a machine without the network, copy the model's files into a folder (from a machine that downloaded them, or from
+the model host by hand), then:
+
+```
+ratatoskr search model import MODEL FROM
+```
+
+MODEL is the model's name (`ratatoskr search embedders` lists them); FROM is the folder. For the built-in model, the
+folder holds its files as the host names them (`model.safetensors`, `tokenizer.json`, …). For the engine, it holds
+the GGUF and the engine archive (and the runtime archive) of this machine's build, as the download names them.
+
+Every file is checked by its size and sum first; a wrong or missing file is refused by name and nothing is installed.
+On the same filesystem the files are linked, not copied; across filesystems they are copied and checked again. The
+import is an install like a download: while a download of the model runs, the import is refused, and the reverse.
+
+Search uses a model only when its install says so, never because files happen to be in the cache. When a file of an
+installed model goes missing, the model reads as gone (`search/embedders` says which file): download or import it
+again.
+
 ## What the vendor runtimes need
 
 - **NVIDIA:** a driver new enough for the build (580 for CUDA 13.5, 570 for CUDA 12.8). The CUDA libraries come in the download.
+  When the driver does not answer (`nvidia-smi` fails, most often after a driver update without a reboot), search
+  waits for it rather than run on Vulkan, and the status says why: reboot.
 - **AMD:** the ROCm 7.x libraries from your distribution (`rocm-hip`, `hipblas`, `rocblas`, `rocsolver`,
   `rocm-runtime`) or AMD's ROCm install; upstream's build bundles none. You must be in the `render` and `video` groups.
   `doctor` names each library that is missing.
@@ -34,21 +189,43 @@ The model is 639,150,592 bytes. The engine is the build for your GPU, and the to
 
 ## Which GPUs
 
-By default the fastest GPU runs. When more usable GPUs exist, `doctor` lists them. `drgnx-search-gpus` sets which run:
+By default the fastest GPU runs. When more usable GPUs exist, `doctor` lists them. `search.gpus` sets which run:
 `"all"`, `"top:2"` or `"ids:CUDA0,CUDA1"`. Each runs its own engine on its own device, and batches go to each by its
 measured speed. `CUDA_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` are respected.
+
+On an NVIDIA card the engine's release has no compiled kernels for (an RTX 2060, Turing, is one), the driver compiles
+them on first use and keeps them in `~/.nv/ComputeCache`. The first index after an install or a driver update waits
+for that once: about 70 s on an RTX 2060 Max-Q, the GPU idle meanwhile. Later starts read the cache: the same first
+index then took 23 s (12 chunks a second).
 
 ### The notice for more GPUs
 
 When Hrafn finds usable GPUs beyond the fastest, the editor shows one notice, once for that set of GPUs. It names them and offers
-"use them" (sets `drgnx-search-gpus` to `"all"`) or dismiss. Nothing waits on it, and indexing goes on with the fastest GPU either way.
-Either answer is remembered (`drgnx-search-gpus-noticed`), so it is not shown again; a different set of GPUs (a new card) shows it once more.
+"use them" (sets `search.gpus` to `"all"`) or dismiss. Nothing waits on it, and indexing goes on with the fastest GPU either way.
+Either answer is remembered (`search.gpus-noticed`), so it is not shown again; a different set of GPUs (a new card) shows it once more.
 
 ## No GPU, and battery
 
-A machine with no usable GPU waits for your choice (`drgnx-search-no-gpu`): `"pack"` (vectors from a pack or a remote
+A machine with no usable GPU waits for your choice (`search.no-gpu`): `"pack"` (vectors from a pack or a remote
 GPU), `"cpu"` (indexing on the CPU within your CPU limit) or `"cpu-idle"` (on the CPU only while the machine is idle).
-On battery, `drgnx-search-battery-gpu` is `"pause"` (the default), `"igpu"` or `"dgpu"`.
+On battery, `search.battery-gpu` is `"pause"` (the default), `"igpu"` or `"dgpu"`.
+
+## Fresh vectors
+
+An answer is as of now, like grep's. A saved file is indexed about 100 ms after the last save, and its new chunks are
+embedded before anything else, on battery and while you type too. Only the backlog (files never embedded) waits for AC
+and for a pause in typing.
+
+A question asked right after an edit embeds the edited files' missing chunks first, within `search.fresh-ms`
+(150 ms by default; 0 turns it off). What doesn't fit is answered from the vectors there are, and the lag line says
+`pending: N chunks newer than the vectors`. Chunks without a vector yet are never silently missing: the lag line says
+`vectors: pending: N chunks in M files`, and exact, keyword and symbol search already find them.
+
+The engine stays up between requests (`search.engine.keep-warm`, `"always"` by default), so a question costs
+milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. With the default model
+at its whole context (8,192 tokens) it holds about 1.9 GB of video memory while it's up, or less where less is free
+(it then starts at a smaller context). `"on-demand"` stops it after five idle minutes. `ratatoskr doctor` and `search status`
+say which one runs.
 
 ## Limits
 
@@ -56,10 +233,10 @@ Each is enforced; hitting one slows indexing and never fails it silently.
 
 | Setting | Limit |
 |---|---|
-| `drgnx-search-cpu-limit` | percent of the machine's CPUs: the engine's threads and `cpu.max` |
-| `drgnx-search-memory-limit` | MiB of RAM: `memory.max` |
-| `drgnx-search-vram-limit` | MiB of video memory: the engine is sized to it and refused when it would pass |
-| `drgnx-search-gpu-busy` | percent the GPU may be busy: batches are paced |
+| `search.cpu-limit` | percent of the machine's CPUs: the engine's threads and `cpu.max` |
+| `search.memory-limit` | MiB of RAM: `memory.max` |
+| `search.vram-limit` | MiB of video memory: the engine is sized to it and refused when it would pass |
+| `search.gpu-busy` | percent the GPU may be busy: batches are paced |
 
 ## A game or a job on the GPU
 
@@ -67,7 +244,14 @@ While another program works on the engine's GPU, indexing waits after the batch 
 stops. `ratatoskr search status` names the program (`held`, with the reason). Two things count: a process other than
 our own engines that uses at least 10 percent of the GPU (NVIDIA: `nvidia-smi pmon`; AMD and Intel: the DRM client list in
 `/proc`), and free video memory under what the engine needs. A program that only holds a context open and does nothing
-(a compositor) does not hold the GPU.
+(a compositor) does not hold the GPU, and the hub's own engines and its own looks at the GPU never count: an engine's
+memory is measured when it starts, again at every restart. While indexing waits, the hub looks at the GPU every few
+seconds, once, however many searches come in.
+
+A search never waits for the GPU: while the engine is held, or busy for more than a second with indexing, the answer
+comes from the keyword, symbol and path lists, and it says why it has no vectors. The one wait is the engine's start:
+the first question after it has ended (five minutes idle) waits for it to start again, about half a second to two
+seconds.
 
 The CPU and memory limits are held by a systemd user scope where your user manager runs; without one, `doctor` says the
 limit rests on the engine's thread count alone.

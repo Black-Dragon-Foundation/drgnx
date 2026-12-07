@@ -1,7 +1,13 @@
 //! `cargo xtask wit-check` against a throwaway git repository: the file at the last tag against the file now.
 
 use std::path::Path;
-use std::process::Command;
+
+use stofn::proc::Command;
+
+/// TEXT as the whole file at PATH, through the files standard's owner.
+fn put(path: impl AsRef<Path>, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+    eitri::fs::write(path, text)
+}
 
 const V1: &str = "package acme:api@0.1.0;\ninterface i {\n  f: func();\n}\nworld w { import i; }\n";
 
@@ -18,7 +24,7 @@ fn git(dir: &Path, args: &[&str]) {
             "commit.gpgsign=false",
         ])
         .args(args)
-        .env("HOME", dir)
+        .env(stig::HOME_VAR, dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .output()
@@ -51,7 +57,7 @@ fn repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let wit = dir.path().join("crates/ext/mal/drgnx.wit");
     std::fs::create_dir_all(wit.parent().unwrap()).unwrap();
-    std::fs::write(&wit, V1).unwrap();
+    put(&wit, V1).unwrap();
     git(dir.path(), &["init", "-q"]);
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "api"]);
@@ -67,7 +73,7 @@ fn wit_check_reads_the_last_tag() {
     assert_eq!(code, 0, "{out}");
 
     // an added function, no bump
-    std::fs::write(&wit, V1.replace("f: func();", "f: func();\n  g: func();")).unwrap();
+    put(&wit, V1.replace("f: func();", "f: func();\n  g: func();")).unwrap();
     let (code, out) = check(dir.path());
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("patch bump"), "{out}");
@@ -76,7 +82,7 @@ fn wit_check_reads_the_last_tag() {
     let bumped = V1
         .replace("0.1.0", "0.1.1")
         .replace("f: func();", "f: func();\n  g: func();");
-    std::fs::write(&wit, bumped).unwrap();
+    put(&wit, bumped).unwrap();
     let (code, out) = check(dir.path());
     assert_eq!(code, 0, "{out}");
 }
@@ -86,7 +92,7 @@ fn wit_check_passes_without_a_tag() {
     let dir = tempfile::tempdir().unwrap();
     let wit = dir.path().join("crates/ext/mal/drgnx.wit");
     std::fs::create_dir_all(wit.parent().unwrap()).unwrap();
-    std::fs::write(&wit, V1).unwrap();
+    put(&wit, V1).unwrap();
     git(dir.path(), &["init", "-q"]);
     let (code, out) = check(dir.path());
     assert_eq!(code, 0, "{out}");
@@ -97,14 +103,14 @@ fn wit_check_passes_without_a_tag() {
 fn wit_check_ignores_other_tags_and_fails_when_the_baseline_lacks_the_file() {
     // a tag that is not an API release tag is not a baseline: the check passes with nothing to compare
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("README"), "x").unwrap();
+    put(dir.path().join("README"), "x").unwrap();
     git(dir.path(), &["init", "-q"]);
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "first"]);
     git(dir.path(), &["tag", "v9.9.9"]);
     let wit = dir.path().join("crates/ext/mal/drgnx.wit");
     std::fs::create_dir_all(wit.parent().unwrap()).unwrap();
-    std::fs::write(&wit, V1).unwrap();
+    put(&wit, V1).unwrap();
     let (code, out) = check(dir.path());
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("no api-v* tag"), "{out}");

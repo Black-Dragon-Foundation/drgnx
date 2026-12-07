@@ -54,14 +54,8 @@ pub enum ErrorAnswerOrDrop {
     Drop(String),
 }
 
-/// Steps 1–5 for LINE on a connection of CLASS whose hello said PROTO (0: no hello), while work.db's schema is
-/// READ_ONLY when it is newer than this hub's.
-pub fn prelude(
-    class: Class,
-    proto: u32,
-    read_only: Option<u32>,
-    line: &str,
-) -> Result<Call, ErrorAnswerOrDrop> {
+/// Steps 1–4 for LINE on a connection of CLASS whose hello said PROTO (0: no hello).
+pub fn prelude(class: Class, proto: u32, line: &str) -> Result<Call, ErrorAnswerOrDrop> {
     let v = line::parse_strict(line).map_err(|e| match e.id {
         Some(id) => refuse_with(Some(id), None, ErrorCode::InvalidParams, e.message, e.path),
         None => ErrorAnswerOrDrop::Drop(format!(
@@ -147,17 +141,6 @@ pub fn prelude(
     let (params, mut ignored) =
         (m.decode)(&req.params).map_err(|e| refuse(ErrorCode::InvalidParams, e.message, e.path))?;
     ignored.extend(extra);
-    // 5
-    if let Some(schema) = read_only.filter(|_| m.writes) {
-        return Err(refuse(
-            ErrorCode::Schema,
-            format!(
-                "work.db is schema {schema}, newer than this hub's {}: update drgnx",
-                registry::SCHEMA
-            ),
-            None,
-        ));
-    }
     Ok(Call {
         id: req.id,
         method: m,
@@ -241,14 +224,7 @@ impl Refusals {
     }
 }
 
-/// Who calls a method: the connection's class, and for an agent socket its session and job.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Caller {
-    pub class: Class,
-    pub sid: Option<String>,
-    pub job: Option<String>,
-    pub conn_id: u64,
-}
+pub use stofn::caller::Caller;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -257,7 +233,7 @@ pub(crate) mod tests {
     use crate::front::Front;
     use crate::hello::{Session, Socket};
     use runstav::proof::Cap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     fn refused(r: Result<Call, ErrorAnswerOrDrop>) -> Refusal {
         match r {
@@ -274,17 +250,15 @@ pub(crate) mod tests {
     #[test]
     fn the_steps_come_in_the_contracts_order() {
         use Class::*;
-        let ro = Some(99);
         // 1 before 2: an unknown method is no-method for every class
         assert_eq!(
-            code(prelude(Service, 0, ro, r#"{"id":1,"method":"no/such"}"#)),
+            code(prelude(Service, 0, r#"{"id":1,"method":"no/such"}"#)),
             ErrorCode::NoMethod
         );
-        // 2 before 3, 4 and 5: a service connection's bad params on a writing method are not-allowed
+        // 2 before 3 and 4: a service connection's bad params on a writing method are not-allowed
         let r = refused(prelude(
             Service,
             9,
-            ro,
             r#"{"id":1,"method":"job/stop","params":{"id":5}}"#,
         ));
         assert_eq!(r.error.code, ErrorCode::NotAllowed);
@@ -292,7 +266,7 @@ pub(crate) mod tests {
             r.error.message,
             "job/stop needs the user's capability (an editor or CLI of an older drgnx: update it)"
         );
-        let r = refused(prelude(Agent, 0, None, r#"{"id":1,"method":"job/stop"}"#));
+        let r = refused(prelude(Agent, 0, r#"{"id":1,"method":"job/stop"}"#));
         assert_eq!(
             r.error.message,
             "job/stop is not allowed on this connection (agent class)"
@@ -302,51 +276,28 @@ pub(crate) mod tests {
             code(prelude(
                 User,
                 2,
-                None,
                 r#"{"id":1,"method":"job/stop","params":{"id":5}}"#
             )),
             ErrorCode::Proto
         );
         assert_eq!(
-            code(prelude(
-                User,
-                2,
-                None,
-                r#"{"id":1,"method":"hello","params":{}}"#
-            )),
+            code(prelude(User, 2, r#"{"id":1,"method":"hello","params":{}}"#)),
             ErrorCode::InvalidParams
         );
         // proto only judges user connections (a service one is no client of this protocol's)
-        assert!(prelude(Service, 2, None, r#"{"id":1,"method":"ping"}"#).is_ok());
-        // 4 before 5: bad params of a writing method on a read-only hub are invalid-params, with the path
+        assert!(prelude(Service, 2, r#"{"id":1,"method":"ping"}"#).is_ok());
+        // 4: bad params of a writing method are invalid-params, with the path
         let r = refused(prelude(
             User,
             1,
-            ro,
             r#"{"id":1,"method":"job/stop","params":{"id":5}}"#,
         ));
         assert_eq!(r.error.code, ErrorCode::InvalidParams);
         assert_eq!(r.error.path.as_deref(), Some("id"));
-        // 5: good params of a writing method on a read-only hub
-        let r = refused(prelude(
-            User,
-            1,
-            ro,
-            r#"{"id":1,"method":"job/stop","params":{"id":"j"}}"#,
-        ));
-        assert_eq!(r.error.code, ErrorCode::Schema);
-        assert_eq!(
-            r.error.message,
-            format!(
-                "work.db is schema 99, newer than this hub's {}: update drgnx",
-                registry::SCHEMA
-            )
-        );
-        // a method that only reads still runs on a read-only hub, and its dropped keys are listed
+        // a method's dropped keys are listed
         let c = prelude(
             User,
             1,
-            ro,
             r#"{"id":"x","method":"job/status","params":{"q":1}}"#,
         )
         .unwrap_or_else(|_| panic!("refused"));
@@ -354,7 +305,7 @@ pub(crate) mod tests {
         assert_eq!(c.id, Some(Id::Str("x".into())));
         assert_eq!(c.ignored, ["q"]);
         // no hello (proto 0) on a user connection is not proto
-        assert!(prelude(User, 0, None, r#"{"id":1,"method":"job/status"}"#).is_ok());
+        assert!(prelude(User, 0, r#"{"id":1,"method":"job/status"}"#).is_ok());
     }
 
     #[test]
@@ -364,7 +315,6 @@ pub(crate) mod tests {
         let r = refused(prelude(
             User,
             1,
-            None,
             r#"{"id":4,"method":"ping","params":{"a":1,"a":2}}"#,
         ));
         assert_eq!(r.id, Some(Id::Num(4)));
@@ -372,28 +322,28 @@ pub(crate) mod tests {
         assert_eq!(r.error.path.as_deref(), Some("params.a"));
         // not JSON, with an id: answered; without one: dropped
         assert_eq!(
-            refused(prelude(User, 1, None, r#"{"id":7,"method":"#)).id,
+            refused(prelude(User, 1, r#"{"id":7,"method":"#)).id,
             Some(Id::Num(7))
         );
         assert!(matches!(
-            prelude(User, 1, None, r#"{"method":"#),
+            prelude(User, 1, r#"{"method":"#),
             Err(ErrorAnswerOrDrop::Drop(_))
         ));
         // JSON but no request (no method): answered when the id reads
-        let r = refused(prelude(User, 1, None, r#"{"id":8}"#));
+        let r = refused(prelude(User, 1, r#"{"id":8}"#));
         assert_eq!(
             (r.id, r.error.code),
             (Some(Id::Num(8)), ErrorCode::InvalidParams)
         );
         assert!(matches!(
-            prelude(User, 1, None, r#"{"x":1}"#),
+            prelude(User, 1, r#"{"x":1}"#),
             Err(ErrorAnswerOrDrop::Drop(_))
         ));
         // a refused notification has no id to answer
-        let r = refused(prelude(Service, 0, None, r#"{"method":"job/stop"}"#));
+        let r = refused(prelude(Service, 0, r#"{"method":"job/stop"}"#));
         assert_eq!((r.id, r.method.as_deref()), (None, Some("job/stop")));
         // a notification that passes is a call without an id
-        assert!(prelude(Service, 0, None, r#"{"method":"ping"}"#).is_ok_and(|c| c.id.is_none()));
+        assert!(prelude(Service, 0, r#"{"method":"ping"}"#).is_ok_and(|c| c.id.is_none()));
     }
 
     #[test]
@@ -451,54 +401,13 @@ pub(crate) mod tests {
         s
     }
 
-    std::thread_local! {
-        /// Where the test subscriber writes this thread's log lines, while a test captures them.
-        static CAPTURE: std::cell::RefCell<Option<Arc<Mutex<Vec<u8>>>>> = const { std::cell::RefCell::new(None) };
-    }
-
-    /// Writes to this thread's [`CAPTURE`], or nowhere.
-    struct ThreadLog;
-
-    impl std::io::Write for ThreadLog {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            CAPTURE.with(|c| {
-                if let Some(buf) = &*c.borrow() {
-                    saman::lock(buf).extend_from_slice(b);
-                }
-            });
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Capture this thread's log lines (TRACE and up, JSON).  The subscriber is the global one, for every test
-    /// thread: a subscriber scoped to one thread misses events whose call site another test thread hit first
-    /// (tracing caches each call site's interest across threads). The browser broker's log test uses it too.
-    pub(crate) fn capture_log() -> Arc<Mutex<Vec<u8>>> {
-        static INIT: std::sync::Once = std::sync::Once::new();
-        INIT.call_once(|| {
-            let subscriber = tracing_subscriber::fmt()
-                .json()
-                .with_max_level(tracing::Level::TRACE)
-                .with_writer(|| ThreadLog)
-                .finish();
-            tracing::subscriber::set_global_default(subscriber)
-                .expect("the only global subscriber");
-        });
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        CAPTURE.with(|c| *c.borrow_mut() = Some(buf.clone()));
-        buf
-    }
-
     #[test]
     fn a_refusal_log_has_no_params() {
         saman::block_on_current(async move {
             const CANARY: &str = "sk-canary-1f2e3d";
             let dir = tempfile::tempdir().unwrap();
             let f = front(dir.path());
-            let log = capture_log();
+            let log = annall::daily::capture();
             let out = Arc::new(Outbox::new(1));
             // a service connection: not-allowed
             let mut service = Session::new(f.next_conn(), Socket::Main);

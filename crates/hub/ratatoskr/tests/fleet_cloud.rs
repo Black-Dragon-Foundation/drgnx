@@ -470,6 +470,7 @@ mod cloud {
             exec_root: dir.to_path_buf(),
             local: LocalRunner::new(Admission::Fixed(1), dir),
             db: None,
+            store: dir.join("runtime.db"),
         });
         q.adopt("xbusy", Priority::P1, now());
         (q, events)
@@ -491,6 +492,7 @@ mod cloud {
                 os: Default::default(),
                 name: m.name().into(),
                 trust: forseti::RunnerTrust::MyCloud,
+                arch: std::env::consts::ARCH.into(),
                 accept: forseti::Accept::All,
                 grace_s: 120,
                 image: Some(img.into()),
@@ -536,11 +538,13 @@ mod cloud {
             fresh: false,
             stop_on_red: false,
             project: "p".into(),
+            role: Default::default(),
             trust: JobTrust::Private,
             keys: vec![],
             local_only: false,
             writes: vec![],
             derived: Default::default(),
+            artifacts: vec![],
             os: Default::default(),
         };
         Submit {
@@ -643,9 +647,11 @@ mod cloud {
                         panic!("the link was lost before the notice was sent up: {why}");
                     }
                     outcomes.extend(q.on_link(ev, now()));
-                    got = q
-                        .row("xcspot")
-                        .filter(|r| r.waiting.as_deref().is_some_and(|w| w.contains("requeued")));
+                    got = q.row("xcspot").filter(|r| {
+                        r.waiting
+                            .as_deref()
+                            .is_some_and(|w| w.contains("back in the queue"))
+                    });
                 }
                 if got.is_none() {
                     outcomes.extend(q.tick(now()).outcomes);
@@ -655,7 +661,7 @@ mod cloud {
             .await;
             assert_eq!(
                 row.waiting.as_deref(),
-                Some("requeued (infra: preempted)"),
+                Some("back in the queue: preempted"),
                 "{row:?}"
             );
             assert_eq!(row.machine, None, "{row:?}");

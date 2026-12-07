@@ -1,9 +1,20 @@
-//! Projects (Task 10; storage §5.3): `project:<root commit, 12 hex>`, taken once and kept; worktrees share their
-//! repository's; slugs as `project_alias` rows. The git reads are the hardened ones of `hello` (`draugr::git` with
-//! `Place::Trusted { read_only: true }`, a minimal environment, 3 s), run outside any write transaction.
+//! Projects: the one definition of what a project is, and its one store (the `project` entities of work.db). hattr
+//! (the settings levels), muninn (the search stores) and leidangr (the runners' registry) read through [`Door`] and keep
+//! no definition of their own.
+//!
+//! - **The id is minted** (`p` and 12 hex) the first time a checkout is seen and kept; what git shows is evidence the
+//!   state type [`binding`] matches on (the root commits, which may grow, and the origin). A checkout that is moved,
+//!   a second clone and a linked worktree are the same project; a fork with another origin is another; a folder that
+//!   is not a repository is keyed by its path; a shallow clone, a repository with no commit and a git that cannot
+//!   answer are *provisional*, with their reason, until their first full look binds them in place.
+//! - **One writer:** `place_with` is the only function that writes the table: it reads the rows, moves them with
+//!   [`binding::apply`] and writes what changed, in the caller's transaction. The slugs are `project_alias` rows.
+//! - **Git** is the hardened one of `hello` (`draugr::git` with `Place::Trusted { read_only: true }`, a minimal
+//!   environment, 3 s), run outside any write transaction. The roots are read without replace objects, over the heads,
+//!   remotes and tags only (not notes or stashes).
 
-use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
@@ -11,23 +22,89 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use urdr::graph::entity::{self, Changes, EntityNew, Origin};
-use urdr::graph::{Tx, WriteError};
+use urdr::graph::{Class, Tx, TxMeta, WriteError};
+
+pub mod binding;
+
+pub use binding::{Binding, Look, Row, Seen, Why};
+
+use crate::store::CoordDb;
 
 /// A repository as git shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectRef {
-    /// `project:<12 hex>`, or `project:x-<8 base36>` before the first commit. What a first registration takes:
-    /// [`register`] answers the project already stored for this repository when there is one.
-    pub id: String,
-    /// The git top-level (a worktree's main repository's for worktrees).
+    /// The main checkout: the git dir's parent (a linked worktree's main repository), else the checkout's own top-level.
     pub root: PathBuf,
     /// The folder name (an alias).
     pub slug: String,
-    /// The root commit the id is made from: the earliest by committer date, ties by sha.
-    pub root_commit: Option<String>,
-    /// Every root commit reachable from HEAD, in that order (a later merge can bring in an earlier one; the stored
-    /// project is still found through the one it was made from).
-    pub roots: Vec<String>,
+    /// What git showed: the git dir, the checkout's top-level, the origin, the roots and whether it is shallow.
+    pub look: Look,
+}
+
+impl ProjectRef {
+    /// A repository as a test or a tool made it up: ROOT is its folder, SLUG its name, ROOTS its root commits (no origin,
+    /// whole).
+    pub fn fixture(root: &str, slug: &str, roots: &[&str]) -> ProjectRef {
+        ProjectRef {
+            root: PathBuf::from(root),
+            slug: slug.to_owned(),
+            look: Look {
+                key: format!("{root}/.git"),
+                top: root.to_owned(),
+                origin: None,
+                roots: roots.iter().map(|r| (*r).to_owned()).collect(),
+                shallow: false,
+            },
+        }
+    }
+
+    /// The same, with an origin.
+    pub fn with_origin(mut self, origin: &str) -> ProjectRef {
+        self.look.origin = Some(origin.to_owned());
+        self
+    }
+}
+
+/// What a folder is: a repository, or not one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Observed {
+    /// Not a git repository (or not a folder any more): keyed by its path.
+    Folder(PathBuf),
+    Repo(ProjectRef),
+}
+
+impl Observed {
+    fn seen(&self) -> Seen {
+        match self {
+            Observed::Folder(p) => Seen::Folder {
+                path: p.to_string_lossy().into_owned(),
+            },
+            Observed::Repo(r) => Seen::Repo(r.look.clone()),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Observed::Folder(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()),
+            Observed::Repo(r) => Some(r.slug.clone()),
+        }
+        .unwrap_or_default()
+    }
+
+    /// The main checkout, or the folder itself.
+    fn root(&self) -> PathBuf {
+        match self {
+            Observed::Folder(p) => p.clone(),
+            Observed::Repo(r) => r.root.clone(),
+        }
+    }
+
+    fn top(&self) -> PathBuf {
+        match self {
+            Observed::Folder(p) => p.clone(),
+            Observed::Repo(r) => PathBuf::from(&r.look.top),
+        }
+    }
 }
 
 /// How long a git command may take before it is given up (as `hello`'s).
@@ -63,6 +140,21 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> GitAnswer {
         ))
     })?;
     git_at(&program.path, dir, args, GIT_TIMEOUT)
+}
+
+/// The repository DIR is in, as a merge names it: its common git dir, absolute and canonical (one per clone, whatever
+/// worktree of it asks); `Ok(None)` outside a repository. Blocking (git).
+pub fn repo_of(dir: &Path) -> villa::Result<Option<String>> {
+    let Some(common) = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?
+    else {
+        return Ok(None);
+    };
+    let p = std::fs::canonicalize(common.trim())
+        .map_err(|e| villa::Error::internal(format!("the git dir {}: {e}", common.trim())))?;
+    Ok(Some(p.to_string_lossy().into_owned()))
 }
 
 fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAnswer {
@@ -138,16 +230,22 @@ fn home_dir() -> Option<PathBuf> {
         .and_then(|h| std::fs::canonicalize(h).ok())
 }
 
-/// `x-` and 8 base36 characters, random.
-fn random_x() -> String {
-    let mut h = RandomState::new().build_hasher();
-    h.write_u128(
-        stund::wall()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-    );
-    h.write_u32(std::process::id());
-    format!("x-{}", base36(h.finish(), 8))
+/// A new project id: `p` and 12 hex digits, random, not in TAKEN (which then holds it).
+fn mint(taken: &mut HashSet<String>) -> String {
+    loop {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u128(
+            stund::wall()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.write_u32(std::process::id());
+        h.write_usize(taken.len());
+        let id = format!("p{:012x}", h.finish() & 0xffff_ffff_ffff);
+        if taken.insert(id.clone()) {
+            return id;
+        }
+    }
 }
 
 /// The last LEN base36 digits of V.
@@ -159,6 +257,101 @@ pub(crate) fn base36(mut v: u64, len: usize) -> String {
         v /= 36;
     }
     String::from_utf8(out).expect("ASCII digits")
+}
+
+/// URL as a comparable origin: no scheme, no user, no trailing `.git` or slash, the host in lower case, and the
+/// `host:path` of scp-style addresses as `host/path`.
+pub fn normalise_origin(url: &str) -> String {
+    let u = url.trim();
+    let u = u.split_once("://").map_or(u, |(_, rest)| rest);
+    let u = u.rsplit_once('@').map_or(u, |(_, rest)| rest);
+    let (host, path) = match u.split_once(['/', ':']) {
+        Some((h, p)) => (h, p.trim_start_matches('/')),
+        None => (u, ""),
+    };
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    format!("{}/{path}", host.to_ascii_lowercase())
+}
+
+/// What the folder DIR is: the repository its checkout is in, with what git shows of it, or a folder that is not one.
+/// An error, naming git, when git cannot answer (not trusted, cannot start, over its time): never read as "not a
+/// repository". Blocking (runs git): not on an async worker, never under the writer's lock.
+pub fn observe(dir: &Path) -> villa::Result<Observed> {
+    observe_by(dir, git)
+}
+
+/// [`observe`] with GIT for the trusted git.
+fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::Result<Observed> {
+    let folder =
+        || Observed::Folder(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+    let Some(top) = git(dir, &["rev-parse", "--show-toplevel"])? else {
+        return Ok(folder());
+    };
+    let Some(top) = first_line(&top) else {
+        return Ok(folder());
+    };
+    let top = std::fs::canonicalize(top)
+        .map_err(|e| villa::Error::io(format!("git's top-level {top}: {e}")).with_source(e))?;
+    let common = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?
+    .and_then(|out| first_line(&out).and_then(|l| std::fs::canonicalize(l).ok()));
+    let key = common
+        .as_deref()
+        .unwrap_or(top.as_path())
+        .to_string_lossy()
+        .into_owned();
+    // The main checkout is the git dir's parent when it holds files besides `.git`; a bare repository (or a worktree
+    // mounted alone, beside it) has no main checkout, and the checkout is its own.
+    let root = common
+        .as_deref()
+        .filter(|c| c.file_name() == Some(OsStr::new(".git")))
+        .and_then(Path::parent)
+        .filter(|main| {
+            std::fs::read_dir(main).is_ok_and(|d| d.flatten().any(|e| e.file_name() != ".git"))
+        })
+        .map_or_else(|| top.clone(), Path::to_path_buf);
+    let slug = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let shallow = git(dir, &["rev-parse", "--is-shallow-repository"])?
+        .is_some_and(|o| first_line(&o) == Some("true"));
+    // the heads, remotes and tags only (not notes or stashes), without replace objects; no `HEAD` yet: no root
+    let roots: BTreeSet<String> = git(
+        dir,
+        &[
+            "--no-replace-objects",
+            "rev-list",
+            "--max-parents=0",
+            "--branches",
+            "--remotes",
+            "--tags",
+        ],
+    )?
+    .map(|out| {
+        out.lines()
+            .map(str::trim)
+            .filter(|sha| sha.len() >= 12 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase)
+            .collect()
+    })
+    .unwrap_or_default();
+    let origin = git(dir, &["remote", "get-url", "origin"])?
+        .and_then(|o| first_line(&o).map(normalise_origin));
+    Ok(Observed::Repo(ProjectRef {
+        root,
+        slug,
+        look: Look {
+            key,
+            top: top.to_string_lossy().into_owned(),
+            origin,
+            roots,
+            shallow,
+        },
+    }))
 }
 
 /// The git top-level of CWD and its project; `None` outside a repository (or CWD is not a folder), and for the home
@@ -174,167 +367,182 @@ fn resolve_by(
     cwd: &Path,
     git: impl Fn(&Path, &[&str]) -> GitAnswer,
 ) -> villa::Result<Option<ProjectRef>> {
-    let Some(top) = git(cwd, &["rev-parse", "--show-toplevel"])? else {
+    let Observed::Repo(p) = observe_by(cwd, git)? else {
         return Ok(None);
     };
-    let Some(top) = first_line(&top) else {
-        return Ok(None);
-    };
-    let top = std::fs::canonicalize(top)
-        .map_err(|e| villa::Error::io(format!("git's top-level {top}: {e}")).with_source(e))?;
-    // A linked worktree's common dir is its main repository's `.git`: the main top-level is its parent.
-    let root = git(
-        cwd,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?
-    .and_then(|out| first_line(&out).and_then(|l| std::fs::canonicalize(l).ok()))
-    .filter(|common| common.file_name() == Some(OsStr::new(".git")))
-    .and_then(|common| common.parent().map(Path::to_path_buf))
-    .unwrap_or(top);
-    if home_dir().as_deref() == Some(root.as_path()) {
+    if home_dir().as_deref() == Some(p.root.as_path()) || p.slug.is_empty() {
         return Ok(None);
     }
-    let Some(slug) = root.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-        return Ok(None);
-    };
-    // no `HEAD` yet (no commit): no root commit
-    let mut roots: Vec<(i64, String)> =
-        git(cwd, &["log", "--max-parents=0", "--format=%ct %H", "HEAD"])?
-            .map(|out| {
-                out.lines()
-                    .filter_map(|l| {
-                        let (ct, sha) = l.split_once(' ')?;
-                        let ok = sha.len() >= 12 && sha.bytes().all(|b| b.is_ascii_hexdigit());
-                        Some((ct.parse().ok()?, ok.then(|| sha.to_ascii_lowercase())?))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-    roots.sort();
-    let roots: Vec<String> = roots.into_iter().map(|(_, sha)| sha).collect();
-    let root_commit = roots.first().cloned();
-    let id = match &root_commit {
-        Some(sha) => format!("project:{}", &sha[..12]),
-        None => format!("project:{}", random_x()),
-    };
-    Ok(Some(ProjectRef {
-        id,
-        root,
-        slug,
-        root_commit,
-        roots,
-    }))
+    Ok(Some(p))
 }
 
-/// A live `project` entity: `(n, data.root, data.path)`.
-type Stored = (i64, Option<String>, Option<String>);
+/// The live project rows with their entities' `n`, in order, and every project id ever made (retired ones too).
+/// The project table as stored: each row with its entity `n`, and every id taken (a retired project's too).
+type Stored = (Vec<(i64, Row)>, HashSet<String>);
 
-/// The live `project` entities.
-fn projects(tx: &Tx<'_>) -> Result<Vec<Stored>, WriteError> {
-    let mut stmt = tx.sql().prepare(
-        "select n, json_extract(data, '$.root'), json_extract(data, '$.path') from entity \
-         where kind = 'project' and retired_tx is null order by n",
+fn table(conn: &urdr::Connection) -> Result<Stored, urdr::SqliteError> {
+    let mut stmt = conn.prepare(
+        "select n, id, data, retired_tx is null from entity where kind = 'project' order by n",
     )?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    let all = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    let taken = all
+        .iter()
+        .filter_map(|(_, id, _, _)| id.strip_prefix("project:").map(str::to_owned))
+        .collect();
+    let rows = all
+        .into_iter()
+        .filter(|(_, _, _, live)| *live)
+        .filter_map(|(n, id, data, _)| {
+            let bare = id.strip_prefix("project:")?;
+            let data: Value = serde_json::from_str(&data).ok()?;
+            Some((n, Row::from_data(bare, &data)?))
+        })
+        .collect();
+    Ok((rows, taken))
 }
 
-/// A new `project` entity for ROOT under ID, its `project` column its own `n`.
-fn create(tx: &mut Tx<'_>, id: &str, root: &ProjectRef) -> Result<i64, WriteError> {
-    let ent = entity::create(
-        tx,
-        EntityNew {
-            id: id.to_string(),
-            kind: "project".into(),
-            project: None,
-            title: Some(root.slug.clone()),
-            status: None,
-            body: None,
-            priority: None,
-            assignee: None,
-            data: json!({
-                "root": root.root_commit,
-                "path": root.root.to_string_lossy(),
-            }),
-            origin: Origin::Recorded,
-            source: None,
-        },
-    )?;
-    entity::update(
-        tx,
-        ent.n,
-        None,
-        Changes {
-            project: Some(Some(ent.n)),
-            ..Changes::default()
-        },
-    )?;
-    Ok(ent.n)
+/// The entity `n` of the project SEEN is in: made when new, its row moved when SEEN taught it something. This is the
+/// table's one writer ([`binding::apply`] is its transition); it writes only what changed. The project's TITLE is its
+/// folder name. Refused, with both ids named, when SEEN matches two projects.
+/// MAIN is the repository's main checkout (the folder itself for one that is not): the entity's `path`, where a new
+/// record of the project is made. A checkout that matches two projects is answered as a value, nothing written then.
+fn place_seen(
+    tx: &mut Tx<'_>,
+    seen: &Seen,
+    title: &str,
+    main: &str,
+) -> Result<Result<(i64, Row), binding::Refused>, WriteError> {
+    place_with(tx, seen, title, main, None)
+}
+
+/// [`place_seen`], a new project taking the id GIVEN when there is one (a fixture's known id) instead of a minted one.
+fn place_with(
+    tx: &mut Tx<'_>,
+    seen: &Seen,
+    title: &str,
+    main: &str,
+    given: Option<&str>,
+) -> Result<Result<(i64, Row), binding::Refused>, WriteError> {
+    let (stored, mut taken) = table(tx.sql())?;
+    let before: Vec<Row> = stored.iter().map(|(_, r)| r.clone()).collect();
+    let mut rows = before.clone();
+    let mut mint_one = || match given {
+        Some(id) => id.to_owned(),
+        None => mint(&mut taken),
+    };
+    let i = match binding::apply(&mut rows, seen, &mut mint_one) {
+        Ok(i) => i,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    let mut ns: Vec<i64> = stored.iter().map(|(n, _)| *n).collect();
+    for (j, row) in rows.iter().enumerate() {
+        if j >= before.len() {
+            let ent = entity::create(
+                tx,
+                EntityNew {
+                    id: format!("project:{}", row.id),
+                    kind: "project".into(),
+                    project: None,
+                    title: Some(title.to_owned()),
+                    status: None,
+                    body: None,
+                    priority: None,
+                    assignee: None,
+                    data: with_path(row.to_data(), main),
+                    origin: Origin::Recorded,
+                    source: None,
+                },
+            )?;
+            entity::update(
+                tx,
+                ent.n,
+                None,
+                Changes {
+                    project: Some(Some(ent.n)),
+                    ..Changes::default()
+                },
+            )?;
+            ns.push(ent.n);
+        } else if *row != before[j] {
+            entity::update(
+                tx,
+                ns[j],
+                None,
+                Changes {
+                    data_patch: Some(with_path(row.to_data(), main)),
+                    ..Changes::default()
+                },
+            )?;
+        }
+    }
+    // the main checkout is read by whoever makes a record in the project: kept current when the row did not move
+    if i < before.len()
+        && rows[i] == before[i]
+        && entity::by_n(tx.sql(), ns[i])?
+            .is_some_and(|e| e.data.get("path").and_then(Value::as_str) != Some(main))
+    {
+        entity::update(
+            tx,
+            ns[i],
+            None,
+            Changes {
+                data_patch: Some(json!({ "path": main })),
+                ..Changes::default()
+            },
+        )?;
+    }
+    Ok(Ok((ns[i], rows[i].clone())))
+}
+
+/// DATA (a row's) with the main checkout MAIN as its `path`.
+fn with_path(mut data: Value, main: &str) -> Value {
+    data["path"] = json!(main);
+    data
 }
 
 /// The project entity of ROOT (made when new) and its `n`; its slug becomes an alias when no project has it yet (a
 /// renamed folder adds one; a slug another project holds stays with it).
-///
-/// - With a root commit: the stored project made from any of ROOT's roots (so a later merge of an earlier root
-///   changes nothing), else a new `project:<12 hex>`. A `project:x-…` project of the same folder (made before the
-///   first commit) gives its aliases to it and is retired, `data.moved_to` naming the new id.
-/// - Without one: the `project:x-…` project of the same folder, else a new one under `root.id`.
 pub fn register(tx: &mut Tx<'_>, root: &ProjectRef) -> Result<i64, WriteError> {
-    let path = root.root.to_string_lossy().into_owned();
-    let path = Some(path.as_str());
-    let live = projects(tx)?;
-    let n = match &root.root_commit {
-        Some(_) => {
-            let stored = live
-                .iter()
-                .find(|(_, r, _)| r.as_ref().is_some_and(|r| root.roots.contains(r)));
-            let n = match stored {
-                Some((n, _, _)) => *n,
-                None => create(tx, &root.id, root)?,
-            };
-            for (x, _, _) in live
-                .iter()
-                .filter(|(x, r, p)| *x != n && r.is_none() && p.as_deref() == path)
-            {
-                let slugs: Vec<String> = {
-                    let mut stmt = tx.sql().prepare(
-                        "select slug from project_alias where project = ?1 order by slug",
-                    )?;
-                    stmt.query_map([x], |r| r.get(0))?
-                        .collect::<Result<_, _>>()?
-                };
-                for slug in slugs {
-                    entity::set_alias(tx, &slug, n)?;
-                }
-                let moved_to = entity::by_n(tx.sql(), n)?.map_or(Value::Null, |e| json!(e.id));
-                entity::update(
-                    tx,
-                    *x,
-                    None,
-                    Changes {
-                        data_patch: Some(json!({ "moved_to": moved_to })),
-                        ..Changes::default()
-                    },
-                )?;
-                entity::retire(tx, *x)?;
-            }
-            n
-        }
-        None => match live
-            .iter()
-            .find(|(_, r, p)| r.is_none() && p.as_deref() == path)
-        {
-            Some((n, _, _)) => *n,
-            None => create(tx, &root.id, root)?,
-        },
-    };
+    let main = root.root.to_string_lossy();
+    let (n, _) = place_seen(tx, &Seen::Repo(root.look.clone()), &root.slug, &main)?
+        .map_err(|e| WriteError::Refused(e.to_string()))?;
+    alias(tx, &root.slug, n)?;
+    Ok(n)
+}
+
+/// [`register`] for a fixture that needs to know the id: a new project takes ID (`p` and 12 hex) rather than a minted one.
+pub fn register_as(tx: &mut Tx<'_>, root: &ProjectRef, id: &str) -> Result<i64, WriteError> {
+    let main = root.root.to_string_lossy();
+    let (n, _) = place_with(
+        tx,
+        &Seen::Repo(root.look.clone()),
+        &root.slug,
+        &main,
+        Some(id),
+    )?
+    .map_err(|e| WriteError::Refused(e.to_string()))?;
+    alias(tx, &root.slug, n)?;
+    Ok(n)
+}
+
+fn alias(tx: &mut Tx<'_>, slug: &str, n: i64) -> Result<(), WriteError> {
+    if slug.is_empty() {
+        return Ok(());
+    }
     let holder: Option<i64> = tx
         .sql()
         .query_row(
             "select project from project_alias where slug = ?1",
-            [&root.slug],
+            [slug],
             |r| r.get(0),
         )
         .map(Some)
@@ -343,16 +551,25 @@ pub fn register(tx: &mut Tx<'_>, root: &ProjectRef) -> Result<i64, WriteError> {
             e => Err(e),
         })?;
     if holder.is_none() {
-        entity::set_alias(tx, &root.slug, n)?;
+        entity::set_alias(tx, slug, n)?;
     }
-    Ok(n)
+    Ok(())
 }
 
-/// Folders resolved to projects outside any write transaction (the hub fills it when a session starts; Task 11's
-/// migration fills it at its step 0), so [`crate::scope::Caller::from_identity`] runs no git. A folder resolved but
-/// not yet registered has no `n`, and a caller there has no project until [`ProjectCache::set_registered`]. Keyed by
-/// the folder exactly as given (the session's `home`); bounded by the folders sessions start in, [`Self::forget`]
-/// drops one.
+/// The entity `n` of the project ROOT is in, read only: none while it is in none (or is refused).
+pub fn lookup(
+    conn: &urdr::Connection,
+    root: &ProjectRef,
+) -> Result<Option<i64>, urdr::SqliteError> {
+    let (stored, _) = table(conn)?;
+    let rows: Vec<Row> = stored.iter().map(|(_, r)| r.clone()).collect();
+    Ok(binding::find(&rows, &Seen::Repo(root.look.clone())).map(|i| stored[i].0))
+}
+
+/// Folders resolved to projects outside any write transaction (the hub fills it when a session starts), so
+/// [`crate::scope::Caller::from_identity`] runs no git. A folder resolved but not yet registered has no `n`, and a
+/// caller there has no project until [`ProjectCache::set_registered`]. Keyed by the folder exactly as given (the
+/// session's `home`); bounded by the folders sessions start in, [`Self::forget`] drops one.
 #[derive(Debug, Default)]
 pub struct ProjectCache {
     dirs: HashMap<PathBuf, Option<(ProjectRef, Option<i64>)>>,
@@ -360,12 +577,16 @@ pub struct ProjectCache {
 
 impl ProjectCache {
     /// Resolve DIR now ([`resolve`]: blocking, runs git) and keep the answer; a known `n` is kept while the
-    /// resolved id is unchanged. When git cannot answer, nothing is kept (the next look asks again) and the error
-    /// is returned.
+    /// resolved repository is the same one (its git dir, with a root commit in common). When git cannot answer,
+    /// nothing is kept (the next look asks again) and the error is returned.
     pub fn fill(&mut self, dir: &Path) -> villa::Result<Option<&ProjectRef>> {
         let resolved = resolve(dir)?;
         let n = match (self.dirs.get(dir), &resolved) {
-            (Some(Some((old, n))), Some(new)) if old.id == new.id => *n,
+            (Some(Some((old, n))), Some(new))
+                if old.look.key == new.look.key && !old.look.roots.is_disjoint(&new.look.roots) =>
+            {
+                *n
+            }
             _ => None,
         };
         self.insert(dir.to_path_buf(), resolved);
@@ -390,22 +611,22 @@ impl ProjectCache {
         self.dirs.get(dir)?.as_ref()?.1
     }
 
-    /// The resolved projects not registered yet (one per id), for one write of [`register`]s.
+    /// The resolved projects not registered yet (one per git dir), for one write of [`register`]s.
     pub fn unregistered(&self) -> Vec<ProjectRef> {
         let mut out: Vec<ProjectRef> = Vec::new();
         for (p, n) in self.dirs.values().flatten() {
-            if n.is_none() && !out.iter().any(|o| o.id == p.id) {
+            if n.is_none() && !out.iter().any(|o| o.look.key == p.look.key) {
                 out.push(p.clone());
             }
         }
-        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out.sort_by(|a, b| a.look.key.cmp(&b.look.key));
         out
     }
 
-    /// [`register`] answered N for the project resolved as ID: every folder resolved to it gets it.
-    pub fn set_registered(&mut self, id: &str, n: i64) {
+    /// [`register`] answered N for the repository whose git dir is KEY: every folder resolved to it gets it.
+    pub fn set_registered(&mut self, key: &str, n: i64) {
         for (p, slot) in self.dirs.values_mut().flatten() {
-            if p.id == id {
+            if p.look.key == key {
                 *slot = Some(n);
             }
         }
@@ -420,6 +641,430 @@ impl ProjectCache {
     /// Forget DIR.
     pub fn forget(&mut self, dir: &Path) {
         self.dirs.remove(dir);
+    }
+}
+
+/// Whether a project is bound to a history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Bound,
+    /// Not bound yet, and why.
+    Provisional(Why),
+}
+
+/// A project as the door answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    /// The minted id: `p` and 12 hex. What the settings levels and the search stores are keyed by.
+    pub id: String,
+    /// The project entity's `n` in work.db.
+    pub n: i64,
+    /// The main checkout of the repository (the folder itself for one that is not): where the index reads files.
+    pub root: PathBuf,
+    /// The checkout the question was asked in.
+    pub top: PathBuf,
+    pub state: State,
+    /// Why git could not answer when this was asked (its error, naming the command), else none. A place the table
+    /// knows keeps its project then, but a caller that must not run on a guess (a project's hooks can be guards) refuses
+    /// on this.
+    pub git_error: Option<String>,
+}
+
+/// What [`Door::place`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Placed {
+    In(Identity),
+    /// The folder matches these projects (their ids): it is in none until the user removes the one it is not.
+    Ambiguous(Vec<String>),
+}
+
+/// A project with what the table holds of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Info {
+    pub id: String,
+    /// The name the user registered it under (the runners' registry), if any.
+    pub name: Option<String>,
+    pub state: State,
+    pub origins: Vec<String>,
+    pub roots: Vec<String>,
+    pub checkouts: Vec<String>,
+}
+
+fn state_of(b: &Binding) -> State {
+    match b {
+        Binding::Bound { .. } => State::Bound,
+        Binding::Provisional { why, .. } => State::Provisional(*why),
+    }
+}
+
+fn coord(e: crate::store::CoordError) -> villa::Error {
+    villa::Error::unavailable(format!("the project table: {e}"))
+}
+
+/// The door to the project table: hattr, muninn and leidangr ask here which project a folder is in, and nothing else
+/// writes it. Cheap to clone.
+#[derive(Clone)]
+pub struct Door {
+    db: CoordDb,
+    /// The git [`Door::place`] reads with, in a test: none is the trusted git ([`git`]).
+    #[cfg(feature = "test-hooks")]
+    git: Option<TestGit>,
+}
+
+/// A git a test supplies: the answer for git ARGS in DIR, as [`git`] gives it.
+#[cfg(feature = "test-hooks")]
+pub type TestGit = std::sync::Arc<dyn Fn(&Path, &[&str]) -> GitAnswer + Send + Sync>;
+
+impl Door {
+    pub fn new(db: CoordDb) -> Door {
+        Door {
+            db,
+            #[cfg(feature = "test-hooks")]
+            git: None,
+        }
+    }
+
+    /// The same door reading git through GIT: a test's git that answers, or does not, when the test says (a real git
+    /// under load takes the 3 s bound of [`git`], which a row about what the door does with a silent git cannot wait on).
+    #[cfg(feature = "test-hooks")]
+    pub fn with_git(mut self, git: TestGit) -> Door {
+        self.git = Some(git);
+        self
+    }
+
+    /// [`observe`] DIR with this door's git.
+    fn observe_here(&self, dir: &Path) -> villa::Result<Observed> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(g) = &self.git {
+            return observe_by(dir, |d, a| g(d, a));
+        }
+        observe(dir)
+    }
+
+    /// A door to a project table of its own, in DIR (`work.db`, made whole when first used): what a test opens its
+    /// project with. The same DIR is the same table, so a project keeps its id across a reopen.
+    pub fn in_dir(dir: &Path) -> Door {
+        Door::new(CoordDb::spawn(dir.join(crate::schema::FILE)))
+    }
+
+    /// The project DIR is in: git is read on a blocking thread, then the table is read, and written only when DIR
+    /// taught it something (a new project, a root that appeared, a place seen first). A git that cannot answer leaves a
+    /// provisional project keyed by DIR, with its reason. Refused when DIR matches two projects (both named).
+    pub async fn identify(&self, dir: &Path) -> villa::Result<Identity> {
+        match self.place(dir).await? {
+            Placed::In(who) => Ok(who),
+            Placed::Ambiguous(ids) => Err(villa::Error::conflict(
+                binding::Refused::Ambiguous(ids).to_string(),
+            )),
+        }
+    }
+
+    /// [`identify`](Self::identify), with a folder that matches two projects answered as a value (their ids).
+    pub async fn place(&self, dir: &Path) -> villa::Result<Placed> {
+        let at = dir.to_path_buf();
+        let door = self.clone();
+        let observed = saman::spawn_blocking("project-observe", move || {
+            door.observe_here(&at).map_err(|e| {
+                // the folder as git could not read it: its real path, so a known place still matches
+                (e, std::fs::canonicalize(&at).unwrap_or(at))
+            })
+        })
+        .await
+        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?;
+        // a git that could not answer is `Unavailable` (known places keep their project), not a plain folder
+        let (observed, seen, git_error) = match observed {
+            Ok(o) => {
+                let seen = o.seen();
+                (o, seen, None)
+            }
+            Err((e, path)) => {
+                tracing::warn!("the project of {}: {e}", dir.display());
+                let seen = Seen::Unavailable {
+                    path: path.to_string_lossy().into_owned(),
+                };
+                (Observed::Folder(path), seen, Some(e.to_string()))
+            }
+        };
+        let identity = |n: i64, row: &Row| Identity {
+            id: row.id.clone(),
+            n,
+            root: observed.root(),
+            top: observed.top(),
+            state: state_of(&row.binding),
+            git_error: git_error.clone(),
+        };
+        let probe = seen.clone();
+        let read = self
+            .db
+            .read(move |tx| {
+                let (stored, _) = table(tx)?;
+                let rows: Vec<Row> = stored.iter().map(|(_, r)| r.clone()).collect();
+                let mut copy = rows.clone();
+                let settled = binding::apply(&mut copy, &probe, &mut || "-".to_owned());
+                Ok(match settled {
+                    // known, and nothing to learn: no write
+                    Ok(i) if copy == rows => Some((stored[i].0, rows[i].clone())),
+                    _ => None,
+                })
+            })
+            .await
+            .map_err(coord)?;
+        if let Some((n, row)) = read {
+            return Ok(Placed::In(identity(n, &row)));
+        }
+        let title = observed.title();
+        let main = observed.root().to_string_lossy().into_owned();
+        let placed = self
+            .db
+            .write(
+                TxMeta::new("hub", Class::System, "project:identify"),
+                move |tx| {
+                    let Ok((n, row)) = place_seen(tx, &seen, &title, &main)? else {
+                        return Ok(Err(()));
+                    };
+                    if matches!(seen, Seen::Repo(_)) {
+                        alias(tx, &title, n)?;
+                    }
+                    Ok(Ok((n, row)))
+                },
+            )
+            .await
+            .map_err(coord)?;
+        match placed {
+            Ok((n, row)) => Ok(Placed::In(identity(n, &row))),
+            // nothing was written: the ids are read again, outside the write
+            Err(()) => {
+                let probe = observed.seen();
+                let ids = self
+                    .db
+                    .read(move |tx| {
+                        let (stored, _) = table(tx)?;
+                        let mut rows: Vec<Row> = stored.into_iter().map(|(_, r)| r).collect();
+                        Ok(
+                            match binding::apply(&mut rows, &probe, &mut || "-".to_owned()) {
+                                Err(binding::Refused::Ambiguous(ids)) => ids,
+                                Ok(_) => Vec::new(),
+                            },
+                        )
+                    })
+                    .await
+                    .map_err(coord)?;
+                Ok(Placed::Ambiguous(ids))
+            }
+        }
+    }
+
+    /// [`identify`](Self::identify) for a caller that is not async (a blocking thread). Blocking.
+    pub fn identify_blocking(&self, dir: &Path) -> villa::Result<Identity> {
+        let (door, at) = (self.clone(), dir.to_path_buf());
+        saman::spawn_thread("project-identify", move || {
+            saman::block_on_current(async move { door.identify(&at).await })
+        })
+        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
+        .join()
+        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    }
+
+    /// The id of the project the table already holds for DIR: the one with a checkout that is DIR or a folder above it
+    /// (the deepest). A read of the table alone: no git runs and nothing is written, so it may be asked from inside a
+    /// write. None while DIR is in no known project.
+    pub async fn holding(&self, dir: &Path) -> villa::Result<Option<String>> {
+        let dir = dir.to_string_lossy().into_owned();
+        self.db
+            .read(move |tx| {
+                let (stored, _) = table(tx)?;
+                let held = stored
+                    .iter()
+                    .flat_map(|(_, r)| r.checkouts.iter().map(move |c| (c, &r.id)))
+                    .filter(|(c, _)| {
+                        let c = c.trim_end_matches('/');
+                        dir == c
+                            || dir
+                                .strip_prefix(c)
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                    .max_by_key(|(c, _)| c.len())
+                    .map(|(_, id)| id.clone());
+                Ok(held)
+            })
+            .await
+            .map_err(coord)
+    }
+
+    /// The project DIR is in when the table already has it: git is read, the table is read and nothing is written (a
+    /// reader of settings never makes a project). None while DIR is in no known project, or matches two.
+    pub async fn known(&self, dir: &Path) -> villa::Result<Option<Identity>> {
+        let at = dir.to_path_buf();
+        let observed = saman::spawn_blocking("project-observe", move || observe(&at))
+            .await
+            .map_err(|e| {
+                villa::Error::internal(format!("the project of {}: {e}", dir.display()))
+            })??;
+        let seen = observed.seen();
+        let found = self
+            .db
+            .read(move |tx| {
+                let (stored, _) = table(tx)?;
+                let rows: Vec<Row> = stored.iter().map(|(_, r)| r.clone()).collect();
+                Ok(binding::find(&rows, &seen).map(|i| (stored[i].0, rows[i].clone())))
+            })
+            .await
+            .map_err(coord)?;
+        Ok(found.map(|(n, row)| Identity {
+            id: row.id.clone(),
+            n,
+            root: observed.root(),
+            top: observed.top(),
+            state: state_of(&row.binding),
+            git_error: None,
+        }))
+    }
+
+    /// [`known`](Self::known) for a caller that is not async. Blocking.
+    pub fn known_blocking(&self, dir: &Path) -> villa::Result<Option<Identity>> {
+        let (door, at) = (self.clone(), dir.to_path_buf());
+        saman::spawn_thread("project-known", move || {
+            saman::block_on_current(async move { door.known(&at).await })
+        })
+        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
+        .join()
+        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    }
+
+    /// [`holding`](Self::holding) for a caller that is not async. Blocking.
+    pub fn holding_blocking(&self, dir: &Path) -> villa::Result<Option<String>> {
+        let (door, at) = (self.clone(), dir.to_path_buf());
+        saman::spawn_thread("project-holding", move || {
+            saman::block_on_current(async move { door.holding(&at).await })
+        })
+        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
+        .join()
+        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    }
+
+    /// Every live project with what is known of it.
+    pub async fn projects(&self) -> villa::Result<Vec<Info>> {
+        self.db
+            .read(|tx| {
+                let mut stmt = tx.prepare(
+                    "select id, data from entity where kind = 'project' and retired_tx is null order by n",
+                )?;
+                let all = stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(all
+                    .into_iter()
+                    .filter_map(|(id, data)| {
+                        let data: Value = serde_json::from_str(&data).ok()?;
+                        let row = Row::from_data(id.strip_prefix("project:")?, &data)?;
+                        let (origins, roots) = match &row.binding {
+                            Binding::Bound { roots, origins } => (
+                                origins.iter().cloned().collect(),
+                                roots.iter().cloned().collect(),
+                            ),
+                            Binding::Provisional { .. } => (Vec::new(), Vec::new()),
+                        };
+                        Some(Info {
+                            id: row.id.clone(),
+                            name: data
+                                .get("registered")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                            state: state_of(&row.binding),
+                            origins,
+                            roots,
+                            checkouts: row.checkouts.iter().cloned().collect(),
+                        })
+                    })
+                    .collect())
+            })
+            .await
+            .map_err(coord)
+    }
+
+    /// The project ID registered under NAME (the runners' registry; the name is what a pack's `:project` says). Refused:
+    /// a name another project holds. The table is the registry's one store.
+    pub async fn register_name(&self, id: &str, name: &str) -> villa::Result<()> {
+        let (id, name) = (id.to_owned(), name.to_owned());
+        self.db
+            .write(
+                TxMeta::new("hub", Class::System, "project:register"),
+                move |tx| {
+                    let taken: Option<String> = tx
+                        .sql()
+                        .query_row(
+                            "select id from entity where kind = 'project' and retired_tx is null \
+                             and json_extract(data, '$.registered') = ?1 and id != ?2",
+                            [&name, &format!("project:{id}")],
+                            |r| r.get(0),
+                        )
+                        .map(Some)
+                        .or_else(|e| match e {
+                            urdr::SqliteError::QueryReturnedNoRows => Ok(None),
+                            e => Err(e),
+                        })?;
+                    if let Some(other) = taken {
+                        return Err(crate::store::CoordError::Refused(format!(
+                            "the name {name:?} is project {}'s",
+                            other.strip_prefix("project:").unwrap_or(&other)
+                        )));
+                    }
+                    let ent = entity::by_id(tx.sql(), &format!("project:{id}"))
+                        .map_err(WriteError::from)?
+                        .filter(|e| e.retired_tx.is_none())
+                        .ok_or_else(|| {
+                            crate::store::CoordError::Refused(format!("no project {id}"))
+                        })?;
+                    entity::update(
+                        tx,
+                        ent.n,
+                        None,
+                        Changes {
+                            data_patch: Some(json!({ "registered": name })),
+                            ..Changes::default()
+                        },
+                    )?;
+                    Ok(())
+                },
+            )
+            .await
+            .map_err(|e| match e {
+                crate::store::CoordError::Refused(text) => villa::Error::conflict(text),
+                other => coord(other),
+            })
+    }
+
+    /// The project ID is no longer registered (the project, its id and its places stay: only the name goes).
+    pub async fn forget_name(&self, id: &str) -> villa::Result<()> {
+        let id = id.to_owned();
+        self.db
+            .write(
+                TxMeta::new("hub", Class::System, "project:unregister"),
+                move |tx| {
+                    let ent = entity::by_id(tx.sql(), &format!("project:{id}"))
+                        .map_err(WriteError::from)?
+                        .filter(|e| e.retired_tx.is_none())
+                        .filter(|e| e.data.get("registered").and_then(Value::as_str).is_some())
+                        .ok_or_else(|| {
+                            crate::store::CoordError::Refused(format!("no project {id}"))
+                        })?;
+                    entity::update(
+                        tx,
+                        ent.n,
+                        None,
+                        Changes {
+                            data_patch: Some(json!({ "registered": null })),
+                            ..Changes::default()
+                        },
+                    )?;
+                    Ok(())
+                },
+            )
+            .await
+            .map_err(|e| match e {
+                crate::store::CoordError::Refused(text) => villa::Error::not_found(text),
+                other => coord(other),
+            })
     }
 }
 
@@ -475,6 +1120,7 @@ pub(crate) mod tests {
         let dir = base.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         sh(&dir, &["init", "-q"], None);
+        eitri::fs::write(dir.join("f"), name).unwrap();
         if let Some(d) = date {
             sh(
                 &dir,
@@ -499,38 +1145,126 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    fn repo_of_ref(dir: &Path) -> ProjectRef {
+        resolve(dir).unwrap().expect("a repository")
+    }
+
     #[test]
-    fn root_commit_is_stable_across_a_folder_rename() {
+    fn a_moved_checkout_keeps_its_project_and_its_slug_becomes_an_alias() {
         let base = tempfile::tempdir().unwrap();
         let alpha = repo(base.path(), "alpha", Some(1_600_000_000));
-        let before = resolve(&alpha).unwrap().expect("a repository");
-        assert!(before.id.starts_with("project:") && before.id.len() == "project:".len() + 12);
+        let before = repo_of_ref(&alpha);
         assert_eq!(before.slug, "alpha");
         let beta = base.path().join("beta");
         eitri::rename_dir(&alpha, &beta).unwrap();
-        let after = resolve(&beta).unwrap().expect("a repository");
-        assert_eq!(after.id, before.id);
+        let after = repo_of_ref(&beta);
         assert_eq!(after.slug, "beta");
+        assert_eq!(after.look.roots, before.look.roots);
 
         let (_d, _p, mut conn) = testkit::db();
         let n1 = testkit::write(&mut conn, hub(), |tx| register(tx, &before)).unwrap();
         let n2 = testkit::write(&mut conn, hub(), |tx| register(tx, &after)).unwrap();
-        assert_eq!(n1, n2);
+        assert_eq!(n1, n2, "the same project at its new place");
         assert_eq!(
             aliases(&conn),
             [("alpha".to_string(), n1), ("beta".to_string(), n1)]
         );
         let e = entity::by_n(&conn, n1).unwrap().unwrap();
-        assert_eq!(e.id, before.id);
+        assert!(
+            e.id.starts_with("project:p") && e.id.len() == "project:p".len() + 12,
+            "{}",
+            e.id
+        );
         assert_eq!(e.project, Some(n1));
-        assert_eq!(e.data["root"], json!(before.root_commit));
     }
 
     #[test]
-    fn several_roots_pick_the_earliest() {
+    fn two_clones_share_a_project_and_a_fork_with_another_origin_is_another() {
+        let base = tempfile::tempdir().unwrap();
+        let one = repo(base.path(), "one", Some(1_600_000_000));
+        sh(
+            &one,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://example.invalid/team/app.git",
+            ],
+            None,
+        );
+        let two = base.path().join("two");
+        sh(
+            base.path(),
+            &["clone", "-q", one.to_str().unwrap(), "two"],
+            None,
+        );
+        sh(
+            &two,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "git@Example.invalid:team/app",
+            ],
+            None,
+        );
+        let fork = base.path().join("fork");
+        sh(
+            base.path(),
+            &["clone", "-q", one.to_str().unwrap(), "fork"],
+            None,
+        );
+        sh(
+            &fork,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://example.invalid/me/app.git",
+            ],
+            None,
+        );
+        let (a, b, f) = (repo_of_ref(&one), repo_of_ref(&two), repo_of_ref(&fork));
+        assert_eq!(
+            a.look.origin, b.look.origin,
+            "the same origin spelled two ways"
+        );
+        let (_d, _p, mut conn) = testkit::db();
+        let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
+        let nb = testkit::write(&mut conn, hub(), |tx| register(tx, &b)).unwrap();
+        let nf = testkit::write(&mut conn, hub(), |tx| register(tx, &f)).unwrap();
+        assert_eq!(na, nb, "two clones share one project");
+        assert_ne!(na, nf, "a fork with another origin is another project");
+    }
+
+    #[test]
+    fn a_worktree_shares_its_repositorys_project_and_a_folder_inside_it() {
+        let base = tempfile::tempdir().unwrap();
+        let main = repo(base.path(), "main-repo", Some(1_600_000_000));
+        sh(
+            &main,
+            &["worktree", "add", "-q", "-b", "side", "../side-wt"],
+            None,
+        );
+        let wt = base.path().join("side-wt");
+        let a = repo_of_ref(&main);
+        let b = repo_of_ref(&wt);
+        assert_eq!(a.look.key, b.look.key);
+        assert_eq!(a.look.roots, b.look.roots);
+        assert_eq!(b.slug, "main-repo");
+        std::fs::create_dir(wt.join("sub")).unwrap();
+        assert_eq!(repo_of_ref(&wt.join("sub")).look.key, a.look.key);
+        let (_d, _p, mut conn) = testkit::db();
+        let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
+        let nb = testkit::write(&mut conn, hub(), |tx| register(tx, &b)).unwrap();
+        assert_eq!(na, nb);
+    }
+
+    #[test]
+    fn an_orphan_branch_switch_keeps_the_id_and_learns_the_root() {
         let base = tempfile::tempdir().unwrap();
         let dir = repo(base.path(), "many", Some(1_700_000_000));
-        let first = resolve(&dir).unwrap().unwrap();
+        let first = repo_of_ref(&dir);
         let (_d, _p, mut conn) = testkit::db();
         let n = testkit::write(&mut conn, hub(), |tx| register(tx, &first)).unwrap();
         // An unrelated history with an earlier root, merged in.
@@ -540,82 +1274,89 @@ pub(crate) mod tests {
             &["commit", "-q", "--allow-empty", "-m", "old"],
             Some(1_500_000_000),
         );
+        // on the orphan branch HEAD is another history, and the roots are those of the heads: both
+        let on_orphan = repo_of_ref(&dir);
+        assert_eq!(on_orphan.look.roots.len(), 2);
+        assert_eq!(
+            testkit::write(&mut conn, hub(), |tx| register(tx, &on_orphan)).unwrap(),
+            n,
+            "the id does not change on a branch switch"
+        );
         sh(&dir, &["checkout", "-q", "main"], None);
+        let back = repo_of_ref(&dir);
+        assert_eq!(
+            testkit::write(&mut conn, hub(), |tx| register(tx, &back)).unwrap(),
+            n
+        );
+        let e = entity::by_n(&conn, n).unwrap().unwrap();
+        let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
+        let Binding::Bound { roots, .. } = row.binding else {
+            panic!("bound")
+        };
+        assert_eq!(roots.len(), 2, "the root set grew, the id did not change");
+    }
+
+    #[test]
+    fn a_shallow_clone_is_provisional_with_its_reason() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = repo(base.path(), "deep", Some(1_600_000_000));
         sh(
             &dir,
-            &[
-                "merge",
-                "-q",
-                "--allow-unrelated-histories",
-                "-m",
-                "merge",
-                "old",
-            ],
-            Some(1_700_000_100),
+            &["commit", "-q", "--allow-empty", "-m", "second"],
+            Some(1_600_000_100),
         );
-        let merged = resolve(&dir).unwrap().unwrap();
-        assert_eq!(merged.roots.len(), 2);
-        assert_ne!(
-            merged.id, first.id,
-            "the earliest root names a fresh registration"
-        );
-        assert_eq!(merged.roots[1], first.root_commit.clone().unwrap());
-        // The stored project never changes.
-        let again = testkit::write(&mut conn, hub(), |tx| register(tx, &merged)).unwrap();
-        assert_eq!(again, n);
-        // A fresh store takes the earliest root.
-        let (_d2, _p2, mut fresh) = testkit::db();
-        let m = testkit::write(&mut fresh, hub(), |tx| register(tx, &merged)).unwrap();
-        assert_eq!(entity::by_n(&fresh, m).unwrap().unwrap().id, merged.id);
-    }
-
-    #[test]
-    fn worktrees_share_a_project() {
-        let base = tempfile::tempdir().unwrap();
-        let main = repo(base.path(), "main-repo", Some(1_600_000_000));
+        let shallow = base.path().join("shallow");
         sh(
-            &main,
-            &["worktree", "add", "-q", "-b", "side", "../side-wt"],
+            base.path(),
+            &[
+                "clone",
+                "-q",
+                "--depth",
+                "1",
+                &format!("file://{}", dir.display()),
+                "shallow",
+            ],
             None,
         );
-        let wt = base.path().join("side-wt");
-        let a = resolve(&main).unwrap().unwrap();
-        let b = resolve(&wt).unwrap().unwrap();
-        assert_eq!(a, b);
-        assert_eq!(b.slug, "main-repo");
-        // From a folder inside the worktree too.
-        std::fs::create_dir(wt.join("sub")).unwrap();
-        assert_eq!(resolve(&wt.join("sub")).unwrap().unwrap().id, a.id);
+        let s = repo_of_ref(&shallow);
+        assert!(s.look.shallow);
+        let (_d, _p, mut conn) = testkit::db();
+        let full = testkit::write(&mut conn, hub(), |tx| register(tx, &repo_of_ref(&dir))).unwrap();
+        let ns = testkit::write(&mut conn, hub(), |tx| register(tx, &s)).unwrap();
+        assert_ne!(ns, full, "a graft point is never matched to a project");
+        let e = entity::by_n(&conn, ns).unwrap().unwrap();
+        let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
+        assert!(matches!(
+            row.binding,
+            Binding::Provisional {
+                why: Why::Shallow,
+                ..
+            }
+        ));
     }
 
     #[test]
-    fn no_commits_gets_x_then_moves() {
+    fn no_commits_is_provisional_and_binds_in_place_at_the_first() {
         let base = tempfile::tempdir().unwrap();
         let dir = repo(base.path(), "fresh", None);
-        let x = resolve(&dir).unwrap().unwrap();
-        assert!(x.id.starts_with("project:x-") && x.id.len() == "project:x-".len() + 8);
-        assert_eq!(x.root_commit, None);
+        let x = repo_of_ref(&dir);
+        assert!(x.look.roots.is_empty());
         let (_d, _p, mut conn) = testkit::db();
         let nx = testkit::write(&mut conn, hub(), |tx| register(tx, &x)).unwrap();
-        // Resolved again (a new random id): the same folder's project.
-        let x2 = resolve(&dir).unwrap().unwrap();
-        assert_eq!(
-            testkit::write(&mut conn, hub(), |tx| register(tx, &x2)).unwrap(),
-            nx
-        );
+        let id = entity::by_n(&conn, nx).unwrap().unwrap().id;
         sh(
             &dir,
             &["commit", "-q", "--allow-empty", "-m", "first"],
             Some(1_600_000_000),
         );
-        let real = resolve(&dir).unwrap().unwrap();
-        assert!(!real.id.starts_with("project:x-"));
+        let real = repo_of_ref(&dir);
         let n = testkit::write(&mut conn, hub(), |tx| register(tx, &real)).unwrap();
-        assert_ne!(n, nx);
+        assert_eq!(n, nx, "its first commit binds it in place");
+        let e = entity::by_n(&conn, n).unwrap().unwrap();
+        assert_eq!(e.id, id, "the id is kept");
+        let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
+        assert!(matches!(row.binding, Binding::Bound { .. }));
         assert_eq!(aliases(&conn), [("fresh".to_string(), n)]);
-        let old = entity::by_n(&conn, nx).unwrap().unwrap();
-        assert!(old.retired_tx.is_some());
-        assert_eq!(old.data["moved_to"], json!(real.id));
     }
 
     /// A git that does not answer in time is no answer about the project: `resolve` says git failed, naming it, and
@@ -635,7 +1376,7 @@ pub(crate) mod tests {
             e.contains("git rev-parse --show-toplevel") && e.contains("no answer within 300 ms"),
             "{e}"
         );
-        // a git that answers "no" is still no project
+        // a git that answers "no" is a folder that is not a repository: no project here, a path-keyed one for the door
         let no = d.path().join("no-git");
         hlaup::write(&no, "#!/bin/sh\nexit 128\n").unwrap();
         assert!(
@@ -643,6 +1384,10 @@ pub(crate) mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(matches!(
+            observe_by(&dir, |d, a| git_at(&no, d, a, Duration::from_secs(5))).unwrap(),
+            Observed::Folder(_)
+        ));
     }
 
     #[test]
@@ -666,12 +1411,81 @@ pub(crate) mod tests {
         let p = cache.fill(&dir).unwrap().cloned().unwrap();
         assert_eq!(cache.project_n(&dir), None);
         assert_eq!(cache.unregistered(), std::slice::from_ref(&p));
-        cache.set_registered(&p.id, 7);
+        cache.set_registered(&p.look.key, 7);
         assert_eq!(cache.project_n(&dir), Some(7));
         assert!(cache.unregistered().is_empty());
         cache.fill(&dir).unwrap();
-        assert_eq!(cache.project_n(&dir), Some(7), "the same id keeps its n");
+        assert_eq!(
+            cache.project_n(&dir),
+            Some(7),
+            "the same repository keeps its n"
+        );
         cache.forget(&dir);
         assert_eq!(cache.get(&dir), None);
+    }
+
+    #[test]
+    fn origins_are_compared_as_places_not_spellings() {
+        let a = normalise_origin("https://User@Example.COM/team/app.git");
+        assert_eq!(a, "example.com/team/app");
+        assert_eq!(normalise_origin("git@example.com:team/app"), a);
+        assert_eq!(normalise_origin("ssh://git@example.com/team/app/"), a);
+        assert_ne!(normalise_origin("https://example.com/me/app.git"), a);
+    }
+
+    /// The door end to end on a store: a folder is identified once and found again, a moved clone keeps its id, a plain
+    /// folder is keyed by its path, a restart (a new door on the same file) reads the same ids, and a name is the
+    /// project's alone.
+    #[test]
+    fn the_door_identifies_by_history_and_remembers_across_a_restart() {
+        saman::block_on_current(async {
+            let base = tempfile::tempdir().unwrap();
+            let work = base.path().join("work.db");
+            let dir = repo(base.path(), "alpha", Some(1_600_000_000));
+            let plain = base.path().join("plain");
+            std::fs::create_dir(&plain).unwrap();
+            let (a_id, plain_id) = {
+                let door = Door::new(CoordDb::spawn(&work));
+                let a = door.identify(&dir).await.unwrap();
+                assert_eq!(a.state, State::Bound);
+                assert!(a.id.starts_with('p') && a.id.len() == 13, "{}", a.id);
+                assert_eq!(door.identify(&dir).await.unwrap().id, a.id);
+                let moved = base.path().join("moved");
+                eitri::rename_dir(&dir, &moved).unwrap();
+                assert_eq!(
+                    door.identify(&moved).await.unwrap().id,
+                    a.id,
+                    "a moved checkout keeps its project"
+                );
+                eitri::rename_dir(&moved, &dir).unwrap();
+                let p = door.identify(&plain).await.unwrap();
+                assert_eq!(p.state, State::Provisional(Why::NoGit));
+                assert_ne!(p.id, a.id);
+                assert_eq!(door.identify(&plain).await.unwrap().id, p.id);
+                door.register_name(&a.id, "alpha").await.unwrap();
+                assert!(
+                    door.register_name(&p.id, "alpha").await.is_err(),
+                    "a name is one project's"
+                );
+                (a.id, p.id)
+            };
+            let door = Door::new(CoordDb::spawn(&work));
+            assert_eq!(door.identify(&dir).await.unwrap().id, a_id);
+            assert_eq!(door.identify(&plain).await.unwrap().id, plain_id);
+            let all = door.projects().await.unwrap();
+            assert_eq!(all.len(), 2);
+            assert_eq!(
+                all.iter().find(|i| i.id == a_id).unwrap().name.as_deref(),
+                Some("alpha")
+            );
+            door.forget_name(&a_id).await.unwrap();
+            assert!(
+                door.projects()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|i| i.name.is_none())
+            );
+        });
     }
 }

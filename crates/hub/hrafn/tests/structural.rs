@@ -6,7 +6,7 @@ use hrafn::Lang;
 use hrafn::structural::{Pattern, Skip};
 
 fn found(lang: Lang, pattern: &str, text: &str) -> Vec<String> {
-    let p = Pattern::new(lang, pattern, None).unwrap();
+    let p = Pattern::new(crate::set(), lang, pattern, None).unwrap();
     p.find(text.as_bytes())
         .unwrap()
         .into_iter()
@@ -17,14 +17,14 @@ fn found(lang: Lang, pattern: &str, text: &str) -> Vec<String> {
 #[test]
 fn a_metavariable_matches_one_node_and_names_it() {
     let text = "fn f() { foo(1, x); foo(y); bar(2, z); }";
-    let p = Pattern::new(Lang::Rust, "foo($A, $B)", None).unwrap();
+    let p = Pattern::new(crate::set(), Lang::Rust, "foo($A, $B)", None).unwrap();
     let ms = p.find(text.as_bytes()).unwrap();
     assert_eq!(ms.len(), 1);
     assert_eq!(&text[ms[0].start..ms[0].end], "foo(1, x)");
     assert_eq!(ms[0].captures.get("A").map(String::as_str), Some("1"));
     assert_eq!(ms[0].captures.get("B").map(String::as_str), Some("x"));
     // `$_`: one node, not named
-    let p = Pattern::new(Lang::Rust, "foo($_)", None).unwrap();
+    let p = Pattern::new(crate::set(), Lang::Rust, "foo($_)", None).unwrap();
     let ms = p.find(text.as_bytes()).unwrap();
     assert_eq!(ms.len(), 1);
     assert!(ms[0].captures.is_empty());
@@ -37,7 +37,7 @@ fn a_sequence_metavariable_matches_any_number() {
         found(Lang::Rust, "bar($$$ARGS)", text),
         ["bar()", "bar(a, b, c)"]
     );
-    let p = Pattern::new(Lang::Rust, "bar($$$ARGS)", None).unwrap();
+    let p = Pattern::new(crate::set(), Lang::Rust, "bar($$$ARGS)", None).unwrap();
     let ms = p.find(text.as_bytes()).unwrap();
     assert_eq!(
         ms[1].captures.get("ARGS").map(String::as_str),
@@ -117,6 +117,7 @@ fn every_grammar_takes_a_metavariable() {
 fn a_template_expands_the_names() {
     let text = "(list (gethash k drgnx-gateway--queued) (gethash (car l) drgnx-gateway--queued))";
     let p = Pattern::new(
+        crate::set(),
         Lang::Elisp,
         "(gethash $K drgnx-gateway--queued)",
         Some("(map-elt drgnx-gateway--queued $K)"),
@@ -135,7 +136,7 @@ fn a_template_expands_the_names() {
             "(map-elt drgnx-gateway--queued (car l))"
         ]
     );
-    let p = Pattern::new(Lang::Rust, "foo($$$A)", Some("bar($$$A)")).unwrap();
+    let p = Pattern::new(crate::set(), Lang::Rust, "foo($$$A)", Some("bar($$$A)")).unwrap();
     let ms = p.find(b"fn f() { foo(1, 2); }").unwrap();
     assert_eq!(ms[0].replacement.as_deref(), Some("bar(1, 2)"));
 }
@@ -143,7 +144,7 @@ fn a_template_expands_the_names() {
 #[test]
 fn a_match_over_lines_carries_its_end() {
     let text = "fn f() {\n    foo(\n        1,\n        2,\n    );\n}\n";
-    let p = Pattern::new(Lang::Rust, "foo($$$A)", None).unwrap();
+    let p = Pattern::new(crate::set(), Lang::Rust, "foo($$$A)", None).unwrap();
     let ms = p.find(text.as_bytes()).unwrap();
     assert_eq!(ms.len(), 1);
     let m = &ms[0];
@@ -155,14 +156,14 @@ fn a_match_over_lines_carries_its_end() {
 #[test]
 fn a_column_counts_characters() {
     let text = "(list \"äö\" (eq x x))";
-    let p = Pattern::new(Lang::Elisp, "(eq $A $A)", None).unwrap();
+    let p = Pattern::new(crate::set(), Lang::Elisp, "(eq $A $A)", None).unwrap();
     let m = &p.find(text.as_bytes()).unwrap()[0];
     assert_eq!((m.col, m.end_col), (11, 19));
 }
 
 #[test]
 fn a_file_that_cannot_be_parsed_is_skipped_with_a_reason() {
-    let p = Pattern::new(Lang::Rust, "foo($A)", None).unwrap();
+    let p = Pattern::new(crate::set(), Lang::Rust, "foo($A)", None).unwrap();
     let skip = p.find(b"fn f() { foo(\xff\xfe); }").unwrap_err();
     assert_eq!(skip, Skip::NotUtf8);
     assert_eq!(skip.reason(), "not UTF-8");
@@ -170,39 +171,49 @@ fn a_file_that_cannot_be_parsed_is_skipped_with_a_reason() {
 
 #[test]
 fn a_language_without_a_grammar_is_refused() {
-    let e = Pattern::new(Lang::Org, "* $A", None).err().unwrap();
+    let e = Pattern::new(crate::set(), Lang::Org, "* $A", None)
+        .err()
+        .unwrap();
     assert_eq!(e.lang, Lang::Org);
     assert_eq!(e.to_string(), "no grammar for org files");
-    assert!(Pattern::new(Lang::Text, "x", None).is_err());
+    assert!(Pattern::new(crate::set(), Lang::Text, "x", None).is_err());
 }
 
 #[test]
 fn a_pattern_that_does_not_parse_names_the_language_and_column() {
-    let e = Pattern::new(Lang::Rust, "fn $F() { let = 1; }", None)
+    let e = Pattern::new(crate::set(), Lang::Rust, "fn $F() { let = 1; }", None)
         .err()
         .unwrap();
     assert_eq!(e.lang, Lang::Rust);
     assert_eq!(e.col, Some(14));
     assert_eq!(e.to_string(), "pattern is not valid Rust at col 14");
-    let e = Pattern::new(Lang::Elisp, "(eq $A $A))", None)
+    let e = Pattern::new(crate::set(), Lang::Elisp, "(eq $A $A))", None)
         .err()
         .unwrap();
     assert_eq!(e.to_string(), "pattern is not valid Emacs Lisp at col 10");
     // an expression at a file's top level is no error (the grammar's wrapper around one whole node)
-    assert!(Pattern::new(Lang::Rust, "foo($A)", None).is_ok());
+    assert!(Pattern::new(crate::set(), Lang::Rust, "foo($A)", None).is_ok());
     // an empty one says so
-    let e = Pattern::new(Lang::Elisp, "  ", None).err().unwrap();
+    let e = Pattern::new(crate::set(), Lang::Elisp, "  ", None)
+        .err()
+        .unwrap();
     assert_eq!(e.col, None);
 }
 
 #[test]
 fn the_literals_are_the_names_that_are_not_metavariables() {
-    let p = Pattern::new(Lang::Elisp, "(gethash $K drgnx-gateway--queued)", None).unwrap();
+    let p = Pattern::new(
+        crate::set(),
+        Lang::Elisp,
+        "(gethash $K drgnx-gateway--queued)",
+        None,
+    )
+    .unwrap();
     assert_eq!(p.literals(), ["gethash", "drgnx-gateway--queued"]);
-    let p = Pattern::new(Lang::Rust, "foo($A, \"s\", 1)", None).unwrap();
+    let p = Pattern::new(crate::set(), Lang::Rust, "foo($A, \"s\", 1)", None).unwrap();
     assert_eq!(p.literals(), ["foo"]);
     // only metavariables: nothing narrows the files
-    let p = Pattern::new(Lang::Rust, "$F($$$A)", None).unwrap();
+    let p = Pattern::new(crate::set(), Lang::Rust, "$F($$$A)", None).unwrap();
     assert!(p.literals().is_empty());
 }
 
@@ -249,7 +260,7 @@ fn the_pre_filter_never_drops_a_match() {
             ][..],
         ),
     ] {
-        let p = Pattern::new(lang, pattern, None).unwrap();
+        let p = Pattern::new(crate::set(), lang, pattern, None).unwrap();
         assert!(!p.literals().is_empty(), "{lang:?}: {pattern} has literals");
         let mut matched = 0;
         for t in texts {

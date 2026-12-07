@@ -46,7 +46,7 @@ fn ssh(runner: &str, args: &[&str]) -> draugr::Spec {
 fn sh_status(runner: &str, script: &str) -> (bool, Vec<u8>) {
     let out = support::run(ssh(runner, &[script]));
     if !out.status.success() {
-        sleipnir::eline!("{runner}: {script}: {}", out.stderr.trim());
+        annall::eline!("{runner}: {script}: {}", out.stderr_text().trim());
     }
     (out.status.success(), out.stdout)
 }
@@ -135,11 +135,13 @@ fn spec(script: &str) -> JobSpec {
         fresh: false,
         stop_on_red: false,
         project: "p".into(),
+        role: Default::default(),
         trust: JobTrust::Private,
         keys: vec![],
         local_only: false,
         writes: vec![],
         derived: Default::default(),
+        artifacts: vec![],
     }
 }
 
@@ -185,11 +187,11 @@ impl Link {
             let mut r = FrameReader::new(BufReader::new(out));
             while let Ok(Some(f)) = r.read() {
                 // the hub answers the runner's ping, as the link does, so an idle row's link stays up
-                if let Frame::Ping { at } = f
+                if let Frame::Ping { at, ms } = f
                     && let Some(w) = saman::lock(&pong).as_mut()
                 {
                     // a link already cut has nobody to answer
-                    drop(w.write(&Frame::Pong { at }));
+                    drop(w.write(&Frame::Pong { at, ms, now_ms: 0 }));
                 }
                 if tx.send(f).is_err() {
                     break;
@@ -279,6 +281,7 @@ impl Link {
             input_key: String::new(),
             grant_hint: None,
             expected: None,
+            sizing: None,
         });
         let admitted = self.next("admit or refuse", |f| match f {
             Frame::Admit { r: a, .. } if a == r => Some(Ok(())),
@@ -295,6 +298,7 @@ impl Link {
             image: Some(image.into()),
             env: vec![],
             net_hosts: vec![],
+            net: vec![],
             pins: vec![],
             parser: "exit".into(),
         });
@@ -509,9 +513,12 @@ mod serve {
         assert_eq!(verdict(&b.finished(&b1)), "Pass");
         b.send(&Frame::Done { r: b1 });
         // frames are handled in order: the pong comes after `done`'s cleanup
-        b.send(&Frame::Ping { at: 777 });
+        b.send(&Frame::Ping {
+            at: 777,
+            ms: 777_000,
+        });
         b.next("the pong after B's cleanup", |f| {
-            matches!(f, Frame::Pong { at: 777 }).then_some(())
+            matches!(f, Frame::Pong { at: 777, ms: 777_000, now_ms } if *now_ms > 0).then_some(())
         });
         b.bye();
         // B cleaned its own and nothing of A's
@@ -662,7 +669,11 @@ mod serve {
         assert!(!a.hello().0, "linger reported on a runner without it");
         assert!(!a.hello().0, "linger reported on the second hello");
         let share = std::env::var("DRGNX_FLEET_SHARE").unwrap();
-        sleipnir::fsio::write(PathBuf::from(share).join("enable-linger"), b"").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&PathBuf::from(share).join("enable-linger")),
+            b"",
+        )
+        .unwrap();
         skuld::wait_until("linger on runner 2", WAIT, || {
             (sh(r2, "loginctl show-user $(id -u) --property=Linger --value") == "yes").then_some(())
         });

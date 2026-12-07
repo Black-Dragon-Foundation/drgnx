@@ -1,136 +1,146 @@
-# Testing a change: only what it can affect
+# Testing a change
 
-A merge, a base branch or a pull request changes some files; most test groups cannot see most files.
-`bin/drgnx test --affected` reads a git range, picks the groups its diff can affect, and (with `--run`) runs
-them, skipping a group whose inputs have not changed since its last green run. The full runs stay what they are:
-`bin/drgnx check`, and CI on every push ([ci.md](ci.md)).
+How the Rust tests run, what skips what, and the live and mock pieces behind them. The rules (how many runs, red
+first, the gate) are in `AGENTS.md`, "Tests". The test harness standard (`raun`) is
+[standards/test-harness.md](standards/test-harness.md).
 
-```
-bin/drgnx test --affected A..B                  # print the groups, why, and each group's command
-bin/drgnx test --affected A..B --run            # run them; skip those already green on the same inputs
-bin/drgnx test --affected A..B --run --no-cache # run them all
-bin/drgnx test --affected A..B --json           # the groups as JSON (range, groups: id, dir, run; why): the hub's merge queue reads it
-```
+## What runs, and where
 
-The range is any `git diff` range (`A..B`, `A...B`). `--run` exits 0 only when every group is green or skipped; every
-group runs, whatever an earlier one said (no fail-fast).
+`tooling/drgnx-check.sh WORKTREE STAGE...` runs on the desktop through the slot queue (stages `fmt`, `clippy`,
+`build`, `nextest[=FILTER]`, `doctest`, `conformance[=GLOB]`, `deny`, `xtask=standards`, `measure`). It picks the
+changed crates and skips a package with a pass record at its content hash; `full=1` ignores the records. A red run or a
+killed run records nothing, so the next run runs the package again. `tooling/drgnx-green.sh` exits 0 only when every
+stage has a record at the tree's keys; it is the gate for `main`. A `=FILTER` stage is never cached or recorded.
 
-## The map: `test/affected.eld`
+## Pass records for job packs
 
-One table, shaped like CI's path filter (`.github/ci/paths.txt`, [ci.md](ci.md#path-filter)): a row is a glob (`*`
-matches across `/`) and the actions it asks for; **the first row that matches a changed path wins**. The file's
-header lists the actions. A path no row matches runs **everything**, and the output says which path and why. The
-table also holds how each kind of group runs (`:kinds`) and which files key its cache entry.
+The hub's equal of `tooling/drgnx-cache-lib.sh` ("the same test never runs twice on the same code") for any toolchain,
+in `forseti::passkey` (pure: keys, plans, which units a run may record) and `ratatoskr::runners::records` (the store,
+`pass_records` in `runtime.db`). A stage with `split = "units"` has one record per unit; the user-facing rules are in
+`docs/guide/job-packs.md`, "Pass records".
 
-| Change | Groups |
-|---|---|
-| `docs/`, `README.md` only | the docs checks (`docs:test/unit/config-doc-test.el`, `…settings-doc-test.el`) and nothing else |
-| `SECURITY.md`, `LICENSE*` | none |
-| `test/affected.eld`, `core/drgnx-affected.el` | `lisp:test/unit/affected-test.el` (and `rules` for the Lisp): nothing else reads the table or the tool |
-| `core/`, `modules/` Lisp | `lisp:<test file>` for each unit test file that names the file's feature, plus `rules` and `rust:ratatoskr` with its dependents (the doctor and the launch rows read `core/` and `modules/`) |
-| `wb/`, `themes/`, `keys/`, `init/`, `modules/ui/`, `etc/icons/` | the same Lisp groups, plus `ui` and `scenario` |
-| `crates/hub/<c>/` | `rust:<c>` and every crate that depends on it, `rust-rules`; `domr` when the hub or the harness is among them |
-| `runtime/Cargo.*`, `crates/hub/protocol/` | `rust-workspace`, `domr`, `rust-rules` |
-| `test/conformance/<g>/` | `domr:<g>` |
-| `test/unit/X-test.el` | that file and `rules` (the lints read every test file) |
-| `test/ui/`, `test/live/`, `test/scenario/`, `test/tty/`, `test/perf/` | that tier and `rules` |
-| `bin/`, `harness/`, `settings/`, `install.sh`, `test/support/`, `test/fixtures/`, the lock | everything |
-| `.github/`, `.githooks/` | the whole unit suite |
+- `unit_keys` hashes the stage, its options, the platform, the resolved entry's hash, the stage's global files, and the
+  files of a unit and its dependency closure. The order of the file listing never matters.
+- `plan` says what a stage does about its records: `Off` (no keys: everything runs, nothing is recorded), `Cached`, or
+  `Run { select, record }`. A filtered stage never skips and never records; `--fresh` runs everything and records.
+- `recordable` turns a finished run into records: a pass records every unit asked for; a red run records only the units
+  whose rows all passed (`unit_rows` groups rows by the text before `::`).
+- `Records::put` refuses a record from a machine that is not the user's own; `lookup` counts a hit; `prune` drops what
+  was unused for `PRUNE_DAYS`. The queue's `record_units` records only for a `Pass` or `Red` verdict (never a timeout,
+  an out-of-memory kill, a crash, an eviction or an infra stop: their rows are half written) and returns at once when
+  any row of the merged result names a machine that is not `mine` (an earlier attempt on a shared runner).
+- The key's platform text is `toolchain|env stamp|artifact keys`, and `UnitCache::with_arch` adds the runner's
+  architecture where the hub keys a runner's listing (`units_listed`); `jobs green` keys for the hub's own
+  architecture. A gate's `UnitCache.max_age` is the smaller of the stage's `record-max-age` and the gate's `max-age`, so
+  a gate's check never skips on a record green would refuse.
+- `UnitCache::whole_key` (a stage with `key-paths` only) keys the stage as one unit over every input; `recordable`
+  adds the record `.` at that key when a passing run recorded every unit, and `gate_keys` is what green asks for.
+- `ratatoskr jobs green` (`runners::green`) asks the records about the project file's `[gate]`; the gate is read from the
+  base commit like a gate's pack.
 
-*Everything* is `unit`, `rust-workspace`, `domr`, `ui`, `scenario` and `tty`. It leaves out `perf`: the perf lab is
-timing, judged on a quiet machine (`bin/drgnx test --perf`); a change under `test/perf/` asks for it. A wider group
-replaces the narrower ones it contains (`unit` replaces every `lisp:` group, `rust-workspace` every `rust:`, `domr`
-every `domr:`).
-
-**The hub is built with `test-hooks` wherever a group builds it** (`rust-workspace`, `rust-rules`, `domr`), as CI's
-Runtime job does. Cargo keeps one `target/debug/ratatoskr` whatever the features, so a plain `cargo test -p
-ratatoskr --test …` overwrites the binary that test binaries built before it then start, and their hub-backed
-rows fail with "sandbox run exists only in a test-hooks build". Built with the hooks, the conformance rows also run
-against the hub CI runs them against.
-
-**Lisp tests map by what they name.** A source file's feature is its file name (`core/drgnx-registry.el` is
-`drgnx-registry`). A unit test file is affected when its text names the feature: a `(require 'drgnx-registry)`, or the
-feature as a prefix of a test name (`drgnx-registry/…`). Almost every test requires the umbrella `drgnx`, so following
-`require`s would reach every file; the name is the cheap, over-approximate test. When no test names the file, the
-whole unit suite runs and the output says so. A test that exercises a file without naming it is not found: name it, or
-add a row.
-
-**Rust dependents come from `cargo metadata`** (`--no-deps`, offline, the manifests only): a crate depends on another
-when its manifest has a path dependency on it, of any kind (a dev-dependency counts: its tests link it).
-`DRGNX_AFFECTED_METADATA` names a saved answer. Without `cargo` or an answer, a Rust change runs `rust-workspace` and
-says why.
-
-## Running, and where
-
-A group's command is in `:kinds` of the table. Lisp groups are `DRGNX_TEST_ONLY=<file> bin/drgnx test --container`:
-one test file in the container. Rust and `domr` groups run `cargo`, which never runs on the host: **set
-`DRGNX_AFFECTED_WRAP`** to the words that put a command in a container or a slot (for example the build wrapper
-`ratatoskr-cargo.sh`, or a slot script); without it `--run` refuses those groups (exit 2, nothing cached). The
-wrapper's words come before every group's command.
-
-### One Rust test file
-
-A crate with many `tests/*.rs` files (`ratatoskr`, `hrafn`, `verdandi`, `vegvisir`, `norn`, `skald`, `saga`,
-`hrafn-embed`, `drgnx-term`, `rodd`) builds them as **one** test binary, `it`, so the crate's lib links once and
-not once per file: its `Cargo.toml` sets `autotests = false`, and `tests/main.rs` has a `mod <file>;` line per file (the
-files stay where they are; shared helpers are `use crate::support;`, not `mod support;`). One file's rows:
-`cargo test -p hrafn --test it graph::` (a test is `<file>::<name>`, so `--exact` takes `graph::<name>`).
-
-A file that must run in a process of its own stays a `[[test]]` of its own, with the reason in `Cargo.toml` (a
-process-wide registry or clock it installs, the environment it sets, timing rows that must have the machine to
-themselves, real-sandbox and real-sshd lanes the workflows run by name): `cargo test -p hrafn --test door_no_git`.
-ratatoskr has three more such binaries, each a root in `tests/groups/` that names its files with
-`#[path = "../<file>.rs"] mod <file>;`: `timing` (the four timing files), `sandbox` (the real-sandbox lane:
-`browser_sandboxed`, `launch_sandboxed`, `sandbox_inner`, `sandbox_run`, `hrafn_parse_sandbox`) and `fleet`
-(`fleet_keys`, `fleet_registry`, `fleet_runners`, `fleet_sync`, `term_scope`; `required-features = ["fleet"]` as before):
-`cargo test -p ratatoskr --test sandbox launch_sandboxed::`. `fleet_link`, `fleet_cloud` (both set
-`SSH_AUTH_SOCK`) and `fleet_drills` (sets `HOME`) stay their own binaries, as do `browser_real`, `macos`, `mac_runner`
-and `search_index`. **A new file** is a `mod` line in `tests/main.rs`
-(or, for a process of its own, a `[[test]]` plus its name in `APART` there): the test
-`every_test_file_is_a_module_here_or_a_declared_binary` fails and names a file that is neither, because with
-`autotests = false` an unlisted file would otherwise never run, silently.
+**Listing the units (the runner lists, the hub keys).** The hub plans and submits a stage with the stage's `[units]`
+command in its pack entry (`runners::unitcache::UnitCache`, in `PackJob.units`) and the frozen tree's file listing
+(kept in memory only). Before `start` the hub sends `units-ask` with that command (empty for a stage that lists no
+units: its one unit is the project). The runner runs it in the stage's own container, at the start of the job, and
+answers `units` with its output (or an `err`). The listing is always the generic `lines` format, `NAME DIR DEP…` a
+line: no reader is named after a tool, and a project's file writes its listing as a `lines` command. The hub reads it,
+keys every unit (`forseti::passkey`), looks up the records of `mine` machines in one pass, and answers `units-plan`:
+the command to run in place of the job's own (the units without a record, rendered through the stage's selector
+dialect), or `skip` when every unit has a record (nothing runs and the attempt passes without `min-ran`), or nothing
+when the cache is off for the job (the listing or the keying failed, or the stage was filtered): the runner runs the
+job whole and nothing is recorded. A requeued attempt's remaining-rows command (`Suite::expand` of the rows still to
+run) is replaced by the unit plan's: the plan, not the row list, says what runs. At the job's end the passed units are
+recorded (`unit_rows`, `recordable`); the unit list is kept with the tree's key (`pass_units`), and `jobs green` keys
+the gate's stages from it. A tree no run listed has no unit list, so `jobs green` answers "no answer: run the check"
+(exit 2), never green. Jobs the hub runs in process (the local runner) run whole, with no records.
 
 ## Live notebook kernels
 
-`notebook::kernel::tests_live` (ignored rows) start a real ipykernel, over ipc and over loopback tcp: ready, `print`, an error,
-`input()` through the stdin channel, interrupt, orderly shutdown. They read the kernel's python from `DRGNX_NB_KERNEL_PYTHON` and fail,
-saying where the kernel is, when it is missing. The kernel is the hash-pinned set in `test/container/ipykernel-requirements.txt`
-(every wheel checked, `--no-deps`, compiled for Python 3.15). The adapter image has it at `/opt/nb-kernel`, made with `python3.15`
-by `test/container/nb-kernel.sh` (its `ENV` sets the variable), and the rows run there only (`ci.md`, "The debug adapters"). The
-GUI test image has the same venv, made by the same step, for the notebook scenes' kernel. Run them in the image with
+`notebook::kernel::tests_live` (ignored rows) start a real ipykernel, over ipc and over loopback tcp: ready, `print`,
+an error, `input()` through the stdin channel, interrupt, orderly shutdown. They read the kernel's python from
+`DRGNX_NB_KERNEL_PYTHON` and fail, saying where the kernel is, when it is missing. The kernel is the hash-pinned set in
+`test/container/ipykernel-requirements.txt` (every wheel checked, `--no-deps`, compiled for Python 3.15). The adapter
+image has it at `/opt/nb-kernel`, made with `python3.15` by `test/container/nb-kernel.sh` (its `ENV` sets the
+variable), and the rows run there only ([ci.md](ci.md), "The debug adapters"). Run them in the image with
 `cargo test -p ratatoskr --features ratatoskr/test-hooks --lib -- --ignored --test-threads 1 notebook::kernel::tests_live`.
-**ipykernel aborts in its own teardown (SIGABRT) about one run in five**, after an orderly shutdown and after doing everything asked
-of it, so the rows assert that the kernel ended by itself within the grace (not killed), not that its exit code is 0; they print the
-exit status whenever it is not 0 (`--nocapture`, or the failing run's output), so a pattern shows. The unit tests of the kernel module run under nextest (a
-process each: their virtual-clock rows share process-wide state under plain `cargo test`).
+**ipykernel aborts in its own teardown (SIGABRT) about one run in five**, after an orderly shutdown and after doing
+everything asked of it, so the rows assert that the kernel ended by itself within the grace (not killed), not that its
+exit code is 0; they print the exit status whenever it is not 0 (`--nocapture`, or the failing run's output), so a
+pattern shows. The unit tests of the kernel module run under nextest (a process each: their virtual-clock rows share
+process-wide state under plain `cargo test`).
 
-## The result cache
+## Live debug adapters
 
-`--run` skips a group whose key is already recorded and says so (`skipped X: inputs unchanged since its last green
-run`). The key is a hash of
+The debug adapters run live in their own image; see [debugging.md](debugging.md), "Live adapters: the image", and
+[ci.md](ci.md), "The debug adapters".
 
-- the group's id and command,
-- the Emacs build (`emacs-version`) and the `rustc` and `cargo` versions,
-- the name and contents of each of the group's input files (the table's `:lisp-inputs`, the group's own test file or
-  crate directories with the crates they depend on, the tier's test directories).
+## The cloud mock
 
-A group is recorded only when it exited 0. A red run, a refusal or a killed run leaves the cache as it was, so the
-next run runs the group again. `--no-cache` runs everything and records the green ones.
+`ratatoskr-mock cloud` stands in for AWS and GCP in tests of the cloud runners. It reaches no real cloud: no network
+beyond its own listener, no real credentials (any `Authorization` header is accepted, and a fake token is built in
+pieces in tests).
 
-The cache is `$DRGNX_AFFECTED_CACHE`, else `$XDG_CACHE_HOME/drgnx/affected`, else `~/.cache/drgnx/affected`: one
-empty-ish file per key, never inside a checkout, never committed. Deleting the directory only costs a rerun. A group's
-inputs are coarse on purpose (any change under `core/` changes every Lisp group's key): a skip means *nothing it can
-read changed*, never *probably fine*.
+```
+ratatoskr-mock cloud --listen 127.0.0.1:0 --podman-remote SOCK|none --prefix P --run R [--hub ID]
+                     [--image IMG] [--network NET] [--podman PATH] [--metadata-url URL] [--run-opt OPT]... [--log FILE]
+                     [--parent PID]
+```
 
-The tests (`test/unit/affected-test.el`) hold fixed fake diffs against the table and the cache's hit, miss and
-red-is-never-cached cases.
+It prints `MOCK-CLOUD-PORT N`. With `--podman-remote SOCK` each instance that reaches `running` is a container
+`<P>-cloud-<id>` labelled `drgnx.fleet=<R>` on the network `fleet-<R>` (only such names are ever created or removed):
+its `dnsName` is the container's name, its console is the container's `/run/fleet-console`, and with
+`--metadata-url URL` (the mock as the containers reach it) it gets `DRGNX_FAKE_CLOUD_METADATA=URL/__metadata/<id>`,
+which the fake runner's stand-in for cloud-init reads its user-data from (`test/runners/README.md`, "Cloud
+machines"; `fleet.sh up --cloud`). Each `--run-opt OPT` (one `podman run` argument, such as `--volume=SRC:DST:ro`
+with SRC on the podman host) is added to every instance's `podman run`: `fleet.sh` gives the machines what its runners
+have (systemd, `/dev/fuse` and `/dev/net/tun`, `unmask=ALL`, `SYS_ADMIN`, the share and the base image), so rootless
+podman runs jobs on them. `none` keeps instances in memory. With `--hub ID` it models the fixture policy: tag
+conditions and the explicit denies (`iam:PassRole`, `ModifyImageAttribute`, `ModifySnapshotAttribute`), answering
+`UnauthorizedOperation`, and `DryRunOperation` for an allowed `DryRun`. It does not evaluate IAM in general.
 
-## A real tree-sitter grammar in the unit tier
+**What it serves**, on one listener:
 
-A test that needs a real parser (the notebook's, which gives each language one parser over its cells' ranges) cannot rely on
-the image having a grammar. `bin/drgnx test --container` therefore runs `test/packs/ts-grammars.sh` inside the container before
-the suite: the pack job (`ratatoskr packs sync --builtin`, from the hub binary at `target/debug/ratatoskr`) builds the
-python grammar at the pack's pin into a host cache (`DRGNX_TEST_TS_CACHE`, default `test-ts-grammars` in drgnx's cache folder, keyed by the
-pin) and the suite gets `DRGNX_TEST_TS_GRAMMARS`. Without the hub binary the test skips; CI sets `DRGNX_TEST_TS_REQUIRED=1`, which
-fails the run when no grammar was built, and `test/no-skip.eld` lists the test. The container needs network, git and a C compiler,
-which the test image has.
+- EC2 Query (XML) at `POST /`: `RunInstances` (`ClientToken`, `TagSpecification`, spot, shutdown behaviour, IMDSv2
+  options), `DescribeInstances` (filters `instance-state-name`, `instance-id`, `tag:K`, `tag-key`; the request's
+  region only), `DescribeInstanceAttribute` (shutdown behaviour), `TerminateInstances`, `GetConsoleOutput` (output
+  only with `Latest=true`), `DescribeSpotPriceHistory`, the image, snapshot and security-group calls,
+  `DescribeSubnets`, STS `GetCallerIdentity` and the Pricing `GetProducts`.
+- GCE REST at `/compute/v1/projects/…`: `instances.insert|get|delete|stop|aggregatedList|getSerialPortOutput`,
+  `images.getFromFamily|insert|get|delete`, `firewalls.insert|get|delete`, `zoneOperations.get`; Resource Manager
+  `projects:testIamPermissions`; Billing `services/…/skus`. `requestId` makes `insert` idempotent; a `stop` clears
+  `scheduling.terminationTime`; a deadline the clock passes deletes (or stops) the instance.
+- Instance metadata at `/__metadata/<id or name>/…`: IMDSv2 (`PUT latest/api/token`, a request with `X-Mock-Hops`
+  above the hop limit is dropped; `spot/instance-action`; `latest/user-data`, what `RunInstances` passed) and GCE's
+  `preempted` and `maintenance-event`.
+- The console and serial output carry the instance's host keys as cloud-init's `write-ssh-key-fingerprints` prints
+  them: the fingerprints through `logger -s -t cloud-init` (each line after a prefix such as
+  `<14>Nov  6 00:00:00 cloud-init: `), between `#####` lines and `-----BEGIN/END SSH HOST KEY FINGERPRINTS-----`,
+  then the public keys as they are between `-----BEGIN/END SSH HOST KEY KEYS-----`. In memory the keys are made up
+  (an ed25519 and an ECDSA one, shaped like real ones) and each fingerprint is its key's SHA-256; with containers the
+  image prints its real ones.
+
+**The clock is virtual.** It starts at 2026-11-06T00:00:00Z and moves only by `POST /__mock/clock`
+(`{"advance_s": n}` or `{"set": t}`), so boot delays, notices and deadlines need no sleeping.
+
+**Knobs** (`POST /__mock/<name>`, JSON body; `times` defaults to 1):
+
+| Knob | Body | Injects |
+|---|---|---|
+| `boot-delay` | `{seconds}` | instances stay `pending` that long |
+| `stuck` | `{id or "next", on: "start"\|"end"}` | an instance that never leaves pending, or never finishes ending |
+| `spot-notice` | `{id or "next", at or in_s}` | the notice in the metadata at that time, the interruption 120 s (GCE: the given duration) later |
+| `capacity`, `quota` | `{times, provider?}` | `InsufficientInstanceCapacity` / `VcpuLimitExceeded` on `RunInstances`; in the operation's `error` on GCE |
+| `fail` | `{op, status, code, message, times}` | any API error on a call (`op` is the EC2 action or GCE method; `*` any) |
+| `timeout` | `{op, times}` | a call that never answers |
+| `expire`, `token` | `{}`, `{accept}` | 401 (`ExpiredToken`) on every call until a token is accepted; then only that token |
+| `shutdown-mismatch` | `{value}` | `DescribeInstanceAttribute` reports another shutdown behaviour |
+| `no-termination-time` | `{}` | GCE ignores `terminationTime` |
+| `deny-permissions` | `{permissions}` | `testIamPermissions` leaves them out |
+| `prices` | `{aws\|gcp: {spot\|ondemand: {TYPE: n}}}` | the price lists; raising them mid-run makes a projection overrun |
+| `poweroff` | `{id}` | the instance powers itself off (terminate or stop, as started) |
+| `rotate-hostkey` | `{id}` | new host keys: in the console, and with containers in the machine's sshd (restarted on them before the knob answers) |
+| `seed` | `{provider, id, tags, zone?}` | an instance the hub did not make |
+| `reset` | `{}` | everything but the clock and the configuration |
+
+`GET /__mock/resources` lists everything the mock holds (instances, images, groups, prices, operations, faults left,
+and `unknown_requests`). A request the mock does not implement answers 501, is printed on stderr and listed there.

@@ -2,9 +2,10 @@
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
+use stofn::proc::{Command, Io};
 
 const MOCK: &str = env!("CARGO_BIN_EXE_ratatoskr-mock");
 
@@ -34,18 +35,20 @@ impl Acp {
             .envs(env.iter().copied())
             .arg("acp")
             .args(extra)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .spawn(Io::Pipe, Io::Pipe, Io::Pipe)
             .unwrap();
         let out = child.stdout.take().unwrap();
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
+        saman::spawn_thread("acp-reader", move || {
             for l in BufReader::new(out).lines().map_while(Result::ok) {
-                let _ = tx.send(serde_json::from_str::<Value>(&l).unwrap());
+                // the test may have ended and dropped the receiver
+                annall::done(
+                    tx.send(serde_json::from_str::<Value>(&l).unwrap()),
+                    "a line",
+                );
             }
-        });
+        })
+        .unwrap();
         let stdin = child.stdin.take().unwrap();
         Acp {
             child,
@@ -78,7 +81,7 @@ impl Acp {
                 // the editor's side of the file calls: read and write what the path names
                 match m["method"].as_str() {
                     Some("fs/read_text_file") => {
-                        let text = std::fs::read_to_string(m["params"]["path"].as_str().unwrap())
+                        let text = eitri::fs::read_to_string(m["params"]["path"].as_str().unwrap())
                             .unwrap_or_default();
                         self.write(
                             json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": text}}),
@@ -87,7 +90,7 @@ impl Acp {
                         continue;
                     }
                     Some("fs/write_text_file") => {
-                        std::fs::write(
+                        eitri::fs::write(
                             m["params"]["path"].as_str().unwrap(),
                             m["params"]["content"].as_str().unwrap(),
                         )
@@ -150,8 +153,8 @@ impl Acp {
 
 impl Drop for Acp {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        annall::done(self.child.kill(), "end the agent");
+        annall::done(self.child.wait(), "reap the agent");
     }
 }
 
@@ -160,7 +163,7 @@ fn dir() -> tempfile::TempDir {
 }
 
 fn log_lines(path: &std::path::Path) -> Vec<Value> {
-    std::fs::read_to_string(path)
+    eitri::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -220,21 +223,20 @@ fn gemini_has_no_fork_list_resume_or_close() {
 fn dsh_boots_only_on_a_patch_list() {
     let d = dir();
     let map = d.path().join("map.yml");
-    std::fs::write(
+    eitri::fs::write(
         &map,
         "sandbox:\n  mode: danger-full-access\napproval:\n  policy: ask\nplugins:\n  drgnx-ask:\n    kinds: [execute]\n",
     )
     .unwrap();
     let out = Command::new(MOCK)
         .args(["acp", "--as", "dsh", "--patch", map.to_str().unwrap()])
-        .stdin(Stdio::null())
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("must be a top-level YAML array"), "{err}");
     let list = d.path().join("list.yml");
-    std::fs::write(
+    eitri::fs::write(
         &list,
         "# x\n- id: sandbox-policy\n  config:\n    mode: danger-full-access\n\n- id: approval\n  config:\n    policy: ask\n\n\
          - insert:\n    - id: drgnx-ask\n      name: '@deepseek-ai/dsh-acp-drgnx-ask'\n      config:\n        kinds: [execute, edit]\n",
@@ -272,7 +274,7 @@ fn gemini_loads_or_drops_its_admin_policy() {
     for (name, text, want) in [("good", good, "loaded"), ("bad", bad, "dropped")] {
         let file = d.path().join(format!("{name}.toml"));
         let log = d.path().join(format!("{name}.log"));
-        std::fs::write(&file, text).unwrap();
+        eitri::fs::write(&file, text).unwrap();
         let mut a = Acp::start(&[
             "--as",
             "gemini",
@@ -303,14 +305,14 @@ fn gemini_loads_or_drops_its_admin_policy() {
 fn gemini_fork_reports_its_admin_policy() {
     let d = dir();
     let good = d.path().join("good.toml");
-    std::fs::write(
+    eitri::fs::write(
         &good,
         "[[rule]]\ntoolName = \"read_file\"\ndecision = \"ask_user\"\npriority = 999\n\n\
          [[rule]]\nmcpName = \"*\"\ntoolName = \"*\"\ndecision = \"ask_user\"\npriority = 999\n",
     )
     .unwrap();
     let bad = d.path().join("bad.toml");
-    std::fs::write(
+    eitri::fs::write(
         &bad,
         "[[rule]]\nmcpName = \"*\"\ndecision = \"ask_user\"\npriority = 999\n",
     )
@@ -586,7 +588,7 @@ fn claude_forks_at_a_message_codex_at_a_turn() {
 #[test]
 fn tool_words_read_edit_exec() {
     let d = dir();
-    std::fs::write(d.path().join("f.txt"), "content here\n").unwrap();
+    eitri::fs::write(d.path().join("f.txt"), "content here\n").unwrap();
     let mut a = Acp::start(&["--as", "claude"]);
     a.init();
     let sid = a.new_session(d.path().to_str().unwrap(), json!({}));
@@ -609,7 +611,7 @@ fn tool_words_read_edit_exec() {
             .contains("hi")
     );
     assert!(
-        std::fs::read_to_string(d.path().join("f.txt"))
+        eitri::fs::read_to_string(d.path().join("f.txt"))
             .unwrap()
             .contains("edited by ratatoskr-mock")
     );
@@ -673,7 +675,7 @@ fn commit_commits_in_the_cwd() {
         );
     };
     git(&["init", "-q"]);
-    std::fs::write(p.join("a.txt"), "x").unwrap();
+    eitri::fs::write(p.join("a.txt"), "x").unwrap();
     let mut a = Acp::start(&["--as", "claude"]);
     a.init();
     let sid = a.new_session(p.to_str().unwrap(), json!({}));
@@ -755,7 +757,7 @@ fn crash_exits_three() {
 fn a_script_gives_each_turn_its_line() {
     let d = dir();
     let script = d.path().join("script");
-    std::fs::write(&script, "tool:exec echo first\n\ntool:exec echo second\n").unwrap();
+    eitri::fs::write(&script, "tool:exec echo first\n\ntool:exec echo second\n").unwrap();
     let mut a = Acp::start(&["--as", "gemini", "--script", script.to_str().unwrap()]);
     a.init();
     let sid = a.new_session(d.path().to_str().unwrap(), json!({}));
@@ -781,7 +783,7 @@ fn llm_gets_one_request_per_turn() {
     let d = dir();
     let llm_log = d.path().join("llm.jsonl");
     let script = d.path().join("llm.json");
-    std::fs::write(&script, r#"[{"path": "/", "status": 200, "body": "{}"}]"#).unwrap();
+    eitri::fs::write(&script, r#"[{"path": "/", "status": 200, "body": "{}"}]"#).unwrap();
     let mut llm = Command::new(MOCK)
         .args([
             "llm",
@@ -790,8 +792,7 @@ fn llm_gets_one_request_per_turn() {
             "--log",
             llm_log.to_str().unwrap(),
         ])
-        .stdout(Stdio::piped())
-        .spawn()
+        .spawn(Io::Null, Io::Pipe, Io::Inherit)
         .unwrap();
     let mut line = String::new();
     BufReader::new(llm.stdout.as_mut().unwrap())
@@ -812,15 +813,15 @@ fn llm_gets_one_request_per_turn() {
         .iter()
         .filter(|v| v.get("request").is_some())
         .count();
-    let _ = llm.kill();
-    let _ = llm.wait();
+    annall::done(llm.kill(), "end the llm mock");
+    annall::done(llm.wait(), "reap the llm mock");
     assert_eq!(n, 2);
 }
 
 /// A session in a fresh directory holding `a.txt`; the agent started as WHO.
 fn editing(who: &str, text: &str) -> (tempfile::TempDir, Acp, String) {
     let d = dir();
-    std::fs::write(d.path().join("a.txt"), text).unwrap();
+    eitri::fs::write(d.path().join("a.txt"), text).unwrap();
     let mut a = Acp::start(&["--as", who]);
     a.init();
     let sid = a.new_session(d.path().to_str().unwrap(), json!({}));
@@ -930,7 +931,7 @@ fn gemini_whole_diff_has_no_raw_input_and_writes_through_the_editor() {
     let at = |method: &str| a.seen.iter().position(|m| m["method"] == method).unwrap();
     assert!(at("fs/read_text_file") < at("fs/write_text_file"));
     assert_eq!(
-        std::fs::read_to_string(d.path().join("a.txt")).unwrap(),
+        eitri::fs::read_to_string(d.path().join("a.txt")).unwrap(),
         new
     );
     assert_eq!(u.last().unwrap()["status"], "completed");
@@ -952,7 +953,7 @@ fn native_edit_is_attempted_in_each_personalitys_shape_and_fails() {
         );
         assert_eq!(u[1]["status"], "failed", "{who}");
         assert_eq!(
-            std::fs::read_to_string(d.path().join("a.txt")).unwrap(),
+            eitri::fs::read_to_string(d.path().join("a.txt")).unwrap(),
             "one\n",
             "{who}"
         );
@@ -1012,13 +1013,13 @@ fn claude_resume_needs_the_conversation_where_claude_code_reads_it() {
     // the file in the right folder: resumed
     let file = claude_conversation(&config, cwd, id);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "{}\n").unwrap();
+    eitri::fs::write(&file, "{}\n").unwrap();
     let r = a.call("session/resume", params(cwd, id));
     assert!(r["result"].is_object(), "{r}");
     // the wrong cwd, or another id, finds nothing (a session the process holds already resumes whatever the cwd)
     let id2 = "5f0c1e2a-0000-4000-8000-000000000003";
     let file2 = claude_conversation(&config, cwd, id2);
-    std::fs::write(&file2, "{}\n").unwrap();
+    eitri::fs::write(&file2, "{}\n").unwrap();
     let r = a.call("session/resume", params("/w/other", id2));
     assert_eq!(r["error"]["code"], -32002, "{r}");
     let r = a.call("session/resume", params(cwd, "s1"));
@@ -1033,7 +1034,7 @@ fn claude_resume_is_logged_with_its_cwd() {
     let id = "5f0c1e2a-0000-4000-8000-000000000002";
     let file = claude_conversation(&config, "/w/pear", id);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "{}\n").unwrap();
+    eitri::fs::write(&file, "{}\n").unwrap();
     let mut a = Acp::start_env(
         &["--as", "claude", "--log", log.to_str().unwrap()],
         &[("CLAUDE_CONFIG_DIR", config.to_str().unwrap())],
@@ -1043,7 +1044,7 @@ fn claude_resume_is_logged_with_its_cwd() {
         "session/resume",
         json!({"sessionId": id, "cwd": "/w/pear", "mcpServers": []}),
     );
-    let logged = std::fs::read_to_string(&log).unwrap();
+    let logged = eitri::fs::read_to_string(&log).unwrap();
     assert!(
         logged.lines().any(|l| {
             let v: Value = serde_json::from_str(l).unwrap();
@@ -1307,9 +1308,285 @@ fn exit_on_init_counts_its_attempts() {
         a.write(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}));
         assert!(exits_silently(&mut a));
     }
-    let lines = std::fs::read_to_string(&log).unwrap();
+    let lines = eitri::fs::read_to_string(&log).unwrap();
     assert_eq!(
         lines.lines().collect::<Vec<_>>(),
         [r#"{"attempt":1}"#, r#"{"attempt":2}"#, r#"{"attempt":3}"#]
     );
+}
+
+// The Antigravity CLI personality (`agy acp`).  What its docs state is in the answer to `initialize` (its server name,
+// its five auth methods, load, list, resume and close, images and HTTP MCP servers); the shape of every other field
+// is ACP v1's, which no source for `agy` confirms.
+#[test]
+fn agy_initializes_as_the_antigravity_server() {
+    let mut a = Acp::start(&["--as", "agy"]);
+    let r = a.init();
+    let res = &r["result"];
+    assert_eq!(res["protocolVersion"], 1);
+    assert_eq!(res["agentInfo"]["name"], "Antigravity ACP Server", "{r}");
+    let ids: Vec<&str> = res["authMethods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "oauth-personal",
+            "oauth-business",
+            "gemini-api-key",
+            "agent-platform",
+            "terminal-login"
+        ]
+    );
+    let caps = &res["agentCapabilities"];
+    assert_eq!(caps["loadSession"], true);
+    assert_eq!(caps["promptCapabilities"]["image"], true);
+    assert_eq!(caps["mcpCapabilities"]["http"], true);
+    let mut got: Vec<&str> = caps["sessionCapabilities"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    got.sort();
+    assert_eq!(got, ["close", "list", "resume"]);
+    // `--no-resume`: an agy that can load a session and not resume it
+    let mut b = Acp::start(&["--as", "agy", "--no-resume"]);
+    let r = b.init();
+    assert!(
+        r["result"]["agentCapabilities"]["sessionCapabilities"]
+            .get("resume")
+            .is_none(),
+        "{r}"
+    );
+}
+
+#[test]
+fn agy_opens_with_its_modes_models_and_session_options() {
+    let d = dir();
+    let mut a = Acp::start(&["--as", "agy"]);
+    a.init();
+    let r = a.call("session/new", json!({"cwd": d.path(), "mcpServers": []}));
+    let res = &r["result"];
+    let ids = |v: &Value, key: &str| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m[key].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(res["modes"]["currentModeId"], "default", "{r}");
+    assert_eq!(
+        ids(&res["modes"]["availableModes"], "id"),
+        ["default", "accept-edits", "plan", "auto"]
+    );
+    assert!(res["models"]["currentModelId"].is_string(), "{r}");
+    let options = res["configOptions"].as_array().expect("session options");
+    assert_eq!(
+        options
+            .iter()
+            .map(|o| o["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["model", "thought_level"]
+    );
+    let level = &options[1];
+    assert_eq!(level["category"], "thought_level");
+    assert_eq!(level["currentValue"], "Medium");
+    assert_eq!(
+        ids(&level["options"], "value"),
+        ["Low", "Medium", "High", "Extra", "Max"]
+    );
+    // a change is answered with every option as it stands now, and each session keeps its own
+    let sid = res["sessionId"].as_str().unwrap().to_string();
+    let set = a.call(
+        "session/set_config_option",
+        json!({"sessionId": sid, "configId": "thought_level", "value": "High"}),
+    );
+    let now = set["result"]["configOptions"]
+        .as_array()
+        .expect("every option");
+    assert_eq!(now[1]["currentValue"], "High", "{set}");
+    assert_eq!(now[0]["id"], "model");
+}
+
+#[test]
+fn agy_words_send_every_update_kind_of_acp_v1_and_one_it_does_not_know() {
+    let d = dir();
+    let mut a = Acp::start(&["--as", "agy"]);
+    a.init();
+    let sid = a.new_session(d.path().to_str().unwrap(), json!({}));
+    let program = [
+        "agy:think weighing the options",
+        "agy:plan read the code | change it | run the tests",
+        "agy:tool read src/a.rs",
+        "agy:usage 4200 1000000 0.02",
+        "agy:title Fix the build",
+        "agy:commands",
+        "agy:mode plan",
+        "agy:option thought_level High",
+        "agy:unknown shape of the future",
+        "agy:ext working",
+        "agy:ask which file do you mean?",
+    ]
+    .join("\n");
+    let r = a.prompt(&sid, &program);
+    assert_eq!(r["result"]["stopReason"], "end_turn", "{r}");
+    assert_eq!(
+        a.updates("agent_thought_chunk")[0]["content"]["text"],
+        "weighing the options"
+    );
+    let plan = &a.updates("plan")[0];
+    let steps: Vec<(&str, &str)> = plan["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["content"].as_str().unwrap(),
+                e["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("read the code", "in_progress"),
+            ("change it", "pending"),
+            ("run the tests", "pending")
+        ]
+    );
+    let call = &a.updates("tool_call")[0];
+    assert_eq!(call["kind"], "read");
+    assert_eq!(call["title"], "Read src/a.rs");
+    assert_eq!(call["locations"][0]["path"], "src/a.rs");
+    assert!(call["rawInput"].is_object(), "{call}");
+    assert!(call["_meta"]["agy"].is_object(), "{call}");
+    let done = a
+        .updates("tool_call_update")
+        .into_iter()
+        .find(|u| u["status"] == "completed")
+        .expect("a completed call");
+    assert!(done["rawOutput"].is_object(), "{done}");
+    assert!(done["content"].is_array(), "{done}");
+    let usage = &a.updates("usage_update")[0];
+    assert_eq!(
+        (&usage["used"], &usage["size"], &usage["cost"]["currency"]),
+        (&json!(4200), &json!(1_000_000), &json!("USD"))
+    );
+    let info = &a.updates("session_info_update")[0];
+    assert_eq!(info["title"], "Fix the build");
+    assert!(info["updatedAt"].is_string(), "{info}");
+    let commands = &a.updates("available_commands_update")[0];
+    assert!(commands["availableCommands"][0]["name"].is_string());
+    assert_eq!(a.updates("current_mode_update")[0]["currentModeId"], "plan");
+    let changed = &a.updates("config_option_update")[0];
+    assert_eq!(changed["configOptions"][1]["currentValue"], "High");
+    assert_eq!(
+        a.updates("agy_future_update")[0]["detail"],
+        "shape of the future"
+    );
+    assert!(
+        a.seen
+            .iter()
+            .any(|m| m["method"] == "_agy/status" && m["params"]["state"] == "working"),
+        "an extension notification of its own"
+    );
+    assert!(a.said().contains("which file do you mean?"));
+}
+
+#[test]
+fn agy_logs_the_flags_it_started_with_and_replays_a_loaded_session() {
+    let d = dir();
+    let (log, state) = (d.path().join("log"), d.path().join("state"));
+    let work = d.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut a = Acp::start(&[
+        "--as",
+        "agy",
+        "--no-resume",
+        "--state",
+        state.to_str().unwrap(),
+        "--log",
+        log.to_str().unwrap(),
+        "--add-dir",
+        "/x",
+    ]);
+    a.init();
+    let sid = a.new_session(work.to_str().unwrap(), json!({}));
+    a.prompt(&sid, "hello");
+    assert!(
+        log_lines(&log)
+            .iter()
+            .any(|v| v["agy"]["argv"].as_array().is_some_and(|argv| {
+                argv.iter().any(|x| x == "--add-dir")
+                    && !argv.iter().any(|x| x == "--dangerously-skip-permissions")
+            })),
+        "{:?}",
+        log_lines(&log)
+    );
+    drop(a);
+    // a second process loads the session the first one left: its history is replayed as updates before the answer
+    let mut b = Acp::start(&[
+        "--as",
+        "agy",
+        "--no-resume",
+        "--state",
+        state.to_str().unwrap(),
+    ]);
+    b.init();
+    let r = b.call(
+        "session/load",
+        json!({"sessionId": sid, "cwd": work, "mcpServers": []}),
+    );
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["modes"]["currentModeId"], "default", "{r}");
+    assert_eq!(b.updates("user_message_chunk").len(), 1, "{:?}", b.seen);
+    assert!(
+        b.updates("agent_message_chunk")
+            .iter()
+            .any(|u| u["content"]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("replay"))),
+        "{:?}",
+        b.seen
+    );
+    let resumed = b.call(
+        "session/resume",
+        json!({"sessionId": sid, "cwd": work, "mcpServers": []}),
+    );
+    assert_eq!(resumed["error"]["code"], -32601, "{resumed}");
+}
+
+#[test]
+fn agy_ends_an_open_tool_call_when_the_turn_is_cancelled() {
+    let d = dir();
+    let mut a = Acp::start(&["--as", "agy"]);
+    a.init();
+    let sid = a.new_session(d.path().to_str().unwrap(), json!({}));
+    a.next += 1;
+    let id = a.next;
+    a.write(
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/prompt",
+        "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "agy:hang execute sleep 60"}]}}),
+    );
+    a.write(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}));
+    let mut updates = Vec::new();
+    loop {
+        let m =
+            a.rx.recv_timeout(Duration::from_secs(10))
+                .expect("the cancelled turn ends");
+        if m["id"] == id {
+            assert_eq!(m["result"]["stopReason"], "cancelled");
+            break;
+        }
+        updates.push(m["params"]["update"].clone());
+    }
+    let ended = updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "tool_call_update" && u["status"] == "failed")
+        .expect("the open call ends with the turn");
+    assert!(ended["toolCallId"].is_string(), "{updates:?}");
 }

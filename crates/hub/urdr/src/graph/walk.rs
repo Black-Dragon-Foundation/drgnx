@@ -40,6 +40,27 @@ pub trait Scope: Send + Sync {
     fn allows(&self, project: Option<i64>) -> Seen;
     /// Re-checked before each level: false stops the walk (`truncated: scope`).
     fn valid(&self) -> bool;
+    /// The version of the rows this scope was computed from, with the read of that version's current value: the
+    /// walk reads it fresh before each level and stops (`truncated: scope`) when it is not the same.  `None`: the
+    /// scope depends on no rows.
+    fn version(&self) -> Option<Versioned> {
+        None
+    }
+}
+
+/// A scope's rows version as it was computed, and the read of that version's current value.
+pub type Versioned = (i64, fn(&Connection) -> rusqlite::Result<i64>);
+
+/// Whether SCOPE still holds: its own check, then its rows' version read fresh from the pool (a read that fails or
+/// runs late stops the walk).
+async fn in_force(pool: &ReadPool, scope: &dyn Scope, end: Instant) -> bool {
+    if !scope.valid() {
+        return false;
+    }
+    let Some((seen, read)) = scope.version() else {
+        return true;
+    };
+    matches!(guarded(pool, end, move |c| read(c)).await, Ok(now) if now == seen)
 }
 
 /// A walk's budget.
@@ -405,7 +426,7 @@ pub async fn neighbors(
     if walk.depth > MAX_DEPTH {
         out.truncated = Some(Truncated::Depth);
     }
-    if !scope.valid() {
+    if !in_force(pool, scope, end).await {
         out.truncated = Some(Truncated::Scope);
         return Ok(out);
     }
@@ -443,7 +464,7 @@ pub async fn neighbors(
         if frontier.is_empty() || stop {
             break;
         }
-        if !scope.valid() {
+        if !in_force(pool, scope, end).await {
             out.truncated.get_or_insert(Truncated::Scope);
             break;
         }
@@ -553,7 +574,7 @@ async fn path_stats(
     let mut out = WalkOut::default();
     let mut stats = Stats::default();
     let max_depth = q.max_depth.min(MAX_DEPTH);
-    if !scope.valid() {
+    if !in_force(pool, scope, end).await {
         out.truncated = Some(Truncated::Scope);
         return Ok((out, stats));
     }
@@ -593,7 +614,7 @@ async fn path_stats(
             out.truncated.get_or_insert(Truncated::Depth);
             break;
         }
-        if !scope.valid() {
+        if !in_force(pool, scope, end).await {
             out.truncated.get_or_insert(Truncated::Scope);
             break;
         }

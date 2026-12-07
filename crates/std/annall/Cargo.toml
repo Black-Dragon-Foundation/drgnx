@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# `daily::capture`: this thread's log lines, for the hub's tests. Never on in a release build.
+test-support = []
+
 [dependencies]
 villa.workspace = true
 stig.workspace = true
@@ -14,9 +18,14 @@ hulda.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
+eitri.workspace = true  # the daily files (`daily`)
+stund.workspace = true  # the day a daily file is named for
+saman.workspace = true  # the capture's lock
 
 [dev-dependencies]
 raun.workspace = true
+tempfile.workspace = true
+skuld = { path = "../../hub/skuld", version = "0.1.0" }  # waits in the stderr-queue test
 libc.workspace = true   # the stderr sink test points descriptor 2 at a pipe
 
 [lints]

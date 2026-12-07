@@ -10,14 +10,13 @@
 //! Hub to worker: one [`Init`] (the pack's `chunks.scm`, `tags.scm` and doc rules), then [`Request`]s. Worker to hub:
 //! [`Reply::Ready`] once the library loaded and the queries built, then one reply per request.
 //!
-//! The hub side is [`Worker`] (one process, restarted after a failure; three failures in ten minutes and the pack reads as
-//! text until the hub restarts) and the process-wide set of fetched packs ([`install`], [`claims`], [`chunk`]). Starting
-//! the process is the [`Launch`] trait's: the hub installs a sandboxed one; there is none by default, so without one a
-//! fetched pack's files read as text.
+//! The hub side is [`Worker`] (one process, restarted after a failure; three failures in a row, with no answer between,
+//! and the pack reads as text until its set is replaced) and the fetched packs of a parser set ([`FetchedPack`]). Starting the process is the
+//! [`Launch`] trait's: the hub gives its set a sandboxed one; there is none by default, so without one a fetched pack's
+//! files read as text.
 
 use super::{Chunk, Symbol, refs, refs::Ref, registry, ts};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -32,9 +31,8 @@ pub const MAX_TEXT: usize = 4 << 20;
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
 /// How long the worker may take to start: load the library, build the queries.
 pub const START_DEADLINE: Duration = Duration::from_secs(20);
-/// Failures within [`WINDOW`] after which the pack reads as text.
+/// Failures in a row (no answer between) after which the pack reads as text.
 pub const MAX_FAILURES: usize = 3;
-pub const WINDOW: Duration = Duration::from_secs(600);
 
 /// Why a frame could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -616,30 +614,180 @@ impl Live {
         self.replies.try_recv().is_ok()
     }
 
-    /// WHY with the last lines of the process's stderr, when it said any.
-    fn because(&self, why: String) -> String {
+    /// The last lines of the process's stderr, when it said any.
+    fn said(&self) -> String {
         let tail = (self.stderr)();
         let lines: Vec<&str> = tail.lines().filter(|l| !l.trim().is_empty()).collect();
         let last = lines[lines.len().saturating_sub(3)..].join(" / ");
-        if last.is_empty() {
-            why
-        } else {
-            format!(
-                "{why} (it said: {})",
-                last.chars().take(400).collect::<String>()
-            )
+        last.chars().take(400).collect()
+    }
+
+    /// WHY with what the process said.
+    fn failure(&self, why: FailWhy) -> Failure {
+        Failure {
+            why,
+            said: self.said(),
         }
     }
 }
 
-/// One pack's worker: started on first use, restarted after a failure.
+/// Why one run of the worker failed. Typed: the doctor and the tests read the kind, [`Failure`] adds what the process said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FailWhy {
+    /// A frame the hub wrote was not taken (the pipe closed, broke or was not read in time).
+    Input(String),
+    /// No `Ready` within the start deadline.
+    StartTimeout { secs: u64 },
+    /// The worker's stream broke before it said `Ready`.
+    StartFrame(FrameError),
+    /// Its first word was not `Ready`, or did not read.
+    StartWord(String),
+    /// No answer within the request deadline.
+    RequestTimeout { secs: u64 },
+    /// The worker's stream broke while a request waited.
+    Frame(FrameError),
+    /// A frame nobody asked for.
+    Unasked,
+    /// An answer that does not read.
+    Unreadable(String),
+    /// An answer for another request, or one that is not an answer.
+    OutOfTurn(String),
+    /// An answer of the wrong kind for the request.
+    WrongKind(String),
+    /// An answer the hub's checks refuse (offsets outside the file, and the like).
+    Refused(String),
+    /// More than one answer for one request.
+    Extra,
+}
+
+impl std::fmt::Display for FailWhy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FailWhy::Input(e) | FailWhy::Refused(e) => write!(f, "{e}"),
+            FailWhy::StartTimeout { secs } => {
+                write!(f, "the worker did not start within {secs} s")
+            }
+            FailWhy::StartFrame(e) => write!(f, "the worker did not start: {e}"),
+            FailWhy::StartWord(e) => write!(f, "{e}"),
+            FailWhy::RequestTimeout { secs } => {
+                write!(f, "no answer within {secs} s: the worker was killed")
+            }
+            FailWhy::Frame(e) => write!(f, "the worker's stream: {e}"),
+            FailWhy::Unasked => write!(f, "the worker wrote a frame nobody asked for"),
+            FailWhy::Unreadable(e) => write!(f, "an answer that does not read: {e}"),
+            FailWhy::OutOfTurn(o) => write!(f, "an answer out of turn: {o}"),
+            FailWhy::WrongKind(o) => write!(f, "an answer of the wrong kind: {o}"),
+            FailWhy::Extra => write!(f, "the worker wrote more than one answer"),
+        }
+    }
+}
+
+/// A failed run: why, and the last lines the process wrote to stderr (empty when it said none).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub why: FailWhy,
+    pub said: String,
+}
+
+impl Failure {
+    fn of(why: FailWhy) -> Failure {
+        Failure {
+            why,
+            said: String::new(),
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.said.is_empty() {
+            write!(f, "{}", self.why)
+        } else {
+            write!(f, "{} (it said: {})", self.why, self.said)
+        }
+    }
+}
+
+/// Why a worker is idle.
+#[derive(Debug, PartialEq, Eq)]
+pub enum IdleWhy {
+    /// No process was started yet (a new worker, or a hub restart).
+    NotStarted,
+    /// The last run failed; the next request starts another.
+    Failed(Failure),
+}
+
+/// Why a worker is dead: final for its set.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DeadWhy {
+    /// The launcher cannot start a worker (the reduced tier, no sandbox): nothing here runs unconfined.
+    Launcher(String),
+    /// [`MAX_FAILURES`] runs failed with no answer between; the last one.
+    CrashLoop { last: Failure },
+}
+
+impl std::fmt::Display for DeadWhy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DeadWhy::Launcher(e) => write!(f, "{e}"),
+            DeadWhy::CrashLoop { last } => {
+                write!(
+                    f,
+                    "the worker failed {MAX_FAILURES} times in a row (last: {last})"
+                )
+            }
+        }
+    }
+}
+
+/// Why a worker was stopped: final.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StopWhy {
+    /// [`Worker::stop`]: the hub is going away, or the pack was removed.
+    Asked,
+    /// The worker was dropped (its set was replaced).
+    Dropped,
+}
+
+/// The one state of a pack's worker. Nothing is persisted: a hub restart makes every worker `Idle { NotStarted }`, and
+/// `Dead` and `Stopped` end with their set.
+enum WorkerState {
+    Idle { strikes: usize, why: IdleWhy },
+    Live { live: Live, strikes: usize },
+    Dead { why: DeadWhy },
+    Stopped { why: StopWhy },
+}
+
+/// What happens to a worker: the only inputs of [`Worker::transition`].
+enum Event {
+    /// A process said `Ready`.
+    Ready(Live),
+    /// The launcher cannot start a worker.
+    Refused(String),
+    /// A run failed.
+    Failed(Failure),
+    /// The worker answered (a file that chunked, or one it refused alone): the run of failures ends.
+    Answered,
+    /// Ends the process, for good.
+    Stop(StopWhy),
+}
+
+/// What a transition tells its caller.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// The state moved; nothing to report.
+    Moved,
+    /// The failed run's error: this file reads as text, or the pack does.
+    Error(WorkerError),
+}
+
+/// One pack's worker: started on first use, restarted after a failure. Its state is [`WorkerState`], moved only by
+/// [`Worker::transition`].
 pub struct Worker {
     spec: WorkerSpec,
     init: Init,
     launch: Arc<dyn Launch>,
-    live: Option<Live>,
-    failures: VecDeque<stund::Instant>,
-    dead: Option<String>,
+    state: WorkerState,
     next_id: u64,
     pub request_deadline: Duration,
     pub start_deadline: Duration,
@@ -651,9 +799,10 @@ impl Worker {
             spec,
             init,
             launch,
-            live: None,
-            failures: VecDeque::new(),
-            dead: None,
+            state: WorkerState::Idle {
+                strikes: 0,
+                why: IdleWhy::NotStarted,
+            },
             next_id: 1,
             request_deadline: REQUEST_DEADLINE,
             start_deadline: START_DEADLINE,
@@ -666,54 +815,152 @@ impl Worker {
     }
 
     /// Why the pack reads as text, once it does.
-    pub fn dead(&self) -> Option<&str> {
-        self.dead.as_deref()
+    pub fn dead(&self) -> Option<String> {
+        match &self.state {
+            WorkerState::Dead { why } => Some(why.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The failure that ended the last run, while the worker waits for its next request to start another.
+    pub fn last_failure(&self) -> Option<&Failure> {
+        match &self.state {
+            WorkerState::Idle {
+                why: IdleWhy::Failed(f),
+                ..
+            } => Some(f),
+            _ => None,
+        }
+    }
+
+    /// Why the worker was stopped, once it was.
+    pub fn stopped(&self) -> Option<&StopWhy> {
+        match &self.state {
+            WorkerState::Stopped { why } => Some(why),
+            _ => None,
+        }
     }
 
     /// Whether a process is running.
     pub fn running(&self) -> bool {
-        self.live.is_some()
+        matches!(self.state, WorkerState::Live { .. })
     }
 
-    fn fail(&mut self, why: String) -> WorkerError {
-        let mut why = why;
-        if let Some(mut l) = self.live.take() {
-            why = l.because(why);
-            l.end();
+    /// The one writer of the state: EV moves it, and what it means for the call that raised it comes back.
+    ///
+    /// - `Ready` makes a process live (from `Idle` only); `Refused` is final (`Dead`).
+    /// - `Failed` ends the process when there is one, counts a strike, and is `Dead { CrashLoop }` at [`MAX_FAILURES`]
+    ///   strikes in a row, else `Idle { Failed }`. The error is this file's, or the pack's once dead.
+    /// - `Answered` ends the run of strikes. A worker answers only while live.
+    /// - `Stop` ends the process and is final, except that `Dead` keeps its reason (what the doctor prints).
+    ///
+    /// Plain: nothing here waits, reads or writes a pipe.
+    fn transition(&mut self, ev: Event) -> Step {
+        let was = std::mem::replace(
+            &mut self.state,
+            WorkerState::Idle {
+                strikes: 0,
+                why: IdleWhy::NotStarted,
+            },
+        );
+        let (next, step) = match (was, ev) {
+            (WorkerState::Idle { strikes, .. }, Event::Ready(live)) => {
+                (WorkerState::Live { live, strikes }, Step::Moved)
+            }
+            (WorkerState::Idle { .. }, Event::Refused(e)) => (
+                WorkerState::Dead {
+                    why: DeadWhy::Launcher(e.clone()),
+                },
+                Step::Error(WorkerError::Dead(e)),
+            ),
+            (WorkerState::Live { mut live, strikes }, Event::Failed(mut f)) => {
+                if f.said.is_empty() {
+                    f.said = live.said();
+                }
+                live.end();
+                Self::strike(strikes, f)
+            }
+            (WorkerState::Idle { strikes, .. }, Event::Failed(f)) => Self::strike(strikes, f),
+            (WorkerState::Live { live, .. }, Event::Answered) => {
+                (WorkerState::Live { live, strikes: 0 }, Step::Moved)
+            }
+            (WorkerState::Live { mut live, .. }, Event::Stop(why)) => {
+                live.end();
+                (WorkerState::Stopped { why }, Step::Moved)
+            }
+            (WorkerState::Idle { .. }, Event::Stop(why)) => {
+                (WorkerState::Stopped { why }, Step::Moved)
+            }
+            // a worker that is final stays so: the pack's reason, or the stop, stands
+            (done @ (WorkerState::Dead { .. } | WorkerState::Stopped { .. }), _) => {
+                (done, Step::Moved)
+            }
+            // an event the state cannot take (a `Ready` while live, an answer while idle) changes nothing
+            (other, _) => (other, Step::Moved),
+        };
+        self.state = next;
+        step
+    }
+
+    /// A failed run F after STRIKES before it: the next state and the error of the call.
+    fn strike(strikes: usize, f: Failure) -> (WorkerState, Step) {
+        let strikes = strikes + 1;
+        if strikes >= MAX_FAILURES {
+            let why = DeadWhy::CrashLoop { last: f };
+            let e = WorkerError::Dead(why.to_string());
+            return (WorkerState::Dead { why }, Step::Error(e));
         }
-        let now = stund::Instant::now();
-        self.failures.push_back(now);
-        while self
-            .failures
-            .front()
-            .is_some_and(|t| now.duration_since(*t) > WINDOW)
-        {
-            self.failures.pop_front();
+        let e = WorkerError::File(f.to_string());
+        (
+            WorkerState::Idle {
+                strikes,
+                why: IdleWhy::Failed(f),
+            },
+            Step::Error(e),
+        )
+    }
+
+    /// The error of a failed run: this file's, or the pack's when it was the last strike.
+    fn fail(&mut self, f: Failure) -> WorkerError {
+        match self.transition(Event::Failed(f)) {
+            Step::Error(e) => e,
+            Step::Moved => unreachable!("a failure always has an error"),
         }
-        if self.failures.len() >= MAX_FAILURES {
-            let why = format!(
-                "the worker failed {MAX_FAILURES} times in {} minutes (last: {why})",
-                WINDOW.as_secs() / 60
-            );
-            self.dead = Some(why.clone());
-            return WorkerError::Dead(why);
+    }
+
+    /// The error of a call on a worker that is final.
+    fn final_error(&self) -> Option<WorkerError> {
+        match &self.state {
+            WorkerState::Dead { why } => Some(WorkerError::Dead(why.to_string())),
+            WorkerState::Stopped { .. } => {
+                Some(WorkerError::Dead("the worker was stopped".to_owned()))
+            }
+            _ => None,
         }
-        WorkerError::File(why)
+    }
+
+    fn live(&mut self) -> &mut Live {
+        match &mut self.state {
+            WorkerState::Live { live, .. } => live,
+            _ => unreachable!("a request runs on a live worker"),
+        }
     }
 
     fn ensure(&mut self) -> Result<(), WorkerError> {
-        if let Some(d) = &self.dead {
-            return Err(WorkerError::Dead(d.clone()));
+        if let Some(e) = self.final_error() {
+            return Err(e);
         }
-        if self.live.is_some() {
+        if self.running() {
             return Ok(());
         }
         let started = match self.launch.start(&self.spec) {
             Ok(s) => s,
             // a launcher that cannot start (the reduced tier, no sandbox) is final: nothing here runs unconfined
             Err(e) => {
-                self.dead = Some(e.clone());
-                return Err(WorkerError::Dead(e));
+                return match self.transition(Event::Refused(e)) {
+                    Step::Error(e) => Err(e),
+                    Step::Moved => unreachable!("a refusal always has an error"),
+                };
             }
         };
         let (tx, rx) = mpsc::sync_channel(1);
@@ -751,7 +998,7 @@ impl Worker {
             }
         })
         .map_err(|e| WorkerError::File(e.to_string()))?;
-        let mut live = Live {
+        let live = Live {
             to_worker,
             written,
             replies: rx,
@@ -760,41 +1007,36 @@ impl Worker {
         };
         let init = serde_json::to_vec(&self.init).map_err(|e| WorkerError::File(e.to_string()))?;
         if let Err(e) = live.send(init, self.start_deadline) {
-            let why = live.because(e);
-            live.end();
-            return Err(self.fail(why));
+            return Err(self.abandon(live, FailWhy::Input(e)));
         }
         match live.replies.recv_timeout(self.start_deadline) {
             Ok(Ok(b)) => match serde_json::from_slice::<Reply>(&b) {
-                Ok(Reply::Ready { .. }) => {
-                    self.live = Some(live);
-                    Ok(())
-                }
-                Ok(other) => {
-                    let why = live.because(format!("the worker's first word was {other:?}"));
-                    live.end();
-                    Err(self.fail(why))
-                }
-                Err(e) => {
-                    let why = live.because(format!("the worker's first word did not read: {e}"));
-                    live.end();
-                    Err(self.fail(why))
-                }
+                Ok(Reply::Ready { .. }) => match self.transition(Event::Ready(live)) {
+                    Step::Moved => Ok(()),
+                    Step::Error(e) => Err(e),
+                },
+                Ok(other) => Err(self.abandon(
+                    live,
+                    FailWhy::StartWord(format!("the worker's first word was {other:?}")),
+                )),
+                Err(e) => Err(self.abandon(
+                    live,
+                    FailWhy::StartWord(format!("the worker's first word did not read: {e}")),
+                )),
             },
-            Ok(Err(e)) => {
-                let why = live.because(format!("the worker did not start: {e}"));
-                live.end();
-                Err(self.fail(why))
-            }
+            Ok(Err(e)) => Err(self.abandon(live, FailWhy::StartFrame(e))),
             Err(_) => {
-                let why = live.because(format!(
-                    "the worker did not start within {} s",
-                    self.start_deadline.as_secs()
-                ));
-                live.end();
-                Err(self.fail(why))
+                let secs = self.start_deadline.as_secs();
+                Err(self.abandon(live, FailWhy::StartTimeout { secs }))
             }
         }
+    }
+
+    /// A process that never became the state's (it failed before `Ready`): ended, and the run counted.
+    fn abandon(&mut self, mut live: Live, why: FailWhy) -> WorkerError {
+        let f = live.failure(why);
+        live.end();
+        self.fail(f)
     }
 
     /// One request and its answer: the worker started if need be, nothing sent while it has said something unasked, the
@@ -804,40 +1046,51 @@ impl Worker {
         let id = self.next_id;
         self.next_id += 1;
         let body = serde_json::to_vec(&make(id)).map_err(|e| WorkerError::File(e.to_string()))?;
-        let live = self.live.as_mut().expect("ensure started it");
+        let (request_deadline, live) = (self.request_deadline, self.live());
         // a frame nobody asked for, from a worker that wrote while idle: it is not served
         if live.unsolicited() {
-            return Err(self.fail("the worker wrote a frame nobody asked for".into()));
+            return Err(self.fail_with(FailWhy::Unasked));
         }
-        if let Err(e) = live.send(body, self.request_deadline) {
-            return Err(self.fail(e));
+        if let Err(e) = live.send(body, request_deadline) {
+            return Err(self.fail_with(FailWhy::Input(e)));
         }
-        let live = self.live.as_mut().expect("still running");
-        let got = match live.replies.recv_timeout(self.request_deadline) {
-            Ok(Ok(b)) => serde_json::from_slice::<Reply>(&b)
-                .map_err(|e| self.fail(format!("an answer that does not read: {e}")))?,
-            Ok(Err(e)) => return Err(self.fail(format!("the worker's stream: {e}"))),
+        let got = match self.live().replies.recv_timeout(request_deadline) {
+            Ok(Ok(b)) => match serde_json::from_slice::<Reply>(&b) {
+                Ok(r) => r,
+                Err(e) => return Err(self.fail_with(FailWhy::Unreadable(e.to_string()))),
+            },
+            Ok(Err(e)) => return Err(self.fail_with(FailWhy::Frame(e))),
             Err(_) => {
-                return Err(self.fail(format!(
-                    "no answer within {} s: the worker was killed",
-                    self.request_deadline.as_secs()
-                )));
+                let secs = request_deadline.as_secs();
+                return Err(self.fail_with(FailWhy::RequestTimeout { secs }));
             }
         };
         match got {
             // this file failed, the worker is fine
-            Reply::Failed { id: g, error } if g == id => Err(WorkerError::File(error)),
-            Reply::BadPattern { id: g, error } if g == id => Err(WorkerError::Pattern(error)),
+            Reply::Failed { id: g, error } if g == id => {
+                self.transition(Event::Answered);
+                Err(WorkerError::File(error))
+            }
+            Reply::BadPattern { id: g, error } if g == id => {
+                self.transition(Event::Answered);
+                Err(WorkerError::Pattern(error))
+            }
             r if r.id() == Some(id) => {
+                self.transition(Event::Answered);
                 // one answer for one request: more is a worker that is not doing what it was asked
-                if self.live.as_ref().is_some_and(Live::unsolicited) {
+                if self.live().unsolicited() {
                     // recorded as a failure (the worker is ended); this answer is still the one asked for
-                    drop(self.fail("the worker wrote more than one answer".into()));
+                    drop(self.fail_with(FailWhy::Extra));
                 }
                 Ok(r)
             }
-            other => Err(self.fail(format!("an answer out of turn: {other:?}"))),
+            other => Err(self.fail_with(FailWhy::OutOfTurn(format!("{other:?}")))),
         }
+    }
+
+    /// A failed run of the live process, WHY said by it.
+    fn fail_with(&mut self, why: FailWhy) -> WorkerError {
+        self.fail(Failure::of(why))
     }
 
     /// TEXT of PATH chunked by the pack's grammar in the worker.
@@ -863,10 +1116,11 @@ impl Worker {
                 refs,
                 ..
             } => {
-                check(text, &chunks, &symbols, &refs).map_err(|e| self.fail(e))?;
+                check(text, &chunks, &symbols, &refs)
+                    .map_err(|e| self.fail_with(FailWhy::Refused(e)))?;
                 Ok((chunks, symbols, refs))
             }
-            other => Err(self.fail(format!("an answer of the wrong kind: {other:?}"))),
+            other => Err(self.wrong_kind(&other)),
         }
     }
 
@@ -884,10 +1138,10 @@ impl Worker {
         })?;
         match r {
             Reply::Found { matches, .. } => {
-                check_matches(text, &matches).map_err(|e| self.fail(e))?;
+                check_matches(text, &matches).map_err(|e| self.fail_with(FailWhy::Refused(e)))?;
                 Ok(matches)
             }
-            other => Err(self.fail(format!("an answer of the wrong kind: {other:?}"))),
+            other => Err(self.wrong_kind(&other)),
         }
     }
 
@@ -906,11 +1160,13 @@ impl Worker {
                         || f.last >= lines
                         || usize::from(f.kind) >= super::folds::KINDS.len()
                 }) {
-                    return Err(self.fail(format!("a fold range outside the text: {f:?}")));
+                    return Err(self.fail_with(FailWhy::Refused(format!(
+                        "a fold range outside the text: {f:?}"
+                    ))));
                 }
                 Ok(folds)
             }
-            other => Err(self.fail(format!("an answer of the wrong kind: {other:?}"))),
+            other => Err(self.wrong_kind(&other)),
         }
     }
 
@@ -928,24 +1184,27 @@ impl Worker {
         })?;
         match r {
             Reply::Scanned { found, .. } => {
-                check_names(text, &found).map_err(|e| self.fail(e))?;
+                check_names(text, &found).map_err(|e| self.fail_with(FailWhy::Refused(e)))?;
                 Ok(found)
             }
-            other => Err(self.fail(format!("an answer of the wrong kind: {other:?}"))),
+            other => Err(self.wrong_kind(&other)),
         }
     }
 
-    /// Ends the process (the hub is going away, or the pack was removed).
+    /// A reply of the wrong kind for its request.
+    fn wrong_kind(&mut self, other: &Reply) -> WorkerError {
+        self.fail_with(FailWhy::WrongKind(format!("{other:?}")))
+    }
+
+    /// Ends the process, for good (the hub is going away, or the pack was removed).
     pub fn stop(&mut self) {
-        if let Some(mut l) = self.live.take() {
-            l.end();
-        }
+        self.transition(Event::Stop(StopWhy::Asked));
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.stop();
+        self.transition(Event::Stop(StopWhy::Dropped));
     }
 }
 
@@ -1081,7 +1340,9 @@ pub struct Fetched {
     pub extensions: Vec<String>,
 }
 
-struct Entry {
+/// A fetched pack of a [`super::ParserSet`]: its extensions, what its results depend on, and its worker (started on first
+/// use). The set holds it; its worker ends when the set drops.
+pub struct FetchedPack {
     pack: String,
     extensions: Vec<String>,
     /// What the pack's results depend on: its library's hash, extensions and queries.
@@ -1089,112 +1350,79 @@ struct Entry {
     worker: Mutex<Worker>,
 }
 
-static PACKS: Mutex<Vec<Arc<Entry>>> = Mutex::new(Vec::new());
+impl FetchedPack {
+    /// The pack F, its worker started by LAUNCH on first use.
+    pub fn new(f: Fetched, launch: Arc<dyn Launch>) -> FetchedPack {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for part in [
+            f.spec.pack.as_str(),
+            f.spec.sha256.as_str(),
+            &f.extensions.join(","),
+            &f.init.chunks_scm,
+            f.init.tags_scm.as_deref().unwrap_or(""),
+            &serde_json::to_string(&f.init.docs).unwrap_or_default(),
+        ] {
+            h.update(part.as_bytes());
+            h.update([0]);
+        }
+        let digest = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        FetchedPack {
+            pack: f.spec.pack.clone(),
+            extensions: f.extensions,
+            digest,
+            worker: Mutex::new(Worker::new(f.spec, f.init, launch)),
+        }
+    }
 
-/// The fetched packs the hub chunks (replacing the earlier set, whose workers end), each started on first use by LAUNCH.
-pub fn install(packs: Vec<Fetched>, launch: Arc<dyn Launch>) {
-    let entries: Vec<Arc<Entry>> = packs
-        .into_iter()
-        .map(|f| {
-            use sha2::{Digest, Sha256};
-            let mut h = Sha256::new();
-            for part in [
-                f.spec.pack.as_str(),
-                f.spec.sha256.as_str(),
-                &f.extensions.join(","),
-                &f.init.chunks_scm,
-                f.init.tags_scm.as_deref().unwrap_or(""),
-                &serde_json::to_string(&f.init.docs).unwrap_or_default(),
-            ] {
-                h.update(part.as_bytes());
-                h.update([0]);
-            }
-            let digest = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            Arc::new(Entry {
-                pack: f.spec.pack.clone(),
-                extensions: f.extensions,
-                digest,
-                worker: Mutex::new(Worker::new(f.spec, f.init, launch.clone())),
-            })
-        })
-        .collect();
-    let old = std::mem::replace(&mut *saman::lock(&PACKS), entries);
-    drop(old);
-}
+    pub fn pack(&self) -> &str {
+        &self.pack
+    }
 
-/// A string that changes when the set of fetched packs, or any pack's library or queries, does: part of the language
-/// stamp, so the index parses a project's files again when a pack is installed, updated or removed.
-pub fn stamp_part() -> String {
-    saman::lock(&PACKS)
-        .iter()
-        .map(|e| format!("{}={}", e.pack, e.digest))
-        .collect::<Vec<_>>()
-        .join(";")
-}
+    /// What the pack's results depend on.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
 
-/// The fetched pack whose files have PATH's extension.
-pub fn claims(path: &str) -> Option<String> {
-    let ext = path.rsplit('/').next()?.rsplit_once('.')?.1;
-    saman::lock(&PACKS)
-        .iter()
-        .find(|e| e.extensions.iter().any(|x| x == ext))
-        .map(|e| e.pack.clone())
-}
+    /// Whether the pack's files have the extension EXT (no dot).
+    pub fn has_extension(&self, ext: &str) -> bool {
+        self.extensions.iter().any(|x| x == ext)
+    }
 
-/// PATH's file chunked by PACK's worker; none when the pack reads as text or the file did not chunk (the reason is
-/// returned for the log: `Err`).
-pub fn chunk(
-    pack: &str,
-    path: &str,
-    generated: bool,
-    text: &str,
-    budget: usize,
-) -> Result<Chunked, WorkerError> {
-    let entry = entry(pack)?;
-    let mut w = saman::lock(&entry.worker);
-    w.chunk(path, generated, text, budget)
-}
+    /// PATH's file chunked by the pack's worker; the reason when the pack reads as text or the file did not chunk.
+    pub fn chunk(
+        &self,
+        path: &str,
+        generated: bool,
+        text: &str,
+        budget: usize,
+    ) -> Result<Chunked, WorkerError> {
+        saman::lock(&self.worker).chunk(path, generated, text, budget)
+    }
 
-/// The matches of the structural PATTERN in TEXT by PACK's worker.
-pub fn find(
-    pack: &str,
-    pattern: &str,
-    text: &str,
-) -> Result<Vec<crate::structural::Match>, WorkerError> {
-    saman::lock(&entry(pack)?.worker).find(pattern, text)
-}
+    /// The matches of the structural PATTERN in TEXT by the pack's worker.
+    pub fn find(
+        &self,
+        pattern: &str,
+        text: &str,
+    ) -> Result<Vec<crate::structural::Match>, WorkerError> {
+        saman::lock(&self.worker).find(pattern, text)
+    }
 
-/// The fold ranges of TEXT by PACK's worker.
-pub fn folds(pack: &str, text: &str) -> Result<Vec<super::folds::Fold>, WorkerError> {
-    saman::lock(&entry(pack)?.worker).folds(text)
-}
+    /// The fold ranges of TEXT by the pack's worker.
+    pub fn folds(&self, text: &str) -> Result<Vec<super::folds::Fold>, WorkerError> {
+        saman::lock(&self.worker).folds(text)
+    }
 
-/// The names inline values show for a stop at ROW (from 0) of TEXT, by PACK's worker.
-pub fn scan(
-    pack: &str,
-    text: &str,
-    row: usize,
-) -> Result<Vec<(usize, usize, String)>, WorkerError> {
-    saman::lock(&entry(pack)?.worker).scan(text, row)
-}
+    /// The names inline values show for a stop at ROW (from 0) of TEXT, by the pack's worker.
+    pub fn scan(&self, text: &str, row: usize) -> Result<Vec<(usize, usize, String)>, WorkerError> {
+        saman::lock(&self.worker).scan(text, row)
+    }
 
-fn entry(pack: &str) -> Result<Arc<Entry>, WorkerError> {
-    saman::lock(&PACKS)
-        .iter()
-        .find(|e| e.pack == pack)
-        .cloned()
-        .ok_or_else(|| WorkerError::Dead(format!("pack {pack} is not installed")))
-}
-
-/// (pack, reason) of each fetched pack that reads as text now: what the doctor prints.
-pub fn dead() -> Vec<(String, String)> {
-    saman::lock(&PACKS)
-        .iter()
-        .filter_map(|e| {
-            let w = saman::lock(&e.worker);
-            w.dead().map(|d| (e.pack.clone(), d.to_owned()))
-        })
-        .collect()
+    /// Why the pack reads as text now, when it does: what the doctor prints.
+    pub fn dead(&self) -> Option<String> {
+        saman::lock(&self.worker).dead()
+    }
 }
 
 #[cfg(test)]
@@ -1534,6 +1762,35 @@ mod tests {
             "{e:?}"
         );
         assert_eq!(kills.load(Ordering::SeqCst), 1);
+    }
+
+    /// D3 of the Hrafn state design: consecutive failures, no clock. An answer between two failures ends the run, and
+    /// any number of runs of fewer than [`MAX_FAILURES`] never makes the pack text.
+    #[test]
+    fn strikes_count_failures_in_a_row_and_an_answer_ends_the_run() {
+        let (mut w, _, _) = worker_with(|r, wr| {
+            if ready(r, wr) {
+                while read_frame(r, MAX_FRAME).ok().flatten().is_some() {}
+            }
+        });
+        let strike = |w: &mut Worker| {
+            w.ensure().expect("a worker that says ready starts");
+            w.fail_with(FailWhy::Unasked)
+        };
+        for _ in 0..50 {
+            for _ in 0..MAX_FAILURES - 1 {
+                assert!(matches!(strike(&mut w), WorkerError::File(_)));
+            }
+            w.ensure().expect("starts");
+            w.transition(Event::Answered);
+        }
+        for _ in 0..MAX_FAILURES - 1 {
+            assert!(matches!(strike(&mut w), WorkerError::File(_)));
+        }
+        assert!(
+            matches!(strike(&mut w), WorkerError::Dead(_)),
+            "the last failure of a run is the one the pack takes"
+        );
     }
 
     #[test]
@@ -1926,5 +2183,244 @@ mod tests {
         });
         assert!(w.find("x", "text").is_err());
         assert_eq!(kills.load(Ordering::SeqCst), 1);
+    }
+
+    // ---- the state: random runs of requests, stops and restarts against a model ----
+
+    /// How one start of the stub worker behaves.
+    #[derive(Clone, Copy, Debug)]
+    enum Mode {
+        /// Says ready and answers every request, rightly.
+        Good,
+        /// Reads its init and ends: no ready.
+        NoReady,
+        /// Says ready, then answers its first request with a frame that is not JSON.
+        Garbage,
+        /// Says ready, reads its first request and ends.
+        Eof,
+        /// The launcher refuses to start it.
+        Refuse,
+    }
+
+    /// A launcher that takes the next [`Mode`] of its queue at each start (`Good` when it is empty).
+    struct Modes {
+        next: Arc<Mutex<std::collections::VecDeque<Mode>>>,
+        starts: Arc<AtomicUsize>,
+        kills: Arc<AtomicUsize>,
+    }
+
+    impl Launch for Modes {
+        fn start(&self, _: &WorkerSpec) -> Result<Started, String> {
+            let mode = saman::lock(&self.next).pop_front().unwrap_or(Mode::Good);
+            if matches!(mode, Mode::Refuse) {
+                return Err("the sandbox is on its reduced tier".into());
+            }
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            let (req_r, req_w) = io::pipe().map_err(|e| e.to_string())?;
+            let (rep_r, rep_w) = io::pipe().map_err(|e| e.to_string())?;
+            saman::spawn_thread("hrafn-parse-script", move || {
+                let (mut r, mut w) = (req_r, rep_w);
+                match mode {
+                    Mode::NoReady | Mode::Refuse => drop(read_frame(&mut r, MAX_FRAME)),
+                    Mode::Eof => {
+                        if ready(&mut r, &mut w) {
+                            drop(read_frame(&mut r, MAX_FRAME));
+                        }
+                    }
+                    Mode::Garbage => {
+                        if ready(&mut r, &mut w) && id_of(&mut r).is_some() {
+                            drop(write_frame(&mut w, b"not json at all"));
+                        }
+                    }
+                    Mode::Good => {
+                        if !ready(&mut r, &mut w) {
+                            return;
+                        }
+                        while let Some(body) = read_frame(&mut r, MAX_FRAME).ok().flatten() {
+                            let Ok(req) = serde_json::from_slice::<Request>(&body) else {
+                                return;
+                            };
+                            let reply = match req {
+                                Request::Chunk { id, .. } => empty_chunked(id),
+                                Request::Find { id, .. } => Reply::Found {
+                                    id,
+                                    matches: vec![],
+                                },
+                                Request::Folds { id, .. } => Reply::Folded { id, folds: vec![] },
+                                Request::Scan { id, .. } => Reply::Scanned { id, found: vec![] },
+                            };
+                            if send(&mut w, &reply).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+            let kills = self.kills.clone();
+            Ok(Started {
+                stdin: Box::new(req_w),
+                stdout: Box::new(rep_r),
+                kill: Box::new(move || {
+                    kills.fetch_add(1, Ordering::SeqCst);
+                }),
+                stderr: Box::new(String::new),
+            })
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Chunk,
+        Find,
+        Folds,
+        Scan,
+        Stop,
+        /// The hub restarts: a new worker for the same pack.
+        Restart,
+    }
+
+    /// The state as the property reads it: the model's own alphabet.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Seen {
+        Idle(usize),
+        Live,
+        Dead,
+        Stopped,
+    }
+
+    fn seen(w: &Worker) -> Seen {
+        match &w.state {
+            WorkerState::Idle { strikes, why } => {
+                // an idle worker has a reason: not started yet, or the failure that ended its last run
+                assert_eq!(*strikes == 0, matches!(why, IdleWhy::NotStarted), "{why:?}");
+                assert_eq!(w.last_failure().is_some(), *strikes > 0);
+                Seen::Idle(*strikes)
+            }
+            WorkerState::Live { .. } => Seen::Live,
+            WorkerState::Dead { why } => {
+                assert!(!why.to_string().is_empty());
+                Seen::Dead
+            }
+            WorkerState::Stopped { .. } => {
+                assert!(w.stopped().is_some());
+                Seen::Stopped
+            }
+        }
+    }
+
+    fn modes() -> impl proptest::strategy::Strategy<Value = Mode> {
+        use proptest::prelude::*;
+        prop_oneof![
+            4 => Just(Mode::Good),
+            2 => Just(Mode::NoReady),
+            2 => Just(Mode::Garbage),
+            2 => Just(Mode::Eof),
+            1 => Just(Mode::Refuse),
+        ]
+    }
+
+    fn ops() -> impl proptest::strategy::Strategy<Value = Op> {
+        use proptest::prelude::*;
+        prop_oneof![
+            3 => Just(Op::Chunk),
+            1 => Just(Op::Find),
+            1 => Just(Op::Folds),
+            1 => Just(Op::Scan),
+            1 => Just(Op::Stop),
+            1 => Just(Op::Restart),
+        ]
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+        /// Random starts (good, silent, garbled, ended, refused) and random requests, stops and restarts against a model of
+        /// the one state: failures in a row reach `Dead`, an answer ends the run, a stop is final, a restart is a fresh
+        /// `Idle`, every process started is ended, and a call on a final worker starts nothing.
+        #[test]
+        fn worker_state_property(
+            starts_as in proptest::collection::vec(modes(), 0..14),
+            ops in proptest::collection::vec(ops(), 1..30),
+        ) {
+            let (starts, kills) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let queue = Arc::new(Mutex::new(starts_as.iter().copied().collect::<std::collections::VecDeque<_>>()));
+            let mut model_queue: std::collections::VecDeque<Mode> = starts_as.into_iter().collect();
+            let make = || {
+                let spec = WorkerSpec {
+                    pack: "fixture".into(),
+                    lib: "/nowhere.so".into(),
+                    grammar: "fixture".into(),
+                    sha256: "0".repeat(64),
+                };
+                let launch = Arc::new(Modes {
+                    next: queue.clone(),
+                    starts: starts.clone(),
+                    kills: kills.clone(),
+                });
+                Worker::new(spec, Init::default(), launch)
+            };
+            let mut w = make();
+            let mut model = Seen::Idle(0);
+            proptest::prop_assert_eq!(seen(&w), model);
+            for op in ops {
+                let before = starts.load(Ordering::SeqCst);
+                match op {
+                    Op::Stop => {
+                        w.stop();
+                        model = if model == Seen::Dead { Seen::Dead } else { Seen::Stopped };
+                    }
+                    Op::Restart => {
+                        drop(std::mem::replace(&mut w, make()));
+                        proptest::prop_assert_eq!(
+                            kills.load(Ordering::SeqCst),
+                            starts.load(Ordering::SeqCst),
+                            "a worker that is dropped has ended its process"
+                        );
+                        model = Seen::Idle(0);
+                    }
+                    request => {
+                        let got = match request {
+                            Op::Chunk => w.chunk("a.x", false, "t", 100).map(drop),
+                            Op::Find => w.find("p", "t").map(drop),
+                            Op::Folds => w.folds("t").map(drop),
+                            _ => w.scan("t", 0).map(drop),
+                        };
+                        match model {
+                            Seen::Dead | Seen::Stopped => {
+                                proptest::prop_assert!(matches!(got, Err(WorkerError::Dead(_))), "{got:?}");
+                                proptest::prop_assert_eq!(starts.load(Ordering::SeqCst), before, "a final worker starts nothing");
+                            }
+                            Seen::Live => proptest::prop_assert_eq!(got, Ok(())),
+                            Seen::Idle(strikes) => match model_queue.pop_front().unwrap_or(Mode::Good) {
+                                Mode::Good => {
+                                    proptest::prop_assert_eq!(got, Ok(()));
+                                    model = Seen::Live;
+                                }
+                                Mode::Refuse => {
+                                    proptest::prop_assert!(matches!(got, Err(WorkerError::Dead(_))), "{got:?}");
+                                    model = Seen::Dead;
+                                }
+                                _ if strikes + 1 >= MAX_FAILURES => {
+                                    proptest::prop_assert!(matches!(got, Err(WorkerError::Dead(_))), "{got:?}");
+                                    model = Seen::Dead;
+                                }
+                                _ => {
+                                    proptest::prop_assert!(matches!(got, Err(WorkerError::File(_))), "{got:?}");
+                                    model = Seen::Idle(strikes + 1);
+                                }
+                            },
+                        }
+                    }
+                }
+                proptest::prop_assert_eq!(seen(&w), model, "after {:?}", op);
+            }
+            drop(w);
+            proptest::prop_assert_eq!(
+                kills.load(Ordering::SeqCst),
+                starts.load(Ordering::SeqCst),
+                "every process started is ended"
+            );
+        }
     }
 }

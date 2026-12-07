@@ -10,8 +10,9 @@
 //! writes any; an agent only under an active `options` grant whose `who` is its project, profile or session, whose
 //! `what` covers the id's scope (`options:global`, or `options:project` for its own project's private and shared
 //! ids), whose `names` match, and never a name of [`deny`]; the tracker scan (`graph/put-parsed`, unified-settings
-//! Task 24) only the shared ids of the repository's own project, made parsed ([`scan_may_write`]). Every other class
-//! (ext, the hub, imports) is refused.
+//! Task 24) only the shared ids of the repository's own project, made parsed ([`scan_may_write`]); an outside agent
+//! (class ext) as an agent, but only under the "Allow once" grant of the card that asked for exactly that change
+//! (work tracking §5.11). Every other class (the hub, imports) is refused.
 
 use std::fmt;
 
@@ -44,11 +45,11 @@ const MAX_ID: usize = 1024;
 /// Which file an option lives in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// `settings.el`.
+    /// `settings.toml`.
     Global,
     /// The private workspace file of `<project>`.
     Private(String),
-    /// The shared `.drgnx/settings.el` of `<project>`.
+    /// The shared `.drgnx/settings.toml` of `<project>`.
     Shared(String),
 }
 
@@ -197,60 +198,79 @@ pub fn parse_id(id: &str) -> Result<OptionId, BadId> {
 /// The name half of the settings deny-list (design §13, call 9): the lists of `test/fixtures/settings-deny.json`
 /// (the test `deny_table` keeps them equal). The editor adds what only Lisp knows.
 pub mod deny {
-    /// drgnx's security settings and Emacs's, by name (and the dir-locals pseudo-variables `eval` and `mode`).
+    /// The runtime settings a repository's file never sets (`hattr::trust`, the `Deny` ones: an agent's
+    /// `settings_change` may not set what a repository may not), by name, sorted.
     pub const NAMES: &[&str] = &[
-        "custom-file",
-        "drgnx-agents-allow-unsandboxed",
-        "drgnx-agents-default",
-        "drgnx-agents-mcp",
-        "drgnx-agents-openrouter",
-        "drgnx-agents-profiles",
-        "drgnx-agents-routes",
-        "drgnx-agents-start-env-names",
-        "drgnx-ai-providers",
-        "drgnx-ai-roles",
-        "drgnx-extensions-check-updates",
-        "drgnx-extensions-recommended",
-        "drgnx-extensions-review",
-        "drgnx-keys-bind",
-        "drgnx-keys-layers",
-        "drgnx-keys-mac-option",
-        "drgnx-keys-pending-layers",
-        "drgnx-keys-tty-fallback",
-        "drgnx-keys-unbind",
-        "drgnx-look-theme",
-        "drgnx-modules-disabled",
-        "drgnx-modules-enabled",
-        "drgnx-modules-external",
-        "drgnx-modules-flags",
-        "drgnx-packages-off",
-        "drgnx-sandbox-memory-max",
-        "drgnx-sandbox-proxy-pinned-addresses",
-        "drgnx-sandbox-secret-files",
-        "drgnx-tty-mac-app-dirs",
-        "drgnx-user-lisp-files",
-        "enable-local-eval",
-        "enable-local-variables",
-        "eval",
-        "exec-directory",
-        "exec-path",
-        "explicit-shell-file-name",
-        "ignored-local-variables",
-        "invocation-directory",
-        "invocation-name",
-        "load-path",
-        "mode",
-        "nil",
-        "package-archives",
-        "process-environment",
-        "shell-command-switch",
-        "shell-file-name",
-        "t",
-        "trusted-content",
+        "agents.after-exit",
+        "agents.allow-unsandboxed",
+        "agents.browser-deny-hosts",
+        "agents.browser-local-ports",
+        "agents.browser-memory-high",
+        "agents.browser-program",
+        "agents.check-command",
+        "agents.container-images",
+        "agents.default",
+        "agents.history",
+        "agents.history-providers",
+        "agents.hook-generators",
+        "agents.hook-rules",
+        "agents.hook-rules-off",
+        "agents.hook-search",
+        "agents.hook-stop-decisions",
+        "agents.job-cpus",
+        "agents.job-memory",
+        "agents.local-builds",
+        "agents.matrix",
+        "agents.mcp",
+        "agents.model-prices",
+        "agents.net-hosts",
+        "agents.no-progress-tokens",
+        "agents.openrouter",
+        "agents.plugins",
+        "agents.profiles",
+        "agents.relaunch-limit",
+        "agents.remote-commands",
+        "agents.repeat-limit",
+        "agents.routes",
+        "agents.session-memory",
+        "agents.start-env-names",
+        "agents.trace-opens",
+        "ai.providers",
+        "ai.roles",
+        "jobs.wait-limit",
+        "recordings.root",
+        "runners.heavy",
+        "runners.image",
+        "runners.job-keys",
+        "runners.jobs-overlay",
+        "runners.mac-toolchains",
+        "runners.mac-tools",
+        "runners.origin-key",
+        "runners.project-visibility",
+        "runners.send",
+        "runners.shared-overlay",
+        "runners.weight",
+        "sandbox.proxy-pinned-addresses",
+        "search.battery-engine",
+        "search.battery-gpu",
+        "search.cache-cap",
+        "search.cpu-limit",
+        "search.engine.keep-warm",
+        "search.fresh-ms",
+        "search.gpu-busy",
+        "search.gpus",
+        "search.gpus-noticed",
+        "search.ignore-rules",
+        "search.memory-limit",
+        "search.model-mirror",
+        "search.no-gpu",
+        "search.rerank",
+        "search.vram-limit",
+        "work.only-user-closes",
     ];
 
-    /// Name prefixes of the same set; `:` is a keyword (`:eval`, `:mode`, `:dir`), never a variable.
-    pub const PREFIXES: &[&str] = &[":", "drgnx-trust-", "safe-local-variable-"];
+    /// Name prefixes of the same set; `:` is a keyword, never a variable.
+    pub const PREFIXES: &[&str] = &[":"];
 
     /// The characters no variable's name holds, as the editor refuses them (with whitespace and control characters).
     pub const CHARACTERS: &str = "()\";'`,#[]\\";
@@ -355,7 +375,8 @@ pub fn card_req(card: i64) -> String {
 }
 
 /// [`may_write`] for a tx with request key REQ: a grant bound to a card covers it only when REQ is [`card_req`] of
-/// that card.
+/// that card.  An outside agent (class `ext`, work tracking §5.11) is checked as an agent, but only a card's own
+/// "Allow once" grant covers its write: no other grant does, so each change of its asks the user on a card.
 fn may_write_keyed(
     conn: &Connection,
     caller: &Caller,
@@ -365,11 +386,13 @@ fn may_write_keyed(
 ) -> Result<(), WriteError> {
     let id = parse_id(target.id)
         .map_err(|e| WriteError::Refused(format!("not an option id ({e}): {}", target.id)))?;
-    match caller.class {
+    let outside = match caller.class {
         Class::User => return Ok(()),
-        Class::Agent => {}
-        Class::Ext | Class::System => return Err(refused(SETTINGS_ARE_THE_USERS)),
-    }
+        Class::Agent => false,
+        Class::Ext => true,
+        Class::System => return Err(refused(SETTINGS_ARE_THE_USERS)),
+    };
+    // the security settings first: refused outright, so no card ever asks for one
     if deny::is_denied(&id.var) {
         return Err(refused(DENIED));
     }
@@ -404,7 +427,10 @@ fn may_write_keyed(
             && g.who.matches(caller)
             && g.what == want
             && g.names_match(&id.var)
-            && g.card.is_none_or(|c| req == Some(card_req(c).as_str()))
+            && match g.card {
+                Some(c) => req == Some(card_req(c).as_str()),
+                None => !outside,
+            }
     });
     if granted {
         Ok(())
@@ -477,7 +503,7 @@ pub fn may_read(
 }
 
 /// Whether the tracker scan (`graph/put-parsed`) may write the option entity TARGET (the manager's ruling for
-/// unified-settings Task 24). A repository's `.drgnx/settings.el` describes the repository, never your global or
+/// unified-settings Task 24). A repository's `.drgnx/settings.toml` describes the repository, never your global or
 /// private settings, so: a well-formed shared id; a create makes it `parsed` (a write to a stored entity keeps its
 /// origin, since a shared setting's history holds your Settings changes and the repository's alike); and the entity
 /// is in the project the id names (no project for a `root-` folder). What the scan records applies nothing by

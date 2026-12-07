@@ -21,7 +21,7 @@ impl Hub for NoHub {
 }
 
 struct World {
-    rt: tokio::runtime::Runtime,
+    rt: saman::Executor,
     ctx: Arc<Ctx>,
     tools: Arc<[Box<dyn Tool<Ctx>>]>,
 }
@@ -33,14 +33,7 @@ fn world() -> &'static World {
         let dir = std::env::temp_dir().join(format!("drgnx-fuzz-mcp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("work.db");
-        let schema = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../test/fixtures/work-db-6.sql"
-        ));
-        urdr::Connection::open(&file)
-            .unwrap()
-            .execute_batch(schema)
-            .unwrap();
+        norn::schema::make_file(&file).unwrap();
         let coord = Arc::new(Coord::new(CoordDb::spawn(&file), Arc::new(NoHub)));
         let who = Identity::Session {
             agent: "s-0000000a".into(),
@@ -51,10 +44,7 @@ fn world() -> &'static World {
             home: dir,
         };
         World {
-            rt: tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
+            rt: saman::Executor::new(1).unwrap(),
             ctx: Arc::new((coord, who)),
             tools: tools().into(),
         }

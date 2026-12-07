@@ -55,24 +55,28 @@ fn sh(runner: &str, script: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` and `drgnx-key` as bundle `test`, and the quiet
-/// machine.
+/// A fresh runner root at ~/NAME on RUNNER: the shared bundle (`sleipnir`, `drgnx-key` and the static relay sidecar
+/// `serve` builds a job's proxy image from) as bundle `test`, and the quiet machine.
 fn root(runner: &str, name: &str) -> String {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    for b in ["sleipnir", "drgnx-key"] {
+    let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
+    let bundle = ["sleipnir", "drgnx-key", px.as_str()];
+    for b in bundle {
         assert!(
             PathBuf::from(&share).join(b).exists(),
             "fleet.sh test puts {b} in the share"
         );
     }
+    let from: Vec<String> = bundle.iter().map(|b| format!("/fleet/share/{b}")).collect();
     let home = sh(runner, "echo $HOME");
     let root = format!("{home}/{name}");
     sh(
         runner,
         &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir /fleet/share/drgnx-key \
-             {root}/bin/test/ && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
+            "rm -rf {root} && mkdir -p {root}/bin/test && cp {} {root}/bin/test/ && printf %s '{QUIET_MACHINE}' > \
+             {root}/test-machine.json",
+            from.join(" ")
         ),
     );
     root
@@ -250,6 +254,7 @@ fn queue_r1_with(
         exec_root: dir.join("exec"),
         local: LocalRunner::new(Admission::Fixed(1), dir),
         db: None,
+        store: dir.join("runtime.db"),
     });
     q.adopt("xbusy", Priority::P1, now());
     let (mut channels, child) = serve("r1", root, prefix, hub);
@@ -262,6 +267,7 @@ fn queue_r1_with(
             os: Default::default(),
             name: "r1".into(),
             trust,
+            arch: std::env::consts::ARCH.into(),
             accept: forseti::Accept::All,
             grace_s: 600,
             image: Some(img.into()),
@@ -304,11 +310,13 @@ fn job(id: &str, script: &str, keys: &[&str], image: &str) -> Submit {
         fresh: false,
         stop_on_red: false,
         project: "p".into(),
+        role: Default::default(),
         trust: JobTrust::PrivateKeys,
         keys: keys.clone(),
         local_only: false,
         writes: vec![],
         derived: Default::default(),
+        artifacts: vec![],
         os: Default::default(),
     };
     Submit {
@@ -360,9 +368,26 @@ fn hold(q: &Queue, pairs: &[(&str, &str)]) {
     );
 }
 
+/// Result R with what its attempt's folder on r1 says: the job's log (job-exec writes a setup refusal's reason there)
+/// and the job helper's log. For a row's failure message.
+fn with_runner_logs(r: &serde_json::Value) -> String {
+    let Some(log) = r["log"].as_str() else {
+        return r.to_string();
+    };
+    let dir = Path::new(log).parent().unwrap_or(Path::new("/"));
+    let said = sh(
+        "r1",
+        &format!(
+            "for f in {log} {}/helper.log; do echo \"== $f\"; cat \"$f\" 2>&1; done; true",
+            dir.display()
+        ),
+    );
+    format!("{r}\n{said}")
+}
+
 /// The hub's copy of job ID's log.
 fn hub_log(dir: &Path, id: &str) -> String {
-    ratatoskr::fsio::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
+    eitri::fs::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
 }
 
 /// The sha256 of V as `sha256sum` prints it.
@@ -397,7 +422,7 @@ mod keys {
             let script = "printf %s \"$FLEET_A\" | sha256sum; printf %s \"$FLEET_B\" | sha256sum";
             q.submit(job("xkeys", script, &["FLEET_A", "FLEET_B"], &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xkeys").await;
-            assert_eq!(r["verdict"], "Pass", "{r}");
+            assert_eq!(r["verdict"], "Pass", "{}", with_runner_logs(&r));
             let log = hub_log(dir.path(), "xkeys");
             assert!(
                 log.contains(&sha256(&a)) && log.contains(&sha256(&b)),
@@ -449,7 +474,7 @@ mod keys {
             let script = "echo \"raw=$FLEET_TOKEN.\"; printf %s \"$FLEET_TOKEN\" | base64 -w0; echo; echo end";
             q.submit(job("xredact", script, &["FLEET_TOKEN"], &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xredact").await;
-            assert_eq!(r["verdict"], "Pass", "{r}");
+            assert_eq!(r["verdict"], "Pass", "{}", with_runner_logs(&r));
             let log = hub_log(dir.path(), "xredact");
             assert!(log.ends_with("end\n"), "the whole log came back: {log}");
             assert!(!log.contains(&v), "the raw value: {log}");
@@ -521,7 +546,8 @@ mod keys {
             assert_eq!(
                 r["verdict"],
                 serde_json::json!({"Infra": forseti::classify::infra::KEY_NOT_DELIVERED}),
-                "{r}"
+                "{}",
+                with_runner_logs(&r)
             );
             let audit = q.keys().audit(Some("xnokey"), None);
             let count = |kind: AuditKind| audit.iter().filter(|x| x.kind == kind).count();
@@ -553,7 +579,14 @@ mod keys {
             hold(&q, &[("FLEET_TOKEN", &v)]);
             let script = "test -n \"$FLEET_TOKEN\" && echo parked; mkfifo /tmp/gate; read x < /tmp/gate; echo released";
             q.submit(job("xinsp", script, &["FLEET_TOKEN"], &img), now());
-            drive(&q, &mut events, &mut outcomes, "the job parks", |_, _| {
+            drive(&q, &mut events, &mut outcomes, "the job parks", |_, o| {
+                // a job that ended never parks: its result and the runner's logs say why
+                if let Some(r) = o.iter().find_map(|o| match o {
+                    Outcome::Done { id, result, .. } if id == "xinsp" => Some(result),
+                    _ => None,
+                }) {
+                    panic!("the job ended before it parked: {}", with_runner_logs(r));
+                }
                 hub_log(dir.path(), "xinsp")
                     .contains("parked\n")
                     .then_some(())

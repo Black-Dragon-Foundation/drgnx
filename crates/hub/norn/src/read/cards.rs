@@ -4,7 +4,14 @@ use crate::store::{CoordError, Tx};
 use serde::Serialize;
 use serde_json::Value;
 
-const COLS: &str = "id, job, task, kind, title, data, state, at, settled_at, choice, ref";
+/// The columns of a card row, as literal text, so a statement is `concat!`ed at compile time.
+macro_rules! cols {
+    () => {
+        "id, job, task, kind, title, data, state, at, settled_at, choice, ref"
+    };
+}
+
+const COLS: &str = cols!();
 
 /// One card row, typed.  `data` is the stored JSON; `reference` is an `ask` card's question event.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -44,16 +51,38 @@ macro_rules! row {
     };
 }
 
-/// `job`'s cards (only those in `state` when given), newest first.
+/// Whether card C waits on the user: open, or settled with a failed follow-up (`norn::lifecycle::card`).
+pub fn waits_on_the_user(c: &Card) -> bool {
+    match c.state.as_deref() {
+        Some("open") => true,
+        Some("settled") => {
+            c.data
+                .as_ref()
+                .and_then(|d| d["state"]["follow_up"].as_str())
+                == Some("failed")
+        }
+        _ => false,
+    }
+}
+
+/// `job`'s cards (only those in `state` when given; `open`: every card that waits on the user, a failed follow-up's
+/// too), newest first.
 pub fn cards(conn: &Tx, job: &str, state: Option<&str>) -> Result<Vec<Card>, CoordError> {
-    let mut st = conn.prepare(&format!(
-        "select {COLS} from card where job = ?1 order by id desc"
+    let mut st = conn.prepare(concat!(
+        "select ",
+        cols!(),
+        " from card where job = ?1 order by id desc"
     ))?;
     let rows = st.query_map([job], row!())?;
     let mut out = Vec::new();
     for c in rows {
         let c: Card = c?;
-        if state.is_none() || c.state.as_deref() == state {
+        let keep = match state {
+            None => true,
+            Some("open") => waits_on_the_user(&c),
+            Some(s) => c.state.as_deref() == Some(s),
+        };
+        if keep {
             out.push(c);
         }
     }
@@ -76,12 +105,11 @@ pub fn card(conn: &Tx, id: i64) -> Result<Option<Card>, CoordError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::DDL;
+    use crate::store::tests::legacy_db;
 
     #[test]
     fn cards_come_newest_first_filtered_by_state_with_their_data() {
-        let c = urdr::Connection::open_in_memory().unwrap();
-        c.execute_batch(DDL).unwrap();
+        let c = legacy_db();
         c.execute_batch(
             "insert into card (id, job, kind, title, data, state, at) values
                (1, 'j', 'ask', 'a', '{\"gate\":true}', 'open', 1), (2, 'j', 'rate', 'b', null, 'settled', 2),

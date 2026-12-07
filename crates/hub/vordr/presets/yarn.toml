@@ -1,0 +1,56 @@
+# yarn: a reused node_modules (a bind mount), only for the same lockfile hash.
+tools = ["node", "yarn"]
+
+[outputs.node_modules]
+path = "node_modules"
+point = { mount = true }
+mtime = false
+reuse = { lock = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"] }
+trim = { unread-days = 7 }
+
+[caches.yarn]
+kind = "packages"
+env = { YARN_CACHE_FOLDER = "{cache:yarn}" }
+
+[units]
+# the workspaces' package.json files, one unit a line: NAME DIR DEP… (the deps are the workspace packages it names)
+command = ["node", "-e", '''
+const fs = require("fs");
+const w = JSON.parse(fs.readFileSync("package.json")).workspaces || [];
+const dirs = [];
+for (const x of Array.isArray(w) ? w : w.packages || []) {
+  if (x.endsWith("/*")) {
+    const b = x.slice(0, -2);
+    for (const n of fs.readdirSync(b)) if (fs.existsSync(`${b}/${n}/package.json`)) dirs.push(`${b}/${n}`);
+  } else if (fs.existsSync(`${x}/package.json`)) dirs.push(x);
+}
+const pk = dirs.map((d) => [d, JSON.parse(fs.readFileSync(`${d}/package.json`))]);
+const names = pk.map(([, v]) => v.name);
+const tables = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+for (const [d, v] of pk) {
+  const deps = new Set(tables.flatMap((t) => Object.keys(v[t] || {})).filter((n) => names.includes(n) && n !== v.name));
+  console.log([v.name, d, ...deps].join(" "));
+}
+''']
+reader = "lines"
+dialect = "args:workspaces foreach --include {name}"
+name = "the workspace name"
+
+[results]
+parser = "junit"
+report = "junit.xml"
+unit = "workspace"
+
+# The packages a stage installs, offline (`deps = true`): `yarn install` fills yarn's cache folder (no package script
+# runs while the network is open); the stage installs again from it, offline.
+[fetch]
+shape = "cache"
+pins = ["yarn.lock", "**/package.json"]
+config = [".yarnrc", ".yarnrc.yml", ".npmrc"]
+hosts = ["registry.yarnpkg.com:443", "registry.npmjs.org:443"]
+steps = [["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]]
+fetch-env = { YARN_CACHE_FOLDER = "{out}" }
+use = { mode = "cow" }
+use-env = { YARN_CACHE_FOLDER = "{art}" }
+prepare = [["yarn", "install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]]
+pinned = "integrity"

@@ -3,16 +3,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
-use std::process::ExitStatus;
 use std::time::Duration;
 
-/// What a tool printed and how it ended: its stdout, and the tail of its stderr.
-#[derive(Debug)]
-pub struct Output {
-    pub status: ExitStatus,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-}
+/// What a tool printed and how it ended: draugr's, the one `Output`.
+pub use draugr::Output;
 
 /// The variables a tool is given from the runner's own environment: where to find programs and the user's session
 /// bus and runtime folder (`systemctl --user`, rootless podman), and the locale.
@@ -33,9 +27,17 @@ pub fn tool_env(env: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     tool_env_os(&set)
 }
 
-/// [`tool_env`] with values that are not text (paths).
+/// [`tool_env`] with values that are not text (paths). A runner started over a link with no PAM session (Tailscale's
+/// SSH) has no runtime folder or bus: the user's systemd ones are given where they exist ([`stig::Env::user_session`]),
+/// so `systemctl --user` and rootless podman reach the user's manager; ENV still wins.
 pub fn tool_env_os(env: &[(&str, &OsStr)]) -> Vec<(OsString, OsString)> {
-    draugr::env::build(&PASSED, &["LC_"], env)
+    let session = stig::Env::process().user_session(Path::exists);
+    let mut all: Vec<(&str, &OsStr)> = session
+        .iter()
+        .map(|(k, v)| (*k, OsStr::new(v.as_str())))
+        .collect();
+    all.extend_from_slice(env);
+    draugr::env::build(&PASSED, &["LC_"], &all)
 }
 
 /// A [`draugr::Spec`] for PROGRAM ARGS with ENV added to [`tool_env`] and stdin closed.
@@ -59,12 +61,20 @@ pub fn limited<S: AsRef<OsStr>>(
     limit: Duration,
 ) -> villa::Result<Output> {
     let name = program.display().to_string();
+    // the runner never raises privilege and never runs a balance: it tells the user the command instead
+    let base = program.file_name().and_then(OsStr::to_str).unwrap_or("");
+    let words = std::iter::once(base).chain(args.iter().filter_map(|a| a.as_ref().to_str()));
+    if let Some(w) = words
+        .into_iter()
+        .find(|w| matches!(*w, "sudo" | "doas" | "pkexec" | "balance"))
+    {
+        return Err(villa::Error::new(
+            villa::Kind::Refused,
+            format!("{name}: `{w}` is never run by the runner"),
+        ));
+    }
     match draugr::run(spec(program, args, env), limit) {
-        Ok(o) => Ok(Output {
-            status: o.status,
-            stdout: o.stdout,
-            stderr: o.stderr.into_bytes(),
-        }),
+        Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
             "{name} took longer than {}s",
             limit.as_secs()
@@ -105,6 +115,27 @@ mod tests {
         assert!(seen.contains("SLEIPNIR_TOOL_SET=set"), "{seen}");
     }
 
+    /// [D] The runner never runs a root command: a tool run with `sudo`, `doas`, `pkexec` or a `balance` word anywhere
+    /// in its argv is refused before it starts (a notice gives the user the command; the user runs it).
+    #[test]
+    fn no_argv_the_runner_builds_holds_sudo_or_balance() {
+        let run = |program: &str, args: &[&str]| {
+            limited(Path::new(program), args, &[], Duration::from_secs(5))
+        };
+        for (program, args) in [
+            ("sudo", vec!["true"]),
+            ("/usr/bin/sudo", vec!["-n", "true"]),
+            ("doas", vec!["true"]),
+            ("pkexec", vec!["true"]),
+            ("btrfs", vec!["balance", "start", "-dusage=50", "/"]),
+            ("true", vec!["sudo"]),
+        ] {
+            let e = run(program, &args).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Refused, "{program} {args:?}: {e:?}");
+        }
+        assert!(run("/usr/bin/true", &[]).unwrap().status.success());
+    }
+
     /// [D] A tool that outlives its limit is killed with everything it started, and the error says it timed out.
     #[test]
     fn a_tool_over_its_limit_is_killed_with_its_whole_group() {
@@ -119,7 +150,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.kind(), villa::Kind::Timeout, "{e:?}");
-        let pid: i32 = crate::fsio::read_to_string(&pid_file)
+        let pid: i32 = eitri::read_string(std::path::Path::new(&pid_file), eitri::SMALL_FILE)
             .unwrap()
             .trim()
             .parse()

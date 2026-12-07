@@ -3,8 +3,8 @@
 //! [`CoordDb`] is a thin wrapper over [`urdr::graph::WriterHandle`]: every write is one request of the graph writer,
 //! so it runs on the writer thread in its own savepoint after its `tx` row (the author comes from the caller's
 //! [`TxMeta`], never from an argument), and is answered after `COMMIT`.  The writer's opening rule
-//! ([`crate::migrate7::open_rule`]) makes a missing `work.db` at schema 7 or migrates a schema-6 one; while it has
-//! not, a write answers the rule's text ([`CoordError::NotReady`]).  The hub hands its writer to
+//! ([`crate::schema::open_rule`]) makes a missing `work.db` whole (a file of another schema is deleted first); while it
+//! has not, a write answers the rule's text ([`CoordError::NotReady`]).  The hub hands its writer to
 //! [`CoordDb::with_graph`]; [`CoordDb::spawn`] starts one of its own on a path (tests).
 //!
 //! Reads run on a read-only connection of their own ([`CoordDb::read`]); the hub's 2 s schema tick calls
@@ -21,8 +21,8 @@ use urdr::graph::{OpenOutcome, Writer, WriterHandle, WriterOpts};
 use urdr::graph::{TxMeta, WriteError};
 use urdr::{Handle, Mode, Store, StoreSpec};
 
-/// The schema the store writes (schema 16).
-pub const SCHEMA: u32 = crate::migrate16::SCHEMA;
+/// The schema the store writes.
+pub const SCHEMA: u32 = crate::schema::SCHEMA;
 
 /// What a read closure sees: the connection (read-only).
 pub type Tx = urdr::Connection;
@@ -36,8 +36,6 @@ pub enum CoordError {
     /// The store is not open, with the text that says why: the graph writer's opening rule's text (a busy file, a
     /// schema below 6, a failed migration's reason).
     NotReady(String),
-    /// The file is a newer schema than this writer knows: readable, never written.
-    ReadOnly { schema: u32 },
     /// Another writer held the database past the busy timeout, or a batch's `COMMIT` failed (retry).
     Busy,
     /// The request is refused (a writer's own rule), with its text.
@@ -50,12 +48,6 @@ impl fmt::Display for CoordError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CoordError::NotReady(text) => f.write_str(text),
-            CoordError::ReadOnly { schema } => {
-                write!(
-                    f,
-                    "work.db is schema {schema}, newer than this drgnx: read-only"
-                )
-            }
             CoordError::Busy => write!(f, "work.db is busy"),
             CoordError::Refused(text) => f.write_str(text),
             CoordError::Sql(text) => write!(f, "sql: {text}"),
@@ -87,7 +79,6 @@ impl From<WriteError> for CoordError {
             WriteError::Refused(text) => CoordError::Refused(text),
             WriteError::Conflict(v) => CoordError::Refused(format!("conflict: {v}")),
             WriteError::Retryable(_) => CoordError::Busy,
-            WriteError::ReadOnly { schema } => CoordError::ReadOnly { schema },
             WriteError::NotReady(text) => CoordError::NotReady(text),
             WriteError::Closed => CoordError::Sql("the store is closed".into()),
             WriteError::Sql(text) => CoordError::Sql(text),
@@ -113,7 +104,7 @@ fn open(path: &Path) -> Open {
     let ro = StoreSpec {
         path: path.to_path_buf(),
         mode: Mode::ReadOnly,
-        migrations: &[],
+        schema: None,
     };
     match Store::spawn(ro) {
         Ok((store, handle)) => Open {
@@ -142,18 +133,15 @@ pub struct CoordDb {
 
 impl CoordDb {
     /// A store with a graph writer of its own on `path` (the hub uses [`with_graph`](Self::with_graph)): the file is
-    /// made at schema 7, or migrated from 6 (its backup, deny-list and config beside it), by the writer's opening
-    /// rule, which has run when the first request is served.  For tests.
+    /// made whole by the writer's opening rule, which has run when the first request is served.  For tests.
     pub fn spawn(path: impl Into<PathBuf>) -> CoordDb {
+        CoordDb::spawn_with(path, WriterOpts::default())
+    }
+
+    /// [`CoordDb::spawn`] with OPTS for the writer (a test's front gives it the hub's bus, so that the writes are
+    /// published as the hub's are); the guard and `synchronous` are this store's.
+    pub fn spawn_with(path: impl Into<PathBuf>, opts: WriterOpts) -> CoordDb {
         let path = path.into();
-        let dir = path
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        let opts = crate::migrate7::MigrateOpts {
-            backup_dir: dir.join("backup"),
-            home: dir.join("home"),
-            config_dir: dir.join("config"),
-        };
         let mut guard = urdr::graph::guard::Guard::default();
         crate::grants::register(&mut guard);
         let (writer, handle) = Writer::spawn(
@@ -161,9 +149,9 @@ impl CoordDb {
             WriterOpts {
                 guard: Arc::new(guard),
                 synchronous_full: false,
-                ..WriterOpts::default()
+                ..opts
             },
-            crate::migrate7::open_rule(opts),
+            crate::schema::open_rule(&path),
         )
         .expect("the writer thread starts");
         let mut db = CoordDb::with_graph(handle);
@@ -207,41 +195,33 @@ impl CoordDb {
             Some(OpenOutcome::NotReady(text) | OpenOutcome::Failed(text)) => {
                 CoordError::NotReady(text)
             }
-            Some(OpenOutcome::ReadOnly { schema }) => CoordError::ReadOnly { schema },
             Some(OpenOutcome::Ready { .. }) | None => {
                 CoordError::NotReady("work.db is not open yet".into())
             }
         }
     }
 
-    /// Whether the writer has opened the file (or found it newer: readable).
-    fn open_for(&self, for_write: bool) -> bool {
+    /// Whether the writer has opened the file.
+    fn open_for(&self) -> bool {
         let s = self.graph.status();
-        match s.last_open {
-            Some(OpenOutcome::Ready { .. }) => s.open,
-            Some(OpenOutcome::ReadOnly { .. }) => !for_write,
-            _ => false,
-        }
+        matches!(s.last_open, Some(OpenOutcome::Ready { .. })) && s.open
     }
 
     /// The store is open for FOR_WRITE, else the writer's tick (its opening rule again) and a look once more: a
     /// work.db made or migrated since the last tick is used at once, not at the next tick.  Every write and read goes
     /// through here, the front's methods and the coordination tools alike.
-    async fn gate(&self, for_write: bool) -> Result<(), CoordError> {
-        if !self.open_for(for_write) {
+    async fn gate(&self) -> Result<(), CoordError> {
+        if !self.open_for() {
             self.graph.tick().await;
         }
-        if self.open_for(for_write) {
+        if self.open_for() {
             return Ok(());
-        }
-        if for_write && let Some(OpenOutcome::ReadOnly { schema }) = self.graph.status().last_open {
-            return Err(CoordError::ReadOnly { schema });
         }
         Err(self.closed())
     }
 
     async fn reader(&self) -> Result<Handle, CoordError> {
-        self.gate(false).await?;
+        self.gate().await?;
         let got = saman::lock(&self.state).handle.clone();
         if let Some(h) = got {
             return Ok(h);
@@ -263,7 +243,7 @@ impl CoordDb {
         meta: TxMeta,
         f: impl FnOnce(&mut WTx<'_>) -> Result<R, CoordError> + Send + 'static,
     ) -> Result<R, CoordError> {
-        self.gate(true).await?;
+        self.gate().await?;
         let slot: Arc<Mutex<Option<Result<R, CoordError>>>> = Arc::new(Mutex::new(None));
         let theirs = slot.clone();
         let out = self
@@ -328,70 +308,31 @@ pub(crate) mod tests {
     use super::*;
     use urdr::graph::Class;
 
-    /// The schema-6 DDL as the Lisp migration makes it (`test/fixtures/work-db-6.sql`).
-    pub(crate) const DDL: &str = include_str!("../../../../test/fixtures/work-db-6.sql");
-
-    /// A schema-6 file at `path`; `schema` replaces the `meta.schema` row.
+    /// A file at `path` made whole by the schema; `schema` replaces `kv`'s `schema` row (a file of another schema).
     pub(crate) fn make(path: &Path, schema: u32) {
-        let c = urdr::Connection::open(path).unwrap();
-        c.execute_batch(DDL).unwrap();
+        let mut c = urdr::Connection::open(path).unwrap();
+        crate::schema::make_fresh(&mut c).unwrap();
         c.execute(
-            "update meta set value = ?1 where key = 'schema'",
+            "update kv set value = ?1 where key = 'schema'",
             [schema.to_string()],
         )
         .unwrap();
     }
 
-    /// A fresh in-memory database as the opening rule leaves it (schema 16) for a writer's unit tests (`tx_of`
-    /// makes the transaction).  The name is from schema 7.
+    /// A fresh in-memory database as the opening rule leaves it ([`SCHEMA`]) for a writer's unit tests (`tx_of`
+    /// makes the transaction).
     pub(crate) fn db7() -> urdr::Connection {
-        let mut c = db14();
-        assert!(crate::migrate15::upgrade(&mut c).unwrap());
-        assert!(crate::migrate16::upgrade(&mut c).unwrap());
-        c
-    }
-
-    /// A fresh in-memory database at schema 14, before the `node` view lists the importer's tasks.
-    pub(crate) fn db14() -> urdr::Connection {
-        let mut c = db13();
-        assert!(crate::migrate14::upgrade(&mut c).unwrap());
-        c
-    }
-
-    /// A fresh in-memory database at schema 13, before the forecasts' finish times.
-    pub(crate) fn db13() -> urdr::Connection {
-        let mut c = db12();
-        assert!(crate::migrate13::upgrade(&mut c).unwrap());
-        c
-    }
-
-    /// A fresh in-memory database at schema 12, before the step's machine and slots.
-    pub(crate) fn db12() -> urdr::Connection {
-        let mut c = db11();
-        assert!(crate::migrate12::upgrade(&mut c).unwrap());
-        c
-    }
-
-    /// A fresh in-memory database at schema 11, before the timeline's step columns.
-    pub(crate) fn db11() -> urdr::Connection {
-        let mut c = db10();
-        assert!(crate::migrate11::upgrade(&mut c).unwrap());
-        c
-    }
-
-    /// A fresh in-memory database at schema 10, before the forecast tables.
-    pub(crate) fn db10() -> urdr::Connection {
-        let mut c = db7_only();
-        assert!(crate::migrate8::upgrade(&mut c).unwrap());
-        assert!(crate::migrate9::upgrade(&mut c).unwrap());
-        assert!(crate::migrate10::upgrade(&mut c).unwrap());
-        c
-    }
-
-    /// A fresh in-memory database at schema 7, before the step table.
-    pub(crate) fn db7_only() -> urdr::Connection {
         let mut c = urdr::Connection::open_in_memory().unwrap();
-        crate::migrate7::make_fresh(&mut c).unwrap();
+        crate::schema::make_fresh(&mut c).unwrap();
+        c
+    }
+
+    /// [`db7`] that also takes inserts as schema 6 kept them (`insert into jtask ...`, `decision`, `jdep`, `node`):
+    /// the triggers of `test/fixtures/work-db-seed.sql` turn them into graph rows. For the readers' unit tests.
+    pub(crate) fn legacy_db() -> urdr::Connection {
+        let c = db7();
+        c.execute_batch(include_str!("../../../../test/fixtures/work-db-seed.sql"))
+            .unwrap();
         c
     }
 
@@ -418,37 +359,47 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// A job task the way the tools make one: an entity row of kind `task` with `data.job`, seen through `jtask`.
+    pub(crate) fn job_task(c: &urdr::Connection, id: &str) {
+        c.execute_batch(
+            "insert or ignore into tx (id, at, actor, class) values (1, 1.0, 'hub', 'system')",
+        )
+        .unwrap();
+        c.execute(
+            "insert into entity (id, kind, title, status, data, origin, ver, created_tx, updated_tx)
+             values (?1, 'task', 't', 'open', '{\"job\":\"j\",\"n\":1}', 'recorded', 1, 1, 1)",
+            [format!("task:{id}")],
+        )
+        .unwrap();
+    }
+
     #[test]
-    fn opens_6_by_migrating_and_reopens_a_replaced_file() {
+    fn a_file_of_another_schema_is_made_again_and_a_replaced_file_is_opened_at_the_tick() {
         saman::block_on_current(async {
             use urdr::graph::{Writer, WriterOpts};
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
-            let opts = crate::migrate7::MigrateOpts {
-                backup_dir: dir.path().join("backup"),
-                home: dir.path().join("home"),
-                config_dir: dir.path().join("config"),
-            };
-            let six = |path: &Path, task: &str| {
-                make(path, 6);
-                let c = urdr::Connection::open(path).unwrap();
-                c.execute(
-                "insert into jtask (id, job, n, title, status) values (?1, 'j', 1, 't', 'open')",
-                [task],
-            )
-            .unwrap();
-            };
-            // A schema-6 file: the graph writer migrates it at start, and the store opens schema 7 with its rows.
-            six(&file, "j#1");
+            // a file of schema 5 with a row, opened by `ratatoskr update` with the user's answer: backed up, made again
+            // with a new instance and the rebuilt note
+            make(&file, 5);
+            job_task(&urdr::Connection::open(&file).unwrap(), "j#1");
             let (writer, handle) = Writer::spawn(
                 &file,
                 WriterOpts::default(),
-                crate::migrate7::open_rule(opts),
+                crate::schema::open_rule_with(&file, &accepting(dir.path())),
             )
             .unwrap();
             handle.tick().await;
             let db = CoordDb::with_graph(handle.clone());
-            assert_eq!(jtasks(&db).await, ["j#1"]);
+            assert!(jtasks(&db).await.is_empty(), "the old rows are gone");
+            let rebuilt: Option<String> = db
+                .read(|c| urdr::meta(c, "rebuilt").map_err(|e| CoordError::Sql(e.to_string())))
+                .await
+                .unwrap();
+            assert!(
+                rebuilt.is_some_and(|r| r.contains("\"from\":5")),
+                "the rebuilt note says what the file was"
+            );
             db.write(hub_meta(), |tx| {
                 Ok(tx
                     .sql()
@@ -456,7 +407,7 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-            // A schema-6 write on schema 7 fails: `meta` is a read-only view.
+            // A write to `meta` fails: it is a read-only view of `kv`.
             assert!(
                 db.write(hub_meta(), |tx| Ok(tx
                     .sql()
@@ -464,7 +415,7 @@ pub(crate) mod tests {
                     .await
                     .is_err()
             );
-            // A replaced file: migrated and opened again at the next tick; the old rows are gone. Its `-wal` and `-shm`
+            // A replaced file: opened again at the next tick; the old rows are gone. Its `-wal` and `-shm`
             // go with it (a WAL left beside a new file would be read into it; connections to the old file never remove
             // the new one's, as SQLite sees their file moved).
             let next = dir.path().join("next.db");
@@ -477,41 +428,38 @@ pub(crate) mod tests {
                 }
                 eitri::rename_file(next, &file).unwrap();
             };
-            six(&next, "j#2");
+            make(&next, SCHEMA);
+            job_task(&urdr::Connection::open(&next).unwrap(), "j#2");
             replace(&next);
             handle.tick().await;
             db.tick();
             assert_eq!(jtasks(&db).await, ["j#2"], "the store follows the new file");
-            // Schema 5: the rule's text, from the store as from the writer.
-            make(&next, 5);
-            replace(&next);
-            handle.tick().await;
-            db.tick();
-            let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
-            assert_eq!(
-                e.to_string(),
-                "work.db is schema 5; open it once with drgnx 6 first, or remove it (installs are disposable)"
-            );
-            // A newer schema: readable, never written.
+            // A file of another schema put in place while the hub runs: not opened, with the rule's text (the next
+            // start deletes it).
             make(&next, 99);
             replace(&next);
             handle.tick().await;
             db.tick();
-            assert_eq!(
-                db.write(hub_meta(), |_| Ok(())).await.unwrap_err(),
-                CoordError::ReadOnly { schema: 99 }
-            );
-            db.read(|c| Ok(c.query_row("select count(*) from meta", [], |r| r.get::<_, i64>(0))?))
-                .await
-                .unwrap();
+            let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
+            assert!(e.to_string().starts_with("work.db is schema 99"), "{e}");
             saman::spawn_blocking("writer-shutdown", move || writer.shutdown())
                 .await
                 .unwrap();
         })
     }
 
+    /// The install of `ratatoskr update --accept-loss`: a source store that a rebuild would empty is rebuilt.
+    fn accepting(dir: &Path) -> urdr::schema::Install {
+        urdr::schema::Install {
+            commit: "test",
+            backup_root: dir.join("backup"),
+            log: urdr::schema::Log::default(),
+            by: urdr::schema::By::Update { accept_loss: true },
+        }
+    }
+
     #[test]
-    fn spawn_makes_a_missing_file_schema_7_and_moves_a_6() {
+    fn spawn_makes_a_missing_file_whole_and_refuses_a_file_of_another_schema() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
@@ -534,13 +482,115 @@ pub(crate) mod tests {
                 })
                 .await
                 .unwrap();
-            assert_eq!(kv, "16");
+            assert_eq!(kv, SCHEMA.to_string());
             let other = dir.path().join("other").join("work.db");
             std::fs::create_dir_all(other.parent().unwrap()).unwrap();
             make(&other, 6);
+            job_task(&urdr::Connection::open(&other).unwrap(), "j#1");
             let db = CoordDb::spawn(&other);
+            let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
+            assert!(
+                e.to_string().contains("ratatoskr store reset work.db"),
+                "a source store of another schema is refused, with the fix: {e}"
+            );
+            // left as it is: the writer's own connection may set WAL, but the rows and the number are the file's
+            let c = urdr::Connection::open(&other).unwrap();
+            let number: String = c
+                .query_row("select value from kv where key = 'schema'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(number, "6", "and left as it is");
+            let jobs: i64 = c
+                .query_row("select count(*) from entity", [], |r| r.get(0))
+                .unwrap();
+            assert!(jobs > 0, "its rows are kept");
+        })
+    }
+
+    /// The hub's start in its order (`ratatoskr::server::open_store`, then the front's first reads): a file of another
+    /// schema made again as [`SCHEMA`] by the writer's opening rule, then the coordination store's read connection, a read pool of four
+    /// and the front's own read-only `work.db` connection (`stjorn::store::WorkDb`), each having read.  After that no
+    /// connection holds a lock a write waits on: another connection with no busy wait at all takes the write lock and
+    /// a PASSIVE checkpoint finds no reader in its way, and the first event the hub adds (a `report_test`) answers.
+    #[test]
+    fn after_a_reset_at_start_no_connection_holds_the_write_lock() {
+        saman::block_on_current(async {
+            use urdr::graph::{ReadPool, Writer, WriterOpts};
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            make(&file, 6);
+            let mut guard = urdr::graph::guard::Guard::default();
+            crate::grants::register(&mut guard);
+            let (writer, handle) = Writer::spawn(
+                &file,
+                WriterOpts {
+                    guard: Arc::new(guard),
+                    ..WriterOpts::default()
+                },
+                crate::schema::open_rule_with(&file, &accepting(dir.path())),
+            )
+            .unwrap();
+            handle.tick().await;
+            assert!(matches!(
+                handle.status().last_open,
+                Some(OpenOutcome::Ready { schema: SCHEMA })
+            ));
+            let pool = ReadPool::open(&file, 4);
+            let db = CoordDb::with_graph(handle.clone());
+            // the front's reads at start: the schema, the instance, the newest event; then the tools'
+            let front = urdr::open_readonly(&file).unwrap();
+            assert_eq!(
+                urdr::meta(&front, "schema").unwrap(),
+                Some(SCHEMA.to_string())
+            );
+            assert!(urdr::meta(&front, "instance").unwrap().is_some());
+            front
+                .query_row("select coalesce(max(id), 0) from event", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap();
             assert_eq!(jtasks(&db).await.len(), 0);
-            db.write(hub_meta(), |_| Ok(())).await.unwrap();
+            pool.with(|c| {
+                c.query_row("select count(*) from entity", [], |r| r.get::<_, i64>(0))
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+            // no busy wait: a lock anyone holds is an error at once, never a 5 s sleep
+            let probe = urdr::Connection::open(&file).unwrap();
+            probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+            probe
+                .execute_batch("begin immediate; rollback;")
+                .unwrap_or_else(|e| {
+                    panic!("a connection holds work.db's write lock after the start: {e}")
+                });
+            let blocked: i64 = probe
+                .query_row("pragma wal_checkpoint(passive)", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(blocked, 0, "a checkpoint met a lock");
+            drop(probe);
+            let id = crate::write::event::event_add(
+                &db,
+                hub_meta(),
+                crate::write::event::Event {
+                    at: 1.0,
+                    agent: Some("s-0000000a".into()),
+                    job: None,
+                    task: None,
+                    kind: crate::write::event::EventKind::Test,
+                    summary: "1 passed, 0 failed: before".into(),
+                    data: None,
+                    turn: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(id > 0);
+            drop(front);
+            saman::spawn_blocking("writer-shutdown", move || writer.shutdown())
+                .await
+                .unwrap();
         })
     }
 

@@ -1,0 +1,71 @@
+# The change bus
+
+How the hub tells everything that follows a store that the store moved. One crate (`straumr`), one bus per hub, one
+owner per store. The design is the org folder's data-flow design (§3, §8); this page is what the code does.
+
+## What goes over it
+
+A store's owner publishes one `Change` per commit, after the commit, from the one `transition` that commits it:
+
+| Field | Meaning |
+|---|---|
+| `store` | the owner's name: `jobs`, `records` (work.db), `history`, a Hrafn index, `settings` |
+| `instance_id` | made with the store's file; a file made again has a new one |
+| `version` | one more per commit, durable, never skipped |
+| `cause` | optional `(store, version)` of the commit that caused this one: a subscriber applies the change after it has applied the cause |
+| `delta` | the entities the commit wrote, typed per store (`jobs {ids}`, `records {ids}`, ...); never their rows |
+
+A subscriber reads the owner for the rest. Nothing on the bus is state.
+
+## Owners
+
+| Store | Owner | Version | Instance |
+|---|---|---|---|
+| `jobs` | leidangr's job store (`Store::publish_to`) | `urdr::version` in runtime.db | `meta.instance` of runtime.db |
+| `records` | urdr's graph writer (`graph::publish`, `WriterOpts.bus`) | the write's `tx` id | `kv.instance` of work.db |
+
+The graph writer reads what a write changed from SQLite's update hook on its own connection, so no writer names rows by
+hand: entities by id, every other row as `row:<table>:<rowid>`. A write that touched over 2,000 rows names none; the
+store is registered at the new version and every subscriber resyncs once. A write with no `req` that changed no row is
+no version: the writer rolls back its savepoint, its `tx` row too, publishes nothing, and answers the store's head. (A
+start task that wrote nothing used to put an empty change on the bus, which a new subscriber read as a move.) A keyed
+write keeps its `tx` row, because a repeat replays the answer stored there, so it is a version with no ids.
+
+The stores whose truth is the hub's memory (`machines`, `runners`) are `straumr::Volatile` owners: the instance is made when the
+hub starts, so a subscriber of an earlier hub gets one resync, and the version counts changes since. `machines/list` and
+`runners/list` are the reads; the events `machines-changed` and `runners-changed` are gone. Also on the bus:
+`history/<project>` (verdandi: the documents a record wrote), `hrafn/<project>` (the code index's published snapshots) and
+`settings` (what is in effect moved).
+
+An owner registers its store when its file is open (`Bus::register(store, instance, version)`), so a restarted hub serves
+a cursor of the same file again, and a cursor of another file gets one resync. The rings are memory; a restart empties
+them, which a subscriber sees as `bus/resync` with `behind` when the store moved while it was away.
+
+## The wire
+
+- `bus/subscribe {cursors}`: this connection follows those cursors from now on (a new call replaces the last). The answer
+  is the cursors the hub took. A cursor naming no instance gets one `bus/resync` to the head.
+- `bus/unsubscribe`: follow nothing.
+- `bus/heads`: every store's newest cursor, the snapshot handle a subscriber that starts from nothing reads from.
+- Event `bus/change` (a `Change`) and event `bus/resync` (`{store, reason: behind|instance_changed, head}`).
+
+One pump task per subscribed connection waits on the bus's wake-up (no timer) and queues each delivery to the
+connection's outbox. A slow connection costs its own outbox the usual limit; it never delays the owner.
+
+## Waiting is an event, a lease or a schedule
+
+A loop that sleeps and looks again is a poll (`no-poll`, `docs/develop/standards/state.md`). The three allowed waits:
+
+- **an event**: the bus (`bus/subscribe`, or `Live::follow` in the hub), a pidfd, a socket's close, a channel;
+- **a lease** (`stund::Lease`): a bounded wait on something that cannot announce itself (a port that does not accept yet),
+  with a stated reason, a period and a limit, ending in a typed `Expired`;
+- **a schedule** (`stund::Schedule`): a job due every period by its nature (a sweep, a backoff, a heartbeat), with a
+  stated reason.
+
+The CLI's `jobs check --wait`, `jobs status` and `jobs log --follow` follow `jobs` on the bus: the hub's event wakes them,
+and the period only bounds the wait for what time alone changes.
+
+## Tests
+
+Conformance: `test/conformance/bus/*.jsonl` (the resync of a new subscriber, `bus/heads`, a write to work.db as one
+change and a cursor that resumes, a job's moves across a hub restart). Unit and property tests: `crates/hub/straumr/tests`.

@@ -82,9 +82,12 @@ pub(super) async fn found(
     let parse = context && matches!(mode, Mode::Symbol { .. });
     let (batches, counts) = batches(f, root, mode).await?;
     kinds(counts);
+    // the run's files are read with the set in use as it starts
+    let set = f.search.parsers().current();
     for (file, ms, marks) in batches {
+        let set = set.clone();
         let (file, ms, read) = crate::clock::blocking(move || {
-            let read = run::read(Path::new(&file), &ms, parse).map(|r| marked(r, marks));
+            let read = run::read(&set, Path::new(&file), &ms, parse).map(|r| marked(r, marks));
             (file, ms, read)
         })
         .await
@@ -125,7 +128,8 @@ async fn batches(
                     f,
                     UsagesParams {
                         root: root.clone(),
-                        name: name.clone(),
+                        name: Some(name.clone()),
+                        names: None,
                         scope: None,
                         k: Some(INDEX_K),
                         base: None,
@@ -140,7 +144,7 @@ async fn batches(
                 lines
                     .entry(file.to_owned())
                     .or_insert_with(|| {
-                        crate::fsio::read_to_string(file)
+                        eitri::fs::read_to_string(file)
                             .ok()
                             .map(|t| t.lines().map(String::from).collect())
                     })
@@ -366,6 +370,7 @@ mod tests {
         let ans = UsagesAnswer {
             defined: vec![def("src/p.rs", 1), mac],
             usages: vec![usage("src/m.el", &[4]), usage("src/main.rs", &[1])],
+            by_name: None,
             fresh: Fresh {
                 files_pending: 0,
                 view: view(),
@@ -414,6 +419,7 @@ mod tests {
         let ans = UsagesAnswer {
             defined: vec![def("src/p.rs", 3)],
             usages: vec![usage("src/main.rs", &[7, 9, 99]), usage("src/p.rs", &[10])],
+            by_name: None,
             fresh: Fresh {
                 files_pending: 0,
                 view: view(),
@@ -492,7 +498,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("p.rs");
         let text = "fn parse(s: &str) {\n    parse(s);\n    parse(s);\n}\nuse parse;\n";
-        crate::fsio::write(&path, text).unwrap();
+        eitri::fs::write(&path, text).unwrap();
         let file = path.to_string_lossy().into_owned();
         let at = |line: u32, col: u32| Match {
             file: file.clone(),
@@ -509,7 +515,7 @@ mod tests {
             sig: "fn parse(s: &str)".into(),
         });
         let r = marked(
-            run::read(&path, &ms, true).unwrap(),
+            run::read(&crate::parse_worker::test_set(), &path, &ms, true).unwrap(),
             vec![def, None, None, None],
         );
         let f = run::Found::new(file.clone(), ms, vec![0, 1, 2, 3], Some(r));
@@ -530,6 +536,7 @@ mod tests {
                 usage("a.rs", &[4]),
                 usage("b.rs", &[5]),
             ],
+            by_name: None,
             fresh: Fresh {
                 files_pending: 0,
                 view: view(),

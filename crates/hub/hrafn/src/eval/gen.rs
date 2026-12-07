@@ -41,8 +41,8 @@ async fn head_of(store: &CodeStore) -> Result<Head, String> {
         .read(|c| {
             let mut by_name: HashMap<String, Vec<(String, String)>> = HashMap::new();
             let mut q = c.prepare(
-                "select s.name, s.path, coalesce(c.symbol, '') from symbol s join chunk c on c.id = s.chunk
-                 join file f on f.tree = 0 and f.path = s.path and f.blob = s.blob",
+                "select s.name, f.path, coalesce(c.symbol, '') from symbol s join chunk c on c.id = s.chunk
+                 join file f on f.tree = 0 and f.parse = s.parse",
             )?;
             for r in q.query_map([], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
@@ -163,7 +163,13 @@ fn line_offsets(text: &str) -> Vec<usize> {
 }
 
 /// The targets of one commit, or none.
-fn targets_of(repo: &Path, git: &dyn Git, head: &Head, c: &Commit) -> Vec<(String, String)> {
+fn targets_of(
+    set: &crate::chunk::ParserSet,
+    repo: &Path,
+    git: &dyn Git,
+    head: &Head,
+    c: &Commit,
+) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for ch in &c.changes {
         if ch.added || ch.hunks.is_empty() {
@@ -189,7 +195,7 @@ fn targets_of(repo: &Path, git: &dyn Git, head: &Head, c: &Commit) -> Vec<(Strin
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
-        let (_, symbols) = chunk_file(&ch.path, lang, false, &text, BUDGET);
+        let (_, symbols) = chunk_file(set, &ch.path, lang, false, &text, BUDGET);
         let lines = line_offsets(&text);
         for (l1, l2) in &ch.hunks {
             let lo = lines
@@ -259,6 +265,7 @@ pub async fn generate(
         .map_err(|e| villa::Error::io(format!("git history: {e}")))?;
     let head = head_of(store).await.map_err(villa::Error::unavailable)?;
     let newest = history.iter().map(|c| c.time).max().unwrap_or(0);
+    let set = store.parsers().current();
     let mut rows = Vec::new();
     for c in &history {
         if c.changes.len() > MAX_FILES {
@@ -267,7 +274,7 @@ pub async fn generate(
         let Some(query) = clean_subject(&c.subject, &head.names) else {
             continue;
         };
-        let targets = targets_of(repo, git, &head, c);
+        let targets = targets_of(&set, repo, git, &head, c);
         if targets.is_empty() || targets.len() > MAX_TARGETS {
             continue;
         }

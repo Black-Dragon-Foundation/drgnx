@@ -1,6 +1,6 @@
 {"scenario": "plugins/a-changed-plugin-lists-its-approved-reach", "requires": ["v1"], "doc": "[B] When a plugin changes and its manifest now asks for more, plugins/list shows the current reach and, as approved_reach, the reach the user approved: the editor shows what grew. An approved plugin has no approved_reach."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "write_file", "path": "$ROOT/src/plugin.json", "json": {"name": "alpha", "version": "1.0.0", "hosts": ["api.example.com"], "abilities": [{"name": "echo", "description": "d", "input_schema": {"type": "object"}}]}}
 {"do": "write_file", "path": "$ROOT/src/plugin.wasm", "text": "wasm-one"}
 {"do": "start", "hub": "h"}

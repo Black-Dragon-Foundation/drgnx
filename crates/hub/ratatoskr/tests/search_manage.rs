@@ -12,10 +12,30 @@ use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::clock;
 use ratatoskr::search::caches::Caches;
+/// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
+/// any test holds it (the hub holds its own, [`Caches::new`]).
+mod shared_caches {
+    use ratatoskr::search::caches::{CacheSet, Caches};
+    use std::path::Path;
+    use std::sync::{Arc, LazyLock};
+
+    static SET: LazyLock<CacheSet> = LazyLock::new(CacheSet::default);
+
+    pub trait Shared {
+        fn shared(state: &Path) -> Arc<Caches>;
+    }
+
+    impl Shared for Caches {
+        fn shared(state: &Path) -> Arc<Caches> {
+            SET.of(state)
+        }
+    }
+}
 use ratatoskr::search::manage::{self, PauseWhy, RootState};
-use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, store_path};
+use ratatoskr::search::project::{PROBE_POLL, Project, ProjectSpec, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
+use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -99,6 +119,10 @@ impl Source for Gated {
             if let Some(h) = &self.hold {
                 h.acquire().await.unwrap().forget();
             }
+            // a source that went down (an engine that died) fails what it was asked
+            if !self.up.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(EmbedError("down".into()));
+            }
             saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
             Ok(vec![vec![0.5; DIMS]; items.len()])
         })
@@ -132,14 +156,14 @@ fn repo(home: &Path, name: &str, n: usize, shared: bool) -> PathBuf {
     std::fs::create_dir_all(root.join("core")).unwrap();
     git(&root, &["init", "-q"]);
     for i in 0..n {
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             root.join(format!("core/{name}{i}.el")),
             format!(";;; {name}{i}.el\n(defun {name}{i}-run () \"Run {name} number {i}.\" {i})\n"),
         )
         .unwrap();
     }
     if shared {
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             root.join("core/shared.el"),
             ";;; shared.el\n(defun shared-run () \"The same in every repo.\" 0)\n",
         )
@@ -161,10 +185,13 @@ async fn open(
     permits: &Arc<Semaphore>,
 ) -> Project {
     let p = Project::open(ProjectSpec {
+        door: norn::project::Door::in_dir(state),
         root: root.to_path_buf(),
+        caches: Caches::shared(state),
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power.to_path_buf(),
@@ -181,7 +208,7 @@ async fn open(
 /// Until tier 2 publishes a state F accepts.
 async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
     let mut rx = p.status();
-    tokio::time::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
+    stund::real::timeout(LIMIT, rx.wait_for(|s| f(&s.tier2)))
         .await
         .unwrap_or_else(|_| panic!("tier 2 never {what}: {:?}", p.status().borrow().tier2))
         .unwrap();
@@ -190,7 +217,7 @@ async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
 /// Until the source has begun N requests.
 async fn until_calls(s: &Gated, n: usize) {
     let mut rx = s.calls.subscribe();
-    tokio::time::timeout(LIMIT, rx.wait_for(|c| *c >= n))
+    stund::real::timeout(LIMIT, rx.wait_for(|c| *c >= n))
         .await
         .unwrap_or_else(|_| panic!("the source got {} requests, not {n}", s.calls()))
         .unwrap();
@@ -233,11 +260,15 @@ fn pause_finishes_the_batch_then_holds() {
         until_calls(&e, 1).await;
         p.pause().await.unwrap();
         assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
+        // tier 2's state says the pause at once (it is the user's); the loop finishes its batch, then holds
+        assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::User));
         hold.add_permits(1000);
-        until(&p, "held", |t| *t == Tier2::Paused).await;
+        skuld::wait_until_async("the batch in flight was written", 30, || async {
+            (missing(&p, &id).await == before - 8).then_some(())
+        })
+        .await;
         assert_eq!(e.calls(), 1, "no request after the pause");
         assert_eq!(e.texts().len(), 8, "the batch in flight finished");
-        assert_eq!(missing(&p, &id).await, before - 8, "and was written");
     })
 }
 
@@ -278,15 +309,18 @@ fn pause_survives_a_hub_restart() {
             "kept across the restart"
         );
         p.start_tier2();
-        until(&p, "held", |t| *t == Tier2::Paused).await;
-        ratatoskr::fsio::write(
+        until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
+        eitri::fs::write(
             root.join("core/new.el"),
             ";;; new.el\n(defun new-run () 1)\n",
         )
         .unwrap();
         let r = p.refresh_now().await.unwrap();
         assert!(r.files_changed > 0);
-        until(&p, "held after the change", |t| *t == Tier2::Paused).await;
+        until(&p, "held after the change", |t| {
+            *t == Tier2::Waiting(Wait::User)
+        })
+        .await;
         assert_eq!(
             p.state(),
             RootState::Paused(PauseWhy::User),
@@ -323,7 +357,12 @@ fn resume_redoes_nothing() {
         until_calls(&e, 2).await;
         p.pause().await.unwrap();
         permits.add_permits(1000);
-        until(&p, "held", |t| *t == Tier2::Paused).await;
+        until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
+        // the status says the pause at once; count only when the loop itself holds, its batch in flight written
+        skuld::wait_until_async("the loop holds", 30, || async {
+            (p.tier2_loop() == Tier2::Waiting(Wait::User)).then_some(())
+        })
+        .await;
         let done = e.texts().len();
         let left = missing(&p, &id).await;
         assert!(done > 0 && left > 0, "{done} done, {left} left");
@@ -368,7 +407,7 @@ fn stop_keeps_the_done_part_and_the_watcher() {
         until_calls(&e, 2).await;
         p.stop().await.unwrap();
         assert_eq!(p.state(), RootState::Stopped);
-        until(&p, "stopped", |t| *t == Tier2::Stopped).await;
+        until(&p, "stopped", |t| *t == Tier2::Waiting(Wait::User)).await;
         hold.add_permits(1000);
         tokio::task::yield_now().await;
         assert_eq!(e.texts().len(), 8, "the request in flight was cancelled");
@@ -378,7 +417,7 @@ fn stop_keeps_the_done_part_and_the_watcher() {
             "the first batch is kept"
         );
         // a change: tier 2 goes on from the keys left
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             root.join("core/new.el"),
             ";;; new.el\n(defun new-run () 1)\n",
         )
@@ -442,7 +481,11 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
                 .store()
                 .handle()
                 .read(move |c| {
-                    Ok(c.query_row("select key from chunk where path = ?1", [rel], |r| r.get(0))?)
+                    Ok(c.query_row(
+                        "select c.key from file f join chunk c on c.parse = f.parse where f.path = ?1",
+                        [rel],
+                        |r| r.get(0),
+                    )?)
                 })
                 .await
                 .unwrap();
@@ -460,7 +503,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
         );
         let packs = ra.join(".drgnx/packs");
         std::fs::create_dir_all(&packs).unwrap();
-        ratatoskr::fsio::write(packs.join("0123456789abcdef.vpack"), b"pack").unwrap();
+        eitri::fs::write(packs.join("0123456789abcdef.vpack"), b"pack").unwrap();
         let a_id = a.id().to_owned();
         drop(a);
         let caches = Caches::shared(state.path());
@@ -468,7 +511,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             .await
             .unwrap();
         assert!(
-            !store_path(state.path(), &a_id).exists(),
+            !hrafn::CodeStore::path_of(state.path(), &a_id).exists(),
             "the store is gone"
         );
         assert!(!packs.exists(), "the packs are gone");
@@ -501,9 +544,65 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
 fn power(dir: &Path, online: bool) -> PathBuf {
     let ac = dir.join("class/power_supply/AC");
     std::fs::create_dir_all(&ac).unwrap();
-    ratatoskr::fsio::write(ac.join("type"), "Mains\n").unwrap();
-    ratatoskr::fsio::write(ac.join("online"), if online { "1\n" } else { "0\n" }).unwrap();
+    eitri::fs::write(ac.join("type"), "Mains\n").unwrap();
+    eitri::fs::write(ac.join("online"), if online { "1\n" } else { "0\n" }).unwrap();
     dir.to_path_buf()
+}
+
+/// Pattern C. A project with no source whose `embed` chain names the local engine, and the engine waits (the hub
+/// hands its reason over), says that reason, not "no embedder answers"; with the reason gone it says the latter.
+#[test]
+fn a_waiting_engine_is_the_pause_reason() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (home, state, sys) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let root = repo(home.path(), "a", 2, false);
+        let permits = Arc::new(Semaphore::new(1000));
+        let sysfs = power(sys.path(), false);
+        let p = open(
+            home.path(),
+            state.path(),
+            &root,
+            Vec::new(),
+            &sysfs,
+            &permits,
+        )
+        .await;
+        assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+        let why = "on battery: bulk indexing waits for AC".to_string();
+        p.set_sources(Vec::new(), Some(why.clone()));
+        let st = p.state();
+        assert_eq!(st, RootState::Paused(PauseWhy::Engine(why.clone())));
+        let w = st.why().unwrap();
+        assert_eq!(w.name(), "engine");
+        assert_eq!(w.text(), format!("waits for the engine: {why}"));
+        p.set_sources(Vec::new(), None);
+        assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+    })
+}
+
+/// Pattern D. The query's "vectors: not used" notice names the engine's wait when the chain names the engine, and
+/// no unnamed server; without the engine it says the built-in model's state, and the servers that did not answer.
+#[test]
+fn the_no_vectors_notice_names_the_engine_wait() {
+    use ratatoskr::search::methods::no_vectors_reason;
+    let why = "on battery: bulk indexing waits for AC";
+    let said = no_vectors_reason(Some(why), || "built-in model not downloaded".into(), &[]);
+    assert_eq!(said, format!("the engine waits: {why}"));
+    assert!(!said.contains("built-in"), "{said}");
+    assert!(!said.contains("did not answer"), "{said}");
+    let none = no_vectors_reason(
+        None,
+        || "built-in model not downloaded".into(),
+        &["tei".to_string()],
+    );
+    assert_eq!(
+        none,
+        "built-in model not downloaded; servers that did not answer: tei"
+    );
 }
 
 /// Pattern C. The battery pauses by itself, and the user's pause comes first; when the battery's reason clears, the
@@ -531,7 +630,7 @@ fn an_auto_pause_never_clears_a_user_pause() {
         )
         .await;
         p.start_tier2();
-        until(&p, "on battery", |t| *t == Tier2::Battery).await;
+        until(&p, "on battery", |t| *t == Tier2::Waiting(Wait::Battery)).await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::Battery));
         p.pause().await.unwrap();
         assert_eq!(
@@ -542,7 +641,7 @@ fn an_auto_pause_never_clears_a_user_pause() {
         // the battery's reason clears: AC, and the setting that lets local sources run on battery (it wakes tier 2)
         power(sys.path(), true);
         p.set_battery_engine(true);
-        until(&p, "held by the user", |t| *t == Tier2::Paused).await;
+        until(&p, "held by the user", |t| *t == Tier2::Waiting(Wait::User)).await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
         assert!(
             local.texts().is_empty(),
@@ -559,13 +658,13 @@ fn an_auto_pause_never_clears_a_user_pause() {
 fn machine(dir: &Path, load: f64, cpus: u32, avail: u64, total: u64) -> PathBuf {
     let cpu = dir.join("devices/system/cpu");
     std::fs::create_dir_all(&cpu).unwrap();
-    ratatoskr::fsio::write(cpu.join("online"), format!("0-{}\n", cpus - 1)).unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(cpu.join("online"), format!("0-{}\n", cpus - 1)).unwrap();
+    eitri::fs::write(
         dir.join("loadavg"),
         format!("{load:.2} 1.00 1.00 2/300 42\n"),
     )
     .unwrap();
-    ratatoskr::fsio::write(dir.join("statvfs"), format!("{avail} {total}\n")).unwrap();
+    eitri::fs::write(dir.join("statvfs"), format!("{avail} {total}\n")).unwrap();
     dir.to_path_buf()
 }
 
@@ -597,7 +696,7 @@ fn load_pauses_until_the_machine_is_quiet() {
         )
         .await;
         p.start_tier2();
-        until(&p, "held by the load", |t| *t == Tier2::Load).await;
+        until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::Load));
         assert!(local.texts().is_empty(), "a busy machine embedded");
         machine(sys.path(), 7.9, 4, 500 * GB, 1000 * GB);
@@ -633,8 +732,8 @@ fn index_now_goes_through_the_load() {
         )
         .await;
         p.start_tier2();
-        until(&p, "held by the load", |t| *t == Tier2::Load).await;
-        p.index_now();
+        until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
+        p.index_now().await.unwrap();
         until(&p, "done", |t| *t == Tier2::Idle).await;
         assert!(!local.texts().is_empty());
     })
@@ -665,9 +764,12 @@ fn the_disk_floor_pauses_even_index_now() {
         )
         .await;
         // asked to go now before tier 2 starts: its first gates already see the override, and the floor still holds
-        p.index_now();
+        p.index_now().await.unwrap();
         p.start_tier2();
-        until(&p, "held by the disk floor", |t| *t == Tier2::DiskFloor).await;
+        until(&p, "held by the disk floor", |t| {
+            *t == Tier2::Waiting(Wait::DiskFloor)
+        })
+        .await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::DiskFloor));
         assert!(
             local.texts().is_empty(),
@@ -707,7 +809,7 @@ fn status_names_why_it_waits() {
         )
         .await;
         p.start_tier2();
-        until(&p, "settled", |t| *t != Tier2::Stopped).await;
+        until(&p, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
         assert_eq!(
             p.state(),
             RootState::Paused(PauseWhy::NoEmbedder),
@@ -718,6 +820,189 @@ fn status_names_why_it_waits() {
         p.resume().await.unwrap();
         assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
     })
+}
+
+/// What happens to a root's tier 2 in the proptest.
+#[derive(Clone, Debug)]
+enum T2Ev {
+    /// A file is added and tier 1 sees it (a change: it lifts a stop).
+    Edit,
+    /// `index now`.
+    IndexNow,
+    /// The source's requests wait (a busy engine), or go again.
+    Hold,
+    Release,
+    /// The source dies (its probe and its requests fail), or answers again.
+    Down,
+    Up,
+    Pause,
+    Resume,
+    Stop,
+    /// The hub ends and the project opens again over the same state.
+    Restart,
+    /// A second model is installed: the sources change (`set_sources`).
+    Install,
+}
+
+fn t2_ev() -> impl proptest::strategy::Strategy<Value = T2Ev> {
+    use proptest::strategy::Just;
+    proptest::prop_oneof![
+        Just(T2Ev::Edit),
+        Just(T2Ev::IndexNow),
+        Just(T2Ev::Hold),
+        Just(T2Ev::Release),
+        Just(T2Ev::Down),
+        Just(T2Ev::Up),
+        Just(T2Ev::Pause),
+        Just(T2Ev::Resume),
+        Just(T2Ev::Stop),
+        Just(T2Ev::Restart),
+        Just(T2Ev::Install),
+    ]
+}
+
+/// Tier 2 has settled: the user's pause or stop holds it (it waits on the user), or it is idle, or it waits with its
+/// reason and a bound (a failure with its retry, no source answering until the next probe).
+fn settled(p: &Project) -> bool {
+    let t = p.status().borrow().tier2.clone();
+    match p.state() {
+        RootState::Stopped | RootState::Paused(PauseWhy::User) => t == Tier2::Waiting(Wait::User),
+        _ => matches!(
+            t,
+            Tier2::Idle
+                | Tier2::Failed {
+                    retry_at: Some(_),
+                    ..
+                }
+                | Tier2::Waiting(Wait::NoSource(_))
+        ),
+    }
+}
+
+async fn until_settled(p: &Project) {
+    let mut rx = p.status();
+    let got = stund::real::timeout(LIMIT, async {
+        loop {
+            if settled(p) {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        got.is_ok() && settled(p),
+        "tier 2 never settled: {:?} ({:?})",
+        p.status().borrow().tier2,
+        p.state()
+    );
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: 16, ..Default::default() })]
+
+    /// Tier 2 over random events (the State rule's property): requests, holds, the source dying and coming back,
+    /// pause, resume, stop, restarts and an install that changes the sources. Every state it publishes has its reason
+    /// (a failure its typed fault; a wait its kind); once the source answers again it settles (ends, or waits on the
+    /// user, or waits with a bound); stop works from wherever it is, and nothing is asked of the source after it; a
+    /// restart is idempotent (opened twice, the same state and the same keys missing).
+    #[test]
+    fn tier2_ends_or_waits_and_stop_and_restart_hold(evs in proptest::collection::vec(t2_ev(), 1..12)) {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(home.path(), "a", 12, false);
+            let id = ident("main");
+            let hold = Arc::new(Semaphore::new(1 << 20));
+            let e = Gated::new(SourceKind::Embed, &id, Some(hold.clone()));
+            let second = Gated::new(SourceKind::Builtin, &ident("second"), None);
+            let permits = Arc::new(Semaphore::new(1 << 20));
+            let mut sources: Vec<Arc<dyn Source>> = vec![e.clone()];
+            let reopen = |sources: Vec<Arc<dyn Source>>| {
+                let (home, state, root, permits) = (home.path(), state.path(), root.clone(), permits.clone());
+                async move { open(home, state, &root, sources, &no_power(), &permits).await }
+            };
+            let mut p = reopen(sources.clone()).await;
+            p.start_tier2();
+            let mut edits = 0;
+            for ev in evs {
+                match ev {
+                    T2Ev::Edit => {
+                        edits += 1;
+                        eitri::fs::write(
+                            root.join(format!("core/e{edits}.el")),
+                            format!(";;; e{edits}.el\n(defun e{edits}-run () {edits})\n"),
+                        )
+                        .unwrap();
+                        p.refresh_now().await.unwrap();
+                    }
+                    T2Ev::IndexNow => p.index_now().await.unwrap(),
+                    T2Ev::Hold => {
+                        hold.forget_permits(usize::MAX);
+                    }
+                    T2Ev::Release => hold.add_permits(1 << 20),
+                    T2Ev::Down => e.set_up(false),
+                    T2Ev::Up => {
+                        e.set_up(true);
+                        p.set_sources(sources.clone(), None);
+                    }
+                    T2Ev::Pause => {
+                        p.pause().await.unwrap();
+                        assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
+                    }
+                    T2Ev::Resume => {
+                        p.resume().await.unwrap();
+                        assert!(!matches!(p.state(), RootState::Stopped | RootState::Paused(PauseWhy::User)));
+                    }
+                    T2Ev::Stop => {
+                        p.stop().await.unwrap();
+                        assert_eq!(p.state(), RootState::Stopped, "stop works from every state");
+                    }
+                    T2Ev::Restart => {
+                        drop(p);
+                        p = reopen(sources.clone()).await;
+                        p.start_tier2();
+                    }
+                    T2Ev::Install => {
+                        if sources.len() == 1 {
+                            sources.push(second.clone());
+                        }
+                        p.set_sources(sources.clone(), None);
+                    }
+                }
+                // every state has its reason: a failure its fault's words, a root's pause its why
+                if let Tier2::Failed { reason, .. } = &p.status().borrow().tier2 {
+                    assert!(!reason.detail().is_empty(), "{reason:?}");
+                }
+                if let Some(why) = p.state().why() {
+                    assert!(!why.text().is_empty(), "{why:?}");
+                }
+            }
+            // the source answers again and nothing is held: tier 2 settles
+            e.set_up(true);
+            hold.add_permits(1 << 20);
+            p.set_sources(sources.clone(), None);
+            until_settled(&p).await;
+            // a restart is idempotent: opened twice over the same state, the same state and keys missing
+            drop(p);
+            let once = reopen(sources.clone()).await;
+            let (s1, m1) = (once.state(), missing(&once, &id).await);
+            drop(once);
+            let twice = reopen(sources.clone()).await;
+            assert_eq!((twice.state(), missing(&twice, &id).await), (s1, m1), "a restart is idempotent");
+            // stop works, and nothing is asked of the source after it
+            twice.start_tier2();
+            twice.stop().await.unwrap();
+            assert_eq!(twice.state(), RootState::Stopped);
+            let calls = e.calls();
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(e.calls(), calls, "a request after the stop");
+            until(&twice, "held by the stop", |t| *t == Tier2::Waiting(Wait::User)).await;
+        });
+    }
 }
 
 /// F on the hub's virtual clock and runtime (as `search_index.rs`'s), one F at a time; this process's clock is virtual
@@ -761,7 +1046,7 @@ fn no_embedder_waits_then_resumes_when_one_answers() {
         )
         .await;
         p.start_tier2();
-        until(&p, "settled", |t| *t != Tier2::Stopped).await;
+        until(&p, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
         assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
         assert!(missing(&p, &id).await > 0);
         e.set_up(true);

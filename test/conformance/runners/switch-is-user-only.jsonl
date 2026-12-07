@@ -1,0 +1,15 @@
+{"scenario": "runners/switch-is-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] runners/switch (battery_ok, the laptop-only mode for a while, a per-job memory ceiling) is the user's only: an agent's connection is not-allowed; the user reads the defaults, sets all three, is refused a mode longer than a day, and ends the mode with 0 minutes."}
+{"do": "root"}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "runners/switch", "params": {"battery_ok": true}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/switch", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"battery_ok": false, "heavy_until": "$absent", "max_job_mib": "$absent"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/switch", "params": {"battery_ok": true, "heavy_for_min": 90, "max_job_mib": 4096}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"battery_ok": true, "heavy_until": "$number", "max_job_mib": 4096}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "runners/switch", "params": {"heavy_for_min": 2000}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "runners/switch", "params": {"heavy_for_min": 0, "max_job_mib": 0, "battery_ok": false}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"battery_ok": false, "heavy_until": "$absent", "max_job_mib": "$absent"}}, "within_ms": 10000}

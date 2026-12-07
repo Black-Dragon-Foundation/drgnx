@@ -1,0 +1,378 @@
+//! A job's one state: its [`Phase`], with its reason as data. Text is rendered from it ([`super::render`]), never
+//! stored.
+
+use super::super::queue::Placement;
+use forseti::{JobSpec, Priority, Verdict, WaitReason};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+
+/// Where an attempt runs: this machine, or a runner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Site {
+    Local,
+    Runner(String),
+}
+
+impl Site {
+    /// The machine's name as rows show it (`local`, or the runner's).
+    pub fn name(&self) -> &str {
+        match self {
+            Site::Local => super::super::queue::LOCAL,
+            Site::Runner(r) => r,
+        }
+    }
+}
+
+/// How a machine's refusal of a job ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Class {
+    /// By itself (room frees, a link comes back, the head starts).
+    Transient,
+    /// Only when the user runs the command it carries (`ratatoskr runner unbench r1`).
+    NeedsUser(String),
+    /// Never, for this job (trust, the OS, a pin elsewhere, an artifact on a gone runner).
+    Never,
+}
+
+/// One machine's refusal of a job now: why, how it ends, and when the machine was last heard from (none: this machine,
+/// or never).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub machine: String,
+    pub reason: WaitReason,
+    pub class: Class,
+    pub last_seen: Option<u64>,
+}
+
+impl Refusal {
+    /// The machine refuses only while the jobs it runs or holds for take its room (memory, slots, the head's
+    /// reservation, a drain, its island, threads, disk bandwidth, an output folder): each of those has its own time box,
+    /// and their ends free it, so the wait needs no limit of its own.
+    pub fn bounded_by_others(&self) -> bool {
+        self.class == Class::Transient
+            && matches!(
+                self.reason,
+                WaitReason::NoRoom { .. }
+                    | WaitReason::HeadProtection(_)
+                    | WaitReason::IslandBusy
+                    | WaitReason::DrainWaits
+                    | WaitReason::Threads
+                    | WaitReason::IoBandwidth { .. }
+                    | WaitReason::OutputBusy { .. }
+            )
+    }
+}
+
+/// Why a job that waited goes back to the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Requeue {
+    RunnerLost,
+    Preempted,
+    Refused,
+    Moved,
+    Evicted,
+    /// Its attempt ended `oom` and the re-run rule gives a strictly larger next attempt ([`forseti::rerun`]); counted
+    /// apart from evictions and from the attempt count.
+    Oom,
+}
+
+/// Why a job is held before it may be placed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Held {
+    /// The jobs it needs, not all ended.
+    Needs(Vec<String>),
+    /// A path it holds exclusively is held by HOLDER.
+    StatePath { path: PathBuf, holder: String },
+}
+
+/// Why a job that may be placed is not placed yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Why {
+    /// Not looked at yet: entered, restored, or requeued (for its reason).
+    New(Option<Requeue>),
+    /// Behind a higher priority.
+    Behind(Priority),
+    /// A whole-machine run's drain holds machine M (the run itself waits for M to empty).
+    Drain(String),
+    /// The whole-machine run's drain of machine M gave up (M didn't empty in its bound): it starts again later.
+    DrainGaveUp(String),
+    /// The user's answer is pending on a card (an allow-list entry): it has no deadline.
+    Card(WaitReason),
+    /// Every machine, this one included, with why it refuses the job now.
+    Machines(Vec<Refusal>),
+}
+
+impl Why {
+    /// The wait ends when jobs ahead of it end (a machine's room, the head's reservation, a drain): it has no deadline
+    /// (`jobs.wait-limit` bounds only a wait that may never be met: a gap, a priority ahead, a machine that never
+    /// comes, a refusal no card answers).
+    pub fn bounded_by_others(&self) -> bool {
+        match self {
+            Why::Drain(_) => true,
+            Why::Machines(each) => each.iter().any(Refusal::bounded_by_others),
+            Why::New(_) | Why::Behind(_) | Why::DrainGaveUp(_) | Why::Card(_) => false,
+        }
+    }
+
+    /// The wait has a deadline: neither a card (the user's answer) nor one the jobs ahead bound.
+    pub fn has_deadline(&self) -> bool {
+        !matches!(self, Why::Card(_)) && !self.bounded_by_others()
+    }
+}
+
+/// Who stopped a job, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stop {
+    pub by: String,
+    pub at: u64,
+}
+
+/// How a job ended, besides its verdict.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum How {
+    /// It ran to its verdict there.
+    Ran(Site),
+    /// The user (or the hub, for its own reason) stopped it.
+    Cancelled(Stop),
+    /// A job it needed ended without passing.
+    Need { job: String, verdict: Verdict },
+    /// Every machine refuses it until the user acts, or for good: each with its command.
+    NoMachine(Vec<Refusal>),
+    /// It waited past its limit (`jobs.wait-limit`, or its own time box): each machine with its last-seen time.
+    WaitedPast {
+        limit_s: u64,
+        machines: Vec<Refusal>,
+    },
+    /// The user denied its card.
+    Denied(WaitReason),
+    /// Its runner went, and it could not run again.
+    Lost(String),
+    /// The hub restarted while it ran here, and its unit was gone.
+    HubRestarted,
+    /// It ended `oom` and no larger attempt is left to run ([`forseti::OomEnd`]): the machine cannot give more, or the
+    /// mode's re-runs are used.
+    Oom(forseti::OomEnd),
+}
+
+/// A job's end: kept in the store for `jobs.ended-days`, never changed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct End {
+    pub verdict: Verdict,
+    pub at: u64,
+    pub how: How,
+}
+
+/// A job's phase: the only state a job has.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Phase {
+    Held(Held),
+    /// May be placed; waits for WHY since SINCE, until DEADLINE (none: a card, which waits for the user).
+    Ready {
+        why: Why,
+        since: u64,
+        deadline: Option<u64>,
+    },
+    /// Offered to RUNNER as ATTEMPT; not admitted yet.
+    Offered {
+        runner: String,
+        attempt: u32,
+    },
+    Running {
+        site: Site,
+        attempt: u32,
+    },
+    /// Its runner can't be heard; the attempt keeps running there until GRACE_UNTIL.
+    Detached {
+        runner: String,
+        attempt: u32,
+        grace_until: u64,
+    },
+    /// Stopped on SITE; the attempt's end is awaited until SINCE + the stop wait.
+    Stopping {
+        stop: Stop,
+        site: Site,
+        attempt: u32,
+        since: u64,
+    },
+    Ended(End),
+}
+
+impl Phase {
+    /// The phase's word, as the `job` table's `phase` column keeps it.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Phase::Held(_) => "held",
+            Phase::Ready { .. } => "ready",
+            Phase::Offered { .. } => "offered",
+            Phase::Running { .. } => "running",
+            Phase::Detached { .. } => "detached",
+            Phase::Stopping { .. } => "stopping",
+            Phase::Ended(_) => "ended",
+        }
+    }
+
+    pub fn ended(&self) -> Option<&End> {
+        match self {
+            Phase::Ended(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The machine the job's attempt is on (offered, running, detached or stopping there), or ran on.
+    pub fn site(&self) -> Option<Site> {
+        match self {
+            Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => {
+                Some(Site::Runner(runner.clone()))
+            }
+            Phase::Running { site, .. } | Phase::Stopping { site, .. } => Some(site.clone()),
+            Phase::Ended(End {
+                how: How::Ran(site),
+                ..
+            }) => Some(site.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// What a job is, for the views and for what its end means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    /// A command the user or a session started.
+    Command,
+    /// A check's stage.
+    Stage,
+    /// The build of an artifact (its key in [`Job::builds`]).
+    Build,
+    /// A runner's health check or canary.
+    Canary,
+    /// The user's server (no time box: the editor's, which run for days): it runs here from its start, is never
+    /// placed and takes no room; its running is a wait on the user, who stops it ([`super::Store::serve`]).
+    Server,
+}
+
+/// What a job placed here holds of this machine while its attempt runs or stops here: its grant, what its history
+/// expects of it, and since when. This machine's room in use is the store's jobs here and their rooms, read at every
+/// look; the room goes in the transition that sees the process exit, never before.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Room {
+    pub reserve_mib: u64,
+    pub cores: u32,
+    /// Its expected wall time here, seconds.
+    pub expected_s: f64,
+    /// When it was placed here (seconds since the epoch).
+    pub since: u64,
+    /// Its effective priority when it was placed (what eviction reads; a consumer's need lifts it at each look).
+    pub priority: Priority,
+}
+
+/// A job as the store holds it: what it is, and its phase.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub kind: Kind,
+    pub session: Option<String>,
+    pub own: Priority,
+    pub submitted: u64,
+    pub spec: JobSpec,
+    pub place: Placement,
+    /// What the job layer starts it from.
+    pub pending: Value,
+    /// The key of its frozen inputs (kept whole in `job_input`, [`super::Store::input`]); none: it runs here, in its
+    /// worktree as it is.
+    pub input: Option<String>,
+    /// The artifact key it builds, for a [`Kind::Build`].
+    pub builds: Option<String>,
+    /// The stage it runs and the tree it runs at, for a check's stage: what its passes are kept under
+    /// ([`super::passes`]).
+    #[serde(default)]
+    pub stage: Option<super::passes::StageRef>,
+    /// Why a `shared` runner may not get its overlay (`sync::overlay_for`), scanned once at submit.
+    #[serde(default)]
+    pub shared_why: Option<String>,
+    /// Why it was placed where its attempt runs ([`super::super::queue`]'s `why_placed`); none until placed.
+    #[serde(default)]
+    pub placed_why: Option<String>,
+    /// What it holds here, written by the placing here ([`super::Event::Placed`]'s room) in the same transaction;
+    /// none for a job never placed here (a server takes no room).
+    #[serde(default)]
+    pub room: Option<Room>,
+    /// The process of an attempt that runs here in place (a session's, a user's, a server): what the hub needs to find it
+    /// again after a restart and to stop it. Written by [`super::Event::Launched`] when the process starts.
+    #[serde(default)]
+    pub proc: Option<Proc>,
+    /// The exit code of the process that ran here (a runner's verdict has none): written before the job's end.
+    #[serde(default)]
+    pub exit: Option<i32>,
+    /// The grant of each attempt that ended `oom`, oldest first: the re-run rule's memory, so a restart neither repeats
+    /// an attempt nor resets the count (job-sizing design §5.6). Not the attempt counter: that is `attempt`.
+    #[serde(default)]
+    pub oom_grants: Vec<forseti::OomGrant>,
+    pub attempt: u32,
+    pub phase: Phase,
+}
+
+/// A process that runs on this machine, in place: its pid and start time (a reused pid is never taken for it), its
+/// transient unit, its relay's sidecar and whether its keys are the hub's, and the graph entity that records it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Proc {
+    pub pid: i32,
+    pub start_time: u64,
+    pub unit: Option<String>,
+    /// A networked job's sidecar (its container name): a restarted hub ends such a job rather than adopting it.
+    pub relay: Option<String>,
+    /// A keyed job: its key socket and its log's redactor are this hub's, so a restarted hub ends it rather than adopting it.
+    pub keyed: bool,
+    /// The graph entity (`exec:...`), once recorded.
+    pub entity: Option<String>,
+    /// When the process started (seconds since the epoch).
+    pub at: f64,
+}
+
+impl Phase {
+    /// Held or ready: not placed yet.
+    pub fn queued(&self) -> bool {
+        matches!(self, Phase::Held(_) | Phase::Ready { .. })
+    }
+
+    /// The runner an attempt of the job is on now (offered, running, detached or stopping there).
+    pub fn runner(&self) -> Option<&str> {
+        match self {
+            Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => Some(runner),
+            Phase::Running {
+                site: Site::Runner(r),
+                ..
+            }
+            | Phase::Stopping {
+                site: Site::Runner(r),
+                ..
+            } => Some(r),
+            _ => None,
+        }
+    }
+
+    /// Its attempt runs here now (running or stopping).
+    pub fn here(&self) -> bool {
+        matches!(
+            self,
+            Phase::Running {
+                site: Site::Local,
+                ..
+            } | Phase::Stopping {
+                site: Site::Local,
+                ..
+            }
+        )
+    }
+}
+
+impl Job {
+    /// The artifact keys the job uses: it runs only where every one of them is.
+    pub fn uses(&self) -> Vec<String> {
+        self.spec
+            .artifacts
+            .iter()
+            .map(|a| a.key.0.clone())
+            .collect()
+    }
+}

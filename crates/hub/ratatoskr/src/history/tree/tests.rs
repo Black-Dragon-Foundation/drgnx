@@ -47,16 +47,13 @@ fn restore(root: &Path, wt: &Path, to: &str) -> Restored {
 #[test]
 fn restore_keeps_the_executable_bit() {
     let (_d, root, wt) = trees();
-    crate::fsio::write(wt.join("run.sh"), "v1").unwrap();
+    eitri::fs::write(wt.join("run.sh"), "v1").unwrap();
     std::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let cp = snapshot::take(&root, &wt, "s1", 1, &[]).unwrap();
-    crate::fsio::write(wt.join("run.sh"), "v2").unwrap();
+    eitri::fs::write(wt.join("run.sh"), "v2").unwrap();
     std::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o644)).unwrap();
     let r = restore(&root, &wt, &cp);
-    assert_eq!(
-        crate::fsio::read_to_string(wt.join("run.sh")).unwrap(),
-        "v1"
-    );
+    assert_eq!(eitri::fs::read_to_string(wt.join("run.sh")).unwrap(), "v1");
     assert_eq!(mode(&wt.join("run.sh")), 0o755);
     assert_eq!(r.written, [PathBuf::from("run.sh")]);
 }
@@ -65,25 +62,22 @@ fn restore_keeps_the_executable_bit() {
 fn restore_never_writes_protected_paths() {
     let (_d, root, wt) = trees();
     std::fs::create_dir_all(wt.join(".claude")).unwrap();
-    crate::fsio::write(wt.join(".claude/settings.json"), "{}").unwrap();
-    crate::fsio::write(wt.join(".envrc"), "export A=1").unwrap();
-    crate::fsio::write(wt.join("a.txt"), "one").unwrap();
+    eitri::fs::write(wt.join(".claude/settings.json"), "{}").unwrap();
+    eitri::fs::write(wt.join(".envrc"), "export A=1").unwrap();
+    eitri::fs::write(wt.join("a.txt"), "one").unwrap();
     let cp = snapshot::take(&root, &wt, "s1", 1, &[]).unwrap();
-    crate::fsio::write(wt.join(".claude/settings.json"), "{\"allow\": true}").unwrap();
-    crate::fsio::write(wt.join(".envrc"), "export A=2").unwrap();
-    crate::fsio::write(wt.join("a.txt"), "two").unwrap();
+    eitri::fs::write(wt.join(".claude/settings.json"), "{\"allow\": true}").unwrap();
+    eitri::fs::write(wt.join(".envrc"), "export A=2").unwrap();
+    eitri::fs::write(wt.join("a.txt"), "two").unwrap();
     let r = restore(&root, &wt, &cp);
-    assert_eq!(
-        crate::fsio::read_to_string(wt.join("a.txt")).unwrap(),
-        "one"
-    );
+    assert_eq!(eitri::fs::read_to_string(wt.join("a.txt")).unwrap(), "one");
     // the agent's later settings stay as they are: the card lists them
     assert_eq!(
-        crate::fsio::read_to_string(wt.join(".claude/settings.json")).unwrap(),
+        eitri::fs::read_to_string(wt.join(".claude/settings.json")).unwrap(),
         "{\"allow\": true}"
     );
     assert_eq!(
-        crate::fsio::read_to_string(wt.join(".envrc")).unwrap(),
+        eitri::fs::read_to_string(wt.join(".envrc")).unwrap(),
         "export A=2"
     );
     let mut skipped: Vec<&Path> = r.skipped.iter().map(|(p, _)| p.as_path()).collect();
@@ -149,7 +143,7 @@ fn secret_patterns_are_skipped() {
 fn restore_keeps_a_link_as_a_link() {
     let (d, root, wt) = trees();
     let outside = d.path().join("outside");
-    crate::fsio::write(&outside, "keep").unwrap();
+    eitri::fs::write(&outside, "keep").unwrap();
     symlink("target-a", wt.join("l")).unwrap();
     let cp = snapshot::take(&root, &wt, "s1", 1, &[]).unwrap();
     // the agent planted a link to a file outside its tree in its place
@@ -160,14 +154,14 @@ fn restore_keeps_a_link_as_a_link() {
         std::fs::read_link(wt.join("l")).unwrap(),
         Path::new("target-a")
     );
-    assert_eq!(crate::fsio::read_to_string(&outside).unwrap(), "keep");
+    assert_eq!(eitri::fs::read_to_string(&outside).unwrap(), "keep");
     assert_eq!(r.written, [PathBuf::from("l")]);
 }
 
 #[test]
 fn gitlink_is_skipped_and_listed() {
     let (_d, root, wt) = trees();
-    crate::fsio::write(wt.join("a.txt"), "one").unwrap();
+    eitri::fs::write(wt.join("a.txt"), "one").unwrap();
     let base = snapshot::take(&root, &wt, "s1", 1, &[]).unwrap();
     // a checkpoint holding a submodule: written by hand into the shadow repository
     let repo = snapshot::repo_of(&root, &wt);
@@ -203,7 +197,7 @@ fn commit_nothing_is_none() {
         let (d, _root, wt) = trees();
         let f = crate::runner::graph_plan_tests::front(d.path());
         sh(&wt, &["init", "-q", "-b", "main"]);
-        crate::fsio::write(wt.join("a.txt"), "one").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "one").unwrap();
         sh(&wt, &["add", "a.txt"]);
         sh(&wt, &["commit", "-q", "-m", "base"]);
         let paths = [PathBuf::from("a.txt")];
@@ -212,8 +206,8 @@ fn commit_nothing_is_none() {
             commit_in_sandbox(&f, "s1", &wt, &paths, "revert").await,
             Ok(None)
         );
-        crate::fsio::write(wt.join("a.txt"), "two").unwrap();
-        crate::fsio::write(wt.join("b.txt"), "new").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "two").unwrap();
+        eitri::fs::write(wt.join("b.txt"), "new").unwrap();
         let paths = [PathBuf::from("a.txt"), PathBuf::from("b.txt")];
         let made = commit_in_sandbox(&f, "s1", &wt, &paths, "revert")
             .await
@@ -237,12 +231,12 @@ fn commit_takes_only_its_paths() {
         let (d, _root, wt) = trees();
         let f = crate::runner::graph_plan_tests::front(d.path());
         sh(&wt, &["init", "-q", "-b", "main"]);
-        crate::fsio::write(wt.join("a.txt"), "one").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "one").unwrap();
         sh(&wt, &["add", "a.txt"]);
         sh(&wt, &["commit", "-q", "-m", "base"]);
-        crate::fsio::write(wt.join("other.txt"), "staged").unwrap();
+        eitri::fs::write(wt.join("other.txt"), "staged").unwrap();
         sh(&wt, &["add", "other.txt"]);
-        crate::fsio::write(wt.join("a.txt"), "two").unwrap();
+        eitri::fs::write(wt.join("a.txt"), "two").unwrap();
         let paths = [PathBuf::from("a.txt"), PathBuf::from("never-added.txt")];
         let made = commit_in_sandbox(&f, "s1", &wt, &paths, "revert")
             .await
@@ -263,13 +257,13 @@ fn commit_takes_only_its_paths() {
 /// have, and the worktree's base row names HEAD instead.
 async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String, String) {
     sh(wt, &["init", "-q", "-b", "main"]);
-    crate::fsio::write(wt.join("a.txt"), "one").unwrap();
-    crate::fsio::write(wt.join("gone.txt"), "x").unwrap();
+    eitri::fs::write(wt.join("a.txt"), "one").unwrap();
+    eitri::fs::write(wt.join("gone.txt"), "x").unwrap();
     sh(wt, &["add", "-A"]);
     sh(wt, &["commit", "-q", "-m", "base"]);
     let head = sh(wt, &["rev-parse", "HEAD"]);
-    crate::fsio::write(wt.join("a.txt"), "two").unwrap();
-    crate::fsio::write(wt.join("new.txt"), "n").unwrap();
+    eitri::fs::write(wt.join("a.txt"), "two").unwrap();
+    eitri::fs::write(wt.join("new.txt"), "n").unwrap();
     std::fs::remove_file(wt.join("gone.txt")).unwrap();
     let cp = snapshot::take(root, wt, "s1", 2, &[]).unwrap();
     let recorded = if bogus_head {
@@ -338,7 +332,7 @@ fn front_with_dirs(d: &Path) -> (Front, PathBuf) {
     for s in ["home", "config", "hub"] {
         std::fs::create_dir_all(d.join(s)).unwrap();
     }
-    crate::soft::done(
+    annall::done(
         f.dirs.set(crate::graph::StoreDirs {
             home: d.join("home"),
             config: d.join("config"),
@@ -357,7 +351,7 @@ fn listing(dir: &Path) -> Vec<(String, String)> {
         .map(|e| {
             (
                 e.file_name().to_string_lossy().into_owned(),
-                crate::fsio::read_to_string(e.path()).unwrap_or_default(),
+                eitri::fs::read_to_string(e.path()).unwrap_or_default(),
             )
         })
         .collect();
@@ -387,10 +381,7 @@ fn fork_tree_equals_the_checkpoint() {
             ]
         );
         // the source is left as it is
-        assert_eq!(
-            crate::fsio::read_to_string(wt.join("a.txt")).unwrap(),
-            "two"
-        );
+        assert_eq!(eitri::fs::read_to_string(wt.join("a.txt")).unwrap(), "two");
     })
 }
 
@@ -429,7 +420,7 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
         let repo = d.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         sh(&repo, &["init", "-q", "-b", "main"]);
-        crate::fsio::write(repo.join("a.txt"), "one").unwrap();
+        eitri::fs::write(repo.join("a.txt"), "one").unwrap();
         sh(&repo, &["add", "-A"]);
         sh(&repo, &["commit", "-q", "-m", "base"]);
         let base = sh(&repo, &["rev-parse", "HEAD"]);
@@ -451,7 +442,7 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
             .unwrap();
         f.core.runs.set_git(std::sync::Arc::new(git));
         // the agent's commit in its snapshot folder: the trusted repository does not have it
-        crate::fsio::write(src.path.join("a.txt"), "two").unwrap();
+        eitri::fs::write(src.path.join("a.txt"), "two").unwrap();
         sh(&src.path, &["add", "-A"]);
         sh(&src.path, &["commit", "-q", "-m", "agent"]);
         let head = sh(&src.path, &["rev-parse", "HEAD"]);

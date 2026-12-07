@@ -55,6 +55,10 @@ pub struct Options {
     pub checker: Option<PathBuf>,
     /// How long the checker may take before it is killed.
     pub check_timeout: Duration,
+    /// A folder of the grammars' sources, `SOURCES/NAME/COMMIT/` each (a checkout, its `.git` or none): read instead of
+    /// fetching from the repository, and checked by the same tree hash. `None` fetches. The pack job of a CI run reads
+    /// the sources its fetch step made, so the job itself needs no network.
+    pub sources: Option<PathBuf>,
 }
 
 impl Options {
@@ -64,6 +68,7 @@ impl Options {
             min_abi,
             checker: None,
             check_timeout: Duration::from_secs(60),
+            sources: None,
         }
     }
 }
@@ -246,7 +251,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
-        Err(out.stderr.trim().to_string())
+        Err(out.stderr_text().trim().to_string())
     }
 }
 
@@ -577,8 +582,33 @@ pub fn run(units: &[Unit], queries: &[Query], opts: &Options) -> Result<Vec<Stag
                 u.name, u.src
             )));
         }
-        let tree = work.0.join(format!("tree-{}", u.name));
-        fetch(&u.repo, &u.commit, &tree)?;
+        let tree = match &opts.sources {
+            // a sources folder: the checkout is read where it is, never fetched (it is checked by the same hash)
+            Some(dir) => {
+                let plain = |s: &str| safe_rel(s) && !s.contains('/');
+                if !plain(&u.name) || !plain(&u.commit) {
+                    return Err(JobError::Fetch(format!(
+                        "{}: the name and the commit of a source are plain words, not {:?} {:?}",
+                        u.name, u.name, u.commit
+                    )));
+                }
+                let at = dir.join(&u.name).join(&u.commit);
+                if !at.is_dir() {
+                    return Err(JobError::Fetch(format!(
+                        "{} at {}: there is no source in {}",
+                        u.name,
+                        u.commit,
+                        at.display()
+                    )));
+                }
+                at
+            }
+            None => {
+                let tree = work.0.join(format!("tree-{}", u.name));
+                fetch(&u.repo, &u.commit, &tree)?;
+                tree
+            }
+        };
         let got = tree_hash(&tree)?;
         if got != u.tree_sha256 {
             return Err(JobError::TreeHash {

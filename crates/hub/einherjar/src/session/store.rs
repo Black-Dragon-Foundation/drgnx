@@ -1,0 +1,282 @@
+//! A session's life in `asession` (runtime.db): the one store of its [`Row`] (docs/develop/hub.md, "A session's
+//! life").  A write lands only over an older version (`rev`), so a late write never takes a session back; a delivered
+//! wake leaves the `wake` table in the transaction that writes the row holding its prompt; a row that does not read back is
+//! `Ended(Unreadable)`, never a default.
+//!
+//! The row's columns (in `asession`'s own table, `vitni::runtime_db`): `life` (the [`Life`] as JSON; none: a row from before the store, which starts
+//! as a new session's), `since`, `turn`, `holds`, `queue`, `relaunches` (JSON), `rev`, and `ended_at` (an ended
+//! session's `at`, what [`prune_ended`] reads).  `meta` keeps the session's notes (its topic note, design document
+//! and module env), read back at its relaunch.
+
+use super::super::queue::Queue;
+use super::life::{EndReason, Holds, Life, Row, Stamp, TurnMark};
+use serde::Serialize;
+use serde_json::Value;
+
+/// V as the JSON a column keeps.
+fn json<T: Serialize>(v: &T) -> Result<String, urdr::Error> {
+    serde_json::to_string(v).map_err(|e| urdr::Error::Io(std::io::Error::other(e)))
+}
+
+/// The columns of a row, as read.
+type Cols = (
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+);
+
+/// A row from its columns: one that does not parse is `Ended(Unreadable)`, with the version it had.
+fn row_of((life, since, turn, holds, queue, relaunches, rev): Cols) -> Row {
+    let rev = rev.map_or(0, |r| r.max(0) as u64);
+    let since = since.map_or(0, |s| s.max(0) as Stamp);
+    let Some(life) = life else {
+        return Row { rev, ..Row::new() };
+    };
+    let parsed = (|| -> Result<Row, serde_json::Error> {
+        Ok(Row {
+            life: serde_json::from_str::<Life>(&life)?,
+            since,
+            turn: match turn {
+                Some(t) => serde_json::from_str::<TurnMark>(&t)?,
+                None => TurnMark::Idle,
+            },
+            holds: match holds {
+                Some(h) => serde_json::from_str::<Holds>(&h)?,
+                None => Holds::new(),
+            },
+            queue: match queue {
+                Some(q) => serde_json::from_str::<Queue>(&q)?,
+                None => Queue::default(),
+            },
+            relaunches: match relaunches {
+                Some(r) => serde_json::from_str::<Vec<Stamp>>(&r)?,
+                None => Vec::new(),
+            },
+            rev,
+        })
+    })();
+    parsed.unwrap_or_else(|e| Row {
+        life: Life::Ended {
+            reason: EndReason::Unreadable { why: e.to_string() },
+            at: since,
+        },
+        since,
+        rev,
+        ..Row::new()
+    })
+}
+
+/// SID's row, none when the hub holds no such session.
+pub async fn read(db: &urdr::Handle, sid: &str) -> Result<Option<Row>, urdr::Error> {
+    let sid = sid.to_owned();
+    let cols = db
+        .read(move |c| {
+            let mut q = c.prepare(
+                "select life, since, turn, holds, queue, relaunches, rev from asession where sid = ?1",
+            )?;
+            let mut rows = q.query_map([sid], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })?;
+            Ok(rows.next().transpose()?)
+        })
+        .await?;
+    Ok(cols.map(row_of))
+}
+
+/// ROW as SID's, when its version is newer than the one kept (false: a newer one is there, or no such session).  WAKE:
+/// the job whose prompt the row holds now; its `wake` row goes in the same transaction (a newer row kept holds it
+/// too: it was taken after).
+pub async fn write(
+    db: &urdr::Handle,
+    sid: &str,
+    row: &Row,
+    wake: Option<&str>,
+) -> Result<bool, urdr::Error> {
+    let ended_at = match &row.life {
+        Life::Ended { at, .. } => Some(*at as i64),
+        _ => None,
+    };
+    let cols = (
+        json(&row.life)?,
+        row.since as i64,
+        json(&row.turn)?,
+        json(&row.holds)?,
+        json(&row.queue)?,
+        json(&row.relaunches)?,
+        row.rev as i64,
+        ended_at,
+        sid.to_owned(),
+    );
+    let wake = wake.map(str::to_owned);
+    db.write(move |c| {
+        let sid = cols.8.clone();
+        let landed = c.execute(
+            "update asession set life = ?1, since = ?2, turn = ?3, holds = ?4, queue = ?5, relaunches = ?6, \
+             rev = ?7, ended_at = ?8 where sid = ?9 and (rev is null or rev < ?7)",
+            cols,
+        )? == 1;
+        if let Some(job) = wake {
+            c.execute(
+                "delete from wake where job = ?1 and session = ?2 \
+                 and exists (select 1 from asession where sid = ?2)",
+                (job, sid),
+            )?;
+        }
+        Ok(landed)
+    })
+    .await
+}
+
+/// What a start records of a session ([`record`]).
+pub struct Record {
+    pub sid: String,
+    pub name: String,
+    pub profile: String,
+    pub role: String,
+    pub cwd: String,
+    pub task: Option<String>,
+    pub job: Option<String>,
+    pub acp: String,
+    pub enforced: bool,
+    pub parent: Option<String>,
+    pub at: f64,
+}
+
+/// REC kept as its session's row: an upsert, not a replace (the row keeps what others set on it, such as the machine the
+/// user moved it to, and its life).
+pub async fn record(db: &urdr::Handle, rec: Record) -> Result<(), urdr::Error> {
+    db.write(move |c| {
+        c.execute(
+            "insert into asession(sid, name, profile, role, cwd, task, job, acp, enforced, parent, at) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) on conflict(sid) do update set \
+             name = excluded.name, profile = excluded.profile, role = excluded.role, cwd = excluded.cwd, \
+             task = excluded.task, job = excluded.job, acp = excluded.acp, enforced = excluded.enforced, \
+             parent = excluded.parent, at = excluded.at",
+            (
+                rec.sid,
+                rec.name,
+                rec.profile,
+                rec.role,
+                rec.cwd,
+                rec.task,
+                rec.job,
+                rec.acp,
+                i64::from(rec.enforced),
+                rec.parent,
+                rec.at,
+            ),
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// SID's recorded role is ROLE (the user made it a manager).
+pub async fn set_role(db: &urdr::Handle, sid: &str, role: &str) -> Result<(), urdr::Error> {
+    let (s, r) = (sid.to_owned(), role.to_owned());
+    db.write(move |c| Ok(c.execute("update asession set role = ?2 where sid = ?1", (s, r))?))
+        .await?;
+    Ok(())
+}
+
+/// What a manager delegated to worker SID (CELLS, as JSON) kept, as of AT: the one row of its delegation.
+pub async fn keep_delegation(
+    db: &urdr::Handle,
+    sid: &str,
+    cells: String,
+    at: f64,
+) -> Result<(), urdr::Error> {
+    let s = sid.to_owned();
+    db.write(move |c| {
+        c.execute(
+            "insert or replace into delegation(sid, cells, at) values (?1, ?2, ?3)",
+            (s, cells, at),
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// The machine session SID's next jobs go to (`Auto`, `local` or a runner's name), kept with its row (none: the
+/// session has no row).
+pub async fn set_machine(db: &urdr::Handle, sid: &str, machine: &str) -> Result<(), urdr::Error> {
+    let (s, m) = (sid.to_owned(), machine.to_owned());
+    db.write(move |c| {
+        c.execute("update asession set machine = ?2 where sid = ?1", (s, m))?;
+        Ok(())
+    })
+    .await
+}
+
+/// The rows of a session that never started, gone: its row and its delegation.
+pub async fn delete_session(db: &urdr::Handle, sid: &str) -> Result<(), urdr::Error> {
+    let s = sid.to_owned();
+    db.write(move |c| {
+        c.execute("delete from delegation where sid = ?1", [&s])?;
+        c.execute("delete from asession where sid = ?1", [&s])?;
+        Ok(())
+    })
+    .await
+}
+
+/// What SID's end leaves behind in `runtime.db`, gone in one transaction: its delegation and the wakes of its jobs (its
+/// row stays, the tombstone).
+pub async fn end_rows(db: &urdr::Handle, sid: &str) -> Result<(), urdr::Error> {
+    let sid = sid.to_owned();
+    db.write(move |c| {
+        c.execute("delete from delegation where sid = ?1", [&sid])?;
+        c.execute("delete from wake where session = ?1", [&sid])?;
+        Ok(())
+    })
+    .await
+}
+
+/// The ended sessions' rows from before BEFORE, gone (with their delegation): how many.
+pub async fn prune_ended(db: &urdr::Handle, before: Stamp) -> Result<usize, urdr::Error> {
+    let before = before as i64;
+    db.write(move |c| {
+        c.execute(
+            "delete from delegation where sid in (select sid from asession where ended_at < ?1)",
+            [before],
+        )?;
+        Ok(c.execute("delete from asession where ended_at < ?1", [before])?)
+    })
+    .await
+}
+
+/// SID's notes (its topic note, design document and module env) kept for its relaunch.
+pub async fn write_meta(db: &urdr::Handle, sid: &str, meta: &Value) -> Result<(), urdr::Error> {
+    let (sid, meta) = (sid.to_owned(), meta.to_string());
+    db.write(move |c| {
+        c.execute("update asession set meta = ?2 where sid = ?1", (sid, meta))?;
+        Ok(())
+    })
+    .await
+}
+
+/// SID's notes as [`write_meta`] kept them (null: none, or no such session).
+pub async fn read_meta(db: &urdr::Handle, sid: &str) -> Result<Value, urdr::Error> {
+    let sid = sid.to_owned();
+    let meta: Option<String> = db
+        .read(move |c| {
+            let mut q = c.prepare("select meta from asession where sid = ?1")?;
+            let mut rows = q.query_map([sid], |r| r.get::<_, Option<String>>(0))?;
+            Ok(rows.next().transpose()?.flatten())
+        })
+        .await?;
+    Ok(meta
+        .and_then(|m| serde_json::from_str(&m).ok())
+        .unwrap_or(Value::Null))
+}

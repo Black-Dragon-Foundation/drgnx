@@ -5,12 +5,17 @@
 //!   table, or in a crate marked clean. Findings in crates not yet clean are listed, with a count per crate.
 //! - `standards --write`: writes the generated clippy.toml files, then checks.
 //! - `standards --changed FILE…` (the pre-commit hook): the table's checks, and the files' findings only.
+//! - Every member and every separate workspace (the root's `exclude`) is scanned. A file has at most `MAX_LINES`
+//!   lines (`file-size`); like the other rules it is enforced in a crate marked clean.
 //! - `standards --commit-msg MSGFILE FILE…` (the commit-msg hook): a commit touching a crate not yet clean must be a
 //!   migration (its subject starts with `migrate`).
 
 mod allows;
 mod deps;
 mod scan;
+mod schema;
+mod state;
+mod stores;
 mod table;
 
 use std::collections::BTreeMap;
@@ -19,6 +24,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use table::{Member, Table};
+
+/// The most lines a code file has (AGENTS.md, "State: one owner, one writer", "Size").
+const MAX_LINES: usize = 3000;
+
+/// The id of the standard whose scan rules are the state rules (`state.rs`).
+const STATE_ID: &str = "state";
 
 /// One finding: `file:line: [<id>/<rule>] <message> (docs/develop/standards/<id>.md)`.
 pub struct Finding {
@@ -89,27 +100,31 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
     Ok(a)
 }
 
-pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
-    let a = parse(args)?;
+pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
+    let a = parse(args).map_err(villa::Error::invalid)?;
     let table = Table::load(&a.root)?;
     let members = table::members(&a.root)?;
+    let separate = table::separate(&a.root);
+    let scanned: Vec<Member> = members.iter().chain(&separate).cloned().collect();
     if let Some(msg) = &a.commit_msg {
         return commit_msg(
             &a.root,
             &table,
-            &members,
+            &scanned,
             msg,
             a.changed.as_deref().unwrap_or_default(),
         );
     }
     if a.write {
-        for (path, text) in table::clippy_files(&a.root, &table, &members) {
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
+            eitri::fs::write(&path, text)
+                .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))?;
         }
     }
-    let mut findings = table::check(&a.root, &table, &members);
-    for (path, text) in table::clippy_files(&a.root, &table, &members) {
-        let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut findings = table::check(&a.root, &table, &members, &separate);
+    findings.extend(table::check_separate(&a.root, &table, &separate));
+    for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
+        let on_disk = eitri::fs::read_to_string(&path).unwrap_or_default();
         if on_disk != text {
             findings.push(Finding {
                 file: table::rel(&a.root, &path).into(),
@@ -124,7 +139,7 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
     }
     findings.extend(deps::check(&a.root, &table, &members));
-    for (file, krate) in rust_files(&members) {
+    for (file, krate) in rust_files(&scanned) {
         let rel = table::rel(&a.root, &file);
         if let Some(changed) = &a.changed
             && !changed
@@ -140,16 +155,31 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
 
 fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
     findings.sort_by(|x, y| (&x.file, x.line).cmp(&(&y.file, y.line)));
-    let enforced = |f: &Finding| f.krate.as_deref().is_none_or(|k| table.is_clean(k));
+    // the state rules (their standard's id is `state`) are enforced on a crate marked `state`, the others on a clean one
+    let enforced = |f: &Finding| {
+        f.krate.as_deref().is_none_or(|k| {
+            if f.id == STATE_ID {
+                table.is_state(k)
+            } else {
+                table.is_clean(k)
+            }
+        })
+    };
     let mut out = String::new();
     let mut later: BTreeMap<String, usize> = BTreeMap::new();
+    let mut later_state: BTreeMap<String, usize> = BTreeMap::new();
     let mut failed = 0;
     for f in &findings {
         out.push_str(&format!("{f}\n"));
         if enforced(f) {
             failed += 1;
         } else if let Some(k) = &f.krate {
-            *later.entry(k.clone()).or_default() += 1;
+            let counts = if f.id == STATE_ID {
+                &mut later_state
+            } else {
+                &mut later
+            };
+            *counts.entry(k.clone()).or_default() += 1;
         }
     }
     for (k, n) in &later {
@@ -157,8 +187,13 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
             "standards: {n} finding(s) in `{k}`, not clean yet (not enforced; its migration owns them)\n"
         ));
     }
+    for (k, n) in &later_state {
+        out.push_str(&format!(
+            "standards: {n} state finding(s) in `{k}`, not marked `state` yet (not enforced; its plan's batch owns them)\n"
+        ));
+    }
     out.push_str(&format!("standards: {failed} enforced finding(s)\n"));
-    print!("{out}");
+    annall::out_text(&out);
     if failed > 0 {
         ExitCode::from(1)
     } else {
@@ -174,25 +209,61 @@ fn rust_files(members: &[Member]) -> Vec<(PathBuf, String)> {
         .map(|m| (m.dir.clone(), m.name.clone()))
         .collect();
     let mut out = Vec::new();
+    let mut skip = Vec::new();
     for m in members {
-        walk(&m.dir, &m.name, &dirs, &mut out);
+        walk(&m.dir, &m.name, &dirs, &mut skip, &mut out);
     }
     out.sort();
     out
 }
 
+/// What a `REPLACED.md` in a folder switches off (code kept as reference, not compiled): the whole folder, or the
+/// paths (relative to the folder) its `files:` line lists.
+enum Replaced {
+    Whole,
+    Files(Vec<String>),
+}
+
+/// The `REPLACED.md` in DIR, if there is one.
+fn replaced_in(dir: &Path) -> Option<Replaced> {
+    let text = eitri::fs::read_to_string(dir.join("REPLACED.md")).ok()?;
+    let files = text.lines().find_map(|l| l.strip_prefix("files:"));
+    Some(match files {
+        None => Replaced::Whole,
+        Some(list) => Replaced::Files(
+            list.split('#')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+        ),
+    })
+}
+
+/// DIR's .rs files and subfolders into OUT, but not what a `REPLACED.md` switches off; SKIP collects the paths those
+/// files name.
 fn walk(
     dir: &Path,
     krate: &str,
     members: &BTreeMap<PathBuf, String>,
+    skip: &mut Vec<PathBuf>,
     out: &mut Vec<(PathBuf, String)>,
 ) {
+    match replaced_in(dir) {
+        Some(Replaced::Whole) => return,
+        Some(Replaced::Files(files)) => skip.extend(files.iter().map(|f| dir.join(f))),
+        None => {}
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
+        if skip.iter().any(|s| p.starts_with(s)) {
+            continue;
+        }
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -205,7 +276,7 @@ fn walk(
             {
                 continue;
             }
-            walk(&p, krate, members, out);
+            walk(&p, krate, members, skip, out);
         } else if name.ends_with(".rs") {
             out.push((p, krate.to_string()));
         }
@@ -214,13 +285,29 @@ fn walk(
 
 fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Finding> {
     let rel: PathBuf = table::rel(root, file).into();
-    let text = match std::fs::read_to_string(file) {
+    let text = match eitri::fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) => return vec![parse_failure(rel, krate, e.to_string())],
     };
+    let lines = text.lines().count();
+    let too_long = (lines > MAX_LINES).then(|| Finding {
+        file: rel.clone(),
+        line: lines,
+        id: "standards".into(),
+        rule: "file-size".into(),
+        message: format!(
+            "{lines} lines: a code file has at most {MAX_LINES}; split it along its state types"
+        ),
+        krate: Some(krate.to_string()),
+    });
     let parsed = match syn::parse_file(&text) {
         Ok(p) => p,
-        Err(e) => return vec![parse_failure(rel, krate, e.to_string())],
+        Err(e) => {
+            return too_long
+                .into_iter()
+                .chain([parse_failure(rel, krate, e.to_string())])
+                .collect();
+        }
     };
     let mut rules = scan::Rules {
         ui: table.is_ui(krate),
@@ -243,6 +330,21 @@ fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Findin
         }
     }
     let mut hits = scan::scan(&parsed, &rules);
+    let relative = rel.to_string_lossy().into_owned();
+    let ctx = state::Ctx {
+        scan: &rules.scan,
+        hub: relative.starts_with("crates/hub/"),
+        rel: &relative,
+        test_file: is_test_path(&relative),
+        uses_sql: ["rusqlite", "WTx", ".sql()"]
+            .iter()
+            .any(|k| text.contains(k)),
+        stores: &table.store,
+        raw: &table.raw_graph,
+    };
+    if ctx.wanted() {
+        hits.extend(state::scan(&parsed, &ctx));
+    }
     hits.extend(allows::check(&parsed, table, krate));
     hits.into_iter()
         .map(|h| Finding {
@@ -253,7 +355,20 @@ fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Findin
             message: h.message,
             krate: Some(krate.to_string()),
         })
+        .chain(too_long)
         .collect()
+}
+
+/// Whether the file at REL (relative to the repository) is test code as a whole: a `tests/` folder, a `tests.rs` or
+/// `…_tests.rs` or `tests_….rs` file, a bench or a fuzz target.
+fn is_test_path(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or_default();
+    rel.contains("/tests/")
+        || rel.contains("/benches/")
+        || rel.contains("/fuzz_targets/")
+        || name == "tests.rs"
+        || name.ends_with("_tests.rs")
+        || name.starts_with("tests_")
 }
 
 fn parse_failure(file: PathBuf, krate: &str, why: String) -> Finding {
@@ -274,8 +389,9 @@ fn commit_msg(
     members: &[Member],
     msg: &Path,
     files: &[PathBuf],
-) -> Result<ExitCode, String> {
-    let text = std::fs::read_to_string(msg).map_err(|e| format!("{}: {e}", msg.display()))?;
+) -> villa::Result<ExitCode> {
+    let text = eitri::fs::read_to_string(msg)
+        .map_err(|e| villa::Error::from(e).with_detail(msg.display().to_string()))?;
     let subject = text.lines().find(|l| !l.starts_with('#')).unwrap_or("");
     if subject.starts_with("migrate") {
         return Ok(ExitCode::SUCCESS);
@@ -297,9 +413,9 @@ fn commit_msg(
     if frozen.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
-    println!(
+    annall::out_line(&format!(
         "standards: this commit touches {}, not clean yet: such a crate takes migration commits only (D15). Start the subject with `migrate` if it is one (docs/develop/standards/README.md).",
         frozen.join(", ")
-    );
+    ));
     Ok(ExitCode::from(1))
 }

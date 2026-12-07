@@ -154,6 +154,230 @@ fn parse_name(s: &str) -> Result<String, TargetError> {
     }
 }
 
+/// Names that reach a cloud's metadata service (the design's list; the agent browser's `METADATA_NEVER` replaces it
+/// once both are on one line).
+pub const METADATA_NAMES: &[&str] = &["metadata.google.internal"];
+/// The metadata services' addresses.
+pub const METADATA_ADDRS: &[&str] = &["169.254.169.254", "fd00:ec2::254"];
+
+/// One entry of a job's allow-list: an exact target, or `*.SUFFIX:PORT` (a name that ends in `.SUFFIX`, at any depth).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AllowEntry {
+    Exact(Target),
+    /// `suffix` is in lower case, with no leading dot and no trailing dot.
+    Suffix {
+        suffix: String,
+        port: u16,
+    },
+}
+
+/// `entry` as an allow-list entry, by the one rule set for every allow path.
+///
+/// - `NAME:PORT`, `A.B.C.D:PORT` and `[V6]:PORT` are exact. A metadata name or address, and an address that is not
+///   public, are refused.
+/// - `*.SUFFIX:PORT` is a suffix: at least two labels (`*.com` is refused), one `*` at the start, no address. A suffix
+///   that covers a metadata name, or is a public suffix of [`PUBLIC_SUFFIXES`], is refused.
+pub fn parse_allow(entry: &str) -> villa::Result<AllowEntry> {
+    if entry.starts_with('*') {
+        return parse_suffix(entry);
+    }
+    let t = parse_target(entry).map_err(|e| villa::Error::invalid(format!("{entry:?}: {e}")))?;
+    let never = match &t.host {
+        Host::Name(n) => METADATA_NAMES.contains(&n.as_str()),
+        Host::V4(a) => {
+            !is_public(IpAddr::V4(*a)) || METADATA_ADDRS.contains(&a.to_string().as_str())
+        }
+        Host::V6(a) => {
+            !is_public(IpAddr::V6(*a)) || METADATA_ADDRS.contains(&a.to_string().as_str())
+        }
+    };
+    if never {
+        return Err(villa::Error::refused(format!(
+            "{entry:?}: a metadata service or an address that isn't public is never reached"
+        )));
+    }
+    Ok(AllowEntry::Exact(t))
+}
+
+fn parse_suffix(entry: &str) -> villa::Result<AllowEntry> {
+    let bad = |why: &str| villa::Error::invalid(format!("{entry:?}: {why}"));
+    let rest = entry
+        .strip_prefix("*.")
+        .ok_or_else(|| bad("a suffix entry is `*.SUFFIX:PORT`"))?;
+    if rest.contains('*') {
+        return Err(bad("one `*` only, at the start"));
+    }
+    let (name, port) = rest
+        .rsplit_once(':')
+        .ok_or_else(|| bad("no port, `*.SUFFIX:PORT`"))?;
+    let port = parse_port(port).map_err(|e| bad(&e.to_string()))?;
+    if name.contains([':', '[', ']']) {
+        return Err(bad("a suffix is a name, never an address"));
+    }
+    let suffix = parse_name(name).map_err(|e| bad(&e.to_string()))?;
+    if suffix.split('.').count() < 2 {
+        return Err(bad(
+            "a suffix needs two labels at least (`*.com` covers the world)",
+        ));
+    }
+    if METADATA_NAMES
+        .iter()
+        .any(|m| *m == suffix || m.ends_with(&format!(".{suffix}")))
+    {
+        return Err(villa::Error::refused(format!(
+            "{entry:?}: this suffix covers a metadata service, which is never reached"
+        )));
+    }
+    if PUBLIC_SUFFIXES.contains(&suffix.as_str()) {
+        return Err(villa::Error::refused(format!(
+            "{entry:?}: {suffix} is a public suffix: it covers names of other owners"
+        )));
+    }
+    Ok(AllowEntry::Suffix { suffix, port })
+}
+
+/// Public suffixes under which unrelated owners register names (a built-in subset of the public suffix list: the
+/// multi-label registries and the hosting domains that hand out names). A suffix entry equal to one is refused.
+pub const PUBLIC_SUFFIXES: &[&str] = &[
+    "co.uk",
+    "org.uk",
+    "ac.uk",
+    "gov.uk",
+    "me.uk",
+    "ltd.uk",
+    "plc.uk",
+    "net.uk",
+    "sch.uk",
+    "com.au",
+    "net.au",
+    "org.au",
+    "edu.au",
+    "gov.au",
+    "co.nz",
+    "org.nz",
+    "net.nz",
+    "co.jp",
+    "or.jp",
+    "ne.jp",
+    "ac.jp",
+    "co.kr",
+    "or.kr",
+    "co.in",
+    "net.in",
+    "org.in",
+    "co.za",
+    "org.za",
+    "com.br",
+    "net.br",
+    "org.br",
+    "com.cn",
+    "net.cn",
+    "org.cn",
+    "com.mx",
+    "org.mx",
+    "com.tr",
+    "com.tw",
+    "com.hk",
+    "com.sg",
+    "com.ar",
+    "com.co",
+    "co.il",
+    "co.id",
+    "co.th",
+    "com.ua",
+    "github.io",
+    "gitlab.io",
+    "githubusercontent.com",
+    "herokuapp.com",
+    "appspot.com",
+    "cloudfront.net",
+    "amazonaws.com",
+    "s3.amazonaws.com",
+    "compute.amazonaws.com",
+    "compute-1.amazonaws.com",
+    "elb.amazonaws.com",
+    "execute-api.amazonaws.com",
+    "blogspot.com",
+    "azurewebsites.net",
+    "azureedge.net",
+    "cloudapp.azure.com",
+    "web.app",
+    "firebaseapp.com",
+    "pages.dev",
+    "workers.dev",
+    "netlify.app",
+    "vercel.app",
+    "fly.dev",
+    "onrender.com",
+    "repl.co",
+    "glitch.me",
+    "ngrok.io",
+    "trycloudflare.com",
+    "myshopify.com",
+    "wordpress.com",
+    "weebly.com",
+    "wixsite.com",
+    "bitbucket.io",
+    "surge.sh",
+    "now.sh",
+    "readthedocs.io",
+    "r2.dev",
+];
+
+impl AllowEntry {
+    /// Whether this entry lets `t` through: an exact one the same target; a suffix a name that ends in `.SUFFIX` (a dot
+    /// boundary, never the suffix alone, never an address) on its port.
+    pub fn matches(&self, t: &Target) -> bool {
+        match self {
+            AllowEntry::Exact(e) => e == t,
+            AllowEntry::Suffix { suffix, port } => match &t.host {
+                Host::Name(n) => t.port == *port && name_under(n, suffix),
+                Host::V4(_) | Host::V6(_) => false,
+            },
+        }
+    }
+
+    /// Whether this entry (a list's) covers every name `other` (a job's) lets through: an exact one an equal exact one;
+    /// a suffix an exact name under it, an equal suffix and a narrower one (on its port).
+    pub fn covers(&self, other: &AllowEntry) -> bool {
+        match (self, other) {
+            (AllowEntry::Exact(a), AllowEntry::Exact(b)) => a == b,
+            (AllowEntry::Suffix { .. }, AllowEntry::Exact(t)) => self.matches(t),
+            (
+                AllowEntry::Suffix { suffix: s, port: p },
+                AllowEntry::Suffix { suffix: o, port: q },
+            ) => p == q && (s == o || name_under(o, s)),
+            (AllowEntry::Exact(_), AllowEntry::Suffix { .. }) => false,
+        }
+    }
+
+    /// The text that is stored and compared: lower case, no trailing dot.
+    pub fn normal(&self) -> String {
+        match self {
+            AllowEntry::Exact(t) => t.to_string(),
+            AllowEntry::Suffix { suffix, port } => format!("*.{suffix}:{port}"),
+        }
+    }
+}
+
+/// Whether the name `n` (normal form) is a name under `suffix`: it ends in `.suffix`.
+pub fn name_under(n: &str, suffix: &str) -> bool {
+    n.len() > suffix.len() + 1
+        && n.ends_with(suffix)
+        && n.as_bytes()[n.len() - suffix.len() - 1] == b'.'
+}
+
+/// A warning for a suffix of fewer than three labels, which covers a whole organisation's names.
+pub fn suffix_warning(e: &AllowEntry) -> Option<String> {
+    match e {
+        AllowEntry::Suffix { suffix, .. } if suffix.split('.').count() < 3 => Some(format!(
+            "{}: this suffix covers every name of {suffix}'s owner; list the hosts or a longer suffix if you can",
+            e.normal()
+        )),
+        _ => None,
+    }
+}
+
 /// Whether `ip` is a public address: not private, shared, loopback, link-local, documentation, benchmarking,
 /// multicast or reserved. An IPv6 address that carries an IPv4 one (mapped, IPv4-compatible, NAT64, 6to4) is judged
 /// by the IPv4 address inside it.
@@ -650,6 +874,115 @@ mod tests {
         ];
         for (a, public) in rows {
             assert_eq!(is_public(v6(a)), public, "{a}");
+        }
+    }
+
+    fn allow(s: &str) -> AllowEntry {
+        match parse_allow(s) {
+            Ok(e) => e,
+            Err(why) => panic!("{s} was refused: {why}"),
+        }
+    }
+
+    #[test]
+    fn suffix_matches_names_as_the_proxy_reads_them() {
+        let e = parse_allow("*.hf.co:443");
+        assert!(e.is_ok(), "{e:?}");
+        let e = allow("*.hf.co:443");
+        for yes in [
+            "x.hf.co:443",
+            "a.b.hf.co:443",
+            "CAS-Bridge.XetHub.HF.co.:443",
+        ] {
+            assert!(e.matches(&parse_target(yes).unwrap()), "{yes}");
+        }
+        for no in [
+            "hf.co:443",
+            "evilhf.co:443",
+            "hf.co.evil.example:443",
+            "x.hf.co:80",
+            "1.2.3.4:443",
+        ] {
+            assert!(!e.matches(&parse_target(no).unwrap()), "{no}");
+        }
+        let exact = allow("hf.co:443");
+        assert!(exact.matches(&parse_target("hf.co:443").unwrap()));
+        assert!(!exact.matches(&parse_target("x.hf.co:443").unwrap()));
+    }
+
+    #[test]
+    fn bad_suffix_entries_are_refused() {
+        for bad in [
+            "*",
+            "*:443",
+            "*.com:443",
+            "*.co:443",
+            "a.*.b:443",
+            "**.x.y:443",
+            "*.x.y",
+            "*.x.y:0",
+            "*.1.2.3.4:443",
+            "*.-x.y:443",
+            "*.x-.y:443",
+        ] {
+            assert!(parse_allow(bad).is_err(), "{bad} was read");
+        }
+        assert!(parse_allow("*.x.y:443").is_ok());
+    }
+
+    #[test]
+    fn a_suffix_that_covers_a_metadata_name_is_refused() {
+        for bad in ["*.google.internal:80", "*.metadata.google.internal:80"] {
+            assert!(parse_allow(bad).is_err(), "{bad} was read");
+        }
+        assert!(parse_allow("metadata.google.internal:80").is_err());
+        assert!(parse_allow("*.example.internal:80").is_ok());
+    }
+
+    #[test]
+    fn a_public_suffix_is_refused() {
+        for bad in ["*.co.uk:443", "*.github.io:443", "*.s3.amazonaws.com:443"] {
+            assert!(parse_allow(bad).is_err(), "{bad} was read");
+        }
+        let two = allow("*.hf.co:443");
+        assert!(suffix_warning(&two).is_some());
+        let three = allow("*.cdn.hf.co:443");
+        assert_eq!(suffix_warning(&three), None);
+        assert_eq!(suffix_warning(&allow("hf.co:443")), None);
+    }
+
+    #[test]
+    fn the_normal_form_is_lower_case_without_a_trailing_dot() {
+        assert_eq!(allow("*.HF.co.:443").normal(), "*.hf.co:443");
+        assert_eq!(allow("*.hf.co:443").normal(), "*.hf.co:443");
+        assert_eq!(
+            allow("Index.Crates.IO.:443").normal(),
+            "index.crates.io:443"
+        );
+        assert_eq!(
+            allow("[2606:4700:4700::1111]:443").normal(),
+            "[2606:4700:4700::1111]:443"
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn suffix_match_is_a_dot_boundary(
+            label in "[a-z][a-z0-9]{0,10}",
+            s1 in "[a-z][a-z0-9]{0,10}",
+            port in 1u16..,
+        ) {
+            // `example` is no public suffix, so every such entry is read
+            let suffix = format!("{s1}.example");
+            let e = parse_allow(&format!("*.{suffix}:{port}"));
+            proptest::prop_assert!(e.is_ok(), "{e:?}");
+            let e = e.unwrap();
+            let at = |name: String| parse_target(&format!("{name}:{port}")).unwrap();
+            let under = format!("{}.{}", label, suffix);
+            let glued = format!("{}{}", label, suffix);
+            proptest::prop_assert!(e.matches(&at(under)));
+            proptest::prop_assert!(!e.matches(&at(suffix.clone())));
+            proptest::prop_assert!(!e.matches(&at(glued)));
         }
     }
 }

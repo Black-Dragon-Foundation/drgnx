@@ -1,8 +1,8 @@
 {"scenario": "forecast/the-pace-survives-a-restart", "requires": ["v1", "test-hooks"], "doc": "A mock Claude reports its meter (_claude/rateLimit, 0.8) after its first turn; the reading is kept in runtime.db when it starts a quarter-hour slot, so a second hub on the same root answers pace/get with the same meter (claude, 0.8 used) before any session of it has read a meter. Pattern C: the first hub's exit is the handshake and the meter is read back with poll, not waited for as an event; the second hub's answer is the gate. The unit tests pin the history's thinning and its two readings. The mock also reports the weekly window (seven_day, 0.3), so each hub answers two meters: claude 5h and claude week (a reading is kept per window)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

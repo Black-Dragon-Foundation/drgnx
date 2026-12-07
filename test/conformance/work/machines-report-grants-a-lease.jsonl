@@ -1,0 +1,7 @@
+{"scenario": "work/machines-report-grants-a-lease", "requires": ["v1"], "doc": "Pattern B. A report is a lease: the machine listed after it carries lease_until, the time its report holds until; local holds none."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "machines/report", "params": {"machine": "desktop", "ttl": 60, "slots": [{"id": "d1", "kind": "build"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"machine": "desktop", "local": false, "lease_until": "$number"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "machines/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"machines": [{"machine": "local", "local": true}, {"machine": "desktop", "local": false, "lease_until": "$number"}]}}}

@@ -1,4 +1,4 @@
-{"scenario": "runners/keys-never-in-the-log-or-any-reply", "requires": ["v1", "test-hooks"], "doc": "[B] runners/keys-held answers names only, before and after runners/keys; runners/audit has no row while no key went anywhere; a job naming a key off the project's drgnx-runners-job-keys list is refused (invalid-params); one naming a listed key runs on this machine, gets it through drgnx-key from its own key socket, and prints it raw, base64'd and on stderr: its exec-done, its exec/get and its log hold only the mask; runners/audit has its key_sent on runner local; no canary value in a reply, an event, the hub's log or any file under the root."}
+{"scenario": "runners/keys-never-in-the-log-or-any-reply", "requires": ["v1", "test-hooks"], "doc": "[B] runners/keys-held answers names only, before and after runners/keys; runners/audit has no row while no key went anywhere; a job naming a key off the project's runners.job-keys list is refused (invalid-params); one naming a listed key runs on this machine, gets it through drgnx-key from its own key socket, and prints it raw, base64'd and on stderr: its exec-done, its exec/get and its log hold only the mask; runners/audit has its key_sent on runner local; no canary value in a reply, an event, the hub's log or any file under the root."}
 {"do": "root"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
@@ -13,7 +13,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"names": ["CANARY_TOKEN"]}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "runners/audit", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"rows": []}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 5, "method": "config/settings", "params": {"overrides": [{"name": "drgnx-runners-job-keys", "source": "row", "value": ["CANARY_TOKEN"]}]}}}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 5, "method": "config/settings", "params": {"overrides": [{"name": "runners.job-keys", "source": "row", "value": ["CANARY_TOKEN"]}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"applied": 1}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT", "keys": ["OTHER_TOKEN"]}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params"}}, "within_ms": 10000}

@@ -1,4 +1,7 @@
-# The store (Urdr): `work.db` schema 16
+# The store (Urdr): `work.db`
+
+> Every store of the hub, with its owner, tables and writer modules, is the generated [store map](store-map.md) (from
+> `standards.toml`; [standards/state.md](standards/state.md)). This page is `work.db`'s graph.
 
 `work.db` holds one knowledge graph across projects: entities and immutable links with transaction-time history,
 written by Ratatoskr only. The graph layer is the generic `urdr::graph` (kinds, link names and policy are the
@@ -36,12 +39,10 @@ nothing else in the process writes it, and no request runs SQLite on its caller'
   (`WriterOpts::synchronous_full`), a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed rather
   than left in free pages.
 - **Opening is the caller's.** The generic writer knows no schema: the caller's `OpenRule` (norn's
-  `migrate7::open_rule`) runs on the writer thread with the connection before the first request, and answers
-  `Ready { schema }`, `NotReady(text)`, `ReadOnly { schema }` or `Failed(reason)`.
+  `schema::open_rule`) runs on the writer thread with the connection before the first request, and answers
+  `Ready { schema }`, `NotReady(text)` or `Failed(reason)`.
   - `NotReady` is tried again at each `WriterHandle::tick()` (the hub's schema tick).
-  - `Failed` is never tried again in this process (a failed migration is not re-run every tick); writes answer its
-    reason until the hub restarts.
-  - `ReadOnly` (a newer schema) refuses every write.
+  - `Failed` is never tried again in this process; writes answer its reason until the hub restarts.
   - A tick also re-opens when the file at the path is another file (its `(dev, inode)` changed).
   - `status()` shows the rule's last answer (`last_open`), whether the store is open, its schema, and counts of
     batches, writes and replays, with the last `COMMIT`'s time in milliseconds. `texts` counts the writes that put
@@ -203,7 +204,7 @@ one `ReadPool::with` call (one connection, given back before the next level), ne
 
 ## Vectors (Task 12b)
 
-Entity vectors are made by the hub (`ratatoskr/src/embed.rs`), through the gateway, never by the store itself.
+Entity vectors are made by the hub (`muninn/src/embed.rs`), through the gateway, never by the store itself.
 
 - **Provider.** The first provider of kind `tei` with the `embed` cap in the settings' provider table. Texts (`title`, a blank
   line, `body`, at most 8000 characters) go to the gateway's own loopback listener as the editor's
@@ -282,7 +283,7 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
   contentless table can be checked for) on the copy. A failed check deletes that copy and answers the failure in the
   `Report` (`ok: false`, `error`); copies under other names stay, so yesterday's remains.
 - **`rotate(dir, Policy { daily: 7, weekly: 4 })`** keeps the newest 7 `work-YYYYMMDD.db` and the newest 4 Sundays,
-  and removes the rest. Other names (`work-pre7-*.db`, `.tmp`) are never touched.
+  and removes the rest. Other names (`.tmp`) are never touched.
 
 ### The nightly copy and compaction (Task 17)
 
@@ -300,6 +301,15 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
   `src` and `dst` are both the file. Other origins and kinds are never read for deletion. A batch with nothing to do
   writes nothing, not even a `tx`. `dry_run` counts on a pool connection.
 - **`graph/scrub`** is `Maintenance::Scrub` on its own (what an excise ends with).
+
+**The backups on the disk register.** The hub's `records` source (`R/records/disk.rs`) reports each nightly
+`<data>/backup/work-YYYYMMDD.db` as a `store-backup` item and each records backup
+(`<state>/hub/records-backup/<date>[-n]/`, `records.md`) as a `records-backup` item, so the register counts them and the
+guard can remove them. Both are evictable after 3 days, when the disk is below the floor or over the owner's quota. The
+source keeps: the **newest two** nightly copies (`backup_timer::copies` lists them newest first), every nightly copy
+while an excise runs (`backup_timer::is_excising`), and a records backup made in the last day. Its `remove` refuses the
+same (`Kind::Refused`), takes one name under its root and never follows a link. `graph::backup::rotate` still keeps its
+own daily and weekly copies; the register only removes what is old and unneeded when the disk is short.
 
 ## Export and import (Task 7)
 
@@ -361,9 +371,8 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
   FTS5's old segments, and `wal_checkpoint(TRUNCATE)` empties the WAL. A reader's open transaction keeps the WAL
   (`wal_truncated: false`, `blocked_by: "readers"`, after the 5 s busy timeout); `scrub` can be run again once
   the readers are gone.
-- **Outside the file.** `kept_copies(work_db)` lists every regular file under `<data>/backup/` (dated copies,
-  `work-pre7-*.db`), the Lisp's `work.db.schema5`, the `work.db.schema7-*` files (and their `-wal`, `-shm`) that
-  `store restore-pre7` moved aside, and every file under `<data>/export/`; `holding(files, needles)`
+- **Outside the file.** `kept_copies(work_db)` lists every regular file under `<data>/backup/` (the dated
+  copies) and every file under `<data>/export/`; `holding(files, needles)`
   is the byte search over them (a file that cannot be read is listed). `redact(path, needles, marker)` rewrites a
   file (a session transcript) without the needles, through a `.tmp` and a rename, keeping its mode.
 - **Limits.** `link.data`, entity ids and `source` are not blanked. A tx that quoted a value shorter than
@@ -436,8 +445,7 @@ the store; `core/drgnx-store-privacy.el` holds the user's commands that write th
   the tx is rolled back and writes no row), then excised entity by entity (`excise::FIELDS`, reason "personal-file
   opt-in revoked", `write::blankers()`), its source's `parsed_file` row forgotten (so a later opt-in is read
   again), then the applied state and the notice are written (one tx), then `scrub`; the report lists the copies
-  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies`: `backup/`,
-  `work.db.schema5`, `work.db.schema7-*`) and `exports_holding`. **`apply` and `tick` never delete a file:** a
+  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies`: `backup/`) and `exports_holding`. **`apply` and `tick` never delete a file:** a
   change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies(work_db, wanted)`
   deletes those of WANTED that are deletable copies, nothing else and never an export; only `graph/privacy
   {delete_copies}` (user only) calls it, which the revoke and deny commands send after
@@ -451,7 +459,7 @@ the store; `core/drgnx-store-privacy.el` holds the user's commands that write th
   path. `PrivacyReport.notice` carries the text; nothing is written and it is `None` when nothing changed.
 - **`tick(watch, writer, deny, home, config_dir)`**, from the hub's 2 s schema tick: at the first tick, and when
   either file's `(mtime, size)` moved, it reloads the list into `deny`, then applies. The hub broadcasts a changed
-  report as a `notice` event (`id` `privacy-opt-ins`, severity `warn`) to every editor and wakes `coord/notify`. A
+  report as a `notice` event (`key` `privacy-opt-ins`, level `warning`) to every editor and wakes `coord/notify`. A
   failure (a store not ready) is said once and tried again at the next tick.
 - **`graph/privacy {reload, delete_copies?}`** does the same at once for the commands: load, swap, apply, then
   delete the named copies; the answer is the report plus `backups_removed`.
@@ -486,7 +494,9 @@ arguments.
   bumps it when the grants' highest `updated_tx` moved since the last look, so a change made by another path (a
   revert, an import) still ends older scopes at the next scope computed on that file. A scope holding a grant that
   has since expired is not valid either. The user's scope does not depend on grants and stays valid.
-- **Grants** are entities of kind `grant` (`grant:<8 base36>`, no project), `status` `active` or `revoked`, `data
+- **Grants** are entities of kind `grant` (`grant:<8 base36>`, no project), `status` their lifecycle's word
+  (`norn::lifecycle::grant`: `active`, `spent` by the one change of the card it was made for, `revoked` by the user,
+  `expired`: stored by the hub's timer, then retired), `data
   {who: {project: N} | {profile: NAME} | {session: SID}, what: {project: N} | "*" | {task: N}, access: "read" |
   "edit-user-tasks", expires?}`. A row that does not parse opens nothing.
   - `create(tx, who, what, access, expires)`: a `read` grant opens a project or `*`; an `edit-user-tasks` grant a
@@ -501,7 +511,10 @@ arguments.
     `graph.change` card: `who` `{session: "ext:…"}`, `what` `{matrix: "graph.change", change: {method, record,
     digest}}` (`grants::Change`), with `expires`. The gate lets one call of exactly that change through and spends the
     card (`cards::matrix_card_spend`).
-  - `revoke(tx, id)` sets `revoked`; false when there was no active grant.
+  - `revoke(tx, id)` sets `revoked` (the user only); false when there was no active grant. `spend(tx, id, card)`
+    sets a settings card's "Allow once" grant `spent` once its change was proposed. Making, editing and revoking are
+    the user's; the guard lets the `hub` actor write a stored grant too (its timer expires and retires them), never
+    make one, and refuses imports and scans.
   - `list(conn, &caller, &Filter { who, active }, now)`: the user sees every grant; an agent or ext caller only the
     grants whose `who` is its own (others would name other projects).
   - A `task-write` grant (`create_task_write`, `edit`; the user's, refused for any other class): `who` also
@@ -643,80 +656,23 @@ stays the truth for a setting; the store records its history as entities of kind
   `project_n(dir)` is what callers get, `forget(dir)` drops one. The hub fills it when a session starts; the
   migration fills it before its transaction.
 
-## Migration from schema 6 (Task 11)
+## One schema, no migrations (before launch)
 
-`norn::migrate7` moves a schema-6 `work.db` to schema 7. The hub runs it as the graph writer's opening rule
-(`open_rule(MigrateOpts{backup_dir, home, config_dir})`), before it serves anything, so the first request sees the
-result. What the rule answers for the file it finds:
+`work.db` has one schema, `norn::schema` (`SCHEMA` = `runstav::registry::SCHEMA`, 20 now): the tables, the views and
+`GRAPH_DDL` as one batch. The graph writer's opening rule (`norn::schema::open_rule(path)`) looks at the file first
+(`urdr::reset_unless_schema`, the one decision for every store):
 
 | The file | The answer |
 |---|---|
-| missing (or empty) | made at schema 7 and moved to 16: schema 6's tables, then shaped as a migrated file is, so both have the same schema |
-| schema 6 | migrated (below), then moved to 8 and on to 16, then `Ready { 16 }` |
-| schema 7 to 15 | moved one schema at a time to 16 (next sections), then `Ready { 16 }` |
-| schema 16 | `Ready { 16 }` |
-| above 16 | `ReadOnly { schema }`: writes answer `schema`; nothing is changed or copied |
-| below 6 | `NotReady`: "work.db is schema N; open it once with drgnx 6 first, or remove it (installs are disposable)" |
-| a migration that failed | `Failed { reason }`, never tried again in this process (call 18) |
+| missing or empty | made at the schema, with a new `instance` in `kv` |
+| the schema | kept: `Ready { schema }` |
+| any other schema, older or newer | deleted with its `-wal` and `-shm` (no copy, never opened for writing) and made again, with a new `instance` and `reset = "schema A to B"` in `kv` (the doctor says "made again") |
 
-Another process holding the write lock, or changing the file between the look and the lock, is `NotReady` and is
-looked at again at the next tick; nothing was done.
-
-**The steps.**
-
-0. Outside any transaction: the deny-list loaded from `HOME` and the config dir, and every project folder the old
-   rows name (`data.repo`, a commit's or branch's path, a file's folder, the jobs' repositories; denied folders
-   left out) resolved through `ProjectCache::fill`. All git runs here, never under the lock.
-1. The copy: `VACUUM INTO <data>/backup/work-pre7-<unix>.db` (the dir 0700, the file 0600, written at a `.tmp` name and
-   renamed once `urdr::graph::backup::check` passed). A copy that fails its check is deleted and the migration
-   fails. Within one process an unchanged file reuses its copy (one copy per hub process at most); an older copy is
-   never removed.
-2. One `BEGIN IMMEDIATE` transaction holds every step below; a crash or an error rolls all of it back, so the file is
-   schema 6 or schema 7, never between (`interrupted_migration_leaves_schema_6` kills a child mid-way).
-3. The schema-6 rows are read again under the lock. **3a, the door:** a node whose source, id, `data.path`,
-   `data.repo` or `data.worktree` the deny-list denies (everything under `~/org` but the board; `Source::parse`
-   failing is denied too), a job task whose data's `path`, `repo` or `worktree` it denies, a decision whose task or `paths` name a
-   denied path (`~/…` and absolute words), an edge with a denied end or source, and a denied `file` row are not
-   migrated; they are counted (`denied_nodes`).
-4. Schema 7's tables (`GRAPH_DDL`); `node`, `edge`, `jtask`, `jdep` and `decision` renamed `old_*`, `file` to
-   `parsed_file` and `meta` to `kv`, with read-only views `file` and `meta` over them.
-5. History in time order: one imported transaction (`tx.imported = 1`, tool `import`, class `system` or `agent`,
-   never `user`) per (time, actor) group, the earliest first; the project registrations go first.
-   - Nodes become entities of their kind (an unknown kind becomes `note` with `data.was_kind`); time `updated`, a
-     commit's the earlier of that and its date. `path`, `line`, `parent` and `ord` go to `data`; origin `recorded`
-     when the source said so, else `parsed`.
-   - Job tasks become `task:<job>#<n>` entities (assignee the agent, a held lease kept with epoch 1), timed by
-     their job's creation or first event; `jdep` rows become `blocks` links.
-   - Decisions become `decision:<n>` entities (subject the title, reason the body; author `user` is actor `user`
-     with class `system`); `replaces` becomes a `supersedes` link.
-   - Edges keep their kind where `kinds::LINKS` allows it (`on-branch` becomes `on_branch`); any other kind or pair
-     becomes `relates` with `data.was`. `ledger-of` has no kind of its own: its ledger file becomes a `file:<path>`
-     entity and the edge `relates` file → plan, `{"was": "ledger-of"}`. Parents become `parent_of` links.
-   - An edge whose end is no node is dropped. Every edge is counted by old kind → new kind (`->dropped`,
-     `->denied`, `->merged` included).
-   - History before the move is approximate: `hist::entity_as_of` says so for a time before the migration.
-6. The kept tables (`job`, `card`, `message`, `spend`, `event`, `agent`, `review_mark`) gain a `tx` column, `message`
-   and `card` an `entity` column; their rows stay.
-7. Compat views `node`, `edge`, `jtask`, `jdep` and `decision` with schema 6's columns, so the Lisp readers' selects
-   run unchanged (`every_old_select_runs_on_the_views` extracts every one from `core/` and `modules/`); writes to
-   them fail (`every_schema_6_lisp_write_fails_on_7`).
-8. `kv`: `schema` 7, `compat-read` 6, and `migrate-7`, the report. The `old_*` tables are dropped.
-9. Commit. When step 3a denied anything, `VACUUM` and a WAL checkpoint follow, so what was denied leaves the file
-   and its WAL; the report names the copies that still hold it (the pre-migration copy, `work.db.schema5` if any).
-
-**The report** (`kv.migrate-7`, the hub log, `status.store.migrated_at` and `denied_in`, the doctor): rows in and out
-per table, links per old → new kind, denied counts, entities without a project, retyped and duplicate rows, the
-transactions and the time. Never a path of the user's content, a title or a body.
-
-**Commands** (`ratatoskr store`, `ratatoskr/src/store_cli.rs`):
-
-- `store migrate-check --db FILE --scratch DIR [--json]` migrates FILE, a copy, in place with the same code, its
-  pre-migration copy in DIR, and prints the report. It refuses the configured live `work.db` (by path or inode)
-  and a file in the data dir of a running hub.
-- `store restore-pre7 [--yes]` refuses while a hub holds the lock; it copies the newest `work-pre7-*.db` that checks
-  to a temporary name first (a copy that fails is skipped; the backups are never changed), then moves `work.db`,
-  `work.db-wal` and `work.db-shm` aside together to `work.db.schema7-<unix>` (`-wal`, `-shm`), and renames the copy
-  into place. A schema-7 WAL beside the restored file would corrupt it. Without `--yes` it says what it would do.
+There is no step chain, no pre-migration copy and no read-only "newer" mode: a store of another schema is disposable
+and its records are imported again from the docs (`stjorn::records::adopt::readopt`: the plans, specs and decision
+records under the org folder, then the ledgers, each a mirror again; the deny-list still applies; it runs when its
+caller names the store, and its test uses a sandbox's). Migrations return once the system is stable, before v1. The sections
+below say what each table holds; the schema numbers in their titles are where the table first appeared.
 
 ## Schema 8: exec, report, proposal and the step table (agent system part 1, Task 4)
 
@@ -732,6 +688,12 @@ schema 7 is made, migrated or found, so schema 6 and a fresh file arrive at 8 to
   (`needs-input`), review (`in-review`), done (`done`, `dropped`).
 - **Links**: `waits_on` (session or task to exec), `report_of` (report to task), `proposes` (proposal to plan, task,
   note or report), `narrows` (grant to grant); `implements` now also reaches a `decision`.
+- **`run` and `stream`** (`norn::kinds`): a `run` is a recorded run (a merge-gate check, a live recording; later agent
+  or training runs) and is written only by the hub (`Class::System`: an agent, an outside agent or the user is refused
+  with `runs are the hub's`); it is linked `ran_for` a task, a commit or a plan. `graph/import` (only the user may
+  call it) writes as the system and so restores runs from an export: a restore keeps the run history, while no agent
+  and no live edit can forge one. A `stream` (id `stream:<n>`, data
+  `{store_id, branch?, task?}`) is linked `stream_of` a task. Neither link changes readiness.
 - **`step`** (one row per unit of an agent's timeline): `id, session, task, plan, project, agent, provider, seq, class,
   start, end, tool, tool_kind, message_id, turn_id, snapshot, log_version, tokens_in, tokens_out, cache_read,
   cache_write, cost, cost_unit`. The owners are entity ids (text); `seq` counts a session's steps from 1 (assigned by
@@ -771,7 +733,7 @@ so older files and fresh ones arrive at 10 too; a crash leaves 9): it builds the
 for), drops the old table and sets `schema = 10`. A table that already has the key (a file made from today's DDL) only
 gets the number. A second move does nothing. Tests: `rebuild_keeps_every_row_and_its_model`,
 `a_second_model_sits_beside_the_first`, `a_table_with_the_key_is_left_alone`, `a_failed_move_changes_nothing`, and
-`tests/entity_vec_schema8.rs` (a schema-8 file through the real opening rule). A file of schema 16 or above is
+`tests/entity_vec_schema8.rs` (a schema-8 file through the real opening rule). A file above `norn::store::SCHEMA` is
 read-only.
 
 ## Schema 11: forecast samples (agent system part 5)
@@ -835,16 +797,60 @@ is `Ready { 16 }` and one above it is read-only. Tests: `tests/entity_vec_finger
 (`migrate16_drops_label_rows_keeps_hex_rows`, through the real opening rule) and, in ratatoskr,
 `search_prefer::entity_round_writes_fingerprint_hex`.
 
+## Schema 17: the lifecycles' rows (work tracking w5)
+
+`norn::migrate17` moves a schema-16 file to 17 in one `BEGIN IMMEDIATE` transaction (a crash leaves 16): each
+lifecycle kind's state moves into its row's `status` and `data.state` (`norn::lifecycle`, the one store each kind
+reads), written through urdr in one hub tx (`migrate17`), so the rows' history keeps the move. Rows in a form no
+state reads move to the nearest state that says so: a `blocked` task, or a `waiting` one that names nothing, is
+`open` (`data.blocked` goes: dependencies are `blocks` links); a merge queued before merges named their repository is
+refused (manual), or landed with its sha; a lane's `current` becomes its state's `task`, a waiting one's wait its
+`waits_for`; a flake's `owner`, `commit` and `greens` become its state's (a fixed flake's proof starts again); a
+revoked grant was revoked by the user; a withdrawn card says it was withdrawn before cards kept a reason. A file of
+schema 17 is `Ready { 17 }` and one above it is read-only. Tests: `migrate17::tests`.
+
+## Schema 18: record mirrors are rows
+
+`norn::migrate18` moves a schema-17 file to 18 in one `BEGIN IMMEDIATE` transaction (a crash leaves 17). It makes
+`mirror` (one row per file the hub writes from its records: `path`, `head`, `kind`, `root`, the state's word in
+`state` and its fields in `data`), `mirror_edit` (an edit's bytes, stored before anything is applied), `mirror_claim`
+(an agent's open claim on a file) and `held_copy` (the personal-notes copies held for the user's answer). Every adopted
+file (a `records-adopted:` key and pieces marked `records.view`) becomes a `clean` row, its render's digest, history
+and piece stamps taken from its `records-rendered:` key; the pieces' mark becomes `data.records.mirror`; the three-way
+merge's `data.records.conflict` flags go; the kv keys `records-adopted:`, `records-rendered:`, `records-base:` and
+`records-view:` go. Nothing else holds a mirror's state (`docs/develop/records.md`). A file of schema 18 is
+`Ready { 18 }`. Test: `migrate18::tests::an_adopted_file_becomes_a_clean_mirror_row_once`.
+
+## Schema 19: the entity vectors' skips (`norn::migrate19`; Hrafn batch 5, F6)
+
+An entity the personal-notes deny-list keeps from the provider was listed as stale by every round and counted as denied
+for ever. `entity_vec_skip(n, model, ver, reason)` records it once: entity `n` at version `ver` is not sent to the
+fingerprint `model` (`reason` is `denied`). `urdr::graph::search::vec_stale` passes over an entity whose skip row names
+its current version, so an edited entity is looked at again; the row holds no text. Its one writer is the entity round
+(`muninn::embed::fill_chain`, through `urdr::graph::search::vec_skip`); an entity gone between the round's two reads is
+neither sent nor counted. `norn::migrate19` moves a schema-18 file to 19, making the table in one `BEGIN IMMEDIATE`
+transaction (a crash leaves 18); a new file has it from `GRAPH_DDL` already (`create table if not exists`). A file of
+schema 19 is `Ready { 19 }` and one above it is read-only. Tests:
+`search_prefer::f6_a_denied_entity_is_recorded_and_not_listed_again`, and the opening rule's rows against
+`norn::store::SCHEMA`.
+
+Births (`docs/develop/records.md`, "Births") change no table: a store from before them may hold task rows the
+lifecycle cannot read (an import's bare `waiting`), refused as `Corrupt`. There is no migration before launch: such a
+store is deleted, recreated and re-imported from the docs.
+
 ## Parsed entities (Task 15a)
 
 The tracker scan reads plans, specs, ledgers and git; what it finds reaches the graph through two front methods
-(`norn/src/parsed.rs`, `ratatoskr/src/graph.rs`; class `user`, hub.md's table). Each is one request of the
+(`norn/src/parsed.rs`, `stjorn/src/graph.rs`; class `user`, hub.md's table). Each is one request of the
 graph writer, with the deny-list in force when the writer runs it: the list is read inside the writer's closure,
 after the git resolution, so a revoke or deny entry applied meanwhile (whose `apply` the writer runs first, or
 after) is never undone by a write that checked the older list.
 
 **`graph/put-parsed`** `{root?, sources?, gone?, updates?, collected?}` → `{changed, retired, refused}`:
 
+- **Not a plan or a task:** a plan file's head and tasks are the records importer's (`records import`, their one
+  maker; `docs/develop/records.md`, "Births"): an entity or update of kind `plan` or `task` is refused, naming
+  `records import`.
 - **A source is typed:** `{kind: "file"|"spec"|"commit"|"branch", path?}`. Its entities are stored with origin
   `parsed` and the source text schema 6 used (the path, `spec PATH`, `commit`, `branch`), so migrated rows and new
   ones are one set. A `file` or `spec` source is whole: an entity or `parsed` link of it that is not sent again is
@@ -878,7 +884,7 @@ already collected by a put writes nothing either. A denied repository or task is
 ## The store's methods (Task 15b)
 
 Every other `graph/*` method and `tasks/*` are the front's, class `user` only (hub.md's table;
-`ratatoskr/src/graph.rs`). Writes go through the front's writer as the user's tx (`actor user`, class `user`,
+`stjorn/src/graph.rs`). Writes go through the front's writer as the user's tx (`actor user`, class `user`,
 tool the method's name); another class is `not-allowed` at the registry, and `graph/grants` refuses one again itself.
 
 - **Reads:** `graph/entity {id, as_of?, include?: [links|notes|history]}` → `{entity, by: {created, updated},
@@ -904,8 +910,11 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   `what` is `project:ID`, `*`, `task:ID` or `plan:ID`; access `read`, `edit-user-tasks`, `options` or `task-write`
   (with `ops`). `effective_for` an actor id lists the active grants that apply to it. Only the user's connection makes or revokes one (an agent's or the backend's is
   `not-allowed`, the registry's class check aside); the store's grant guard refuses any other tx too.
-- **`graph/settings {get} | {set: {only_user_closes}}`** → `{only_user_closes}`: `kv` key `setting:only-user-closes`,
-  written in a user-class tx (the store's `setting:` guard). **`graph/privacy {reload}`** applies a change of the
+- **`graph/settings {get} | {set: {only_user_closes, project?}}`** → `{only_user_closes}`: the hub setting
+  `work.only-user-closes` (no `kv` row any more): set at the `user` level, or with `project` (a folder) in that
+  project's project-local settings file. norn asks the hub's settings, by the task's project folder, when it
+  decides a `done` (`norn::tracker::set_only_user_closes_source`). The method is the user's connection only; the old
+  `setting:` key guard is gone. **`graph/privacy {reload}`** applies a change of the
   personal-notes opt-ins and deny entries at once (`norn::privacy`, "The opt-in" above); the hub's tick also checks
   both files.
 - **Copies:** `graph/export {project?, out?, since?, history?, …}` (default `<data>/export/`), `graph/import {dir,

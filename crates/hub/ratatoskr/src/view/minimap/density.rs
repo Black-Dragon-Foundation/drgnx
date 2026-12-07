@@ -12,7 +12,9 @@ use regex::bytes::Regex;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
+
+use stund::real::Instant;
 
 /// The blocks the scan reads.
 pub const BLOCK: usize = 4 << 20;
@@ -354,7 +356,7 @@ mod tests {
     /// counts are `grep -c`'s, the first part goes out within [`FIRST_PART`] on the real clock, and a close (the part
     /// callback answering no) stops the scan within a block.  Ignored in normal runs: release, pinned
     /// (`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --lib -- --ignored
-    /// --nocapture density_200mb`; docs/develop/perf.md).
+    /// --nocapture density_200mb`).
     #[test]
     #[ignore = "timing: perf lane, the first part of a 200 MB log within the first-paint budget"]
     fn density_200mb_log() {
@@ -385,7 +387,7 @@ mod tests {
         assert_eq!(spans, st.len, "the buckets tile the file");
         assert_eq!(b.iter().map(|x| x.1).sum::<u32>(), grep_c(&p, &error));
         assert_eq!(b.iter().map(|x| x.2).sum::<u32>(), grep_c(&p, &warning));
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "density-200mb: first part {first:?}, {parts} parts, whole scan {whole:?}"
         ));
         if let Some(first) = first {
@@ -439,7 +441,7 @@ mod tests {
             crate::clock::real_now,
             |_| {
                 if std::mem::take(&mut first) {
-                    crate::fsio::append(&p, false)
+                    eitri::fs::append(&p, false)
                         .unwrap()
                         .write_all(b"more\n")
                         .unwrap();
@@ -474,7 +476,7 @@ mod tests {
         }
         text.push_str(&long);
         text.push('\n');
-        crate::fsio::write(&p, &text).unwrap();
+        eitri::fs::write(&p, &text).unwrap();
         let (size, count) = geometry(text.len() as u64);
         let (t, start, n) = peek(&p, 3, 2).unwrap();
         assert_eq!(n, count);

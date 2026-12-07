@@ -279,7 +279,7 @@ impl Inner {
             .activate(doc, branch, || Ok(base_text(tree, rel).unwrap_or_default()))?
             .text();
         // the line authors, in step before the operations (each one keeps them in step)
-        crate::soft::done(self.kept_ranges(doc, branch), "capture");
+        annall::done(self.kept_ranges(doc, branch), "capture");
         let mut ad = self.h.activate(doc, branch, || Ok(String::new()))?;
         let mut spans = Vec::new();
         // a key in the file is stored as stars (the file keeps it, and the next look at it is no new version)
@@ -385,22 +385,8 @@ pub(crate) fn versions(tree: &Tree, staged: Vec<Staged>, op: i64) -> Vec<FileVer
         .collect()
 }
 
-/// A session's tool calls and step claims, as the hold over its tree's watcher events reads them: the session sets
-/// `call` while a tool call runs and counts the steps it closes (`sent`); its claim stage counts the steps it has
-/// claimed.  Busy while a call runs or a closed step is not claimed yet.
-#[derive(Debug, Default)]
-pub struct Flight {
-    pub call: std::sync::atomic::AtomicBool,
-    pub sent: std::sync::atomic::AtomicU64,
-    pub claimed: std::sync::atomic::AtomicU64,
-}
-
-impl Flight {
-    pub fn busy(&self) -> bool {
-        use std::sync::atomic::Ordering::SeqCst;
-        self.call.load(SeqCst) || self.claimed.load(SeqCst) < self.sent.load(SeqCst)
-    }
-}
+/// A session's tool calls and step claims (with the sessions, in einherjar).
+pub use einherjar::history::Flight;
 
 /// An agent session working in a tree ([`Hub::attach_agent`]); dropped when the session ends, which ends its hold.
 pub struct Attached {
@@ -418,6 +404,8 @@ impl Drop for Attached {
                 g.flights.remove(&self.tree);
             }
         }
+        drop(g);
+        self.hub.idle.notify_one();
     }
 }
 

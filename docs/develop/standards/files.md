@@ -18,6 +18,10 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
 
 - `eitri::rename_dir(from, to)` moves a directory, and `eitri::rename_file(from, to)` a file too large to rewrite (both
   parents opened with `open_path`; a link as `from`, even to a directory, is refused; both parents are synced).
+- `eitri::exchange(a, b)` swaps two regular files in one step (Linux `renameat2(RENAME_EXCHANGE)`, macOS
+  `renameatx_np(RENAME_SWAP)`): a writer that swaps its new bytes in finds the bytes it displaced at its temporary
+  name, so a save that raced it is never lost (the hub's record mirrors). A link on either side is refused, a missing
+  file is an error, and where the call is missing `Unsupported` names it: there is no rename fallback.
 - `eitri::create_new(abs, mode)` makes an empty file with exactly `mode` for another program to fill (a database):
   `true` when made, `false` when the name was taken (not touched, a link not followed).
 - `eitri::open_lock(abs, mode)` opens (making it with `mode` when absent, never truncating) the regular file a lock is
@@ -30,7 +34,19 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
   purpose (a settings file in a dotfiles repository, a notebook): the caller checks `metadata()` of what it opened.
 - A file read goes through `eitri::read_file(abs, cap)` / `eitri::read_string(abs, cap)` (an absolute path, at most
   `cap` bytes, regular files only, a link in any component refused: `/proc/self` is a link, so a process reads
-  `/proc/<its pid>/…`). A test that needs a file other code will write to makes it with `tempfile`.
+  `/proc/<its pid>/…`). `eitri::SMALL_FILE` (16 MiB) is the cap for a small state file or a `/proc` or `/sys` figure.
+  A test that needs a file other code will write to makes it with `tempfile`.
+- Kernel pseudo-filesystems are not hub files: their links are the kernel's own (`/sys/class/drm/card0`, its `device`,
+  `/sys/class/power_supply/AC`, `/sys/class/kfd/kfd` are all links into `/sys/devices`). They are read with
+  `eitri::read_under(root, path, cap)` / `read_under_string` (`stofn::fsio::read_sys_to_string(root, path)` for the
+  `io::Result` shape): the path is resolved first and must still be inside `root` (`/sys`, `/proc`, or a test's
+  stand-in tree), else `Escapes`. A hub file never goes through it.
+
+**`eitri::fs`** is the same calls in the `io::Result` form, for code that reports `std::io::Error`: `write`, `write_mode`
+(a private file; the new file has exactly the mode), `write_in_place` (a file a lock is held on), `write_via` (the caller
+names the temporary), `write_atomic`, `read`, `read_to_string`, `read_sys_to_string`, `rename`, `append` and
+`write_pipe`. Every one writes whole or not at all. With the feature `test-support`, `eitri::fs::disk::slow(path)` holds
+a call on that path until the test releases it (a slow disk, deterministically; one path per process).
 
 **Enforced by:** clippy's `disallowed-methods` on the `std::fs` calls above. Owner: `eitri` (in `crates/hub/eitri`
 until it moves into `crates/std`), with `hlaup` as co-owner: it creates the files a program writes and then runs, with a

@@ -55,11 +55,11 @@ impl Harness {
         );
         let pw = passwd_home();
         assert_eq!(pw, Path::new("/root"), "the harness runs as its own root");
-        let base = ratatoskr::fsio::read_to_string(home.join(".ssh/config")).unwrap();
+        let base = eitri::fs::read_to_string(home.join(".ssh/config")).unwrap();
         let ssh = pw.join(".ssh");
         std::fs::create_dir_all(&ssh).unwrap();
         let user_config = ssh.join("config");
-        ratatoskr::fsio::write(&user_config, format!("{extra}\n{base}")).unwrap();
+        eitri::fs::write(&user_config, format!("{extra}\n{base}")).unwrap();
         Harness {
             user_config,
             tmp: tempfile::tempdir().unwrap(),
@@ -92,7 +92,7 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        ratatoskr::soft::done(
+        annall::done(
             std::fs::remove_file(&self.user_config),
             "std::fs::remove_file",
         );
@@ -122,7 +122,7 @@ const READY_CAT: [&str; 3] = ["sh", "-c", "echo ready; exec cat"];
 /// The next line on R, without its newline.
 async fn line<R: AsyncBufRead + Unpin>(r: &mut R) -> String {
     let mut s = String::new();
-    let n = tokio::time::timeout(READ_BOUND, r.read_line(&mut s))
+    let n = stund::real::timeout(READ_BOUND, r.read_line(&mut s))
         .await
         .expect("a line within the bound")
         .unwrap();
@@ -377,6 +377,72 @@ mod transport {
                 Ok(_) => panic!("opened past the banner"),
             }
             assert_eq!(t.round_trip("r1").await, Err(want));
+            t.stop("r1").await;
+        })
+    }
+
+    /// A fake `ssh` that, as ssh does with a Tailscale check, prints the check's text and a URL where its log goes (`-E`
+    /// FILE, else its standard error) and then waits for the login: it never answers and never exits. Each start is
+    /// counted in `runs` and its pid kept in `pid`; a `-O` (a control command) exits at once.
+    fn waiting_ssh(dir: &Path) -> String {
+        format!(
+            r#"#!/bin/sh
+d='{}'
+echo "$@" >> "$d/runs"
+log=
+for a; do
+  [ "$prev" = -E ] && log="$a"
+  [ "$a" = -O ] && exit 255
+  prev="$a"
+done
+msg='# Tailscale SSH requires an additional check.
+# To authenticate, visit: https://login.example.invalid/a/0123abcd'
+if [ -n "$log" ]; then printf '%s\n' "$msg" >> "$log"; else printf '%s\n' "$msg" >&2; fi
+echo $$ > "$d/pid"
+exec sleep 600
+"#,
+            dir.display()
+        )
+    }
+
+    // [C] an ssh that prints a login URL and waits: the dial ends as `needs login` within the bound, with the URL, and
+    // the hub does not dial again by itself (one start of ssh), and it opens nothing locally
+    #[test]
+    #[ignore = "fleet"]
+    fn an_ssh_login_prompt_reads_as_needs_login() {
+        saman::block_on_current(async move {
+            let h = Harness::new("");
+            let fake = tempfile::tempdir().unwrap();
+            let bin = fake.path().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            hlaup::write(&bin.join("ssh"), waiting_ssh(fake.path())).unwrap();
+            let old = std::env::var_os("PATH").unwrap_or_default();
+            let mut path = std::ffi::OsString::from(&bin);
+            path.push(":");
+            path.push(&old);
+            // SAFETY: the fleet rows run with --test-threads=1, and nothing else reads the environment meanwhile
+            unsafe { std::env::set_var("PATH", &path) };
+            let t = OpensshTransport::new(h.runtime());
+            let r = runner(&["cat"], &["cat"], &["cat"]);
+            let opened = stund::real::timeout(Duration::from_secs(60), t.open(&r)).await;
+            unsafe { std::env::set_var("PATH", &old) };
+            let want = LinkError::NeedsLogin(Login::TailscaleCheck {
+                url: Some("https://login.example.invalid/a/0123abcd".into()),
+            });
+            match opened {
+                Ok(Err(e)) => assert_eq!(e, want),
+                Ok(Ok(_)) => panic!("opened past a login prompt"),
+                Err(_) => panic!("the dial waits for a login instead of ending as needs login"),
+            }
+            let runs = eitri::fs::read_to_string(fake.path().join("runs")).unwrap();
+            assert_eq!(runs.lines().count(), 1, "ssh started once: {runs:?}");
+            if let Ok(pid) = eitri::fs::read_to_string(fake.path().join("pid")) {
+                Command::new("kill")
+                    .arg(pid.trim())
+                    .stdin(Stdio::null())
+                    .output()
+                    .unwrap();
+            }
             t.stop("r1").await;
         })
     }

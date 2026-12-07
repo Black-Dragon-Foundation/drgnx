@@ -239,13 +239,21 @@ mod os {
 
     pub fn proc_of(pid: i32) -> Option<Proc> {
         let dir = format!("/proc/{pid}");
-        let stat = crate::fsio::read_to_string(format!("{dir}/stat")).ok()?;
+        let stat = eitri::read_string(
+            std::path::Path::new(&format!("{dir}/stat")),
+            eitri::SMALL_FILE,
+        )
+        .ok()?;
         let rest: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
         // after the name: state, ppid, pgrp, session, …, starttime (the 20th)
         if rest.first() == Some(&"Z") {
             return None;
         }
-        let statm = crate::fsio::read_to_string(format!("{dir}/statm")).ok()?;
+        let statm = eitri::read_string(
+            std::path::Path::new(&format!("{dir}/statm")),
+            eitri::SMALL_FILE,
+        )
+        .ok()?;
         let resident: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
         // SAFETY: sysconf has no failure for this name
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(0) as u64;

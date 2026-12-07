@@ -92,8 +92,8 @@ fn csharp_init() -> Init {
     let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp/queries");
     Init::from_manifest(
         m,
-        ratatoskr::fsio::read_to_string(pack.join("chunks.scm")).unwrap(),
-        Some(ratatoskr::fsio::read_to_string(pack.join("tags.scm")).unwrap()),
+        eitri::fs::read_to_string(pack.join("chunks.scm")).unwrap(),
+        Some(eitri::fs::read_to_string(pack.join("tags.scm")).unwrap()),
     )
 }
 
@@ -111,7 +111,7 @@ fn spec(pack: &str, grammar: &str, name: &str) -> WorkerSpec {
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does() {
     let fx = Fx::new();
-    let text = ratatoskr::fsio::read_to_string(
+    let text = eitri::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrafn/tests/fixtures/langs/Cache.cs"),
     )
     .unwrap();
@@ -122,11 +122,24 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
     );
     let got = w.chunk("Cache.cs", false, &text, BUDGET);
     let (chunks, symbols, refs) = got.unwrap_or_else(|e| panic!("{e}"));
-    let (c2, s2, r2) = chunk_file_refs("Cache.cs", Lang::Csharp, false, &text, BUDGET);
+    let (c2, s2, r2) = chunk_file_refs(
+        &ratatoskr::parse_worker::test_set(),
+        "Cache.cs",
+        Lang::Csharp,
+        false,
+        &text,
+        BUDGET,
+    );
     assert_eq!((chunks, symbols, refs), (c2, s2, r2));
     // structural search and inline values over the same sandboxed process
     let probe = "class G { void M() { Foo(2); Foo(3); } }";
-    let own = hrafn::structural::Pattern::new(Lang::Csharp, "Foo($A)", None).unwrap();
+    let own = hrafn::structural::Pattern::new(
+        &ratatoskr::parse_worker::test_set(),
+        Lang::Csharp,
+        "Foo($A)",
+        None,
+    )
+    .unwrap();
     assert_eq!(
         w.find("Foo($A)", probe).unwrap_or_else(|e| panic!("{e}")),
         own.find(probe.as_bytes()).unwrap()
@@ -154,7 +167,7 @@ struct Bait {
 
 fn bait(fx: &Fx) -> Bait {
     let secret = fx.p("home/secret.txt");
-    ratatoskr::fsio::write(&secret, "do not read me").unwrap();
+    eitri::fs::write(&secret, "do not read me").unwrap();
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let sock = fx.p("run/bait.sock");
     let unix = std::os::unix::net::UnixListener::bind(&sock).unwrap();
@@ -241,7 +254,7 @@ fn leftovers(lib: &Path) -> Vec<PathBuf> {
 
 fn clean(lib: &Path) {
     for p in leftovers(lib) {
-        ratatoskr::soft::done(std::fs::remove_file(p), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(p), "std::fs::remove_file");
     }
 }
 
@@ -278,7 +291,7 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
     let fx = Fx::new();
     let bin = PathBuf::from(BIN);
     let Ok(sb) = Sandbox::detect(Tier::Reduced, ratatoskr::sandbox::helper_at(&bin), None) else {
-        ratatoskr::soft::err_line("SKIP: no reduced tier here");
+        annall::err_line("SKIP: no reduced tier here");
         return;
     };
     let l = Sandboxed::new(sb, ratatoskr::sandbox::context(&fx.env()), bin);

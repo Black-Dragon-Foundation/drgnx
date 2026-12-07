@@ -16,8 +16,5 @@ stund.workspace = true
 saman.workspace = true
 kvardi.workspace = true
 
-[profile.test]
-opt-level = 1
-
 [lints]
 workspace = true

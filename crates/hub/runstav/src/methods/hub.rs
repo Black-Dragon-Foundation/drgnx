@@ -103,14 +103,34 @@ pub struct Refusals {
     pub last: Vec<Value>,
 }
 
-/// Whether the front's writer can write work.db: a schema-7 file the hub made or migrated (`not-ready` while the
-/// migration waits or after it failed, `read-only` for a newer file).
+/// Whether the front's writer can write work.db: a file of this schema the hub made (`not-ready` while it cannot be
+/// opened or after it failed; a file of another schema is deleted and made again at start, never opened).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum WriterState {
     Ready,
     NotReady,
-    ReadOnly,
+}
+
+/// One store file's end at open (`urdr::schema::Outcome`), for the doctor and the editor's notices.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreOutcome {
+    /// The file kind (`work.db`, `runtime.db`, `history/<project>/history.db`).
+    pub file: String,
+    /// `migrated`, `rebuilt` or `refused`.
+    pub outcome: String,
+    /// The number the file had (none: unreadable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
+    /// The number this binary makes.
+    pub to: u64,
+    /// Why, for a rebuilt or refused file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The folder of the backup made first (none for a derived store, or a refusal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
 }
 
 /// work.db as the front's writer has it.
@@ -122,10 +142,21 @@ pub struct StoreStatus {
     pub writer: WriterState,
     /// The transactions the front's methods committed since the hub started.
     pub writes: u64,
-    /// When the move from schema 6 committed (unix seconds; none for a file made at schema 7).
+    /// This incarnation of the file (`kv.instance`, made with it): a file made again after a reset has another, so a
+    /// subscriber resyncs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub migrated_at: Option<f64>,
-    /// Why the move from schema 6 failed (it is not tried again until the hub restarts; `work.db` is still schema 6).
+    pub instance: Option<String>,
+    /// What the file was made again from (`kv.rebuilt`, JSON with the old number and the reason): the schema manager
+    /// backed it up and made it again, and the records are imported again. None for a file that was not rebuilt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebuilt: Option<String>,
+    /// Why work.db is not ready and will not be until the user acts (a refused file: the text names the fix).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_ready: Option<String>,
+    /// What the schema manager did to each store file this hub opened and did not find current.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<StoreOutcome>,
+    /// Why the file could not be made (it is not tried again until the hub restarts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
     /// The size of `work.db-wal` (0 without one).
@@ -141,10 +172,6 @@ pub struct StoreStatus {
     /// copy was made since the hub started).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_backup: Option<bool>,
-    /// The copies that still hold what the migration's deny-list kept out of work.db (the pre-migration copy,
-    /// `work.db.schema5`): the doctor offers removing them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub denied_in: Vec<String>,
     /// The graph writer's batches (group commits) since the hub started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batches: Option<u64>,
@@ -183,9 +210,6 @@ pub struct HubStatus {
     pub drgnx_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<u64>,
-    /// work.db's schema, when it is newer than the hub's and so the hub is read-only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub read_only: Option<u64>,
     /// The front's writer (none from a Lisp hub).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<StoreStatus>,
@@ -210,6 +234,10 @@ pub struct HubStatus {
     /// What the hub read of `settings.el` and the shipped defaults (none from a Lisp hub).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsStatus>,
+    /// The sessions in a turn, or with a closed step still to be written (what `ratatoskr update` waits for); empty
+    /// when none is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub busy: Vec<String>,
     /// The run this hub records or replays (`DRGNX_RECORD`, `DRGNX_REPLAY`); absent for a hub that does neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<RecordingStatus>,
@@ -451,7 +479,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "env/set", EnvSet(EnvSetParams) -> EnvSetResult,
             classes: [User], writes: false,
-            doc: "the user's login-shell variables the hub allows (never a key), for the agents and jobs it starts next",
+            doc: "Emacs-era, re-decide at B1: the user's login-shell variables the hub allows (never a key), for the agents and jobs it starts next",
             check: check_env,
         ),
     ]

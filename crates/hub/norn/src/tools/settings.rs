@@ -4,8 +4,8 @@
 //! - `settings_get {scope, names?}`: an `options` or `read` grant for the scope ([`options::may_read`]); the editor
 //!   answers (`settings/explain`, [`Hub::explain`]); with no editor, the runtime settings the hub read itself
 //!   ([`Hub::known_settings`]: `settings.el`, the shipped defaults, the editor's overrides) with `complete: false`.
-//! - `settings_change {scope, name, value, reason}`: the value read as data by `huginn` (never evaluated), a secret
-//!   refused, the deny-list ([`options::deny`]), then the store's own rule ([`options::may_write`]). Under a grant: a
+//! - `settings_change {scope, name, value, reason}`: the value one JSON value (data, never evaluated; the hub's decoder
+//!   for the setting checks its shape, [`Hub::check_value`]), a secret refused, the deny-list ([`options::deny`]), then the store's own rule ([`options::may_write`]). Under a grant: a
 //!   **proposed** tx of the agent's and `settings/proposed` to the editor ([`propose`]), whose `settings/confirm`
 //!   accepts or undoes it; no editor: `{pending: TX}`. Without one: an `access` card (Allow once · Allow this setting
 //!   for this session · Deny, [`CARD_CHOICES`]); the hub settles it ([`card_request`]). The editor writes the file;
@@ -13,7 +13,6 @@
 
 use std::time::Duration;
 
-use huginn::read::{Limits, read_all};
 use mimir::{BoxFuture, Tool};
 use runstav::methods::settings::{Proposed, SettingScope};
 use runstav::secrets::looks_like_secret;
@@ -73,7 +72,7 @@ pub enum EditorAnswer {
 pub struct Change {
     pub scope: SettingScope,
     pub name: String,
-    /// Printed Lisp, read as data.
+    /// A JSON value, read as data.
     pub value: String,
     pub reason: String,
     /// The session's folder (its job's task folder, or the checkout it started in).
@@ -105,23 +104,17 @@ fn secret(text: &str) -> Option<&'static str> {
         .or_else(|| looks_like_secret(&text.replace("\\\"", "\"").replace("\\\\", "\\")))
 }
 
-/// C's name, value and reason as an agent may send them: the value one datum of Lisp data (`huginn`: no reader macro,
-/// nothing evaluated), no secret in the value or the reason, and the name not on the deny-list. Each refusal starts
-/// with the argument's path.
+/// C's name, value and reason as an agent may send them: the value one JSON value (data, never evaluated; the hub's
+/// own decoder for the setting checks its shape, [`Hub::check_value`]), no secret in the value or the reason, and the
+/// name not on the deny-list. Each refusal starts with the argument's path.
 pub(crate) fn check_change(name: &str, value: &str, reason: &str) -> Result<(), String> {
     check_name("name", name)?;
     if value.len() > MAX_VALUE {
         return Err(format!("value: at most {MAX_VALUE} bytes"));
     }
-    // the size is checked above; the reader's own limits (depth) hold too
-    let nodes = read_all(value.as_bytes(), Limits::default())
-        .map_err(|r| format!("value: not Lisp data ({r})"))?;
-    if nodes.len() != 1 {
-        return Err(format!(
-            "value: one Lisp value (80, \"text\", (a b)), not {}",
-            nodes.len()
-        ));
-    }
+    // the size is checked above; serde_json's own depth limit holds too, and trailing text is an error
+    serde_json::from_str::<Value>(value)
+        .map_err(|e| format!("value: one JSON value (80, \"text\", [\"a\", \"b\"]), not {e}"))?;
     if let Some(rule) = secret(value) {
         return Err(format!(
             "value: looks like a secret ({rule}): no secret goes through an agent's settings"
@@ -248,9 +241,12 @@ pub async fn propose(
 
 // ------------------------------------------------------------------------------------------------- the access card
 
-/// The `data` of the access card CALLER's CHANGE makes (PROJECT: its project as the user knows it).
+/// The `data` of the access card CALLER's CHANGE makes (PROJECT: its project as the user knows it).  An outside
+/// agent's card (`class: ext`) is answered once or refused: no grant of it outlives the card (work tracking §5.11).
 pub fn card_data(caller: &Caller, change: &Change, project: &str) -> Value {
+    let outside = caller.class == Class::Ext;
     json!({
+        "class": if outside { "ext" } else { "agent" },
         "session": caller.session.clone().unwrap_or_else(|| caller.actor.clone()),
         "profile": caller.profile,
         "job": caller.job,
@@ -263,12 +259,16 @@ pub fn card_data(caller: &Caller, change: &Change, project: &str) -> Value {
             "reason": change.reason,
             "root": change.root,
         },
-        "choices": CARD_CHOICES,
+        "choices": if outside { &OUTSIDE_CARD_CHOICES[..] } else { &CARD_CHOICES[..] },
     })
 }
 
+/// An outside agent's settings card's choices: allow this change once, or deny.
+pub const OUTSIDE_CARD_CHOICES: [&str; 2] = ["once", "refuse"];
+
 /// A settings access card's DATA as the agent that asked and its change, checked again ([`check_change`]); `None`
-/// when the card is not a settings card. The caller is always of class agent: an outside agent never gets a card.
+/// when the card is not a settings card. The caller is of class agent (`agent:<session>`), or of class ext for an
+/// outside agent's card (`class: ext`; actor and session its `ext:` name).
 pub fn card_request(data: &Value) -> Option<villa::Result<(Caller, Change)>> {
     card_text(data).map(|r| r.map_err(villa::Error::invalid))
 }
@@ -290,9 +290,17 @@ fn card_text(data: &Value) -> Option<Result<(Caller, Change), String>> {
         let scope = scope_of(&text(s, "scope")?)?;
         let (name, value, reason) = (text(s, "name")?, text(s, "value")?, text(s, "reason")?);
         check_change(&name, &value, &reason)?;
+        let outside = data["class"].as_str() == Some("ext");
+        if outside && !session.starts_with("ext:") {
+            return Err("an outside agent's card names no outside agent".into());
+        }
         let caller = Caller {
-            class: Class::Agent,
-            actor: format!("agent:{session}"),
+            class: if outside { Class::Ext } else { Class::Agent },
+            actor: if outside {
+                session.to_owned()
+            } else {
+                format!("agent:{session}")
+            },
             session: Some(session.to_owned()),
             profile: data["profile"].as_str().map(str::to_owned),
             job: data["job"].as_str().map(str::to_owned),
@@ -339,6 +347,13 @@ async fn card(coord: &Coord, caller: &Caller, change: &Change, now: f64) -> Resu
             };
             let profile = c.profile.clone().unwrap_or_else(|| "no profile".into());
             let shown = runstav::text::one_line(&ch.value, 80, false);
+            // the value it has now, as the store records it (null: never set through the store)
+            let (id, _) = id_for(tx.sql(), &c, ch.scope, &ch.name)?;
+            let old = entity::by_id(tx.sql(), &id)?
+                .filter(|e| e.retired_tx.is_none())
+                .map_or(Value::Null, |e| e.data["value"].clone());
+            let mut data = card_data(&c, &ch, &mine);
+            data["old"] = old;
             card_create(
                 tx,
                 NewCard {
@@ -350,7 +365,7 @@ async fn card(coord: &Coord, caller: &Caller, change: &Change, now: f64) -> Resu
                         ch.name,
                         ch.scope.as_str()
                     )),
-                    data: Some(card_data(&c, &ch, &mine)),
+                    data: Some(data),
                 },
                 now,
             )
@@ -372,11 +387,11 @@ async fn card(coord: &Coord, caller: &Caller, change: &Change, now: f64) -> Resu
 
 #[derive(Deserialize, JsonSchema)]
 struct ChangeArgs {
-    /// global (settings.el), private (your workspace file) or shared (the repository's .drgnx/settings.el)
+    /// global (settings.toml), private (workspace file) or shared (the repository's .drgnx/settings.toml)
     scope: String,
-    /// The variable
+    /// The key
     name: String,
-    /// Its new value as Lisp data: 80, "text", (a b); never evaluated
+    /// Its new value as JSON: 80, "text", ["a"]; never evaluated
     value: String,
     /// Why (the user sees it)
     reason: String,
@@ -405,6 +420,13 @@ async fn settings_change(coord: &Coord, who: &Identity, a: ChangeArgs) -> Result
     let value = a.value.trim().to_owned();
     // the tool's own checks first (the deny-list among them); the store's rule below holds whatever they say
     check_change(&a.name, &value, &a.reason)?;
+    // the setting's own decoder: a value that would not decode is refused here, not at the file
+    if let Ok(json) = serde_json::from_str::<Value>(&value) {
+        coord
+            .hub()
+            .check_value(&a.name, &json)
+            .map_err(|e| format!("value: {e}"))?;
+    }
     let caller = caller_of(coord, who, true).await?;
     let change = Change {
         scope,
@@ -649,13 +671,11 @@ mod tests {
             let sha = format!("{:040x}", 0xa1fa_u128);
             saman::lock(coord.projects()).insert(
                 home.clone(),
-                Some(ProjectRef {
-                    id: format!("project:{}", &sha[28..]),
-                    root: home.clone(),
-                    slug: "alpha".into(),
-                    root_commit: Some(sha.clone()),
-                    roots: vec![sha],
-                }),
+                Some(ProjectRef::fixture(
+                    home.to_str().unwrap(),
+                    "alpha",
+                    &[&sha],
+                )),
             );
             World {
                 _dir: dir,
@@ -836,21 +856,35 @@ mod tests {
             .await;
             let me = w.agent("s1");
             for name in [
-                "load-path",
-                "drgnx-agents-allow-unsandboxed",
-                "safe-local-variable-values",
+                "runners.job-keys",
+                "agents.allow-unsandboxed",
+                "agents.profiles",
                 "after-save-hook",
                 "python-shell-interpreter",
-                "eval",
+                "ai.providers",
             ] {
                 let out = w
-                    .call(&me, "settings_change", change("global", name, "nil"))
+                    .call(&me, "settings_change", change("global", name, "null"))
                     .await;
                 assert!(out.err, "{name}");
                 assert_eq!(out.text, format!("name: {name} {DENY_LISTED}"), "{name}");
             }
             untouched(&w);
-            // the store's rule refuses it too, whatever the tool says (the mutation check's other layer)
+        })
+    }
+
+    /// The store's rule refuses a deny-listed name whatever the tool says: each layer has its own test.
+    #[test]
+    fn the_store_refuses_a_denied_name() {
+        saman::block_on_current(async {
+            let w = World::new(editor(ok())).await;
+            w.grant(
+                Who::Session("s1".into()),
+                What::OptionsGlobal,
+                Access::Options,
+                Some(&["*"]),
+            )
+            .await;
             let caller = Caller {
                 class: Class::Agent,
                 actor: "agent:s1".into(),
@@ -861,7 +895,7 @@ mod tests {
             };
             let change = Change {
                 scope: SettingScope::Global,
-                name: "load-path".into(),
+                name: "agents.profiles".into(),
                 value: "nil".into(),
                 reason: "r".into(),
                 root: None,
@@ -1073,7 +1107,7 @@ mod tests {
             // a card that is not a settings card, and one whose change does not check
             assert!(card_request(&json!({"session": "s1", "target": "beta"})).is_none());
             let mut bad = data.clone();
-            bad["setting"]["name"] = json!("load-path");
+            bad["setting"]["name"] = json!("agents.profiles");
             assert!(card_request(&bad).unwrap().is_err());
             let mut bad = data.clone();
             bad["session"] = json!("");
@@ -1191,7 +1225,11 @@ mod tests {
                 error: Some("not a number".into()),
             });
             let out = w
-                .call(&me, "settings_change", change("global", "fill-column", "x"))
+                .call(
+                    &me,
+                    "settings_change",
+                    change("global", "fill-column", "\"x\""),
+                )
                 .await;
             assert_eq!(out.structured["error"], "not a number");
             assert!(out.structured["refused"].is_i64());
@@ -1204,7 +1242,8 @@ mod tests {
                 )
                 .await;
             assert!(out.structured["pending"].is_i64(), "{}", out.text);
-            // an outside agent never changes a setting, grant or not
+            // an outside agent never changes a setting by itself, grant or not: the user answers a card (work tracking
+            // §5.11)
             w.grant(
                 Who::Session("ext:claude:1-ab".into()),
                 What::OptionsGlobal,
@@ -1225,8 +1264,9 @@ mod tests {
                     change("global", "fill-column", "50"),
                 )
                 .await;
-            assert!(out.err, "{}", out.text);
-            assert_eq!(out.text, options::SETTINGS_ARE_THE_USERS);
+            assert!(!out.err, "{}", out.text);
+            assert!(out.text.contains("asks the user"), "{}", out.text);
+            assert!(out.structured["pending"].is_null(), "{}", out.text);
             // no identity: read-only
             let out = w
                 .call(
@@ -1247,8 +1287,10 @@ mod tests {
         assert!(check_change(&at(MAX_NAME), "1", "r").is_ok());
         let e = check_change(&at(MAX_NAME + 1), "1", "r").unwrap_err();
         assert!(e.starts_with("name:"), "{e}");
-        assert!(check_change("x", &at(MAX_VALUE), "r").is_ok());
-        let e = check_change("x", &at(MAX_VALUE + 1), "r").unwrap_err();
+        // a JSON string of exactly N bytes: the quotes count
+        let text = |n: usize| format!("\"{}\"", "a".repeat(n - 2));
+        assert!(check_change("x", &text(MAX_VALUE), "r").is_ok());
+        let e = check_change("x", &text(MAX_VALUE + 1), "r").unwrap_err();
         assert!(e.starts_with("value: at most"), "{e}");
         assert!(check_change("a\tb", "1", "r").is_err());
     }
@@ -1309,8 +1351,8 @@ mod tests {
         saman::block_on_current(async {
             let hub = EditorHub {
                 known: vec![
-                    json!({"name": "drgnx-agents-default", "value": "claude", "source": "hub"}),
-                    json!({"name": "drgnx-ai-providers", "value": [{"id": "x", "key": concat!("sk-or-", "v1-0a1b2c3d4e5f60718293a4b5c6d7e8f9")}], "source": "hub"}),
+                    json!({"name": "agents.default", "value": "claude", "source": "hub"}),
+                    json!({"name": "ai.providers", "value": [{"id": "x", "key": concat!("sk-or-", "v1-0a1b2c3d4e5f60718293a4b5c6d7e8f9")}], "source": "hub"}),
                 ],
                 ..EditorHub::default()
             };
@@ -1337,17 +1379,13 @@ mod tests {
                 out.structured["settings"][1]["value"][0]["key"],
                 "[redacted]"
             );
-            assert!(
-                out.text.contains("drgnx-agents-default = claude"),
-                "{}",
-                out.text
-            );
+            assert!(out.text.contains("agents.default = claude"), "{}", out.text);
             assert!(out.text.contains(NO_EDITOR), "{}", out.text);
             let out = w
                 .call(
                     &me,
                     "settings_get",
-                    json!({"scope": "global", "names": ["drgnx-agents-default"]}),
+                    json!({"scope": "global", "names": ["agents.default"]}),
                 )
                 .await;
             assert_eq!(out.structured["settings"].as_array().unwrap().len(), 1);
@@ -1397,11 +1435,12 @@ mod tests {
             .await;
             let me = w.agent("s1");
             for (value, want) in [
-                ("#.(shell-command \"touch x\")", "value: not Lisp data"),
-                ("`(a ,b)", "value: not Lisp data"),
-                ("(a", "value: not Lisp data"),
-                ("", "value: one Lisp value"),
-                ("1 2", "value: one Lisp value"),
+                ("#.(shell-command \"touch x\")", "value: one JSON value"),
+                ("(a b)", "value: one JSON value"),
+                ("[\"a\"", "value: one JSON value"),
+                ("", "value: one JSON value"),
+                ("1 2", "value: one JSON value"),
+                ("nil", "value: one JSON value"),
             ] {
                 let out = w
                     .call(
@@ -1432,12 +1471,12 @@ mod tests {
             untouched(&w);
             // data is data, whatever it looks like: a list that would be code is still only a value
             for value in [
-                "(a . 1)",
-                "(shell-command \"touch x\")",
+                "[1, \"a\"]",
+                "[\"shell-command\", \"touch x\"]",
                 "\"text\"",
-                "?a",
-                "[1 2]",
-                "'x",
+                "{\"a\": 1}",
+                "null",
+                "true",
             ] {
                 let out = w
                     .call(

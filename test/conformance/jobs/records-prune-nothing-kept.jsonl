@@ -1,0 +1,5 @@
+{"scenario": "jobs/records-prune-nothing-kept", "requires": ["v1"], "doc": "jobs/records-prune on a hub with no pass records drops none."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/records-prune", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"pruned": 0}}, "within_ms": 5000}

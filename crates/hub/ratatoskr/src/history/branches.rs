@@ -97,11 +97,11 @@ async fn source_repo(f: &Front, sid: &str) -> Option<PathBuf> {
 /// follows no link).
 async fn remove_tree(repo: Option<PathBuf>, path: &Path) {
     let p = path.to_path_buf();
-    crate::soft::done(
+    annall::done(
         crate::clock::blocking(move || {
             let git = |args: &[&std::ffi::OsStr]| {
                 if let Some(r) = &repo {
-                    crate::soft::done(
+                    annall::done(
                         crate::proc::Command::new("git")
                             .arg("-C")
                             .arg(r)
@@ -271,7 +271,7 @@ pub async fn fork(f: &Front, c: &Caller, p: w::ForkParams) -> Result<w::Forked, 
     let role = f
         .core
         .agents
-        .find(&t.sid)
+        .find_process(&t.sid)
         .ok()
         .map(|s| s.role())
         .filter(|r| *r == runstav::methods::matrix::Role::Worker);
@@ -335,7 +335,7 @@ pub async fn drop_fork(f: &Front, c: &Caller, p: w::ForkDropParams) -> Result<w:
     let (_, cwd, _) = rewind::source_of(&f.core.agents, f, &id).await?;
     let sid8: String = id.chars().take(8).collect();
     let ours = cwd.to_string_lossy().contains(&format!("fork-{sid8}"));
-    if f.core.agents.find(&id).is_ok()
+    if f.core.agents.find_process(&id).is_ok()
         && let Err(e) = f.core.agents.kill(&id).await
     {
         tracing::warn!(sid = id, "the fork's agent is not stopped: {}", e.message);

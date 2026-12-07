@@ -9,11 +9,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 fuzz_target!(|data: &[u8]| {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("a runtime");
-    rt.block_on(async {
+    saman::block_on_current(async {
         let (mut w, out) = tokio::io::duplex(data.len().max(1));
         w.write_all(data).await.expect("room for the whole input");
         drop(w);

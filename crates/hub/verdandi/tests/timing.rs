@@ -1,7 +1,7 @@
 //! Timing rows, run on demand (`cargo test -p verdandi --test timing -- --ignored --nocapture`); each prints its number.
 //! `tests/timing.rs` is the one test file that may read the clock.
 
-use std::time::Instant;
+use stund::Instant;
 use verdandi::{BranchKind, Cause, Change, History, Kind, Record};
 
 /// A history in which an agent's record deleted a line and the user then deleted LATER characters elsewhere in the
@@ -84,6 +84,8 @@ fn undone_by_scan_cost_by_later_deletes() {
         let hunks = h.op_hunks(br, op).unwrap();
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(hunks.len(), 1);
-        eprintln!("undone-by scan: {later} later deletes, {ms:.1} ms");
+        annall::err_line(&format!(
+            "undone-by scan: {later} later deletes, {ms:.1} ms"
+        ));
     }
 }

@@ -124,12 +124,12 @@ pub fn run(args: &[String]) -> i32 {
     match answer(args, prefix) {
         Answer::Say(lines) => {
             for l in lines {
-                crate::oline!("{l}");
+                annall::oline!("{l}");
             }
             0
         }
         Answer::Fail(m) => {
-            crate::eline!("{m}");
+            annall::eline!("{m}");
             1
         }
         Answer::Brew => {
@@ -160,7 +160,7 @@ pub fn run(args: &[String]) -> i32 {
                 Ok(s) if s.success() => 0,
                 Ok(s) => {
                     let code = s.code().unwrap_or(1);
-                    crate::eline!(
+                    annall::eline!(
                         "{SHIM}: `brew {}` failed (exit {code}); a call that needs the network or writes Homebrew \
                          fails in a job",
                         args.join(" ")
@@ -168,7 +168,7 @@ pub fn run(args: &[String]) -> i32 {
                     code
                 }
                 Err(e) => {
-                    crate::eline!("{SHIM}: {}: {e}", real.display());
+                    annall::eline!("{SHIM}: {}: {e}", real.display());
                     1
                 }
             }

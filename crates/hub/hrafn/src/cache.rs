@@ -5,6 +5,11 @@
 //! - **Tables.** `chunk_vec` and `path_vec` `(key, bits, vec, scale, last_used)`, one per [`KeyKind`]; `meta` holds the
 //!   full fingerprint and its record (a file whose `fingerprint` is another is refused, so two fingerprints with the
 //!   same first 16 hex characters never share one); `holder` and `held` say which repo stores hold which keys.
+//! - **The centre.** Sign bits around zero keep little of a corpus whose values lean one way, so the first
+//!   [`CENTRE_SAMPLE`] chunk vectors written make a mean, kept once in `meta` (`centre`), and every sign bit is taken
+//!   around it ([`quantize_around`]: the stored rows' and the query's). The int8 values and the scale are the vector's
+//!   own, so the rerank is unchanged. A vector that comes in the stored form of another source (a pack, a server) has
+//!   its sign bits taken again from its int8 values.
 //! - **One writer.** [`VectorCache::open_writer`] takes an exclusive lock on `<db>.writer` (it holds the writer's PID);
 //!   a second writer is refused with [`StoreError::Busy`]. Readers ([`VectorCache::open`], and the stores' `vc`) never
 //!   block: WAL.
@@ -13,7 +18,7 @@
 //!   moved by a write and by a holder's taking or dropping the key.
 
 use crate::store::{KeyKind, StoreError};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -39,10 +44,8 @@ pub fn default_cap(live_bytes: u64) -> u64 {
     live_bytes.saturating_mul(2).max(MIN_CAP)
 }
 
-/// The cache file's schema. A row's bytes, for the cap, are its key's 32 and its stored vector's.
-pub const CACHE_MIGRATIONS: &[(u32, &str)] = &[(
-    1,
-    "create table chunk_vec(key blob primary key, bits integer not null, vec blob not null, scale real not null,
+/// The cache file's tables. A row's bytes, for the cap, are its key's 32 and its stored vector's.
+const CACHE_TABLES: &str = "create table chunk_vec(key blob primary key, bits integer not null, vec blob not null, scale real not null,
                             last_used integer not null) without rowid;
      create index chunk_vec_used on chunk_vec(last_used);
      create table path_vec(key blob primary key, bits integer not null, vec blob not null, scale real not null,
@@ -52,8 +55,142 @@ pub const CACHE_MIGRATIONS: &[(u32, &str)] = &[(
                          last_refresh integer not null);
      create table held(holder text not null, kind integer not null, key blob not null,
                        primary key(holder, kind, key)) without rowid;
-     create index held_key on held(kind, key);",
-)];
+     create index held_key on held(kind, key);";
+
+fn cache_create() -> String {
+    CACHE_TABLES.to_string()
+}
+
+/// The cache file's schema chain: derived (content-keyed; the embedder fills it again), number 1 in `meta.schema`,
+/// beside the `fingerprint` and `record` rows the writer adds.
+pub static CACHE_SCHEMA: urdr::Schema = urdr::Schema {
+    file: "vectors/<fingerprint>.db",
+    place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "vectors/*.db"),
+    class: urdr::schema::Class::Derived,
+    number: urdr::schema::NumberIn::Meta,
+    base: 1,
+    create: cache_create,
+    steps: &[],
+    refill: urdr::schema::Refill::OwnerPass,
+};
+
+inventory::submit!(urdr::schema::Registered(&CACHE_SCHEMA));
+
+/// How many chunk vectors the centre is the mean of: the first this many written to a fingerprint's cache.
+pub const CENTRE_SAMPLE: usize = 256;
+
+/// The centre in `meta`, if it was made.
+fn centre_in(c: &Connection) -> rusqlite::Result<Option<Vec<f32>>> {
+    let text: Option<String> = c
+        .query_row("select value from meta where key = 'centre'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+}
+
+/// The number of dimensions of a stored vector of LEN bytes (its sign bits, then a byte a dimension).
+fn dims_of_len(len: usize) -> Option<usize> {
+    (1..=len).find(|d| d + d.div_ceil(8) == len)
+}
+
+/// Whether the eval turned centring off for this cache (`meta.centring = 'off'`).
+fn centring_off(c: &Connection) -> rusqlite::Result<bool> {
+    Ok(
+        c.query_row("select value from meta where key = 'centring'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .is_some_and(|v| v == "off"),
+    )
+}
+
+/// VEC (sign bits, then int8 values, SCALE) with its sign bits taken around CENTRE: bit `i` is set when
+/// `value[i] - centre[i] > 0`. A vector of another size is left as it is.
+fn recentre(vec: &mut [u8], scale: f64, centre: &[f32]) {
+    let dims = centre.len();
+    let bytes = dims.div_ceil(8);
+    if vec.len() != bytes + dims {
+        return;
+    }
+    for (i, c) in centre.iter().enumerate() {
+        let x = f64::from(vec[bytes + i] as i8) * scale - f64::from(*c);
+        if x > 0.0 {
+            vec[i >> 3] |= 1 << (i & 7);
+        } else {
+            vec[i >> 3] &= !(1 << (i & 7));
+        }
+    }
+}
+
+/// The query vector V's sign bits, int8 values and scale as [`quantize`](urdr::graph::search::vec::quantize) gives
+/// them, but with the sign bits taken around CENTRE (as the stored vectors' are). No centre, or one of another size:
+/// around zero.
+pub fn quantize_around(v: &[f32], centre: Option<&[f32]>) -> (Vec<u8>, Vec<i8>, f64) {
+    let (mut bits, ints, scale) = urdr::graph::search::vec::quantize(v);
+    if let Some(c) = centre.filter(|c| c.len() == v.len()) {
+        for (i, (x, m)) in v.iter().zip(c).enumerate() {
+            if x - m > 0.0 {
+                bits[i >> 3] |= 1 << (i & 7);
+            } else {
+                bits[i >> 3] &= !(1 << (i & 7));
+            }
+        }
+    }
+    (bits, ints, scale)
+}
+
+/// Makes the centre when there is none and SAMPLE chunk vectors are stored: their mean (from their int8 values), written
+/// to `meta`, and every stored vector's sign bits taken around it.
+fn make_centre(c: &Connection, sample: usize) -> rusqlite::Result<()> {
+    if centre_in(c)?.is_some() {
+        return Ok(());
+    }
+    let mut st = c.prepare("select vec, scale from chunk_vec limit ?1")?;
+    let rows: Vec<(Vec<u8>, f64)> = st
+        .query_map([sample as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    if rows.len() < sample {
+        return Ok(());
+    }
+    let Some(dims) = dims_of_len(rows[0].0.len()) else {
+        return Ok(());
+    };
+    let bytes = dims.div_ceil(8);
+    let mut sum = vec![0f64; dims];
+    let mut used = 0usize;
+    for (v, scale) in &rows {
+        if v.len() != bytes + dims {
+            continue;
+        }
+        used += 1;
+        for (i, s) in sum.iter_mut().enumerate() {
+            *s += f64::from(v[bytes + i] as i8) * scale;
+        }
+    }
+    if used == 0 {
+        return Ok(());
+    }
+    let centre: Vec<f32> = sum.iter().map(|s| (*s / used as f64) as f32).collect();
+    let text: Vec<String> = centre.iter().map(f32::to_string).collect();
+    c.execute(
+        "insert or replace into meta(key, value) values ('centre', ?1)",
+        [format!("[{}]", text.join(","))],
+    )?;
+    for t in ["chunk_vec", "path_vec"] {
+        let all: Vec<(Vec<u8>, Vec<u8>, f64)> = {
+            let mut st = c.prepare(&format!("select key, vec, scale from {t}"))?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        let mut up = c.prepare(&format!("update {t} set vec = ?1 where key = ?2"))?;
+        for (key, mut vec, scale) in all {
+            recentre(&mut vec, scale, &centre);
+            up.execute(params![vec, key])?;
+        }
+    }
+    Ok(())
+}
 
 /// The table of KIND's vectors.
 fn table(kind: KeyKind) -> &'static str {
@@ -112,7 +249,7 @@ impl VectorCache {
         let (store, handle) = Store::spawn(StoreSpec {
             path: path.clone(),
             mode: Mode::ReadOnly,
-            migrations: CACHE_MIGRATIONS,
+            schema: None,
         })?;
         Ok(VectorCache {
             store: Some(store),
@@ -139,32 +276,30 @@ impl VectorCache {
         if path.exists() {
             check_fingerprint(&path, fp_hex)?;
         }
-        let (store, handle) = Store::spawn(StoreSpec {
+        let spec = || StoreSpec {
             path: path.clone(),
             mode: Mode::ReadWrite {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
-            migrations: CACHE_MIGRATIONS,
-        })?;
-        let cache = VectorCache {
+            schema: Some(&CACHE_SCHEMA),
+        };
+        // a new file's identity, from the caller (no runtime needed), before the store thread has the file
+        {
+            let c = urdr::open_store(&spec())?;
+            c.execute(
+                "insert or ignore into meta(key, value) values ('fingerprint', ?1), ('record', ?2)",
+                params![fp_hex, record_json],
+            )?;
+        }
+        let (store, handle) = Store::spawn(spec())?;
+        Ok(VectorCache {
             store: Some(store),
             handle,
             path,
             fp_hex: fp_hex.to_string(),
             _lock: Some(lock),
-        };
-        // a new file's identity, from the caller (no runtime needed): a second connection, beside the thread's
-        let c = Connection::open_with_flags(
-            &cache.path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        c.busy_timeout(Duration::from_secs(5))?;
-        c.execute(
-            "insert or ignore into meta(key, value) values ('fingerprint', ?1), ('record', ?2)",
-            params![fp_hex, record_json],
-        )?;
-        Ok(cache)
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -223,23 +358,59 @@ impl VectorCache {
         self.put_quantized(kind, &rows).await
     }
 
-    /// Rows already in the stored form written as they are (a vector pack's).
+    /// Rows already in the stored form written as they are (a vector pack's), their sign bits taken again around the
+    /// [centre](Self::centre) when there is one (a pack's or a server's bits are around zero). The write that brings
+    /// the chunk vectors to [`CENTRE_SAMPLE`] makes the centre.
     pub async fn put_quantized(&self, kind: KeyKind, rows: &[QuantRow]) -> Result<(), StoreError> {
         let rows = rows.to_vec();
         Ok(self
             .handle
             .write(move |c| {
                 let used = next_used(c)?;
+                let centre = centre_in(c)?;
                 let mut st = c.prepare(&format!(
                     "insert or replace into {}(key, bits, vec, scale, last_used) values (?1, ?2, ?3, ?4, ?5)",
                     table(kind)
                 ))?;
                 for r in &rows {
-                    st.execute(params![r.key.as_slice(), r.bits, r.vec, r.scale, used])?;
+                    let mut vec = r.vec.clone();
+                    if let Some(centre) = &centre {
+                        recentre(&mut vec, r.scale, centre);
+                    }
+                    st.execute(params![r.key.as_slice(), r.bits, vec, r.scale, used])?;
+                }
+                if centre.is_none() && !centring_off(c)? {
+                    make_centre(c, CENTRE_SAMPLE)?;
                 }
                 Ok(())
             })
             .await?)
+    }
+
+    /// Whether this cache takes its sign bits around a centre (the default) or around zero (the eval's `--no-centre`:
+    /// the policy measured both ways). Set before the first vector is written; a centre already made stays.
+    pub async fn set_centring(&self, on: bool) -> Result<(), StoreError> {
+        Ok(self
+            .handle
+            .write(move |c| {
+                if on {
+                    c.execute("delete from meta where key = 'centring'", [])?;
+                } else {
+                    c.execute(
+                        "insert or replace into meta(key, value) values ('centring', 'off')",
+                        [],
+                    )?;
+                }
+                Ok(())
+            })
+            .await?)
+    }
+
+    /// The point the sign bits are taken around: the mean of the first [`CENTRE_SAMPLE`] chunk vectors written, made
+    /// once per fingerprint (this file is the fingerprint's) and kept in `meta`. None until the sample is in; then every
+    /// stored sign bit and every new one is around it (binary codes around zero lose most of their recall).
+    pub async fn centre(&self) -> Result<Option<Vec<f32>>, StoreError> {
+        Ok(self.handle.read(|c| Ok(centre_in(c)?)).await?)
     }
 
     /// The stored rows of those of KEYS that have a vector of KIND, in KEYS' order.
@@ -328,6 +499,29 @@ impl VectorCache {
                     touch.execute(params![used, key.as_slice()])?;
                 }
                 Ok(())
+            })
+            .await?)
+    }
+
+    /// The keys of KIND holder HOLDER holds (its last reports' sum): what a holder that keeps no copy diffs against.
+    pub async fn held(
+        &self,
+        holder: &str,
+        kind: KeyKind,
+    ) -> Result<std::collections::HashSet<[u8; 32]>, StoreError> {
+        let id = holder.to_string();
+        Ok(self
+            .handle
+            .read(move |c| {
+                let mut st = c.prepare("select key from held where holder = ?1 and kind = ?2")?;
+                let rows = st.query_map(params![id, kind.as_i64()], |r| r.get::<_, Vec<u8>>(0))?;
+                let mut out = std::collections::HashSet::new();
+                for k in rows {
+                    if let Ok(k) = <[u8; 32]>::try_from(k?.as_slice()) {
+                        out.insert(k);
+                    }
+                }
+                Ok(out)
             })
             .await?)
     }

@@ -1,0 +1,306 @@
+//! A double of the machine under `serve`: no systemd, no cgroups, no podman. It answers the [`Platform`] calls from
+//! its own state and records what it was asked, so `serve`'s protocol loop runs in a unit test, and in the hub's tests
+//! of the in-process runner. It stands for the OS, not for our own code (`docs/develop/sleipnir.md`, "Platforms").
+//! Compiled for this crate's tests and, behind `fake-platform`, for another crate's dev-dependency only.
+
+use super::{LaunchReq, Platform, Storage};
+use crate::linux::parse::RowVerdict;
+use crate::linux::reserve::Reservations;
+use crate::linux::resize;
+use crate::linux::result::{ResultJson, RowResult};
+use crate::proto::{Facts, Missing};
+use crate::serve::attempts::LOG;
+use crate::serve::cleanup;
+use crate::sync::guard::{Df, GB};
+use forseti::safety::Level;
+use forseti::{Limits, Profile, Verdict};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// What the fake platform was asked, in order.
+#[derive(Default)]
+pub struct Calls {
+    /// The attempts launched: job and source folder.
+    pub launched: Vec<(String, PathBuf)>,
+    /// The attempts killed.
+    pub killed: Vec<String>,
+    /// The jobs the ladder paused and let go on, in order.
+    pub paused: Vec<String>,
+    /// The jobs the ladder let go on.
+    pub unpaused: Vec<String>,
+    /// The cleanup passes started.
+    pub cleanups: usize,
+    /// The thread each cleanup pass ran on, by name.
+    pub cleanup_threads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// The island set on (its CPUs) or off, in order.
+    pub islands: Vec<Option<String>>,
+    /// Each launched attempt's environment.
+    pub envs: Vec<Vec<(String, String)>>,
+    /// The runner folder's free bytes the fake's `df` says, of 1000 GB: one reading each, the last for good (none:
+    /// 500 GB).
+    pub disk_free: VecDeque<u64>,
+    /// Its `runner.conf`'s disk cap, GB.
+    pub quota_gb: Option<u64>,
+    /// The filesystems the fake's adapters read, the runner folder's first.
+    pub fs: Vec<forseti::disk::FsReading>,
+    /// The kind of storage it says it works on.
+    pub storage: Storage,
+    /// What the fake's units command prints (none: it fails).
+    pub units: Option<String>,
+    /// Each units command it was asked to run.
+    pub listed: Vec<Vec<String>>,
+    /// The command each launched attempt ran with, in order.
+    pub commands: Vec<Vec<String>>,
+}
+
+/// The units the fake says are up, shared with the test.
+pub type Up = Rc<RefCell<BTreeSet<String>>>;
+
+/// The fake machine: a 32 GB, 8-core workstation with 500 of 1000 GB free, where every launched attempt passes.
+pub struct Fake {
+    /// The folder of the reservation files.
+    pub runtime: PathBuf,
+    /// What it was asked.
+    pub calls: Rc<RefCell<Calls>>,
+    /// The attempts' units it says are up.
+    pub up: Up,
+    /// The kernel's memory-pressure level, as a Mac's event would set it (none: the PSI ladder).
+    pub pressure: Rc<Cell<Option<Level>>>,
+    /// The probe's features: what the machine has (`podman`, `kvm`), none by default.
+    pub features: Vec<String>,
+    /// The boot id it reports, so a test can make it the hub's.
+    pub boot_id: String,
+    /// The rows (by name, all passing) each launched attempt's result holds; none: a result without rows.
+    pub rows: Vec<String>,
+    /// What the host lacks of the runner contract (`hello-ok`'s `missing`, the health check's judgement); empty: it
+    /// meets the contract. One item by default, so a test of `serve` alone sees the answer of a host that lacks one.
+    pub missing: Vec<Missing>,
+}
+
+impl Fake {
+    /// A fake that meets the runner contract: what the hub's tests of the in-process runner run `serve` on, so the
+    /// runner's health check passes.
+    pub fn healthy(runtime: PathBuf) -> Fake {
+        Fake {
+            missing: vec![],
+            ..Fake::new(runtime)
+        }
+    }
+
+    /// A fake with RUNTIME for its reservation files and nothing recorded yet.
+    pub fn new(runtime: PathBuf) -> Fake {
+        Fake {
+            runtime,
+            calls: Rc::default(),
+            up: Rc::default(),
+            pressure: Rc::default(),
+            features: vec![],
+            boot_id: "fake-boot".into(),
+            rows: vec![],
+            missing: vec![Missing {
+                what: "fake item".into(),
+                fix: "nothing to do".into(),
+            }],
+        }
+    }
+}
+
+impl Platform for Fake {
+    fn machine(&self, now: u64, _limits: &Limits) -> io::Result<forseti::MachineState> {
+        Ok(forseti::MachineState {
+            name: "fake".into(),
+            profile: Profile::Dedicated,
+            now,
+            boot_id: self.boot_id.clone(),
+            mem_total_mib: 32_768,
+            mem_available_mib: 16_384,
+            psi: Default::default(),
+            disk_free_gb: 500,
+            disk_total_gb: 1000,
+            disk_unused_gib: 0,
+            disk_health: Default::default(),
+            on_ac: true,
+            last_start: None,
+            last_start_small: false,
+            running: vec![],
+            features: self.features.clone(),
+            reachable: true,
+            others: vec![],
+            island: None,
+        })
+    }
+    fn limits(&self, profile: Profile) -> Limits {
+        // the start gap lets a real machine's memory show after a start; the fake's shows none, so it has no gap, and a
+        // test with several jobs in a row never waits for one in real time
+        Limits {
+            start_gap_s: 0,
+            ..Limits::for_profile(profile, 32_768, 8)
+        }
+    }
+    fn boot_id(&self) -> String {
+        self.boot_id.clone()
+    }
+    fn contract(&self) -> Result<Facts, Vec<Missing>> {
+        if !self.missing.is_empty() {
+            return Err(self.missing.clone());
+        }
+        Ok(Facts {
+            arch: std::env::consts::ARCH.into(),
+            os: "linux".into(),
+            cores: 8,
+            mem_mib: 32_768,
+            disk_free_gb: 500,
+            linger: true,
+            ..Facts::default()
+        })
+    }
+    fn survives_link(&self) -> bool {
+        true
+    }
+    fn job_runner(&self) -> (Option<String>, Vec<String>) {
+        let mut features = vec!["fake-feature".to_string()];
+        features.extend(self.features.iter().cloned());
+        (None, features)
+    }
+    fn reservations(&self) -> Reservations {
+        Reservations::at(&self.runtime)
+    }
+    fn start_time(&self, _pid: u32) -> io::Result<u64> {
+        Ok(7)
+    }
+    fn current_mib(&self, _job: &str) -> Option<u64> {
+        Some(10)
+    }
+    fn list_units(&self, _req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
+        let mut c = self.calls.borrow_mut();
+        c.listed.push(argv.to_vec());
+        c.units
+            .clone()
+            .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
+    }
+    fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
+        self.calls
+            .borrow_mut()
+            .commands
+            .push(req.meta.spec.command.clone());
+        let unit = format!("fake-{}", req.meta.r.job);
+        self.calls
+            .borrow_mut()
+            .launched
+            .push((req.meta.r.job.clone(), req.src.to_path_buf()));
+        self.calls.borrow_mut().envs.push(req.env.to_vec());
+        // what job-exec would leave: its log and its result
+        eitri::replace_file(
+            std::path::Path::new(&req.dir.join(LOG)),
+            b"hello from the fake\n",
+        )
+        .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
+        ResultJson {
+            verdict: Verdict::Pass,
+            infra: None,
+            counts: Default::default(),
+            rows: self
+                .rows
+                .iter()
+                .map(|name| RowResult {
+                    name: name.clone(),
+                    verdict: RowVerdict::Pass,
+                    attempt: req.meta.r.attempt,
+                    machine: "fake".into(),
+                    excerpt: None,
+                })
+                .collect(),
+            failing: vec![],
+            machine: "fake".into(),
+            grant: req.meta.grant,
+            wall_s: 0.0,
+            cpu_s: 0.0,
+            mem_peak_mib: 0,
+            io_mib: 0,
+            mem_overshoot_mib: None,
+            peaks: vec![],
+            disturbed: false,
+            log: String::new(),
+        }
+        .write(req.dir)
+        .map_err(|e| villa::Error::io(e.to_string()))?;
+        self.up.borrow_mut().insert(unit.clone());
+        Ok((unit, 4242))
+    }
+    fn active(&self, unit: &str) -> bool {
+        self.up.borrow().contains(unit)
+    }
+    fn kill(&self, id: &str) -> villa::Result<()> {
+        self.calls.borrow_mut().killed.push(id.to_string());
+        Ok(())
+    }
+    fn pause(&self, id: &str) -> villa::Result<()> {
+        self.calls.borrow_mut().paused.push(id.to_string());
+        Ok(())
+    }
+    fn unpause(&self, id: &str) -> villa::Result<()> {
+        self.calls.borrow_mut().unpaused.push(id.to_string());
+        Ok(())
+    }
+    fn grow_candidate(&self, _id: &str, _cap_mib: u64, _max_mib: u64) -> Option<resize::Sized> {
+        None
+    }
+    fn resize(&self, _r: &resize::Resize) -> villa::Result<()> {
+        Ok(())
+    }
+    fn weight_unit(&self, _id: &str) -> Option<String> {
+        None
+    }
+    fn set_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+        Ok(())
+    }
+    fn hand_key(&self, _dir: &Path, _name: &str, _value: &[u8]) -> io::Result<()> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+    fn island_check(&self, _island: &str) -> villa::Result<()> {
+        Ok(())
+    }
+    fn island(&self, on: Option<&str>) -> villa::Result<()> {
+        self.calls.borrow_mut().islands.push(on.map(str::to_string));
+        Ok(())
+    }
+    fn cleanup_pass(&self, _root: &Path, _owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
+        let mut c = self.calls.borrow_mut();
+        c.cleanups += 1;
+        let threads = c.cleanup_threads.clone();
+        Box::new(move || {
+            let name = std::thread::current().name().unwrap_or("").to_string();
+            saman::lock(&threads).push(name);
+        })
+    }
+    fn pressure(&self) -> Option<Level> {
+        self.pressure.get()
+    }
+    fn df(&self, _root: &Path) -> io::Result<Df> {
+        let mut c = self.calls.borrow_mut();
+        let avail = if c.disk_free.len() > 1 {
+            c.disk_free.pop_front()
+        } else {
+            c.disk_free.front().copied()
+        };
+        Ok(Df {
+            total: 1000 * GB,
+            avail: avail.unwrap_or(500 * GB),
+        })
+    }
+    fn btrfs_unallocated(&self, _root: &Path) -> Option<u64> {
+        Some(3 * GB)
+    }
+    fn disk_quota_gb(&self) -> Option<u64> {
+        self.calls.borrow().quota_gb
+    }
+    fn fs_readings(&self, _roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+        self.calls.borrow().fs.clone()
+    }
+    fn storage(&self) -> Storage {
+        self.calls.borrow().storage
+    }
+}

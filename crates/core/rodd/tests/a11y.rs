@@ -8,11 +8,14 @@
 use serde_json::Value;
 
 fn expected() -> Vec<Value> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../test/fixtures/kit/expected.json"
-    );
-    serde_json::from_str(&std::fs::read_to_string(path).expect("expected.json")).expect("JSON")
+    // this crate is `crates/core/rodd`: the repository's root is three folders up
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .expect("the repository root");
+    let path = root.join("test/fixtures/kit/expected.json");
+    serde_json::from_str(&eitri::read_string(&path, 64 << 20).expect("expected.json"))
+        .expect("JSON")
 }
 
 fn wordless(text: &str) -> bool {

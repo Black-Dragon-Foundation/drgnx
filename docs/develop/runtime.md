@@ -81,11 +81,11 @@ Only `Cargo.lock` regeneration (`cargo generate-lockfile`, `cargo update -w`) ru
 ### Zig
 
 The terminal's engine (`ghostty-vt-sys`, libghostty-vt) is built from pinned sources with **Zig 0.17.x**, a build tool
-only: nothing Zig is shipped or fetched by a build script. `install.sh` uses a `zig` 0.17.x on PATH, else downloads the
-pinned tarball into `<data>/zig/` (its sha256 per target and Zig's minisign signature are both checked first; it needs
-the `minisign` package) and records the path in `<data>/zig-path`; `drgnx runtime build` puts that directory on PATH.
-CI gets the same pinned Zig from `test/container/zig.sh` (in the Rust job's image, and on the macOS runner). Bump
-`ZIG_VERSION` and the sha256 lines in `install.sh` and `zig.sh` together, from `https://ziglang.org/download/index.json`.
+only: nothing Zig is shipped, installed or fetched by a build script. The build uses a `zig` 0.17.x on PATH (or `ZIG`).
+The Rust job's image gets its Zig from mise (`zig` in `test/container/mise.toml`, locked in `mise.lock`; bump it there
+and run `mise lock`, [CI](ci.md#the-rust-toolchain)). The other CI hosts (the macOS runner, the Ubuntu jobs) get it
+from `test/container/zig.sh`: bump `ZIG_VERSION` and the sha256 lines there from `https://ziglang.org/download/index.json`,
+and keep both at the same version.
 
 ### Platforms
 
@@ -822,7 +822,7 @@ while marked fails the run, so the mark goes as soon as its task lands. A row is
 | `file_grep` | `paths` (globs: `*` and `?` in a component, `**` for any depth), `absent` | no file matching the globs contains the text (bytes, binary files too: `runtime.db`, logs). Symlinks are skipped; a glob set that matches no file at all is an error |
 | `hello` | `conn`, `proof`, `proto`, `expect_class`, `expect_error`, `expect_result`, `capture` | the v1 macro: read the `challenge`, send `hello` with the proof, check the class and, for `valid`, the hub's proof. `proof` is `valid`, `wrong`, `none` or `replay:NAME`. `capture: NAME` keeps the line it sent; `replay:NAME` sends such a line again, as is. `expect_error: CODE` wants the refusal with that code; `expect_result` is a pattern for the reply. A connection is challenged once: a second `hello` on it uses the nonce the first one read |
 | `chmod` | `path`, `mode`, `owner` | change a mode (octal string) and/or the owner: `"other"` gives the path to uid and gid 65534, `"self"` back to the harness's (root does it itself; anyone else through passwordless `sudo -n chown`, so such a row needs `sudo`) |
-| `send` | `conn`, one of `json`, `raw`, `bytes` | write one line. `raw` is the text as is, plus `\n` unless `"no_newline": true`; `bytes` is `{fill, n, newline}`. In `json`, `{"$repeat": TEXT, "times": N}` is TEXT N times (a long string without a long row). `"eof": true` then closes the sending side (a client that vanished mid-line). A write the hub closed meanwhile is no error: the next `expect_closed` says so |
+| `send` | `conn`, one of `json`, `raw`, `bytes` | write one line. `raw` is the text as is, plus `\n` unless `"no_newline": true`; `bytes` is `{fill, n, newline}`. In `json`, `{"$repeat": TEXT, "times": N}` is TEXT N times (a long string without a long row). `"eof": true` then closes the sending side (a client that vanished mid-line). `"confirm": true` on a `config/settings` send makes the user's connection allow, with `config/settings-confirm`, every override the hub holds for it (a trust key): the answer then counts them as applied and has no `pending`. A write the hub closed meanwhile is no error: the next `expect_closed` says so |
 | `pause` | `conn` | stop reading the connection (what arrives stays in the socket): a client that stopped reading. The next step that reads it reads again |
 | `expect` | `conn`, `json` (pattern), `within_ms` (5000) | the first buffered or arriving line that matches; earlier non-matching lines stay buffered |
 | `expect_next` | as `expect` | the very next line must match |
@@ -830,13 +830,13 @@ while marked fails the run, so the mark goes as soon as its task lands. A row is
 | `expect_closed` | `conn`, `within_ms`, `silent` | the hub closed the connection; with `"silent": true`, without sending a line first (a refusal answers nothing) |
 | `expect_silent` | `conn`, `for_ms` (300) | no line arrives |
 | `count_events` | `conn`, `for_ms` (1000), `at_most` (event name → N), `none` (event names), `lacks` | read the connection for `for_ms` (lines already buffered included) and count its events by name: no name over its `at_most`, none of `none` at all, no line holding the text `lacks`. For traffic budgets |
-| `kill` | `hub` or `pid`, `signal` (`TERM KILL STOP CONT INT HUP QUIT USR1 USR2`) | signal the hub (or a captured pid) |
+| `kill` | `hub` or `pid`, `signal` (`TERM KILL STOP CONT INT HUP QUIT USR1 USR2`) | signal the hub (or a captured pid). A `KILL` of a hub ends once the hub has exited (up to 10 s): kill(2) returns before the kernel ends its last thread, which holds its lock, so a `start` right after raced it ("another hub serves here"). A `TERM` is a request: the row waits for it with `expect_exit` |
 | `expect_exit` | `hub`, `pid` or `conn`, `code`, `signal`, `within_ms` (10000) | the process ended with this status (a `pid` must be one the scenario spawned; a `conn` one a `spawn_conn` started) |
 | `file` | `path`, `exists`, `mode`, `owner` (`"user"` or a uid), `json`, `contains`, `count` (1), `at_most`, `lacks`, `within_ms` (5000) | inspect a file the contract names. A `*` or `?` in the last component picks the first matching name (`hub-*.jsonl`). `contains` waits up to `within_ms` until the file's text holds the string `count` times (a log is written a moment later), and then no more than `at_most` times when given (a line logged once); `lacks` is a string the text must not hold |
 | `proc` | `pid` (a number, `$PID(hub)` or a capture), `part` (`"argv"`, `"environ"` or `"launch_env"`), `contains`, `lacks`, `except_var`, `refused`, `drop_ptrace` | a process's arguments, or the environment it started with, as the system shows them to the same user: `/proc/PID/cmdline` and `/proc/PID/environ` on Linux, `sysctl kern.procargs2` on macOS (which has no `/proc`). `launch_env` is the environment the harness gave a hub it started at exec (exactly those variables, nothing inherited): a non-dumpable hub's own `/proc/PID/environ` is not readable. An empty read fails (it would pass any `lacks`); `contains` is a string one of the entries holds, `lacks` one none may hold, except the entry `NAME=…` that `except_var` names. `refused: true` (with `environ` and `drop_ptrace`) checks the opposite: the read is refused (EACCES) to a process of the same user without `CAP_SYS_PTRACE` (`cat` under `setpriv` where the harness has it), which is how a non-dumpable process looks; on macOS (`PT_DENY_ATTACH`, which only an attach would show) it checks nothing |
 | `write_file` | `path`, `text` or `json` (a JSON value; `{"$repeat": TEXT, "times": N}` expands, as in `send`), `mode` (octal string) | set up an input |
 | `sqlite` | `path`, `sql_file`, `sql: [...]`, `query`, `expect` | set up a database (bundled SQLite): the statements of `sql_file` (a schema such as `$SCENARIOS/../fixtures/work-db-6.sql`), then `sql`; `query`'s rows, as `[[value…]…]`, must match the pattern `expect` |
-| `spawn_conn` | `conn`, `argv`, `env`, `cwd` | start a child (for example `ratatoskr mcp-bridge …`) whose stdin and stdout are connection `conn` for `send` / `expect`. `env` is its whole environment (`{}` is empty, never the harness's). Its stderr is kept in `spawn-conn-CONN.err` in the root; it is killed at the scenario's end. `expect_closed` means its stdout closed; `expect_exit` with `conn` reads its status |
+| `spawn_conn` | `conn`, `argv`, `env`, `cwd` | start a child (for example `ratatoskr mcp-bridge …`) whose stdin and stdout are connection `conn` for `send` / `expect`. `env` is its whole environment (`{}` is empty, never the harness's). Its stderr is kept in `spawn-conn-CONN.err` in the root, and a failed row's report shows its last lines and what the child waits on; it is killed at the scenario's end. `expect_closed` means its stdout closed; `expect_exit` with `conn` reads its status |
 | `sql_expect` | `path` (`$DATA/work.db`), `sql`, `rows` | run a read-only query and match its rows (`[[value…]…]`) against the pattern `rows` |
 | `db_digest` | `path` (`$DATA/work.db`), `capture` or `same_as`, `except` (tables, each with a reason in the row) | a digest of every table (row count and sha256 of its rows); `same_as` fails when any table appeared, went or changed since the capture |
 | `capture_file` | `path`, `capture`, `json_path`, `within_ms` (5000) | read a JSON file (waiting for it to exist) and capture the value at `json_path` (dot-separated keys and array indexes, `$` or absent: the whole file), for example a socket path a helper wrote |
@@ -983,7 +983,7 @@ one was deleted, the others became `v1`.)
 |---|---|
 | `framing/` | `a-partial-line-then-eof-closes-only-that-connection` |
 | `basics/` | `two-hundred-connections-each-get-an-answer` |
-| `lifecycle/` | `socket-dir-0700-cap-0600`, `sigterm-removes-socket-and-cap`, `parent-pid-gone-ends-the-hub`, `a-newer-runtime-db-is-moved-aside`; the leftovers of an older Lisp hub, planted by the row (no Lisp process): `a-stale-lisp-lock-directory-is-taken-over`, `a-lisp-lock-naming-another-program-is-taken-over`, `a-stale-backend-lock-is-removed` (no obstacle) |
+| `lifecycle/` | `socket-dir-0700-cap-0600`, `sigterm-removes-socket-and-cap`, `parent-pid-gone-ends-the-hub`, `a-runtime-db-of-another-schema-is-deleted`; the leftovers of an older Lisp hub, planted by the row (no Lisp process): `a-stale-lisp-lock-directory-is-taken-over`, `a-lisp-lock-naming-another-program-is-taken-over`, `a-stale-backend-lock-is-removed` (no obstacle) |
 | `security/` | `another-uid-is-refused` (`sudo`: as root in the Fedora 45 test image, or through passwordless sudo on macOS) |
 
 ```
@@ -1021,7 +1021,7 @@ Rows with `"requires": ["v1"]` (all of them) run against Ratatoskr:
 | `lifecycle/` (Task 16) | `ensure-starts-once` (two `ensure`s at once with no supervisor: one hub), `stop-ends-it`, `kill-9-then-ensure-restarts`, `stop-ends-a-non-dumpable-hub` (`test-hooks`: `--test-ignore-shutdown`, so `stop` reaches its SIGTERM through the listener's pidfd; `drop_ptrace`), `stop-never-signals-a-forged-argv0` (`test-hooks`, `linux`: the lock's text rewritten to name a `sleep` started as `exec -a ratatoskr`, with its true start time; `stop` exits 1 and both live), `stop-with-a-stale-lock-signals-nothing` (a lock file naming a live `sleep` that nobody holds: not running, no signal) |
 | `restart/` | `the-restart-method-exits-75`, `a-self-detached-hub-re-execs`; with `test-hooks` (`--idle-tick-ms 200`; a running turn of a mock agent is what keeps the hub): `a-changed-binary-sends-the-notice`, `a-busy-session-delays-it`, `a-missing-or-broken-new-binary-never-restarts` |
 | `reaper/` | `a-recorded-orphan-is-killed-at-start` (`linux`: the row plants a `runtime.db` record for a live process of its own group, as an older hub's Emacs child left one; the next hub kills it within 4 s and logs it), `a-row-without-a-pid-is-dropped-and-kills-nothing` (NULL rows in `runtime.db`: removed, nothing signalled) |
-| `mcp/` | the coordination tools on session sockets and outside bridges ([hub.md](hub.md#sessions-and-their-sockets)): `the-session-directory-is-private`, `a-gone-owners-sessions-are-closed` (a `spawn`ed owner killed), `a-closed-session-is-gone`, `an-unknown-tool-is-32602`, `a-fifth-connection-is-closed`, `a-session-socket-is-its-identity` (an `agent` argument changes nothing), `an-outside-bridge-is-ext-and-unverified`, `sessions-come-back-after-a-restart`, `bad-argument-is-a-tool-error-with-its-path`, `modern-and-legacy-handshakes`, `tool-writes-are-broadcast-as-events`, `drgnx-agent-in-the-environment-is-ignored`, `search-tools-read-the-index-only` (a session's `search.sock`: eight tools, `index_list` and `index_status` answer, a pause or delete tool is unknown); with `test-hooks`: `attach-needs-service-or-gets-not-allowed` |
+| `mcp/` | the coordination tools on session sockets and outside bridges ([hub.md](hub.md#sessions-and-their-sockets)): `the-session-directory-is-private`, `a-gone-owners-sessions-are-closed` (a `spawn`ed owner killed), `a-closed-session-is-gone`, `an-unknown-tool-is-32602`, `a-fifth-connection-is-closed`, `a-session-socket-is-its-identity` (an `agent` argument changes nothing), `an-outside-bridge-is-ext-and-unverified`, `sessions-come-back-after-a-restart`, `bad-argument-is-a-tool-error-with-its-path`, `modern-and-legacy-handshakes`, `tool-writes-are-broadcast-as-events`, `drgnx-agent-in-the-environment-is-ignored`, `search-tools-read-the-index-only` (a session's `search.sock`: thirteen tools, `index_list` and `index_status` answer, a pause or delete tool is unknown); with `test-hooks`: `attach-needs-service-or-gets-not-allowed` |
 | `bridge/` | `ratatoskr mcp-bridge` ([hub.md](hub.md#the-mcp-bridge)), a copy of the hub under test (`install_bin`) run by `spawn_conn`: `outside-refuses-an-untrusted-directory` (the socket's directory at 0755: exit 1, the reason on stderr); more: `survives-a-hub-restart` and `survives-a-hub-restart-modern` (the gate rows: a TERM, a start on the same root, the next call works; both eras), `an-in-flight-call-is-an-error-never-a-retry` (a call to a STOPped hub, then KILL: the went-away tool error, one event after the restart), `a-call-while-away-waits-then-errors`, `tools-list-from-the-cache-while-away`, `drgnx-agent-in-the-environment-is-ignored`, `outside-is-service-class-and-ext`, `stdin-eof-ends-it`; with `test-hooks` (`--bridge-backoff-ms`, `--bridge-give-up-ms`): `gives-up` |
 | `panel/` | what the agent panel reads from the hub: `tool-output-pages` (a 600000-byte output reaches the editor as head, tail and `outputBytes`; `agents/tool-output` pages it, 256 KiB at most, `truncated` only when the answer is short) |
 
@@ -1189,30 +1189,43 @@ paths. Its git and file-watcher doors sit behind the traits `Git` and `Watch` un
 ### The code store
 
 `CodeStore::open(<state>/code/<project-id>.db)` opens one SQLite file through `urdr` (one owning thread, WAL, mode
-0600, migrations as data). Schema v8 (the store keeps keys only: the vectors are in the machine-wide cache, below):
+0600, migrations as data). urdr's open is the one rule for a reset, as for every store (`urdr::reset_unless_schema`): a
+file whose schema reads as another number is deleted and made again, and the next pass rebuilds it from the tree; a file
+whose schema cannot be read fails the open and stays, so a read that fails (a store still closing in this process, a
+disk error) never deletes the index. Schema v12 (the store keeps keys only: the vectors are in the machine-wide cache,
+below):
 
 | Table | Holds |
 |---|---|
 | `tree` | the worktrees with an overlay: `key` (history's worktree id), root, git dir, branch, head, `seeded_from`, git `door` (`cli`/`gix`), `state` (`seeding`, `live`, `stale`, `unwatched`), `last_used` |
 | `file` | one row per `(tree, path)`: git blob, class, language, generated flag, size, indexed time. `tree = 0` is the base checkout; a worktree has rows only where its blob differs from the base's, a NULL blob marking a path it does not have. The only per-tree table |
-| `chunk` | path and `blob` (the content it was cut from), byte and line span, symbol, content `key`, `embed` flag, and `embed_text` (the only copy of a chunk's text, because `chunk_fts` is contentless) |
-| `chunk_fts` | FTS5 over `path, symbols, doc, body`, contentless with `contentless_delete=1`; rowid = `chunk.id`; a trigger removes the row, and the chunk's symbols, with the chunk |
-| `symbol`, `symbol_fts` | defined names with kind, span and lines, signature (`sig`: the definition's lines up to the one that names it, cut before a `{`), `(path, blob)`, chunk and definer (`id` an explicit rowid, so it survives `VACUUM`); a trigram FTS over the names |
-| `ref` | the names a pair's content uses: `(path, blob, name)`, how often (`n`) and the first 8 lines it is used on; `ref_name` (`name, path, blob, n`) finds a name's users and their counts on the index alone (v6) |
+| `chunk` | `parse` (the parse key of the content it was cut from, below; no path), byte and line span, symbol, content `key`, `embed` flag, and `embed_text` (the only copy of a chunk's text, because `chunk_fts` is contentless) |
+| `chunk_fts` | FTS5 over `symbols, doc, body`, contentless with `contentless_delete=1`; rowid = `chunk.id`; a trigger removes the row, and the chunk's symbols, with the chunk |
+| `symbol`, `symbol_fts` | defined names with kind, span and lines, signature (`sig`: the definition's lines up to the one that names it, cut before a `{`), `parse`, chunk and definer (`id` an explicit rowid, so it survives `VACUUM`); a trigram FTS over the names |
+| `ref` | the names a parse key's content uses: `(parse, name)`, how often (`n`) and the first 8 lines it is used on; `ref_name` (`name, parse, n`) finds a name's users and their counts on the index alone |
 | `path_key` | the base's paths that want vectors and their directories (`dir/`), each with its path vector's `key` (v7) |
 | `meta` | `urdr`'s table: the schema version, `chunker_version`, `parse_version`, `built_from` and the like |
 
-**Shared content.** Chunks, symbols and references belong to a `(path, blob)` pair, not to a tree: every `file` row
-that names the pair shares one copy, so sibling worktrees on one line cost one copy of each changed file. A write is by
-content: a row is set, the pair is chunked only when nothing stores it yet, and the pair the row named before is swept
-(its chunks, FTS rows, symbols and references deleted) when no `file` row names it any more. There is no reference counter; the
-`file_path_blob` index answers "is it still named". A query sees a row when the view's `file` row of its path names
-its blob (`blob_V(p) = r.blob`); every route applies that before its `limit`, the base view too, and joins `file` on
-`(tree, path)`. Schema 3 migrates a schema-2 store in place: `chunk` gains `blob` (ids kept), `symbol` is rebuilt
-with `id` set from its old rowid, `file` gets `tree = 0`; the FTS tables are untouched, so nothing is
-re-chunked. Schema 8 drops the store's own `vec` table (v7 and before kept a store's vectors in it): every key is
-embedded again, into the cache. A chunker change or `index::reset` drops every worktree's rows and marks the trees
-`stale`.
+**Shared content (schema 12).** Chunks, symbols and references are keyed by the **parse key**
+`<blob>:<lang>:<generated 0/1>` (`FileRow::parse_key`), not by a path or a tree, and carry no path. The key is more
+than the blob because the rows depend on the language and on the no-embed flag, which come from the path: the same
+bytes under another extension or flag are another parse. Every `file` row with the same key (`file.parse`) shares one
+copy, so sibling worktrees on one line, a rename and a copy cost one copy. A write is by content: a row is set, the
+key is chunked only when nothing stores it yet, and the key the row named before is swept (its chunks, FTS rows,
+symbols and references deleted) when no `file` row names it any more. There is no reference counter; the `file_parse`
+index answers "is it still named". A query reaches content through the file: it joins `file f on f.parse = ROW.parse`
+and keeps the row whose `(tree, path)` is the view's (`seen_through!`: the highest tree among the view's own and the
+base), so the view's predicate is applied before the `limit`, the base view too. A text in two files is one chunk and
+one ranked hit on every route (`META_SQL` and `KEY_CHUNKS_SQL` name its first path). There is no migration: a store of another schema version is deleted and recreated. A chunker
+change or `index::reset` drops every worktree's rows and marks the trees `stale`.
+
+**The token budget (`hrafn::tokens`).** No chunk text reaches the embedding model over the model's stated limit
+(`max_tokens` of its fingerprint record), counted by the model's own tokenizer: the hub's llama engine (`/tokenize`,
+`LocalEngine::count_tokens`, through `TokenCount`, set on the store by `Project::set_token_count`). There is no margin.
+A text of at most `limit - 2` bytes fits whatever the tokenizer says (a token is at least one byte), so only a longer
+text is counted. A file with a chunk over the limit is chunked again with half the character budget until every
+embedded chunk fits (or the budget is 8 characters). Without an engine, or when counting fails, a text over the byte
+bound counts as over.
 
 **Worktree overlays** (`hrafn::overlay`). A worktree T's rows are the paths where its admitted blob differs from the
 base's: a row naming T's blob, or a tombstone (NULL blob) where the base has the path and T does not admit it.
@@ -1229,17 +1242,17 @@ again, and one still changing after three rounds is left to the hint its write s
 `branch` and `seeded_from`; one cut short is simply run again. Tier 1 moves every tree that is not seeding in the same
 transaction as each base change (a tree whose row equals the new base content loses it; a tree with no row gets one
 naming the old content, a tombstone if there was none), so no tree reads a file for it; and tier 1 neither reads nor
-chunks a `(path, blob)` a worktree already stores.
+chunks a parse key a worktree already stores.
 
 **Views.** `hrafn::search(store, query, view, qvec, now)` (`qvec`: the fingerprint's `VectorCache` and the query's
 vector) and `hrafn::lag(store, cache, view)` take a `View`: `Base`,
 or `Tree(id)`, the base with T's rows over it. A path resolves to one `file` row per view (T's over the base's: at
-most two primary-key probes), and a chunk or symbol is seen when that row names its blob; every route (the pinned,
+most two primary-key probes), and a chunk or symbol is seen when that row names its parse key; every route (the pinned,
 name, path, keyword and vector lists, and a hit's metadata) applies it before its `limit`, and the vector scan takes
 the first chunk of a key the view sees. A tombstone hides the base's file; a tree's new file is in that tree only.
 `now` reads the view's root (the caller builds it), so a hit is found again in T's file. The lag is the view's: the
 base's counts the base's content only, and a tree's adds its rows' chunks and takes away the base chunks it
-shadows, read through `chunk_path_blob (path, blob, embed, key)`; its line starts "worktree: N files differ from the
+shadows, read through `chunk_parse (parse, embed, key)`; its line starts "worktree: N files differ from the
 base". `tests/view_query.rs` holds the plan rows: no route scans `chunk`, `symbol` or `file`.
 
 **Worktrees in the hub** (`search::project`). `Project::view_for(root, touched)` resolves a query's root: the main
@@ -1247,7 +1260,8 @@ checkout (or a folder in it) is the base; a linked worktree is registered under 
 its watcher events and `file-version` records carry, and `tree.key` in the store), joins the project's one watcher,
 and is seeded on first use, on the blocking pool under tier 1's lock. While it seeds the base answers ("worktree
 being indexed"). A `stale` or `unwatched` tree answers at once from its rows and starts a check (a re-diff: HEAD,
-the stat-based status, its overlay paths), at most one per `CHECK_TTL` (5 s). At most `RESIDENT_CAP` (16) trees hold
+the stat-based status, its overlay paths) at every query unless one runs (that one answers for it; a query during it
+asks for one more after it). At most `RESIDENT_CAP` (16) trees hold
 rows; the least recently used goes first (`tree.last_used` is strictly increasing). On `ENOSPC`, or past the budget
 (half of `max_user_watches`), the least recently used other tree gives its watch up and is checked at query time;
 doctor names it. Watcher events of a tree re-check its paths, its git events re-diff it, and an overflow marks every
@@ -1290,6 +1304,7 @@ so one vector serves every repo, clone, branch and worktree that has the text.
 | Table | Holds |
 |---|---|
 | `chunk_vec`, `path_vec` | one quantized vector per key (`key, bits, vec, scale, last_used`): the sign bits, then the int8 values, and their scale (`urdr::graph::search::vec::quantize`) |
+| `meta` `centre` | the mean of the first 256 chunk vectors written (`cache::CENTRE_SAMPLE`), made once per fingerprint: every sign bit, stored or queried, is taken around it (`cache::quantize_around`), and a row that arrives in another source's stored form has its bits taken again from its int8 values. `query::nearest` reads it with the signs and reads the signs again when it changes |
 | `holder` | the repo stores that hold keys: `id` (the store file's stem), the checkout `root`, `live`, `last_refresh` (ms) |
 | `held` | `(holder, kind, key)`: which holder holds which key |
 | `meta` | `urdr`'s table, with `fingerprint` (all 64 hex characters) and its `record` |
@@ -1578,6 +1593,65 @@ The test fixtures' form spans come from the Emacs reader: `tests/fixtures/elisp/
 each `NAME.el` next to it (run it once in a Nidhogg 31 container, `emacs --batch -Q -l …/gen.el`), and the test holds
 the grammar's top-level spans to them.
 
+### The snapshot, the one admission and exact search
+
+One engine for every mode, over one snapshot:
+
+- **The snapshot owner** (`hrafn::snapshot`). `CodeStore::apply(Vec<Change>)` is the one writer of the corpus
+  tables (`file`, `tree`, `chunk`, `symbol`, `ref`, `path_key`, their FTS tables) and the index's meta keys; a test
+  reads the crate's sources for any other statement that writes them. A batch that changes what a view holds moves
+  the store's `epoch` (meta, in the same transaction; durable, only up, a reset included). `CodeStore::snapshot(view)`
+  is the view's `path → blob` map at one epoch, and `symbols`, `outline` and the exact scan name the epoch and blob
+  they read. The meta row `instance` is a UUID made with the store and again by a reset: a reader's cursor is
+  `(store, instance, epoch)`.
+- **No migrations before the launch.** The schema (`hrafn::schema`) changes in place and `SCHEMA_VERSION` moves up;
+  `CodeStore::open` removes a store of another version and the next pass rebuilds it from the tree.
+- **The one admission** (`Rules::admit`, `files::visible_name`). The listing keeps a row for every readable file the
+  rules do not leave out, parsed or not: a dot path, a secret-looking name, a file `.gitattributes` marks generated
+  or vendored, a binary one (a NUL in its first 8000 bytes) and one over 1 MiB are listed by their blob alone
+  (`file.parsed = 0`: no chunks, symbols or references), for the exact modes. Visibility is per caller and per query:
+  a dot path and a gitignored file need `include_ignored`; a secret-looking name is never shown to an agent, and to
+  the user only with `include_ignored`. The wire's `search/query` is always an agent's admission. The gitignored files
+  pass the admission's refusal too (`hrafn::files::ignored_admitted`, `Rules::out_whatever`): one on the hub's
+  deny-list, inside a nested repository or with a newline in its name never answers, whatever the query asks.
+- **Exact search** (`hrafn::exact`). `scan(snapshot, root, door, allow, query)` runs `grep-regex` and `grep-searcher` over
+  the visible files of one snapshot (and the gitignored ones with `include_ignored`), in path order. A file's bytes
+  count only when their git blob id is the snapshot's; the door is asked once for the others (git's conversions), and
+  a file whose blob still differs is `moved`, not searched. Case is smart by default, `word` and multi-line matches
+  are asked for; a binary file is skipped and said. The answer is `complete` only when every visible file was searched
+  to its end and no limit (10 000) cut it. `edit_set` turns an answer into `(path, blob, range, captures, new_text)`
+  (`$1`, `${name}`, `$$` expanded), and `check` names the files a newer snapshot holds at another blob, or not at all.
+- **The n-gram index** (`hrafn::ngram`; one-engine design §3 Layer 1, §3a.4, §3a.9). It only narrows which files the scan
+  reads: `exact::scan_with` takes the candidates of `CodeStore::snapshot_narrowed(view, need)` (the snapshot and the
+  candidates in one read of the store), and the answer is the one `scan` gives. A *gram* is a substring of 3 to 10
+  bytes whose two edge byte pairs both weigh more than every pair inside (`pair_weight`, table version
+  `WEIGHTS_VERSION`; the test looks at the gram alone, so a gram selected in a literal is selected in every text that
+  holds it); texts are indexed by all their grams (`build_all`), a literal is covered by the fewest (`covering`).
+  Grams are over ASCII-folded UTF-8, keyed by a 32-bit FNV-1a hash, so one index serves both cases; a blob holding the
+  Kelvin sign or the long s is `wild` and a candidate of every `Need::Folded` (a case-insensitive reading, or a
+  case-insensitive group of a regex). `need_of_text` takes the literal runs a regex's every match holds (alternations
+  are `Or`, `x*` and classes are nothing); `need_of_pattern` takes a structural pattern's `Pattern::literals()`. Storage
+  is `ngram_seg`, `ngram_blob`, `ngram_post` (schema 11): a segment per batch of whole files, written by the one
+  writer in that batch's transaction (`Content.grams`), merged by level (`Change::MergeNgrams`, fan-out 8, blobs no
+  row names dropped). A blob with no grams (`Entry.indexed` false: written by a path that gives none, or not parsed)
+  is always read; more than 30 % of the indexed blobs qualifying returns no candidates, and the scan reads every file.
+  A new weight table moves the schema version, and the store is rebuilt.
+- **The speed benchmarks** (`crates/hub/hrafn/tests/speed.rs`: `exact_speed_tree`, `exact_speed_chromium`). They time
+  the exact search against the design's budgets on a synthetic tree of 4,000 and of 400,000 files. They are benchmarks,
+  not rows of the timing lane: `#[ignore = "timing: …"]`, absent from `test/timing-rust.txt`, run only on request, alone
+  on the pinned island of the desktop (they read real time, so the user says when):
+  `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p hrafn --test it -- --ignored --nocapture --test-threads 1 speed::`
+  (or one row by its name). A row takes every figure, prints each (a missed budget as a `MISSED:` line) and asserts
+  once at its end, so one run reads them all. The first hit's time is also taken apart: the snapshot taken, the
+  candidate lookup (the segments, each gram's postings with its rows, bytes and ids in the order read, the
+  intersections, the `count(*)`, the names), and the scan (the walk of the snapshot's files, the candidate files' reads,
+  the whole `scan_with`).
+- **The planner** (`search/query`'s `mode`): `text`, `regex` and `pattern` (with `lang`) answer the exact group alone;
+  `auto` and `name` (the text as a whole word) put it before the ranked hits; `meaning` is the ranked hits alone. Every
+  answer has `epoch` and `complete` (never while a worktree seeds: the base answered), `exact` and `moved`.
+  `search/usages` pages with `cursor` (`<epoch>:<offset>`, from the page's `next`); a cursor of an older epoch is
+  refused (`invalid-params`, `cursor`).
+
 ### Structural search
 
 `hrafn::structural` matches a code pattern with metavariables (ast-grep's syntax) in a file's syntax tree, for the
@@ -1592,13 +1666,62 @@ Go). The engine stays behind the module, so a bump or a swap touches nothing els
 - `Pattern::find(bytes)` gives the outermost matches: bytes, line and column (characters) of the start and end, each
   named metavariable's text, and the rewrite template's expansion. Bytes that are not UTF-8 are skipped with a reason.
 - `Pattern::literals()` lists the pattern's names that are not metavariables (identifiers, symbols; never strings or
-  numbers, which can be written several ways). A file that matches holds every one, so the hub reads only the files
-  `hrafn::grep` finds holding the longest (`Query::first`: each file's first match only). The golden test
-  `the_pre_filter_never_drops_a_match` holds that over a corpus per language.
+  numbers, which can be written several ways). A file that matches holds every one, so the view read only the files
+  holding the longest (its search was `hrafn::grep`, which `hrafn::exact` replaces: `view/REPLACED.md`). The golden
+  test `the_pre_filter_never_drops_a_match` holds that over a corpus per language. `search/query`'s `pattern` mode
+  runs it through `hrafn::exact::scan_pattern` (below).
 
 The hub's side is `view/search/pattern.rs`: `FindQuery::Pattern {pattern, lang?}` runs on the search's thread over
 Text's files (scopes and globs apply), and each match carries a `Span` mark (lines past its first, its metavariables)
 that its row draws as `+N lines` and a hover.
+
+### The history index
+
+`muninn::search::history` indexes a project's commits beside its file index (Hrafn redesign §11B). Its tables are
+`<state>/history/<id>.db` (0600, the project's id), never under `code/`, whose files the caches open as repo stores.
+
+- **Reading** (`read.rs`): only through the trusted git (`draugr::git`, read only). The refs are the local branches and
+  tags (a tag at its commit). A read takes `rev-list --ignore-missing NEW --not TIPS`, where TIPS are the refs as the last
+  complete read left them, skips shas it has, and reads 100 commits per `git log --no-walk=unsorted --cc -p --root
+  --find-renames -l20000`. A merge's file list is its diff against its first parent (`diff-tree --name-status`); its
+  hunks are `--cc`'s, the conflict resolution only. A hunk keeps its changed lines (`+`/`-` prefixed), 40 per row, and
+  each row goes through the chunker's one splitter (`hrafn::chunk::split_text`, the chunk budget of 1,800 non-whitespace
+  characters): a long line (a minified file, a data blob) is cut into rows under it, so no text reaches an embedder
+  over the model's tokens. A message over the budget is embedded as its first piece; the store and the keyword route
+  keep it whole. History store version 2 reads the history again from nothing (the rows of version 1 were not split).
+- **The rules** (`Filter`): §11's layers as the checkout has them now. A file the built-in layer refuses or ignores
+  (locks, vendored and minified files, images, dot paths, secret-like names, nested repositories, the deny-list) is
+  listed with treat `names` and no hunks; one the repo's or user's layer ignores, or any layer marks `no-embed`, is
+  `keyword` (FTS rows, no vectors); the rest `embed`. A commit of more than 200 files keeps its whole list and the hunks
+  of its first 50 files (`cut`).
+- **Keys** (MP-29): a message's vector is keyed by the sha256 of "subject, blank line, body" (its first piece when over
+  the budget), a hunk row's by that of its
+  text without the path, so a cherry-pick or the same change elsewhere reuses one vector. Every key is held in each
+  model's cache under holder `history:<id>` (`VectorCache::held` gives what it last reported, so a hold sends the diff),
+  and `Caches::get` registers every history file's holder like the repo stores'.
+- **Rewrites**: when the tips moved, the commits they no longer reach get `gone_since`; one gone 14 days drops with its
+  rows, and the keys no other commit uses are reported (`SyncReport::removed_keys`) for the caches' sweep.
+- **Symbols** (`symbols.rs`): for each changed file of a commit that is not a merge, the file chunker's definitions of
+  its text before (the old path's, for a rename) and after; a name is `added`, `removed`, or `changed` when an added line
+  falls in its new range or a removed one in its old.
+- **Tier 2**: after a file pass that filled nothing and was not held, `History::backfill` asks the same slots (the same
+  chains, backoffs and gates: battery and load hold the local sources, the disk floor and the user's pause hold all) for
+  the missing history keys, newest commit first; a wake looks for missing history keys too. With no source,
+  `history_status` says why with the file index's own words (`RootState::why`).
+- **Questions** (`query.rs`): `search/commits` fuses by RRF (k = 60) a keyword route (FTS5 over messages and hunk rows),
+  a vector route (the question's vector, from the first model that answers, against every message and the keyword route's
+  hunks) and a path route (a word of four or more letters in a changed path), then narrows by `path` (through renames),
+  `symbol` (its life), `author`, `since`/`until`, `ref` and `exact` (`git log -L :name:file`, at most 50). Each hit names
+  its task, plan and session when work.db's graph has a `commit:<sha>` record (`history::graph::links`, read only).
+  `search/commit` resolves a sha or a unique prefix of four or more. Both read the refs first (`Project::history_sync`).
+  `History::changed_since` is the staleness checks' question. Every list in time order (by path, a symbol's life, the
+  plain listing, `changed_since`) breaks a tie of one second by the commits' order: `store::depths` gives each commit its
+  depth among the commits of its second (one more than its deepest parent there), so a commit comes before its parents
+  newest first and after them oldest first, and only then by sha. Git dates to the second, so a script's or a rebase's
+  commits often share one.
+- **Packs** (MP-30): `search/export` with `history` adds every commit's `(sha, kind, key)` rows and their vectors;
+  `search/import` keeps a row whose sha an open project's history has, and drops the others with the vectors only they
+  use, even with `keep_all`.
 
 ### The embedder
 
@@ -1652,9 +1775,24 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   screen (never a key). `builtin_record(spec, embed_text_version)` is a model-table row's record: CLS, normalised, the row's
   dims, token limit and prefixes, and its pinned `.safetensors` sum.
 
-- **The download (`ratatoskr/src/search/`).** `download` fetches exactly a table row's files into `<cache>/models`, from
+- **The download (`muninn/src/search/`).** `download` fetches exactly a table row's files into `<cache>/models`, from
   `drgnx-search-model-mirror` or the Hugging Face host at `{base}/{repo}/resolve/{revision}/{file}`, and only with a `Consent`
-  whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`). The target of `resolve/` is a
+  whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`).
+- **The install (`muninn/src/search/install.rs`).** Each model's install is one row of that `kv`
+  (`search.install.<model>`: `Installing{started, run, by: download | import} | Installed{sha, assets} |
+  Failed{Interrupted | Download | Import} | NotInstalled{FileGone{file}}`), and its one writer is
+  `Installs::transition` (the pure `step`), under one lock per model. A `Start` while this run's install runs is
+  refused (`Refused::Running`): a second download joins it (`started: false`), an import is refused (not-allowed). The
+  run is the hub run's id, so the restart story (`at_start`, spawned by `configure`) fails only an earlier run's
+  `Installing` (`Interrupted`) and is order-independent with a download begun before it. Every reader reads the row:
+  `Search::builtin_ready`/`engine_ready` (`Installs::ready`) give a model only when its row is `Installed` and every
+  file the row describes is there at its size; a missing one moves the row to `NotInstalled{FileGone}` through the
+  same transition. `resolve` takes the row's installed engine assets, and the engine's key holds the row's version, so
+  another install is another engine. `search/model-import {model, from}` (`ratatoskr search model import MODEL FROM`)
+  goes through the same transition (`By::Import`): `install::place` checks each file's size and sum, then hard-links it
+  (same filesystem) or copies and checks it again, and renames it whole; the engine's archives are placed and unpacked
+  (`engine_install::import`). The download's progress (`have`, `total`) is the only state kept beside the row.
+  `ratatoskr doctor` runs without the hub and still reads the engine's marker. The target of `resolve/` is a
   signed URL on another host, so redirects are followed by hand: at most 3, to https only (plain http only between loopback
   addresses, for a local mirror and the test host), with no credentials in the URL. Each file is written to `<file>.part`,
   verified and renamed. A failed run keeps its parts, and the next one asks `resolve/` again and resumes with `Range`. Nothing
@@ -1686,7 +1824,10 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
 - **Vendor build.** NVIDIA runs CUDA (the newest build the driver runs: `EngineAsset::min_driver`), AMD runs ROCm on
   x64 when `/dev/kfd` exists and the card's gfx target (`/sys/class/kfd`) is on `ROCM_TARGETS`, macOS runs Metal, and
   Intel and every card the vendor build cannot drive run Vulkan, with the reason in `doctor`. Upstream's ROCm asset
-  bundles no ROCm libraries: the machine needs ROCm 7.x (`doctor` names each missing library).
+  bundles no ROCm libraries: the machine needs ROCm 7.x (`doctor` names each missing library). An NVIDIA driver that
+  is there but does not answer (`nvidia-smi` runs and fails, `smi_failure`: most often a driver updated without a
+  reboot) keeps CUDA: the plan waits (`Plan::Wait`, its notes kept, `wait_text`) instead of dropping to Vulkan, and
+  when another vendor's GPU runs meanwhile the wait is one of its notes.
 - **Device.** The engine is started with `--device ID --split-mode none` (`ID` from its own `--list-devices`).
   `CUDA_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` are passed to it and also read by the
   vendor choice (`visible`). The default is the fastest GPU (memory, discrete over integrated, until rates are
@@ -1696,12 +1837,22 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   start, bulk indexing waits and `doctor` offers a pack or remote GPU, the CPU within a limit, or the CPU when idle
   (`drgnx-search-no-gpu`). On battery `drgnx-search-battery-gpu` decides.
 - **Pool.** `engine_pool::EnginePool` holds one `LocalEngine` per member, hands each a share of a batch by its rate
-  (`split_weighted`, a moving average of vectors per second), and moves a dead member's share to the others; one member
-  failing alone is an error. Its `max_batch` is one engine's batch per member.
+  (`split_weighted`, a moving average of vectors per second), and moves a failed member's share to the others. A
+  member is `Live` or `Down{reason, until}` (`MemberState`; `Member::fail` and `live_now` its one writer): a failed one
+  gets no batch for `DOWN_FOR`, then gets batches again. One member failing alone is an error, and a text over the
+  model's tokens is no member's failure (the pool answers with it, every member live). Its `max_batch` is one engine's
+  batch per member. `Search::engine` resolves under one lock to its end, so concurrent first requests share one
+  resolve and one pool; the pool, or why there is none, is kept per settings, power state and installed assets, and a
+  resolve that picks the same devices keeps the pool and its engines (the power state is not the pool's key).
 - **Limits.** `engine_limits`: CPU is `-t` and `cpu.max`, memory is `memory.max`, both through `systemd-run --user
   --scope` where the user manager runs (else the thread count alone, noted in `doctor`); VRAM is checked against the
-  device's free memory and the ceiling before a start (`vram_check`, from the device's `--list-devices` line) and after
-  it (`vram_over`); the GPU busy cap rests the engine after each batch (`hrafn_embed::pace::rest_after`).
+  device's free memory and the ceiling before a start (`vram_check`) and after it (`vram_over`); the GPU busy cap rests
+  the engine after each batch (`hrafn_embed::pace::rest_after`). The device's free memory is read natively
+  (`engine_hold::free_native`: `nvidia-smi --query-gpu=memory.free` on CUDA, sysfs `mem_info_vram_total - _used` on
+  AMD), `--list-devices` only where neither answers. One read of a device is in flight at a time
+  (`engine_hold::reading`): callers that ask meanwhile take its answer, nothing is kept after it. On 2026-11-28 every
+  request started its own `--list-devices` (about 118 MB, up to 20 s), each probe's memory read as another program's,
+  the engine stayed held and the requests probed again: 87 probes, about 10 GB, when the kernel killed the session.
 
 ### The local engine
 
@@ -1709,18 +1860,51 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
 way it runs the built-in model's worker: started by the first request that needs it, ended after `IDLE` (300 s, on the
 hub's clock) without one, and started again, once, when it dies inside a request.
 
+- **One owner.** Each `LocalEngine` has one task, its owner, started by its first request: it alone starts, ends,
+  restarts and refuses the process, and it alone writes the state (`EngineState`, with `held` beside it in one watch).
+  Requests are commands to it (`Embed`, `Check`, `Close`); questions go before the documents queued, and a document
+  request is sent only while no question is in flight or waiting. A caller that gives up drops only its answer: the
+  owner cancels that job's step, and no hold or counter is left behind. A start goes on when its caller goes, and a
+  close during a start ends it at once.
+- **The hold.** The owner looks at the device before each document batch (`look`): the spec's `hold` (another
+  program at work on the GPU, `engine_hold::Probe`, one look at a time, a look begun after the ask shared), then the
+  free memory against the start's baseline. The baseline is read at every start after the model loaded, and the
+  engine's own memory is the drop of the free memory at its start (`engine_hold::Ours`): the free memory with every
+  engine of ours counted back in, so neither our engines nor a restart of one reads as another program (the second
+  clue of 2026-11-28: a baseline older than the engine's own 1,748 MiB). While held, the owner looks again every
+  `HOLD_POLL`, at its own pace, not a request's.
+
 - **The start.** Through `draugr`, in a process group of its own, with an allowlisted environment (`PATH`, `HOME`,
   `XDG_RUNTIME_DIR`, the locale, and the `VK_`, `MESA_`, `RADV_`, `__NV_`, `__GLX_` and `GGML_` variables) and the
-  release's folder as `LD_LIBRARY_PATH`: `llama-server -m GGUF --embedding --pooling last -c CTX -b CTX -ub CTX -ngl 999
+  release's folder as `LD_LIBRARY_PATH`: `llama-server -m GGUF --embedding --pooling last -c CTX -b CTX -ub UB -ngl 999
   --host 127.0.0.1 --port 0 --no-webui`. The port is read from its log line (`… listening on http://127.0.0.1:PORT …`, or
   the older `… port: PORT …`), and the start waits for `/health` to answer 200 (its model loaded), at most 120 s.
 - **Never cut.** A text's tokens are at most its bytes plus two (the end-of-text token that last-token pooling reads,
   and one spare). A text whose bound passes the fingerprint's 8,192 tokens is counted by the engine (`/tokenize`); one
   over the limit is an error to the caller, and no embeddings request goes out. The chunker keeps chunks under it.
 - **Batches.** A request's texts go shortest first (`hrafn_embed::pace::by_length`), in batches of at most `ubatch`
-  tokens (`Pacer::fixed`, the engine's own budget; the built-in engine keeps its stall-measured one). CTX is the longest
-  text rounded up to 512, at most 8,192; a request that needs more starts the engine again with more. Vectors come
-  back in the caller's order, normalised.
+  tokens (`Pacer::fixed`, the engine's own budget; the built-in engine keeps its stall-measured one). CTX is the
+  spec's whole context (8,192) when the device's free memory and `search.vram-limit` allow it, so a longer request goes
+  to the running engine: a start (process, model, self-check) cost 543 ms on an RX 7900 XTX against 22 ms for one
+  text's embed, and made one edit's tier 2 take 622 ms (Hrafn Task 33). The need (`engine_limits::vram_need_mib`) is
+  the weights, 300 MiB of runtime, 7/64 MiB a token of context (the KV cache) and 17/256 MiB a token of the physical
+  batch (the compute buffer), as llama.cpp b12200 reported on an RTX 2060: about 1,970 MiB for the 0.6B model at
+  8,192, so a 6 GB laptop card with 3.5 GB free takes the whole context. Without the memory, CTX is the longest text
+  rounded up to 512 and a request that needs more starts the engine again with more. UB, the physical batch, is
+  `engine::PHYSICAL_BATCH` (2,048 real tokens), at most CTX: at the whole context the first index of 277 chunks took
+  13.9 s on the RX 7900 XTX against 7.6 s. The hub's `ubatch` (a request's budget) is `engine::DOC_REQUEST_TOKENS`,
+  one physical batch, and it counts a token per byte, so a request holds fewer real tokens; a longer text is split
+  over physical batches by llama.cpp (last-token pooling allows that). A question waits for at most the one request in
+  flight, so it is one physical batch, not the whole context (four, which on a slow GPU can pass the question's one
+  second). The first index costs about the same: 7.2 s on the RX 7900 XTX against 6.2 s at the whole context, 22.7 s
+  against 23.5 s on an RTX 2060 Max-Q. Vectors come back in the caller's order, normalised.
+- **Questions first.** The engine answers one request at a time, as one busy GPU does. Document requests (an index,
+  tier 2, the entity vectors' pass) take turns, one in flight per engine, and none is sent while a question is being
+  embedded, so a question waits for at most the one document request in flight. Its own request is answered within
+  `engine::QUESTION_WAIT` (1 s, on the hub's clock) or is an error, and a question on a held device (below) is not
+  sent: the search answers with its keyword, symbol and path lists, and the lag line names the engine. Before this a
+  search on the user's hub timed out three times in a row (the start of the engine is not bounded by it: a start has
+  its own wait, and with `keep-warm = always` it happens once).
 - **The self-check.** After each start the engine embeds the reference text of
   `hrafn-embed/data/qwen3-embedding-0.6b.selfcheck.json` and compares it with the stored F16 reference vector
   (Transformers on the safetensors in float16 on the CPU, last-token pooling, normalised; the text is a typical chunk of
@@ -1749,13 +1933,49 @@ hub's clock) without one, and started again, once, when it dies inside a request
   with a 64 MB page cache and then puts the store's cache size back and lets the pages go: a file's references land
   all over the name index, and at the default 2 MB that index was most of what references cost tier 1 (6.7 s against
   5.4 s on a drgnx checkout, on the desktop).
-- **When tier 1 runs (`hrafn::fresh`).** `Settle` is a pure core over the watcher's events: a change under the gitdir is
-  due once `index.lock` is gone and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 30 s.
+- **Tier 1's state is the code store's (`hrafn::state`, batch 5).** One writer, `state::apply` (a pass: the file rows,
+  chunks, symbols, references, path keys, the meta stamps and `built_from`, whole files per transaction), and the
+  watcher's marks (`mark_dirty`, `mark_due`); everything else is a query.
+  - **The dirty set** is the `dirty` table (path, cause, time, an edit stamp): a save marks its path at once, a pass
+    that writes the path removes its row in its last transaction, and a pass that fails leaves it.
+  - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since} | Failed{kind, retry_at}`. At open a
+    `Building` pass (one a kill cut) runs again at once, a failed one at its retry (30 s), and the catch-up
+    (`state::catch_up`) marks what changed while the hub was down; a second catch-up marks nothing.
+  - **The bytes read are the bytes hashed** (F8): a file whose bytes changed between the listing and the read is left as
+    it was and stays dirty.
+  - **When it runs** is the due query (`state::due`): a git change or an overflow is due once `index.lock` is gone
+    (read at need) and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 100 ms
+    (`SAVE_DEBOUNCE`; a burst of saves is one pass, of the last text). Besides the hub's driver tick, idle tier 2 takes a
+    watched project's events itself every 100 ms, so a save is refreshed and embedded with no tick from outside.
+- **Fresh (H3, `state::fresh_of`).** The files an edit wrote within `FRESH_WINDOW` (15 minutes; `file.edit_at`: an
+  edit's pass, or a worktree's re-checked saves) whose keys a cache lacks, a query per cache, so one fingerprint filled
+  leaves the others' fresh; the cause decides, never a count (a first build or a branch switch is the backlog's).
+  `search/query` embeds their missing keys (`hrafn::missing_of`, nothing of the rest) before the vector list, within
+  `search.fresh-ms` (150 ms by default, from Task 33's 22–58 ms a key), with a chain of its own past the battery rule; a
+  request still in flight at the limit is dropped, and the lag line adds `pending: N chunks newer than the vectors` (and `Answer::lag_line` says `vectors: pending: N chunks in M
+  files`, with exact, keyword and symbol results named as current). Tier 2
+  embeds them before the backlog (`SourceChain::fill_fresh`), on battery and while typing; only the backlog waits, and
+  nothing clears them but their vectors.
+- **A key's failures (`key_state`, F6).** A batch a source fails is cut in halves until the one text it breaks on is
+  found (`SourceChain::embed_split`): the rest is filled by the same source, which stays up, and the key is recorded for
+  the cache's fingerprint (`state::skip_key`). A skipped key is not missing (`window_of`, the lag's counts and fresh
+  pass over it): a text over the model's tokens (`engine::TOO_LONG`) never comes back for that fingerprint, one the
+  source broke on comes back after 1 h, doubled after each next failure up to 24 h (`state::revive_keys`, when nothing
+  else is missing). Both halves of a cut failing before the source answered anything is the source's failure: it is
+  marked down, as before.
+- **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine stays up from its
+  first request until the hub stops, holding `vram_need_mib` of its context (about 1.9 GB for the 0.6B model at
+  8,192 tokens), and the engine's label says `kept warm`;
+  `on-demand` ends it after five idle minutes. `doctor` prints which.
+- **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store; after that a change is followed: a store
+  write reads the key index again (keys that went are dropped, keys that came are looked up one probe each), a cache
+  commit appends the vectors past the highest `last_used` read (`NEWER_SQL`, by the `last_used` index). A vector the
+  cache collected stays until the next whole read; the re-rank finds no row and skips it.
   One watcher instance per project (`hrafn::HostWatch`, feature `host`) feeds it and serves the main checkout and its
   worktrees: inotify driven directly on Linux and Android (mask without `IN_OPEN` and `IN_MODIFY`), `notify`'s FSEvents
   on macOS. Events are tagged with their tree (`File{tree, rel}`, `Git{tree}`, `Lock{tree, held}`, `Overflow`; the longest
   registered root wins, a ref change wakes only the trees on that branch or whose HEAD moved); only the main checkout's
-  own events arm its `Settle`, and a queue overflow marks every tree stale. It watches only what can be indexed: one non-recursive
+  own events mark its dirty set, and a queue overflow marks every tree stale. It watches only what can be indexed: one non-recursive
   watch per directory git does not ignore (one `ls-files --others --ignored --directory` at open; `target/` and
   `.claude/worktrees/` get none), a directory created later is checked with `check-ignore` and added with the files
   already in it, and of the gitdir only itself and `refs/`, never `objects/`. When the user's inotify budget is spent
@@ -1770,7 +1990,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   the CPU path misses too, nothing embeds and only keyword and symbol results remain.
 - **Pacing (`hrafn_embed::pace`).** A batch's worst submit over 8 ms halves the token budget, under 4 ms doubles it, up to
   `TOKEN_CAP`; it starts at 2,048 and never stays below the chunk that leads the next batch.
-- **The embed worker (`ratatoskr embed-worker`, `ratatoskr/src/search/worker.rs`).** A child process, the only one
+- **The embed worker (`ratatoskr embed-worker`, `muninn/src/search/worker.rs`).** A child process, the only one
   that opens a GPU, started by `WorkerEmbedder` on demand: JSON lines in (`{"id", "kind": "doc"|"query", "texts"}`) and
   out (`{"id", "vectors"}` or `{"id", "error"}`), first `{"ready": {"device", "name", "why"}}`, and `{"fallback": {"from",
   "reason"}}` when a lost GPU sends the batch again on the CPU path. A query that arrives during a request is answered
@@ -1804,17 +2024,27 @@ hub's clock) without one, and started again, once, when it dies inside a request
      the next batch, and tier 2 wakes when one is due. While every source is down and none is due,
      `SourceChain::step` reads no store rows.
   A `Guarded` wrapper refuses `embed` for a source that may not be sent text, so a lookup-only source never sees one
-  whatever the chain does. `Project::add_sources` adds sources before tier 2 starts (the engine, and the remotes).
+  whatever the chain does. `Project::set_sources(sources, engine_wait)` is tier 2's sources from then on (the
+  models' embedders, the engine, the remotes) and why the engine is not among them, written together and one
+  transition: a change of embedders or of the engine never reopens the project (its sig is its base alone), and tier 2
+  with no source waits for one. `Project::add_sources` adds sources in tests.
   **Remote sources (`search/remote.rs`, MP-18).** A `vectors` provider (another machine's `ratatoskr embed serve`,
   [vector-protocol.md](vector-protocol.md)) is a `RemoteVectors` source: `Lookup` (source 2: keys only) unless its
   entry says `trusted`, then `Embed` (source 3: its `embed` asks `/v1/lookup` for the batch first and sends only the
   misses as texts). Its identity is the first fingerprint of its `/v1/info`; its certificate is pinned on first use.
   Entity vectors build no chain (MP-17).
   **The user's state (§11A, `search/manage.rs`).** `Project::pause` writes `index_state = paused` to the store's meta
-  and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Tier2::Paused`) until `resume`;
-  `stop` writes `stopped`, aborts tier 2 and publishes `Stopped`, and the next refresh that changed files (or
-  `search/index`) resumes it. The user's pause is checked before any automatic gate, so the battery's end never lifts
-  it. `Project::state()` is `RootState` (`Idle`, `Running`, `Paused(PauseWhy)`, `Stopped`), the user's reason first.
+  and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Waiting(User)`) until `resume`;
+  `stop` writes `stopped` and aborts tier 2, and the next refresh that changed files (or `search/index`) resumes it.
+  `index now` is the user's too, kept in the same row (`on now`, `paused now`): a restart, a stop or a resume keep it
+  until a pass finds nothing missing. The user's pause is checked before any automatic gate, so the battery's end
+  never lifts it. **Tier 2's state is one value** (`Inner::tier2_state`): the user's state first (`Waiting(User)`),
+  then no source (`Waiting(NoSource(engine's reason))`), then what the loop's last pass did (`Idle`, `Running`,
+  `Waiting(Typing | Battery | Load | DiskFloor | NoSource)`, `Failed{reason: Store | Cache | Down, retry_at}`). The
+  loop writes only its pass; each input's writer restates the value under the watch's lock. A failure says when it is
+  tried again (a down source's due time, else `hrafn::state::RETRY`, 30 s) and tier 2 tries it then by itself.
+  `Project::state()` is `RootState` (`Idle`, `Running`, `Paused(PauseWhy)`, `Stopped`) read from that value, the
+  user's reason first; a failure is `Paused(Failed(reason))`.
   `manage::delete_root` removes a closed root's store files and packs and drops its holds in every cache
   (`VectorCache::drop_holder`, which deletes only the keys no other holder holds).
   **Order of work (MP-14).** `missing_first(store, cache, n, order)` takes the chunks of `order`'s paths first (open
@@ -1822,19 +2052,19 @@ hub's clock) without one, and started again, once, when it dies inside a request
   at most 500 paths), then the rest in chunk order. **The built-in model's chain** (its own fingerprint, its own
   vectors) steps only in a pass where no main chain filled anything (MP-15). **Battery:** the local sources (built-in,
   local engine) wait unless `index now` or `drgnx-search-battery-engine` is on; remote sources are never held, and
-  `Tier2::Battery` shows only when a local source is all there is. `search/status` has `sources`: per fingerprint the
+  `Waiting(Battery)` shows only when a local source is all there is. `search/status` has `sources`: per fingerprint the
   chain's entries (`cache`, then each source with `answering`, `down` and why, `held` or `no text`).
 - **The query (`hrafn::query`).** Lists from the routes, fused by RRF (k = 60): an exact one-identifier query pins its
   definitions first (non-test before test, then by kind); prefix and trigram name matches from the identifier-like
   tokens of a question add a list that is never pinned; a token that names a file adds a path list; `bm25(chunk_fts, 5,
-  5, 2, 1)` ranks identifier phrases on `symbols` and words over `doc` and `body` on the FTS index alone
+  2, 1)` ranks identifier phrases on `symbols` and words over `doc` and `body` on the FTS index alone
   (`KEYWORD_RANK_SQL`, the best 400), and the view's predicate (`VISIBLE_SQL`) is applied to that ranking in order
   until 100 chunks are seen (the ranking is asked again for four times as many when the view hides most of it: still
   filtered before the limit, but only candidates are probed; joining every match first was 80 of 143 ms at 50,000
   chunks, where a common word matches 40,000); vectors are scanned by Hamming
   distance over the sign bits of the cache's chunk vectors whose keys are the store's own, and the nearest 200 keys
   are re-ranked: each key is every place the view
-  sees its text (`KEY_CHUNKS_SQL`: one chunk per `(path, blob)`, at most 8, so a text in two files is two hits), and
+  sees its text (`KEY_CHUNKS_SQL`: one place per chunk row, at most 8, under its first path: a text in two files of one parse key is one hit, as on the keyword route), and
   each place scores `dot8(q, chunk) + PATH_WEIGHT · dot8(q, its path's vector) + DIR_WEIGHT · the best dot8(q, one of
   its directories' vectors)`, the best 50 kept (`Query::path_weight` and `dir_weight`, `hrafn::query`'s constants
   except in an eval that tunes them: both 0.1, the best mean chunk MRR@10 of the four sets' dev halves with Qwen3; a path or directory without a vector adds nothing; each is read once per query,
@@ -1852,7 +2082,8 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `data_version`), so a query between two index writes reads neither again: at 100,000 chunks they were 38 and
   28 ms of each query. `what_a_query_keeps_ends_at_the_next_write` pins that a write ends them. Store schema 2 adds the two indexes; schema 3 widens `chunk_embed` to `(embed, key, path, blob)` and the path list reads the base's `file` rows by primary key.
 - **The methods (`search/methods.rs`).** `Hub` (`Front::search`) opens a project on first use of its root and runs its
-  driver (`Project::tick` every 500 ms on the hub clock, dropped with the project); `search/query` refreshes tier 1 when
+  driver (`Project::tick` when the watcher pushes an event, and when the quiet period of a save or git change taken is
+  over (`Project::tick_in`); no timer looks, dropped with the project); `search/query` refreshes tier 1 when
   the files changed (the watcher's events, else a blob diff), picks the model (`search::prefer`), embeds the question
   with it and answers; `search/status`, `search/index`, `search/embedders`, `search/model-download` (consent checked
   against the model's size; the projects open again once it lands) and `search/typing` are the others. All are the
@@ -1865,6 +2096,42 @@ hub's clock) without one, and started again, once, when it dies inside a request
   model, as `drgnx-search-builtin` says). TEI and Ollama stay providers the user runs and names in the role (their
   fingerprints from `/info` and `/api/show`); the hub starts neither. The work graph's entity vectors (MP-17) take the
   engine, the built-in model and servers on this machine only: a provider elsewhere never gets work-graph text.
+- **The usage golden (`hrafn::eval::usages`, `eval/drgnx/usages.jsonl`).** About forty names of drgnx's own tree at a
+  pinned commit (`USAGES_PIN`), each with its definitions and the files that use it, read from the code: types,
+  constants, statics, fields, `Self::` and path calls, trait methods, generics, `impl` heads, macros, `Type::name`
+  and exact texts. The row `usage_golden::every_listed_usage_is_found_at_the_pin` reads the files at the pin from the
+  checkout's git, indexes them and asks `find_usages` (a text: the search); every listed definition and site must be
+  found, and a miss prints per kind with every answer. A pattern the reference queries miss fails this row rather than
+  an agent's search; a new pattern gets a case here. Move the pin only by rewriting the cases' lines and sites at it.
+- **The hand-written set (`hrafn::eval::hand`, `eval/drgnx/hand.jsonl`).** Fifty questions about drgnx's own code, written
+  by hand (none names its file or a path), one stratum `hand`, the history sets' row format: `eval run --set hand` runs
+  it with the same runner, and `eval compare` gates a change on it beside the history questions (it keeps a change from
+  being tuned to how commits are worded). Its rows are frozen: a question whose file moved is replaced by a new id.
+  The test `hand_set` holds the shape (50 rows, every answer a file of the tree, no question names its answer) and
+  scores it on fixture answers; the run that uses the model and the GPU is the user's to start.
+- **The reranker (`hrafn::rerank`, `muninn::search::rerank`).** A cross-encoder over the first 30 hits of the fused
+  list (`rerank::apply` puts them in its order, marks them with the route `rerank`, and leaves the answer alone when it
+  fails). The engine is the embedder's own process kind: `LlamaRerank` posts `llama-server --reranking --pooling rank`'s
+  `/v1/rerank` and reads each document's `relevance_score` by `index`. The install's proof (`rerank::check_installable`)
+  asks a known set of three documents and refuses a model whose scores are all alike (a GGUF without its
+  `tokenizer.chat_template.rerank` scores every pair near zero) or whose first-ranked is not the answering one.
+  - **The model** is `hrafn_embed::RERANK_MODEL` (Qwen3-Reranker-0.6B Q8_0 from `ggml-org`, pinned by commit, sha256
+    and size; Apache-2.0). `search/model-download` takes the list `hrafn_embed::engine_pins()` (the embedder's GGUF,
+    then the reranker's), so the consent names both and its total is their sum with the engine asset; both land in the
+    model store as `<models>/<id>/<file>`. The embedder's install row alone says the engine is installed: the reranker
+    is used when its file is there at its size.
+  - **The lane** (`muninn::search::engine::RerankEngine`) is `llama-server --reranking --pooling rank -c 8192 -np 1` on
+    the first member's engine build and GPU (`--device D --split-mode none -ngl 999`), under the hub's limits. A lane
+    with no GPU device is refused with the reason: there is no CPU fallback. It starts at the first request, is proved
+    by `check_installable` at each start (a file that fails is refused until the hub restarts), and its process group is
+    killed when it is dropped or dies and starts again. The pool hands it out (`EnginePool::reranker`).
+  - **The switch** is `search.rerank` (default off, machine setting). On, `search/query` calls
+    `rerank::search_reranked`: the search asks for at least 30 hits, the first 30 are reordered, the answer is cut to
+    `k`, and a failing or absent reranker leaves the fused answer with a notice. Its default is the eval's to set: a
+    significant MRR@10 gain for at most 40 ms added.
+  - **The eval switches** `eval run … --no-centre` (sign bits around zero: `VectorCache::set_centring(false)`) and
+    `--rerank-port N` (a running reranking server, proved first) measure the two policies, so each default is set by a
+    number; the run's text names the policy it was taken with.
 - **The eval (`hrafn::eval`, `ratatoskr search eval`).** `eval gen ROOT` makes questions from the project's own history
   (commit subjects without ticket ids, dropping those that name an identifier; the answer is the top-level forms the
   commit changed, found again at HEAD by name) into `crates/hub/hrafn/eval/<project>/{dev,test}.jsonl`, which are
@@ -1898,6 +2165,16 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `search.sock` beside `mcp.sock` (recorded in the session's row, so it is bound again at a restart and closed with the
   session): the tools `search` (`query`, `scope`, `k`), `symbols` (`name`, `match`, `kind`, `path`, `scope`, `k`) and
   `outline` (`path`, `docs`), pinned to the session's `cwd`; the paths a tool takes are relative and stay inside it.
+  The history tools `commits` and `commit`, and `search` with `scope: history`, are `search/commits` and `search/commit`
+  ("The history index").
+  **`worktree`:** every question tool (`search`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`)
+  takes an optional
+  absolute `worktree`, and its description says "pass your worktree when you work in one". It is accepted only when
+  `git worktree list` of the pinned root names it (`mcp::view_root`; a path with `..`, a relative one, another
+  repository or a plain folder is refused with `worktree: …` and the rule), so an agent still cannot ask about another
+  project. The question then goes to the hub with that worktree as its root, and `Project::view_for` answers from its
+  overlay ("Worktrees in the hub"); the lag line (or a structural answer's last line) says `worktree: N files differ
+  from the base`. Without it the tool answers as before.
   The agent's `mcpServers` list them as `drgnx-search`. `ratatoskr search mcp [ROOT]` serves the same tools on stdio
   for an agent outside drgnx, their questions going to the hub; `ratatoskr search index|query|symbols|outline` are
   terminal clients of the `search/*` methods, and `search list|status|pause|resume|stop|delete` manage every root's
@@ -1918,9 +2195,10 @@ hub's clock) without one, and started again, once, when it dies inside a request
   hex, into that fingerprint's cache file, and the old one's file stays (`search_fingerprint::swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay`).
   A server that has not answered a probe has no fingerprint and embeds nothing; the entity chain knows it as
   `unprobed:<provider>`, which no vector is ever stored under. `VectorCache::put(kind, dims, rows)` refuses a
-  row whose length is not `dims`, and tier 2 then publishes `Tier2::Failed("<label>: N dims, the fingerprint says D")` and
-  writes nothing of that batch. The hub reuses a probe for 10 s in the calls that only need the fingerprint (a query,
-  `Hub::project`'s signature, which is the joined fingerprints, so a changed probe reopens the project). A query to a
+  row whose length is not `dims`, and tier 2 then publishes `Failed{reason: Cache("<label>: N dims, the fingerprint says D"), retry_at}` and
+  writes nothing of that batch. The calls that only need the fingerprint (a query, `Hub::project`'s sources, the joined
+  fingerprints, so a changed probe is `Project::set_sources`) probe at need, one probe of a server in flight at a time:
+  a call that asks while one runs takes its answer, and nothing is kept after it (no time to live). A query to a
   server carries `Instruct: <task>\nQuery:<q>`; documents go plain. `search::prefer(builtin, servers)` works on
   fingerprints and picks the model a query uses: an answering server with at least 95 % of the live chunks covered, else
   the built-in model (unless `drgnx-search-builtin` is nil), else an answering server whatever it covers. The answers

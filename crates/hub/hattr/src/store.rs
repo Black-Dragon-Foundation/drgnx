@@ -1,0 +1,1120 @@
+//! The hub's settings in use: the `skipan` stack with its files, the editor's overrides on top, and what the hub
+//! reads from it ([`Current`]).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use runstav::methods::hub::{SettingsFileState, SettingsStatus};
+use serde::Serialize;
+use serde_json::{Value, json};
+use skipan::Scope;
+
+use super::load::{self, FileState, Kv, Loaded, Problem, Stamp};
+use super::overrides::{self, Override};
+use super::{RuntimeValues, defaults, providers, trust};
+
+/// A setting as one level's file has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerValue {
+    /// `project-local`, `project`, `machine`, `user` or `default`.
+    pub level: &'static str,
+    pub value: Value,
+    /// The file (none for the shipped default).
+    pub file: Option<PathBuf>,
+}
+
+/// A setting's value in effect, where it comes from, and every level that sets it, the winner first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Explained {
+    pub value: Value,
+    pub from: String,
+    pub layers: Vec<LayerValue>,
+}
+
+/// The last read of the settings files.
+#[derive(Debug)]
+pub struct Current {
+    pub loaded: Loaded,
+}
+
+impl Current {
+    /// `status.settings`.
+    pub fn status(&self) -> SettingsStatus {
+        let l = &self.loaded;
+        SettingsStatus {
+            file: match l.file {
+                FileState::Failed => SettingsFileState::Failed,
+                FileState::Ok | FileState::Absent => SettingsFileState::Ok,
+            },
+            problems: l.problems.len() as u64,
+            presets: l.providers.len() as u64,
+            profiles: l.values.profile_names().len() as u64,
+        }
+    }
+
+    /// Each problem as the `notice` event's data.
+    pub fn notices(&self) -> Vec<Value> {
+        self.loaded.problems.iter().map(notice).collect()
+    }
+}
+
+/// PROBLEM as a `notice` (one id per setting, or for the file).
+fn notice(problem: &Problem) -> Value {
+    json!({
+        "source": "hub",
+        "level": "warning",
+        "key": format!("settings-{}", problem.setting.unwrap_or("file")),
+        "life": "event",
+        "text": problem.text,
+    })
+}
+
+/// How long a held override waits for the user's answer.
+pub const PENDING_WAIT: Duration = Duration::from_secs(120);
+
+/// An override of a trust key waiting for the user: what the card shows.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Pending {
+    pub id: String,
+    pub key: String,
+    /// The value in force now (none when the setting holds none), and where it comes from.
+    pub old: Option<Value>,
+    pub old_from: String,
+    pub new: Value,
+    /// Who asked: the override's `source` (the user, an extension, an agent session).
+    pub origin: String,
+    /// The project, or none for all projects.
+    pub project: Option<String>,
+}
+
+/// What `config/settings` did: the overrides applied, and the ones held for the user.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub applied: u64,
+    pub pending: Vec<Pending>,
+}
+
+/// What `config/settings-confirm` did, and the notices to send.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirmed {
+    pub applied: bool,
+    pub notices: Vec<Value>,
+}
+
+struct Held {
+    pending: Pending,
+    /// When nobody answering stops mattering: [`PENDING_WAIT`] after it was held.
+    deadline: stund::Deadline,
+}
+
+#[derive(Default)]
+struct HeldSet {
+    next: u64,
+    list: Vec<Held>,
+}
+
+/// The refusal of PENDING's override as a `notice`.
+fn refused_notice(p: &Pending, why: &str) -> Value {
+    json!({
+        "source": "hub",
+        "level": "warning",
+        "key": format!("settings-override-{}", p.key),
+        "life": "event",
+        "text": format!(
+            "The override of `{}`{} was refused: {why}; nothing changed.",
+            p.key,
+            p.project.as_deref().map_or(String::new(), |x| format!(" for project {x}")),
+        ),
+    })
+}
+
+/// The checks `config/settings` makes of a whole set before anything changes.
+fn check_set(project: Option<&str>, list: &[Override]) -> Result<(), runstav::wire::Error> {
+    if project == Some("global") {
+        return Err(runstav::wire::Error {
+            code: runstav::wire::ErrorCode::InvalidParams,
+            message: "global is the name of the global set, not a project".into(),
+            path: Some("project".into()),
+        });
+    }
+    if let Err((i, why)) = overrides::validate(list, project.is_some()) {
+        return Err(runstav::wire::Error {
+            code: runstav::wire::ErrorCode::InvalidParams,
+            message: why.message,
+            path: Some(format!("overrides[{i}].{}", why.path)),
+        });
+    }
+    Ok(())
+}
+
+/// A project the hub serves: the worktree its `project` file is read from, the main checkout (the id's path, and
+/// the base of its project-local file's header) and where the project-local file is (none without a config folder).
+#[derive(Clone, Debug)]
+struct Served {
+    worktree: PathBuf,
+    main: PathBuf,
+    local: Option<PathBuf>,
+}
+
+impl Served {
+    /// The project file of the worktree.
+    fn project_file(&self) -> PathBuf {
+        self.worktree.join(load::PROJECT_FILE)
+    }
+}
+
+/// The hub's settings: read at start, and again whenever a file's stamp changed when a session starts (and on
+/// `config/changed`, unified settings Task 21).
+pub struct Settings {
+    /// Every runtime setting, defined, with the files attached by [`Settings::open`].
+    stack: Arc<skipan::Settings>,
+    /// What is in effect for no project: the files' values, the global overrides over them.
+    current: Mutex<Arc<Current>>,
+    /// What skipan said at the last read of the files.
+    reload_problems: Mutex<Vec<String>>,
+    /// The stamps of the attached files at the last read.
+    stamps: Mutex<Vec<Stamp>>,
+    /// The projects the hub serves, by project id ([`Settings::serve`]).
+    served: Mutex<BTreeMap<String, Served>>,
+    /// Told when a project is served ([`Settings::served_moved`]).
+    served_moved: tokio::sync::Notify,
+    /// The overrides of trust keys waiting for the user ([`Settings::ask_overrides`]); never stored.
+    held: Mutex<HeldSet>,
+    /// The `kv` row of the last good values, as it was written.
+    kept: Mutex<Kv>,
+    /// The editor's sets (`config/settings`).
+    pub(crate) overrides: Mutex<overrides::Overrides>,
+    overrides_loaded: AtomicBool,
+    read_once: AtomicBool,
+    /// One read, or one set of overrides, at a time.
+    reading: tokio::sync::Mutex<()>,
+    /// The config folder and `runtime.db`, once the server opened it.
+    store: OnceLock<(PathBuf, urdr::Handle)>,
+    /// Norn's door to the project table: the one definition of which project a folder is in
+    /// ([`Settings::bind_projects`]). The levels are keyed by the id it mints; these settings keep no definition of their
+    /// own.
+    door: OnceLock<norn::project::Door>,
+    /// The hub's change bus, once the hub made these settings the owner of `settings` on it
+    /// ([`Settings::publish_to`]): the instance (made with the owner: the values are read from the files again at each
+    /// start, so a restart is a new instance and every subscriber reads them again) and the version after each change.
+    bus: OnceLock<(straumr::Bus, String)>,
+    version: AtomicU64,
+}
+
+/// The settings' name on the change bus.
+pub const BUS_STORE: &str = "settings";
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings::new()
+    }
+}
+
+impl Settings {
+    /// The shipped defaults only, until [`Settings::open`] and [`Settings::refresh`].
+    pub fn new() -> Settings {
+        let d = defaults();
+        let values = d.values.clone();
+        let (providers, _) = providers::table(&d.presets, &values.ai_providers);
+        let initial = Arc::new(Current {
+            loaded: Loaded {
+                file: FileState::Absent,
+                values,
+                providers,
+                problems: Vec::new(),
+                kv: Kv::default(),
+            },
+        });
+        Settings {
+            stack: Arc::new(load::build_stack(&Kv::default())),
+            current: Mutex::new(initial),
+            reload_problems: Mutex::new(Vec::new()),
+            stamps: Mutex::new(Vec::new()),
+            served: Mutex::new(BTreeMap::new()),
+            served_moved: tokio::sync::Notify::new(),
+            held: Mutex::new(HeldSet::default()),
+            kept: Mutex::new(Kv::default()),
+            overrides: Mutex::new(overrides::Overrides::default()),
+            overrides_loaded: AtomicBool::new(false),
+            read_once: AtomicBool::new(false),
+            reading: tokio::sync::Mutex::new(()),
+            store: OnceLock::new(),
+            door: OnceLock::new(),
+            bus: OnceLock::new(),
+            version: AtomicU64::new(0),
+        }
+    }
+
+    /// DOOR is where the project of a folder is asked from (the hub binds it once, as it opens the store).
+    pub fn bind_projects(&self, door: norn::project::Door) {
+        if self.door.set(door).is_err() {
+            tracing::warn!("the settings are bound to a project door already");
+        }
+    }
+
+    /// The project of FOLDER by the door: its minted id and its main checkout. Blocking: runs git, and reads or writes
+    /// the project table.
+    fn identify(&self, folder: &Path) -> std::io::Result<norn::project::Identity> {
+        let door = self.door.get().ok_or_else(|| {
+            std::io::Error::other("the settings have no project door: the hub binds one at start")
+        })?;
+        door.identify_blocking(folder)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+    }
+
+    /// The project of FOLDER when the table already has it (a read never makes a project). Blocking: runs git.
+    fn known(&self, folder: &Path) -> std::io::Result<Option<norn::project::Identity>> {
+        let door = self.door.get().ok_or_else(|| {
+            std::io::Error::other("the settings have no project door: the hub binds one at start")
+        })?;
+        door.known_blocking(folder)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+    }
+
+    /// These settings are the owner of `settings` on BUS: every change of what is in effect from now on is one change
+    /// there, naming `effective`, once it is made (data-flow design §3).
+    pub fn publish_to(&self, bus: straumr::Bus) {
+        let instance = urdr::new_instance();
+        bus.register(
+            straumr::StoreId::from(BUS_STORE),
+            &instance,
+            self.version.load(Ordering::Relaxed),
+        );
+        if self.bus.set((bus, instance)).is_err() {
+            tracing::warn!("the settings publish on a bus already");
+        }
+    }
+
+    /// The settings files in CONFIG_DIR as KV's last good values allow (no file: the defaults).
+    pub fn load(config_dir: &std::path::Path, kv: &Kv) -> Loaded {
+        load::load(config_dir, kv)
+    }
+
+    /// Read from CONFIG_DIR, keeping the last good values in RUNTIME (`runtime.db`).
+    pub fn open(&self, config_dir: PathBuf, runtime: urdr::Handle) {
+        load::attach_config(&self.stack, &config_dir);
+        annall::done(self.store.set((config_dir, runtime)), "mod");
+    }
+
+    pub fn current(&self) -> Arc<Current> {
+        saman::lock(&self.current).clone()
+    }
+
+    /// The agent profile NAME: the user's, else the shipped one.
+    pub fn find_profile(&self, name: &str) -> Option<super::AgentProfile> {
+        let cur = self.current();
+        let v = &cur.loaded.values;
+        v.agents_profiles
+            .iter()
+            .chain(&defaults().profiles)
+            .find(|p| p.name == name)
+            .cloned()
+    }
+
+    /// The chain of a gateway profile kind (`ai.agent-gateway-chain`): its provider, with the profile's model;
+    /// `claude-openrouter` without a model follows the `agent` role; `kimi-moonshot` and `dsh-deepseek` (Kimi Code's
+    /// and DeepSeek Harness's own agents) go to Moonshot and DeepSeek.
+    pub fn gateway_chain(&self, p: &super::AgentProfile) -> Vec<(String, Option<String>)> {
+        let kind = p.ai.as_deref().unwrap_or_default();
+        let one = |id: &str, m: Option<String>| vec![(id.to_string(), m)];
+        match kind {
+            "claude-openrouter" if p.model.is_none() => {
+                let cur = self.current();
+                let roles = &cur.loaded.values.ai_roles;
+                let defaults = &defaults().roles;
+                roles
+                    .iter()
+                    .chain(defaults.iter())
+                    .find(|r| r.role == "agent")
+                    .map(|r| {
+                        r.chain
+                            .iter()
+                            .map(|s| (s.provider.clone(), s.model.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_else(|| one("openrouter", None))
+            }
+            "claude-openrouter" => one("openrouter", p.model.clone()),
+            "claude-ollama" => one("ollama", None),
+            "claude-anthropic" => one("anthropic", None),
+            // Kimi Code and DeepSeek Harness on their vendors' Messages APIs; the retired Claude kinds still run
+            "kimi-moonshot" | "claude-moonshot" => one("moonshot", p.model.clone()),
+            "dsh-deepseek" | "claude-deepseek" => one("deepseek", p.model.clone()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether [`Settings::open`] was called (the hub; a test front has no config folder).
+    pub fn is_open(&self) -> bool {
+        self.store.get().is_some()
+    }
+
+    /// The stack, for the code that reads a level or its provenance itself (`settings/explain`).
+    pub fn stack(&self) -> &skipan::Settings {
+        &self.stack
+    }
+
+    /// Serve the project of ROOT (a worktree): its `.drgnx/settings.toml` becomes the `project` level and the config
+    /// folder's `projects/<id>/settings.toml` the `project-local` level of the project's id, which is returned with
+    /// the notices of the problems this read found.  Another worktree of one repository shares the id and the
+    /// project-local file; the `project` level follows the worktree served last.  Blocking: runs git and reads the
+    /// files.
+    pub fn serve(&self, root: &Path) -> std::io::Result<(String, Vec<Value>)> {
+        let who = self.identify(root)?;
+        let (main, id) = (who.root, who.id);
+        let served = Served {
+            worktree: std::fs::canonicalize(root)?,
+            local: self
+                .store
+                .get()
+                .map(|(dir, _)| dir.join(load::PROJECTS_DIR).join(&id).join(load::FILE)),
+            main,
+        };
+        let attach = |level, path: PathBuf| {
+            self.stack
+                .attach_project(level, &id, &served.worktree, path)
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        };
+        attach(skipan::Level::Project, served.project_file())?;
+        if let Some(local) = &served.local {
+            attach(skipan::Level::ProjectLocal, local.clone())?;
+        }
+        saman::lock(&self.served).insert(id.clone(), served);
+        self.served_moved.notify_one();
+        let before = self.current().loaded.problems.clone();
+        let problems = self
+            .stack
+            .reload()
+            .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
+        *saman::lock(&self.reload_problems) = problems;
+        *saman::lock(&self.stamps) = self.file_stamps();
+        self.recompute();
+        let notices = self
+            .current()
+            .loaded
+            .problems
+            .iter()
+            .filter(|p| !before.contains(p))
+            .map(notice)
+            .collect();
+        Ok((id, notices))
+    }
+
+    /// The project id PROJECT names: a served project's id, or the root (its worktree or main checkout) of one, as
+    /// the id; any other name stays as it is.
+    fn project_key(&self, project: Option<&str>) -> Option<String> {
+        let p = project?;
+        let served = saman::lock(&self.served);
+        if served.contains_key(p) {
+            return Some(p.to_string());
+        }
+        let by_root = served
+            .iter()
+            .find(|(_, s)| s.worktree == Path::new(p) || s.main == Path::new(p));
+        Some(by_root.map_or(p, |(id, _)| id.as_str()).to_string())
+    }
+
+    /// The stamps of every file the stack reads: the user's, the machine's and each served project's two.
+    fn file_stamps(&self) -> Vec<Stamp> {
+        self.watched_files()
+            .iter()
+            .map(|p| load::stamp(p))
+            .collect()
+    }
+
+    /// Every file the stack reads: the user's, the machine's and each served project's two. The hub watches their
+    /// folders, so an edit is applied when the OS says it happened.
+    pub fn watched_files(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = self
+            .store
+            .get()
+            .map(|(dir, _)| {
+                [load::FILE, load::MACHINE_FILE]
+                    .map(|f| dir.join(f))
+                    .to_vec()
+            })
+            .unwrap_or_default();
+        for s in saman::lock(&self.served).values() {
+            paths.push(s.project_file());
+            paths.extend(s.local.clone());
+        }
+        paths
+    }
+
+    /// Told when a project is served: the files [`Settings::watched_files`] names changed. A told watcher looks again.
+    pub fn served_moved(&self) -> &tokio::sync::Notify {
+        &self.served_moved
+    }
+
+    /// Set KEY at the `project-local` level of the served project PROJECT (its id).  The file is made on the first
+    /// set, with a `# root = "…"` comment that tells the folders apart.
+    pub fn set_project_local(&self, project: &str, key: &str, value: Value) -> villa::Result<()> {
+        let served = saman::lock(&self.served).get(project).cloned();
+        let Some(Served {
+            main,
+            local: Some(local),
+            ..
+        }) = served
+        else {
+            return Err(villa::Error::refused(format!(
+                "The project {project} has no project-local file: it is not served, or the hub has no config folder."
+            )));
+        };
+        if !local.exists() {
+            if let Some(parent) = local.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
+            }
+            let header = format!("# root = {}\n", json!(main.to_string_lossy()));
+            eitri::replace_file(&local, header.as_bytes())
+                .map_err(|e| villa::Error::refused(format!("{}: {e}", local.display())))?;
+        }
+        self.stack
+            .set_scoped(key, value, skipan::Level::ProjectLocal, project)
+    }
+
+    /// The project-local file of the project with ID (none: the hub has no config folder).
+    fn local_file(&self, id: &str) -> Option<PathBuf> {
+        self.store
+            .get()
+            .map(|(dir, _)| dir.join(load::PROJECTS_DIR).join(id).join(load::FILE))
+    }
+
+    /// KEY in the project-local file of the project with ID, read from the file itself (the project need not be served).
+    fn local_value_of(&self, id: &str, key: &str) -> Option<Value> {
+        let text = eitri::read_string(&self.local_file(id)?, load::MAX_BYTES).ok()?;
+        super::at(&skipan::parse_toml(&text).ok()?, key).cloned()
+    }
+
+    /// KEY in the project-local file of the project of ROOT (a folder that is gone is its own project), read from the
+    /// file itself. Blocking: runs git.
+    pub fn project_local_value(&self, root: &Path, key: &str) -> Option<Value> {
+        self.local_value_of(&self.known(root).ok()??.id, key)
+    }
+
+    /// Set KEY at the `project-local` level of the project of ROOT, serving that level first when no worktree of the
+    /// project was served (the folder need not exist: a deleted root's settings are kept by its own path). Blocking.
+    pub fn set_project_local_for_root(
+        &self,
+        root: &Path,
+        key: &str,
+        value: Value,
+    ) -> villa::Result<()> {
+        let who = self
+            .identify(root)
+            .map_err(|e| villa::Error::refused(format!("{}: {e}", root.display())))?;
+        let (main, id) = (who.root, who.id);
+        if !saman::lock(&self.served).contains_key(&id) {
+            let local = self.local_file(&id).ok_or_else(|| {
+                villa::Error::refused("The hub has no config folder, so no project-local file.")
+            })?;
+            self.stack
+                .attach_project(skipan::Level::ProjectLocal, &id, &main, local.clone())
+                .map_err(|e| villa::Error::refused(e.to_string()))?;
+            saman::lock(&self.served).insert(
+                id.clone(),
+                Served {
+                    worktree: main.clone(),
+                    main,
+                    local: Some(local),
+                },
+            );
+        }
+        self.set_project_local(&id, key, value)
+    }
+
+    /// The folders whose project-local file turns `records.adopt` off, by the `# root = "…"` line the file starts with.
+    /// Blocking: reads the files.
+    pub fn forgotten_roots(&self) -> Vec<PathBuf> {
+        let Some((dir, _)) = self.store.get() else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(dir.join(load::PROJECTS_DIR)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for e in entries.flatten() {
+            let Ok(text) = eitri::read_string(&e.path().join(load::FILE), load::MAX_BYTES) else {
+                continue;
+            };
+            let off = skipan::parse_toml(&text)
+                .ok()
+                .is_some_and(|d| super::at(&d, "records.adopt") == Some(&Value::Bool(false)));
+            // the comment the file was made with (a later edit may put keys above it)
+            let root = text
+                .lines()
+                .find_map(|l| l.strip_prefix("# root = "))
+                .and_then(|j| serde_json::from_str::<String>(j).ok());
+            if let (true, Some(root)) = (off, root) {
+                out.push(PathBuf::from(root));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Whether ROOT is not for adoption: `records.adopt` is off for its project (any level, when the project is served)
+    /// or for a folder above it (the project-local files' `# root` lines). Blocking: runs git and reads the files.
+    pub fn adopt_off(&self, root: &Path) -> bool {
+        // a project the door cannot name has no served levels: only the folders above it count
+        let who = self.known(root).ok().flatten();
+        if let Some(who) = &who
+            && saman::lock(&self.served).contains_key(&who.id)
+            && !self.values_for(Some(&who.id)).records_adopt
+        {
+            return true;
+        }
+        let main = who.map_or_else(|| root.to_path_buf(), |w| w.root);
+        self.forgotten_roots()
+            .iter()
+            .any(|f| root.starts_with(f) || main.starts_with(f))
+    }
+
+    /// What is in effect now for no project: read again from the stack.
+    /// The id of FOLDER's project, served when it was not (so its project files count). Blocking: runs git.
+    fn serve_folder(&self, folder: &Path) -> villa::Result<String> {
+        let id = self
+            .identify(folder)
+            .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?
+            .id;
+        if !saman::lock(&self.served).contains_key(&id) {
+            self.serve(folder)
+                .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?;
+        }
+        Ok(id)
+    }
+
+    /// Setting KEY's value in effect for FOLDER's project (none: the user's levels only), where it comes from, and
+    /// every level whose file sets it, the winner first (`ratatoskr settings get`). A key a repository may not set
+    /// is not listed at `project`: the loader skips it. Blocking.
+    pub fn explain(&self, key: &str, folder: Option<&Path>) -> villa::Result<Explained> {
+        if !super::RUNTIME.iter().any(|s| s.name == key) {
+            return Err(villa::Error::not_found(format!(
+                "There is no setting `{key}`."
+            )));
+        }
+        let id = folder.map(|f| self.serve_folder(f)).transpose()?;
+        let scope = scope(id.as_deref());
+        let snap = self.stack.snapshot();
+        let value = snap.value_in(key, &scope)?;
+        let from = snap.provenance_in(key, &scope)?.to_string();
+        let mut layers = Vec::new();
+        let mut push = |level: &'static str, path: Option<PathBuf>| {
+            let Some(path) = path else { return };
+            let Ok(text) = eitri::read_string(&path, load::MAX_BYTES) else {
+                return;
+            };
+            let Ok(doc) = skipan::parse_toml(&text) else {
+                return;
+            };
+            if let Some(v) = super::at(&doc, key) {
+                layers.push(LayerValue {
+                    level,
+                    value: v.clone(),
+                    file: Some(path),
+                });
+            }
+        };
+        if let Some(id) = &id {
+            push("project-local", self.local_file(id));
+            let repo_may = trust::CLASSES
+                .iter()
+                .find(|(k, ..)| *k == key)
+                .is_none_or(|(_, t, _)| *t != trust::Trust::Deny);
+            if repo_may {
+                let worktree = saman::lock(&self.served)
+                    .get(id)
+                    .map(|s| s.worktree.clone());
+                push("project", worktree.map(|w| w.join(load::PROJECT_FILE)));
+            }
+        }
+        let dir = self.store.get().map(|(dir, _)| dir.clone());
+        push("machine", dir.as_ref().map(|d| d.join(load::MACHINE_FILE)));
+        push("user", dir.as_ref().map(|d| d.join(load::FILE)));
+        if let Some(v) = skipan::parse_toml(super::DEFAULTS)
+            .ok()
+            .and_then(|d| super::at(&d, key).cloned())
+        {
+            layers.push(LayerValue {
+                level: "default",
+                value: v,
+                file: None,
+            });
+        }
+        Ok(Explained {
+            value,
+            from,
+            layers,
+        })
+    }
+
+    /// Set setting KEY to VALUE in the file of LEVEL (`user`, `machine`, `project` or `project-local`; the last two
+    /// for FOLDER's project) and the file written. The value must decode as the setting's own value; `project` refuses
+    /// a key a repository may not set, with the reason. Blocking.
+    pub fn set_level(
+        &self,
+        key: &str,
+        value: Value,
+        level: &str,
+        folder: Option<&Path>,
+    ) -> villa::Result<PathBuf> {
+        if !super::RUNTIME.iter().any(|s| s.name == key) {
+            return Err(villa::Error::not_found(format!(
+                "There is no setting `{key}`."
+            )));
+        }
+        overrides::from_json(key, &value, &mut super::RuntimeValues::default()).map_err(|r| {
+            villa::Error::invalid(if r.path.is_empty() {
+                format!("{key}: {}", r.message)
+            } else {
+                format!("{key}: {}: {}", r.path, r.message)
+            })
+        })?;
+        let need_folder = || {
+            folder
+                .ok_or_else(|| villa::Error::invalid(format!("The {level} level needs --project.")))
+        };
+        let dir = || {
+            self.store
+                .get()
+                .map(|(d, _)| d.clone())
+                .ok_or_else(|| villa::Error::refused("The hub has no config folder."))
+        };
+        // a fresh install has no config folder until the first file is written
+        let made = |dir: PathBuf| {
+            std::fs::create_dir_all(&dir)
+                .map(|()| dir.clone())
+                .map_err(|e| villa::Error::refused(format!("{}: {e}", dir.display())))
+        };
+        match level {
+            "user" => {
+                let dir = made(dir()?)?;
+                self.stack.set(key, value, skipan::Level::User)?;
+                Ok(dir.join(load::FILE))
+            }
+            "machine" => {
+                let dir = made(dir()?)?;
+                self.stack.set(key, value, skipan::Level::Machine)?;
+                Ok(dir.join(load::MACHINE_FILE))
+            }
+            "project-local" => {
+                let folder = need_folder()?;
+                self.set_project_local_for_root(folder, key, value)?;
+                let id = self
+                    .identify(folder)
+                    .map_err(|e| villa::Error::refused(format!("{}: {e}", folder.display())))?
+                    .id;
+                self.local_file(&id)
+                    .ok_or_else(|| villa::Error::refused("The hub has no config folder."))
+            }
+            "project" => {
+                let folder = need_folder()?;
+                if let Some((_, trust::Trust::Deny, why)) =
+                    trust::CLASSES.iter().find(|(k, ..)| *k == key)
+                {
+                    return Err(villa::Error::refused(format!(
+                        "{key} may not be set in a repository's file ({why}); set it at the project-local level, which is yours."
+                    )));
+                }
+                let id = self.serve_folder(folder)?;
+                let worktree = saman::lock(&self.served)
+                    .get(&id)
+                    .map(|s| s.worktree.clone())
+                    .ok_or_else(|| villa::Error::refused("The project is not served."))?;
+                let file = worktree.join(load::PROJECT_FILE);
+                if let Some(parent) = file.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
+                }
+                self.stack
+                    .set_scoped(key, value, skipan::Level::Project, &id)?;
+                Ok(file)
+            }
+            other => Err(villa::Error::invalid(format!(
+                "The level is user, machine, project or project-local, not `{other}`."
+            ))),
+        }
+    }
+
+    /// Whether only the user closes the tasks of FOLDER's project (none: the user's own value): the project-local
+    /// file's value when it has one, else the user's. Reads the file itself, so the project need not be served, and
+    /// the project is the one the table already holds for the folder ([`norn::project::Door::holding_blocking`]: a read,
+    /// no git, never a write: this runs inside the tracker's own transaction).
+    pub fn only_user_closes_for(&self, folder: Option<&Path>) -> bool {
+        const KEY: &str = "work.only-user-closes";
+        if let Some(f) = folder
+            && let Some(door) = self.door.get()
+        {
+            let real = f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
+            if let Ok(Some(id)) = door.holding_blocking(&real)
+                && let Some(Value::Bool(on)) = self.local_value_of(&id, KEY)
+            {
+                return on;
+            }
+        }
+        self.values_for(None).work_only_user_closes
+    }
+
+    /// Set whether only the user closes tasks: at the `user` level, or in the project-local file of FOLDER's project.
+    pub fn set_only_user_closes(&self, on: bool, folder: Option<&Path>) -> villa::Result<()> {
+        const KEY: &str = "work.only-user-closes";
+        match (folder, self.store.get()) {
+            (None, None) => Err(villa::Error::refused(
+                "The hub has no config folder, so no settings file to write.",
+            )),
+            // a fresh install has no config folder until the first file is written
+            (None, Some((dir, _))) => {
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| villa::Error::refused(format!("{}: {e}", dir.display())))?;
+                self.stack.set(KEY, json!(on), skipan::Level::User)
+            }
+            (Some(f), _) => self.set_project_local_for_root(f, KEY, json!(on)),
+        }
+    }
+
+    /// Whether a file the stack reads is not the one [`Settings::refresh`] last read (its stamp differs): what the hub's
+    /// watch asks every second, so that only an edit costs a read. False before the first read. Blocking: stats the files.
+    pub fn files_changed(&self) -> bool {
+        self.read_once.load(Ordering::Relaxed) && *saman::lock(&self.stamps) != self.file_stamps()
+    }
+
+    fn recompute(&self) {
+        let problems = saman::lock(&self.reload_problems).clone();
+        let user = self.store.get().map(|(dir, _)| dir.join(load::FILE));
+        let loaded = load::assemble(&self.stack, user.as_deref(), problems);
+        let moved = saman::lock(&self.current).loaded != loaded;
+        *saman::lock(&self.current) = Arc::new(Current { loaded });
+        if moved {
+            self.transition();
+        }
+    }
+
+    /// What is in effect for some project moved though the values for no project did not (a project's override): one
+    /// more version, one change on the bus. The caller has put the override in place.
+    pub fn moved(&self) {
+        self.transition();
+    }
+
+    /// What is in effect moved: one more version, one change on the bus (after the new values are in place).
+    fn transition(&self) {
+        let version = self.version.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some((bus, instance)) = self.bus.get() {
+            bus.publish(straumr::Change::new(
+                straumr::StoreId::from(BUS_STORE),
+                instance.clone(),
+                version,
+                None,
+                straumr::Delta::Settings {
+                    keys: std::iter::once("effective".to_string()).collect(),
+                },
+            ));
+        }
+    }
+
+    /// The runtime values in effect for PROJECT (none: no project): the project's files and overrides over the user's.
+    pub fn values_for(&self, project: Option<&str>) -> RuntimeValues {
+        let key = self.project_key(project);
+        load::values_in(&self.stack.snapshot(), &scope(key.as_deref()))
+    }
+
+    /// NAME's value in effect for PROJECT (none: global), as JSON of its runtime type, and whether PROJECT has ever
+    /// sent its values (phase 6's card asks).  The project's override, else the global one, else the files, else the
+    /// shipped default.  None for a name that is not a runtime setting.
+    pub fn effective(&self, name: &str, project: Option<&str>) -> Option<(Value, bool)> {
+        let key = self.project_key(project);
+        let project = key.as_deref();
+        let seen = project.is_none_or(|p| saman::lock(&self.overrides).scope(Some(p)).is_some());
+        let raw = self.stack.snapshot().value_in(name, &scope(project)).ok()?;
+        let mut values = RuntimeValues::default();
+        overrides::from_json(name, &raw, &mut values).ok()?;
+        Some((overrides::to_json(name, &values)?, seen))
+    }
+
+    /// NAME's value in PROJECT's own set, or none when PROJECT never sent one for it (unlike [`Self::effective`], which
+    /// falls back to the global value): a setting a project's value is added to, not put in place of.
+    pub fn project_value(&self, name: &str, project: &str) -> Option<Value> {
+        let overrides = saman::lock(&self.overrides);
+        overrides
+            .scope(Some(project))?
+            .iter()
+            .rev()
+            .find(|o| o.name == name)
+            .map(|o| o.value.clone())
+    }
+
+    /// NAME's global value in effect and every project's own value for it (a project that never sent one adds
+    /// nothing): what a runner set up for all projects at once needs (a Mac's toolchains).
+    pub fn values_everywhere(&self, name: &str) -> Vec<Value> {
+        let projects: Vec<String> = {
+            let overrides = saman::lock(&self.overrides);
+            overrides.projects().map(String::from).collect()
+        };
+        self.effective(name, None)
+            .map(|(v, _)| v)
+            .into_iter()
+            .chain(projects.iter().filter_map(|p| self.project_value(name, p)))
+            .collect()
+    }
+
+    /// The global set of overrides now (empty when the editor never sent one).
+    pub fn global_overrides(&self) -> Vec<Override> {
+        saman::lock(&self.overrides)
+            .scope(None)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default()
+    }
+
+    /// LIST as the `override` level of the stack for PROJECT (none: every project): the whole set replaces the last.
+    fn mirror(&self, project: Option<&str>, list: &[Override]) {
+        self.stack.clear_overrides(project);
+        for o in list {
+            if let Err(e) = self
+                .stack
+                .set_override(&o.name, o.value.clone(), project, &o.source)
+            {
+                tracing::warn!("the override of {} does not apply: {e}", o.name);
+            }
+        }
+    }
+
+    /// `config/settings`: LIST is the whole set of PROJECT (none: global), kept as the last good one.  A name that
+    /// is not a runtime setting, a global one in a project's set ([`overrides::PER_PROJECT`]) or a value that does
+    /// not fit its type is refused with its path, and nothing changes.
+    pub async fn set_overrides(
+        &self,
+        project: Option<&str>,
+        list: Vec<Override>,
+    ) -> Result<u64, runstav::wire::Error> {
+        let key = self.project_key(project);
+        let project = key.as_deref();
+        check_set(project, &list)?;
+        Ok(self.store_set(project, list).await)
+    }
+
+    /// LIST as PROJECT's whole set: kept in `kv`, put on the stack as the `override` level, in effect at once.
+    async fn store_set(&self, project: Option<&str>, list: Vec<Override>) -> u64 {
+        // one at a time with refresh and each other: the kv row and memory hold the same last set
+        let _one = self.reading.lock().await;
+        if let Some((_, db)) = self.store.get() {
+            vitni::kv::kv_set(db, &overrides::kv_key(project), &overrides::to_text(&list)).await;
+        }
+        let n = list.len() as u64;
+        self.mirror(project, &list);
+        saman::lock(&self.overrides).set(project, list);
+        self.recompute();
+        n
+    }
+
+    /// `config/settings` from the editor: like [`Settings::set_overrides`], but an override of a trust key
+    /// ([`trust::is_trust_key`]) that changes what is in force is not applied: it is held, and answered as a
+    /// [`Pending`] for the user to confirm ([`Settings::confirm`]).  The held value is never stored, so a restart
+    /// drops it; the key's value in the set stays as it was until the user allows.  The other keys apply at once.
+    pub async fn ask_overrides(
+        &self,
+        project: Option<&str>,
+        list: Vec<Override>,
+    ) -> Result<Outcome, runstav::wire::Error> {
+        let key = self.project_key(project);
+        let project = key.as_deref();
+        check_set(project, &list)?;
+        let stored: Vec<Override> = saman::lock(&self.overrides)
+            .scope(project)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
+        let (mut applied, mut asked) = (Vec::new(), Vec::new());
+        for o in list {
+            if trust::is_trust_key(&o.name)
+                && !stored
+                    .iter()
+                    .any(|s| s.name == o.name && s.value == o.value)
+            {
+                applied.extend(stored.iter().find(|s| s.name == o.name).cloned());
+                asked.push(o);
+            } else {
+                applied.push(o);
+            }
+        }
+        let n = self.store_set(project, applied).await;
+        let mut held = saman::lock(&self.held);
+        // a new ask for a key replaces the one still waiting
+        held.list.retain(|h| {
+            !(h.pending.project.as_deref() == project
+                && asked.iter().any(|o| o.name == h.pending.key))
+        });
+        let mut pending = Vec::new();
+        for o in asked {
+            let old = self.effective(&o.name, project).map(|(v, _)| v);
+            let old_from = self
+                .stack
+                .snapshot()
+                .provenance_in(&o.name, &scope(project))
+                .map(|p| p.to_string())
+                .unwrap_or_default();
+            held.next += 1;
+            let p = Pending {
+                id: format!("pending-{}", held.next),
+                key: o.name,
+                old,
+                old_from,
+                new: o.value,
+                origin: o.source,
+                project: project.map(String::from),
+            };
+            held.list.push(Held {
+                pending: p.clone(),
+                deadline: stund::Deadline::after(eykt::clock::now(), PENDING_WAIT),
+            });
+            pending.push(p);
+        }
+        Ok(Outcome {
+            applied: n,
+            pending,
+        })
+    }
+
+    /// `config/settings-confirm`: the user's answer to a held override.  Allowed, the value joins the project's (or
+    /// the global) set and applies; denied, it is dropped with a notice.  An id nothing waits on (answered, timed
+    /// out, or lost in a restart) is refused.
+    pub async fn confirm(&self, id: &str, allow: bool) -> Result<Confirmed, runstav::wire::Error> {
+        let mut notices = self.expire(eykt::clock::now());
+        let taken = {
+            let mut held = saman::lock(&self.held);
+            held.list
+                .iter()
+                .position(|h| h.pending.id == id)
+                .map(|i| held.list.remove(i))
+        };
+        let Some(Held { pending: p, .. }) = taken else {
+            return Err(runstav::wire::Error {
+                code: runstav::wire::ErrorCode::InvalidParams,
+                message:
+                    "nothing waits for that answer: it was answered, timed out or lost in a restart"
+                        .into(),
+                path: Some("id".into()),
+            });
+        };
+        if allow {
+            let mut set: Vec<Override> = saman::lock(&self.overrides)
+                .scope(p.project.as_deref())
+                .map(<[_]>::to_vec)
+                .unwrap_or_default();
+            set.retain(|o| o.name != p.key);
+            set.push(Override {
+                name: p.key.clone(),
+                value: p.new.clone(),
+                source: p.origin.clone(),
+            });
+            self.store_set(p.project.as_deref(), set).await;
+        } else {
+            notices.push(refused_notice(&p, "the user denied it"));
+        }
+        Ok(Confirmed {
+            applied: allow,
+            notices,
+        })
+    }
+
+    /// Drop every held override that waited [`PENDING_WAIT`] by NOW: each is a refusal with its notice.
+    pub fn expire(&self, now: stund::Instant) -> Vec<Value> {
+        let mut held = saman::lock(&self.held);
+        let (late, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut held.list)
+            .into_iter()
+            .partition(|h| h.deadline.passed(now));
+        held.list = kept;
+        late.iter()
+            .map(|h| refused_notice(&h.pending, "nobody answered in time"))
+            .collect()
+    }
+
+    /// The overrides waiting for the user's answer.
+    pub fn pending(&self) -> Vec<Pending> {
+        saman::lock(&self.held)
+            .list
+            .iter()
+            .map(|h| h.pending.clone())
+            .collect()
+    }
+
+    /// Read the files again when a stamp changed since the last read (the first time always): the notices of the
+    /// problems the last read did not have.  Nothing before [`Settings::open`].
+    pub async fn refresh(&self) -> Vec<Value> {
+        let Some((_, db)) = self.store.get() else {
+            return Vec::new();
+        };
+        let _one = self.reading.lock().await;
+        if !self.overrides_loaded.swap(true, Ordering::Relaxed) {
+            let kept = overrides::Overrides::load(db).await;
+            let scopes: Vec<Option<&str>> = std::iter::once(None)
+                .chain(kept.projects().map(Some))
+                .collect();
+            for scope in scopes {
+                // a set sent before the first read stays
+                let sent = saman::lock(&self.overrides).scope(scope).is_some();
+                if !sent && let Some(list) = kept.scope(scope) {
+                    self.mirror(scope, list);
+                    saman::lock(&self.overrides).set(scope, list.to_vec());
+                }
+            }
+        }
+        let first = !self.read_once.swap(true, Ordering::Relaxed);
+        let before_kept = if first {
+            let kv = Kv::from_text(vitni::kv::kv_get(db, load::KV_LAST_GOOD).await.as_deref());
+            for (name, text) in &kv.last_good {
+                if let Ok(v) = serde_json::from_str::<Value>(text) {
+                    annall::done(
+                        self.stack.seed(name, v, skipan::Level::User, ""),
+                        "seeding a last good value",
+                    );
+                }
+            }
+            *saman::lock(&self.kept) = kv.clone();
+            kv
+        } else {
+            saman::lock(&self.kept).clone()
+        };
+        let stamps = self.file_stamps();
+        if !first && *saman::lock(&self.stamps) == stamps {
+            self.recompute();
+            return Vec::new();
+        }
+        let stack = self.stack.clone();
+        let problems = match eykt::clock::blocking(move || stack.reload()).await {
+            Ok(Ok(p)) => p,
+            Ok(Err(e)) => vec![format!("the settings did not reload: {e}")],
+            Err(e) => {
+                tracing::warn!("the settings files were not read: {e}");
+                return Vec::new();
+            }
+        };
+        let before = self.current().loaded.problems.clone();
+        *saman::lock(&self.reload_problems) = problems;
+        *saman::lock(&self.stamps) = stamps;
+        self.recompute();
+        let current = self.current();
+        let loaded = &current.loaded;
+        if loaded.kv != before_kept {
+            vitni::kv::kv_set(db, load::KV_LAST_GOOD, &loaded.kv.to_text()).await;
+            *saman::lock(&self.kept) = loaded.kv.clone();
+        }
+        for p in &loaded.problems {
+            tracing::warn!("{}", p.text);
+        }
+        loaded
+            .problems
+            .iter()
+            .filter(|p| !before.contains(p))
+            .map(notice)
+            .collect()
+    }
+}
+
+/// The scope of PROJECT's stack.
+fn scope(project: Option<&str>) -> Scope {
+    Scope {
+        project: project.map(String::from),
+        ..Scope::default()
+    }
+}

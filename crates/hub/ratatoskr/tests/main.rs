@@ -3,12 +3,17 @@
 //! process of its own is a `[[test]]` of its own in Cargo.toml, with the reason there, and is named in `APART`; the
 //! timing, sandbox and fleet files are modules of three more binaries (`tests/groups/<name>.rs`), also in `APART`.
 
+mod agents_hook;
+mod agents_setup;
 mod debug_lsp_command;
 mod embed_serve;
 mod gated;
 mod gated_exit;
 mod hrafn_parse;
 mod hub_reads_its_clock;
+mod idle_restart;
+mod memory_cli;
+mod memory_hook;
 mod packs_sync;
 mod runners_orders;
 mod sandbox_check;
@@ -18,16 +23,21 @@ mod search_engine_pick;
 mod search_eval_sources;
 mod search_extra_gpus;
 mod search_fingerprint;
+mod search_history;
 mod search_manage;
-mod search_modes_rows;
 mod search_packs;
 mod search_prefer;
 mod search_query;
+mod search_rerank;
 mod search_sources;
+mod search_state;
 mod search_tei_support;
 mod search_tools;
 mod server;
+mod session_life;
+mod skills;
 mod support;
+mod update;
 mod wheel;
 
 /// The test files that are binaries of their own (Cargo.toml says why).
@@ -37,11 +47,15 @@ const APART: &[&str] = &[
     "editor_timing",
     "fleet_cloud",
     "fleet_drills",
+    "fleet_fixtures",
     "fleet_keys",
     "fleet_link",
+    "fleet_real_path",
     "fleet_registry",
     "fleet_runners",
     "fleet_sync",
+    "fresh_timing",
+    "history_eval",
     "hrafn_parse_sandbox",
     "launch_sandboxed",
     "mac_runner",
@@ -50,6 +64,7 @@ const APART: &[&str] = &[
     "sandbox_inner",
     "sandbox_run",
     "search_engine",
+    "search_fresh",
     "search_index",
     "term_scope",
     "timing",
@@ -66,7 +81,7 @@ fn every_test_file_is_a_module_here_or_a_declared_binary() {
     // the group binaries' roots (tests/groups/*.rs) name their member files by `#[path = "../<file>.rs"]`
     let groups: String = std::fs::read_dir(dir.join("groups"))
         .unwrap()
-        .map(|e| ratatoskr::fsio::read_to_string(e.unwrap().path()).unwrap())
+        .map(|e| eitri::fs::read_to_string(e.unwrap().path()).unwrap())
         .collect();
     let mut unlisted = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {

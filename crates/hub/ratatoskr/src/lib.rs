@@ -1,9 +1,19 @@
 //! Ratatoskr, drgnx's agent runtime: the hub protocol's server (docs/develop/hub.md, docs/develop/runtime.md).
 //!
+//! **What stays here** after the split (docs/develop/hub.md, "Crates of the hub"): the server and its connections
+//! (`server`, `conn`, `hello`, `dispatch`, `sequencer`, `stall`), the front (`front`, with `front/hosts.rs`: the
+//! `Host` of `stjorn`, `starf` and `einherjar` and their ports) and every method handler that takes it, the command
+//! lines (`*_cli`, `cli`, `client`, `supervise`, `doctor`, `idle`), the gateway, the sessions' MCP sockets
+//! (`sessions`) and `mcp-bridge`, the edit history (`history`, until B1a Task 15b), the work facts that read it
+//! (`work::{edits, changes, target}`), the hubs of search, extensions, debug and notebooks, the
+//! settings the hub serves, and the tests that build a front. Every other module lives in a split crate (`stofn`,
+//! `eykt`, `vitni`, `hattr`, `kall`, `spegill`, `las`, `kanna`, `dromi`, `bok`, `muninn`, `skyggna`, `leidangr`,
+//! `stjorn`, `starf`, `fylgja`, `einherjar`) and is re-exported here under its old path; a `pub use` below, or the
+//! re-export at the top of a module, names where its code is.
+//!
 //! - [`cli`]: the command line (`serve`, `ensure`, `stop`, `status`, `doctor`, `restart`, `version`, `methods`,
 //!   `mcp-bridge`, `store`) and
 //!   the exit codes.
-//! - [`store_cli`]: `store migrate-check` (a copy migrated to schema 7, counts only) and `store restore-pre7`.
 //! - [`supervise`]: `ensure` (a transient systemd unit, launchd or a detached process) and `stop`.
 //! - [`client`]: the blocking client those commands use (a raw ping, a proven user connection).
 //! - [`idle`]: restart-when-idle: the binary on disk changed, restart between turns.
@@ -26,7 +36,12 @@
 //!   excise, scrub, grants, sql, compact, proposed), a client of the running hub.
 //! - [`job_cli`]: `ratatoskr job …`, plan runs from a terminal (propose, approve, status, stop, resume), a client of
 //!   the running hub.
+//! - [`jobs_cli`]: `ratatoskr jobs …`, the runners' jobs from a terminal (status, why, log, stop, check, run, pin,
+//!   artifacts, pack, retire), a client of the running hub.
 //! - [`machines_cli`]: `ratatoskr machines report …`, a machine's slots from jobq, a client of the running hub.
+//! - [`agents_kit`] and [`agents_cli`]: `ratatoskr agents hook …` (the search-and-edit rule an agent CLI's shell hook
+//!   asks) and `ratatoskr agents setup` (the MCP servers, the hook, the skills and the instructions block an agent CLI
+//!   gets).
 //! - [`runner_cli`]: `ratatoskr runner …`, the runners from a terminal, a client of the running hub.
 //! - [`plugins`]: the installed plugins, the user's approval of their files by hash, which run for a project, and the
 //!   approval cards; [`plugins_cli`]: `ratatoskr plugins …`, installing them from a terminal.
@@ -44,8 +59,9 @@
 //! - [`log`]: tracing to `<state>/hub/log/hub-YYYY-MM-DD.jsonl` and warnings to stderr.
 //! - [`runtime_db`]: `<state>/hub/runtime.db`, the hub's own recovery state.
 //! - [`sandbox`]: Gleipnir as Ratatoskr uses it: the context of closed paths, the helper, the spawn, `sandbox run`.
-//! - [`settings`]: `settings.el` and the shipped `runtime-defaults.el`, read as data with `huginn`: the runtime
-//!   settings only, their fallbacks, `status.settings`.
+//! - [`settings`]: the hub's settings (`hattr`: the shipped `defaults.toml` and the user's, machine's and projects'
+//!   TOML files through `skipan`): the runtime settings only, their fallbacks, `status.settings`.
+//! - [`settings_cli`]: `ratatoskr settings get|set`, the user's door to those files, a client of the running hub.
 //! - [`shape`]: what a caller of each class may ask and see of `agents/list` and `spend`.
 //! - [`shell_env`]: `env/set`: the login shell's variables, an overlay on the environment of what the hub starts.
 //! - [`version`]: what `version --json` says.
@@ -71,65 +87,71 @@
 pub mod abilities;
 pub mod agent_core;
 pub mod agents;
-pub mod backup_timer;
+pub mod agents_cli;
+pub mod agents_kit;
+pub mod agents_run;
+pub use stjorn::backup_timer;
 pub mod bridge;
 pub mod brief;
 pub mod browser;
 pub mod budget;
-pub mod chain;
+pub mod bus;
+pub use muninn::chain;
 pub mod cli;
 pub mod client;
 pub mod clock;
 pub mod conn;
 pub mod coord;
 pub mod debug;
-pub(crate) mod disk;
 pub mod dispatch;
 pub mod doctor;
 pub mod door_cli;
 pub mod editor;
 pub mod embed;
-pub mod embed_direct;
+pub use muninn::embed_direct;
 pub mod embed_serve;
-pub mod eval_cli;
+pub use muninn::eval_cli;
 pub mod exec;
 pub mod extensions;
 pub mod forecast;
 pub mod front;
-pub mod fsio;
+pub use stofn::{proc, shell_env};
 pub mod gateway;
-pub mod graph;
+pub mod git_actions;
+pub use stjorn::graph;
 pub mod graph_cli;
 pub mod hello;
 pub mod history;
-pub mod hook_points;
+pub use stjorn::hook_points;
 pub mod idle;
 pub mod job_cli;
+pub mod jobs_cli;
 pub mod lock;
-pub mod log;
+pub use annall::daily as log;
 pub mod machines_cli;
-pub mod manager;
+pub use stjorn::manager;
 pub mod matrix_gate;
+pub mod memory;
 pub mod notebook;
-pub mod orch;
+pub use stjorn::orch;
 pub mod outside;
 pub mod outside_cli;
 pub mod packs_cli;
-pub mod pair;
-pub mod parse_worker;
-pub mod peer;
-pub mod plugins;
+pub use einherjar::pair;
+pub use muninn::parse_worker;
+pub use stjorn::plugins;
+pub use stofn::peer;
 pub mod plugins_cli;
-pub mod proc;
-pub mod recording;
+pub use spegill as recording;
 pub mod recording_cli;
 pub mod records;
 pub mod runner;
 pub mod runner_cli;
 pub mod runners;
-pub mod runtime_db;
-pub mod sandbox;
-pub mod sandbox_settings;
+pub mod store_cli;
+pub use dromi as sandbox;
+pub use dromi::sandbox_settings;
+pub use vitni::runtime_db;
 pub mod say;
 pub mod search;
 pub mod search_cli;
@@ -138,19 +160,20 @@ pub mod sequencer;
 pub mod server;
 pub mod sessions;
 pub mod settings;
-pub mod shape;
-pub mod shell_env;
-pub mod soft;
+pub mod settings_cli;
+pub mod setups_cli;
+pub use stofn::shape;
+pub mod stacks;
+pub mod stacks_cli;
 pub mod stages;
 pub mod stall;
-pub mod store;
-pub mod store_cli;
+pub use stjorn::store;
 pub mod supervise;
-pub mod supervisor;
+pub use stjorn::supervisor;
 pub mod term;
 pub mod timeline;
+pub mod update;
 pub mod version;
-pub mod view;
 pub mod work;
 
 /// How the process ends (design 3.2): supervisors restart on 75 and never on 1, 2 or 3.

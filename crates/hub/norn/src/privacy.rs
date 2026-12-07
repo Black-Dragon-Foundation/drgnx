@@ -266,12 +266,15 @@ fn retire_all(
         entity::retire(tx, *n)?;
     }
     for path in found.iter().filter_map(|(_, s)| s.as_deref()) {
-        tx.sql().execute(
-            "delete from parsed_file where path = ?1 and not exists \
-             (select 1 from entity where source in (?1, 'spec ' || ?1) and retired_tx is null)",
-            [path],
-        )?;
+        crate::parsed::drop_file_and_spec(tx, path)?;
     }
+    Ok(())
+}
+
+/// The held copy of the file at PATH forgotten (it is gone, or was removed).
+pub fn forget_held_copy(tx: &urdr::graph::Tx<'_>, path: &str) -> Result<(), urdr::SqliteError> {
+    tx.sql()
+        .execute("delete from held_copy where path = ?1", [path])?;
     Ok(())
 }
 
@@ -362,11 +365,7 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
     writer
         .write(meta(), move |tx| {
             guard::check_key(tx.guard(), tx.meta(), APPLIED_KEY)?;
-            tx.sql().execute(
-                "insert into kv (key, value) values (?1, ?2) \
-                 on conflict (key) do update set value = excluded.value",
-                (APPLIED_KEY, &state),
-            )?;
+            crate::write::meta::upsert(tx, APPLIED_KEY, &state)?;
             event::event(
                 tx,
                 Event {
@@ -397,13 +396,33 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
                 report.exports_holding.push(f);
             }
         }
+        // the copies found are the store's (`held_copy`): once the values are excised nothing could find them again,
+        // so every later answer, a restart's included, offers them from these rows until they are deleted or gone
+        if !report.backups_holding.is_empty() {
+            let held: Vec<String> = report
+                .backups_holding
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            writer
+                .write(meta(), move |tx| {
+                    for p in &held {
+                        tx.sql().execute(
+                            "insert into held_copy (path, at) values (?1, ?2) on conflict (path) do nothing",
+                            (p, now()),
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|e| villa::Error::internal(e.to_string()))?;
+        }
     }
     report.notice = Some(text);
     Ok(report)
 }
 
-/// The copies of WORK_DB a revoke may delete: [`excise::kept_copies`] (the backups, `work.db.schema5`, the
-/// `work.db.schema7-*` a rollback set aside) without the exports, which are the user's own files.
+/// The copies of WORK_DB a revoke may delete: [`excise::kept_copies`] (the backups) without the exports, which are the user's own files.
 pub fn deletable_copies(work_db: &Path) -> Vec<PathBuf> {
     let export = work_db.parent().unwrap_or(Path::new(".")).join("export");
     excise::kept_copies(work_db)

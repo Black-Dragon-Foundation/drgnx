@@ -85,13 +85,7 @@ mod tools {
             );
             saman::lock(self.coord.projects()).insert(
                 root.clone(),
-                Some(ProjectRef {
-                    id: format!("project:{}", &sha[28..]),
-                    root: root.clone(),
-                    slug: slug.into(),
-                    root_commit: Some(sha.clone()),
-                    roots: vec![sha],
-                }),
+                Some(ProjectRef::fixture(root.to_str().unwrap(), slug, &[&sha])),
             );
             root
         }
@@ -560,6 +554,113 @@ mod tools {
                 0
             );
             assert_eq!(w.count("select count(*) from tx"), txs, "no tx was written");
+        })
+    }
+
+    /// A hub-imported task (no project) as an outside agent's records show it: the agent's own note about it, and
+    /// another project's note it may not see.
+    async fn imported_task_with_notes(w: &World) -> (Identity, String, String) {
+        let (ha, hb) = (w.place("pa"), w.place("pb"));
+        let (a, b) = (w.agent("a1", &ha), w.agent("b1", &hb));
+        let task = w
+            .user_write(|tx| {
+                Ok(entity::create(
+                    tx,
+                    EntityNew {
+                        id: "task:rec-aaaa-bbbb".into(),
+                        kind: "task".into(),
+                        project: None,
+                        title: Some("10 settings: the TOML files".into()),
+                        status: Some("in-review".into()),
+                        body: Some("### Task 10: settings\n".into()),
+                        priority: None,
+                        assignee: None,
+                        data: json!({"number": "10"}),
+                        origin: Origin::Imported,
+                        source: Some("records:aaaa".into()),
+                    },
+                )?
+                .id)
+            })
+            .await;
+        let long = format!(
+            "hand-off: {}",
+            "the gate is green, the merge waits. ".repeat(8)
+        );
+        let mine = w
+            .call(
+                &a,
+                "note_add",
+                json!({"about": task, "text": long, "kind": "handoff"}),
+            )
+            .await;
+        assert!(!mine.err, "{}", mine.text);
+        let theirs = w
+            .call(
+                &b,
+                "note_add",
+                json!({"about": task, "text": "B's own note"}),
+            )
+            .await;
+        assert!(!theirs.err, "{}", theirs.text);
+        let id = mine.structured["note"]["id"].as_str().unwrap().to_owned();
+        (a, task, id)
+    }
+
+    /// Pattern D. `task_read get` with `include: notes` on a task of no project (a stub to the agent) lists the notes
+    /// the agent may read, in full, its own among them, and never another project's.
+    #[test]
+    fn a_note_about_a_task_is_in_its_task_read() {
+        saman::block_on_current(async {
+            let w = World::new().await;
+            let (a, task, note) = imported_task_with_notes(&w).await;
+            let o = w
+                .call(
+                    &a,
+                    "task_read",
+                    json!({"op": "get", "id": task, "include": ["notes"]}),
+                )
+                .await;
+            assert!(!o.err, "{}", o.text);
+            let notes = o.structured["task"]["notes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let ids: Vec<&str> = notes.iter().filter_map(|n| n["id"].as_str()).collect();
+            assert_eq!(ids, [note.as_str()], "the agent's note, not B's: {notes:?}");
+            assert_eq!(notes[0]["kind"], "handoff");
+            assert!(
+                notes[0]["body"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.ends_with("the merge waits.") && t.len() > 200),
+                "in full: {:?}",
+                notes[0]["body"]
+            );
+            assert!(o.text.contains(&format!("note {note}")), "{}", o.text);
+        })
+    }
+
+    /// Pattern D. A note is read by its id, in full (`task_read get note:…`), fenced like any other text.
+    #[test]
+    fn a_note_is_readable_in_full_by_id() {
+        saman::block_on_current(async {
+            let w = World::new().await;
+            let (a, task, note) = imported_task_with_notes(&w).await;
+            let o = w
+                .call(&a, "task_read", json!({"op": "get", "id": note}))
+                .await;
+            assert!(!o.err, "{}", o.text);
+            let n = &o.structured["note"];
+            assert_eq!(n["id"], note.as_str());
+            assert_eq!(n["kind"], "handoff");
+            assert_eq!(n["about"], json!([task]));
+            assert!(
+                n["body"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("hand-off: ") && t.len() > 200),
+                "{n:?}"
+            );
+            assert!(is_authored(&n["body"]), "{n:?}");
         })
     }
 
@@ -1045,6 +1146,119 @@ mod tools {
         })
     }
 
+    /// Agent A1 working in HOME, its project registered, a plan `plan:p` there and A1's lane of it (worktree HOME):
+    /// (the agent, the lane's id).
+    async fn agent_with_a_lane(w: &World, home: &Path) -> (Identity, String) {
+        let a = w.agent("a1", home);
+        create(w, &a, "registers the project").await;
+        let p = w.project_n(home);
+        let wt = home.to_string_lossy().into_owned();
+        let lane = w
+            .user_write(move |tx| {
+                entity::create(
+                    tx,
+                    EntityNew {
+                        id: "plan:p".into(),
+                        kind: "plan".into(),
+                        project: Some(p),
+                        title: Some("P".into()),
+                        status: None,
+                        body: None,
+                        priority: None,
+                        assignee: None,
+                        data: json!({}),
+                        origin: Origin::Recorded,
+                        source: None,
+                    },
+                )?;
+                Ok(norn::write::lanes::put(
+                    tx,
+                    norn::write::lanes::LanePut {
+                        plan: "plan:p".into(),
+                        name: "A".into(),
+                        agent: Some("a1".into()),
+                        branch: Some("task/a".into()),
+                        worktree: Some(wt),
+                        base: Some("rel".into()),
+                        ..Default::default()
+                    },
+                )?)
+            })
+            .await;
+        (a, lane)
+    }
+
+    /// [work tracking §5.7] `report_edit` keeps the tool that made the edit and links the reporter's lane to each file
+    /// (`touched`); a word that is no tool is refused.
+    #[test]
+    fn report_edit_records_the_tool_and_touched_links() {
+        saman::block_on_current(async {
+            let w = World::new().await;
+            let h = w.place("pa");
+            let (a, lane) = agent_with_a_lane(&w, &h).await;
+            let r = w
+                .call(
+                    &a,
+                    "report_edit",
+                    json!({"paths": ["src/x.rs", "src/y.rs"], "tool": "script"}),
+                )
+                .await;
+            assert!(!r.err, "{}", r.text);
+            assert_eq!(
+                w.count(
+                    "select count(*) from event where kind = 'edit' and json_extract(data, '$.tool') = 'script'"
+                ),
+                1
+            );
+            let linked = |file: &str| {
+                w.count(&format!(
+                    "select count(*) from link l join entity s on s.n = l.src join entity f on f.n = l.dst \
+                     where l.kind = 'touched' and l.tx_to = {} and s.id = '{lane}' and f.id = '{file}' \
+                     and f.kind = 'file'",
+                    urdr::graph::schema::SENTINEL
+                ))
+            };
+            assert_eq!(linked("file:src/x.rs"), 1);
+            assert_eq!(linked("file:src/y.rs"), 1);
+            let bad = w
+                .call(
+                    &a,
+                    "report_edit",
+                    json!({"paths": ["a.rs"], "tool": "magic"}),
+                )
+                .await;
+            assert!(bad.err, "{}", bad.text);
+        })
+    }
+
+    /// [work tracking §5.7] `who_touched` answers from the reports: the lane that reported the edit and its agent.
+    #[test]
+    fn who_touched_answers_from_reports() {
+        saman::block_on_current(async {
+            let w = World::new().await;
+            let h = w.place("pa");
+            let (a, lane) = agent_with_a_lane(&w, &h).await;
+            let r = w
+                .call(
+                    &a,
+                    "report_edit",
+                    json!({"paths": ["src/x.rs"], "tool": "edit"}),
+                )
+                .await;
+            assert!(!r.err, "{}", r.text);
+            let got = w
+                .call(
+                    &a,
+                    "graph_read",
+                    json!({"op": "who_touched", "path": "src/x.rs"}),
+                )
+                .await;
+            assert_eq!(got.structured["state"], "current", "{}", got.text);
+            assert_eq!(got.structured["touched"][0]["session"], lane.as_str());
+            assert_eq!(got.structured["touched"][0]["agent"], "a1");
+        })
+    }
+
     #[test]
     fn neighbors_and_path_say_truncated_and_hidden() {
         saman::block_on_current(async {
@@ -1285,6 +1499,83 @@ mod tools {
             assert!(!o.err, "{}", o.text);
             assert_eq!(kinds_of(&o), ["plan"]);
             assert_eq!(o.structured["tasks"][0]["id"], plan);
+        })
+    }
+
+    /// A run in PROJECT, written as the hub does (the guard lets `Class::System` only).
+    async fn hub_run(w: &World, id: &str, project: i64) {
+        let id = id.to_owned();
+        w.db.write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+            entity::create(
+                tx,
+                EntityNew {
+                    id,
+                    kind: "run".into(),
+                    project: Some(project),
+                    title: Some("merge gate run".into()),
+                    status: Some("done".into()),
+                    body: None,
+                    priority: None,
+                    assignee: None,
+                    data: json!({}),
+                    origin: Origin::Recorded,
+                    source: None,
+                },
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn find_kind_run_returns_runs() {
+        saman::block_on_current(async {
+            let w = World::new().await;
+            let h = w.place("pa");
+            let a = w.agent("a1", &h);
+            create(&w, &a, "a task").await;
+            hub_run(&w, "run:r1", w.project_n(&h)).await;
+            let o = w
+                .call(&a, "task_read", json!({"op": "find", "kind": "run"}))
+                .await;
+            assert!(!o.err, "{}", o.text);
+            assert_eq!(kinds_of(&o), ["run"]);
+            assert_eq!(o.structured["tasks"][0]["id"], "run:r1");
+            // the words search finds it too, and the default find still shows tasks only
+            let words = w
+                .call(
+                    &a,
+                    "task_read",
+                    json!({"op": "find", "kind": "run", "query": "merge gate"}),
+                )
+                .await;
+            assert_eq!(kinds_of(&words), ["run"]);
+            let tasks = w.call(&a, "task_read", json!({"op": "find"})).await;
+            assert_eq!(kinds_of(&tasks), ["task"]);
+        })
+    }
+
+    #[test]
+    fn find_kind_run_never_shows_another_projects_run() {
+        saman::block_on_current(async {
+            let w = World::new().await;
+            let (ha, hb) = (w.place("pa"), w.place("pb"));
+            let a = w.agent("a1", &ha);
+            let b = w.agent("b1", &hb);
+            create(&w, &a, "a task").await;
+            create(&w, &b, "b task").await;
+            hub_run(&w, "run:in-b", w.project_n(&hb)).await;
+            let o = w
+                .call(&a, "task_read", json!({"op": "find", "kind": "run"}))
+                .await;
+            assert!(!o.err, "{}", o.text);
+            assert!(kinds_of(&o).is_empty(), "{}", o.text);
+            // its own project's agent sees it
+            let own = w
+                .call(&b, "task_read", json!({"op": "find", "kind": "run"}))
+                .await;
+            assert_eq!(own.structured["tasks"][0]["id"], "run:in-b");
         })
     }
 

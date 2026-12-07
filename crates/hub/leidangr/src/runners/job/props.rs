@@ -1,0 +1,536 @@
+//! The store's invariants over random sequences (the queue's review, 2026-11-28): submit, place, accept, verdicts,
+//! lost links, reattach, grace ends, requeues, stops, waits, cards, the clock and restarts (twice, at any point).
+//!
+//! After every step:
+//! 1. a job that ends drops its attempt's maps ([`Effect::Forget`]);
+//! 2. a wait on machines names a machine that may still take the job (else the job has ended);
+//! 3. a wait on machines has a deadline within the wait limit, a card and a wait the jobs ahead bound none; past it the
+//!    job ends; a need that ended
+//!    without passing has ended its consumer;
+//! 4. a stopped job is never ready, held or offered again;
+//! 5. a restart reads back what was written, and a second restart changes nothing;
+//! 6. a job is never placed where one of its artifacts is not;
+//! 7. an end never changes;
+//! 9. a server (the user's, [`Kind::Server`]) only runs here, stops or has ended: a stop takes it from any of its
+//!    phases, and a restart ends it unless its process lives;
+//! 11. a runner's canary ([`Kind::Canary`]) is never held or ready: it enters offered, ends with its verdict, its loss or
+//!     a stop, and a restart ends it from any phase.
+//! 10. a job running or stopping here (not a server) has its room on the store, and one stopping here keeps it, and
+//!     its phase, whatever the clock: it ends at its exit (its verdict) or at a restart that finds it gone.
+//!
+//! 12. a process and an exit are kept only for a job that ran here: [`Event::Launched`] and [`Event::Exited`] are taken
+//!     while an attempt runs here and refused otherwise, and a restart reads them back.
+//!
+//! And at the end of every sequence (8): with the clock past every bound and the jobs ahead ended, every job has
+//! ended or waits only on the user (a card, or the job it needs waits on one).
+
+use super::phase::{Class, Kind, Phase, Requeue, Site, Stop, Why};
+use super::store::Store;
+use super::testkit::*;
+use super::transition::{Effect, Event};
+use forseti::{Verdict, WaitReason};
+use proptest::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The jobs a sequence works on: a command, one that needs it, the build of `k0`, a consumer of `k0`, a server, and a
+/// runner's canary.
+const IDS: [&str; 6] = ["xj0", "xj1", "xb0", "xu0", "xs0", "xc0"];
+
+#[derive(Clone, Debug)]
+enum Op {
+    Submit(usize),
+    Place(usize, u8),
+    Accept(usize),
+    Verdict(usize, bool),
+    Lost(usize, bool),
+    Reattach(usize),
+    GraceEnd(usize),
+    Requeue(usize),
+    Stop(usize),
+    Waits(usize, u8),
+    Card(usize, bool),
+    /// Its process starts here (keyed or not).
+    Launch(usize, bool),
+    /// Its process here exits with a code.
+    Exit(usize, i32),
+    Clock(u64),
+    /// The hub starts again; true: the server's process still lives (adopted).
+    Restart(bool),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    let i = 0..IDS.len();
+    prop_oneof![
+        i.clone().prop_map(Op::Submit),
+        (i.clone(), 0u8..3).prop_map(|(i, s)| Op::Place(i, s)),
+        i.clone().prop_map(Op::Accept),
+        (i.clone(), any::<bool>()).prop_map(|(i, p)| Op::Verdict(i, p)),
+        (i.clone(), any::<bool>()).prop_map(|(i, g)| Op::Lost(i, g)),
+        i.clone().prop_map(Op::Reattach),
+        i.clone().prop_map(Op::GraceEnd),
+        i.clone().prop_map(Op::Requeue),
+        i.clone().prop_map(Op::Stop),
+        (i.clone(), 0u8..4).prop_map(|(i, w)| Op::Waits(i, w)),
+        (i.clone(), any::<bool>()).prop_map(|(i, y)| Op::Card(i, y)),
+        (i.clone(), any::<bool>()).prop_map(|(i, k)| Op::Launch(i, k)),
+        (i, 0i32..3).prop_map(|(i, c)| Op::Exit(i, c)),
+        (0u64..2 * LIMIT_S).prop_map(Op::Clock),
+        any::<bool>().prop_map(Op::Restart),
+    ]
+}
+
+fn site(s: u8) -> Site {
+    match s {
+        0 => Site::Local,
+        1 => Site::Runner("r1".into()),
+        _ => Site::Runner("r2".into()),
+    }
+}
+
+/// The wait W: every machine needs the user, one may still take it, this machine full (the jobs ahead bound it), or a
+/// card.
+fn why(w: u8) -> Why {
+    match w {
+        2 => Why::Machines(vec![
+            refusal(
+                "local",
+                WaitReason::NoRoom {
+                    need_mib: 64,
+                    free_mib: 0,
+                },
+                Class::Transient,
+            ),
+            refusal("r1", WaitReason::Pinned, Class::Never),
+        ]),
+        0 => Why::Machines(vec![
+            refusal(
+                "r1",
+                WaitReason::Benched,
+                Class::NeedsUser("ratatoskr runner unbench r1".into()),
+            ),
+            refusal("local", WaitReason::Pinned, Class::Never),
+        ]),
+        1 => Why::Machines(vec![
+            refusal(
+                "r1",
+                WaitReason::DesktopUnreachable { since: 0 },
+                Class::Transient,
+            ),
+            refusal("local", WaitReason::Pinned, Class::Never),
+        ]),
+        _ => Why::Card(WaitReason::NotAllowed("drgnx jobs allow p image x".into())),
+    }
+}
+
+fn snapshot(s: &Store) -> Vec<super::phase::Job> {
+    s.jobs()
+}
+
+struct Run {
+    store: Store,
+    dir: tempfile::TempDir,
+    now: u64,
+    ends: BTreeMap<String, super::phase::End>,
+    stopped: BTreeSet<String>,
+    /// The jobs seen with an attempt running here (invariant 12).
+    ran_here: BTreeSet<String>,
+}
+
+/// A process of job IDS[I], keyed or not.
+fn proc_of(i: usize, keyed: bool) -> super::phase::Proc {
+    super::phase::Proc {
+        pid: 100 + i as i32,
+        start_time: 7,
+        unit: None,
+        relay: None,
+        keyed,
+        entity: None,
+        at: 100.0,
+    }
+}
+
+impl Run {
+    /// EV to job ID: an event its phase can't take changes nothing.
+    fn apply(&mut self, id: &str, ev: Event) {
+        let before = snapshot(&self.store);
+        let was = self.store.get(id).map(|j| (j.phase.clone(), j.attempt));
+        match self.store.apply(id, ev.clone(), &ctx(self.now)) {
+            Err(_) => assert_eq!(
+                snapshot(&self.store),
+                before,
+                "a refused {ev:?} changed nothing"
+            ),
+            Ok(fx) => {
+                if let Some((p, attempt)) = &was
+                    && p.ended().is_none()
+                    && *attempt > 0
+                    && self
+                        .store
+                        .get(id)
+                        .is_some_and(|j| j.phase.ended().is_some())
+                {
+                    assert!(
+                        fx.contains(&(id.to_string(), Effect::Forget { attempt: *attempt })),
+                        "invariant 1: {id}'s end forgets its attempt: {fx:?}"
+                    );
+                }
+                if matches!(ev, Event::Stop(_)) && was.is_some_and(|(p, _)| p.ended().is_none()) {
+                    self.stopped.insert(id.to_string());
+                    let after = self.store.get(id).map(|j| (j.kind, j.phase));
+                    if let Some((Kind::Server, p)) = after {
+                        assert!(
+                            matches!(
+                                p,
+                                Phase::Stopping {
+                                    site: Site::Local,
+                                    ..
+                                } | Phase::Ended(_)
+                            ),
+                            "invariant 9: a stopped server stops: {p:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, op: &Op) {
+        match op {
+            Op::Submit(i) => {
+                let id = IDS[*i];
+                if self.store.get(id).is_some() {
+                    return;
+                }
+                if *i == 4 {
+                    let r = self.store.serve(job(id, &[]), &ctx(self.now));
+                    assert!(r.is_ok(), "a server enters at once: {r:?}");
+                    return;
+                }
+                if *i == 5 {
+                    let r = self.store.canary(job(id, &[]), "r1", &ctx(self.now));
+                    assert!(r.is_ok(), "a canary enters offered at once: {r:?}");
+                    return;
+                }
+                let j = match *i {
+                    1 => job(id, &["xj0"]),
+                    2 => {
+                        let (b, row) = build(id, "k0");
+                        self.store.put_artifact(&row).unwrap();
+                        b
+                    }
+                    3 => consumer(id, &["k0"]),
+                    _ => job(id, &[]),
+                };
+                let need_held = j.spec.needs.iter().all(|n| self.store.get(&n.0).is_some());
+                let r = self.store.submit(j, &ctx(self.now));
+                assert_eq!(
+                    r.is_ok(),
+                    need_held,
+                    "a need the store doesn't hold is refused: {r:?}"
+                );
+            }
+            Op::Place(i, s) => {
+                let id = IDS[*i];
+                let site = site(*s);
+                let Some(j) = self.store.get(id) else {
+                    return;
+                };
+                let off = self
+                    .store
+                    .hosts_of(&j)
+                    .is_some_and(|hosts| !hosts.contains(site.name()));
+                let before = snapshot(&self.store);
+                let r = self
+                    .store
+                    .apply(id, placed(site, j.attempt + 1, self.now), &ctx(self.now));
+                if off {
+                    assert!(r.is_err(), "invariant 6: {id} placed off its artifacts");
+                    assert_eq!(snapshot(&self.store), before);
+                }
+            }
+            Op::Accept(i) => self.apply(IDS[*i], Event::Accepted),
+            Op::Verdict(i, pass) => {
+                let v = if *pass { Verdict::Pass } else { Verdict::Red };
+                self.apply(IDS[*i], Event::Verdict(v));
+            }
+            Op::Lost(i, grace) => {
+                let until = grace.then_some(self.now + 600);
+                self.apply(IDS[*i], Event::LinkLost { grace_until: until });
+            }
+            Op::Reattach(i) => self.apply(IDS[*i], Event::Reattached),
+            Op::GraceEnd(i) => self.apply(IDS[*i], Event::GraceEnded),
+            Op::Requeue(i) => self.apply(IDS[*i], Event::Requeued(Requeue::RunnerLost)),
+            Op::Stop(i) => {
+                let stop = Stop {
+                    by: "you".into(),
+                    at: self.now,
+                };
+                self.apply(IDS[*i], Event::Stop(stop));
+            }
+            Op::Waits(i, w) => self.apply(IDS[*i], Event::Waits(why(*w))),
+            Op::Card(i, y) => self.apply(IDS[*i], Event::CardAnswered(*y)),
+            Op::Launch(i, keyed) => {
+                let id = IDS[*i];
+                let p = proc_of(*i, *keyed);
+                let was = self.store.get(id);
+                self.apply(id, Event::Launched(p.clone()));
+                if let Some(was) = was {
+                    let now = self.store.get(id).unwrap();
+                    assert_eq!(
+                        (now.proc.as_ref(), &now.phase),
+                        if was.phase.here() {
+                            (Some(&p), &was.phase)
+                        } else {
+                            (was.proc.as_ref(), &was.phase)
+                        },
+                        "invariant 12: a process is kept for an attempt running here, and for no other"
+                    );
+                }
+            }
+            Op::Exit(i, code) => self.apply(IDS[*i], Event::Exited(Some(*code))),
+            Op::Clock(dt) => {
+                self.now += dt;
+                for id in IDS {
+                    let Some(was) = self.store.get(id) else {
+                        continue;
+                    };
+                    self.apply(id, Event::Clock);
+                    if matches!(
+                        was.phase,
+                        Phase::Stopping {
+                            site: Site::Local,
+                            ..
+                        }
+                    ) {
+                        assert_eq!(
+                            self.store.get(id).map(|j| j.phase),
+                            Some(was.phase),
+                            "invariant 10: {id} stopping here holds its room until its exit, whatever the clock"
+                        );
+                    }
+                }
+            }
+            Op::Restart(lives) => {
+                let before = snapshot(&self.store);
+                let mut back = reload(self.dir.path());
+                assert_eq!(
+                    snapshot(&back),
+                    before,
+                    "invariant 5: a restart reads back what was written"
+                );
+                let alive = |id: &str| *lives && id == "xs0";
+                back.restart(&alive, &ctx(self.now)).unwrap();
+                let once = snapshot(&back);
+                if let Some(c) = back.get("xc0") {
+                    assert!(
+                        c.phase.ended().is_some(),
+                        "invariant 11: a restart ends a canary, whatever its phase: {:?}",
+                        c.phase
+                    );
+                }
+                if let Some(s) = back.get("xs0")
+                    && before
+                        .iter()
+                        .any(|b| b.id == "xs0" && matches!(b.phase, Phase::Running { .. }))
+                {
+                    assert_eq!(
+                        matches!(s.phase, Phase::Running { .. }),
+                        *lives,
+                        "invariant 9: a restart keeps a server only while its process lives: {:?}",
+                        s.phase
+                    );
+                }
+                let mut again = reload(self.dir.path());
+                again.restart(&alive, &ctx(self.now)).unwrap();
+                assert_eq!(
+                    snapshot(&again),
+                    once,
+                    "invariant 5: a second restart changes nothing"
+                );
+                self.store = again;
+            }
+        }
+    }
+
+    fn check(&mut self) {
+        for j in self.store.jobs() {
+            if j.phase.here() {
+                self.ran_here.insert(j.id.clone());
+            }
+            assert!(
+                (j.proc.is_none() && j.exit.is_none()) || self.ran_here.contains(&j.id),
+                "invariant 12: {} has a process or an exit but never ran here: {:?}",
+                j.id,
+                j.phase
+            );
+            if j.phase.here() && j.kind != Kind::Server {
+                assert!(
+                    j.room.is_some(),
+                    "invariant 10: {} runs here with no room on the store: {:?}",
+                    j.id,
+                    j.phase
+                );
+            }
+            if j.kind == Kind::Canary {
+                assert!(
+                    !matches!(j.phase, Phase::Held(_) | Phase::Ready { .. }),
+                    "invariant 11: canary {} is never in the queue: {:?}",
+                    j.id,
+                    j.phase
+                );
+            }
+            if j.kind == Kind::Server {
+                assert!(
+                    matches!(
+                        j.phase,
+                        Phase::Running {
+                            site: Site::Local,
+                            ..
+                        } | Phase::Stopping {
+                            site: Site::Local,
+                            ..
+                        } | Phase::Ended(_)
+                    ),
+                    "invariant 9: server {} is {:?}",
+                    j.id,
+                    j.phase
+                );
+            }
+            match &j.phase {
+                Phase::Ready {
+                    why: w @ Why::Machines(each),
+                    since,
+                    deadline,
+                } => {
+                    assert!(
+                        each.iter().any(|r| r.class == Class::Transient),
+                        "invariant 2: {} waits only on the user: {each:?}",
+                        j.id
+                    );
+                    if w.bounded_by_others() {
+                        assert_eq!(
+                            *deadline, None,
+                            "invariant 3: a wait the jobs ahead bound has no deadline"
+                        );
+                    } else {
+                        let d = deadline.expect("invariant 3: a wait on machines has a deadline");
+                        assert!(d <= since + LIMIT_S, "invariant 3: {d} within the limit");
+                        assert!(
+                            self.now <= d,
+                            "invariant 3: {} waits past its deadline",
+                            j.id
+                        );
+                    }
+                }
+                Phase::Ready {
+                    why: Why::Card(_),
+                    deadline,
+                    ..
+                } => assert_eq!(*deadline, None, "invariant 3: a card has no deadline"),
+                _ => {}
+            }
+            for n in &j.spec.needs {
+                let failed = self
+                    .store
+                    .get(&n.0)
+                    .and_then(|need| need.phase.ended().cloned())
+                    .is_some_and(|e| !matches!(e.verdict, Verdict::Pass | Verdict::Cached(_)));
+                if failed {
+                    assert!(
+                        j.phase.ended().is_some(),
+                        "invariant 3: {}'s need {} failed",
+                        j.id,
+                        n.0
+                    );
+                }
+            }
+            if self.stopped.contains(&j.id) {
+                assert!(
+                    !matches!(
+                        j.phase,
+                        Phase::Ready { .. } | Phase::Held(_) | Phase::Offered { .. }
+                    ),
+                    "invariant 4: stopped {} is {:?}",
+                    j.id,
+                    j.phase
+                );
+            }
+            if let Some(e) = j.phase.ended() {
+                let first = self.ends.entry(j.id.clone()).or_insert_with(|| e.clone());
+                assert_eq!(first, e, "invariant 7: {}'s end never changes", j.id);
+            } else {
+                assert!(
+                    !self.ends.contains_key(&j.id),
+                    "invariant 7: {} ended, then came back",
+                    j.id
+                );
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    // [D] property (temp runtime.db per case): the store's seven invariants hold after every step
+    #[test]
+    fn the_stores_invariants_hold_over_any_sequence(ops in proptest::collection::vec(op(), 1..40)) {
+        let t = tempfile::tempdir().unwrap();
+        let mut run = Run {
+            store: store(t.path()),
+            dir: t,
+            now: 100,
+            ends: BTreeMap::new(),
+            stopped: BTreeSet::new(),
+            ran_here: BTreeSet::new(),
+        };
+        for op in &ops {
+            run.step(op);
+            run.check();
+        }
+        run.settle();
+    }
+}
+
+impl Run {
+    /// Invariant 8 (everything reaches an end, or waits only on the user): the clock past every bound, the jobs ahead
+    /// end (each attempt's verdict comes), so a wait they bound meets only the machines that may never take it, and
+    /// its deadline ends it; a card waits for the user, without a deadline.
+    fn settle(&mut self) {
+        for _ in 0..IDS.len() + 1 {
+            for j in self.store.live_all() {
+                match &j.phase {
+                    Phase::Offered { .. }
+                    | Phase::Running { .. }
+                    | Phase::Detached { .. }
+                    | Phase::Stopping { .. } => self.apply(&j.id, Event::Verdict(Verdict::Pass)),
+                    Phase::Ready {
+                        why: Why::Card(_), ..
+                    } => {}
+                    Phase::Ready { .. } => self.apply(&j.id, Event::Waits(why(1))),
+                    Phase::Held(_) | Phase::Ended(_) => {}
+                }
+            }
+            self.step(&Op::Clock(2 * LIMIT_S + 1));
+            self.check();
+        }
+        let live: BTreeSet<String> = self.store.live_all().into_iter().map(|j| j.id).collect();
+        for j in self.store.live_all() {
+            let on_the_user = match &j.phase {
+                Phase::Ready {
+                    why: Why::Card(_),
+                    deadline,
+                    ..
+                } => deadline.is_none(),
+                // held for a job that waits on the user's card
+                Phase::Held(super::phase::Held::Needs(ids)) => ids.iter().all(|n| live.contains(n)),
+                _ => false,
+            };
+            assert!(
+                on_the_user,
+                "invariant 8: {} never ends: {:?}",
+                j.id, j.phase
+            );
+        }
+    }
+}

@@ -310,9 +310,14 @@ struct Node {
     parent: Option<String>,
 }
 
-const NODE_SELECT: &str = "select id, kind, title, path, status, parent from node";
+/// The select of a node row, as literal text, so a statement is `concat!`ed at compile time.
+macro_rules! node_select {
+    () => {
+        "select id, kind, title, path, status, parent from node"
+    };
+}
 
-/// The row closure for [`NODE_SELECT`] (a macro: `urdr` does not export SQLite's row type).
+/// The row closure for `node_select!` (a macro: `urdr` does not export SQLite's row type).
 macro_rules! node_row {
     () => {
         |r| {
@@ -330,15 +335,16 @@ macro_rules! node_row {
 
 /// Node ID, or `None` (`drgnx-work-node`).
 fn node(tx: &Tx, id: &str) -> Result<Option<Node>, CoordError> {
-    opt(tx.query_row(&format!("{NODE_SELECT} where id = ?1"), [id], node_row!()))
+    opt(tx.query_row(concat!(node_select!(), " where id = ?1"), [id], node_row!()))
 }
 
 /// The tree children of ID (`drgnx-work-children`): the nodes whose parent it is, then those with a `derives` or
 /// `implements` edge into it.  The Lisp sorts the second part; the counts do not depend on the order.
 fn children(tx: &Tx, id: &str) -> Result<Vec<Node>, CoordError> {
     let mut out: Vec<Node> = {
-        let mut st = tx.prepare(&format!(
-            "{NODE_SELECT} where parent = ?1 order by ord, line, title"
+        let mut st = tx.prepare(concat!(
+            node_select!(),
+            " where parent = ?1 order by ord, line, title"
         ))?;
         let rows = st.query_map([id], node_row!())?;
         rows.collect::<Result<_, _>>()?
@@ -370,14 +376,63 @@ type Pair = (usize, usize);
 struct WorkRow {
     id: String,
     title: Option<String>,
+    /// The plan's view file.
     path: Option<String>,
+    /// The plan's own status (from its tasks').
     status: Option<String>,
-    tasks: Pair,
+    counts: Counts,
     steps: Pair,
+    /// Its tasks' estimates, in days (left out when no task has one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    estimate_days: Option<f64>,
+    /// The days its tasks took so far: lanes working on them and their runs (left out when none).
+    #[serde(skip_serializing_if = "is_zero")]
+    actual_days: f64,
+    /// The days its open tasks' estimates come to, calibrated by its done ones (left out with no estimate).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forecast_days: Option<f64>,
+    /// The longest chain of its open tasks through `blocks` by forecast, first blocker first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    critical_path: Vec<String>,
 }
 
-/// `drgnx-work-counts` of PLAN, as the row's `tasks` and `steps`.
-fn counts(tx: &Tx, plan: &str) -> Result<(Pair, Pair), CoordError> {
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// A plan's tasks by status.  `done` counts every closed task (done, accepted, dropped, superseded: nothing left to
+/// do); `waiting` also those that need input and the parked ones; `all` is every task.
+#[derive(Serialize, Default, Debug, PartialEq, Eq)]
+struct Counts {
+    done: usize,
+    in_review: usize,
+    blocked: usize,
+    waiting: usize,
+    running: usize,
+    open: usize,
+    all: usize,
+}
+
+impl Counts {
+    fn of<'a>(statuses: impl Iterator<Item = Option<&'a str>>) -> Counts {
+        let mut c = Counts::default();
+        for s in statuses {
+            c.all += 1;
+            match s.unwrap_or("open") {
+                "done" | "accepted" | "dropped" | "superseded" => c.done += 1,
+                "in-review" => c.in_review += 1,
+                "blocked" => c.blocked += 1,
+                "waiting" | "needs-input" | "parked" => c.waiting += 1,
+                "running" => c.running += 1,
+                _ => c.open += 1,
+            }
+        }
+        c
+    }
+}
+
+/// `drgnx-work-counts` of PLAN: its tasks by status, and its steps as `[done, all]`.
+fn counts(tx: &Tx, plan: &str) -> Result<(Counts, Pair), CoordError> {
     let kids = children(tx, plan)?;
     let is = |n: &Node, kind: &str| n.kind.as_deref() == Some(kind);
     let is_done = |n: &Node| n.status.as_deref() == Some("done");
@@ -395,7 +450,10 @@ fn counts(tx: &Tx, plan: &str) -> Result<(Pair, Pair), CoordError> {
     let steps = done_of(task_kids.iter().filter(|n| is(n, "step")), |n| {
         is_done(n) || n.parent.as_deref().is_some_and(|p| done_tasks.contains(&p))
     });
-    Ok((done_of(task_nodes.iter().copied(), is_done), steps))
+    Ok((
+        Counts::of(task_nodes.iter().map(|n| n.status.as_deref())),
+        steps,
+    ))
 }
 
 /// The most plans a page of `work_status` holds.
@@ -420,10 +478,11 @@ fn status_rows(
     a: &WorkStatusArgs,
     offset: usize,
     limit: usize,
+    now: f64,
 ) -> Result<(Vec<WorkRow>, Option<String>), CoordError> {
     let mut plans: Vec<Node> = {
         // `node` is a view (no rowid): plans with the same path (or none) keep id order
-        let mut st = tx.prepare(&format!("{NODE_SELECT} where kind = 'plan' order by id"))?;
+        let mut st = tx.prepare(concat!(node_select!(), " where kind = 'plan' order by id"))?;
         let rows = st.query_map([], node_row!())?;
         rows.collect::<Result<_, _>>()?
     };
@@ -449,14 +508,24 @@ fn status_rows(
     let more = plans.len() > offset + limit;
     let mut rows = Vec::new();
     for p in plans.into_iter().skip(offset).take(limit) {
-        let (tasks, steps) = counts(tx, &p.id)?;
+        let (counts, steps) = counts(tx, &p.id)?;
+        let tasks: Vec<(String, Option<String>)> = children(tx, &p.id)?
+            .into_iter()
+            .filter(|n| n.kind.as_deref() == Some("task"))
+            .map(|n| (n.id, n.status))
+            .collect();
+        let a = crate::read::actuals::of_plan(tx, &tasks, now)?;
         rows.push(WorkRow {
             id: p.id,
             title: p.title,
             path: p.path,
             status: p.status,
-            tasks,
+            counts,
             steps,
+            estimate_days: a.estimate_days,
+            actual_days: a.actual_days,
+            forecast_days: a.forecast_days,
+            critical_path: a.critical_path,
         });
     }
     Ok((rows, more.then(|| format!("o:{}", offset + limit))))
@@ -467,7 +536,7 @@ struct WorkStatus;
 impl CoordTool for WorkStatus {
     type Args = WorkStatusArgs;
     const NAME: &'static str = "work_status";
-    const DESCRIPTION: &'static str = "The work tracker's plans, paged: id, title, path, status and tasks and steps as [done, all]; default the plans not done (status: a word or all; limit, cursor, path_prefix)";
+    const DESCRIPTION: &'static str = "The work tracker's plans, paged: id, title, path, status, counts (tasks by status) and steps as [done, all]; default the plans not done (status: a word or all; limit, cursor, path_prefix)";
 
     fn run<'a>(
         &'a self,
@@ -481,9 +550,10 @@ impl CoordTool for WorkStatus {
                 return Err(format!("limit takes 1 to {WORK_PAGE_MAX}, not {limit}"));
             }
             let offset = super::tracker::offset_of(&args.cursor)?;
+            let now = coord.now();
             let (rows, next) = coord
                 .db()
-                .read(move |tx| status_rows(tx, &args, offset, limit as usize))
+                .read(move |tx| status_rows(tx, &args, offset, limit as usize, now))
                 .await
                 .map_err(err)?;
             let mut out = serde_json::json!({ "plans": rows });

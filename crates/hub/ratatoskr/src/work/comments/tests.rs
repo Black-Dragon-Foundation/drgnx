@@ -1,6 +1,11 @@
 use super::*;
 use crate::agents::queue::{Origin as QOrigin, Queue};
 use crate::agents::session::turn_core::{QueueEdit, TurnCore, TurnEffect, TurnEvent};
+use norn::store::CoordDb;
+use norn::write::work as w;
+use runstav::methods::comments::Anchor;
+use serde_json::json;
+use std::path::PathBuf;
 use urdr::graph::entity::{self, EntityNew, Origin};
 
 const SPEC: &str = "# Comments\n\n## Anchors\n\nComments are stored as record links and every one reaches the agent as a steer.\n\nA second paragraph about something else entirely, with its own words.\n";
@@ -15,7 +20,7 @@ struct Fix {
 async fn fix() -> Fix {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("s.md");
-    crate::fsio::write(&file, SPEC).unwrap();
+    eitri::fs::write(&file, SPEC).unwrap();
     let db = CoordDb::spawn(dir.path().join("work.db"));
     let f = file.to_string_lossy().into_owned();
     db.write(hub_meta("test"), move |tx| {
@@ -141,7 +146,7 @@ fn a_comment_survives_its_paragraph_being_rewritten() {
             "Comments are stored as record links and every one reaches the agent as a steer.",
             "Comments are stored as record links; each one reaches the writing agent as a steer.",
         );
-        crate::fsio::write(&f.file, &rewritten).unwrap();
+        eitri::fs::write(&f.file, &rewritten).unwrap();
         assert_eq!(reanchor(&f.db, &f.file).await.unwrap(), 1);
         let t = &threads(&f.db, "spec:s").await.unwrap()[0];
         assert_eq!(t.anchor.state, "moved");
@@ -174,7 +179,7 @@ fn a_comment_survives_its_paragraph_being_deleted() {
             "Comments are stored as record links and every one reaches the agent as a steer.\n\n",
             "",
         );
-        crate::fsio::write(&f.file, deleted).unwrap();
+        eitri::fs::write(&f.file, deleted).unwrap();
         assert_eq!(reanchor(&f.db, &f.file).await.unwrap(), 1);
         let ts = threads(&f.db, "spec:s").await.unwrap();
         assert_eq!(ts.len(), 1, "never dropped");
@@ -182,7 +187,7 @@ fn a_comment_survives_its_paragraph_being_deleted() {
         assert_eq!((&ts[0].anchor.quote, &ts[0].anchor.key), (&a.quote, &a.key));
         assert_eq!(ts[0].root.text, "drop this?");
         // the paragraph comes back: the thread is here again
-        crate::fsio::write(&f.file, SPEC).unwrap();
+        eitri::fs::write(&f.file, SPEC).unwrap();
         reanchor(&f.db, &f.file).await.unwrap();
         assert_eq!(
             threads(&f.db, "spec:s").await.unwrap()[0].anchor.state,
@@ -217,9 +222,9 @@ fn comments_never_cancel_a_turn() {
     q.push("then the plan".into(), QOrigin::User, false);
     let mut c = TurnCore::new();
     c.resume(q, false, None);
-    c.ready(false);
+    c.ready();
     let turn = c
-        .next()
+        .start_next()
         .into_iter()
         .find_map(|e| match e {
             TurnEffect::StartTurn { turn, .. } => Some(turn),

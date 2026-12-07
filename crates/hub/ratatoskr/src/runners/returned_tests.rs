@@ -1,0 +1,100 @@
+//! A runner's returned changes as the hub's edit history records them (`leidangr::runners::returned`'s other rows are
+//! in that crate: they need no history).
+
+use super::returned::{Back, Writes, take_back};
+use forseti::RunnerTrust;
+use sleipnir::proto::{JobRef, Nonce};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A job folder, the user's tree (README and src/a.rs) and the runner's copy changed as CHANGE did, its returned
+/// patch (sleipnir's own) in the folder.
+fn returned(change: impl Fn(&Path)) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let t = tempfile::tempdir().unwrap();
+    let (tree, base, copy, job) = (
+        t.path().join("tree"),
+        t.path().join("base"),
+        t.path().join("copy"),
+        t.path().join("job"),
+    );
+    for d in [&tree, &base, &copy] {
+        fs::create_dir_all(d.join("src")).unwrap();
+        eitri::fs::write(d.join("README"), "one\n").unwrap();
+        eitri::fs::write(d.join("src/a.rs"), "fn a() {}\n").unwrap();
+    }
+    fs::create_dir(&job).unwrap();
+    change(&copy);
+    let c = sleipnir::sync::returned::changes(&base, &copy, &["**".to_string()]).unwrap();
+    eitri::fs::write(super::queue::returned_file(&job, "patch", ""), c.patch).unwrap();
+    (t, tree, job)
+}
+
+fn back(tree: &Path) -> Back {
+    Back {
+        writes: vec!["**".into()],
+        worktree: Some(tree.to_path_buf()),
+        from: JobRef {
+            job: "xj".into(),
+            attempt: 1,
+            nonce: Nonce([1; 16]),
+        },
+        runner: "desk".into(),
+        trust: RunnerTrust::Mine,
+    }
+}
+
+/// [D]22b: an applied patch is one version of the project's history, the starting session's, with every file it
+/// wrote, recorded before the files change.
+#[test]
+fn an_applied_patch_is_one_history_version() {
+    saman::block_on_current(async move {
+        let (t, tree, job) = returned(|c| {
+            eitri::fs::write(c.join("README"), "one\ntwo\n").unwrap();
+            eitri::fs::write(c.join("src/b.rs"), "fn b() {}\n").unwrap();
+        });
+        let git = |args: &[&str]| {
+            let ok = crate::proc::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&tree)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        let hubs = crate::history::wire::Hubs::default();
+        let state = t.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let made = std::cell::RefCell::new(Vec::new());
+        let record = |at: &Path, w: &Writes| {
+            let (hub, tree) = hubs.of_tree(&state, at).map_err(|e| e.message)?;
+            let v = hub
+                .on_returned_writes(&tree, w, Some("s1"), "desk", 10.0)
+                .map_err(|e| e.to_string())?;
+            made.borrow_mut().extend(v);
+            Ok(())
+        };
+        let lines = take_back(&job, &back(&tree), false, &record);
+        assert_eq!(lines, vec!["runner desk's changes were applied to 2 files"]);
+        let made = made.into_inner();
+        let mut paths: Vec<&str> = made.iter().map(|v| v.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(paths, ["README", "src/b.rs"]);
+        assert!(
+            made.iter().all(|v| v.op == made[0].op),
+            "one version: {made:?}"
+        );
+    })
+}

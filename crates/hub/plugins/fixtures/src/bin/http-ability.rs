@@ -87,7 +87,15 @@ fn kv(args: &str) -> Result<String, String> {
 fn chatter(args: &str) -> Result<String, String> {
     let n = |k: &str| arg(args, k).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     host::log(Level::Info, &"l".repeat(n("log_bytes")));
-    print!("{}", "o".repeat(n("stdout_bytes")));
+    // the fixture's point is a flood on the guest's stdout: written to WASI's stream itself, a chunk at a time (a
+    // stream takes at most 4096 bytes in one blocking write)
+    let out = wasip2::cli::stdout::get_stdout();
+    let flood = "o".repeat(n("stdout_bytes"));
+    for chunk in flood.as_bytes().chunks(4096) {
+        if out.blocking_write_and_flush(chunk).is_err() {
+            return Err("the stdout stream closed".to_string());
+        }
+    }
     Ok("{}".to_string())
 }
 
@@ -97,14 +105,14 @@ impl ability::Guest for C {
             "fetch" => fetch(&args_json),
             "kv" => kv(&args_json),
             "chatter" => chatter(&args_json),
-            other => plugin_fixtures::no_ability(other),
+            other => Err(plugin_fixtures::no_ability(other)),
         }
     }
 }
 
 impl hook::Guest for C {
     fn run(_point: Point, _input_json: String) -> Result<Verdict, String> {
-        plugin_fixtures::no_hook()
+        Ok(plugin_fixtures::no_hook())
     }
 }
 

@@ -1,0 +1,492 @@
+//! A runner's link session (docs/develop/hub.md, "Runners: attempts"): the protocol over a runner's [`Channels`].
+//!
+//! [`Session`] reads frames from the control channel and writes the hub's, pings every 10 s (each `pong` reads the
+//! runner's clock NTP-style: [`super::health::skew_of`]), and calls the link lost
+//! after 45 s without a frame or at an EOF without `bye`. A `log` frame is appended to the attempt's log at the hub's
+//! offset ([`append_at`]), and only for an attempt [`Route`] accepts (placed on that runner, with its nonce); every
+//! other frame goes to the hub as a [`LinkEvent`].
+
+use super::transport::{Channels, Reader, Writer};
+use sleipnir::proto::{Frame, FrameReader, FrameWriter, JobRef, MAX_CHUNK, MAX_LINE};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+use zeroize::Zeroize;
+
+/// A `ping` this often, each way.
+pub const PING_EVERY: Duration = Duration::from_secs(10);
+/// The link is lost after this long without a frame.
+pub const LOST_AFTER: Duration = Duration::from_secs(45);
+
+/// Where a runner's log frames go: the log file of an attempt the hub placed on that runner with that nonce, or
+/// `None` (the frame is ignored with a notice).
+pub trait Route: Send + Sync {
+    fn log_path(&self, runner: &str, r: &JobRef) -> Option<PathBuf>;
+
+    /// Writes BYTES, which start at OFFSET of the runner's log of R, into the hub's copy: the copy's end after it, in
+    /// the runner's offsets; `None` when the frame is ignored. The queue's own redacts a keyed job's log first.
+    fn write_log(
+        &self,
+        runner: &str,
+        r: &JobRef,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Option<std::io::Result<u64>> {
+        let path = self.log_path(runner, r)?;
+        Some(append_at(&path, offset, bytes))
+    }
+}
+
+/// What a session tells the hub.
+#[derive(Debug)]
+pub enum LinkEvent {
+    /// A frame from the runner (not `log`, `ping` or `pong`, which the session handles).
+    Frame { runner: String, frame: Frame },
+    /// R's log, as the hub holds it, now ends at UPTO.
+    Logged {
+        runner: String,
+        r: JobRef,
+        upto: u64,
+    },
+    /// The runner's clock against the hub's, read from its `pong` to the hub's `ping`: the health check's clock reading.
+    Clock {
+        runner: String,
+        skew: super::health::Skew,
+    },
+    /// The link is lost (no frame for 45 s, an EOF without `bye`, a channel error): never a job's result.
+    Lost { runner: String, why: String },
+    /// The runner said `bye`.
+    Bye { runner: String },
+}
+
+/// One runner's link. Dropping it ends the session (the channels close; the runner's attempts run on).
+#[derive(Clone)]
+pub struct Session(Arc<Shared>);
+
+struct Shared {
+    runner: String,
+    out: mpsc::UnboundedSender<Frame>,
+    tasks: std::sync::Mutex<Vec<crate::clock::Spawned<()>>>,
+}
+
+impl Shared {
+    fn tasks(&self) -> std::sync::MutexGuard<'_, Vec<crate::clock::Spawned<()>>> {
+        saman::lock(&self.tasks)
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        for t in self.tasks().iter() {
+            t.abort();
+        }
+    }
+}
+
+impl Session {
+    /// Starts the session on CHANNELS for RUNNER: its events go to EVENTS, its log frames through ROUTE. The bulk
+    /// channels are held for the session's life (sync uses them).
+    pub fn start(
+        runner: &str,
+        channels: Channels,
+        route: Arc<dyn Route>,
+        events: mpsc::UnboundedSender<LinkEvent>,
+    ) -> Session {
+        let Channels {
+            control,
+            bulk_in,
+            bulk_out,
+        } = channels;
+        let (out, queued) = mpsc::unbounded_channel();
+        let (tx, rx, err, hold) = control.split();
+        // the control session's hold lives with the writer: dropping it would end the session under the link
+        let writer = crate::clock::spawn(
+            "runners:link-write",
+            write_loop(tx, queued, (bulk_in, bulk_out, hold)),
+        );
+        let reader = crate::clock::spawn(
+            "runners:link-read",
+            read_loop(runner.to_string(), rx, route, events, out.clone()),
+        );
+        let mut tasks = vec![writer, reader];
+        // the runner's standard error is read for as long as the link lives: a pipe nobody reads is closed when it is
+        // dropped, and a runner that then writes to it (its log lines) ends
+        if let Some(mut err) = err {
+            tasks.push(crate::clock::spawn("runners:link-err", async move {
+                annall::done(
+                    tokio::io::copy(&mut err, &mut tokio::io::sink()).await,
+                    "tokio::io::copy",
+                );
+            }));
+        }
+        Session(Arc::new(Shared {
+            runner: runner.into(),
+            out,
+            tasks: std::sync::Mutex::new(tasks),
+        }))
+    }
+
+    pub fn runner(&self) -> &str {
+        &self.0.runner
+    }
+
+    /// Whether the link has ended (lost, or closed): nothing more will arrive on it.
+    pub fn ended(&self) -> bool {
+        self.0.tasks().get(1).is_none_or(|t| t.is_finished())
+    }
+
+    /// Queues F for the runner; false once the link has ended.
+    pub fn send(&self, f: Frame) -> bool {
+        let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
+        !ended && self.0.out.send(f).is_ok()
+    }
+
+    /// Ends the session now and returns once its tasks are gone, so the channels they held (and a transport's
+    /// sessions with them) are free for a new link. Every copy of the session is ended; one that is ended is left as
+    /// it is.
+    pub async fn close(&self) {
+        let tasks = std::mem::take(&mut *self.0.tasks());
+        // `stop`, not `abort`: an aborted task's future is dropped later, and the next dial was refused meanwhile
+        for t in &tasks {
+            annall::done(t.stop().await, "link");
+        }
+    }
+}
+
+/// The hub's time of day in milliseconds since the epoch.
+fn wall_ms() -> u64 {
+    crate::clock::wall()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Writes the queued frames, and a `ping` every [`PING_EVERY`], until the queue or the channel ends.
+async fn write_loop(
+    mut tx: Writer,
+    mut queued: mpsc::UnboundedReceiver<Frame>,
+    _held: (
+        super::transport::Channel,
+        super::transport::Channel,
+        super::transport::Hold,
+    ),
+) {
+    let mut ping = crate::clock::interval(PING_EVERY);
+    loop {
+        let f = tokio::select! {
+            f = queued.recv() => match f {
+                Some(f) => f,
+                None => break,
+            },
+            _ = ping.tick() => Frame::Ping { at: crate::clock::wall_secs() as u64, ms: wall_ms() },
+        };
+        let mut w = FrameWriter::new(Vec::new());
+        if let Err(e) = w.write(&f) {
+            tracing::warn!("runners: a frame not written: {e}");
+            continue;
+        }
+        let mut bytes = w.into_inner();
+        let sent = async {
+            tx.write_all(&bytes).await?;
+            tx.flush().await
+        }
+        .await;
+        if matches!(f, Frame::Key(_)) {
+            bytes.zeroize();
+        }
+        if sent.is_err() || matches!(f, Frame::Bye { .. }) {
+            break;
+        }
+    }
+    annall::done(tx.shutdown().await, "link");
+}
+
+/// Reads frames until the channel ends: pings answered, logs appended, the rest passed on; the link lost after
+/// [`LOST_AFTER`] without a frame or at an end without `bye`.
+async fn read_loop(
+    runner: String,
+    rx: Reader,
+    route: Arc<dyn Route>,
+    events: mpsc::UnboundedSender<LinkEvent>,
+    out: mpsc::UnboundedSender<Frame>,
+) {
+    let mut rx = BufReader::new(rx);
+    let why = loop {
+        let f = match crate::clock::timeout(LOST_AFTER, read_frame(&mut rx)).await {
+            Err(_) => break format!("no frame for {} s", LOST_AFTER.as_secs()),
+            Ok(Ok(None)) => break "the channel ended without bye".to_string(),
+            Ok(Err(e)) => break format!("the channel: {e}"),
+            Ok(Ok(Some(f))) => f,
+        };
+        // the frame's receipt: a pong's t1, stamped before anything else is done with it
+        let got_ms = wall_ms();
+        match f {
+            // the runner's ping only keeps the link alive; its clock is read from its pong to the hub's
+            Frame::Ping { at, ms } => {
+                annall::done(
+                    out.send(Frame::Pong {
+                        at,
+                        ms,
+                        now_ms: got_ms,
+                    }),
+                    "out send",
+                );
+            }
+            Frame::Pong { ms, now_ms, .. } => {
+                if ms > 0 && now_ms > 0 {
+                    annall::done(
+                        events.send(LinkEvent::Clock {
+                            runner: runner.clone(),
+                            skew: super::health::skew_of(ms, now_ms, got_ms),
+                        }),
+                        "events send",
+                    );
+                }
+            }
+            Frame::Unknown => {}
+            Frame::Bye { .. } => {
+                annall::done(events.send(LinkEvent::Bye { runner }), "events send");
+                return;
+            }
+            Frame::Log { r, offset, bytes } => match route.write_log(&runner, &r, offset, &bytes) {
+                None => tracing::info!(
+                    "runners: {runner}: a log frame about {} attempt {} ({:?}), which the hub never gave it: ignored",
+                    r.job,
+                    r.attempt,
+                    r.nonce
+                ),
+                Some(Ok(upto)) => {
+                    annall::done(
+                        events.send(LinkEvent::Logged {
+                            runner: runner.clone(),
+                            r,
+                            upto,
+                        }),
+                        "events send",
+                    );
+                }
+                Some(Err(e)) => tracing::warn!("runners: {runner}: {} log: {e}", r.job),
+            },
+            frame => {
+                annall::done(
+                    events.send(LinkEvent::Frame {
+                        runner: runner.clone(),
+                        frame,
+                    }),
+                    "events send",
+                );
+            }
+        }
+    };
+    annall::done(events.send(LinkEvent::Lost { runner, why }), "events send");
+}
+
+/// One frame from RX, through the protocol's codec: its line, then the chunk its `len` announces.
+pub(crate) async fn read_frame(rx: &mut BufReader<Reader>) -> std::io::Result<Option<Frame>> {
+    use std::io::{Error, ErrorKind};
+    loop {
+        let mut line = Vec::new();
+        let n = (&mut *rx)
+            .take(MAX_LINE as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if line.len() > MAX_LINE {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "a frame line over its limit",
+            ));
+        }
+        if !line.ends_with(b"\n") {
+            return Err(Error::new(
+                ErrorKind::UnexpectedEof,
+                "the channel ended inside a frame",
+            ));
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        #[derive(serde::Deserialize)]
+        struct Header {
+            #[serde(default)]
+            len: Option<u64>,
+        }
+        let header: Header = serde_json::from_slice(&line)
+            .map_err(|e| Error::new(ErrorKind::InvalidData, format!("not a frame: {e}")))?;
+        if header.len.is_some() {
+            let mut len = [0u8; 4];
+            rx.read_exact(&mut len).await?;
+            let n = u32::from_be_bytes(len) as usize;
+            if n > MAX_CHUNK {
+                return Err(Error::new(ErrorKind::InvalidData, "a chunk over 1 MiB"));
+            }
+            line.extend_from_slice(&len);
+            let at = line.len();
+            line.resize(at + n, 0);
+            rx.read_exact(&mut line[at..]).await?;
+        }
+        let parsed = FrameReader::new(&line[..])
+            .read()
+            .map_err(|e| Error::new(ErrorKind::InvalidData, e.to_string()));
+        line.zeroize();
+        return parsed;
+    }
+}
+
+/// Appends BYTES, which start at OFFSET of the runner's log, to the hub's copy at PATH: only what the copy lacks, so
+/// a chunk sent again after a reconnect is never doubled. A chunk past the copy's end (a gap) is refused. The copy's
+/// length after it.
+pub fn append_at(path: &Path, offset: u64, bytes: &[u8]) -> std::io::Result<u64> {
+    use std::io::Write;
+    let mut f = eitri::fs::append(path, true)?;
+    let len = f.metadata()?.len();
+    if offset > len {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("a log chunk at {offset}, past the copy's end at {len}"),
+        ));
+    }
+    let skip = (len - offset) as usize;
+    if skip < bytes.len() {
+        f.write_all(&bytes[skip..])?;
+    }
+    Ok(len.max(offset + bytes.len() as u64))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::transport::Channel;
+    use super::*;
+
+    /// A reader that holds a place in a runner's session budget until it is dropped, as a transport's session holds
+    /// its process and permit.
+    pub(in super::super) struct Held<R> {
+        inner: R,
+        _place: tokio::sync::OwnedSemaphorePermit,
+    }
+
+    impl<R> Held<R> {
+        pub(in super::super) fn new(inner: R, place: tokio::sync::OwnedSemaphorePermit) -> Held<R> {
+            Held {
+                inner,
+                _place: place,
+            }
+        }
+    }
+
+    impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Held<R> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    struct NoRoute;
+
+    impl Route for NoRoute {
+        fn log_path(&self, _: &str, _: &JobRef) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    // [D] the cause of a reconnect refused with "sessions are open already" (the org hub, 2026-11-28): a session's
+    // channels, and the places in the runner's session budget they hold, are gone once `close` returns, so the dial
+    // after it may take them
+    #[test]
+    fn a_closed_sessions_channels_are_gone_when_close_returns() {
+        saman::block_on_current(async move {
+            let budget = Arc::new(tokio::sync::Semaphore::new(3));
+            let held = || {
+                let p = budget.clone().try_acquire_owned().unwrap();
+                Box::new(Held::new(tokio::io::empty(), p)) as Reader
+            };
+            // the control channel stays open (the test keeps its far end), so only `close` ends the session
+            let (rx, _far) = tokio::io::duplex(64);
+            let p = budget.clone().try_acquire_owned().unwrap();
+            let channels = Channels {
+                control: Channel::new(Box::new(tokio::io::sink()), Box::new(Held::new(rx, p))),
+                bulk_in: Channel::new(Box::new(tokio::io::sink()), held()),
+                bulk_out: Channel::new(Box::new(tokio::io::sink()), held()),
+            };
+            let (events, _heard) = mpsc::unbounded_channel();
+            let s = Session::start("r1", channels, Arc::new(NoRoute), events);
+            assert_eq!(budget.available_permits(), 0, "the session holds all three");
+            s.close().await;
+            assert_eq!(
+                budget.available_permits(),
+                3,
+                "the channels are gone when close returns"
+            );
+            assert!(s.ended());
+        })
+    }
+
+    // [D] the org hub's "-6 s off" bench (2026-11-28): the clock is read from the runner's `pong` to the hub's own
+    // `ping`, stamped at the pong's receipt. A runner with the hub's clock that answers at once reads as off by at most
+    // half the round trip, and exactly that sure; a `ping` from the runner reads no clock
+    #[test]
+    fn the_clock_is_read_from_the_pong_to_the_hubs_ping() {
+        saman::block_on_current(async move {
+            let (hub_tx, heard) = tokio::io::duplex(1 << 16);
+            let (hub_rx, mut answer) = tokio::io::duplex(1 << 16);
+            let c = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
+            let channels = Channels {
+                control: Channel::new(Box::new(hub_tx), Box::new(hub_rx)),
+                bulk_in: c(),
+                bulk_out: c(),
+            };
+            let (events, mut heard_events) = mpsc::unbounded_channel();
+            let _s = Session::start("r1", channels, Arc::new(NoRoute), events);
+            // the hub's first ping, answered with its own time: this runner's clock is the hub's
+            let mut lines = BufReader::new(Box::new(heard) as Reader);
+            let (at, ms) = loop {
+                match read_frame(&mut lines).await.unwrap().expect("a frame") {
+                    Frame::Ping { at, ms } => break (at, ms),
+                    _ => continue,
+                }
+            };
+            assert!(ms > 0, "the hub's ping carries its clock in ms");
+            let mut w = FrameWriter::new(Vec::new());
+            w.write(&Frame::Ping {
+                at: at + 3600,
+                ms: 0,
+            })
+            .unwrap();
+            w.write(&Frame::Pong { at, ms, now_ms: ms }).unwrap();
+            w.write(&Frame::Bye { why: "done".into() }).unwrap();
+            tokio::io::AsyncWriteExt::write_all(&mut answer, &w.into_inner())
+                .await
+                .unwrap();
+            let mut clocks = vec![];
+            while let Some(ev) = heard_events.recv().await {
+                match ev {
+                    LinkEvent::Clock { skew, .. } => clocks.push(skew),
+                    LinkEvent::Bye { .. } => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(clocks.len(), 1, "one reading, from the pong: {clocks:?}");
+            let s = clocks[0];
+            assert_eq!(s.ms, -(s.within_ms as i64), "{s:?}");
+            assert!(s.within_ms < 60_000, "{s:?}");
+        })
+    }
+
+    // [D] pure (a file): a chunk sent again is not doubled, a gap is refused, the rest is appended
+    #[test]
+    fn append_at_writes_only_what_the_copy_lacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        assert_eq!(append_at(&log, 0, b"hello ").unwrap(), 6);
+        assert_eq!(append_at(&log, 0, b"hello ").unwrap(), 6);
+        assert_eq!(append_at(&log, 3, b"lo world").unwrap(), 11);
+        assert!(append_at(&log, 20, b"gap").is_err());
+        assert_eq!(std::fs::read(&log).unwrap(), b"hello world");
+    }
+}

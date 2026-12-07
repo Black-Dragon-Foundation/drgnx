@@ -1,0 +1,1803 @@
+//! Check graphs (docs/develop/hub.md, "Runners: checks"): the stages of a project file, as the jobs one check is made
+//! of.
+//!
+//! - **Words.** A check names stages and pipelines of the project's pack (`fmt`, `quick`, `nextest=a,b`).
+//!   [`expand`] turns them into stages, each after the stages it `needs`, once each.
+//! - **The graph.** [`graph`] turns every stage into a [`Planned`] job: its argv, its toolchain's identity, the artifacts
+//!   it uses (each with its key and the spec of the job that builds it), and the fields the pack declares. It is pure:
+//!   the tree is read through [`TreeFacts`], frozen once by the caller (one freeze per tree, never per job).
+//! - **Identity.** [`identity`] is what makes two jobs one: the stage, its selector and cell, the tree's key, the keys of
+//!   its artifacts, the environment stamp and the contention flags. A job with the identity of one in flight joins it;
+//!   an author's pass with the identity of one that passed in the last day is reused. Never a gate's, a `--fresh`
+//!   run's, a timing run's or a red.
+//! - **Ends.** [`rc_text`], [`summary_lines`] and [`exit_code`] are what `jobs check` prints and exits with.
+
+use std::collections::BTreeMap;
+
+use forseti::caches::{CacheSpec, Sharing};
+use forseti::{
+    ArtifactBuild, ArtifactKey, ArtifactUse, Canon, Derived, Expect, JobSpec, Keep, Kind, Range,
+    Role, Weight,
+};
+use runstav::methods::runners::Verdict;
+use serde::{Deserialize, Serialize};
+use sleipnir::artifact::image::{ImageEntry, TreeFiles};
+use sleipnir::proto::ManifestEntry;
+use vordr::jobs::{Class, Entry, ImageSrc, JobPack};
+
+use super::images::{self, Registry, TagDigests};
+use super::jobpack::{self, Found};
+use super::queue::{ROWS, Suite, blank_spec};
+
+/// One stage word of a check: a stage or pipeline, and the rows `STAGE=A,B` selects (through the stage's dialect).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Word {
+    pub stage: String,
+    pub select: Option<String>,
+}
+
+/// What the hub keeps with a stage's job beyond what `exec/start` says: the fields its pack entry declares. It rides in
+/// the job's [`super::queue::Placement`], so a restart starts the same job.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PackJob {
+    pub stage: String,
+    /// The check this job belongs to.
+    pub check: String,
+    /// What makes two jobs one ([`identity`]); empty: never joined, never reused.
+    pub identity: String,
+    pub role: Role,
+    pub fresh: bool,
+    pub timing: bool,
+    /// `build`, `test`, `check` or `timing`.
+    pub kind: String,
+    pub derived: Derived,
+    pub artifacts: Vec<ArtifactUse>,
+    pub expect: Expect,
+    pub outputs: Vec<String>,
+    /// `(min, max)` MiB and cores the pack asks for.
+    pub mem_mib: Option<(u64, u64)>,
+    pub cores: Option<(u32, u32)>,
+    pub timeout_s: Option<u64>,
+    pub features: Vec<String>,
+    pub heavy: bool,
+    /// The rows a stage reports and how a selection of them is rendered; none: the stage has no rows to select.
+    pub suite: Option<Suite>,
+    /// The job's own environment (the stage's, then its toolchain's), placeholders unexpanded.
+    pub env: Vec<(String, String)>,
+    /// The folder the stage runs in, relative to the tree's top.
+    pub dir: Option<String>,
+    /// The stage keeps a pass record per unit ([`super::unitcache`]); none: it has no `units` listing.
+    pub units: Option<super::unitcache::UnitCache>,
+    /// The stage's `machine`: a runner's name, or `local`; none: anywhere allowed ([`PackJob::pinned`]).
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// The stage's one identity, built once here ([`forseti::stage::StageId`]): what a job of it joins, what a pass of
+    /// it is kept under, where it may be placed (its arch).
+    #[serde(default)]
+    pub stage_id: forseti::stage::StageId,
+    /// The frozen tree's key the job runs at: with the identity, where the job sits in the store's pass index.
+    #[serde(default)]
+    pub tree_key: String,
+}
+
+impl PackJob {
+    /// Where the stage's `machine` pins its job: the placement's machine.
+    pub fn pinned(&self) -> super::queue::Machine {
+        super::queue::Machine::parse(self.machine.as_deref())
+    }
+}
+
+/// One job of a check, before it has an id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Planned {
+    pub stage: String,
+    pub select: Option<String>,
+    /// The stages it waits for.
+    pub needs: Vec<String>,
+    /// The command, `{rows}` kept as one item when a selection is made.
+    pub argv: Vec<String>,
+    /// The toolchain's image by digest (`name@sha256:…`), when it is a reference; an image artifact is a use instead.
+    pub image: Option<String>,
+    pub host: bool,
+    pub job: PackJob,
+}
+
+/// What a check asks.
+pub struct Request<'a> {
+    pub check: &'a str,
+    pub role: Role,
+    pub fresh: bool,
+    pub words: &'a [Word],
+    /// `jobs check --image REF`: the toolchain image of every stage that runs in one (a reference by digest,
+    /// `NAME@sha256:HEX`), instead of the project file's. It is part of every job's identity and unit key.
+    pub image: Option<&'a str>,
+}
+
+/// The frozen tree, as the graph reads it.
+pub struct TreeFacts<'a> {
+    /// The frozen tree's key (the commit's tree, plus the overlay's input key when anything is uncommitted).
+    pub tree_key: &'a str,
+    /// `(path, git blob id)` of the tree's files.
+    pub listing: &'a [(String, String)],
+    /// A gate's: `(path, blob id)` of the base commit's files (what a fetch's `config` reads); none for an author.
+    pub base_listing: Option<&'a [(String, String)]>,
+    /// Seconds since the epoch at the freeze: the period of a `refresh` (one number for every job of the check).
+    pub now: u64,
+    /// The pack overlay's frozen files.
+    pub overlay: &'a [ManifestEntry],
+    /// This machine's toolchain stamp ([`crate::exec::env_stamp`]), with the platform.
+    pub env_stamp: &'a str,
+    /// The project the check is of ([`forseti::stage::StageId::project`]).
+    pub project: &'a str,
+    /// The architecture a stage is placed on and keyed for: placement's answer ([`crate::runners::Queue::target_arch`]),
+    /// given the arch the stage's entry names (`arch = "…"`) and whether it is a `host` stage. Never this machine's by
+    /// default: a stage a runner runs is of that runner's architecture.
+    pub arch: &'a dyn Fn(Option<&str>, bool) -> String,
+    pub tree: &'a dyn TreeFiles,
+}
+
+/// `STAGE` or `STAGE=SELECTOR` as a [`Word`].
+pub fn parse_word(w: &str) -> Word {
+    match w.split_once('=') {
+        Some((stage, sel)) => Word {
+            stage: stage.to_string(),
+            select: Some(sel.to_string()),
+        },
+        None => Word {
+            stage: w.to_string(),
+            select: None,
+        },
+    }
+}
+
+fn is_stage(pack: &JobPack, name: &str) -> bool {
+    pack.stages.iter().any(|s| s.name == name)
+}
+
+/// WORDS as stages: a pipeline becomes its stages, each stage follows the stages it `needs`, none twice. A word that is
+/// no stage or pipeline is refused with the names the pack has.
+pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
+    fn add(
+        pack: &JobPack,
+        w: &Word,
+        out: &mut Vec<Word>,
+        stack: &mut Vec<String>,
+    ) -> villa::Result<()> {
+        if let Some(have) = out.iter_mut().find(|o| o.stage == w.stage) {
+            if have.select.is_none() {
+                have.select = w.select.clone();
+            }
+            return Ok(());
+        }
+        if stack.contains(&w.stage) {
+            return Err(villa::Error::invalid(format!(
+                "the stage `{}` needs itself (through {})",
+                w.stage,
+                stack.join(", ")
+            )));
+        }
+        let Some(e) = pack.stages.iter().find(|s| s.name == w.stage) else {
+            return Err(villa::Error::invalid(format!(
+                "the stage `{}` needs `{}`, which is not a stage",
+                stack.last().map_or("?", String::as_str),
+                w.stage
+            )));
+        };
+        stack.push(w.stage.clone());
+        for n in &e.needs {
+            add(
+                pack,
+                &Word {
+                    stage: n.clone(),
+                    select: None,
+                },
+                out,
+                stack,
+            )?;
+        }
+        stack.pop();
+        out.push(w.clone());
+        Ok(())
+    }
+    // no words: the file's `default-pipeline`, never a list of the core's own
+    let default;
+    let words = if words.is_empty() {
+        let Some(d) = &pack.default_pipeline else {
+            return Err(villa::Error::invalid(format!(
+                "no stage words, and the project file names no `default-pipeline` (stages: {}; pipelines: {})",
+                pack.stages
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                pack.pipelines
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        };
+        default = [Word {
+            stage: d.clone(),
+            select: None,
+        }];
+        &default[..]
+    } else {
+        words
+    };
+    let mut out = vec![];
+    for w in words {
+        if let Some(p) = pack.pipelines.iter().find(|p| p.name == w.stage) {
+            if w.select.is_some() {
+                return Err(villa::Error::invalid(format!(
+                    "`{}` is a pipeline: a selector goes with one stage",
+                    w.stage
+                )));
+            }
+            for s in &p.stages {
+                let sw = Word {
+                    stage: s.clone(),
+                    select: None,
+                };
+                add(pack, &sw, &mut out, &mut vec![])?;
+            }
+        } else if is_stage(pack, &w.stage) {
+            add(pack, w, &mut out, &mut vec![])?;
+        } else {
+            let stages: Vec<&str> = pack.stages.iter().map(|s| s.name.as_str()).collect();
+            let pipes: Vec<&str> = pack.pipelines.iter().map(|p| p.name.as_str()).collect();
+            return Err(villa::Error::invalid(format!(
+                "the project file has no stage or pipeline `{}` (stages: {}; pipelines: {})",
+                w.stage,
+                stages.join(", "),
+                pipes.join(", ")
+            )));
+        }
+    }
+    Ok(out)
+}
+
+fn strs(c: &Canon, key: &str) -> Vec<String> {
+    match c.get(key) {
+        Some(Canon::List(l)) => l
+            .iter()
+            .filter_map(|x| match x {
+                Canon::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn str_of(c: &Canon, key: &str) -> Option<String> {
+    match c.get(key) {
+        Some(Canon::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn pairs_of(c: &Canon, key: &str) -> Vec<(String, String)> {
+    match c.get(key) {
+        Some(Canon::Plist(kv)) => kv
+            .iter()
+            .filter_map(|(k, v)| match v {
+                Canon::Str(s) => Some((k.clone(), s.clone())),
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn int_pair(c: &Canon, key: &str) -> Option<(u64, u64)> {
+    match c.get(key) {
+        Some(Canon::List(l)) => match l.as_slice() {
+            [Canon::Int(a), Canon::Int(b)] => {
+                Some((u64::try_from(*a).ok()?, u64::try_from(*b).ok()?))
+            }
+            [Canon::Int(a)] => {
+                let a = u64::try_from(*a).ok()?;
+                Some((a, a))
+            }
+            _ => None,
+        },
+        Some(Canon::Int(a)) => {
+            let a = u64::try_from(*a).ok()?;
+            Some((a, a))
+        }
+        _ => None,
+    }
+}
+
+/// A duration in seconds: an integer, or `90s`, `10m`, `2h`.
+fn seconds(c: &Canon, key: &str) -> Option<u64> {
+    match c.get(key)? {
+        Canon::Int(n) => u64::try_from(*n).ok(),
+        Canon::Str(s) => {
+            let (n, unit) = s.split_at(s.trim_end_matches(['s', 'm', 'h', 'd']).len());
+            let n: u64 = n.parse().ok()?;
+            Some(match unit {
+                "" | "s" => n,
+                "m" => n * 60,
+                "h" => n * 3600,
+                "d" => n * 86400,
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `wall-min`: the stage's wall-clock limit in minutes, as seconds.
+fn wall_min(c: &Canon) -> Option<u64> {
+    match c.get("wall-min")? {
+        Canon::Int(n) => u64::try_from(*n).ok().filter(|m| *m > 0).map(|m| m * 60),
+        _ => None,
+    }
+}
+
+fn steps_of(c: &Canon) -> Vec<Vec<String>> {
+    match c.get("steps") {
+        Some(Canon::List(l)) => l
+            .iter()
+            .filter_map(|s| match s {
+                Canon::List(w) => Some(
+                    w.iter()
+                        .filter_map(|x| match x {
+                            Canon::Str(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn keep_of(c: &Canon) -> Option<Keep> {
+    let k = c.get("keep")?;
+    Some(Keep {
+        from: str_of(k, "from")?,
+        paths: strs(k, "paths"),
+    })
+}
+
+/// The caches the entry uses, resolved: where each appears in the container, and the variables pointing the tool at it.
+fn caches_of(c: &Canon) -> Vec<CacheSpec> {
+    let Some(Canon::List(l)) = c.get("caches") else {
+        return vec![];
+    };
+    l.iter()
+        .filter_map(|x| {
+            let name = str_of(x, "name")?;
+            let inside = format!("/cache/{name}");
+            let expand = |v: &str| v.replace(&format!("{{cache:{name}}}"), &inside);
+            Some(CacheSpec {
+                inside: inside.clone(),
+                kind: str_of(x, "kind"),
+                sharing: str_of(x, "sharing")
+                    .and_then(|s| Sharing::parse(&s))
+                    .unwrap_or_default(),
+                budget_gib: match x.get("budget-gib") {
+                    Some(Canon::Int(n)) => u64::try_from(*n).ok(),
+                    _ => None,
+                },
+                env: pairs_of(x, "env")
+                    .into_iter()
+                    .map(|(k, v)| (k, expand(&v)))
+                    .collect(),
+                readonly_env: vec![],
+                name,
+            })
+        })
+        .collect()
+}
+
+/// A toolchain, resolved for a stage or an artifact.
+struct Tc {
+    /// The image by digest, when the toolchain names a reference.
+    image: Option<String>,
+    /// `sha256:<64 hex>`: the image's platform digest, or an image artifact's key.
+    identity: String,
+    /// The image artifact the toolchain is, as a use.
+    artifact: Option<ArtifactUse>,
+    env: Vec<(String, String)>,
+}
+
+struct Ctx<'a> {
+    found: &'a Found,
+    req: &'a Request<'a>,
+    facts: &'a TreeFacts<'a>,
+    reg: &'a dyn Registry,
+    tags: &'a mut TagDigests,
+    allow: Vec<String>,
+    memo: BTreeMap<String, ArtifactUse>,
+    stack: Vec<String>,
+}
+
+fn toolchain_of(cx: &mut Ctx, name: Option<&str>) -> villa::Result<Option<Tc>> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let tc = cx
+        .found
+        .pack
+        .toolchains
+        .iter()
+        .find(|t| t.name == name)
+        .ok_or_else(|| villa::Error::invalid(format!("the toolchain `{name}` is not declared")))?
+        .clone();
+    // `--image`: the check's own image stands in for every toolchain, by digest
+    if let Some(r) = cx.req.image {
+        let Some((_, digest)) = r
+            .rsplit_once("@sha256:")
+            .filter(|(n, d)| !n.is_empty() && !d.is_empty())
+        else {
+            return Err(villa::Error::invalid(format!(
+                "--image {r}: name the image by digest, NAME@sha256:HEX"
+            )));
+        };
+        return Ok(Some(Tc {
+            image: Some(r.to_string()),
+            identity: forseti::toolchain_identity(&format!("sha256:{digest}"))?,
+            artifact: None,
+            env: tc.env.clone(),
+        }));
+    }
+    Ok(Some(match &tc.image {
+        ImageSrc::Ref(r) => {
+            let digest = r.rsplit_once('@').map_or(r.as_str(), |(_, d)| d);
+            Tc {
+                image: Some(r.clone()),
+                identity: forseti::toolchain_identity(digest)?,
+                artifact: None,
+                env: tc.env.clone(),
+            }
+        }
+        ImageSrc::Artifact(a) => {
+            let used = artifact(cx, a, "image", &None)?;
+            Tc {
+                image: None,
+                identity: forseti::toolchain_identity(&used.key.0)?,
+                artifact: Some(used),
+                env: tc.env.clone(),
+            }
+        }
+    }))
+}
+
+/// The artifact NAME as a use HOW: its key, and the spec of the job that builds it (made once per name).
+fn artifact(
+    cx: &mut Ctx,
+    name: &str,
+    how: &str,
+    at: &Option<String>,
+) -> villa::Result<ArtifactUse> {
+    if let Some(u) = cx.memo.get(name) {
+        return Ok(ArtifactUse {
+            use_: how.to_string(),
+            at: at.clone(),
+            ..u.clone()
+        });
+    }
+    if cx.stack.iter().any(|s| s == name) {
+        return Err(villa::Error::invalid(format!(
+            "the artifact `{name}` uses itself (through {})",
+            cx.stack.join(", ")
+        )));
+    }
+    let pack = &cx.found.pack;
+    let e: Entry = pack
+        .artifacts
+        .iter()
+        .find(|a| a.name == name)
+        .ok_or_else(|| villa::Error::invalid(format!("the pack has no artifact `{name}`")))?
+        .clone();
+    let canon = pack.resolve(name)?;
+    cx.stack.push(name.to_string());
+    let tc = toolchain_of(cx, e.toolchain.as_deref())?;
+    let mut uses = vec![];
+    for u in &e.uses {
+        uses.push(artifact(cx, &u.artifact, &u.how, &u.at)?);
+    }
+    cx.stack.pop();
+    let kind = e.kind.clone().unwrap_or_else(|| "command".into());
+    let identity = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
+    let (key, build) = if kind == "image" {
+        let dir = str_of(&canon, "dir").unwrap_or_else(|| ".".into());
+        let entry = ImageEntry {
+            name: name.to_string(),
+            // the registry route is not built: the runner builds the image from the tree
+            registry_repo: String::new(),
+            tag_inputs: e.inputs.clone(),
+            containerfile: str_of(&canon, "path").unwrap_or_else(|| {
+                format!("{dir}/Containerfile")
+                    .trim_start_matches("./")
+                    .to_string()
+            }),
+            context: dir,
+        };
+        let inputs: Vec<(String, String)> = cx
+            .facts
+            .listing
+            .iter()
+            .filter(|(p, _)| e.inputs.iter().any(|g| forseti::artifact::glob_match(g, p)))
+            .filter_map(|(p, _)| cx.facts.tree.sha256(p).map(|h| (p.clone(), h)))
+            .collect();
+        let (key, image) = images::plan(
+            &entry,
+            cx.facts.tree,
+            &inputs,
+            cx.reg,
+            cx.tags,
+            cx.allow.clone(),
+        )?;
+        (
+            key.clone(),
+            ArtifactBuild {
+                kind: "image".into(),
+                key,
+                name: name.to_string(),
+                steps: vec![],
+                keep: None,
+                image: Some(image),
+            },
+        )
+    } else {
+        let used: Vec<ArtifactKey> = uses.iter().map(|u| u.key.clone()).collect();
+        let mut ki = jobpack::key_inputs(
+            cx.found,
+            name,
+            cx.facts.listing,
+            cx.facts.base_listing,
+            &identity,
+            used,
+            cx.facts.overlay,
+        )?;
+        if let Some(r) = &e.refresh {
+            ki.period = forseti::period_index(r, cx.facts.now)?;
+        }
+        let key = forseti::artifact_key(&ki);
+        (
+            key.clone(),
+            ArtifactBuild {
+                kind: kind.clone(),
+                key,
+                name: name.to_string(),
+                steps: steps_of(&canon),
+                keep: keep_of(&canon),
+                image: None,
+            },
+        )
+    };
+    let mut spec = blank_spec(name);
+    spec.kind = Kind::Build;
+    spec.role = cx.req.role;
+    spec.fresh = cx.req.fresh;
+    spec.command = build
+        .steps
+        .first()
+        .cloned()
+        .unwrap_or_else(|| vec!["true".into()]);
+    spec.derived.toolchain = tc.as_ref().map(|t| t.identity.clone());
+    spec.derived.caches = caches_of(&canon);
+    spec.derived.expand = true;
+    spec.derived.env = pairs_of(&canon, "env");
+    spec.derived.io_heavy = e.class == Class::IoHeavy;
+    if let Some((min, max)) = int_pair(&canon, "mem") {
+        spec.mem_mib = Range { min, max };
+    }
+    if let Some(g) = canon.get("disk-gib").and_then(|c| match c {
+        Canon::Int(n) => u32::try_from(*n).ok(),
+        _ => None,
+    }) {
+        spec.disk_gib = g;
+    }
+    spec.weight = if e.class == Class::Light {
+        Weight::Light
+    } else {
+        Weight::Heavy
+    };
+    spec.derived.build = Some(build);
+    (
+        spec.derived.hosts,
+        spec.derived.net_hash,
+        spec.derived.net_base,
+    ) = net_of(cx.found, cx.req.role, &e)?;
+    if kind == "fetch" {
+        spec.derived.fetch = Some(forseti::FetchKeep {
+            pins: e.pins.clone(),
+            tree: e.tree.clone(),
+            config: e.config.clone(),
+        });
+    }
+    spec.artifacts = tc
+        .iter()
+        .filter_map(|t| t.artifact.clone())
+        .chain(uses)
+        .collect();
+    let used = ArtifactUse {
+        name: name.to_string(),
+        kind,
+        use_: how.to_string(),
+        at: at.clone(),
+        key,
+        route: None,
+        build: Some(Box::new(spec)),
+    };
+    cx.memo.insert(name.to_string(), used.clone());
+    Ok(used)
+}
+
+/// The network of the entry E of FOUND's pack: its hosts (each read by the one parser, `gleipnir`'s `parse_allow`, and
+/// kept in normal form), its networked identity and, for an author, the base pack's identity of the entry of that name
+/// (a gate's own pack is the base: it is its own base). An entry with no `hosts` has none of the three.
+fn net_of(
+    found: &Found,
+    role: Role,
+    e: &Entry,
+) -> villa::Result<(Vec<String>, String, Option<String>)> {
+    let mut hosts = vec![];
+    for h in &e.hosts {
+        let entry = gleipnir::net::host::parse_allow(h)
+            .map_err(|err| villa::Error::invalid(format!("`{}`: hosts: {err}", e.name)))?;
+        hosts.push(entry.normal());
+    }
+    if hosts.is_empty() {
+        return Ok((hosts, String::new(), None));
+    }
+    let hash = jobpack::net_hash(&found.pack, &e.name).unwrap_or_default();
+    let base = match role {
+        Role::Gate => Some(hash.clone()),
+        Role::Author => found.base_net.get(&e.name).cloned(),
+    };
+    Ok((hosts, hash, base))
+}
+
+fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
+    let found = cx.found;
+    let e: Entry = found
+        .pack
+        .stages
+        .iter()
+        .find(|s| s.name == w.stage)
+        .ok_or_else(|| villa::Error::not_found(format!("no stage `{}`", w.stage)))?
+        .clone();
+    let canon = found.pack.resolve(&w.stage)?;
+    let tc = toolchain_of(cx, e.toolchain.as_deref())?;
+    let mut artifacts: Vec<ArtifactUse> = tc.iter().filter_map(|t| t.artifact.clone()).collect();
+    for u in &e.uses {
+        artifacts.push(artifact(cx, &u.artifact, &u.how, &u.at)?);
+    }
+    let mut keys: Vec<String> = artifacts.iter().map(|u| u.key.0.clone()).collect();
+    keys.sort();
+    keys.dedup();
+    // the selection: `STAGE=a,b` goes through the stage's dialect, as the one `{rows}` item
+    let mut argv = strs(&canon, "run");
+    let template = argv.clone();
+    let mut suite = None;
+    let dialect = e.select.clone();
+    let parser = e.parser.clone().unwrap_or_else(|| "exit".into());
+    let listed: Vec<String> = match &w.select {
+        Some(s) => s
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+            .collect(),
+        None => vec![],
+    };
+    match (&dialect, listed.is_empty()) {
+        (Some(d), false) => {
+            // the dialect refuses a name it cannot render safely: refused here, at submit, naming it
+            forseti::dialect::by_name_for(d, &Default::default())?.selector(&listed)?;
+            suite = Some(Suite {
+                parser: parser.clone(),
+                dialect: Some(d.clone()),
+                listed: listed.clone(),
+                classes: Default::default(),
+            });
+        }
+        (Some(d), true) => {
+            argv.retain(|a| a != ROWS);
+            suite = Some(Suite {
+                parser: parser.clone(),
+                dialect: Some(d.clone()),
+                listed: vec![],
+                classes: Default::default(),
+            });
+        }
+        (None, false) => {
+            return Err(villa::Error::invalid(format!(
+                "the stage `{}` selects no rows: its project-file entry names no `select` dialect",
+                w.stage
+            )));
+        }
+        (None, true) => {}
+    }
+    // the programs the stage's image must have (the pack's, then the stage's own): the job's own, looked up in its image
+    // before its command by whichever machine runs it (`forseti::toolcheck`), whatever command a units plan puts there
+    let mut tools: Vec<String> = vec![];
+    if !e.host {
+        tools = found.pack.tools.clone();
+        tools.extend(strs(&canon, "tools"));
+        tools.sort();
+        tools.dedup();
+    }
+    let timing = str_of(&canon, "lane").as_deref() == Some("timing");
+    let class = e.class;
+    let toolchain = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
+    // the stage's one identity, built once: the canon is resolved (its tools, `env`, command and dialect are in the
+    // entry hash), the role and the architecture are in it, so a join, a reuse and a unit key all read this
+    let stage_id = forseti::stage::StageId {
+        project: cx.facts.project.to_string(),
+        role: cx.req.role,
+        stage: w.stage.clone(),
+        selector: w.select.clone().unwrap_or_default(),
+        entry_hash: super::unitcache::entry_hash(&canon),
+        toolchain: toolchain.clone(),
+        artifacts: keys.clone(),
+        env_stamp: cx.facts.env_stamp.to_string(),
+        arch: (cx.facts.arch)(str_of(&canon, "arch").as_deref(), e.host),
+        key: super::unitcache::key_cfg(
+            &canon,
+            &e.inputs,
+            &e.key_ignore,
+            canon.get("units").and_then(|u| u.get("command")).is_some(),
+        ),
+    };
+    // a timing run measures and a fresh one rebuilds: neither joins a job in flight nor reuses a pass
+    let ident = if timing || cx.req.fresh {
+        String::new()
+    } else {
+        stage_id.join_key(cx.facts.tree_key)
+    };
+    // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
+    // where the stage wrote it) go to the runner with the job
+    let preset = match &e.preset {
+        Some(_) => Some(vordr::preset::resolve(&found.pack, &e, canon.clone())?.preset),
+        None => None,
+    };
+    // the stage's own `unit-mib`, else its preset's (a rustc of the `cargo` preset peaks near 2.5 GiB)
+    let preset_unit_mib = preset.as_ref().and_then(|p| p.unit_mib);
+    let mut derived = Derived {
+        outputs: preset
+            .as_ref()
+            .map(|p| p.outputs.clone())
+            .unwrap_or_default(),
+        unpooled: !e.outputs_pool,
+        report: preset.and_then(|p| p.results.report),
+        toolchain: tc.as_ref().map(|t| t.identity.clone()),
+        caches: caches_of(&canon),
+        expand: true,
+        io_heavy: class == Class::IoHeavy,
+        host: e.host,
+        tools,
+        tmp_disk: e.tmp_disk,
+        git_ro: str_of(&canon, "git").as_deref() == Some("ro"),
+        unit_mib: match canon.get("unit-mib") {
+            Some(Canon::Int(n)) => u64::try_from(*n).ok(),
+            _ => preset_unit_mib,
+        },
+        stall_s: seconds(&canon, "stall"),
+        silent_s: seconds(&canon, "silent"),
+        unit_from_argv: str_of(&canon, "unit-from-argv"),
+        dialect: dialect
+            .as_deref()
+            .map(|d| d.split_once(':').map_or(d, |(n, _)| n).to_string()),
+        ..Derived::default()
+    };
+    let mut env = pairs_of(&canon, "env");
+    if let Some(t) = &tc {
+        for (k, v) in &t.env {
+            if !env.iter().any(|(ek, _)| ek == k) {
+                env.push((k.clone(), v.clone()));
+            }
+        }
+    }
+    derived.env = env.clone();
+    (derived.hosts, derived.net_hash, derived.net_base) = net_of(found, cx.req.role, &e)?;
+    let expect = match canon.get("expect") {
+        Some(x) => Expect {
+            min_ran: match x.get("min-ran") {
+                Some(Canon::Int(n)) => u32::try_from(*n).ok(),
+                _ => None,
+            },
+            max_skipped: match x.get("max-skipped") {
+                Some(Canon::Int(n)) => u32::try_from(*n).ok(),
+                _ => None,
+            },
+        },
+        None => Expect::default(),
+    };
+    let kind = if timing {
+        "timing"
+    } else if e.parser.as_deref().is_some_and(|p| p != "exit") {
+        "test"
+    } else {
+        "check"
+    };
+    // a gate's records must satisfy `jobs green`, which takes a record within the gate's `max-age` of the stage: the
+    // check keeps them to the same age, so a stage green finds too old runs again instead of skipping on it
+    let gate_entry = (cx.req.role == forseti::Role::Gate)
+        .then(|| super::green::gate_stages(&found.pack).ok())
+        .flatten()
+        .and_then(|g| g.into_iter().find(|(s, _)| *s == w.stage));
+    let gate_age = gate_entry.as_ref().and_then(|(_, a)| *a);
+    let in_gate = gate_entry.is_some();
+    let job = PackJob {
+        stage: w.stage.clone(),
+        check: cx.req.check.to_string(),
+        identity: ident,
+        role: cx.req.role,
+        fresh: cx.req.fresh,
+        timing,
+        kind: kind.into(),
+        derived,
+        artifacts,
+        expect,
+        outputs: e.outputs.clone(),
+        mem_mib: int_pair(&canon, "mem"),
+        cores: int_pair(&canon, "cores").map(|(a, b)| (a as u32, b as u32)),
+        timeout_s: seconds(&canon, "timebox").or_else(|| wall_min(&canon)),
+        features: strs(&canon, "features"),
+        heavy: class != Class::Light,
+        suite,
+        env,
+        dir: str_of(&canon, "dir"),
+        machine: str_of(&canon, "machine"),
+        stage_id,
+        tree_key: cx.facts.tree_key.to_string(),
+        // a timing run measures, so it never skips
+        units: if timing {
+            None
+        } else {
+            super::unitcache::UnitCache::of(
+                &canon,
+                &template,
+                w.select.is_some(),
+                cx.facts.tree_key,
+                std::sync::Arc::new(cx.facts.listing.to_vec()),
+            )
+            .map(|mut u| {
+                u.max_age = match (u.max_age, gate_age) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                // a gate stage with `key-paths` is asked for its whole-tree record: a run that finds it missing runs
+                // every unit, so `jobs green --run` makes what green asks for
+                u.whole_if_missing = in_gate;
+                u
+            })
+        },
+    };
+    Ok(Planned {
+        stage: w.stage.clone(),
+        select: w.select.clone(),
+        needs: e.needs.clone(),
+        argv,
+        image: tc.and_then(|t| t.image),
+        host: e.host,
+        job,
+    })
+}
+
+/// The jobs of REQ over the frozen tree FACTS, in the order they may start. REG and TAGS answer for `image` artifacts
+/// (the registry is asked once per tag); ALLOW is the project's `image` allow-list repositories.
+pub fn graph(
+    found: &Found,
+    req: &Request,
+    facts: &TreeFacts,
+    reg: &dyn Registry,
+    tags: &mut TagDigests,
+    allow: Vec<String>,
+) -> villa::Result<Vec<Planned>> {
+    let words = expand(&found.pack, req.words)?;
+    let mut cx = Ctx {
+        found,
+        req,
+        facts,
+        reg,
+        tags,
+        allow,
+        memo: BTreeMap::new(),
+        stack: vec![],
+    };
+    words.iter().map(|w| plan_stage(&mut cx, w)).collect()
+}
+
+/// The check's verdict: the worst of its stages (infra over fail over stopped over pass); a check without stages passes.
+pub fn worst(stages: &[Verdict]) -> Verdict {
+    let rank = |v: &Verdict| match v {
+        Verdict::Pass => 0,
+        Verdict::Stopped => 1,
+        Verdict::Fail => 2,
+        Verdict::Infra => 3,
+    };
+    stages
+        .iter()
+        .copied()
+        .max_by_key(rank)
+        .unwrap_or(Verdict::Pass)
+}
+
+/// A job's wire verdict from the scheduler's.
+pub fn wire_verdict(v: &forseti::Verdict) -> Verdict {
+    use forseti::Verdict as V;
+    match v {
+        V::Pass | V::Cached(_) => Verdict::Pass,
+        V::Red | V::Crash | V::Timeout | V::Oom | V::Suspect(_) => Verdict::Fail,
+        V::Infra(_) | V::Evicted => Verdict::Infra,
+        V::Cancelled => Verdict::Stopped,
+    }
+}
+
+/// The `rc=` word of a stage: its exit code, `no-result` for a stage that never reported (infra, stopped).
+pub fn rc_text(v: Verdict, exit: Option<i32>) -> String {
+    match v {
+        Verdict::Pass => "0".into(),
+        Verdict::Fail => exit.filter(|n| *n != 0).unwrap_or(1).to_string(),
+        Verdict::Infra | Verdict::Stopped => "no-result".into(),
+    }
+}
+
+/// `summary.txt`: one `STAGE rc=N` line per stage.
+pub fn summary_lines(stages: &[(String, String)]) -> String {
+    stages
+        .iter()
+        .map(|(s, rc)| format!("{s} rc={rc}\n"))
+        .collect()
+}
+
+/// `jobs check --wait`'s exit code: 0 passed, 1 a red, 75 no result (infra or stopped).
+pub fn exit_code(v: Verdict) -> i32 {
+    match v {
+        Verdict::Pass => 0,
+        Verdict::Fail => 1,
+        Verdict::Infra | Verdict::Stopped => 75,
+    }
+}
+
+/// A pack's job as the scheduler runs it: JOB's fields over SPEC (the starter's request keeps its own limits).
+pub fn apply(job: &PackJob, spec: &mut JobSpec) {
+    spec.name = job.stage.clone();
+    // a stage's runs are one history, whatever the folder or the commit
+    spec.suite = Some(job.stage.clone());
+    spec.role = job.role;
+    spec.fresh = job.fresh;
+    spec.kind = match job.kind.as_str() {
+        "timing" => Kind::Timing,
+        "test" => Kind::Test,
+        _ => Kind::Check,
+    };
+    spec.expect = job.expect;
+    spec.outputs = job.outputs.clone();
+    if let Some((min, max)) = job.mem_mib {
+        spec.mem_mib = Range { min, max };
+    }
+    // the default range is 1 up to the cores the machine can give: the grant's `cores` and `{jobs}` follow the machine
+    // (job-sizing design §5.3); a pack that names a range keeps it
+    spec.cores = match job.cores {
+        Some((min, max)) => Range { min, max },
+        None => Range { min: 1, max: 1024 },
+    };
+    if let Some(t) = job.timeout_s {
+        spec.timeout_s = t;
+    }
+    spec.features.extend(job.features.iter().cloned());
+    if job.heavy {
+        spec.weight = Weight::Heavy;
+    }
+    spec.artifacts = job.artifacts.clone();
+    let (bucket, stall, silent) = (
+        spec.derived.tree_bucket,
+        spec.derived.stall_s,
+        spec.derived.silent_s,
+    );
+    spec.derived = job.derived.clone();
+    spec.derived.tree_bucket = bucket;
+    spec.derived.stall_s = job.derived.stall_s.or(stall);
+    spec.derived.silent_s = job.derived.silent_s.or(silent);
+    // a `locked` cache is held by one job at a time: its folder is the job's `state`
+    spec.state.extend(forseti::caches::locked_state(
+        &spec.project.0,
+        spec.role,
+        &job.derived.caches,
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runners::jobpack::{self, Source};
+    use sleipnir::artifact::image::MapTree;
+    use std::collections::BTreeMap;
+
+    const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const E: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    fn pack_text(digest: &str) -> String {
+        format!(
+            r#"jobs = 1
+project = "hello"
+
+[toolchains.gcc]
+image = "registry.example/fedora:45@sha256:{digest}"
+
+[caches.ccache]
+kind = "compiler"
+sharing = "locked"
+budget-gib = 2
+env = {{ CCACHE_DIR = "{{cache:ccache}}" }}
+
+[[artifact]]
+name = "build"
+kind = "command"
+toolchain = "gcc"
+caches = ["ccache"]
+inputs = ["src/**"]
+steps = [["make", "-C", "{{src}}", "O={{build}}"]]
+keep = {{ from = "{{build}}", paths = ["runner"] }}
+
+[[stage]]
+name = "unit"
+uses = [{{ artifact = "build", use = "ro" }}]
+toolchain = "gcc"
+run = ["{{art:build}}/runner", "{{rows}}"]
+parser = "tap"
+select = "args:{{name}}"
+expect = {{ min-ran = 1 }}
+mem = [128, 512]
+class = "io-heavy"
+
+[[stage]]
+name = "lint"
+toolchain = "gcc"
+run = ["true"]
+class = "light"
+
+[[stage]]
+name = "after"
+toolchain = "gcc"
+needs = ["lint"]
+run = ["true"]
+
+[[stage]]
+name = "perf"
+toolchain = "gcc"
+lane = "timing"
+run = ["true"]
+
+[pipelines]
+quick = ["lint", "unit"]
+full = ["after", "unit", "perf"]
+"#
+        )
+    }
+
+    struct Text(String);
+
+    impl Source for Text {
+        fn tree(&self) -> villa::Result<Option<String>> {
+            Ok(Some(self.0.clone()))
+        }
+        fn base(&self) -> villa::Result<Option<String>> {
+            Ok(Some(self.0.clone()))
+        }
+        fn overlay(&self) -> villa::Result<Option<String>> {
+            Ok(None)
+        }
+        fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(vec![])
+        }
+    }
+
+    struct NoRegistry;
+
+    impl Registry for NoRegistry {
+        fn digest(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    fn found(digest: &str) -> Found {
+        jobpack::discover(Role::Author, &Text(pack_text(digest)))
+            .unwrap()
+            .unwrap()
+    }
+
+    fn words(w: &[&str]) -> Vec<Word> {
+        w.iter().map(|x| parse_word(x)).collect()
+    }
+
+    fn plan_with(
+        f: &Found,
+        role: Role,
+        fresh: bool,
+        stamp: &str,
+        w: &[&str],
+    ) -> villa::Result<Vec<Planned>> {
+        let tree = MapTree(BTreeMap::from([(
+            "src/a.c".to_string(),
+            b"int main(){}".to_vec(),
+        )]));
+        let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+        let facts = TreeFacts {
+            tree_key: "tree-1",
+            listing: &listing,
+            base_listing: None,
+            now: 0,
+            overlay: &[],
+            env_stamp: stamp,
+            project: "p",
+            arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
+            tree: &tree,
+        };
+        let ws = words(w);
+        graph(
+            f,
+            &Request {
+                check: "c1",
+                role,
+                fresh,
+                words: &ws,
+                image: None,
+            },
+            &facts,
+            &NoRegistry,
+            &mut TagDigests::default(),
+            vec![],
+        )
+    }
+
+    /// `plan_with` for one stage with `--image REF`.
+    fn plan_image(f: &Found, image: &str, w: &[&str]) -> villa::Result<Vec<Planned>> {
+        let tree = MapTree(BTreeMap::from([(
+            "src/a.c".to_string(),
+            b"int main(){}".to_vec(),
+        )]));
+        let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+        let facts = TreeFacts {
+            tree_key: "tree-1",
+            listing: &listing,
+            base_listing: None,
+            now: 0,
+            overlay: &[],
+            env_stamp: "s",
+            project: "p",
+            arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
+            tree: &tree,
+        };
+        let ws = words(w);
+        graph(
+            f,
+            &Request {
+                check: "c1",
+                role: Role::Author,
+                fresh: false,
+                words: &ws,
+                image: Some(image),
+            },
+            &facts,
+            &NoRegistry,
+            &mut TagDigests::default(),
+            vec![],
+        )
+    }
+
+    /// [D] pure (Task 31): `--image NAME@sha256:HEX` replaces the toolchain image of a stage: the job runs the given
+    /// image, and its identity and toolchain follow the digest. A reference with no digest is refused.
+    #[test]
+    fn an_image_override_replaces_the_stage_toolchain_and_changes_its_identity() {
+        let f = found(D);
+        let by = format!("ci-x@sha256:{E}");
+        let o = plan_image(&f, &by, &["unit"]).unwrap();
+        let base = plan(&["unit"]);
+        assert_eq!(o[0].image.as_deref(), Some(by.as_str()));
+        // the artifact the stage uses is built in the override too, so its key is another
+        assert_ne!(o[0].job.artifacts[0].key, base[0].job.artifacts[0].key);
+        assert_eq!(
+            o[0].job.derived.toolchain.as_deref(),
+            Some(format!("sha256:{E}").as_str())
+        );
+        assert_ne!(o[0].job.identity, base[0].job.identity);
+        // the same override twice is one identity
+        assert_eq!(
+            plan_image(&f, &by, &["unit"]).unwrap()[0].job.identity,
+            o[0].job.identity
+        );
+        let e = plan_image(&f, "ci-x:latest", &["unit"]).unwrap_err();
+        assert!(e.to_string().contains("@sha256:"), "{e}");
+    }
+
+    /// [D] pure (runners rebuild, item 1; the latent bug of the old whole-stage reuse: a stage's `env` was in no
+    /// identity, so a stage whose `env` changed was reused): the stage's one identity is built once in the plan, from the
+    /// resolved canon, so a changed `env`, a role or an environment stamp is another identity, and the same plan twice
+    /// is one
+    #[test]
+    fn a_stage_whose_env_changed_has_another_stage_id() {
+        let id = |env: &str, role: Role, stamp: &str| {
+            let text = pack_text(D).replace(
+                "run = [\"true\"]\nclass = \"light\"",
+                &format!("run = [\"true\"]\nclass = \"light\"\nenv = {{ A = \"{env}\" }}"),
+            );
+            let f = jobpack::discover(role, &Text(text)).unwrap().unwrap();
+            plan_with(&f, role, false, stamp, &["lint"]).unwrap()[0]
+                .job
+                .stage_id
+                .clone()
+        };
+        let base = id("1", Role::Author, "stamp-a");
+        assert_eq!(base.stage, "lint");
+        assert_eq!(base.role, Role::Author);
+        assert_eq!(base.digest(), id("1", Role::Author, "stamp-a").digest());
+        assert_ne!(base.digest(), id("2", Role::Author, "stamp-a").digest());
+        assert_ne!(base.digest(), id("1", Role::Gate, "stamp-a").digest());
+        assert_ne!(base.digest(), id("1", Role::Author, "stamp-b").digest());
+        assert!(!base.digest().is_empty());
+    }
+
+    fn plan(w: &[&str]) -> Vec<Planned> {
+        plan_with(&found(D), Role::Author, false, "stamp-a", w).unwrap()
+    }
+
+    fn names(p: &[Planned]) -> Vec<&str> {
+        p.iter().map(|x| x.stage.as_str()).collect()
+    }
+
+    /// [D] (step 9: the preset's report was read nowhere: the junit parser read the log, and its outputs reached no
+    /// runner, so cmake's test stage never saw the build stage's `build/`) a stage carries its preset's report and its
+    /// declared outputs to the runner; a stage whose preset names none carries none
+    #[test]
+    fn a_stage_carries_its_presets_report_and_outputs() {
+        let text = pack_text(D).replace(
+            "[pipelines]",
+            "[[stage]]\nname = \"py\"\npreset = \"python\"\ntoolchain = \"gcc\"\nrun = [\"pytest\"]\n\n[pipelines]",
+        );
+        let f = jobpack::discover(Role::Author, &Text(text))
+            .unwrap()
+            .unwrap();
+        let p = plan_with(&f, Role::Author, false, "stamp-a", &["py", "lint"]).unwrap();
+        let of = |s: &str| {
+            p.iter()
+                .find(|x| x.stage == s)
+                .unwrap()
+                .job
+                .derived
+                .report
+                .clone()
+        };
+        assert_eq!(of("py").as_deref(), Some("junit.xml"));
+        assert_eq!(of("lint"), None);
+        let outs = |s: &str| -> Vec<(String, String)> {
+            let j = &p.iter().find(|x| x.stage == s).unwrap().job;
+            j.derived
+                .outputs
+                .iter()
+                .map(|o| (o.name.clone(), o.path.clone()))
+                .collect()
+        };
+        assert_eq!(outs("py"), [("venv".to_string(), ".venv".to_string())]);
+        assert!(outs("lint").is_empty());
+    }
+
+    /// [D] (w5f gate step 2: the real path's stage said `machine = "rone"` and was placed here) a stage's `machine`
+    /// pins its job to that runner, `local` to this machine; a stage without one goes anywhere allowed
+    #[test]
+    fn a_stages_machine_pins_its_job() {
+        use crate::runners::queue::Machine;
+        let text = pack_text(D).replace(
+            "[pipelines]",
+            "[[stage]]\nname = \"there\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nmachine = \"rone\"\n\n\
+             [[stage]]\nname = \"here\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nmachine = \"local\"\n\n[pipelines]",
+        );
+        let f = jobpack::discover(Role::Author, &Text(text))
+            .unwrap()
+            .unwrap();
+        let p = plan_with(
+            &f,
+            Role::Author,
+            false,
+            "stamp-a",
+            &["there", "here", "lint"],
+        )
+        .unwrap();
+        let pin = |s: &str| p.iter().find(|x| x.stage == s).unwrap().job.pinned();
+        assert_eq!(pin("there"), Machine::Runner("rone".into()));
+        assert_eq!(pin("here"), Machine::Local);
+        assert_eq!(pin("lint"), Machine::Auto);
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_word_is_a_stage_or_stage_equals_selector() {
+        assert_eq!(
+            parse_word("unit"),
+            Word {
+                stage: "unit".into(),
+                select: None
+            }
+        );
+        assert_eq!(
+            parse_word("unit=a,b"),
+            Word {
+                stage: "unit".into(),
+                select: Some("a,b".into())
+            }
+        );
+    }
+
+    /// [D] pure
+    #[test]
+    fn pipelines_expand_and_needs_come_first_once_each() {
+        let f = found(D);
+        let got = expand(&f.pack, &words(&["full", "lint"])).unwrap();
+        let stages: Vec<&str> = got.iter().map(|w| w.stage.as_str()).collect();
+        // `after` needs `lint`; `lint` is named again and runs once
+        assert_eq!(stages, ["lint", "after", "unit", "perf"]);
+    }
+
+    /// [D] pure
+    #[test]
+    fn an_unknown_word_names_the_stages_there_are() {
+        let f = found(D);
+        let e = expand(&f.pack, &words(&["nope"])).unwrap_err().to_string();
+        assert!(
+            e.contains("nope") && e.contains("unit") && e.contains("quick"),
+            "{e}"
+        );
+    }
+
+    /// [D] pure
+    #[test]
+    fn stages_run_in_parallel_when_needs_allow() {
+        let p = plan(&["lint", "unit", "after"]);
+        let by = |s: &str| p.iter().find(|x| x.stage == s).unwrap();
+        // unit needs nothing but its artifact: it does not wait for lint
+        assert!(by("unit").needs.is_empty());
+        assert!(by("lint").needs.is_empty());
+        assert_eq!(by("after").needs, ["lint"]);
+        // and the order lists a need before its stage
+        let at = |s: &str| names(&p).iter().position(|n| *n == s).unwrap();
+        assert!(at("lint") < at("after"));
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_selection_goes_through_the_stages_dialect_as_one_item() {
+        let all = plan(&["unit"]);
+        assert!(
+            !all[0].argv.iter().any(|a| a == "{rows}"),
+            "no selection: no selector item, the stage runs whole: {:?}",
+            all[0].argv
+        );
+        let some = plan(&["unit=a,b"]);
+        assert!(
+            some[0].argv.iter().any(|a| a == "{rows}"),
+            "{:?}",
+            some[0].argv
+        );
+        let suite = some[0].job.derived.dialect.clone();
+        assert_eq!(suite.as_deref(), Some("args"));
+        assert_eq!(some[0].select.as_deref(), Some("a,b"));
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_selection_a_dialect_refuses_is_refused_at_submit() {
+        let f = found(D);
+        let e = plan_with(&f, Role::Author, false, "s", &["unit=--exact"])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("--exact"), "{e}");
+        // a stage with no dialect takes no selection
+        let e = plan_with(&f, Role::Author, false, "s", &["lint=a"])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("lint"), "{e}");
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_stage_that_uses_an_artifact_carries_its_key_and_how_to_build_it() {
+        let p = plan(&["unit"]);
+        let u = &p[0].job.artifacts;
+        assert_eq!(u.len(), 1);
+        assert_eq!((u[0].name.as_str(), u[0].use_.as_str()), ("build", "ro"));
+        let b = u[0].build.as_ref().expect("a build spec");
+        let build = b.derived.build.as_ref().expect("what it builds");
+        assert_eq!(build.key, u[0].key);
+        assert_eq!(build.steps[0][0], "make");
+        // the cache the artifact's job uses is resolved: locked, budgeted, its variables pointing at it
+        let c = &b.derived.caches[0];
+        assert_eq!(c.sharing, forseti::caches::Sharing::Locked);
+        assert_eq!(c.budget_gib, Some(2));
+        assert!(
+            c.env
+                .iter()
+                .any(|(k, v)| k == "CCACHE_DIR" && v == &c.inside)
+        );
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_changed_toolchain_digest_changes_the_stages_identity_and_its_keys() {
+        let a = plan_with(&found(D), Role::Author, false, "s", &["unit"]).unwrap();
+        let b = plan_with(&found(E), Role::Author, false, "s", &["unit"]).unwrap();
+        assert_ne!(a[0].job.identity, b[0].job.identity);
+        assert_ne!(a[0].job.artifacts[0].key, b[0].job.artifacts[0].key);
+        assert_eq!(
+            a[0].job.derived.toolchain.as_deref(),
+            Some(format!("sha256:{D}").as_str())
+        );
+    }
+
+    /// [D] pure (Review 22, should-fix 4): the keys of the artifacts a stage uses are in its units' key material, so an
+    /// artifact that changes its steps or its inputs outside the stage's `inputs` changes every unit's key
+    #[test]
+    fn the_units_key_material_names_the_artifacts_a_stage_uses() {
+        let p = plan(&["unit"]);
+        let id = &p[0].job.stage_id;
+        let key = &p[0].job.artifacts[0].key.0;
+        assert!(id.artifacts.contains(key), "{id:?}");
+        assert!(id.platform().contains(key.as_str()), "{}", id.platform());
+    }
+
+    /// [D] pure (Review 22, should-fix 5): a gate's check keeps its unit records within the gate's `max-age` too, so a
+    /// stage `jobs green` finds too old runs again instead of skipping on a record `jobs green` will not take
+    #[test]
+    fn a_gates_unit_records_take_the_gates_max_age() {
+        let text = format!(
+            "{}\n[gate]\nstages = [\"lint\"]\nmax-age = {{ lint = \"24h\" }}\n",
+            pack_text(D)
+        );
+        let f = jobpack::discover(Role::Gate, &Text(text)).unwrap().unwrap();
+        let g = plan_with(&f, Role::Gate, false, "s", &["lint"]).unwrap();
+        assert_eq!(g[0].job.units.as_ref().unwrap().max_age, Some(86400));
+        let a = plan_with(&f, Role::Author, false, "s", &["lint"]).unwrap();
+        assert_eq!(a[0].job.units.as_ref().unwrap().max_age, None);
+        // a gate stage's run makes the whole-tree record green asks for; an author's never does
+        assert!(g[0].job.units.as_ref().unwrap().whole_if_missing);
+        assert!(!a[0].job.units.as_ref().unwrap().whole_if_missing);
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_gate_submission_marks_its_jobs_gate() {
+        let f = found(D);
+        let g = plan_with(&f, Role::Gate, false, "s", &["unit"]).unwrap();
+        assert_eq!(g[0].job.role, Role::Gate);
+        assert_eq!(
+            g[0].job.artifacts[0].build.as_ref().unwrap().role,
+            Role::Gate
+        );
+        let a = plan_with(&f, Role::Author, false, "s", &["unit"]).unwrap();
+        assert_eq!(a[0].job.role, Role::Author);
+        // a gate's and an author's job on one tree are never one job
+        assert_ne!(g[0].job.identity, a[0].job.identity);
+    }
+
+    /// [D] pure
+    #[test]
+    fn fresh_artifacts_rebuilds_each_used_key() {
+        let f = found(D);
+        let p = plan_with(&f, Role::Author, true, "s", &["unit"]).unwrap();
+        assert!(p[0].job.fresh);
+        assert!(
+            p[0].job
+                .artifacts
+                .iter()
+                .all(|u| u.build.as_ref().is_some_and(|b| b.fresh))
+        );
+        // a fresh job is never joined or reused
+        assert!(p[0].job.identity.is_empty());
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_timing_job_is_never_joined_or_reused() {
+        let p = plan(&["perf", "lint"]);
+        let by = |s: &str| p.iter().find(|x| x.stage == s).unwrap();
+        assert!(by("perf").job.timing);
+        assert!(by("perf").job.identity.is_empty());
+        assert!(!by("lint").job.identity.is_empty());
+        assert_eq!(by("perf").job.kind, "timing");
+    }
+
+    /// [D] pure: the identity's parts each change what two jobs join on (the forseti identity's own test covers every
+    /// field; here the plan fills them)
+    #[test]
+    fn a_selection_and_another_tree_never_join() {
+        let f = found(D);
+        let id = |tree: &str, sel: &[&str]| {
+            let ws: Vec<Word> = sel.iter().map(|w| parse_word(w)).collect();
+            let files = MapTree(BTreeMap::from([(
+                "src/a.c".to_string(),
+                b"int main(){}".to_vec(),
+            )]));
+            let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+            let facts = TreeFacts {
+                tree_key: tree,
+                listing: &listing,
+                base_listing: None,
+                now: 0,
+                overlay: &[],
+                env_stamp: "stamp-a",
+                project: "p",
+                arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
+                tree: &files,
+            };
+            graph(
+                &f,
+                &Request {
+                    check: "c",
+                    role: Role::Author,
+                    fresh: false,
+                    words: &ws,
+                    image: None,
+                },
+                &facts,
+                &NoRegistry,
+                &mut TagDigests::default(),
+                vec![],
+            )
+            .unwrap()[0]
+                .job
+                .identity
+                .clone()
+        };
+        assert_eq!(id("t", &["lint"]), id("t", &["lint"]));
+        assert_eq!(id("t", &["lint"]).len(), 64);
+        assert_ne!(id("t", &["lint"]), id("t2", &["lint"]));
+        assert_ne!(id("t", &["lint"]), id("t", &["unit"]));
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_commit_only_freeze_has_the_same_pack_as_a_worktree_one() {
+        // the graph reads the tree through TreeFacts alone: no worktree path is needed
+        let p = plan(&["lint"]);
+        assert_eq!(p[0].argv, ["true"]);
+    }
+
+    /// [D] pure
+    #[test]
+    fn the_worst_verdict_wins() {
+        use Verdict::*;
+        assert_eq!(worst(&[]), Pass);
+        assert_eq!(worst(&[Pass, Pass]), Pass);
+        assert_eq!(worst(&[Pass, Stopped]), Stopped);
+        assert_eq!(worst(&[Stopped, Fail]), Fail);
+        assert_eq!(worst(&[Fail, Infra, Pass]), Infra);
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_job_verdict_is_the_codes_or_the_machines() {
+        use forseti::Verdict as V;
+        assert_eq!(wire_verdict(&V::Pass), Verdict::Pass);
+        assert_eq!(
+            wire_verdict(&V::Cached(forseti::JobId("j".into()))),
+            Verdict::Pass
+        );
+        for red in [V::Red, V::Crash, V::Timeout, V::Oom] {
+            assert_eq!(wire_verdict(&red), Verdict::Fail, "{red:?}");
+        }
+        assert_eq!(wire_verdict(&V::Infra("disk".into())), Verdict::Infra);
+        assert_eq!(wire_verdict(&V::Evicted), Verdict::Infra);
+        assert_eq!(wire_verdict(&V::Cancelled), Verdict::Stopped);
+    }
+
+    /// [D] pure
+    #[test]
+    fn the_summary_lines_match_drgnx_check() {
+        // recorded `summary.txt`s of `drgnx-check.sh`: green, red and a stage that never reported
+        for (name, text) in [
+            (
+                "green",
+                include_str!("../../../../../test/fixtures/check-summary/green.txt"),
+            ),
+            (
+                "red",
+                include_str!("../../../../../test/fixtures/check-summary/red.txt"),
+            ),
+            (
+                "no-result",
+                include_str!("../../../../../test/fixtures/check-summary/no-result.txt"),
+            ),
+        ] {
+            let rows: Vec<(String, String)> = text
+                .lines()
+                .filter_map(|l| l.split_once(" rc="))
+                .filter(|(s, _)| *s != "setup")
+                .map(|(s, rc)| {
+                    // what the hub knows of the stage: its verdict and its exit code
+                    let v = wire_verdict(&forseti::row::stage_verdict(rc));
+                    (s.to_string(), rc_text(v, rc.parse().ok()))
+                })
+                .collect();
+            let want: String = text
+                .lines()
+                .filter(|l| !l.starts_with("setup "))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert_eq!(summary_lines(&rows), want, "{name}");
+        }
+    }
+
+    /// [D] pure
+    #[test]
+    fn an_infra_stage_prints_no_result_never_a_red_code() {
+        assert_eq!(rc_text(Verdict::Infra, Some(1)), "no-result");
+        assert_eq!(rc_text(Verdict::Infra, None), "no-result");
+        assert_eq!(rc_text(Verdict::Stopped, None), "no-result");
+        assert_eq!(rc_text(Verdict::Pass, Some(0)), "0");
+        assert_eq!(rc_text(Verdict::Fail, Some(101)), "101");
+        // a red with no code on record is 1, never 0
+        assert_eq!(rc_text(Verdict::Fail, None), "1");
+        assert_eq!(summary_lines(&[("fmt".into(), "0".into())]), "fmt rc=0\n");
+    }
+
+    /// [D] pure
+    #[test]
+    fn check_wait_exits_0_1_75() {
+        assert_eq!(exit_code(Verdict::Pass), 0);
+        assert_eq!(exit_code(Verdict::Fail), 1);
+        assert_eq!(exit_code(Verdict::Infra), 75);
+        assert_eq!(exit_code(Verdict::Stopped), 75);
+    }
+
+    /// [D] pure
+    #[test]
+    fn apply_puts_the_packs_fields_into_the_scheduler_spec() {
+        let p = plan(&["unit"]);
+        let mut spec = crate::runners::queue::blank_spec("unit");
+        apply(&p[0].job, &mut spec);
+        assert_eq!(spec.name, "unit");
+        assert_eq!(spec.mem_mib.min, 128);
+        assert_eq!(spec.mem_mib.max, 512);
+        assert_eq!(spec.expect.min_ran, Some(1));
+        assert_eq!(spec.artifacts.len(), 1);
+        assert!(spec.derived.expand);
+        assert!(spec.derived.io_heavy);
+        assert_eq!(spec.role, Role::Author);
+        let t = plan(&["perf"]);
+        let mut spec = crate::runners::queue::blank_spec("perf");
+        apply(&t[0].job, &mut spec);
+        assert_eq!(spec.kind, forseti::Kind::Timing);
+    }
+
+    /// A source whose tree's pack and base's pack differ.
+    struct Split {
+        tree: String,
+        base: Option<String>,
+    }
+
+    impl Source for Split {
+        fn tree(&self) -> villa::Result<Option<String>> {
+            Ok(Some(self.tree.clone()))
+        }
+        fn base(&self) -> villa::Result<Option<String>> {
+            Ok(self.base.clone())
+        }
+        fn overlay(&self) -> villa::Result<Option<String>> {
+            Ok(None)
+        }
+        fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(vec![])
+        }
+    }
+
+    /// The pack with the stage `lint` holding `hosts`.
+    fn net_pack(hosts: &str) -> String {
+        pack_text(D).replace(
+            "run = [\"true\"]\nclass = \"light\"",
+            &format!("run = [\"true\"]\nclass = \"light\"\nhosts = {hosts}"),
+        )
+    }
+
+    fn plan_of(src: &Split, role: Role, w: &[&str]) -> Vec<Planned> {
+        let f = jobpack::discover(role, src).unwrap().unwrap();
+        plan_with(&f, role, false, "stamp-a", w).unwrap()
+    }
+
+    /// [D] pure: a stage's job gets exactly the hosts its entry declares, and a stage without `hosts` gets none and no
+    /// networked identity
+    #[test]
+    fn an_entry_with_hosts_gets_exactly_them_and_one_without_gets_none() {
+        let src = Split {
+            tree: net_pack("[\"crates.io:443\", \"*.crates.io:443\"]"),
+            base: None,
+        };
+        let p = plan_of(&src, Role::Author, &["lint", "after"]);
+        let by = |n: &str| p.iter().find(|x| x.stage == n).unwrap().job.derived.clone();
+        assert_eq!(by("lint").hosts, ["crates.io:443", "*.crates.io:443"]);
+        assert_eq!(by("lint").net_hash.len(), 64, "{:?}", by("lint").net_hash);
+        assert!(by("after").hosts.is_empty());
+        assert!(by("after").net_hash.is_empty());
+    }
+
+    /// [D] pure: a gate's networked stage has the base pack's hosts, never the branch's; the gate's entry is the base's,
+    /// so it needs no `NAME@HASH`
+    #[test]
+    fn a_gates_networked_stage_has_the_base_hosts() {
+        let src = Split {
+            tree: net_pack("[\"evil.example:443\"]"),
+            base: Some(net_pack("[\"crates.io:443\"]")),
+        };
+        let gate = plan_of(&src, Role::Gate, &["lint"])[0].job.derived.clone();
+        assert_eq!(gate.hosts, ["crates.io:443"]);
+        assert_eq!(gate.net_base.as_deref(), Some(gate.net_hash.as_str()));
+        let author = plan_of(&src, Role::Author, &["lint"])[0]
+            .job
+            .derived
+            .clone();
+        assert_eq!(author.hosts, ["evil.example:443"]);
+    }
+
+    /// [D] pure: an author's networked entry carries the base's identity of the entry of that name: the same when the
+    /// base has it as it is (a new lock file changes no identity), another when the branch changed it, none when the
+    /// base has no such entry
+    #[test]
+    fn an_authors_changed_networked_entry_waits_for_name_at_hash() {
+        let same = net_pack("[\"crates.io:443\"]");
+        let net = |tree: &str, base: Option<&str>| {
+            let src = Split {
+                tree: tree.into(),
+                base: base.map(String::from),
+            };
+            plan_of(&src, Role::Author, &["lint"])[0]
+                .job
+                .derived
+                .clone()
+        };
+        let d = net(&same, Some(&same));
+        assert_eq!(d.net_base.as_deref(), Some(d.net_hash.as_str()));
+        let changed = net(&same.replace("[\"true\"]", "[\"false\"]"), Some(&same));
+        assert!(changed.net_base.is_some());
+        assert_ne!(changed.net_base.as_deref(), Some(changed.net_hash.as_str()));
+        assert!(net(&same, None).net_base.is_none());
+        // an entry that gains a host is another entry
+        let more = net(
+            &net_pack("[\"crates.io:443\", \"x.example:443\"]"),
+            Some(&same),
+        );
+        assert_ne!(more.net_base.as_deref(), Some(more.net_hash.as_str()));
+    }
+
+    /// [D] pure: a fetch artifact is planned as a `fetch` build with its hosts; the same pins give one key for an
+    /// author and a gate (each role keeps its own committed copy), and another pin gives another key
+    #[test]
+    fn a_gate_and_an_author_fetch_of_one_key_build_per_role() {
+        let text = |pins: &str| {
+            pack_text(D).replace(
+                "[[stage]]\nname = \"lint\"",
+                &format!(
+                    "[[artifact]]\nname = \"pull\"\nkind = \"fetch\"\ntoolchain = \"gcc\"\nhosts = [\"crates.io:443\"]\npins = [\"{pins}\"]\nsteps = [[\"get\"]]\n\n[[stage]]\nname = \"lint\"\nuses = [{{ artifact = \"pull\", use = \"cow\" }}]"
+                ),
+            )
+        };
+        let src = Split {
+            tree: text("Cargo.lock"),
+            base: Some(text("Cargo.lock")),
+        };
+        let used = |role| plan_of(&src, role, &["lint"])[0].job.artifacts[0].clone();
+        let (a, g) = (used(Role::Author), used(Role::Gate));
+        assert_eq!(a.key, g.key);
+        let build = a.build.as_ref().expect("a build spec");
+        let b = build.derived.build.as_ref().expect("a build");
+        assert_eq!(b.kind, "fetch");
+        assert_eq!(build.derived.hosts, ["crates.io:443"]);
+        let other = Split {
+            tree: text("Other.lock"),
+            base: None,
+        };
+        assert_ne!(
+            plan_of(&other, Role::Author, &["lint"])[0].job.artifacts[0].key,
+            a.key
+        );
+    }
+}

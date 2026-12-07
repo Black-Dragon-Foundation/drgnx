@@ -1,0 +1,82 @@
+[package]
+name = "stjorn"
+description = "Stjorn, the hub's control layer: plan runs, orchestration, records, forecasts and budgets, planning, briefs, the manager and supervisor roles, the permissions matrix, outside agents, hook points and plugins, without the hub's front"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The hub's test-only surfaces (`DRGNX_TEST_PROXY_PINS`, the plugins' and the plan runner's seams).
+# `ratatoskr/test-hooks` forwards to it.
+test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "leidangr/test-hooks", "urdr/test-hooks"]
+# Other crates' tests: the helpers the hub's tests that build a front reach.
+test-support = ["dep:tempfile"]
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+vitni = { path = "../vitni", version = "0.1.0" }  # the writer of work.db (coord), runtime.db, the log's time format, kv
+hattr = { path = "../hattr", version = "0.1.0" }  # the settings the runner, budgets and plugins read
+kall = { path = "../kall", version = "0.1.0" }  # the editors' feed (cards, the matrix's announcements)
+spegill = { path = "../spegill", version = "0.1.0" }  # a recording's folder (records' backups leave it out)
+las = { path = "../las", version = "0.1.0" }  # the lock's protected paths and the hook tool's name
+kanna = { path = "../kanna", version = "0.1.0" }  # the browser's never-set a plugin's proxy judges by
+dromi = { path = "../dromi", version = "0.1.0" }  # a plugin's sandbox and the session's network cell
+leidangr = { path = "../leidangr", version = "0.1.0" }  # the jobs a plan run starts and the evidence they leave
+runstav = { path = "../runstav", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }  # the plugins' changes on the bus (`Plugins::publish_to`)
+saga = { path = "../saga", version = "0.1.0" }
+gleipnir = { path = "../gleipnir", version = "0.1.0" }
+eitri = { path = "../eitri", version = "0.1.0" }
+stund = { path = "../stund", version = "0.1.0" }  # dates and times as text; the budget bench's real timer
+mimir = { path = "../mimir", version = "0.1.0" }
+norn = { path = "../norn", version = "0.1.0" }
+brokkr = { path = "../brokkr", version = "0.1.0" }  # plugin manifests, approval hashes and the install scan (plugins)
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # a plan run's containers' argv
+vordr = { path = "../vordr", version = "0.1.0" }  # the orchestration gates' pure core: job rows and failure classes
+forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: a forecast's placement
+hrafn = { path = "../hrafn", version = "0.1.0" }  # the graph's code stores (graph)
+verdandi = { path = "../verdandi", version = "0.1.0" }  # the edit history's store (records' backups)
+huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
+gix-ignore = "0.24"
+toml_edit = "0.25"
+regex.workspace = true
+tokio.workspace = true
+bytes = "1"
+serde.workspace = true
+serde_json.workspace = true
+rustix.workspace = true
+libc.workspace = true
+saman.workspace = true
+villa.workspace = true
+annall.workspace = true
+stig.workspace = true
+tracing.workspace = true
+sha2.workspace = true  # the merge gate's diff hashes, a checkout's project id
+hyper.workspace = true
+hyper-util.workspace = true
+http = "1"  # a plugin's requests
+http-body-util.workspace = true  # a plugin's download body (plugins::hub_io)
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
+tempfile = { workspace = true, optional = true }  # test-support: the records' fixture folder
+
+[dev-dependencies]
+stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+kall = { path = "../kall", version = "0.1.0", features = ["test-hooks"] }
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }
+brokkr = { path = "../brokkr", version = "0.1.0", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+saman = { workspace = true, features = ["test-util"] }
+skuld = { path = "../skuld", version = "0.1.0" }
+tempfile.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+
+[lints]
+workspace = true

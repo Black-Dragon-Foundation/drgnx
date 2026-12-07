@@ -11,7 +11,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use stund::real::Instant;
 
 /// A connection that has said `hello` with a valid proof and checked the hub's.
 pub struct Client {
@@ -181,6 +183,24 @@ impl Client {
         Ok(c)
     }
 
+    /// The next event the hub sends, as its name and data; none when WITHIN passes without one. (A call drops the
+    /// events that come while it waits for its answer.)
+    pub fn event(&mut self, within: Duration) -> villa::Result<Option<(String, Value)>> {
+        let deadline = crate::clock::real_now() + within;
+        loop {
+            let text = match read_line(&mut self.reader, deadline) {
+                Ok(t) => t,
+                Err(e) if e == "no answer in time" => return Ok(None),
+                Err(e) => return Err(villa::Error::io(e)),
+            };
+            let v: Value =
+                serde_json::from_str(&text).map_err(|e| villa::Error::invalid(e.to_string()))?;
+            if let Some(name) = v["event"].as_str() {
+                return Ok(Some((name.to_string(), v["data"].clone())));
+            }
+        }
+    }
+
     /// METHOD with PARAMS: the result, or the error as "code: message".
     pub fn call(&mut self, method: &str, params: Value, within: Duration) -> villa::Result<Value> {
         let deadline = crate::clock::real_now() + within;
@@ -224,7 +244,7 @@ mod tests {
     ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
-        crate::fsio::write(dir.join("hub-x.cap"), &cap).unwrap();
+        eitri::fs::write(dir.join("hub-x.cap"), &cap).unwrap();
         let listener = UnixListener::bind(&socket).unwrap();
         let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = taken.clone();
@@ -236,7 +256,7 @@ mod tests {
                 saman::spawn_thread("ratatoskr:client", move || {
                     let mut w = s.try_clone().unwrap();
                     let hub_nonce = "c".repeat(32);
-                    crate::soft::done(
+                    annall::done(
                         writeln!(
                             w,
                             "{}",
@@ -258,7 +278,7 @@ mod tests {
                             }
                             _ => json!({"id": v["id"], "result": {"pid": 7}}),
                         };
-                        crate::soft::done(writeln!(w, "{answer}"), "writeln");
+                        annall::done(writeln!(w, "{answer}"), "writeln");
                     }
                 })
                 .unwrap();
@@ -363,7 +383,7 @@ mod tests {
         private(&dir);
         let (socket, taken) = stub(&dir, None);
         let elsewhere = root.path().join("elsewhere.cap");
-        crate::fsio::write(&elsewhere, "ab".repeat(32)).unwrap();
+        eitri::fs::write(&elsewhere, "ab".repeat(32)).unwrap();
         std::fs::remove_file(dir.join("hub-x.cap")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, dir.join("hub-x.cap")).unwrap();
         assert!(Client::user_at(&socket, Duration::from_secs(2)).is_err());

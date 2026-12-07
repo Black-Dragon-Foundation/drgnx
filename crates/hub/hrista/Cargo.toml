@@ -30,8 +30,29 @@ brokkr = { path = "../brokkr" }
 urdr = { path = "../urdr", features = ["test-hooks"] }
 ferja = { path = "../ferja" }
 tokio = { version = "1.54", features = ["rt", "io-util", "time", "sync"] }
+# the owners the targets reach their runtime, clock, files and output through
+saman = { path = "../../std/saman" }
+stund = { path = "../stund" }
+stofn = { path = "../stofn" }
+eitri = { path = "../eitri" }
+annall = { path = "../../std/annall" }
 
 [workspace]
+
+# the product workspace's lints do not reach a workspace of its own: the same ones (standards.toml, "lints")
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
+let_underscore_must_use = "deny"
+unused_result_ok = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+
+[lints]
+workspace = true
 
 [[bin]]
 name = "line_codec"

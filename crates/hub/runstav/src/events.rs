@@ -1,7 +1,7 @@
 //! The events a hub sends unasked, `{event, data}`: the nine the old Lisp backend broadcast and the front's own `challenge`, `notice`,
 //! `gateway/need-keys`, `gateway/keys-changed`, `settings/proposed` and `settings/explain` (the agents' settings tools, to the editor),
-//! and the agent core's `agent-step`, `exec-done`, `supervisor`, `view-written` and `records-notice` (agent system
-//! part 1).  The hub sends them all; `card` and `lease-released` were the Lisp backend's, and no one sends them now.
+//! and the agent core's `agent-step`, `exec-done`, `supervisor` and `records-notice` (agent system part 1), and
+//! the mirrors' `mirror-state`.  The hub sends them all; `card` and `lease-released` were the Lisp backend's, and no one sends them now.
 
 use crate::methods::agents::{Entry, Snapshot};
 use crate::methods::gateway::KeysHeld;
@@ -104,6 +104,9 @@ pub struct CardChoice {
 #[serde(deny_unknown_fields)]
 pub struct JobChanged {
     pub id: String,
+    /// The job's status as of this change: a subscriber waits for `done` on the event, not on a clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -156,25 +159,8 @@ pub struct Challenge {
     pub nonce: Nonce,
 }
 
-/// A message for the user from the hub itself (the notices' shape).
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Notice {
-    pub source: String,
-    pub severity: String,
-    pub id: String,
-    pub life: String,
-    pub text: String,
-    /// The command that acts on it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    /// More commands that act on it, each a button after the command's.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub actions: Vec<String>,
-    /// The notice ID is over: the editor takes it away (the other fields are not shown).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub clear: bool,
-}
+/// A message for the user from the hub itself: tidindi's one notice model, on the wire as in the editor's list.
+pub use tidindi::Notice;
 
 macro_rules! event {
     ($name:literal, $ty:ty, $doc:literal) => {
@@ -254,24 +240,19 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "a session's step opened or closed, with its class, stamps and anchors (to subscribers that asked)"
         ),
         event!(
-            "machines-changed",
-            crate::methods::work::MachinesList,
-            "the machines the hub lists changed (a report, an expiry, a local slot): the whole list"
-        ),
-        event!(
-            "runners-changed",
-            crate::methods::runners::Runners,
-            "the runners changed (one added, removed, benched or back in rotation, its trust or state, its load): the whole list"
-        ),
-        event!(
-            "plugin",
-            crate::methods::plugins::PluginChanged,
-            "a plugin's state changed (installed, approved, changed on disk, disabled, broken or removed): its name and new state"
+            "runners-telemetry",
+            crate::methods::runners::TelemetryBatch,
+            "a runner's resource samples and markers for a stream the connection subscribed to (runners/telemetry/subscribe), batched per 16 ms of the runner's clock"
         ),
         event!(
             "runners/need-keys",
             crate::methods::runners::KeyNames,
             "a job needs keys the hub does not hold (names only; to user connections): answered only by a command the user runs"
+        ),
+        event!(
+            "runners/check-ended",
+            crate::methods::runners::CheckEnded,
+            "a check ended, once every stage's row is final: its verdict (the worst stage), the stages with their verdicts, machines and logs, and the artifact keys they used"
         ),
         event!(
             "agent-buffer",
@@ -294,14 +275,9 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "the supervisor paused an agent by a rule, with its card"
         ),
         event!(
-            "view-written",
-            crate::methods::records::ViewWritten,
-            "the hub wrote a record view file (never committed)"
-        ),
-        event!(
-            "records-conflict",
-            crate::methods::records::RecordsConflict,
-            "records both their file and the graph changed: the file keeps its text, Records: Resolve Conflict"
+            "mirror-state",
+            crate::methods::records::MirrorState,
+            "a mirror moved: its path, its state (rendering, clean, applying, held, detached) and, when held, why; one per move, the file never committed"
         ),
         event!(
             "records-notice",
@@ -454,11 +430,6 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "the hub asks the editor for advances it cannot read from a font file, [role, char] each: answered by view/glyphs"
         ),
         event!(
-            "git-letters-error",
-            crate::methods::git::LettersError,
-            "git/letters could not read a repository's status (git's complaint): the view keeps the rows it has; to the asking connection only"
-        ),
-        event!(
             "scm-remote",
             crate::methods::scm::RemoteEvent,
             "a git/remote command (push, pull, fetch, sync, publish) is running, done, failed (git's complaint) or stopped; to the asking connection only"
@@ -482,6 +453,16 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "search-handoff-state",
             crate::methods::search::HandoffState,
             "where a Search view's hand-off (search/handoff) is, after its agent's edits and when its agent stops: which handed-off matches are done, still there or not found again; to the handing-off connection only"
+        ),
+        event!(
+            "bus/change",
+            straumr::Change,
+            "a store committed a change, to the connections that subscribed (bus/subscribe) and follow that store: the store, its instance, the version (one more than the commit before), the cause in another store when one is named, and the entities written; in commit order per store, at most once"
+        ),
+        event!(
+            "bus/resync",
+            straumr::Resync,
+            "a cursor of the connection's bus subscription cannot be served (reason behind: the hub holds no change that far back or the subscriber waited too long on a cause; instance_changed: the store is another instance, or the cursor is new): read the store at head's version or later, and continue from head"
         ),
         event!(
             "agent-follow",
@@ -544,14 +525,12 @@ mod tests {
                     "agent-step",
                     "exec-done",
                     "supervisor",
-                    "view-written",
+                    "mirror-state",
                     "records-notice",
-                    "records-conflict",
                     // agent system part 2
-                    "machines-changed",
-                    "runners-changed",
-                    "plugin",
+                    "runners-telemetry",
                     "runners/need-keys",
+                    "runners/check-ended",
                     "agent-presence",
                     // agent system part 3
                     "agent-buffer",
@@ -593,6 +572,9 @@ mod tests {
                     "term/clipboard-write",
                     "term/clipboard-read",
                     "term/prompt",
+                    // the change bus
+                    "bus/change",
+                    "bus/resync",
                     // debugging
                     "debug-breakpoints",
                     "debug-state",

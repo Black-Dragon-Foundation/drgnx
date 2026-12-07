@@ -8,8 +8,28 @@
 use hrafn::{Class, CodeStore, ExportScope, KeyKind, Lang, Listed, View, missing, refresh};
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use ratatoskr::search::caches::Caches;
+/// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
+/// any test holds it (the hub holds its own, [`Caches::new`]).
+mod shared_caches {
+    use ratatoskr::search::caches::{CacheSet, Caches};
+    use std::path::Path;
+    use std::sync::{Arc, LazyLock};
+
+    static SET: LazyLock<CacheSet> = LazyLock::new(CacheSet::default);
+
+    pub trait Shared {
+        fn shared(state: &Path) -> Arc<Caches>;
+    }
+
+    impl Shared for Caches {
+        fn shared(state: &Path) -> Arc<Caches> {
+            SET.of(state)
+        }
+    }
+}
 use ratatoskr::search::packs::{self, HeldStore, PackError};
 use ratatoskr::search::{TEST_TINY, builtin_identity};
+use shared_caches::Shared as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,6 +52,8 @@ fn el(path: &str) -> Listed {
         generated: false,
         embed: true,
         size: 1,
+        digest: None,
+        parsed: true,
     }
 }
 
@@ -306,7 +328,7 @@ fn unknown_fingerprint_is_refused() {
         assert_eq!(taken.kept, taken.keys_in_pack);
         // and a pack that is not one is refused as such
         let junk = b.dir.path().join("junk");
-        ratatoskr::fsio::write(&junk, b"nothing").unwrap();
+        eitri::fs::write(&junk, b"nothing").unwrap();
         assert!(matches!(
             import(&b, &junk, &[], &[tiny().fp], false).await,
             Err(PackError::Store(_)) | Err(PackError::Refused(_))

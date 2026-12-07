@@ -14,7 +14,7 @@ mod git {
     use std::path::{Path, PathBuf};
 
     use sleipnir::sync::capture::{self, Entry};
-    use sleipnir::sync::slot::{self, Blobs, Overlay, SlotId};
+    use sleipnir::sync::slot::{self, Blobs, Overlay, SlotFamily};
 
     struct DirBlobs(PathBuf);
 
@@ -48,7 +48,7 @@ mod git {
         spec.args.extend(args.iter().map(std::ffi::OsString::from));
         spec.cwd = Some(dir.to_path_buf());
         let out = draugr::run(spec, std::time::Duration::from_secs(120)).unwrap();
-        assert!(out.status.success(), "{args:?}: {}", out.stderr);
+        assert!(out.status.success(), "{args:?}: {}", out.stderr_text());
     }
 
     fn script(at: &Path, body: &str) {
@@ -70,16 +70,32 @@ mod git {
         let repo = t.join("repo");
         fs::create_dir(&repo).unwrap();
         real_git(&repo, &git, &["init", "-q"]);
-        sleipnir::fsio::write(repo.join("a"), "a\n").unwrap();
-        sleipnir::fsio::write(repo.join(".gitignore"), "cache/\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&repo.join("a")), "a\n".as_bytes()).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&repo.join(".gitignore")),
+            "cache/\n".as_bytes(),
+        )
+        .unwrap();
         real_git(&repo, &git, &["add", "-A"]);
         real_git(&repo, &git, &["commit", "-qm", "one"]);
-        sleipnir::fsio::write(repo.join("a"), "a in the overlay\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&repo.join("a")),
+            "a in the overlay\n".as_bytes(),
+        )
+        .unwrap();
         fs::create_dir(repo.join("cache")).unwrap();
-        sleipnir::fsio::write(repo.join("cache/x"), "x\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&repo.join("cache/x")),
+            "x\n".as_bytes(),
+        )
+        .unwrap();
         let global = t.join("home/.gitconfig");
         fs::create_dir_all(global.parent().unwrap()).unwrap();
-        sleipnir::fsio::write(&global, "[core]\n\texcludesFile = /dev/null\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&global),
+            "[core]\n\texcludesFile = /dev/null\n".as_bytes(),
+        )
+        .unwrap();
 
         let bin = t.join("bin");
         fs::create_dir(&bin).unwrap();
@@ -127,20 +143,21 @@ mod git {
                 fs::copy(repo.join(OsStr::from_bytes(path)), b).unwrap();
             }
         }
-        let key = SlotId {
+        let key = SlotFamily {
             project: "p".into(),
-            worktree: "w".into(),
             trust: forseti::JobTrust::Private,
             toolchain: "t".into(),
+            cone: String::new(),
+            role: forseti::Role::Author,
         };
-        let p = slot::paths(&t.join("runner"), &key);
+        let p = slot::paths(&t.join("runner"), &key, 0);
         let store = DirBlobs(blobs);
         slot::update(&p, &repo.join(".git"), &i.commit, &Overlay::of(&i, &store)).unwrap();
         slot::update(&p, &repo.join(".git"), &i.commit, &Overlay::of(&i, &store)).unwrap();
         assert_eq!(fs::read(p.slot.join("a")).unwrap(), b"a in the overlay\n");
         assert_eq!(fs::read(p.slot.join("cache/x")).unwrap(), b"x\n");
 
-        let text = sleipnir::fsio::read_to_string(&log).unwrap();
+        let text = eitri::read_string(std::path::Path::new(&log), eitri::SMALL_FILE).unwrap();
         let calls: Vec<&str> = text.split("CALL\n").filter(|c| !c.is_empty()).collect();
         assert!(
             calls.len() >= 10,

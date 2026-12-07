@@ -315,11 +315,11 @@ mod tests {
     const DESIGN_EXAMPLE: &str = r##";;; settings.el --- your settings  -*- lexical-binding: t; mode: lisp-data -*-
 ;; Written by drgnx Settings and by you. Kept sorted; a comment above an entry stays with it.
 ;; Values are data: write 80 or (a b), not '(a b). Code goes in config.el. drgnx reads this file; never load it.
-(drgnx-settings
+(settings
  :version 1
- (drgnx-agents-default "claude")
+ (agents.default "claude")
  ;; the review profile reads every project
- (drgnx-agents-profiles
+ (agents.profiles
   (("review" :command ("claude-agent-acp") :mode queue :model "opus" :doc "Reviews")))
  (drgnx-keys-layers ((vscode app editing window)))
  (drgnx-trust-parents (("~/workspace/")))
@@ -343,7 +343,7 @@ mod tests {
     }
 
     fn global(src: &str) -> SettingsFile {
-        parse(src, "drgnx-settings").expect("the file reads")
+        parse(src, "settings").expect("the file reads")
     }
 
     fn sym(name: &str) -> Datum {
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn the_design_example_parses() {
         let file = global(DESIGN_EXAMPLE);
-        assert_eq!(file.head, "drgnx-settings");
+        assert_eq!(file.head, "settings");
         assert_eq!(file.problems, []);
         assert_eq!(file.meta.len(), 1);
         assert_eq!(file.meta[0].0, ":version");
@@ -362,8 +362,8 @@ mod tests {
         assert_eq!(
             vars,
             [
-                "drgnx-agents-default",
-                "drgnx-agents-profiles",
+                "agents.default",
+                "agents.profiles",
                 "drgnx-keys-layers",
                 "drgnx-trust-parents",
                 "eglot-autoshutdown",
@@ -383,7 +383,7 @@ mod tests {
         let span = file.entries[0].span;
         assert_eq!(
             &DESIGN_EXAMPLE[span.start..span.end],
-            "(drgnx-agents-default \"claude\")"
+            "(agents.default \"claude\")"
         );
     }
 
@@ -417,31 +417,31 @@ mod tests {
 
     #[test]
     fn eval_is_refused_in_a_global_file() {
-        let file = global("(drgnx-settings :version 1 (:eval (foo)) (fill-column 1))");
+        let file = global("(settings :version 1 (:eval (foo)) (fill-column 1))");
         assert_eq!(file.problems.len(), 1);
         assert!(file.problems[0].message.contains(":eval"));
         assert_eq!(file.entries.len(), 1);
-        let file = global("(drgnx-settings :version 1 (:dir \"d/\" (fill-column 1)))");
+        let file = global("(settings :version 1 (:dir \"d/\" (fill-column 1)))");
         assert_eq!(file.problems.len(), 1);
         assert_eq!(file.entries, []);
     }
 
     #[test]
     fn a_newer_version_is_refused() {
-        let err = parse("(drgnx-settings :version 2)", "drgnx-settings").unwrap_err();
+        let err = parse("(settings :version 2)", "settings").unwrap_err();
         assert!(err.message.contains("newer drgnx"), "{err}");
-        assert!(parse("(drgnx-settings (fill-column 1))", "drgnx-settings").is_err());
-        assert!(parse("(drgnx-settings :version 1)", "drgnx-workspace-settings").is_err());
-        assert!(parse("(drgnx-settings :version 1) (a 1)", "drgnx-settings").is_err());
-        assert!(parse("", "drgnx-settings").is_err());
-        let err = parse("(drgnx-settings :version 0)", "drgnx-settings").unwrap_err();
+        assert!(parse("(settings (fill-column 1))", "settings").is_err());
+        assert!(parse("(settings :version 1)", "drgnx-workspace-settings").is_err());
+        assert!(parse("(settings :version 1) (a 1)", "settings").is_err());
+        assert!(parse("", "settings").is_err());
+        let err = parse("(settings :version 0)", "settings").unwrap_err();
         assert!(err.message.contains("unsupported :version"), "{err}");
     }
 
     #[test]
     fn each_meta_key_once() {
         let file =
-            global("(drgnx-settings :version 1 :roots (\"~/a/\") :project \"p\" :roots nil (a 1))");
+            global("(settings :version 1 :roots (\"~/a/\") :project \"p\" :roots nil (a 1))");
         let keys: Vec<&str> = file.meta.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, [":version", ":roots", ":project"]);
         assert_eq!(file.problems.len(), 1);
@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn keywords_nil_and_t_name_no_variable_or_mode() {
         let file = global(
-            "(drgnx-settings :version 1 (:foo 1) (nil 1) (t 1) (:mode :m (a 1)) (:mode nil (b 1)) (:mode t (c 1)) \
+            "(settings :version 1 (:foo 1) (nil 1) (t 1) (:mode :m (a 1)) (:mode nil (b 1)) (:mode t (c 1)) \
              (d 1 :foo e))",
         );
         assert_eq!(file.entries, []);
@@ -460,7 +460,7 @@ mod tests {
 
     #[test]
     fn a_bad_entry_is_one_problem() {
-        let src = "(drgnx-settings :version 1 (fill-column) (tab-width 4))";
+        let src = "(settings :version 1 (fill-column) (tab-width 4))";
         let file = global(src);
         assert_eq!(file.problems.len(), 1);
         let span = file.problems[0].span;
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn quote_and_function_dropped_once() {
-        let file = global("(drgnx-settings :version 1 (a 'b) (c #'d) (e ''f) (g (quote h i)))");
+        let file = global("(settings :version 1 (a 'b) (c #'d) (e ''f) (g (quote h i)))");
         assert_eq!(file.problems, []);
         assert_eq!(file.entries[0].value.datum, sym("b"));
         assert_eq!(file.entries[1].value.datum, sym("d"));
@@ -486,7 +486,7 @@ mod tests {
     #[test]
     fn merge_option_read() {
         let file = global(
-            "(drgnx-settings :version 1 (drgnx-keys-layers ((vscode)) :merge append) (a 1) (b 1 :merge))",
+            "(settings :version 1 (drgnx-keys-layers ((vscode)) :merge append) (a 1) (b 1 :merge))",
         );
         assert_eq!(file.entries.len(), 2);
         assert_eq!(file.entries[0].merge.as_deref(), Some("append"));
@@ -524,7 +524,7 @@ mod tests {
 
     #[test]
     fn a_duplicate_names_both_lines_and_the_first_stands() {
-        let file = global("(drgnx-settings\n :version 1\n (a 1)\n (a 2)\n (:mode m (a 3)))");
+        let file = global("(settings\n :version 1\n (a 1)\n (a 2)\n (:mode m (a 3)))");
         assert_eq!(file.entries.len(), 2);
         assert_eq!(file.entries[0].value.datum, Datum::Int(1));
         assert_eq!(file.problems.len(), 1);

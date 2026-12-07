@@ -87,15 +87,28 @@ pub(crate) const NEVER: Cell = Cell {
     limit: None,
 };
 
-/// The rows no layer, column or override can open.
+/// The rows no layer, column or override can open: `accept-level.change` too, because only the user changes an
+/// acceptance level (editing-model spec §4.3; an agent asks through `crate::write::cards::accept_level_card`).
 pub(crate) fn always_never(a: Action) -> bool {
-    matches!(a, Action::Unsandboxed | Action::UserPrivate)
+    matches!(
+        a,
+        Action::Unsandboxed | Action::UserPrivate | Action::AcceptLevelChange
+    )
 }
 
-/// The rows an outside agent (Claude Code, Codex… that the user bound: `crate::bindings`) never gets, whatever any
-/// layer says (MP-2): the design's never-rows (a task done, a push), whatever starts work or spends (jobs stay
-/// drgnx's), `settings.change` (so an agent cannot widen its own rights), and the rows no one gets.
-pub const OUTSIDE_NEVER: [Action; 15] = [
+/// The rows no agent gets, an outside one included, whatever any layer says: the rows no one gets and the acceptance
+/// level (only the user changes it).  An outside agent has no other never-row: the rest are
+/// [`OUTSIDE_ASK_AT_MOST`].
+pub const OUTSIDE_NEVER: [Action; 3] = [
+    Action::Unsandboxed,
+    Action::UserPrivate,
+    Action::AcceptLevelChange,
+];
+
+/// The rows that are at most Ask for an outside agent, whatever it did (an Allow reads as Ask, its limit kept; a Never
+/// stays Never): the design's never-rows for a hub agent (a task done, a push, a merge), whatever starts work or spends,
+/// `settings.change` and the debug probes.  An ask is a card, never a prompt in a daemon path.
+pub const OUTSIDE_ASK_AT_MOST: [Action; 18] = [
     Action::TaskDone,
     Action::PushCi,
     Action::PushMain,
@@ -109,27 +122,42 @@ pub const OUTSIDE_NEVER: [Action; 15] = [
     Action::JobKeys,
     Action::Machines,
     Action::SettingsChange,
-    Action::Unsandboxed,
-    Action::UserPrivate,
+    Action::StreamAccept,
+    Action::DebugProbe,
+    Action::DebugFork,
+    Action::DebugLiveEval,
+    Action::DebugDrive,
 ];
 
-/// An outside agent's cells: E with every [`OUTSIDE_NEVER`] row Never, and, on a record it did not create
-/// (`!own_record`), `graph.change` at most Ask (an Allow becomes Ask with its limit kept; Never stays Never).
+/// The rows that are at most Ask for an outside agent only on a record it did not create (its binding's agents did not
+/// make it): on a record of its own binding the matrix's cell stands.
+pub const OUTSIDE_ASK_ON_OTHERS: [Action; 1] = [Action::GraphChange];
+
+/// An outside agent's cells: E with every [`OUTSIDE_NEVER`] row Never, every [`OUTSIDE_ASK_AT_MOST`] row at most Ask,
+/// and, on a record not made under its binding (`!own_record`), every [`OUTSIDE_ASK_ON_OTHERS`] row at most Ask.
 pub fn outside_effective(e: &Effective, own_record: bool) -> Effective {
     let mut out = e.clone();
     for a in OUTSIDE_NEVER {
         out.cells.insert(a, NEVER);
     }
-    if !own_record {
-        let c = out.cell(Action::GraphChange);
+    let ask = |out: &mut Effective, a: Action| {
+        let c = out.cell(a);
         if c.verdict == Verdict::Allow {
             out.cells.insert(
-                Action::GraphChange,
+                a,
                 Cell {
                     verdict: Verdict::Ask,
                     limit: c.limit,
                 },
             );
+        }
+    };
+    for a in OUTSIDE_ASK_AT_MOST {
+        ask(&mut out, a);
+    }
+    if !own_record {
+        for a in OUTSIDE_ASK_ON_OTHERS {
+            ask(&mut out, a);
         }
     }
     out
@@ -176,7 +204,8 @@ fn tighter(x: Cell, y: Cell) -> Cell {
 }
 
 /// The cells WHO gets from LAYERS (preset, user overrides, project, plan; a later layer replaces a cell), the most
-/// restrictive of the matching columns.  `unsandboxed` and `user.private` are Never whatever the layers say, and an
+/// restrictive of the matching columns.  `unsandboxed`, `user.private` and `accept-level.change` are Never whatever
+/// the layers say, and an
 /// Allow of `browser.private` is Ask.
 pub fn effective(layers: &[&Matrix], who: &Who) -> Effective {
     let mut merged: BTreeMap<&(Action, Column), Cell> = BTreeMap::new();

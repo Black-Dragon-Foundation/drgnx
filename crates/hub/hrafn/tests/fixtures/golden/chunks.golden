@@ -138,3 +138,13 @@ chunk 9996 11233 138 155 None true b17f1490411c75a139ef60f72af53a06a2a02d5ccda00
 chunk 11233 13129 157 181 None true 0922ad33998ca6c05a042832e3c3b4846dc3c7ee367b6ae29f4f88ab862f971e
 chunk 13129 14073 183 200 None true 358f8ad5a8273d3d2f531297b49c33ba9ebed5a4f2f27a119878edbba5503af3
 chunk 14073 14961 202 211 None true 143c32f74b88c7e81b0b3ddc0ffcd97d1e6de5ef78368a6abc9060d0e1630edd
+symbol Semantic Search heading 0 14961 0 heading None
+symbol Setting up heading 868 3026 1 heading None
+symbol Using it heading 3026 4996 2 heading None
+symbol For agents heading 4996 6607 3 heading None
+symbol How the index is made heading 6607 13129 4 heading None
+symbol Search in a worktree heading 8148 9996 5 heading None
+symbol What is never indexed heading 9996 11233 6 heading None
+symbol `.drgnx/search.eld` heading 11233 13129 7 heading None
+symbol How fast heading 13129 14073 8 heading None
+symbol Privacy heading 14073 14961 9 heading None

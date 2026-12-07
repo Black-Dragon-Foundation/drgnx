@@ -26,7 +26,7 @@ fn covers(cs: &[Chunk], text: &str) {
 fn run(name: &str, budget: usize) -> (String, Vec<Chunk>, Vec<Symbol>) {
     let text = fixture(name);
     let (lang, _) = classify(name, text.as_bytes());
-    let (cs, syms) = chunk_file(name, lang, false, &text, budget);
+    let (cs, syms) = chunk_file(crate::set(), name, lang, false, &text, budget);
     covers(&cs, &text);
     (text, cs, syms)
 }
@@ -321,7 +321,7 @@ fn oversized_definitions_are_cut_at_nested_statements() {
         ("loop.go", Lang::Go, &go, "Loop"),
         ("Queue.java", Lang::Java, &java, "Queue"),
     ] {
-        let (cs, _) = chunk_file(name, lang, false, text, budget);
+        let (cs, _) = chunk_file(crate::set(), name, lang, false, text, budget);
         covers(&cs, text);
         assert!(cs.len() > 3, "{name}: {} chunks", cs.len());
         let defining = cs

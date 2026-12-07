@@ -3,7 +3,7 @@
 //! Outputs are not indexed. A file that is not a notebook has no chunks here: the caller reads it as text.
 
 use super::{Kind, Notebook};
-use crate::chunk::{Chunk, Ref, Symbol, chunk_file_refs};
+use crate::chunk::{Chunk, ParserSet, Ref, Symbol, chunk_file_refs};
 use crate::files::Lang;
 use std::collections::BTreeMap;
 
@@ -20,6 +20,7 @@ fn lang_of(name: &str) -> Lang {
 
 /// PATH's notebook TEXT chunked cell by cell; none when TEXT is not a notebook.
 pub fn chunk(
+    set: &ParserSet,
     path: &str,
     generated: bool,
     text: &str,
@@ -45,7 +46,7 @@ pub fn chunk(
             Kind::Raw => Lang::Text,
         };
         let vpath = format!("{path}#{}", cell.id);
-        let (cs, ss, rs) = chunk_file_refs(&vpath, lang, generated, &cell.source, budget);
+        let (cs, ss, rs) = chunk_file_refs(set, &vpath, lang, generated, &cell.source, budget);
         let base = at.source.start as u32;
         let line0 = at.first_line - 1;
         let chunk_base = chunks.len() as u32;

@@ -1,6 +1,5 @@
 //! The personal-notes canary over the Rust-only doors (Urdr Task 19; storage §5.6): `graph/put-parsed` with crafted
-//! payloads (door 1, without the Lisp scan in front of it), the 6 → 7 migration (door 2,
-//! `test/fixtures/work-db-6-canary.sql`), `graph/import` of a tampered export (door 2), `graph/export` (door 5) and
+//! payloads (door 1, without the Lisp scan in front of it), `graph/import` of a tampered export (door 2), `graph/export` (door 5) and
 //! the hub's entity embedder (door 4, `ratatoskr::embed::fill`, a dev-dependency) over everything stored, and
 //! the edit history's `history.db` (door 6: a file the deny-list names is never registered, so it is never a document).
 //! The Lisp scan and indexer are the row `privacy/personal-notes-canary`'s.
@@ -67,6 +66,7 @@ impl Fx {
             "# An old plan\n### Task 1: An old task\n",
         );
         fx.write("proj/plans/p.md", "# P\n### Task 1: one\n");
+        fx.write("proj/notes.md", "P\n- [ ] one\n");
         symlink(fx.home.join("org/notes.org"), fx.home.join("proj/n.org")).unwrap();
         fs::create_dir_all(fx.root.join("config")).unwrap();
         fx
@@ -90,17 +90,9 @@ impl Fx {
         Arc::new(DenyList::load(&self.home, &self.root.join("config")))
     }
 
-    /// A schema-6 `work.db` holding canary nodes from `org/` (the fixture, with this HOME and these canaries).
-    fn schema_6(&self) {
-        let fixtures = crate::fixtures();
-        let canaries = crate::read_file(fixtures.join("work-db-6-canary.sql"))
-            .replace("@HOME@", &self.home.to_string_lossy())
-            .replace("@NOTES@", &self.notes)
-            .replace("@OTHER@", &self.other);
-        let c = Connection::open(self.db()).unwrap();
-        c.execute_batch(&crate::read_file(fixtures.join("work-db-6.sql")))
-            .unwrap();
-        c.execute_batch(&canaries).unwrap();
+    /// An empty `work.db`, made whole.
+    fn fresh(&self) {
+        norn::schema::make_file(&self.db()).unwrap();
     }
 
     /// Every file under `HOME/org` with its bytes and time: the hub writes none of them.
@@ -176,7 +168,7 @@ struct Ran {
     db: CoordDb,
     /// The canary of the record stored before the user's deny file kept its folder out (door 5's).
     kept_out: String,
-    /// Door 1's answers to the crafted payloads (each must refuse its source), then the allowed plan's and the
+    /// Door 1's answers to the crafted payloads (each must refuse its source), then the allowed notes file's and the
     /// board's.
     refused: Vec<PutAnswer>,
     allowed: PutAnswer,
@@ -211,8 +203,7 @@ fn line(id: &str, kind: &str, title: &str, data: Value, source: Option<&str>) ->
 }
 
 async fn run_doors(fx: &Fx) -> Ran {
-    // Door 2, the migration: the hub opens a schema-6 file holding canary nodes.
-    fx.schema_6();
+    fx.fresh();
     let db = CoordDb::spawn(fx.db());
     db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
         .await
@@ -225,7 +216,7 @@ async fn run_doors(fx: &Fx) -> Ran {
         fx.at("org/other.md"),
         fx.at("proj/n.org"),
     );
-    let plan = fx.at("proj/plans/p.md");
+    let file = fx.at("proj/notes.md");
     let dotted = format!("{}/../org/notes.org", fx.at("proj"));
     let crafted = [
         // the notes as a file source
@@ -259,39 +250,39 @@ async fn run_doors(fx: &Fx) -> Ran {
         // an allowed source whose entity names org/: as its parent, or as its worktree
         source(
             "file",
-            &plan,
-            json!([{"id": format!("plan:{plan}"), "kind": "plan", "title": "P"},
-                   {"id": format!("task:{plan}#1"), "kind": "task", "title": fx.notes,
+            &file,
+            json!([{"id": format!("file:{file}"), "kind": "file", "title": "P"},
+                   {"id": format!("todo:{file}#1"), "kind": "todo", "title": fx.notes,
                     "data": {"parent": format!("spec:{notes}")}}]),
         ),
         source(
             "file",
-            &plan,
-            json!([{"id": format!("plan:{plan}"), "kind": "plan", "title": "P"},
-                   {"id": format!("task:{plan}#2"), "kind": "task", "title": fx.other,
+            &file,
+            json!([{"id": format!("file:{file}"), "kind": "file", "title": "P"},
+                   {"id": format!("todo:{file}#2"), "kind": "todo", "title": fx.other,
                     "data": {"worktree": fx.at("org")}}]),
         ),
-        // a link from the plan to the notes' spec
-        json!({"sources": [{"source": {"kind": "file", "path": plan}, "mtime": 1.0,
-                            "entities": [{"id": format!("plan:{plan}"), "kind": "plan", "title": "P"}],
-                            "links": [{"src": format!("plan:{plan}"), "kind": "derives", "dst": format!("spec:{notes}")}]}]}),
+        // a link from the file to the notes' spec
+        json!({"sources": [{"source": {"kind": "file", "path": file}, "mtime": 1.0,
+                            "entities": [{"id": format!("file:{file}"), "kind": "file", "title": "P"}],
+                            "links": [{"src": format!("file:{file}"), "kind": "relates", "dst": format!("spec:{notes}")}]}]}),
     ];
     let mut refused = Vec::new();
     for req in crafted {
         refused.push(put(&db, &deny, req).await);
     }
-    // the allowed plan, and the board's TODO under it
+    // the allowed file, and the board's TODO under it
     let board = fx.at("org/board.org");
     let allowed = put(
         &db,
         &deny,
         json!({"sources": [
-            {"source": {"kind": "file", "path": plan}, "mtime": 2.0,
-             "entities": [{"id": format!("plan:{plan}"), "kind": "plan", "title": "P", "status": "open",
-                           "data": {"path": plan, "line": 1}}]},
+            {"source": {"kind": "file", "path": file}, "mtime": 2.0,
+             "entities": [{"id": format!("file:{file}"), "kind": "file", "title": "P",
+                           "data": {"path": file, "line": 1}}]},
             {"source": {"kind": "file", "path": board}, "mtime": 2.0,
              "entities": [{"id": format!("todo:{board}#1"), "kind": "todo", "title": "a board task", "status": "open",
-                           "data": {"path": board, "line": 1, "parent": format!("plan:{plan}")}}]}]}),
+                           "data": {"path": board, "line": 1, "parent": format!("file:{file}")}}]}]}),
     )
     .await;
 
@@ -450,13 +441,10 @@ fn rust_doors_never_store_the_canary() {
             count(
                 &db,
                 "select count(*) from entity where id in (?1, ?2, 'note:plain', 'note:recorded')",
-                [
-                    format!("plan:{}", fx.at("proj/plans/old.md")),
-                    format!("task:{}#1", fx.at("proj/plans/old.md")),
-                ],
+                ["x".to_string(), "y".to_string()],
             ),
-            4,
-            "the migrated plan and task, the imported note and the recorded note are kept"
+            2,
+            "the imported note and the recorded note are kept"
         );
         let exported = crate::read_file(ran.export_dir.join("entities.jsonl"));
         assert!(exported.contains("note:recorded") && exported.contains("note:plain"));
@@ -485,7 +473,6 @@ fn rust_doors_never_store_the_canary() {
             0,
             "an entity names a path into org/"
         );
-        // The migration's own copy (`backup/`) still holds them by design: the doctor lists it, nothing reads it.
 
         // Door 4, the embedder: a round over every stale entity sends none of the canaries, nor the record the user's deny
         // file kept out after it was stored (it stays in the store, unsent), and the allowed ones are sent.

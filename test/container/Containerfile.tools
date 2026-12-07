@@ -2,7 +2,7 @@
 # Markdown module's job with mmdc and Chromium).  Without it the test skips, so the host and CI tiers never need
 # this.  Build it only with >= 3 GB of memory free, and cap every build and run:
 # podman build --memory 3g --memory-swap 3g -t drgnx-test-tools:f45 -f Containerfile.tools .
-# (docs/develop/harness.md, "Real-tool tests").
+# (an Emacs-era tier; its harness page is gone).
 FROM registry.fedoraproject.org/fedora:45
 RUN dnf -y install diffutils git nodejs nodejs-npm chromium-headless curl \
     && dnf clean all

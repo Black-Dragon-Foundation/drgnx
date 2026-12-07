@@ -21,6 +21,8 @@ use std::time::Duration;
 
 /// How long the relay sidecar's image check or import may take.
 const PX_IMAGE_LIMIT: Duration = Duration::from_secs(60);
+/// How long a stage's units command may run before the job goes without pass records.
+const UNITS_LIMIT: Duration = Duration::from_secs(120);
 
 /// Linux: transient systemd user units in job slices, rootless podman containers, cgroups and PSI.
 pub struct LinuxPlatform {
@@ -36,6 +38,14 @@ pub struct LinuxPlatform {
     features: Vec<(String, podman::Feature)>,
     /// The projects its own `runner.conf` lets use `/dev/kvm`.
     kvm_projects: Vec<String>,
+    /// The owner's disk cap its own `runner.conf` sets, GB (`[disk] quota_gb`).
+    disk_quota_gb: Option<u64>,
+    /// The most instances one slot family may have (`[slots] max_slots`).
+    max_slots: u32,
+    /// The kind of storage (`[disk] ephemeral`, `hosted`).
+    storage: super::Storage,
+    /// What the disk can move, MiB/s (`[io] device_mbps`).
+    io_device_mbps: Option<f64>,
     /// The timing slice's partition fallback was said (once per runner).
     partition_said: AtomicBool,
 }
@@ -50,6 +60,11 @@ impl LinuxPlatform {
             cfg.profile,
         )
         .map_err(|e| villa::Error::unavailable(format!("the probe: {e}")))?;
+        let conf = eitri::read_string(
+            std::path::Path::new(&cfg.root.join("runner.conf")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap_or_default();
         Ok(LinuxPlatform {
             probe,
             prefix: cfg.prefix.clone(),
@@ -65,9 +80,11 @@ impl LinuxPlatform {
                     Some((p.to_string(), podman::Feature::parse(f)?))
                 })
                 .collect(),
-            kvm_projects: crate::fsio::read_to_string(cfg.root.join("runner.conf"))
-                .map(|t| podman::kvm_projects(&t))
-                .unwrap_or_default(),
+            kvm_projects: podman::kvm_projects(&conf),
+            disk_quota_gb: super::disk_quota_gb(&conf),
+            max_slots: super::max_slots(&conf),
+            storage: super::storage(&conf),
+            io_device_mbps: super::io_device_mbps(&conf),
             exe: exe.to_path_buf(),
             partition_said: AtomicBool::new(false),
         })
@@ -85,6 +102,10 @@ impl LinuxPlatform {
             hub_id: "hubA".into(),
             exe: PathBuf::from("/nonexistent/sleipnir"),
             kvm_projects: vec![],
+            disk_quota_gb: None,
+            max_slots: crate::sync::slot::DEFAULT_MAX_SLOTS,
+            storage: super::Storage::default(),
+            io_device_mbps: None,
             features: vec![],
             partition_said: AtomicBool::new(false),
         }
@@ -135,7 +156,13 @@ impl LinuxPlatform {
 
 impl Platform for LinuxPlatform {
     fn machine(&self, now: u64, limits: &Limits) -> io::Result<MachineState> {
-        self.probe.machine(now, limits)
+        let mut state = self.probe.machine(now, limits)?;
+        // what admission reads of the work disk: a read-only flip, a network filesystem, btrfs's unallocated bytes
+        state.disk_health = crate::sync::fs::machine_readings(std::slice::from_ref(&self.root))
+            .first()
+            .map(|r| r.health())
+            .unwrap_or_default();
+        Ok(state)
     }
 
     fn limits(&self, profile: Profile) -> Limits {
@@ -172,15 +199,7 @@ impl Platform for LinuxPlatform {
     /// then `gpu` and `kvm` where this user can open them ([`Probe::devices`]), and `account:admin` for an
     /// administrator's login.
     fn job_runner(&self) -> (Option<String>, Vec<String>) {
-        let env: Vec<(std::ffi::OsString, std::ffi::OsString)> = [
-            "PATH",
-            stig::HOME_VAR,
-            stig::SYSTEM_RUNTIME_VAR,
-            "DBUS_SESSION_BUS_ADDRESS",
-        ]
-        .iter()
-        .filter_map(|k| Some((k.into(), std::env::var_os(k)?)))
-        .collect();
+        let env = crate::tool::tool_env_os(&[]);
         let limits = podman::check_limits(Path::new("podman"), &env, run::SYSTEMCTL_LIMIT)
             .err()
             .map(|e| e.to_string());
@@ -222,9 +241,49 @@ impl Platform for LinuxPlatform {
                 "variables for the container aren't carried yet",
             ));
         }
-        let image = req.image.clone().ok_or_else(|| {
-            villa::Error::invalid("a runner job is a container job: it needs an image")
-        })?;
+        let mut ra0 = RunnerArgs::runner(&self.prefix, &self.hub_id, "job.slice");
+        ra0.allowed = podman::allowed_for(
+            meta.spec.project.as_str(),
+            &self.features,
+            &self.kvm_projects,
+        );
+        // a `files` download is the runner's own command, with a proxy of its own: no container, no relay
+        let files = super::artifacts::files_job(
+            &self.root,
+            &self.exe,
+            dir,
+            req.src,
+            &meta.spec,
+            req.net_hosts,
+        )?;
+        let plan = match &files {
+            Some(argv) => super::artifacts::Plan::Host {
+                argv: argv.clone(),
+                env: vec![],
+                cwd: None,
+            },
+            None => super::artifacts::prepare(
+                &self.root,
+                dir,
+                req.src,
+                &meta.spec,
+                &super::artifacts::Attempt {
+                    id: &format!("{id}.{}", meta.r.attempt),
+                    pooled: req.pooled,
+                    jobs: meta.jobs,
+                },
+                &ra0,
+            )?,
+        };
+        let image = match (&plan, req.image.clone()) {
+            (super::artifacts::Plan::Host { .. }, i) => i.unwrap_or_default(),
+            (_, Some(i)) => i,
+            (_, None) => {
+                return Err(villa::Error::invalid(
+                    "a runner job is a container job: it needs an image",
+                ));
+            }
+        };
         if let Some(why) = crate::linux::confined::refusal() {
             return Err(villa::Error::refused(why));
         }
@@ -245,31 +304,29 @@ impl Platform for LinuxPlatform {
         } else {
             Some(podman::KeyMounts {
                 helper: own_copy("drgnx-key")?,
-                vars: meta
-                    .spec
-                    .keys
-                    .iter()
-                    .map(|k| (k.clone(), k.clone()))
-                    .collect(),
+                vars: match &plan {
+                    super::artifacts::Plan::Run(r) if !r.key_vars.is_empty() => r.key_vars.clone(),
+                    _ => meta
+                        .spec
+                        .keys
+                        .iter()
+                        .map(|k| (k.clone(), k.clone()))
+                        .collect(),
+                },
             })
         };
-        let hub_allow = if req.net_hosts.is_empty() {
+        let hub_allow = if req.net_hosts.is_empty() || files.is_some() {
             None
         } else {
             let text = req.net_hosts.join("\n") + "\n";
             crate::net::allow_list(&text)?;
             let f = dir.join(NET_ALLOW);
-            crate::fsio::write(&f, text)
+            eitri::replace_file(std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&text))
                 .map_err(|e| villa::Error::unavailable(format!("{NET_ALLOW}: {e}")))?;
             Some(f)
         };
-        let parser: Parser =
-            serde_json::from_value(serde_json::Value::String(if req.parser.is_empty() {
-                "exit".into()
-            } else {
-                req.parser.to_string()
-            }))
-            .map_err(|_| villa::Error::unavailable(format!("no row parser {:?}", req.parser)))?;
+        let parser =
+            Parser::from_name(req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
         slices::ensure_tree(SLICE_ROOT, self.profile)?;
         // a timing job runs on the island: its slice is under the timing slice, out of the work slice's CPUs
         let slice = if matches!(meta.spec.lane, forseti::Lane::Timing { pinned: Some(_) }) {
@@ -290,6 +347,13 @@ impl Platform for LinuxPlatform {
             &self.kvm_projects,
         );
         ra.render_node = self.probe.render_node(Path::new("/dev"));
+        // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it
+        if meta.spec.derived.tmp_disk {
+            let tmp = dir.join("tmp");
+            std::fs::create_dir_all(&tmp)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
+            ra.tmp = Some(tmp);
+        }
         // a networked or keyed job's relay: the sidecar's image from the bundle's binary, its name and its argv for the
         // helper (a keyed job reads its keys through it)
         let relay = if hub_allow.is_none() && keys.is_none() {
@@ -303,6 +367,30 @@ impl Platform for LinuxPlatform {
             ..job_caps(&meta.grant, image, req.pins.clone())
         };
         let keyed = keys.is_some();
+        let subdir = if meta.spec.cwd == Path::new(".") {
+            PathBuf::new()
+        } else {
+            meta.spec.cwd.clone()
+        };
+        // a container stage writes its tree in its own layer over the read-only slot (none for a private copy, which it
+        // writes itself, or a host stage); the preset's report is read from that layer or from its output folder
+        let (overlay, report) = match &plan {
+            super::artifacts::Plan::Run(r) if !meta.spec.writes_tree => {
+                let o = crate::linux::overlay::make(dir, "tree")?;
+                let report = meta.spec.derived.report.as_deref().map(|rel| {
+                    crate::linux::overlay::report_file(
+                        rel,
+                        &subdir,
+                        &meta.spec.derived.outputs,
+                        &r.outputs,
+                        &o.upper,
+                    )
+                });
+                (Some(o), report)
+            }
+            _ => (None, None),
+        };
+        crate::linux::overlay::set_disk_cap(dir, meta.spec.disk_gib)?;
         let creq = ContainerReq {
             features: meta
                 .spec
@@ -310,32 +398,67 @@ impl Platform for LinuxPlatform {
                 .iter()
                 .filter_map(|f| podman::Feature::parse(f))
                 .collect(),
-            image: "job".into(),
-            argv: meta.spec.command.clone(),
-            worktree: req.src.to_path_buf(),
-            subdir: if meta.spec.cwd == Path::new(".") {
-                PathBuf::new()
-            } else {
-                meta.spec.cwd.clone()
+            image: match &plan {
+                super::artifacts::Plan::Run(r) => r.image.clone(),
+                super::artifacts::Plan::Host { .. } => "job".into(),
             },
+            argv: match &plan {
+                super::artifacts::Plan::Run(r) => r.argv.clone(),
+                super::artifacts::Plan::Host { .. } => vec![],
+            },
+            worktree: req.src.to_path_buf(),
+            subdir,
             job: id.clone(),
             net: hub_allow.is_some(),
             keys,
             runner: Some(RunnerMounts {
                 writes_tree: meta.spec.writes_tree,
-                target: dir.join("target"),
-                caches: vec![],
-                cargo_jobs: forseti::admit::cargo_jobs(&meta.grant),
+                overlay: overlay.clone(),
+                outputs: match &plan {
+                    super::artifacts::Plan::Run(r) => r.outputs.clone(),
+                    _ => vec![],
+                },
+                caches: match &plan {
+                    super::artifacts::Plan::Run(r) => r.caches.clone(),
+                    _ => vec![],
+                },
+                git_ro: req.git_ro.map(Path::to_path_buf),
+                jobserver: req.jobserver.map(Path::to_path_buf),
+                uses: match &plan {
+                    super::artifacts::Plan::Run(r) => r.uses.clone(),
+                    _ => vec![],
+                },
+                out: match &plan {
+                    super::artifacts::Plan::Run(r) => r.out.clone(),
+                    _ => None,
+                },
+                env: match &plan {
+                    super::artifacts::Plan::Run(r) => r.env.clone(),
+                    _ => vec![],
+                },
             }),
         };
         let container =
             podman::name_of(&ra.name_prefix, id).map_err(|r| villa::Error::invalid(r.message))?;
         let mut argv = vec!["podman".to_string()];
-        for a in podman::argv(&creq, &caps, &ra).map_err(|r| villa::Error::invalid(r.message))? {
-            argv.push(
-                a.into_string()
-                    .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
-            );
+        // a host stage (or an image build) runs its own command line; only a host stage has a folder and variables
+        let (host_env, host_cwd, is_host) = match &plan {
+            super::artifacts::Plan::Host { env, cwd, .. } => {
+                (env.clone(), cwd.clone(), cwd.is_some())
+            }
+            super::artifacts::Plan::Run(_) => (vec![], None, false),
+        };
+        if let super::artifacts::Plan::Host { argv: host, .. } = &plan {
+            argv = host.clone();
+        } else {
+            for a in
+                podman::argv(&creq, &caps, &ra).map_err(|r| villa::Error::invalid(r.message))?
+            {
+                argv.push(
+                    a.into_string()
+                        .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
+                );
+            }
         }
         let log = dir.join(LOG);
         JobExec {
@@ -344,10 +467,12 @@ impl Platform for LinuxPlatform {
             machine: self.name.clone(),
             slice: slice.clone(),
             argv,
-            env: vec![],
-            cwd: None,
+            env: host_env,
+            cwd: host_cwd,
             log: log.clone(),
             state_logs: vec![],
+            overlay,
+            report,
             keyed,
             parser,
             expect: meta.spec.expect,
@@ -355,6 +480,7 @@ impl Platform for LinuxPlatform {
             timeout_s: meta.spec.timeout_s,
             stall_s: meta.spec.derived.stall_s,
             silent_s: meta.spec.derived.silent_s,
+            unit_from_argv: meta.spec.derived.unit_from_argv.clone(),
             // every runner job has its helper: the disk watch, and its keys and proxy when it has them
             helper: Some(HelperSpec {
                 root: self.root.clone(),
@@ -362,7 +488,7 @@ impl Platform for LinuxPlatform {
                 hub_allow,
                 net: relay.as_ref().map(|r| r.0.clone()),
                 sidecar_argv: relay.map(|r| r.1).unwrap_or_default(),
-                container: Some(container),
+                container: (!is_host).then_some(container),
                 ..HelperSpec::default()
             }),
         }
@@ -389,6 +515,132 @@ impl Platform for LinuxPlatform {
             .and_then(|p| p.parse::<u32>().ok())
             .unwrap_or(0);
         Ok((unit, pid))
+    }
+
+    /// ARGV in the attempt's own container (its image, source, caches and outputs; no keys, no network), to completion:
+    /// its output. A host stage runs it in its folder. Bounded by [`UNITS_LIMIT`].
+    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
+        let (dir, meta) = (req.dir, req.meta);
+        let id = &meta.r.job;
+        let mut m = meta.clone();
+        m.spec.command = argv.to_vec();
+        m.spec.keys = vec![];
+        let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, "job.slice");
+        ra.allowed = podman::allowed_for(
+            meta.spec.project.as_str(),
+            &self.features,
+            &self.kvm_projects,
+        );
+        let plan = super::artifacts::prepare(
+            &self.root,
+            dir,
+            req.src,
+            &m.spec,
+            &super::artifacts::Attempt {
+                id: &format!("{id}.{}", meta.r.attempt),
+                pooled: req.pooled,
+                jobs: meta.jobs,
+            },
+            &ra,
+        )?;
+        let out = match &plan {
+            super::artifacts::Plan::Host { argv, env, cwd } => {
+                let (Some(program), rest) = (argv.first(), argv.get(1..).unwrap_or_default())
+                else {
+                    return Err(villa::Error::invalid("the units command is empty"));
+                };
+                let env: Vec<(&str, &str)> =
+                    env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                match cwd {
+                    Some(c) => {
+                        let mut args = vec![
+                            "-c".to_string(),
+                            "cd \"$1\" && shift && exec \"$@\"".to_string(),
+                            "sh".to_string(),
+                            c.display().to_string(),
+                            program.clone(),
+                        ];
+                        args.extend(rest.iter().cloned());
+                        run::limited(Path::new("sh"), &args, &env, UNITS_LIMIT)?
+                    }
+                    None => run::limited(Path::new(program), rest, &env, UNITS_LIMIT)?,
+                }
+            }
+            super::artifacts::Plan::Run(r) => {
+                let Some(image) = req.image.clone() else {
+                    return Err(villa::Error::invalid(
+                        "a runner job is a container job: it needs an image",
+                    ));
+                };
+                let caps = job_caps(&m.grant, image, req.pins.clone());
+                // the listing writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
+                let units_layer = crate::linux::overlay::make(dir, "units")?;
+                let creq = ContainerReq {
+                    features: vec![],
+                    image: r.image.clone(),
+                    argv: r.argv.clone(),
+                    worktree: req.src.to_path_buf(),
+                    subdir: if meta.spec.cwd == Path::new(".") {
+                        PathBuf::new()
+                    } else {
+                        meta.spec.cwd.clone()
+                    },
+                    job: id.clone(),
+                    net: false,
+                    keys: None,
+                    runner: Some(RunnerMounts {
+                        writes_tree: false,
+                        overlay: Some(units_layer.clone()),
+                        outputs: r.outputs.clone(),
+                        caches: r.caches.clone(),
+                        git_ro: req.git_ro.map(Path::to_path_buf),
+                        jobserver: req.jobserver.map(Path::to_path_buf),
+                        uses: r.uses.clone(),
+                        out: r.out.clone(),
+                        env: r.env.clone(),
+                    }),
+                };
+                let mut args = vec![];
+                for a in
+                    podman::argv(&creq, &caps, &ra).map_err(|r| villa::Error::invalid(r.message))?
+                {
+                    args.push(
+                        a.into_string()
+                            .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
+                    );
+                }
+                let name = podman::name_of(&ra.name_prefix, id)
+                    .map_err(|r| villa::Error::invalid(r.message))?;
+                let out = run::limited(Path::new("podman"), &args, &[], UNITS_LIMIT);
+                // the listing's container is gone before the job's own starts under the same name
+                if let Err(e) = run::limited(
+                    Path::new("podman"),
+                    &["rm", "-f", &name],
+                    &[],
+                    run::SYSTEMCTL_LIMIT,
+                ) {
+                    annall::eline!("sleipnir serve: the units container {name}: {e}");
+                }
+                crate::linux::overlay::remove(&units_layer);
+                out?
+            }
+        };
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let tail: String = err
+                .chars()
+                .rev()
+                .take(400)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            return Err(villa::Error::unavailable(format!(
+                "the units command exited {}: {tail}",
+                out.status
+            )));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     fn active(&self, unit: &str) -> bool {
@@ -452,11 +704,39 @@ impl Platform for LinuxPlatform {
         resize::set_weight(unit, w)
     }
 
+    fn set_io_weight(&self, unit: &str, w: u32) -> villa::Result<()> {
+        crate::linux::slices::set(unit, &[("IOWeight", w.to_string())])
+    }
+
+    fn io_cap(&self, id: &str, mbps: Option<f64>) -> villa::Result<()> {
+        let mountinfo = eitri::read_string(
+            std::path::Path::new("/proc/self/mountinfo"),
+            eitri::SMALL_FILE,
+        )
+        .unwrap_or_default();
+        let sys = crate::linux::io::Sys {
+            mountinfo: &mountinfo,
+            sysfs: Path::new("/sys"),
+            cgroup: Path::new("/sys/fs/cgroup"),
+        };
+        let dev = crate::linux::io::device_of(&sys, &self.root).ok_or_else(|| {
+            villa::Error::unavailable("the runner's folder is on no block device".to_string())
+        })?;
+        let (max, _) = crate::linux::io::files(&resize::container_cgroup(&self.container(id))?);
+        let line = match mbps {
+            Some(m) => crate::linux::io::max_line(&dev, m),
+            None => crate::linux::io::lift_line(&dev),
+        };
+        eitri::write_in_place(std::path::Path::new(&max), AsRef::<[u8]>::as_ref(&line))
+            .map_err(|e| villa::Error::io(format!("{}: {e}", max.display())))
+    }
+
     fn hand_key(&self, dir: &Path, name: &str, value: &[u8]) -> io::Result<()> {
         crate::helper::keys::hand(&dir.join(HELPER_SOCK), name, value)
     }
 
     fn island_check(&self, island: &str) -> villa::Result<()> {
+        self.probe.island_cpuset()?;
         slices::island_whole_l3(Path::new("/sys/devices/system/cpu"), island)?;
         let usable = self
             .probe
@@ -500,16 +780,175 @@ impl Platform for LinuxPlatform {
         .map(|_| ())
     }
 
-    fn cleanup(&self, root: &Path, owner: &cleanup::Owner) {
-        let seen = cleanup::Seen {
-            containers: cleanup::containers(&self.prefix, &self.hub_id),
-            units: cleanup::units(&self.prefix),
-            folders: attempts::scan(root, &unit::active),
-            bundles: cleanup::bundles(root),
-            slices: cleanup::slices(crate::serve::SLICE_ROOT),
-        };
-        cleanup::apply(root, &cleanup::plan(owner, &seen));
+    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
+        let (prefix, hub_id, root) = (self.prefix.clone(), self.hub_id.clone(), root.to_path_buf());
+        let owner = cleanup::OwnerBuf::of(owner);
+        Box::new(move || {
+            let seen = cleanup::Seen {
+                containers: cleanup::containers(&prefix, &hub_id),
+                units: cleanup::units(&prefix),
+                folders: attempts::scan(&root, &unit::active),
+                bundles: cleanup::bundles(&root),
+                slices: cleanup::slices(crate::serve::SLICE_ROOT),
+            };
+            cleanup::apply(&root, &cleanup::plan(&owner.owner(), &seen));
+        })
     }
+
+    fn df(&self, root: &Path) -> io::Result<crate::sync::guard::Df> {
+        // a test build's facts file sets the disk the guard sees, as it does the machine's
+        #[cfg(feature = "test-hooks")]
+        if self.probe.folder.join(probe::TEST_MACHINE).exists() {
+            let d = self.probe.disk_seen()?;
+            let gb = crate::sync::guard::GB;
+            return Ok(crate::sync::guard::Df {
+                total: d.size_gb.saturating_mul(gb),
+                avail: d.free_gb.saturating_mul(gb),
+            });
+        }
+        crate::sync::guard::df(root)
+    }
+
+    fn btrfs_unallocated(&self, root: &Path) -> Option<u64> {
+        let mountinfo = eitri::read_string(
+            std::path::Path::new("/proc/self/mountinfo"),
+            eitri::SMALL_FILE,
+        )
+        .ok()?;
+        let (fstype, source) = mount_of(&mountinfo, root)?;
+        if fstype != "btrfs" {
+            return None;
+        }
+        // a mapper name (`/dev/mapper/luks-…`) is a link to its `dm-N`, which sysfs lists
+        let dev = fs::canonicalize(&source).unwrap_or_else(|_| PathBuf::from(&source));
+        let name = dev.file_name()?.to_str()?;
+        unallocated(Path::new("/sys/fs/btrfs"), name)
+    }
+
+    fn fs_readings(&self, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+        crate::sync::fs::machine_readings(roots)
+    }
+
+    fn storage(&self) -> super::Storage {
+        self.storage
+    }
+
+    fn disk_quota_gb(&self) -> Option<u64> {
+        self.disk_quota_gb
+    }
+
+    fn artifact_done(
+        &self,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+        passed: bool,
+    ) -> villa::Result<super::ArtifactEnd> {
+        super::artifacts::done(&self.root, dir, spec, passed)
+    }
+
+    fn attempt_ended(
+        &self,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+        attempt: &str,
+    ) -> villa::Result<()> {
+        super::artifacts::attempt_ended(&self.root, dir, spec, attempt)
+    }
+
+    fn max_slots(&self) -> u32 {
+        self.max_slots
+    }
+
+    fn io_device_mbps(&self) -> Option<f64> {
+        self.io_device_mbps
+    }
+
+    fn telemetry_source(
+        &self,
+    ) -> Option<(
+        crate::serve::telemetry::Roots,
+        Option<Box<dyn crate::serve::telemetry::GpuReader>>,
+    )> {
+        let roots = crate::serve::telemetry::Roots {
+            proc: self.probe.proc_root.clone(),
+            cgroup: self.probe.manager.clone(),
+            folder: self.root.clone(),
+        };
+        // NVIDIA's library when the driver has it, else an amdgpu card's sysfs; neither: no GPU series
+        let gpu = crate::serve::telemetry_nvml::Nvml::load()
+            .map(|g| Box::new(g) as Box<dyn crate::serve::telemetry::GpuReader>)
+            .or_else(|| {
+                crate::serve::telemetry::SysfsGpu::find(&self.probe.sys_root)
+                    .map(|g| Box::new(g) as Box<dyn crate::serve::telemetry::GpuReader>)
+            });
+        Some((roots, gpu))
+    }
+
+    fn job_cgroup(&self, id: &str) -> Option<std::path::PathBuf> {
+        let slice = self.slice_of(id).ok()?;
+        Some(self.probe.slice_dir(&slice))
+    }
+}
+
+/// The file system type and source of the mount FOLDER is on, from MOUNTINFO (`/proc/self/mountinfo`): the longest
+/// mount point that holds it.
+pub(in crate::serve) fn mount_of(mountinfo: &str, folder: &Path) -> Option<(String, String)> {
+    let mut best: Option<(usize, String, String)> = None;
+    for line in mountinfo.lines() {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        let mut r = right.split(' ');
+        let (Some(point), Some(fstype), Some(source)) =
+            (left.split(' ').nth(4), r.next(), r.next())
+        else {
+            continue;
+        };
+        // mountinfo escapes a space and the like as octal
+        let point = point.replace("\\040", " ");
+        if folder.starts_with(&point) && best.as_ref().is_none_or(|(n, _, _)| point.len() > *n) {
+            best = Some((point.len(), fstype.to_string(), source.to_string()));
+        }
+    }
+    best.map(|(_, t, s)| (t, s))
+}
+
+/// The bytes no chunk holds yet on the btrfs whose device is DEV (a name under `/sys/class/block`), from sysfs at
+/// BTRFS (`/sys/fs/btrfs`): the devices' sizes less what each allocation class takes on disk (`disk_total`).
+pub(in crate::serve) fn unallocated(btrfs: &Path, dev: &str) -> Option<u64> {
+    let read = |p: PathBuf| -> Option<u64> {
+        eitri::read_string(std::path::Path::new(&p), eitri::SMALL_FILE)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    for fs_dir in fs::read_dir(btrfs).ok()?.flatten() {
+        let devices = fs_dir.path().join("devices");
+        if !devices.join(dev).exists() {
+            continue;
+        }
+        let mut size = 0u64;
+        for d in fs::read_dir(&devices).ok()?.flatten() {
+            // a block device's size is in 512-byte sectors
+            size = size.saturating_add(read(d.path().join("size"))?.saturating_mul(512));
+        }
+        let mut taken = 0u64;
+        for class in ["data", "metadata", "system"] {
+            taken = taken.saturating_add(
+                read(
+                    fs_dir
+                        .path()
+                        .join("allocation")
+                        .join(class)
+                        .join("disk_total"),
+                )
+                .unwrap_or(0),
+            );
+        }
+        return Some(size.saturating_sub(taken));
+    }
+    None
 }
 
 /// A networked job's relay as its `job.json` names it: the sidecar ([`podman::JobNet`]) and the sidecar's `podman`

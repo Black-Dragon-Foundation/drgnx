@@ -8,7 +8,7 @@
 //! - `value`: the data (`Datum`, `Node`).
 //! - `span`: byte spans and Emacs's line and column.
 //! - `read`: `read_all`, the reader, and its refusals.
-//! - `form`: settings files, `(drgnx-settings :version 1 (VAR VALUE)…)`, read into entries and problems.
+//! - `form`: settings files, `(settings :version 1 (VAR VALUE)…)`, read into entries and problems.
 //! - `de` (feature `serde`): a serde deserializer over a `Node`.
 
 pub mod form;

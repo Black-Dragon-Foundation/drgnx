@@ -1,0 +1,28 @@
+{"scenario": "container-net/fetch-net-allow-list", "requires": ["v1", "test-hooks"], "doc": "[B] a project's `net` list is the user's, and is stored under the project's id: the user's connection adds an exact host, a suffix entry and a `NAME@HASH` (the full 64 hex digits) under the project's name and reads them back in their normal form (lower case, no trailing dot); a suffix over a public suffix, a metadata name or a bare `*`, a short hash and the old `fetch` class are refused; an agent's connection is not-allowed to add one."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first"], "expect_code": 0}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "crates.io:443"}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "Crates.IO.:443"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"project": "$pid", "class": "net", "values": ["crates.io:443"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "*.Crates.io:443"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"project": "$pid", "class": "net", "values": ["*.crates.io:443", "crates.io:443"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "lint@0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"project": "$pid", "class": "net", "values": ["*.crates.io:443", "crates.io:443", "lint@0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "jobs/allow", "params": {"project": "$pid", "class": "net"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"project": "$pid", "class": "net", "values": ["*.crates.io:443", "crates.io:443", "lint@0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "*.com:443"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "*.google.internal:80"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "*:443"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "lint@0123456789abcdef"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "jobs/allow", "params": {"project": "fx", "class": "fetch", "value": "x"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "error": {"code": "invalid-params"}}, "within_ms": 10000}

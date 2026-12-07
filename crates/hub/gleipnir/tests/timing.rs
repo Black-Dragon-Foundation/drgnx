@@ -94,7 +94,7 @@ fn one(s: &Sup, list: &std::path::Path, traced: bool) -> (u64, u64) {
     }
     let v: serde_json::Value = serde_json::from_str(
         &marker_value(&out.stdout, "opens: ")
-            .unwrap_or_else(|| panic!("no result: {}", out.stderr)),
+            .unwrap_or_else(|| panic!("no result: {}", out.stderr_text())),
     )
     .unwrap();
     (

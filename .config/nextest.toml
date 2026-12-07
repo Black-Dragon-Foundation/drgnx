@@ -1,0 +1,4 @@
+# nextest's profiles. `ci` writes the JUnit report the runners read: the cargo preset's `results.report`,
+# `target/nextest/ci/junit.xml` under the stage's `target` output (`.drgnx/jobs.toml`, the `nextest` stage).
+[profile.ci.junit]
+path = "junit.xml"

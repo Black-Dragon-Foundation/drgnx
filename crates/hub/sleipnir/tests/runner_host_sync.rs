@@ -53,7 +53,7 @@ fn user_git(dir: &Path, args: &[&str]) -> String {
     spec.args.extend(args.iter().map(std::ffi::OsString::from));
     spec.cwd = Some(dir.to_path_buf());
     let out = draugr::run(spec, TOOL_LIMIT).unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", out.stderr);
+    assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
@@ -61,7 +61,7 @@ fn user_git(dir: &Path, args: &[&str]) -> String {
 fn repo(dir: &Path) -> String {
     fs::create_dir_all(dir).unwrap();
     user_git(dir, &["init", "-q"]);
-    sleipnir::fsio::write(dir.join("a"), "a\n").unwrap();
+    eitri::replace_file(std::path::Path::new(&dir.join("a")), "a\n".as_bytes()).unwrap();
     user_git(dir, &["add", "-A"]);
     user_git(dir, &["commit", "-qm", "one"]);
     user_git(dir, &["rev-parse", "HEAD"])
@@ -314,9 +314,9 @@ fn push_into_the_mirror_runs_no_hook() {
         marker_script(&planted.join(h), &marker, h);
     }
     let config = m.git_dir.join("config");
-    let mut text = sleipnir::fsio::read_to_string(&config).unwrap();
+    let mut text = eitri::read_string(std::path::Path::new(&config), eitri::SMALL_FILE).unwrap();
     text.push_str(&format!("[core]\n\thooksPath = {}\n", planted.display()));
-    sleipnir::fsio::write(&config, text).unwrap();
+    eitri::replace_file(std::path::Path::new(&config), AsRef::<[u8]>::as_ref(&text)).unwrap();
 
     let src = t.path().join("src");
     let commit = repo(&src);
@@ -338,7 +338,7 @@ fn push_into_the_mirror_runs_no_hook() {
     assert!(
         !marker.exists(),
         "a hook ran: {:?}",
-        sleipnir::fsio::read_to_string(&marker)
+        eitri::read_string(std::path::Path::new(&marker), eitri::SMALL_FILE)
     );
     assert!(m.has_commit(&commit).unwrap(), "the push arrived");
 
@@ -359,18 +359,25 @@ fn push_into_the_mirror_runs_no_hook() {
 }
 
 /// The fake origin's `ssh`, first on PATH for the fetch: it records what the per-fetch agent holds (`ssh-add -L`) and
-/// where it listens, says `ready`, waits on the FIFO `go` while the test looks at the disk, then runs the remote
-/// command here (`git-upload-pack` on the local origin), or fails when `FAKE_SSH_FAIL` is set.
-const FAKE_SSH: &str = r#"#!/bin/sh
-d="$FAKE_SSH_DIR"
+/// where it listens, says `ready`, waits for the file `go` while the test looks at the disk, then runs the remote
+/// command here (`git-upload-pack` on the local origin), or fails when the file `fail` is in the folder DIR. The folder
+/// is written into the script: git's environment is the runner's tool environment, which carries no variable of the
+/// test's own.
+fn fake_ssh(dir: &Path) -> String {
+    format!(
+        r#"#!/bin/sh
+d='{}'
 printf '%s\n' "$SSH_AUTH_SOCK" > "$d/agent.path"
 ssh-add -L > "$d/agent.keys" 2>&1
 : > "$d/ssh.ready"
-read go < "$d/go"
-[ -z "$FAKE_SSH_FAIL" ] || exit 128
+while [ ! -e "$d/go" ]; do sleep 0.05; done
+[ ! -e "$d/fail" ] || exit 128
 for last; do :; done
 exec sh -c "$last"
-"#;
+"#,
+        dir.display()
+    )
+}
 
 /// The processes whose command line holds NEEDLE.
 fn processes_naming(needle: &str) -> Vec<u32> {
@@ -389,8 +396,8 @@ fn processes_naming(needle: &str) -> Vec<u32> {
 }
 
 /// [C] An origin fetch over SSH with a deploy key: real `sleipnir sync-fetch` children (the test-hooks mode an
-/// `origin-fetch` frame's key drives), a real git and ssh-agent, and a fake `ssh` that announces `ready` and parks on
-/// a FIFO. While git talks to the origin the key is in the per-fetch agent and in no file on the runner; after the
+/// `origin-fetch` frame's key drives), a real git and ssh-agent, and a fake `ssh` that announces `ready` and parks
+/// until the test writes a file. While git talks to the origin the key is in the per-fetch agent and in no file on the runner; after the
 /// fetch the agent is gone, and so it is after a fetch that fails at the origin and after a key the agent can't load.
 #[test]
 #[ignore = "runner-host"]
@@ -424,8 +431,10 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let private = sleipnir::fsio::read_to_string(w.join("k")).unwrap();
-    let public = sleipnir::fsio::read_to_string(w.join("k.pub")).unwrap();
+    let private =
+        eitri::read_string(std::path::Path::new(&w.join("k")), eitri::SMALL_FILE).unwrap();
+    let public =
+        eitri::read_string(std::path::Path::new(&w.join("k.pub")), eitri::SMALL_FILE).unwrap();
     fs::remove_file(w.join("k")).unwrap();
     fs::remove_file(w.join("k.pub")).unwrap();
     let blob = public.split_whitespace().nth(1).unwrap().to_string();
@@ -438,7 +447,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
     assert!(!body.is_empty());
     let bin = w.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    hlaup::write(&bin.join("ssh"), FAKE_SSH).unwrap();
+    hlaup::write(&bin.join("ssh"), fake_ssh(w)).unwrap();
     let path = format!(
         "{}:{}",
         bin.display(),
@@ -450,14 +459,11 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         // left from the last fetch, or not there
         drop(fs::remove_file(w.join("ssh.ready")));
         drop(fs::remove_file(w.join("go")));
-        let ok =
-            sleipnir::tool::limited(Path::new("mkfifo"), &[w.join("go")], &[], TOOL_LIMIT).unwrap();
-        assert!(ok.status.success());
-        let mut extra: Vec<(&str, &std::ffi::OsStr)> =
-            vec![("PATH", path.as_ref()), ("FAKE_SSH_DIR", w.as_os_str())];
+        drop(fs::remove_file(w.join("fail")));
         if fail {
-            extra.push(("FAKE_SSH_FAIL", "1".as_ref()));
+            eitri::replace_file(std::path::Path::new(&w.join("fail")), "1\n".as_bytes()).unwrap();
         }
+        let extra: Vec<(&str, &std::ffi::OsStr)> = vec![("PATH", path.as_ref())];
         let args: Vec<&std::ffi::OsStr> = vec![
             "sync-fetch".as_ref(),
             "--root".as_ref(),
@@ -505,15 +511,22 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         skuld::wait_until("the fake ssh ready", 120, || {
             w.join("ssh.ready").exists().then_some(())
         });
-        let sock = sleipnir::fsio::read_to_string(w.join("agent.path"))
-            .unwrap()
-            .trim()
-            .to_string();
+        let sock = eitri::read_string(
+            std::path::Path::new(&w.join("agent.path")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
         assert!(
             sock.starts_with(root.to_str().unwrap()),
             "the agent listens in the runner folder"
         );
-        let held = sleipnir::fsio::read_to_string(w.join("agent.keys")).unwrap();
+        let held = eitri::read_string(
+            std::path::Path::new(&w.join("agent.keys")),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert!(
             held.contains(&blob),
             "the per-fetch agent doesn't hold the deploy key"
@@ -524,7 +537,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
             found.is_empty(),
             "the deploy key is in {found:?} during the fetch"
         );
-        sleipnir::fsio::write(w.join("go"), "go\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&w.join("go")), "go\n".as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
         assert_eq!(
             out.status.success(),
@@ -561,9 +574,11 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
 
 mod guard {
     use super::*;
-    use sleipnir::sync::guard::{self, Df, Item, Needs, What};
+    use forseti::disk::{DiskItem, DiskRules, ItemKind};
+    use sleipnir::sync::guard::{self, Df, Evict, Pins, Why};
+    use sleipnir::sync::register::Register;
 
-    /// Always below the floor, so every prune for the floor is done.
+    /// Always below the floor, so every eviction for the floor is done.
     fn low() -> Df {
         Df {
             total: 1 << 40,
@@ -571,7 +586,37 @@ mod guard {
         }
     }
 
-    // [C] real files and links under a real runner folder; scan, plan and apply as the guard runs them
+    /// A week after every item's last use: all are past their age.
+    const NOW: u64 = 7 * 24 * 3600;
+
+    fn cache(rel: &str) -> DiskItem {
+        DiskItem {
+            id: format!("cache:{rel}"),
+            kind: ItemKind::Cache,
+            owner: "p".into(),
+            machine: String::new(),
+            bytes: 1,
+            last_used: 0,
+            created: 0,
+            name: None,
+            budget_bytes: None,
+            trust: forseti::JobTrust::Public,
+        }
+    }
+
+    fn apply(reg: &mut Register, plan: &[Evict]) -> Vec<guard::Evicted> {
+        guard::apply(
+            reg,
+            plan,
+            &|_| false,
+            &mut || Ok(low()),
+            &mut || 0.0,
+            &DiskRules::standard(),
+            &mut |_| {},
+        )
+    }
+
+    // [C] real files and links under a real runner folder; the register, plan and apply as the guard runs them
     #[test]
     #[ignore = "runner-host"]
     fn a_symlink_planted_in_a_cache_is_never_followed() {
@@ -579,14 +624,26 @@ mod guard {
         let root = t.path().join("runner");
         let outside = t.path().join("outside");
         fs::create_dir_all(outside.join("public/x")).unwrap();
-        sleipnir::fsio::write(outside.join("sentinel"), "keep\n").unwrap();
-        sleipnir::fsio::write(outside.join("public/x/sentinel"), "keep\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&outside.join("sentinel")),
+            "keep\n".as_bytes(),
+        )
+        .unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&outside.join("public/x/sentinel")),
+            "keep\n".as_bytes(),
+        )
+        .unwrap();
         let before = fs::read_dir(&outside).unwrap().count();
 
         // what a job could write into its cache mount: links out of it
         let a = root.join("cache/p/public/a");
         fs::create_dir_all(a.join("sub")).unwrap();
-        sleipnir::fsio::write(a.join("sub/f"), "cached\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&a.join("sub/f")),
+            "cached\n".as_bytes(),
+        )
+        .unwrap();
         std::os::unix::fs::symlink(&outside, a.join("dir-link")).unwrap();
         std::os::unix::fs::symlink(outside.join("sentinel"), a.join("sub/file-link")).unwrap();
         // links where the runner's own folders belong
@@ -594,36 +651,49 @@ mod guard {
         std::os::unix::fs::symlink(&outside, root.join("cache/p/private/b")).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("cache/q")).unwrap();
 
-        // the filesystem's own now: the mtime of a file written just now
-        let probe = t.path().join(".fs-now");
-        sleipnir::fsio::write(&probe, b"").unwrap();
-        let now = fs::metadata(&probe).unwrap().modified().unwrap();
-        let items = guard::scan(&root, now, 10 << 30).unwrap();
-        let mut plan = guard::plan(low(), &items, &Needs::default());
+        let mut reg = Register::open(&root).unwrap();
+        // the cache, and a stale record whose path now runs through a planted link
+        for rel in ["cache/p/public/a", "cache/q/public/x"] {
+            reg.add(cache(rel), Path::new(rel)).unwrap();
+        }
+        let plan = guard::plan(
+            low(),
+            0,
+            &reg.items(),
+            &Pins::default(),
+            &DiskRules::standard(),
+            NOW,
+        );
         assert!(
             plan.iter()
-                .any(|p| p.what == What::Path("cache/p/public/a".into())),
+                .any(|e| e.id == "cache:cache/p/public/a" && e.why == Why::Floor),
             "{plan:?}"
         );
-        // and a prune through a planted link, as a stale record could name it
-        plan.push(guard::Prune {
-            what: What::Path("cache/q/public/x".into()),
-            for_floor: true,
-        });
-        let done = guard::apply(&root, &plan, &mut || Ok(low()));
+        let done = apply(&mut reg, &plan);
         let through = done
             .iter()
-            .find(|(p, _)| p.what == What::Path("cache/q/public/x".into()))
+            .find(|e| e.id == "cache:cache/q/public/x")
             .unwrap();
-        assert!(through.1.is_err(), "a prune through a link is refused");
+        assert!(
+            through.refused.is_some(),
+            "an eviction through a link is refused"
+        );
 
         assert!(!a.exists(), "the cache is pruned");
         assert_eq!(
-            sleipnir::fsio::read_to_string(outside.join("sentinel")).unwrap(),
+            eitri::read_string(
+                std::path::Path::new(&outside.join("sentinel")),
+                eitri::SMALL_FILE
+            )
+            .unwrap(),
             "keep\n"
         );
         assert_eq!(
-            sleipnir::fsio::read_to_string(outside.join("public/x/sentinel")).unwrap(),
+            eitri::read_string(
+                std::path::Path::new(&outside.join("public/x/sentinel")),
+                eitri::SMALL_FILE
+            )
+            .unwrap(),
             "keep\n"
         );
         assert_eq!(fs::read_dir(&outside).unwrap().count(), before);
@@ -651,7 +721,11 @@ mod guard {
         // an image of our own: one file, imported under a name of this test's
         let layer = t.path().join("layer");
         fs::create_dir(&layer).unwrap();
-        sleipnir::fsio::write(layer.join("f"), format!("{}\n", std::process::id())).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&layer.join("f")),
+            format!("{}\n", std::process::id()).as_bytes(),
+        )
+        .unwrap();
         let tar = t.path().join("layer.tar");
         assert!(
             sleipnir::tool::limited(
@@ -673,33 +747,38 @@ mod guard {
         let name = format!("localhost/sleipnir-guard-test:{}", std::process::id());
         assert!(podman(&["import", "-q", tar.to_str().unwrap(), &name]).0);
         let (_, ours) = podman(&["image", "inspect", "--format", "{{.Id}}", &name]);
-        sleipnir::fsio::write(root.join("images"), format!("{ours} {name}\n")).unwrap();
-
-        let items = guard::images(&root).unwrap();
-        let is = |id: &str| {
-            items
-                .iter()
-                .find(|i| matches!(i, Item::Image { id: x, .. } if x == id))
-                .cloned()
-        };
-        assert!(
-            matches!(is(&base_id), Some(Item::Image { pulled_as, .. }) if pulled_as.is_empty())
-        );
-        assert!(
-            matches!(is(&ours), Some(Item::Image { pulled_as, .. }) if pulled_as == [name.clone()])
-        );
+        // registered as a pull registers it; two newer of its name, so it is past the newest two
+        let mut reg = Register::open(&root).unwrap();
+        let ours_id = format!("image:{}", ours.trim_start_matches("sha256:"));
+        reg.add(
+            guard::image_item(ours.trim_start_matches("sha256:"), &name, "p", 0),
+            Path::new(""),
+        )
+        .unwrap();
+        for (n, at) in [("a", 1), ("b", 2)] {
+            let newer = guard::image_item(n, &name, "p", at);
+            reg.add(newer, Path::new("")).unwrap();
+        }
+        let items = reg.items();
+        let r = DiskRules::standard();
 
         // a queued job naming ours keeps it
-        let needs = Needs {
-            images: [name.clone()].into(),
-            ..Needs::default()
+        let pins = Pins {
+            pinned: [ours_id.clone()].into(),
+            ..Pins::default()
         };
-        assert!(guard::plan(low(), &items, &needs).is_empty());
+        assert!(guard::plan(low(), 0, &items, &pins, &r, NOW).is_empty());
 
-        let plan = guard::plan(low(), &items, &Needs::default());
+        let mut plan = guard::plan(low(), 0, &items, &Pins::default(), &r, NOW);
         assert_eq!(plan.len(), 1, "{plan:?}");
-        let done = guard::apply(&root, &plan, &mut || Ok(low()));
-        assert!(done[0].1.is_ok(), "{:?}", done[0].1);
+        // and an order naming the base image, which the register doesn't hold
+        plan.push(Evict {
+            id: format!("image:{}", base_id.trim_start_matches("sha256:")),
+            why: Why::Ordered("test".into()),
+        });
+        let done = apply(&mut reg, &plan);
+        assert_eq!(done[0].refused, None, "{:?}", done[0]);
+        assert!(done[1].refused.is_some(), "{:?}", done[1]);
         assert!(!podman(&["image", "exists", &name]).0, "ours is removed");
         assert!(podman(&["image", "exists", base]).0, "the base image stays");
     }

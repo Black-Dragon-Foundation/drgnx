@@ -2,9 +2,9 @@
 {"do": "root"}
 {"do": "write_file", "path": "$ROOT/llm.json", "json": [{"path": "/v1/messages", "body": "{\"id\": \"msg-1\", \"type\": \"message\", \"content\": [], \"usage\": {\"input_tokens\": 200, \"output_tokens\": 50}}"}]}
 {"do": "spawn", "capture": "mock", "argv": ["$MOCK", "llm", "--script", "$ROOT/llm.json", "--log", "$ROOT/llm.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-LLM-PORT (\\d+)", "name": "port"}}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}
@@ -30,7 +30,7 @@
 {"do": "send", "conn": "c", "json": {"id": 13, "method": "timeline/get", "params": {"scope": "session", "id": "$sid", "rollup": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 13, "result": {"rollup": {"cost": {"$contains": [{"unit": "usd-est", "amount": "$capture:estcost"}]}}}}}
 {"do": "sql_expect", "sql": "select count(*), abs(sum(cost) - $estcost) < 0.000001, abs(sum(cost) - 0.02) < 0.000001, min(cost_unit) from step where session = 'session:$sid' and cost is not null", "rows": [[2, 1, 1, "usd-est"]]}
-{"do": "send", "conn": "c", "json": {"id": 8, "method": "config/settings", "params": {"overrides": [{"name": "drgnx-ai-providers", "source": "row", "value": {"a": {"kind": "anthropic", "url": "http://127.0.0.1:$port", "caps": ["chat"], "messages": true, "price": [1000, 2000]}}}]}}}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 8, "method": "config/settings", "params": {"overrides": [{"name": "ai.providers", "source": "row", "value": {"a": {"kind": "anthropic", "url": "http://127.0.0.1:$port", "caps": ["chat"], "messages": true, "price": [1000, 2000]}}}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": {"applied": 1}}}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "gateway/register", "params": {"chain": [["a", null]], "job": "j1", "task": "j1#1", "agent": "a1", "owner": "$HARNESS_PID"}}}
 {"do": "expect", "conn": "c", "json": {"id": 9, "result": {"token": "$capture:tok"}}}

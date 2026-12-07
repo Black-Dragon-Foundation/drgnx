@@ -17,6 +17,7 @@ host = ["dep:notify", "dep:gix", "dep:inotify", "dep:libc"]
 eitri = { path = "../eitri", version = "0.1.0" }
 gix = { workspace = true, optional = true }
 urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }   # each published snapshot is one change on the bus (`CodeStore::publish_to`)
 draugr.workspace = true  # git and the grep fallbacks run through it
 saman.workspace = true  # the chunk workers' threads, the stderr reader
 stund.workspace = true  # clocks
@@ -24,10 +25,16 @@ villa.workspace = true  # the errors of the public functions
 annall.workspace = true  # the worker process prints its failure through it
 stig.workspace = true  # the names of the environment a child sees
 tracing.workspace = true
+inventory.workspace = true  # the code index's and the vector cache's `Schema` in urdr's registry
 tokio = { workspace = true, features = ["io-util"] }  # the searchers' output, read line by line
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
+grep-regex.workspace = true  # the exact engine's matcher (`exact`)
+grep-searcher.workspace = true  # the exact engine's line search and binary detection
+grep-matcher.workspace = true  # the `Matcher` trait the two share
+regex-syntax.workspace = true  # the n-gram index's literal extraction (`ngram::need_of_text`)
+sha1.workspace = true  # a file's git blob id, to check its bytes are the snapshot's
 rusqlite.workspace = true
 sha2.workspace = true
 tree-sitter.workspace = true
@@ -48,6 +55,7 @@ notify = { workspace = true, optional = true }
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)
 skuld = { path = "../skuld", version = "0.1.0" }  # every order of the settle core
 tempfile.workspace = true
+proptest.workspace = true  # the index never excludes a file that matches (ngram)
 
 # --- integration tests: one binary (`it`) plus the files that need a process of their own (reason on each) ---
 

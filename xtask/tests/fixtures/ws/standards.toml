@@ -2,11 +2,13 @@
 owner = { clean = true }
 villa = { clean = true }
 bad = { clean = true }
+fuzzy = { clean = true }
 app = { clean = true }
 glitnir = { clean = true }
 canvas = { clean = true }
 uiapp = { clean = true, ui = true }
 reactive = { clean = true, ui = true }
+stately = { clean = true, state = true }
 
 [[standard]]
 id = "processes"
@@ -15,10 +17,16 @@ clippy = ["std::process::Command::new", "std::fs::OpenOptions::open"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]
+id = "files"
+owner = "villa"
+clippy = ["std::fs::File::create"]
+conformance = "crates/owner/tests/conformance.rs"
+
+[[standard]]
 id = "logging"
 owner = "owner"
 lints = ["print_stdout"]
-scan = ["no-print"]
+scan = ["no-print", "no-subscriber-init"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]
@@ -88,6 +96,64 @@ owner = "glitnir"
 scan = ["prim-outside-owner"]
 conformance = "crates/owner/tests/conformance.rs"
 
+[[standard]]
+id = "state"
+owner = "villa"
+scan = [
+    "no-global-state",
+    "no-poll",
+    "no-ttl",
+    "no-blocking-in-async",
+    "sync-transition",
+    "publish-in-transition",
+    "one-writer",
+    "one-door",
+    "raw-graph-write",
+    "no-sqlite-open",
+    "no-content-length-framing",
+]
+conformance = "crates/owner/tests/conformance.rs"
+
+[[standard]]
+id = "time"
+owner = "villa"
+clippy_types = ["std::time::Instant", "tokio::time::Instant"]
+scan = ["no-calendar-math"]
+conformance = "crates/owner/tests/conformance.rs"
+
+[[store]]
+name = "jobs"
+owner = "owner"
+class = "source"
+db = "runtime.db"
+tables = ["job"]
+writers = ["crates/hub/stately/src/store.rs"]
+migrations = ["crates/hub/stately/src/schema.rs"]
+version = "the store's own counter"
+restart = "queued jobs are kept, running ones end"
+
+[[store]]
+name = "notes"
+owner = "owner"
+class = "source"
+db = "runtime.db"
+tables = ["note"]
+writers = ["crates/hub/stately/src/notes.rs"]
+migrations = ["crates/hub/stately/src/schema.rs"]
+version = "the store's own counter"
+restart = "read from the file"
+
+[[store]]
+name = "task"
+owner = "owner"
+class = "source"
+kinds = ["task"]
+writers = ["crates/hub/stately/src/graph.rs"]
+version = "the graph's transaction id"
+restart = "read from the graph"
+
+[raw_graph]
+writers = ["crates/hub/stately/src/graph.rs", "crates/hub/stately/src/graph_other.rs"]
 [[layer]]
 crate = "app"
 may_not_depend = ["glitnir"]

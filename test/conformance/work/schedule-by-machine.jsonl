@@ -1,6 +1,6 @@
 {"scenario": "work/schedule-by-machine", "requires": ["v1", "test-hooks"], "doc": "Gap G12's Schedule. A Schedule view of the connection's List: by plan, the plan and its tasks in the List's order, each with its state's word; `work/schedule/set {group: machine}` regroups it without subscribing again: a heading per machine with its slots (a reported machine among them), and the tasks no machine holds yet under Not placed yet. A set on a view that is not a Schedule answers false."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && git init -q -b main && echo one > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

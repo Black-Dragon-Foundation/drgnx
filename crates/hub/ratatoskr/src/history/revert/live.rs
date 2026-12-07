@@ -64,7 +64,7 @@ pub(crate) async fn prompted(fx: &Fx, text: &'static str) -> Vec<serde_json::Val
     let path = fx.dir.path().join("a.log");
     crate::clock::blocking(move || {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 60, || {
-            let all: Vec<serde_json::Value> = crate::fsio::read_to_string(&path)
+            let all: Vec<serde_json::Value> = eitri::fs::read_to_string(&path)
                 .unwrap_or_default()
                 .lines()
                 .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
@@ -106,7 +106,7 @@ impl Live {
         let fx = Fx::new();
         let wt = fx.work();
         git(&wt, &["init", "-q", "-b", "main"]);
-        crate::fsio::write(wt.join("a.txt"), FIVE).unwrap();
+        eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
         let sid = start(&fx, None).await;
@@ -206,7 +206,7 @@ impl Live {
     /// The hub dies at the park: its agent is gone with it (the row stays), and a second hub on the same stores
     /// finishes the revert at its start.
     async fn crash_and_restart(&self) -> Front {
-        if let Ok(s) = self.fx.front.core.agents.find(&self.sid) {
+        if let Ok(s) = self.fx.front.core.agents.find_process(&self.sid) {
             s.close_now().await;
         }
         self.second().await
@@ -217,11 +217,11 @@ impl Live {
         let f = Front::new(
             runstav::proof::Cap::generate().unwrap(),
             p("hub-y.sock"),
-            crate::store::WorkDb::spawn(p("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(p("work.db")),
+            crate::store::WorkDb::spawn(p(urdr::graph::WORK_DB)).unwrap(),
+            norn::store::CoordDb::spawn(p(urdr::graph::WORK_DB)),
         );
         f.settings.open(p("config"), self.fx.runtime.clone());
-        crate::soft::done(
+        annall::done(
             f.dirs.set(crate::graph::StoreDirs {
                 home: p("home"),
                 config: p("config"),
@@ -253,7 +253,7 @@ impl Live {
 
 impl Fx {
     pub(crate) fn read(&self, rel: &str) -> String {
-        crate::fsio::read_to_string(self.work().join(rel)).unwrap_or_default()
+        eitri::fs::read_to_string(self.work().join(rel)).unwrap_or_default()
     }
 }
 
@@ -503,7 +503,7 @@ fn an_out_of_band_edit_is_the_agents_step() {
     let fx = Fx::new();
     let wt = fx.work();
     git(&wt, &["init", "-q", "-b", "main"]);
-    crate::fsio::write(wt.join("a.txt"), FIVE).unwrap();
+    eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
     git(&wt, &["add", "-A"]);
     git(&wt, &["commit", "-q", "-m", "base"]);
     // a worker: a chat's project is read-only, so its `fs/write_text_file` is refused
@@ -599,7 +599,7 @@ fn a_long_shell_step_is_its_own_edit() {
         let fx = Fx::new();
         let wt = fx.work();
         git(&wt, &["init", "-q", "-b", "main"]);
-        crate::fsio::write(wt.join("a.txt"), FIVE).unwrap();
+        eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
         let p: StartParams =
@@ -670,7 +670,7 @@ fn manager_is_told() {
         let fx = Fx::new();
         let wt = fx.work();
         git(&wt, &["init", "-q", "-b", "main"]);
-        crate::fsio::write(wt.join("a.txt"), FIVE).unwrap();
+        eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
         let manager = start(&fx, None).await;

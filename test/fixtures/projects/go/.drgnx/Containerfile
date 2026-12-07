@@ -1,0 +1,5 @@
+# The fixture's toolchain, an `image` artifact (jobs.toml): the pinned public Go image and gotestsum, which writes the
+# JUnit report the go preset reads (`go test` writes none). Built by the runner with `build-net` once per change of this
+# file.
+FROM docker.io/library/golang:1.24@sha256:46fdd02b6cbcd624a4087ea298e4c8505e5d400c4ee5181e4dd06e2297d647ae
+RUN GOBIN=/usr/local/bin go install gotest.tools/gotestsum@v1.13.0 && go clean -modcache -cache

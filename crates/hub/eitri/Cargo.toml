@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# The slow-disk gate of `fs::disk` for the hub's own tests. Never on in a release build.
+test-support = []
+
 [dependencies]
 rustix.workspace = true
 villa.workspace = true

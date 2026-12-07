@@ -14,7 +14,9 @@
 use ratatoskr::clock;
 use ratatoskr::proc::{Command, Io};
 use ratatoskr::search::DocEmbedder;
-use ratatoskr::search::project::{Project, ProjectError, ProjectSpec, Status, Tier2, project_id};
+use ratatoskr::search::project::{
+    Project, ProjectError, ProjectSpec, Status, Tier2, Wait, project_id,
+};
 use ratatoskr::search::worker::{WorkerEmbedder, WorkerSpec};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -104,7 +106,7 @@ impl Worker {
                     return;
                 }
             }
-            ratatoskr::soft::done(tx.send(None), "tx send");
+            annall::done(tx.send(None), "tx send");
         })
         .unwrap();
         Worker {
@@ -132,7 +134,7 @@ impl Worker {
         let mut child = self.child.take().unwrap();
         let (tx, rx) = channel();
         saman::spawn_thread("search-index-wait", move || {
-            ratatoskr::soft::done(tx.send(child.wait()), "tx send");
+            annall::done(tx.send(child.wait()), "tx send");
         })
         .unwrap();
         rx.recv_timeout(BOUND)
@@ -144,8 +146,8 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         if let Some(c) = self.child.as_mut() {
-            ratatoskr::soft::done(c.kill(), "search_index");
-            ratatoskr::soft::done(c.wait(), "search_index");
+            annall::done(c.kill(), "search_index");
+            annall::done(c.wait(), "search_index");
         }
     }
 }
@@ -318,8 +320,8 @@ fn power(on_ac: bool) -> TempDir {
         ("BAT0", "Battery", "1"),
     ] {
         std::fs::create_dir_all(ps.join(name)).unwrap();
-        ratatoskr::fsio::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
-        ratatoskr::fsio::write(ps.join(name).join("online"), format!("{online}\n")).unwrap();
+        eitri::fs::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
+        eitri::fs::write(ps.join(name).join("online"), format!("{online}\n")).unwrap();
     }
     d
 }
@@ -386,7 +388,7 @@ fn repo_at(dir: &Path, files: &[(&str, &str)]) {
     for (p, c) in files {
         let f = dir.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        ratatoskr::fsio::write(f, c).unwrap();
+        eitri::fs::write(f, c).unwrap();
     }
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", "one"]);
@@ -427,10 +429,13 @@ fn fixture(files: &[(String, String)]) -> Fixture {
 
 fn project_spec(f: &Fixture, embedders: Vec<Arc<WorkerEmbedder>>, power: &Path) -> ProjectSpec {
     ProjectSpec {
+        door: norn::project::Door::in_dir(f.state.path()),
         root: f.root.clone(),
+        caches: ratatoskr::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
         home: f.home.path().to_path_buf(),
         config_dir: f.home.path().join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: embedders
             .into_iter()
@@ -463,7 +468,7 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
 
 async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> Status {
     let mut rx = p.status();
-    let got = tokio::time::timeout(BOUND, rx.wait_for(|s| f(s)))
+    let got = stund::real::timeout(BOUND, rx.wait_for(|s| f(s)))
         .await
         .unwrap_or_else(|_| {
             panic!(
@@ -516,13 +521,15 @@ fn worktree_maps_to_the_main_store() {
             &f.root,
             &["worktree", "add", "-q", "-b", "topic", wt.to_str().unwrap()],
         );
-        let (main_root, main_id) = project_id(&f.root).unwrap();
-        let (wt_root, wt_id) = project_id(&wt).unwrap();
+        let door = norn::project::Door::in_dir(f.state.path());
+        let (main_root, main_id) = project_id(&door, &f.root).await.unwrap();
+        let (wt_root, wt_id) = project_id(&door, &wt).await.unwrap();
         assert_eq!(wt_id, main_id);
         assert_eq!(wt_root, main_root);
         assert_eq!(main_root, std::fs::canonicalize(&f.root).unwrap());
-        assert_eq!(main_id.len(), 16);
-        assert!(main_id.bytes().all(|b| b.is_ascii_hexdigit()));
+        // minted: `p` and 12 hex
+        assert_eq!(main_id.len(), 13);
+        assert!(main_id.starts_with('p') && main_id[1..].bytes().all(|b| b.is_ascii_hexdigit()));
 
         let mut s = project_spec(&f, vec![], Path::new("/nonexistent"));
         s.root = wt.clone();
@@ -553,7 +560,9 @@ fn worktree_without_its_main_checkout_is_its_own_root() {
                 }
             }
         }
-        let (root, _) = project_id(&wt).unwrap();
+        let (root, _) = project_id(&norn::project::Door::in_dir(f.state.path()), &wt)
+            .await
+            .unwrap();
         assert_eq!(root, std::fs::canonicalize(&wt).unwrap());
         let mut s = project_spec(&f, vec![], Path::new("/nonexistent"));
         s.root = root;
@@ -580,10 +589,13 @@ fn denied_root_refused_and_canary_never_embedded() {
         repo_at(&inside, &[("a.el", "(defun a () 1)\n")]);
         let state = tempfile::tempdir().unwrap();
         let spec_for = |root: PathBuf| ProjectSpec {
+            door: norn::project::Door::in_dir(state.path()),
             root,
+            caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
+            parsers: ratatoskr::parse_worker::test_parsers(),
             config: hrafn::Config::default(),
             embedders: vec![],
             power_root: PathBuf::from("/nonexistent"),
@@ -602,7 +614,7 @@ fn denied_root_refused_and_canary_never_embedded() {
 
         // HOME as a repository holding ~/org
         std::fs::remove_dir_all(home.path().join("org/proj/.git")).unwrap();
-        ratatoskr::fsio::write(home.path().join("org/notes.org"), format!("* {canary}\n")).unwrap();
+        eitri::fs::write(home.path().join("org/notes.org"), format!("* {canary}\n")).unwrap();
         repo_at(home.path(), &[("src/a.el", "(defun a-home () 1)\n")]);
         let p = Project::open(spec_for(home.path().to_path_buf()))
             .await
@@ -615,7 +627,8 @@ fn denied_root_refused_and_canary_never_embedded() {
                 .handle()
                 .read(move |c| {
                     Ok(c.query_row(
-                        "select count(*) from chunk where embed_text like ?1 or path like 'org/%'",
+                        "select count(*) from chunk c where c.embed_text like ?1
+                           or exists (select 1 from file f where f.parse = c.parse and f.path like 'org/%')",
                         [&like],
                         |r| r.get(0),
                     )?)
@@ -652,14 +665,14 @@ fn typing_holds_tier2_between_requests() {
         p.note_typing();
         p.start_tier2();
         permits.add_permits(1);
-        let held = status_until(&p, "typing", |s| s.tier2 == Tier2::Typing).await;
+        let held = status_until(&p, "typing", |s| s.tier2 == Tier2::Waiting(Wait::Typing)).await;
         assert_eq!(held.embedded, 0);
         for _ in 0..11 {
             clock::advance(Duration::from_millis(250)).await;
             let now = p.status().borrow().clone();
             assert_eq!(
                 (now.tier2, now.embedded),
-                (Tier2::Typing, 0),
+                (Tier2::Waiting(Wait::Typing), 0),
                 "held for 3 s from the last keystroke"
             );
         }
@@ -671,7 +684,10 @@ fn typing_holds_tier2_between_requests() {
 
         p.note_typing();
         permits.add_permits(1);
-        let again = status_until(&p, "typing again", |s| s.tier2 == Tier2::Typing).await;
+        let again = status_until(&p, "typing again", |s| {
+            s.tier2 == Tier2::Waiting(Wait::Typing)
+        })
+        .await;
         assert_eq!(again.embedded, 4, "held between requests, never inside one");
         assert_eq!(
             p.lag(Some(&model_id())).await.unwrap().chunks_behind as u64,
@@ -701,17 +717,17 @@ fn battery_holds_tier2_and_tier1_goes_on() {
             .unwrap();
         assert_eq!(p.refresh_now().await.unwrap().files_changed, 3);
         p.start_tier2();
-        let held = status_until(&p, "battery", |s| s.tier2 == Tier2::Battery).await;
+        let held = status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
         assert_eq!(held.embedded, 0);
         assert_eq!(embedder.facts().spawns, 0, "no worker on battery");
 
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             f.root.join("core/f1.el"),
             ";;; f1.el\n(defun f1-run () \"Changed.\" 10)\n",
         )
         .unwrap();
         assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
-        assert_eq!(p.status().borrow().tier2, Tier2::Battery);
+        assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::Battery));
         assert_eq!(embedder.facts().spawns, 0);
     })
 }
@@ -729,8 +745,8 @@ fn index_now_overrides_battery() {
             .unwrap();
         p.refresh_now().await.unwrap();
         p.start_tier2();
-        status_until(&p, "battery", |s| s.tier2 == Tier2::Battery).await;
-        p.index_now();
+        status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
+        p.index_now().await.unwrap();
         let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
         assert_eq!(done.embedded, 3);
         let facts = embedder.facts();
@@ -764,7 +780,7 @@ fn a_wake_with_nothing_missing_stays_idle() {
         let p = Project::open(s).await.unwrap();
         assert_eq!(p.refresh_now().await.unwrap().keys_missing, 3);
         p.start_tier2();
-        p.index_now();
+        p.index_now().await.unwrap();
         permits.add_permits(3);
         let done = status_until(&p, "the request's end", |s| {
             s.embedded == 3 && s.tier2 != Tier2::Running
@@ -870,7 +886,7 @@ async fn seeded(p: &Project, root: &Path) -> String {
 }
 
 fn edit(root: &Path, rel: &str, name: &str) {
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         root.join(rel),
         format!(";;; edited\n(defun {name} () \"Edited here.\" 1)\n"),
     )
@@ -890,6 +906,28 @@ fn view_for_names_the_tree() {
         let v = p.view_for(&trees[0], false).await.unwrap();
         assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
         assert_eq!(tree_rows(&p, &key).await.len(), 1);
+    })
+}
+
+/// Pattern D. F7: a tree with no watch is checked at every query when no check runs, never from a reading of the last
+/// seconds: an edit right after the last check is in the next answer (a check was skipped for 5 s after the last).
+#[test]
+fn f7_an_unwatched_tree_is_checked_at_every_query() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_f, p, trees) = with_trees(1).await;
+        let key = seeded(&p, &trees[0]).await;
+        edit(&trees[0], "core/f1.el", "first-edit");
+        p.view_for(&trees[0], false).await.unwrap();
+        p.settle_trees().await;
+        let first = tree_rows(&p, &key).await;
+        edit(&trees[0], "core/f1.el", "second-edit");
+        p.view_for(&trees[0], false).await.unwrap();
+        p.settle_trees().await;
+        assert_ne!(
+            tree_rows(&p, &key).await,
+            first,
+            "the second edit was checked"
+        );
     })
 }
 
@@ -987,7 +1025,10 @@ fn watch_budget_unwatches_lru_tree() {
         assert!(tree_live(&p, &b).await.watched, "the new tree is watched");
         let la = tree_live(&p, &a).await;
         assert!(!la.watched);
-        assert_eq!(la.state, hrafn::TreeState::Unwatched);
+        assert_eq!(
+            la.state,
+            hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Evicted)
+        );
         edit(&trees[0], "core/f2.el", "after-unwatch-fn");
         p.view_for(&trees[0], false).await.unwrap();
         p.settle_trees().await;
@@ -1003,24 +1044,33 @@ fn watch_budget_unwatches_lru_tree() {
 }
 
 /// Pattern D. A query in an unwatched tree answers at once from its rows; its check reads only the stat-dirty file,
-/// and a burst of queries within the TTL runs one check.
+/// and a burst of queries runs the check in flight and at most one more after it (no time to live: F7).
 #[test]
-fn query_check_is_stat_bound_and_ttl() {
+fn query_check_is_stat_bound_and_coalesced() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let (_f, p, trees) = with_trees(1).await;
         let key = seeded(&p, &trees[0]).await;
-        assert_eq!(tree_live(&p, &key).await.state, hrafn::TreeState::Unwatched);
+        let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
+        assert_eq!(tree_live(&p, &key).await.state, not_watched);
         let before = tree_live(&p, &key).await.checks;
         edit(&trees[0], "core/f1.el", "dirty-fn");
         for _ in 0..3 {
             let v = p.view_for(&trees[0], false).await.unwrap();
             assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
-            assert_eq!(v.state, Some(hrafn::TreeState::Unwatched));
+            assert_eq!(v.state, Some(not_watched));
         }
         p.settle_trees().await;
         let l = tree_live(&p, &key).await;
-        assert_eq!(l.checks, before + 1, "one check for the burst");
-        assert_eq!(l.last.map(|s| s.read), Some(1), "{:?}", l.last);
+        assert!(
+            (before + 1..=before + 2).contains(&l.checks),
+            "the check, and at most one after it, for the burst: {}",
+            l.checks - before
+        );
+        assert!(
+            l.last.as_ref().is_some_and(|s| s.read <= 1),
+            "stat-bound: {:?}",
+            l.last
+        );
         assert_eq!(tree_rows(&p, &key).await.len(), 1);
     })
 }
@@ -1066,7 +1116,7 @@ fn removed_worktree_drops_its_overlay() {
         edit(&trees[1], "core/f0.el", "locked-fn");
         let (a, b) = (seeded(&p, &trees[0]).await, seeded(&p, &trees[1]).await);
         git(&f.root, &["worktree", "lock", trees[1].to_str().unwrap()]);
-        ratatoskr::fsio::rename(&trees[1], f.home.path().join("src/moved-away")).unwrap();
+        eitri::fs::rename(&trees[1], f.home.path().join("src/moved-away")).unwrap();
         git(
             &f.root,
             &["worktree", "remove", "--force", trees[0].to_str().unwrap()],
@@ -1098,9 +1148,10 @@ fn restart_rechecks_stale_tree() {
         let p = Project::open(project_spec(&f, vec![], Path::new("/nonexistent")))
             .await
             .unwrap();
-        assert_eq!(tree_live(&p, &key).await.state, hrafn::TreeState::Stale);
+        let reopened = hrafn::TreeState::Stale(hrafn::StaleWhy::Reopened);
+        assert_eq!(tree_live(&p, &key).await.state, reopened);
         let v = p.view_for(&trees[0], false).await.unwrap();
-        assert_eq!(v.state, Some(hrafn::TreeState::Stale));
+        assert_eq!(v.state, Some(reopened));
         p.settle_trees().await;
         assert_eq!(
             tree_rows(&p, &key)
@@ -1119,7 +1170,7 @@ async fn base_names(p: &Project) -> Vec<String> {
         .handle()
         .read(|c| {
             let mut st = c.prepare(
-                "select s.name from symbol s join file f on f.tree = 0 and f.path = s.path and f.blob = s.blob
+                "select s.name from symbol s join file f on f.tree = 0 and f.parse = s.parse
                  order by s.name",
             )?;
             Ok(st
@@ -1143,17 +1194,19 @@ fn editing_search_toml_takes_effect_at_the_next_refresh() {
         assert!(base_names(&p).await.contains(&"f1-run".to_string()));
         let toml = f.root.join(".drgnx/search.toml");
         std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
-        ratatoskr::fsio::write(&toml, "ignore = [\"core/f1.el\"]\n").unwrap();
-        assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
+        eitri::fs::write(&toml, "ignore = [\"core/f1.el\"]\n").unwrap();
+        // f1 goes, and the dot path itself comes in as an unparsed row
+        assert_eq!(p.refresh_now().await.unwrap().files_changed, 2);
         let n = base_names(&p).await;
         assert!(!n.contains(&"f1-run".to_string()), "{n:?}");
         assert!(n.contains(&"f0-run".to_string()) && n.contains(&"f2-run".to_string()));
         // a file that cannot be read is an error the listing reports, not the defaults
-        ratatoskr::fsio::write(&toml, "ignore = [\n").unwrap();
+        eitri::fs::write(&toml, "ignore = [\n").unwrap();
         let e = p.refresh_now().await.unwrap_err();
         assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
         std::fs::remove_file(&toml).unwrap();
-        assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
+        // f1 back, the rules file gone
+        assert_eq!(p.refresh_now().await.unwrap().files_changed, 2);
         assert!(base_names(&p).await.contains(&"f1-run".to_string()));
     })
 }
@@ -1209,6 +1262,57 @@ fn base_setting_builds_from_that_checkout() {
         assert_eq!(
             p.view_for(&f.root, false).await.unwrap().view,
             hrafn::View::Base
+        );
+    })
+}
+
+async fn symbol_count(p: &Project, name: &'static str) -> i64 {
+    p.store()
+        .handle()
+        .read(move |c| {
+            Ok(
+                c.query_row("select count(*) from symbol where name = ?1", [name], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .await
+        .unwrap()
+}
+
+/// Pattern D. A grammar built after the last pass moves the language stamp: the hub's tick runs tier 1 though no
+/// file changed, and the file that read as text has its symbol. The grammar is a new set the project's holder takes
+/// (`search.packs_reload`'s effect); nothing is process-wide.
+#[test]
+fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let f = fixture(&[(
+            "a.py".to_string(),
+            "def make_widget(n):\n    return n\n".to_string(),
+        )]);
+        let parsers = std::sync::Arc::new(hrafn::chunk::Parsers::text_only());
+        let mut spec = project_spec(&f, vec![], Path::new("/nonexistent"));
+        spec.parsers = parsers.clone();
+        let p = Project::open(spec).await.unwrap();
+
+        // the Python grammar is not built: the file reads as text, and a tick with nothing new does nothing
+        p.refresh_now().await.unwrap();
+        assert_eq!(symbol_count(&p, "make_widget").await, 0);
+        assert!(
+            p.tick().await.unwrap().is_none(),
+            "no file and no grammar changed"
+        );
+
+        // the grammar is built: the next tick parses the unedited file again
+        assert!(parsers.replace(ratatoskr::parse_worker::test_set()).moved());
+        assert!(
+            p.tick().await.unwrap().is_some(),
+            "the moved stamp runs tier 1"
+        );
+        assert_eq!(symbol_count(&p, "make_widget").await, 1);
+        assert!(
+            p.tick().await.unwrap().is_none(),
+            "and then nothing is stale"
         );
     })
 }

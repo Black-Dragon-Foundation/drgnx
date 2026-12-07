@@ -31,8 +31,5 @@ test-hooks = []
 name = "abi"
 required-features = ["test-hooks"]
 
-[profile.test]
-opt-level = 1
-
 [lints]
 workspace = true

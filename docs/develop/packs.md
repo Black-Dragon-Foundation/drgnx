@@ -84,7 +84,8 @@ queries against them, belong to the pack job.
    `libtree-sitter-LANG.so` (`.dylib` on macOS) with the `cc` crate, with target and host set explicitly because
    there is no Cargo build-script environment at runtime.
 4. **Load check.** The library is opened, `tree_sitter_LANG` is found, and its ABI must be at least the floor
-   (`Options::min_abi`, the design's one ABI is 15). The library's sha256 is recorded as `:lib-sha256`, a local
+   (`Options::min_abi`: 14 in `packs sync`, the registry's own floor `skald::registry::MIN_ABI`; a plan file's
+   `min_abi` defaults to 15, which is what Rust's grammars declare). The library's sha256 is recorded as `:lib-sha256`, a local
    integrity check (`verify_lib`) the hub and the editor's loader repeat; it is not reproducible across compilers.
 5. **Queries.** Every query file of the pack is compiled against its grammar, so a node the grammar lacks fails the
    job, not a buffer.
@@ -124,8 +125,8 @@ drgnx packs sync [--add NAME…] [--remove NAME…]   # also: drgnx packs instal
 ```
 
 `sync` computes the wanted packs (the locked ones, plus `--add`, minus `--remove`, plus the packs they reference),
-hands the grammars the lock lacks to `ratatoskr packs sync --plan` (minimum ABI 14: Emacs 31's modes pin ABI 14
-parsers, Rust's is 15, and every libtree-sitter from 0.22 loads both), and then, in this order: writes the lock, makes a
+hands the grammars the lock lacks to `ratatoskr packs sync --plan` (minimum ABI 14, the registry's floor: a
+parser of ABI 14 or 15 loads, and every libtree-sitter from 0.22 loads both), and then, in this order: writes the lock, makes a
 generation, moves the built folders to `<data>/grammars/LANG/COMMIT/`, writes `<state>/packs/active.eld` (what a session
 activates, derived from the lock) and sweeps. A failure before the lock write changes nothing; one after it leaves
 `active.eld` and the grammar folders alone. `drgnx rollback` brings the old lock back and derives `active.eld` from it.
@@ -243,13 +244,24 @@ fallback to a crate.
 
 A grammar that is not built, does not match the lock or does not load is not an error the hub dies of: its files read as
 text (no symbols, references or highlights), the first miss of each pack is one log line naming it, and `ratatoskr
-doctor` prints `pack X not built (why)`. The registry looks again on the next use, so a grammar built after the hub
-started is found without a restart. `install.sh` and `drgnx update` run `drgnx packs migrate`, which installs the eleven
-packs the hub parses with (`drgnx-packs-hub-defaults`: rust, c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp);
-until that job finishes, code files read as text. A pack you remove (`drgnx packs remove NAME`, the Remove button) is
-recorded in the lock's `:removed-packs`: `packs migrate` never installs it again, its files read as text, and `ratatoskr
-doctor` says `pack X removed by you; drgnx packs install X to get it back`. `drgnx packs install NAME` (or `sync --add`)
-forgets the record.
+doctor` prints `pack X not built (why)` and names the command below. The registry looks again on the next use, so a
+grammar the lock names that is built after the hub started is found without a restart; a new lock is read at the next
+start.
+
+`ratatoskr packs install [PACK…]` installs them: it builds the grammars of the eleven packs the hub parses with (rust,
+c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp), or of the packs named, with the pack job (git,
+the network and a C compiler), puts the libraries in `<data>/grammars/NAME/COMMIT/` and writes the lock
+`<config>/drgnx.lock.eld`. The lock's other grammars stay; a lock that holds anything but `:version`, `:packages nil`,
+`:grammars` and `:removed-packs` is refused and left as it is. When it ends it calls `search/packs-reload` on a running
+hub, which reads the lock, `active.eld` and the libraries again and takes the new parser set (nothing watches them; the
+reload is explicit). Until it has run, code files read as text. A pack in the
+lock's `:removed-packs` is skipped by a plain `install`, and `ratatoskr doctor` says `pack X removed by you; ratatoskr
+packs install X to get it back`; installing it by name forgets the record.
+
+**The code index parses again when the grammars change.** Each store records the language stamp its rows were parsed
+under (`hrafn::chunk::lang_stamp`: the packs, which grammars load, the language rules). The hub's tick, and the check
+before a query, run tier 1 when the stamp moved, though no file changed (`hrafn::index::langs_stale`): after an install
+and a hub restart, symbols, outlines and references come without an edit.
 
 **Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds those eleven packs' grammars with the pack
 job (`ratatoskr packs sync --builtin OUT [PACK...]`) into `CACHE/KEY` (KEY: a hash of their commits, tree hashes and
@@ -301,8 +313,9 @@ files no built-in language takes) goes through `chunk_file_refs` to the worker; 
   inside the text, on character boundaries and in order, symbols pointing at chunks that exist, the id of the request.
 - **Failure costs the worker.** A request has a deadline (20 s, set by the hub, not by the worker: a scanner that never
   returns cannot check a flag). A fault, a bad frame, a wrong answer or a missed deadline ends the process and its group, fails
-  that file (it reads as text) and the next file starts a fresh worker; three failures in ten minutes and the pack reads as
-  text until the hub restarts. A reason, with the end of the worker's stderr, goes to the log once and to `ratatoskr doctor`
+  that file (it reads as text) and the next file starts a fresh worker; three failures in a row (an answer between two
+  resets the count; no clock) and the pack reads as text until its set is replaced or the hub restarts. The worker's state is
+  one enum (`Idle`, `Live`, `Dead`, `Stopped`, each with a typed reason) moved by one `transition`. A reason, with the end of the worker's stderr, goes to the log once and to `ratatoskr doctor`
   (`pack X not built (why): its files read as text`).
 - **The sandbox** (`parse_worker.rs`): Gleipnir's full tier, a spec with two read-only files (the library and this
   binary) and nothing else: no write root, no home, no session dir, no socket, `Net::None` (a network namespace with nothing

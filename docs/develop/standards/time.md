@@ -1,7 +1,8 @@
 # Time
 
 **The rule.** Code reads time and waits through `stund`: `now()`, `sleep(d)`, `timeout(d, f)`. Never
-`std::time::Instant::now`, `SystemTime::now`, `std::thread::sleep`, `tokio::time::sleep` or `tokio::time::Instant::now`.
+`std::time::Instant::now`, `SystemTime::now`, `std::thread::sleep`, `tokio::time::sleep`, `timeout`, `interval` or
+`tokio::time::Instant::now`, and never a std or tokio instant as a type.
 
 **Doing it right.**
 
@@ -20,13 +21,40 @@ match stund::timeout(Duration::from_secs(5), reply).await {
 - With no clock installed these are tokio's. A test's `raun::Sandbox` installs a virtual clock; every timer then waits
   on virtual time that `sb.advance(d)` moves, so no test depends on how fast the machine is.
 - Waiting for something outside the clock (a child's exit, a socket) is an event wait and stays real.
-- `stund::real` is the system's clock whatever is installed (`instant()`, `wall()`, `sleep()`, `sleep_blocking()`): only
-  for what must not follow a virtual clock, such as a virtual clock's own starting point or a wait on a process outside.
-  `tokio_instant()` is tokio's own monotonic clock, which a test that pauses tokio's time moves by hand.
+- `stund::real` is the system's clock whatever is installed (`instant()` and its type `stund::real::Instant`, `wall()`,
+  `sleep()`, `sleep_blocking()`, `timeout()`, `interval()`): only for what must not follow a virtual clock, such as a
+  virtual clock's own starting point, a limit on a process outside, or a test's guard on a real wait.
+- **One clock, and its types.** The hub's instant is `stund::Instant` (`eykt::clock::now()` returns it; the virtual clock
+  is installed behind it), the system's is `stund::real::Instant`. A `std::time::Instant`, `tokio::time::Instant`,
+  `tokio::time::Interval` or `tokio::time::Sleep` is named only in `stund`: a field, a parameter or a return of one is a
+  finding. `tokio::time::pause` and `advance` (a test that moves tokio's own time) are not.
+- **A stored time is one of three things:** a `stund::Instant` held alone (an origin, a last-seen), a `stund::Deadline`
+  (when something in flight is given up, or a hold ends) or a `stund::Pace` (when something last happened: a throttle's
+  or a debounce's gap, a run's start). None is a cache; a map or a list of anything else that holds a time, or a local
+  wrapper of `Instant`, is the `no-ttl` finding (docs/develop/standards/state.md).
 
-**Enforced by:** clippy's `disallowed-methods` on the calls above. Owner: `stund` (in `crates/hub/stund`;
-its move into `crates/std` and its approved name, `stund`, come with the crate renames). Conformance:
-`crates/hub/stund/tests/conformance.rs`.
+**Dates and spans as text.** `stund` also owns the conversions, so no crate writes its own:
+- `stund::rfc3339(secs)` is epoch seconds as `2026-11-06T00:00:00Z` (UTC, whole seconds), and
+  `stund::parse_rfc3339(s)` reads it back: a fraction is dropped, a `+hh:mm`/`-hh:mm` offset is applied, no zone is UTC.
+  A date with no time, a field out of range and a time before the epoch are `None`. A day file's name is the first ten
+  characters of `rfc3339(day * 86_400)`.
+- **One duration syntax:** one or more `NUMBER UNIT` pairs written together, with the units `ms`, `s`, `m`, `h` and `d`:
+  `250ms`, `45s`, `5m`, `2h`, `3d`, `1h30m`, `1d2h3m4s5ms`. A number is whole digits; no space, sign or fraction.
+  `stund::parse_duration(s)` reads it (`None` for anything else, or more than a `Duration` holds), and
+  `stund::format_duration(d)` prints it largest unit first, skipping zeros (`1m30s`, `0s` for none), to the
+  millisecond. The two are inverses on whole milliseconds (a proptest holds them to it).
+
+**The calendar** (`stund::calendar`, always built; the clock behind it is the default feature `runtime`, so a crate that
+must not link tokio takes `stund` with `default-features = false`). Days and civil dates are `stund::civil_from_days(days)`
+and `stund::days_from_civil(y, m, d)` (proleptic Gregorian, days since 1970-01-01), and the text forms are above. A leap
+year, a month's length or a weekday is worked out from those two, never written again in another crate.
+
+**Enforced by:** clippy's `disallowed-methods` on the calls above and `disallowed-types` on the instants (xtask's test
+`a_tokio_or_std_instant_is_refused_and_stunds_are_not` shows it), and the scan rule `no-calendar-math` (a function
+named `civil_from_days`, `days_from_civil`, `is_leap`, `is_leap_year`, `leap_year`, `days_in_month`, `rfc3339`,
+`parse_rfc3339` or `format_rfc3339` outside `stund`; xtask's test `calendar_arithmetic_is_stunds` shows it rejected).
+Owner: `stund` (in `crates/hub/stund`; its move into `crates/std` and its approved name, `stund`, come with the crate
+renames). Conformance: `crates/hub/stund/tests/conformance.rs`.
 
 **Why.** A timer on real time makes a test slow and flaky and lets it pass on a fast machine only. One time source
 lets tests run timers to the instant.

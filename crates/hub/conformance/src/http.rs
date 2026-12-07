@@ -6,7 +6,8 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use stund::Instant;
 
 type R<T = ()> = Result<T, String>;
 
@@ -44,7 +45,7 @@ pub enum ReadMode {
 }
 
 impl ReadMode {
-    pub fn parse(v: Option<&Value>) -> R<ReadMode> {
+    pub(crate) fn parse(v: Option<&Value>) -> R<ReadMode> {
         match v {
             None => Ok(ReadMode::All),
             Some(Value::String(s)) if s == "head" => Ok(ReadMode::Head),
@@ -61,7 +62,7 @@ impl ReadMode {
 
 impl Exchange {
     /// `to` is `tcp:HOST:PORT` or `unix:PATH`.
-    pub fn connect(to: &str) -> R<Exchange> {
+    pub(crate) fn connect(to: &str) -> R<Exchange> {
         let stream = if let Some(addr) = to.strip_prefix("tcp:") {
             Stream::Tcp(TcpStream::connect(addr).map_err(|e| format!("connect {to}: {e}"))?)
         } else if let Some(path) = to.strip_prefix("unix:") {
@@ -88,7 +89,7 @@ impl Exchange {
         self.buf.clear();
     }
 
-    pub fn send(&mut self, data: &[u8]) -> R {
+    pub(crate) fn send(&mut self, data: &[u8]) -> R {
         let r = match &mut self.stream {
             Stream::Tcp(s) => s.write_all(data),
             Stream::Unix(s) => s.write_all(data),
@@ -97,7 +98,7 @@ impl Exchange {
     }
 
     /// Read some more, waiting until DEADLINE.
-    pub fn fill(&mut self, deadline: Instant) -> R<Fill> {
+    pub(crate) fn fill(&mut self, deadline: Instant) -> R<Fill> {
         if self.eof {
             return Ok(Fill::Eof);
         }
@@ -171,7 +172,7 @@ impl Exchange {
     }
 
     /// Read until MODE is satisfied (the head; the whole response; N body bytes) or the connection ends.
-    pub fn read(&mut self, mode: &ReadMode, deadline: Instant) -> R {
+    pub(crate) fn read(&mut self, mode: &ReadMode, deadline: Instant) -> R {
         loop {
             if let Some(p) = self.parse() {
                 let done = match mode {
@@ -194,11 +195,12 @@ impl Exchange {
 
     pub fn close(self) {
         match &self.stream {
+            // a peer that closed first leaves nothing to shut
             Stream::Tcp(s) => {
-                let _ = s.shutdown(std::net::Shutdown::Both);
+                annall::done(s.shutdown(std::net::Shutdown::Both), "close the exchange");
             }
             Stream::Unix(s) => {
-                let _ = s.shutdown(std::net::Shutdown::Both);
+                annall::done(s.shutdown(std::net::Shutdown::Both), "close the exchange");
             }
         }
     }
@@ -274,7 +276,7 @@ fn check(ex: &Exchange, want: &Want, caps: &mut Captures) -> R {
 }
 
 /// The response read so far must match WANT; more is read until `within`.
-pub fn expect(ex: &mut Exchange, want: &Want, caps: &mut Captures, within: Duration) -> R {
+pub(crate) fn expect(ex: &mut Exchange, want: &Want, caps: &mut Captures, within: Duration) -> R {
     let deadline = Instant::now() + within;
     loop {
         let r = check(ex, want, caps);
@@ -345,7 +347,7 @@ pub fn expand(pattern: &str) -> Vec<PathBuf> {
 }
 
 /// No file of PATTERNS contains TEXT (bytes, binary files too); at least one file must exist.
-pub fn file_grep_absent(patterns: &[String], text: &[u8]) -> R {
+pub(crate) fn file_grep_absent(patterns: &[String], text: &[u8]) -> R {
     if text.is_empty() {
         return Err("\"absent\" is not empty".into());
     }
@@ -353,7 +355,13 @@ pub fn file_grep_absent(patterns: &[String], text: &[u8]) -> R {
     for pattern in patterns {
         for f in expand(pattern) {
             seen += 1;
-            let bytes = std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+            let bytes = match std::fs::read(&f) {
+                Ok(b) => b,
+                // the hub's own file that went between the walk and the read (an atomic write's temp file, a finished
+                // job's folder): it holds nothing now
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}: {e}", f.display())),
+            };
             if bytes.windows(text.len()).any(|w| w == text) {
                 return Err(format!(
                     "{} contains {:?}",
@@ -373,7 +381,7 @@ pub fn file_grep_absent(patterns: &[String], text: &[u8]) -> R {
 
 /// A small regex form: literal text with at most one capture group `(\d+)`, `([0-9]+)`, `(\w+)`, `(\S+)` or `(.+)`.
 /// The group's text is returned (the matched text, with no group).  `\x` in the literals is `x`.
-pub fn capture_line(pattern: &str, line: &str) -> R<Option<String>> {
+pub(crate) fn capture_line(pattern: &str, line: &str) -> R<Option<String>> {
     fn unescape(s: &str) -> String {
         let mut out = String::new();
         let mut it = s.chars();
@@ -419,16 +427,22 @@ pub fn capture_line(pattern: &str, line: &str) -> R<Option<String>> {
 }
 
 /// The first match of PATTERN on a line of the child's stdout within `within`; the rest is drained.
-pub fn wait_capture(out: std::process::ChildStdout, pattern: &str, within: Duration) -> R<String> {
+pub(crate) fn wait_capture(
+    out: std::process::ChildStdout,
+    pattern: &str,
+    within: Duration,
+) -> R<String> {
     use std::io::BufRead;
     capture_line(pattern, "")?; // a bad pattern is an error now
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    // detached: it ends with the child's stdout
+    saman::spawn_thread("domr-capture", move || {
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
             // once nobody listens the send fails; the loop keeps draining so the child never blocks on a full pipe
-            let _ = tx.send(line);
+            saman::delivered(tx.send(line), "a captured stdout line");
         }
-    });
+    })
+    .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + within;
     let mut seen = vec![];
     loop {
@@ -479,8 +493,8 @@ mod tests {
     fn globs_and_grep_find_bytes() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("a/b")).unwrap();
-        std::fs::write(d.path().join("a/x.log"), b"hello secret!").unwrap();
-        std::fs::write(d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
+        eitri::fs::write(d.path().join("a/x.log"), b"hello secret!").unwrap();
+        eitri::fs::write(d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
         let root = d.path().display();
         assert_eq!(expand(&format!("{root}/a/*.log")).len(), 1);
         assert_eq!(expand(&format!("{root}/**")).len(), 2);

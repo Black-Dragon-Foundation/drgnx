@@ -507,7 +507,8 @@ struct Waiting {
     id: Id,
     call: bool,
     modern: bool,
-    until: Instant,
+    /// When it is given up on.
+    until: stund::Deadline,
 }
 
 enum Ev<T> {
@@ -599,7 +600,7 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         let waiting = self
             .queue
             .iter()
-            .filter_map(|q| q.wait.as_ref().map(|w| w.until))
+            .filter_map(|q| q.wait.as_ref().map(|w| w.until.moment()))
             .min();
         let dial = self
             .next_dial
@@ -617,7 +618,11 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         }
         let mut i = 0;
         while i < self.queue.len() {
-            if self.queue[i].wait.as_ref().is_none_or(|w| w.until > now) {
+            if self.queue[i]
+                .wait
+                .as_ref()
+                .is_none_or(|w| !w.until.passed(now))
+            {
                 i += 1;
                 continue;
             }
@@ -756,7 +761,7 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
                     id,
                     call: method == "tools/call",
                     modern,
-                    until: Instant::now() + self.opts.wait,
+                    until: stund::Deadline::after(Instant::now(), self.opts.wait),
                 };
                 if self.queue.len() >= MAX_WAITING {
                     return self.waited_too_long(wait).await;

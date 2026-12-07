@@ -3,17 +3,13 @@
 //! The base is one checkout's rows (`file.tree = 0`); each registered worktree has a `tree` row and, in `file`, only
 //! the paths where its admitted blob differs from the base's. Chunks and symbols are keyed by `(path, blob)` and
 //! shared by every row that names them; the last row to let go of a pair takes its chunks, FTS rows and symbols with
-//! it (the reference sweep).
+//! it (the reference sweep). Every write is a [`Change`] made by the one writer (`snapshot.rs`); the methods here are
+//! its shapes.
 
 use crate::door::DoorKind;
-use crate::store::{
-    ChunkIn, CodeStore, FileRow, RefIn, StoreError, SymbolIn, remove_file_row, row_blob,
-    write_version,
-};
-use rusqlite::{Connection, OptionalExtension, Row, params};
-
-/// Rows a dropped tree loses per transaction, so queries run between the batches.
-const DROP_BATCH: i64 = 512;
+use crate::snapshot::{Change, Content, Outcome};
+use crate::store::{ChunkIn, CodeStore, FileRow, RefIn, StoreError, SymbolIn, chunks_of};
+use rusqlite::Row;
 
 /// A registered worktree's id (`tree.id`, > 0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -36,33 +32,96 @@ impl View {
     }
 }
 
-/// A tree's lifecycle state.
+/// A tree's lifecycle state. Every state but `Live` carries why the tree is in it; the store keeps the reason in
+/// `tree.why`, written with the state by the one writer ([`crate::snapshot`]).
+///
+/// The exits: `Seeding` ends in `Live` (the seed's last write) or starts over (a seed cut short seeds again on its
+/// next use); `Live` goes `Stale` (events lost, the store reopened, the base rebuilt or reset) or `Unwatched` (the
+/// watcher does not serve it), and a re-diff makes either `Live` again. Any state ends in a drop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeState {
-    Seeding,
+    Seeding(SeedWhy),
     Live,
-    Stale,
-    Unwatched,
+    Stale(StaleWhy),
+    Unwatched(UnwatchedWhy),
+}
+
+/// Why a tree is seeding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedWhy {
+    /// Registered and never seeded.
+    New,
+    /// A seed was asked again (a re-diff of a tree never seeded, or a seed after one cut short).
+    Again,
+}
+
+/// Why a tree's rows may be behind its checkout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaleWhy {
+    /// The store opened again: edits may have happened while no one watched.
+    Reopened,
+    /// The watcher lost events.
+    LostEvents,
+    /// The base was rebuilt (a new chunker, parse or grammar): the tree's rows were dropped.
+    Rebuilt,
+    /// The index was reset: every row was dropped.
+    Reset,
+}
+
+/// Why no watcher serves a tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnwatchedWhy {
+    /// The watch budget is spent and this was the least recently used tree.
+    Evicted,
+    /// The watcher does not watch it (none runs, or it refused the tree).
+    NotWatched,
 }
 
 impl TreeState {
+    /// The state's name (`tree.state`).
     pub fn as_str(self) -> &'static str {
         match self {
-            TreeState::Seeding => "seeding",
+            TreeState::Seeding(_) => "seeding",
             TreeState::Live => "live",
-            TreeState::Stale => "stale",
-            TreeState::Unwatched => "unwatched",
+            TreeState::Stale(_) => "stale",
+            TreeState::Unwatched(_) => "unwatched",
         }
     }
 
-    pub fn parse(s: &str) -> Option<TreeState> {
-        match s {
-            "seeding" => Some(TreeState::Seeding),
-            "live" => Some(TreeState::Live),
-            "stale" => Some(TreeState::Stale),
-            "unwatched" => Some(TreeState::Unwatched),
-            _ => None,
-        }
+    /// The reason's name (`tree.why`); none for `Live`.
+    pub fn why(self) -> Option<&'static str> {
+        Some(match self {
+            TreeState::Live => return None,
+            TreeState::Seeding(SeedWhy::New) => "new",
+            TreeState::Seeding(SeedWhy::Again) => "again",
+            TreeState::Stale(StaleWhy::Reopened) => "reopened",
+            TreeState::Stale(StaleWhy::LostEvents) => "lost-events",
+            TreeState::Stale(StaleWhy::Rebuilt) => "rebuilt",
+            TreeState::Stale(StaleWhy::Reset) => "reset",
+            TreeState::Unwatched(UnwatchedWhy::Evicted) => "evicted",
+            TreeState::Unwatched(UnwatchedWhy::NotWatched) => "not-watched",
+        })
+    }
+
+    /// Whether the tree is seeding.
+    pub fn seeding(self) -> bool {
+        matches!(self, TreeState::Seeding(_))
+    }
+
+    /// The state the columns `state` and `why` name; none for a pair this build does not know (or a reason missing).
+    pub fn parse(state: &str, why: Option<&str>) -> Option<TreeState> {
+        Some(match (state, why) {
+            ("live", None) => TreeState::Live,
+            ("seeding", Some("new")) => TreeState::Seeding(SeedWhy::New),
+            ("seeding", Some("again")) => TreeState::Seeding(SeedWhy::Again),
+            ("stale", Some("reopened")) => TreeState::Stale(StaleWhy::Reopened),
+            ("stale", Some("lost-events")) => TreeState::Stale(StaleWhy::LostEvents),
+            ("stale", Some("rebuilt")) => TreeState::Stale(StaleWhy::Rebuilt),
+            ("stale", Some("reset")) => TreeState::Stale(StaleWhy::Reset),
+            ("unwatched", Some("evicted")) => TreeState::Unwatched(UnwatchedWhy::Evicted),
+            ("unwatched", Some("not-watched")) => TreeState::Unwatched(UnwatchedWhy::NotWatched),
+            _ => return None,
+        })
     }
 }
 
@@ -84,69 +143,10 @@ pub struct TreeRow {
     pub last_used: i64,
 }
 
-/// The base's PATH moves to NEW (none: gone or no longer admitted), inside the base batch's transaction, before the
-/// base row is written (H16 overlay design §5.1 item 4). Every tree that is not seeding follows, with no read of its
-/// files: a tree whose row names NEW now equals the base, so its row goes; a tree with no row was equal to the old
-/// base content, so it gets a row naming that content (a tombstone when the base had none), which keeps that content
-/// from the sweep.
-pub(crate) fn transition(c: &Connection, path: &str, new: Option<&str>) -> urdr::Result<()> {
-    let old: Option<FileRow> = c
-        .prepare(
-            "select blob, class, lang, generated, size, indexed_at from file where tree = 0 and path = ?1",
-        )?
-        .query_row([path], |r| {
-            Ok(FileRow {
-                path: path.to_string(),
-                blob: r.get(0)?,
-                class: r.get(1)?,
-                lang: r.get(2)?,
-                generated: r.get::<_, i64>(3)? != 0,
-                size: r.get::<_, i64>(4)?.try_into().unwrap_or(0),
-                indexed_at: r.get(5)?,
-            })
-        })
-        .optional()?;
-    if old.as_ref().and_then(|o| o.blob.as_deref()) == new {
-        return Ok(());
-    }
-    // a tree being seeded is not followed: its seed compares every path that can differ with the base as it is then
-    let trees: Vec<i64> = c
-        .prepare("select id from tree where state != 'seeding'")?
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    for t in trees {
-        match row_blob(c, t, path)? {
-            Some(z) if z.as_deref() == new => {
-                // no sweep: the base's row names the content next
-                c.prepare("delete from file where tree = ?1 and path = ?2")?
-                    .execute(params![t, path])?;
-            }
-            Some(_) => {}
-            None => {
-                let row = old.clone().unwrap_or_else(|| FileRow::tombstone(path));
-                c.prepare(
-                    "insert into file(tree, path, blob, class, lang, generated, size, indexed_at)
-                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                )?
-                .execute(params![
-                    t,
-                    row.path,
-                    row.blob,
-                    row.class,
-                    row.lang,
-                    row.generated,
-                    row.size as i64,
-                    row.indexed_at
-                ])?;
-            }
-        }
-    }
-    Ok(())
-}
-
 fn tree_row(r: &Row<'_>) -> rusqlite::Result<TreeRow> {
     let door: String = r.get(7)?;
     let state: String = r.get(8)?;
+    let why: Option<String> = r.get(10)?;
     Ok(TreeRow {
         id: TreeId(r.get(0)?),
         key: r.get(1)?,
@@ -155,9 +155,10 @@ fn tree_row(r: &Row<'_>) -> rusqlite::Result<TreeRow> {
         branch: r.get(4)?,
         head: r.get(5)?,
         seeded_from: r.get(6)?,
-        // the schema's checks hold these to the known names
+        // the schema's checks hold these to the known names; a pair this build cannot read seeds again
         door: DoorKind::parse(&door).unwrap_or(DoorKind::Cli),
-        state: TreeState::parse(&state).unwrap_or(TreeState::Stale),
+        state: TreeState::parse(&state, why.as_deref())
+            .unwrap_or(TreeState::Seeding(SeedWhy::Again)),
         last_used: r.get(9)?,
     })
 }
@@ -172,23 +173,21 @@ impl CodeStore {
         git_dir: &str,
         door: DoorKind,
     ) -> Result<TreeId, StoreError> {
-        let (key, root, git_dir) = (key.to_string(), root.to_string(), git_dir.to_string());
-        Ok(self
-            .handle()
-            .write(move |c| {
-                c.execute(
-                    "insert into tree(key, root, git_dir, door) values (?1, ?2, ?3, ?4)
-                     on conflict(key) do update set root = excluded.root, git_dir = excluded.git_dir,
-                       door = excluded.door",
-                    params![key, root, git_dir, door.as_str()],
-                )?;
-                Ok(TreeId(c.query_row(
-                    "select id from tree where key = ?1",
-                    [&key],
-                    |r| r.get(0),
-                )?))
+        let out = self
+            .apply(vec![Change::TreeOpen {
+                key: key.to_string(),
+                root: root.to_string(),
+                git_dir: git_dir.to_string(),
+                door,
+            }])
+            .await?
+            .outcomes()?;
+        out.into_iter()
+            .find_map(|o| match o {
+                Outcome::Tree(t) => Some(t),
+                _ => None,
             })
-            .await?)
+            .ok_or(StoreError::Store(urdr::Error::Aborted))
     }
 
     /// Every registered tree, by id.
@@ -197,7 +196,7 @@ impl CodeStore {
             .handle()
             .read(|c| {
                 let mut st = c.prepare(
-                    "select id, key, root, git_dir, branch, head, seeded_from, door, state, last_used
+                    "select id, key, root, git_dir, branch, head, seeded_from, door, state, last_used, why
                      from tree order by id",
                 )?;
                 Ok(st.query_map([], tree_row)?.collect::<Result<_, _>>()?)
@@ -207,72 +206,35 @@ impl CodeStore {
 
     /// Note a use of the tree (a query, an event, a buffer) at AT, for the idle collection.
     pub async fn tree_touch(&self, t: TreeId, at: i64) -> Result<(), StoreError> {
-        Ok(self
-            .handle()
-            .write(move |c| {
-                // strictly after every earlier use, so the least recently used tree is one even within a tick
-                c.execute(
-                    "update tree set last_used = max(?2, (select coalesce(max(last_used), 0) + 1 from tree))
-                     where id = ?1",
-                    params![t.0, at],
-                )?;
-                Ok(())
-            })
-            .await?)
+        self.apply(vec![Change::TreeTouch { tree: t, at }])
+            .await?
+            .outcomes()
+            .map(drop)
     }
 
     /// The store opened again: every tree that is not seeding becomes `stale` (edits may have happened while no one
     /// watched); a seeding one seeds again on its next use.
     pub async fn trees_reopened(&self) -> Result<(), StoreError> {
-        Ok(self
-            .handle()
-            .write(|c| {
-                c.execute(
-                    "update tree set state = 'stale' where state != 'seeding'",
-                    [],
-                )?;
-                Ok(())
-            })
-            .await?)
+        self.apply(vec![Change::TreesReopened])
+            .await?
+            .outcomes()
+            .map(drop)
     }
 
-    /// Set the tree's lifecycle state.
+    /// Set the tree's lifecycle state, with its reason.
     pub async fn tree_mark(&self, t: TreeId, state: TreeState) -> Result<(), StoreError> {
-        Ok(self
-            .handle()
-            .write(move |c| {
-                c.execute(
-                    "update tree set state = ?2 where id = ?1",
-                    params![t.0, state.as_str()],
-                )?;
-                Ok(())
-            })
-            .await?)
+        self.apply(vec![Change::TreeMark { tree: t, state }])
+            .await?
+            .outcomes()
+            .map(drop)
     }
 
-    /// Drop the tree: its rows go in batches (each sweeping what only it named), then its registry row.
+    /// Drop the tree: its rows (each sweeping what only it named) and its registry row, in one transaction.
     pub async fn tree_drop(&self, t: TreeId) -> Result<(), StoreError> {
-        loop {
-            let left = self
-                .handle()
-                .write(move |c| {
-                    let paths: Vec<String> = c
-                        .prepare("select path from file where tree = ?1 limit ?2")?
-                        .query_map(params![t.0, DROP_BATCH], |r| r.get(0))?
-                        .collect::<Result<_, _>>()?;
-                    for p in &paths {
-                        remove_file_row(c, t.0, p)?;
-                    }
-                    if paths.is_empty() {
-                        c.execute("delete from tree where id = ?1", [t.0])?;
-                    }
-                    Ok(!paths.is_empty())
-                })
-                .await?;
-            if !left {
-                return Ok(());
-            }
-        }
+        self.apply(vec![Change::TreeDrop { tree: t }])
+            .await?
+            .outcomes()
+            .map(drop)
     }
 
     /// Set VIEW's row of a file and, when no row named its `(path, blob)` yet, write that content's chunks and
@@ -297,27 +259,32 @@ impl CodeStore {
         symbols: Vec<SymbolIn>,
         refs: Vec<RefIn>,
     ) -> Result<Vec<i64>, StoreError> {
-        Ok(self
-            .handle()
-            .write(move |c| {
-                Ok(write_version(
-                    c,
-                    view.tree(),
-                    &row,
-                    Some((&chunks, &symbols, &refs)),
-                    false,
-                )?
-                .unwrap_or_default())
-            })
-            .await?)
+        let out = self
+            .apply(vec![Change::Put {
+                view,
+                row,
+                content: Some(Content {
+                    chunks,
+                    symbols,
+                    refs,
+                    grams: None,
+                }),
+                force: false,
+                edit_at: None,
+            }])
+            .await?
+            .outcomes()?;
+        Ok(chunks_of(out))
     }
 
     /// Remove VIEW's row of PATH; its content goes when no other row names it.
     pub async fn remove_file(&self, view: View, path: &str) -> Result<(), StoreError> {
-        let path = path.to_string();
-        Ok(self
-            .handle()
-            .write(move |c| remove_file_row(c, view.tree(), &path))
-            .await?)
+        self.apply(vec![Change::Remove {
+            view,
+            path: path.to_string(),
+        }])
+        .await?
+        .outcomes()
+        .map(drop)
     }
 }

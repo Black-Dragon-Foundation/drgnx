@@ -1,0 +1,420 @@
+//! The opening itself (design §4.3, §4.4): probe, decide, then make, keep, migrate, rebuild or refuse. Nothing is written
+//! before the backup of a source or live store exists, and a refused file is never written or deleted.
+
+use super::backup::{self, Backup};
+use super::policy::{self, Decision, Probe};
+use super::{
+    APPLICATION_ID, Cfg, Class, Install, Opened, RebuildWhy, RefuseWhy, Schema, Up, check, make_on,
+};
+use crate::{Connection, Error, Result, open_readonly};
+use rusqlite::{OpenFlags, TransactionBehavior};
+use std::path::Path;
+use std::time::Duration;
+
+const BUSY: Duration = Duration::from_secs(5);
+
+type Done = (Option<Connection>, Opened);
+
+/// A connection to the existing file at PATH. The journal mode is left as it is: a file that is refused or rolled back is
+/// not changed by being opened ([`settle`] sets WAL once the file is the right one).
+fn rw_conn(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY)?;
+    Ok(conn)
+}
+
+/// WAL and the sync level, on a file that is the right one.
+fn settle(conn: &Connection, cfg: Cfg) -> Result<()> {
+    conn.pragma_update(None, "journal_mode", "wal")?;
+    conn.pragma_update(
+        None,
+        "synchronous",
+        if cfg.synchronous_full {
+            "FULL"
+        } else {
+            "NORMAL"
+        },
+    )?;
+    Ok(())
+}
+
+/// The file at PATH made whole at the target. A file another opener made first is opened as it is (`Error::Refused` from
+/// the manager means "not empty").
+fn make_file(s: &Schema, path: &Path, cfg: Cfg) -> Result<Connection> {
+    if !path.exists() {
+        // a taken name is fine: another opener made it first
+        eitri::create_new(path, cfg.file_mode)?;
+    }
+    let mut conn = rw_conn(path)?;
+    settle(&conn, cfg)?;
+    make_on(&mut conn, s)?;
+    Ok(conn)
+}
+
+pub(super) fn open_with(s: &Schema, path: &Path, install: &Install, cfg: Cfg) -> Result<Done> {
+    // a second pass when another opener made the file between the probe and the make
+    for attempt in 0..2 {
+        let probe = policy::probe(s, path)?;
+        let from = match &probe {
+            Probe::Found { number, .. } => Some(*number),
+            _ => None,
+        };
+        let decision = policy::decide(s, &probe, install.by);
+        let c = Ctx {
+            s,
+            path,
+            install,
+            cfg,
+        };
+        let done = match decision {
+            Decision::Make => match make_file(s, path, cfg) {
+                Ok(conn) => (Some(conn), Opened::Fresh),
+                Err(Error::Refused(_)) if attempt == 0 => continue,
+                Err(e) => return Err(e),
+            },
+            Decision::Keep => {
+                let conn = rw_conn(path)?;
+                (Some(conn), Opened::Current)
+            }
+            Decision::Refuse { found, why } => (None, Opened::Refused { found, why }),
+            Decision::Migrate { from } => migrate(&c, from)?,
+            Decision::Rebuild {
+                from,
+                why,
+                backup,
+                aside,
+            } => rebuild(
+                &c,
+                Again {
+                    from,
+                    why,
+                    backup,
+                    aside,
+                    existing: None,
+                },
+            )?,
+        };
+        report(s, path, install, from, &done.1);
+        return Ok(done);
+    }
+    Err(Error::Refused(format!(
+        "{}: another opener keeps changing the file",
+        path.display()
+    )))
+}
+
+/// `ratatoskr store reset`: back up (source and live), drop and make the store again, whatever it holds.
+pub(super) fn reset(
+    s: &Schema,
+    path: &Path,
+    install: &Install,
+    cfg: Cfg,
+) -> Result<(Connection, Opened)> {
+    let probe = policy::probe(s, path)?;
+    let (from, aside) = match &probe {
+        Probe::Missing | Probe::Empty => {
+            let conn = make_file(s, path, cfg)?;
+            return Ok((conn, Opened::Fresh));
+        }
+        Probe::Found { number, .. } => (*number, false),
+        Probe::Unreadable(_) => (0, true),
+    };
+    let backup = s.class != Class::Derived;
+    let (conn, opened) = rebuild(
+        &Ctx {
+            s,
+            path,
+            install,
+            cfg,
+        },
+        Again {
+            from,
+            why: RebuildWhy::Requested,
+            backup,
+            aside,
+            existing: None,
+        },
+    )?;
+    report(s, path, install, Some(from), &opened);
+    match conn {
+        Some(conn) => Ok((conn, opened)),
+        None => Err(Error::Refused(format!(
+            "{}: not reset: {opened:?}",
+            path.display()
+        ))),
+    }
+}
+
+fn report(s: &Schema, path: &Path, install: &Install, from: Option<u32>, opened: &Opened) {
+    policy::record(&install.log, s, path, from, opened);
+    match opened {
+        Opened::Fresh | Opened::Current => {}
+        Opened::Migrated { from, to, backup } => tracing::info!(
+            file = s.file,
+            path = %path.display(),
+            from,
+            to,
+            backup = ?backup.as_ref().map(|b| &b.path),
+            "a store file was migrated"
+        ),
+        Opened::Rebuilt { from, why, backup } => tracing::warn!(
+            file = s.file,
+            path = %path.display(),
+            from,
+            why = ?why,
+            backup = ?backup.as_ref().map(|b| &b.path),
+            "a store file was made again"
+        ),
+        Opened::Refused { found, why } => tracing::warn!(
+            file = s.file,
+            path = %path.display(),
+            found,
+            why = ?why,
+            "a store file is refused and left as it is"
+        ),
+    }
+}
+
+/// The reason a backup did not finish, as a refusal.
+fn refused(found: u32, e: &Error) -> Opened {
+    let full = match e {
+        Error::Io(io) => io.raw_os_error() == Some(28),
+        Error::Sqlite(rusqlite::Error::SqliteFailure(f, _)) => {
+            f.code == rusqlite::ErrorCode::DiskFull
+        }
+        _ => false,
+    };
+    Opened::Refused {
+        found,
+        why: if full {
+            RefuseWhy::DiskFull
+        } else {
+            RefuseWhy::BackupFailed(e.to_string())
+        },
+    }
+}
+
+/// A snapshot of the file at PATH through a read-only connection (the file is not opened for writing before it exists).
+fn snapshot(s: &Schema, path: &Path, install: &Install) -> Result<Backup> {
+    let conn = open_readonly(path)?;
+    backup::backup(&conn, s, path, install)
+}
+
+/// Why a migration did not commit.
+enum Failed {
+    Step { to: u32, error: String },
+    Check(String),
+}
+
+fn migrate(c: &Ctx, from: u32) -> Result<Done> {
+    let Ctx {
+        s,
+        path,
+        install,
+        cfg,
+    } = *c;
+    let made = if s.class == Class::Derived {
+        None
+    } else {
+        match snapshot(s, path, install) {
+            Ok(b) => Some(b),
+            Err(e) => return Ok((None, refused(from, &e))),
+        }
+    };
+    let mut conn = rw_conn(path)?;
+    match run_steps(&mut conn, s, install, from)? {
+        None => {
+            settle(&conn, cfg)?;
+            Ok((
+                Some(conn),
+                Opened::Migrated {
+                    from,
+                    to: s.target(),
+                    backup: made,
+                },
+            ))
+        }
+        Some(failed) => {
+            drop(conn);
+            let why = match failed {
+                Failed::Step { to, error } => RebuildWhy::StepFailed { to, error },
+                Failed::Check(m) => RebuildWhy::CheckFailed(m),
+            };
+            match policy::lossy(s, install.by, from, why, false) {
+                Decision::Rebuild {
+                    from,
+                    why,
+                    backup,
+                    aside,
+                } => rebuild(
+                    c,
+                    Again {
+                        from,
+                        why,
+                        backup,
+                        aside,
+                        existing: made,
+                    },
+                ),
+                Decision::Refuse { found, why } => Ok((None, Opened::Refused { found, why })),
+                // `lossy` answers a rebuild or a refusal only
+                other => Err(Error::Refused(format!("unexpected decision {other:?}"))),
+            }
+        }
+    }
+}
+
+/// The steps above FROM, in one immediate transaction, with the number, `applied` and the application id written and
+/// the three checks run before the commit. None: committed. Some: rolled back, and why.
+fn run_steps(
+    conn: &mut Connection,
+    s: &Schema,
+    install: &Install,
+    from: u32,
+) -> Result<Option<Failed>> {
+    let steps: Vec<_> = s.steps.iter().filter(|st| st.to > from).collect();
+    let fk_was: i64 = conn.query_row("pragma foreign_keys", [], |r| r.get(0))?;
+    if steps.iter().any(|st| st.foreign_keys_off) && fk_was != 0 {
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+    }
+    let outcome = (|| -> Result<Option<Failed>> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for st in &steps {
+            let ran = match st.up {
+                Up::Sql(sql) => tx.execute_batch(sql).map_err(Error::from),
+                Up::Rust(f) => f(&tx),
+            };
+            if let Err(e) = ran {
+                return Ok(Some(Failed::Step {
+                    to: st.to,
+                    error: e.to_string(),
+                }));
+            }
+        }
+        let table = s.number.table();
+        let applied: String = tx
+            .query_row(
+                &format!("select value from {table} where key = 'applied'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "[]".into());
+        let mut applied: Vec<serde_json::Value> =
+            serde_json::from_str(&applied).unwrap_or_default();
+        for st in &steps {
+            applied.push(serde_json::json!({"to": st.to, "commit": install.commit}));
+        }
+        let put = |key: &str, value: &str| {
+            tx.execute(
+                &format!("insert or replace into {table}(key, value) values (?1, ?2)"),
+                (key, value),
+            )
+        };
+        put("schema", &s.target().to_string())?;
+        put("applied", &serde_json::Value::Array(applied).to_string())?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+        // the three checks, before the commit
+        let violations: i64 = tx
+            .prepare("pragma foreign_key_check")?
+            .query_map([], |_| Ok(()))?
+            .count() as i64;
+        if violations > 0 {
+            return Ok(Some(Failed::Check(format!(
+                "{violations} foreign key violation(s)"
+            ))));
+        }
+        let quick: String = tx.query_row("pragma quick_check", [], |r| r.get(0))?;
+        if quick != "ok" {
+            return Ok(Some(Failed::Check(format!("quick_check: {quick}"))));
+        }
+        if let Some(diff) = check::matches_create(&tx, s)? {
+            return Ok(Some(Failed::Check(diff)));
+        }
+        tx.commit()?;
+        Ok(None)
+    })();
+    if steps.iter().any(|st| st.foreign_keys_off) && fk_was != 0 {
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+    }
+    outcome
+}
+
+/// What is open: the schema, the file, the install and the file's settings.
+#[derive(Clone, Copy)]
+struct Ctx<'a> {
+    s: &'a Schema,
+    path: &'a Path,
+    install: &'a Install,
+    cfg: Cfg,
+}
+
+/// How a file is made again: a snapshot EXISTING from the failed migration is used; an unreadable file is moved ASIDE.
+struct Again {
+    from: u32,
+    why: RebuildWhy,
+    backup: bool,
+    aside: bool,
+    existing: Option<Backup>,
+}
+
+/// The file made again: backed up first when asked, then deleted with its `-wal` and `-shm`, then made whole, with the
+/// reason in `rebuilt`.
+fn rebuild(c: &Ctx, again: Again) -> Result<Done> {
+    let Ctx {
+        s,
+        path,
+        install,
+        cfg,
+    } = *c;
+    let Again {
+        from,
+        why,
+        backup,
+        aside,
+        existing,
+    } = again;
+    let mut kept = existing;
+    if backup && kept.is_none() {
+        let made = if aside {
+            backup::move_aside(path, install, from)
+        } else {
+            snapshot(s, path, install)
+        };
+        match made {
+            Ok(b) => kept = Some(b),
+            Err(e) => return Ok((None, refused(from, &e))),
+        }
+    }
+    for ext in ["", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(ext);
+        match std::fs::remove_file(&name) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    let conn = make_file(s, path, cfg)?;
+    let note = serde_json::json!({
+        "from": from,
+        "why": format!("{why:?}"),
+        "backup": kept.as_ref().map(|b| b.path.display().to_string()),
+    });
+    conn.execute(
+        &format!(
+            "insert or replace into {}(key, value) values ('rebuilt', ?1)",
+            s.number.table()
+        ),
+        [note.to_string()],
+    )?;
+    Ok((
+        Some(conn),
+        Opened::Rebuilt {
+            from,
+            why,
+            backup: kept,
+        },
+    ))
+}

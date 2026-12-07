@@ -1,0 +1,334 @@
+//! Selector dialects: how a set of row names becomes the argv items that select them (docs/develop/forseti.md,
+//! "Dialects"). A dialect is a plugin a toolchain preset names (`[units] dialect`); nothing here is a default. Pure.
+//!
+//! - `args`: one argv item per unit, from a template (`./{dir}/...`, `--filter={name}`). It is the only dialect: a
+//!   tool's own selection syntax is a template in its preset (a tool's exact-match flag goes before `{rows}` in the
+//!   stage's `run`). The old tool-named dialects are refused with a message that says so.
+//!
+//! A selector is always argv items, never shell text. Every row name is checked first ([`check_name`]): a name that
+//! could be read as an option or break out of an expression is refused.
+
+use std::collections::BTreeMap;
+
+use crate::row::Row;
+
+/// The longest row name a dialect renders.
+pub const MAX_NAME: usize = 128;
+
+/// How a dialect names a selection, so selections of one shape share a history ([`Dialect::class`]).
+pub const CLASSES: &[&str] = &["all", "package", "test-set", "units", "other"];
+
+/// A row name a dialect may render: `[A-Za-z0-9._:/+-]`, at most [`MAX_NAME`] bytes, no leading `-`, no `..` segment.
+pub fn check_name(name: &str) -> villa::Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= MAX_NAME
+        && !name.starts_with('-')
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'+' | b'-')
+        })
+        && !name.split('/').any(|seg| seg == "..");
+    if ok {
+        Ok(())
+    } else {
+        Err(villa::Error::invalid(format!(
+            "the row name {name:?} cannot go into a selector (letters, digits and . _ : / + -, at most {MAX_NAME} bytes, \
+             no leading -, no .. segment)"
+        )))
+    }
+}
+
+/// A selector dialect.
+pub trait Dialect: Send + Sync {
+    fn name(&self) -> &str;
+    /// The argv items that select ROWS (never shell text).
+    fn selector(&self, rows: &[String]) -> villa::Result<Vec<String>>;
+    /// The argv items that select whole UNITS, each a `(name, dir)` (a pass record's units: a crate, a package, a
+    /// module), never shell text. A dialect whose rows are its units uses [`Dialect::selector`] on the names.
+    fn unit_selector(&self, _units: &[(String, String)]) -> villa::Result<Vec<String>> {
+        Err(villa::Error::invalid(format!(
+            "the dialect {} cannot select units",
+            self.name()
+        )))
+    }
+    /// The class of a selection in this dialect's own syntax: one of [`CLASSES`]; `all` when none is selected.
+    fn class(&self, select: Option<&str>) -> &'static str;
+}
+
+/// What a preset names: a dialect by name, or the `args` template.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DialectSpec {
+    Named(String),
+    Args { template: String },
+}
+
+/// The dialect SPEC names; an unknown name is refused.
+pub fn dialect(spec: &DialectSpec) -> villa::Result<Box<dyn Dialect>> {
+    match spec {
+        DialectSpec::Named(n) => Err(villa::Error::invalid(format!(
+            "no selector dialect named {n:?} (the only one is `args:TEMPLATE`)"
+        ))),
+        DialectSpec::Args { template } => Ok(Box::new(Args::new(template)?)),
+    }
+}
+
+/// The dialect a wire or settings string names: a plain name, or `args:TEMPLATE`.
+pub fn by_name(s: &str) -> villa::Result<Box<dyn Dialect>> {
+    match s.strip_prefix("args:") {
+        Some(template) => dialect(&DialectSpec::Args {
+            template: template.to_string(),
+        }),
+        None => dialect(&DialectSpec::Named(s.to_string())),
+    }
+}
+
+/// The class of a selection SELECT of the dialect named DIALECT (none: no dialect: `all` or `other`), for a history
+/// key: it needs no template, so it is a plain function of the names.
+pub fn class_of(dialect: Option<&str>, select: Option<&str>) -> &'static str {
+    if select.is_none() {
+        return "all";
+    }
+    match dialect {
+        Some("args") => "units",
+        _ => "other",
+    }
+}
+
+/// The dialect a wire or settings string names, for rows whose parser reported a group: CLASSES maps a row's name to its
+/// `classname` ([`Row::classname`], set only by the `junit` parser). A row in the map renders `{class}` as that group and
+/// `{test}` as the name after `<class>::`; any other row has an empty `{class}` and the whole name as `{test}`. The
+/// name is never split by guessing. (`{name}` is the whole row either way.)
+pub fn by_name_for(s: &str, classes: &BTreeMap<String, String>) -> villa::Result<Box<dyn Dialect>> {
+    match s.strip_prefix("args:") {
+        Some(template) => Ok(Box::new(Args::new(template)?.with_classes(classes.clone()))),
+        None => dialect(&DialectSpec::Named(s.to_string())),
+    }
+}
+
+/// One argv item per unit or row, from a template with `{name}` and `{dir}` (a unit's), or `{name}`, `{class}` and
+/// `{test}` (a row's: see [`by_name_for`]).
+pub struct Args {
+    template: String,
+    /// Row name to the group its parser reported ([`Row::classname`]).
+    classes: BTreeMap<String, String>,
+}
+
+impl Args {
+    /// A dialect over TEMPLATE, which must name `{name}`, `{dir}`, `{class}` or `{test}` and must not start with `{`
+    /// followed by nothing that fixes it as a flag (an item that begins with `-` is the template's own text, never a
+    /// row's).
+    pub fn new(template: &str) -> villa::Result<Args> {
+        if !["{name}", "{dir}", "{class}", "{test}"]
+            .iter()
+            .any(|p| template.contains(p))
+        {
+            return Err(villa::Error::invalid(format!(
+                "the args template {template:?} names none of {{name}}, {{dir}}, {{class}} and {{test}}"
+            )));
+        }
+        Ok(Args {
+            template: template.to_string(),
+            classes: BTreeMap::new(),
+        })
+    }
+
+    /// This dialect for rows with the groups CLASSES gives (row name to `classname`).
+    pub fn with_classes(mut self, classes: BTreeMap<String, String>) -> Args {
+        self.classes = classes;
+        self
+    }
+
+    /// The items for ROWS: `{class}` is a row's reported group and `{test}` its name after it.
+    pub fn render_rows(&self, rows: &[String]) -> villa::Result<Vec<String>> {
+        rows.iter()
+            .map(|row| {
+                check_name(row)?;
+                let class = self.classes.get(row).map_or("", String::as_str);
+                let test = if class.is_empty() {
+                    row.as_str()
+                } else {
+                    row.strip_prefix(class)
+                        .and_then(|t| t.strip_prefix("::"))
+                        .unwrap_or(row)
+                };
+                Ok(self
+                    .template
+                    .replace("{name}", row)
+                    .replace("{dir}", row)
+                    .replace("{class}", class)
+                    .replace("{test}", test))
+            })
+            .collect()
+    }
+
+    /// The items for UNITS, each a `(name, dir)`.
+    pub fn render(&self, units: &[(String, String)]) -> villa::Result<Vec<String>> {
+        units
+            .iter()
+            .map(|(name, dir)| {
+                check_name(name)?;
+                check_name(dir.trim_start_matches("./"))?;
+                Ok(self.template.replace("{name}", name).replace("{dir}", dir))
+            })
+            .collect()
+    }
+}
+
+impl Dialect for Args {
+    fn name(&self) -> &str {
+        "args"
+    }
+
+    fn selector(&self, rows: &[String]) -> villa::Result<Vec<String>> {
+        self.render_rows(rows)
+    }
+
+    fn unit_selector(&self, units: &[(String, String)]) -> villa::Result<Vec<String>> {
+        self.render(units)
+    }
+
+    fn class(&self, select: Option<&str>) -> &'static str {
+        if select.is_some() { "units" } else { "all" }
+    }
+}
+
+/// ROWS' names, for a caller that holds parsed rows.
+pub fn names(rows: &[Row]) -> Vec<String> {
+    rows.iter().map(|r| r.name.clone()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_retired_tool_name_is_a_name_like_any_other() {
+        // [D] pure: no tool's name is special-cased; every name but `args:TEMPLATE` gets the one "no dialect named" error
+        let shape = |n: &str| {
+            let e = by_name(n).err().expect("refused").to_string();
+            assert!(e.contains("no selector dialect named"), "{e}");
+            e.replace(&format!("{n:?}"), "NAME")
+        };
+        assert_eq!(shape("libtest-exact"), shape("ert"));
+        assert_eq!(shape("nextest"), shape("ert"));
+        let e = dialect(&DialectSpec::Named("nextest".into()))
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(!e.contains("is gone"), "{e}");
+        assert!(by_name("args:{name}").is_ok());
+    }
+
+    #[test]
+    fn a_test_name_template_selects_each_name_whole() {
+        // [D] pure: what a tool's exact-match selection becomes, the flag being in the stage's argv
+        let exact = Args::new("{name}").unwrap();
+        assert_eq!(
+            exact.selector(&v(&["a", "b::c"])).unwrap(),
+            v(&["a", "b::c"])
+        );
+    }
+
+    #[test]
+    fn a_rows_class_is_the_one_its_parser_reported_never_a_split_of_its_name() {
+        // [D] pure: `{class}` is the row's reported group and `{test}` its name after it: a lib row, an integration
+        // binary's row and a bin row, whose binary ids hold `::` or `/`; a row without a group has an empty class and the
+        // whole name as its test; `{name}` is the whole row either way
+        let t = "--filterset=binary_id(={class}) & test(={test}) # {name}";
+        let classes: BTreeMap<String, String> = [
+            ("pkg::mod::t", "pkg"),
+            ("pkg::it::foo", "pkg::it"),
+            ("pkg::bin/pkg::tests::foo", "pkg::bin/pkg"),
+        ]
+        .into_iter()
+        .map(|(r, c)| (r.to_string(), c.to_string()))
+        .collect();
+        let d = by_name_for(&format!("args:{t}"), &classes).unwrap();
+        assert_eq!(
+            d.selector(&v(&[
+                "pkg::mod::t",
+                "pkg::it::foo",
+                "pkg::bin/pkg::tests::foo",
+                "bare::x"
+            ]))
+            .unwrap(),
+            v(&[
+                "--filterset=binary_id(=pkg) & test(=mod::t) # pkg::mod::t",
+                "--filterset=binary_id(=pkg::it) & test(=foo) # pkg::it::foo",
+                "--filterset=binary_id(=pkg::bin/pkg) & test(=tests::foo) # pkg::bin/pkg::tests::foo",
+                "--filterset=binary_id(=) & test(=bare::x) # bare::x",
+            ])
+        );
+        assert!(
+            by_name_for("args:{class}::{test}", &classes)
+                .unwrap()
+                .selector(&v(&["a b"]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn args_dialect_renders_one_item_per_unit() {
+        // [D] pure
+        let go = Args::new("./{dir}/...").unwrap();
+        assert_eq!(
+            go.render(&[("a".into(), "pkg/a".into()), ("b".into(), "pkg/b".into())])
+                .unwrap(),
+            v(&["./pkg/a/...", "./pkg/b/..."])
+        );
+        let pnpm = Args::new("--filter={name}").unwrap();
+        assert_eq!(
+            pnpm.selector(&v(&["web", "api"])).unwrap(),
+            v(&["--filter=web", "--filter=api"])
+        );
+        assert!(Args::new("no placeholder").is_err());
+    }
+
+    #[test]
+    fn a_row_name_that_could_break_out_is_refused_by_every_dialect() {
+        // [D] pure
+        for bad in [
+            "a b",
+            "-x",
+            "a)|test(=b",
+            "../x",
+            "a/../b",
+            "",
+            "a;b",
+            &"x".repeat(MAX_NAME + 1),
+        ] {
+            assert!(
+                Args::new("--filter={name}")
+                    .unwrap()
+                    .selector(&v(&[bad]))
+                    .is_err(),
+                "args {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn selection_classes_are_the_dialects_own() {
+        // [D] pure
+        assert_eq!(Args::new("{name}").unwrap().class(None), "all");
+        assert_eq!(Args::new("{name}").unwrap().class(Some("x")), "units");
+        for c in ["all", "package", "test-set", "units", "other"] {
+            assert!(CLASSES.contains(&c));
+        }
+    }
+
+    #[test]
+    fn two_dialects_never_share_a_key() {
+        // [D] pure: the same selection text in two dialects is two classes' worth of history, and the key names the
+        // dialect: see `history::tests`
+        assert_ne!(
+            class_of(Some("args"), Some("--exact a")),
+            class_of(Some("other"), Some("--exact a"))
+        );
+        assert_eq!(class_of(None, None), "all");
+        assert!(dialect(&DialectSpec::Named("ert".into())).is_err());
+    }
+}

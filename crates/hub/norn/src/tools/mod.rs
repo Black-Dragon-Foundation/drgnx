@@ -15,20 +15,26 @@ use crate::store::CoordDb;
 pub mod comment;
 pub mod debug;
 pub mod extensions;
+pub mod gitfacts;
 pub mod graph;
 pub mod guard;
 pub mod huddle;
 pub mod identity;
 pub mod job;
 pub mod jobs;
+pub mod lanes;
 pub mod manager;
+pub mod memory;
 pub mod pair;
 pub mod plan;
 pub mod procedure;
+pub mod process;
+pub mod queue;
 pub mod read;
 pub mod records;
 pub mod report;
 pub mod reports;
+pub mod research;
 pub mod settings;
 pub mod tracker;
 
@@ -92,6 +98,12 @@ pub trait Hub: Send + Sync {
         _wait: std::time::Duration,
     ) -> BoxFuture<'_, EditorAnswer> {
         Box::pin(async { EditorAnswer::NoEditor })
+    }
+
+    /// Whether VALUE is a value the setting NAME decodes (a name that is not one of the hub's own settings is the
+    /// editor's to judge). The default: yes. The refusal is the decoder's text.
+    fn check_value(&self, _name: &str, _value: &serde_json::Value) -> Result<(), String> {
+        Ok(())
     }
 
     /// `settings/explain` to the editor and its rows (`settings/explained`), waited for at most
@@ -201,6 +213,12 @@ pub trait Hub: Send + Sync {
         Box::pin(async { Err("the debugger is the hub's: none here".to_string()) })
     }
 
+    /// The role of the hub's session SID (its matrix column); `None` for an id the hub does not hold.  The default (no
+    /// hub): none.
+    fn session_role(&self, _sid: &str) -> Option<crate::matrix::Role> {
+        None
+    }
+
     /// Session SID escalated (`escalate`): the hub may open a huddle about a clash it is in.  The default: nothing.
     fn escalated(&self, _sid: &str) {}
 
@@ -235,6 +253,44 @@ pub trait Hub: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// The runners' resource graph now (`graph_read`'s `runners:` scope): all of it, or the subgraph around the node
+    /// AROUND, as `{nodes: [{id, kind}], edges: [{from, to, rel, note}]}`. The default (no runners): none.
+    fn runners_graph(
+        &self,
+        _around: Option<String>,
+    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("the runners are the hub's: none here".to_string()) })
+    }
+
+    /// The overlap forecast (`graph_read op=overlap`) between the sides A and B (`plan:…`, `lane:…` or
+    /// `branch:NAME`, a branch of REPO): the paths both touch now or will, as `{shared: [{path, a, b, verdict}]}`.  The
+    /// default (no hub): none.
+    fn overlap(
+        &self,
+        _a: String,
+        _b: String,
+        _repo: Option<String>,
+    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("the overlap forecast is the hub's: none here".to_string()) })
+    }
+
+    /// The resume brief of lane LANE (`lane_read`): its plan and wave, branch and worktree, last run, task and next
+    /// step, waits, notes and owned paths.  The default (no hub): none.
+    fn lane_brief(&self, _lane: String) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async { Err("the lane brief is the hub's: none here".to_string()) })
+    }
+
+    /// The memory layer's reads that need Hrafn (`memory_recall`, `research_recall`, `memory_brief`), asked as OP with
+    /// ARGS for the caller working in HOME: the answer's text, or the refusal's. The default (no hub): none.
+    fn memory_op(
+        &self,
+        _op: &str,
+        _args: serde_json::Value,
+        _home: Option<PathBuf>,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async { Err("recall is the hub's: none here".to_string()) })
+    }
+
     /// A card a tool made or changed, as the `card` event the editors get (`{id, kind, title, state, data}`).  The
     /// default (no editors): nothing.
     fn card_event(&self, _event: serde_json::Value) {}
@@ -253,6 +309,11 @@ pub struct Coord {
     graph: Option<GraphStore>,
     /// The folders tool callers work in, resolved to projects (Task 14: [`tracker::caller_of`]).
     projects: Mutex<crate::project::ProjectCache>,
+    /// The git facts of the folders callers work in, read from git at each call ([`gitfacts`]).
+    git: Arc<gitfacts::GitFacts>,
+    /// Whether only the user closes tasks: the hub's setting, set once at start ([`Coord::with_closes`]); unset, only
+    /// the user closes.
+    closes: crate::tracker::CloseRule,
 }
 
 /// The graph store the schema-7 tools read and write through (the Urdr plan): set by the hub once its writer is
@@ -283,7 +344,31 @@ impl Coord {
             clock,
             graph: None,
             projects: Mutex::default(),
+            git: gitfacts::GitFacts::new(report::real_git()),
+            closes: crate::tracker::CloseRule::default(),
         }
+    }
+
+    /// This `Coord` asking RULE whether only the user closes tasks.
+    pub fn with_closes(mut self, rule: crate::tracker::CloseRule) -> Coord {
+        self.closes = rule;
+        self
+    }
+
+    /// The close rule the tracker's functions take.
+    pub fn closes(&self) -> &crate::tracker::CloseRule {
+        &self.closes
+    }
+
+    /// This `Coord` reading git through RUN (tests hold it).
+    pub fn with_git(mut self, run: gitfacts::GitRun) -> Coord {
+        self.git = gitfacts::GitFacts::new(run);
+        self
+    }
+
+    /// The git facts of folders.
+    pub fn git(&self) -> &Arc<gitfacts::GitFacts> {
+        &self.git
     }
 
     /// The folders resolved to projects so far.
@@ -358,7 +443,57 @@ pub const CORE_TOOLS: [&str; 11] = [
 
 /// What a bound outside agent gets on top of [`tools`] (MP-3): the plans and the records, under the matrix and the
 /// outside caps (`crate::matrix::OUTSIDE_NEVER`).
-pub const OUTSIDE_TOOLS: [&str; 4] = ["plan_read", "plan_write", "records_read", "records_write"];
+pub const OUTSIDE_RECORD_TOOLS: &[&str] =
+    &["plan_read", "plan_write", "records_read", "records_write"];
+
+/// The work-tracking area's slice (§7): the merge queue (`queue_write` is the bound manager's), the lanes and the
+/// flake register.
+pub const OUTSIDE_WORK_TOOLS: &[&str] = &[
+    "queue_read",
+    "queue_write",
+    "lane_read",
+    "lane_write",
+    "flake_read",
+];
+
+/// The memory and research area's slice (§5.12, §5.15): memories, recaps, dead ends, entities, research, findings and
+/// sources.
+pub const OUTSIDE_MEMORY_TOOLS: &[&str] = &[
+    "memory_write",
+    "memory_forget",
+    "memory_read",
+    "recap_write",
+    "dead_end_add",
+    "entity_write",
+    "memory_recall",
+    "research_recall",
+    "why",
+    "source_add",
+    "research_write",
+    "finding_add",
+];
+
+/// The process area's slice (§5.13): the loop's records (a dispatch, an implementer's report, review findings, a
+/// ruling) and `work_next`.
+pub const OUTSIDE_PROCESS_TOOLS: &[&str] = &[
+    "work_next",
+    "dispatch",
+    "impl_report",
+    "review_finding_add",
+    "review_done",
+    "ruling_add",
+];
+
+/// Every tool name a bound outside agent gets on top of [`tools`]: the concatenation of each area's slice
+/// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`], [`OUTSIDE_MEMORY_TOOLS`], [`OUTSIDE_PROCESS_TOOLS`]; an area adds
+/// its own slice and one line here).
+pub fn outside_tool_names() -> Vec<&'static str> {
+    let mut all = OUTSIDE_RECORD_TOOLS.to_vec();
+    all.extend(OUTSIDE_WORK_TOOLS);
+    all.extend(OUTSIDE_MEMORY_TOOLS);
+    all.extend(OUTSIDE_PROCESS_TOOLS);
+    all
+}
 
 /// The manager's tools, served on a manager session's socket only (Task 25), each checked by the hub's matrix with
 /// the manager's column.
@@ -373,6 +508,102 @@ pub const MANAGER_TOOLS: [&str; 9] = [
     "trial_merge",
     "merge",
 ];
+
+pub use runstav::methods::mcp::ToolTier;
+
+/// The names of the tools a bridge of TIER serves a bound outside agent (an unbound one gets [`tools`] whatever the
+/// tier): `Core` is [`tools`] (the reads, the notes, the reports and the task tools), `Process` adds the area slices of
+/// [`outside_tool_names`] (the plans, the records, the queue, the memory and the process loop), `Full` is every tool the
+/// agent's role gets (the same as `Process` until an area adds a tool of its own to [`OUTSIDE_FULL_TOOLS`]).
+pub fn tools_for_tier(tier: ToolTier) -> Vec<String> {
+    let mut names: Vec<String> = tools().iter().map(|t| t.name().to_owned()).collect();
+    if tier == ToolTier::Core {
+        return names;
+    }
+    names.extend(outside_tool_names().into_iter().map(str::to_owned));
+    if tier == ToolTier::Full {
+        names.extend(OUTSIDE_FULL_TOOLS.iter().map(|n| (*n).to_owned()));
+    }
+    names
+}
+
+/// The tools a bound outside agent is served at TIER ([`tools_for_tier`]'s names, built).
+pub fn outside_tools_for_tier(tier: ToolTier) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    let mut all = tools();
+    all.extend(records::pick(tools_for_tier(tier)));
+    all
+}
+
+/// The tools a bound outside agent is served at TIER, with the debugger's ([`OUTSIDE_DEBUG_TOOLS`]) only when DEBUG: its
+/// folder's project has something to debug (the hub's `Sessions::debug_wanted`, the hub sessions' rule).
+pub fn outside_tools_at(tier: ToolTier, debug: bool) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    let mut all = outside_tools_for_tier(tier);
+    if !debug {
+        all.retain(|t| !OUTSIDE_DEBUG_TOOLS.contains(&t.name()));
+    }
+    all
+}
+
+/// The debugger's six of [`OUTSIDE_FULL_TOOLS`]: a `Full` bridge gets them only where there is something to debug, and
+/// the hub adds them to a live bridge when its project begins to debug.
+pub const OUTSIDE_DEBUG_TOOLS: &[&str] = &[
+    "debug_read",
+    "debug_probe",
+    "debug_fork",
+    "debug_live",
+    "debug_hypothesis",
+    "debug_fix",
+];
+
+/// The tools only the `Full` tier adds to the process tools: the debugger's six (the matrix's `debug.*` rows are at most
+/// an ask for an outside agent) and the two record-conflict tools (resolving is `graph.change`). They stay out of
+/// `Process` for the size of its list (`tools_schema.rs`).
+pub const OUTSIDE_FULL_TOOLS: &[&str] = &[
+    "debug_read",
+    "debug_probe",
+    "debug_fork",
+    "debug_live",
+    "debug_hypothesis",
+    "debug_fix",
+    "record_conflict_read",
+    "record_conflict_resolve",
+];
+
+/// The tools a hub session has and an outside agent has not, each for a reason of its own (docs/guide/outside-agents.md,
+/// "What stays hub-only"). A new session tool is either in an outside slice or on this list.
+pub const HUB_ONLY_TOOLS: &[&str] = &[
+    "job_start",
+    "job_result",
+    "job_log",
+    "job_stop",
+    "report_submit",
+    "procedure_get",
+    "extensions_suggest",
+    "huddle_reply",
+    "comment_reply",
+];
+
+/// The tools a hub session of ROLE is served with SETS: today's list, the conflict tools, the area slices (work,
+/// memory and process) and the role's own tools (a manager's, a chat's pair tools).
+pub fn session_tools(sets: ToolSets, role: crate::matrix::Role) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    use crate::matrix::Role;
+    let mut all = match role {
+        // a manager's list does not follow its task or profile
+        Role::Manager => tools_for(ToolSets {
+            debug: sets.debug,
+            ..ToolSets::default()
+        }),
+        Role::Worker | Role::Chat => tools_for(sets),
+    };
+    match role {
+        Role::Manager => all.extend(manager_tools()),
+        Role::Chat => all.extend(pair_tools()),
+        Role::Worker => {}
+    }
+    all.extend(records::conflict_tools());
+    all.extend(records::session_area_tools());
+    all
+}
 
 /// The tools of [`CORE_TOOLS`], in that order.
 pub fn core_tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
@@ -411,6 +642,159 @@ mod core_tests {
         for t in core_tools().iter().chain(&manager_tools()) {
             assert!(t.input_schema().is_object(), "{}", t.name());
         }
+    }
+
+    /// A tool of the process area, and one of the plan and record area, are not in the core tier.
+    #[test]
+    fn the_core_tier_lists_only_core_tools() {
+        let core = tools_for_tier(ToolTier::Core);
+        let today: Vec<String> = tools().iter().map(|t| t.name().to_owned()).collect();
+        assert_eq!(core, today);
+        for n in outside_tool_names() {
+            assert!(!core.iter().any(|c| c == n), "{n} is not a core tool");
+        }
+    }
+
+    #[test]
+    fn a_process_tool_is_absent_from_core_and_present_in_process() {
+        let (core, process, full) = (
+            tools_for_tier(ToolTier::Core),
+            tools_for_tier(ToolTier::Process),
+            tools_for_tier(ToolTier::Full),
+        );
+        for n in OUTSIDE_PROCESS_TOOLS {
+            assert!(!core.iter().any(|c| c == n), "{n} is in core");
+            assert!(process.iter().any(|c| c == n), "{n} is not in process");
+            assert!(full.iter().any(|c| c == n), "{n} is not in full");
+        }
+        // each tier holds the one under it
+        assert!(core.iter().all(|c| process.contains(c)));
+        assert!(process.iter().all(|c| full.contains(c)));
+        assert_ne!(core.len(), process.len());
+    }
+
+    /// The debugger's six tools and the two record-conflict tools are the `Full` tier's: not in `Core`, not in `Process`.
+    #[test]
+    fn the_full_tier_adds_the_debug_and_conflict_tools_and_no_lower_tier_has_them() {
+        let named = [
+            "debug_read",
+            "debug_probe",
+            "debug_fork",
+            "debug_live",
+            "debug_hypothesis",
+            "debug_fix",
+            "record_conflict_read",
+            "record_conflict_resolve",
+        ];
+        let (core, process, full) = (
+            tools_for_tier(ToolTier::Core),
+            tools_for_tier(ToolTier::Process),
+            tools_for_tier(ToolTier::Full),
+        );
+        for n in named {
+            assert!(!core.iter().any(|c| c == n), "{n} is in core");
+            assert!(!process.iter().any(|c| c == n), "{n} is in process");
+            assert!(full.iter().any(|c| c == n), "{n} is not in full");
+        }
+        assert_eq!(OUTSIDE_FULL_TOOLS, named);
+        // the built tools are the named ones, in the full tier only
+        let built = |t| {
+            outside_tools_for_tier(t)
+                .iter()
+                .map(|x| x.name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for n in named {
+            assert!(
+                built(ToolTier::Full).iter().any(|b| b == n),
+                "{n} not built"
+            );
+            assert!(
+                !built(ToolTier::Process).iter().any(|b| b == n),
+                "{n} built at process"
+            );
+        }
+    }
+
+    /// The debugger's six are the `Full` tier's only where there is something to debug (the user, 2026-12-05: option
+    /// (c), the hub sessions' rule): `Full` without the condition keeps the conflict tools and has no debug tool; a lower
+    /// tier never has one, whatever the condition.
+    #[test]
+    fn the_full_tier_has_the_debug_tools_only_under_the_debug_condition() {
+        let names = |tier, debug| {
+            outside_tools_at(tier, debug)
+                .iter()
+                .map(|t| t.name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let (bare, debugging) = (names(ToolTier::Full, false), names(ToolTier::Full, true));
+        for n in OUTSIDE_DEBUG_TOOLS {
+            assert!(!bare.iter().any(|b| b == n), "{n} without the condition");
+            assert!(
+                debugging.iter().any(|b| b == n),
+                "{n} not under the condition"
+            );
+            for t in [ToolTier::Core, ToolTier::Process] {
+                assert!(!names(t, true).iter().any(|b| b == n), "{n} below full");
+            }
+        }
+        for n in ["record_conflict_read", "record_conflict_resolve"] {
+            assert!(bare.iter().any(|b| b == n), "{n} needs no condition");
+        }
+        assert_eq!(debugging.len(), bare.len() + OUTSIDE_DEBUG_TOOLS.len());
+    }
+
+    /// For every role, a hub session's list is an outside agent's `Full` list plus the hub-only tools (and the role's
+    /// own: a manager's, a chat's pair tools), and an outside agent has no tool a session lacks.
+    #[test]
+    fn a_session_list_is_the_outside_full_list_plus_the_hub_only_tools() {
+        use crate::matrix::Role;
+        let names = |v: Vec<Box<dyn Tool<Ctx>>>| {
+            let mut n: Vec<String> = v.iter().map(|t| t.name().to_owned()).collect();
+            n.sort();
+            n
+        };
+        let mut outside = tools_for_tier(ToolTier::Full);
+        outside.sort();
+        for (role, own) in [
+            (Role::Worker, Vec::<Box<dyn Tool<Ctx>>>::new()),
+            (Role::Manager, manager_tools()),
+            (Role::Chat, pair_tools()),
+        ] {
+            let sets = ToolSets {
+                tracker: true,
+                debug: true,
+            };
+            let session = names(session_tools(sets, role));
+            let mut dup = session.clone();
+            dup.dedup();
+            assert_eq!(dup, session, "{role:?}: a tool is listed twice");
+            for n in &outside {
+                assert!(
+                    session.contains(n),
+                    "{role:?}: outside has {n}, a session lacks it"
+                );
+            }
+            let mut want: Vec<String> = HUB_ONLY_TOOLS.iter().map(|n| (*n).to_owned()).collect();
+            want.extend(names(own));
+            want.extend(outside.iter().cloned());
+            want.sort();
+            assert_eq!(session, want, "{role:?}");
+        }
+        assert_eq!(
+            HUB_ONLY_TOOLS,
+            [
+                "job_start",
+                "job_result",
+                "job_log",
+                "job_stop",
+                "report_submit",
+                "procedure_get",
+                "extensions_suggest",
+                "huddle_reply",
+                "comment_reply",
+            ]
+        );
     }
 
     struct NoHub;

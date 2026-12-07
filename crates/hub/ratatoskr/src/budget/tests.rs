@@ -1,4 +1,9 @@
 use super::*;
+use crate::front::Front;
+use runstav::methods::matrix::{Limit, Unit};
+use runstav::methods::timeline::{BudgetRaiseParams, BudgetScope, BudgetState};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 fn sc(v: Value) -> BudgetScope {
     serde_json::from_value(v).unwrap()
@@ -811,6 +816,30 @@ fn raise_sets_the_scope_that_hit_not_the_run() {
         assert_eq!(left(b, &w, Unit::Usd), Some(5.0));
         assert!(got.held.is_empty(), "{got:?}");
     })
+}
+
+/// A session that ended leaves its manager's members, and what it spent still counts toward the manager.
+#[test]
+fn an_ended_sessions_scope_leaves_and_its_spend_stays() {
+    let b = Budgets::default();
+    let (mgr, w) = (sc(json!({"manager": "m1"})), sc(json!({"worker": "w1"})));
+    b.enroll(&mgr);
+    b.enroll(&w);
+    b.link(&w, &mgr);
+    b.set(&mgr, vec![lim(10.0, Unit::Usd)]);
+    b.spend(&w, Unit::Usd, 4.0);
+    assert_eq!(b.members(&mgr).len(), 2);
+    b.unenroll(&w);
+    assert_eq!(
+        b.members(&mgr),
+        std::slice::from_ref(&mgr),
+        "the worker is no member now"
+    );
+    assert_eq!(
+        left(&b, &mgr, Unit::Usd),
+        Some(6.0),
+        "its spend still counts"
+    );
 }
 
 #[test]

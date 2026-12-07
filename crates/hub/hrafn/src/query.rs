@@ -5,7 +5,7 @@
 //!   test, then by kind). Prefix and trigram matches on names, from the identifier-like tokens of the question, add a
 //!   ranked list that is never pinned. A token that names a file (a path, a file name, a file's stem) adds a path
 //!   list. Identifier tokens are exact phrases on the `symbols` column and their parts a phrase on `doc` and `body`;
-//!   the other words are OR'ed over `doc` and `body`; `bm25(chunk_fts, 5, 5, 2, 1)` ranks them on the FTS index,
+//!   the other words are OR'ed over `doc` and `body`; `bm25(chunk_fts, 5, 2, 1)` ranks them on the FTS index,
 //!   and the view's predicate is applied to the ranked candidates until the list is full.
 //! - **Vectors** (when the caller gives the query's vector and its fingerprint's cache, attached as `vc`) are scanned by
 //!   Hamming distance over the sign bits of the chunk vectors whose keys are this store's (the cache is the machine's),
@@ -166,8 +166,10 @@ impl Answer {
                     .unwrap_or("no embedding model answered")
             ),
             Some(m) if l.files_behind == 0 => format!("vectors: current ({m}){stale}"),
+            // the chunks not yet embedded are still found by exact and keyword search, never silently missing
             Some(m) => format!(
-                "vectors: {} files behind ({m}); keyword and symbol results are current{stale}",
+                "vectors: pending: {} chunks in {} files ({m}); exact, keyword and symbol results are current{stale}",
+                l.chunks_behind.max(1),
                 l.files_behind
             ),
         }
@@ -231,32 +233,44 @@ pub(crate) fn kind_rank(kind: &str) -> u8 {
     }
 }
 
+/// How many words make a query a phrase that a chunk may hold as written (fewer are just words).
+const PHRASE_WORDS: usize = 3;
+
 /// The ranked lists of the routes, each of chunk ids, best first.
 #[derive(Default)]
 struct Lists {
     pinned: Vec<i64>,
+    /// The query as written, when it is one identifier or key (it holds `-`, `_`, `:`, `/` or `.`) or a phrase of
+    /// [`PHRASE_WORDS`] words or more (lower-cased, and then matched in any case: the bool), and the chunks whose words
+    /// hold it as a phrase: the ones whose text holds it literally rank after the definitions, before the rest.
+    exact: Option<(String, bool, Vec<i64>)>,
     ranked: Vec<(&'static str, Vec<i64>)>,
 }
 
-fn ids(c: &Connection, sql: &str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<i64>> {
+/// One token that names something exactly: a letter, and one of `- _ : / .`.
+fn exact_like(t: &str) -> bool {
+    t.chars().any(char::is_alphabetic)
+        && t.chars().any(|c| matches!(c, '-' | '_' | ':' | '/' | '.'))
+}
+
+fn ids(c: &Connection, sql: &'static str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<i64>> {
     c.prepare(sql)?.query_map(p, |r| r.get(0))?.collect()
 }
 
-/// The `file` row (alias `f`) through which a view sees a row (alias ROW) of `chunk` or `symbol`: its path's row in
-/// the view, the tree's over the base's (`?V` is the view's tree, 0 for the base, so the base view reads one row). The
-/// row is visible when `f.blob = ROW.blob`; a tombstone (NULL) matches nothing. At most two primary-key probes of
-/// `file` per candidate. Every route applies it **before** its `limit` (H16 overlay design §4), and the view's tree is
-/// each statement's last parameter.
+/// The `file` rows (alias `f`) through which a view sees a row (alias ROW) of `chunk`, `symbol` or `ref`: the files
+/// that hold its content (`f.parse = ROW.parse`, on the `file_parse` index) whose row is their path's row in the view,
+/// the tree's over the base's (`?V` is the view's tree, 0 for the base, so the base view reads one row). A tombstone
+/// has no parse key and matches nothing. A row of content that two files hold is seen once through each, with its
+/// own `f.path`. One primary-key probe of `file` per file. Every route applies it **before** its `limit` (H16 overlay
+/// design §4), and the view's tree is each statement's last parameter.
 macro_rules! seen_through {
     ($row:literal, $view:literal) => {
         concat!(
-            "file f on f.path = ",
+            "file f on f.parse = ",
             $row,
-            ".path and f.tree = (select max(o.tree) from file o where o.tree in (0, ",
+            ".parse and f.tree = (select max(o.tree) from file o where o.tree in (0, ",
             $view,
-            ") and o.path = ",
-            $row,
-            ".path)"
+            ") and o.path = f.path)"
         )
     };
 }
@@ -264,9 +278,9 @@ pub(crate) use seen_through;
 
 /// An exact name's definitions in the view (?1 the name).
 pub const PINNED_SQL: &str = concat!(
-    "select s.chunk, s.kind, f.class, s.path from symbol s cross join ",
+    "select s.chunk, s.kind, f.class, f.path from symbol s cross join ",
     seen_through!("s", "?2"),
-    " where s.name = ?1 and f.blob = s.blob"
+    " where s.name = ?1"
 );
 
 fn pinned(c: &Connection, name: &str, view: View) -> rusqlite::Result<Vec<i64>> {
@@ -295,17 +309,17 @@ fn pinned(c: &Connection, name: &str, view: View) -> rusqlite::Result<Vec<i64>> 
 pub const NAME_PREFIX_SQL: &str = concat!(
     "select s.chunk from symbol s cross join ",
     seen_through!("s", "?2"),
-    " where s.name like ?1 escape '\\' and f.blob = s.blob order by length(s.name) limit 30"
+    " where s.name like ?1 escape '\\' order by length(s.name) limit 30"
 );
 pub const NAME_EXACT_SQL: &str = concat!(
     "select s.chunk from symbol s cross join ",
     seen_through!("s", "?2"),
-    " where s.name = ?1 and f.blob = s.blob limit 30"
+    " where s.name = ?1 limit 30"
 );
 pub const NAME_TRIGRAM_SQL: &str = concat!(
     "select s.chunk from symbol_fts join symbol s on s.id = symbol_fts.rowid cross join ",
     seen_through!("s", "?2"),
-    " where symbol_fts match ?1 and f.blob = s.blob limit 30"
+    " where symbol_fts match ?1 limit 30"
 );
 
 fn names(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> {
@@ -328,13 +342,13 @@ fn names(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> 
 /// The first chunk of each file whose path holds ?1 (the `file` table has a row per file; the `chunk` table has one per
 /// chunk, each with its text: a scan of it for a `like` was 7 ms per token at 50,000 chunks).
 pub const PATH_ANY_SQL: &str = "select id from (
-       select (select min(c.id) from chunk c where c.path = f.path and c.blob = f.blob) as id, f.path as p
+       select (select min(c.id) from chunk c where c.parse = f.parse) as id, f.path as p
        from file f where f.tree in (0, ?2) and f.blob is not null and lower(f.path) like ?1 escape '\\'
          and f.tree = (select max(o.tree) from file o where o.tree in (0, ?2) and o.path = f.path))
      where id is not null order by length(p) limit 30";
 /// The same for a path whose file name is ?1 or starts with it (`/name.` in ?1, `name.` in ?2).
 pub const PATH_NAME_SQL: &str = "select id from (
-       select (select min(c.id) from chunk c where c.path = f.path and c.blob = f.blob) as id, f.path as p
+       select (select min(c.id) from chunk c where c.parse = f.parse) as id, f.path as p
        from file f where f.tree in (0, ?3) and f.blob is not null
          and (lower(f.path) like ?1 escape '\\' or lower(f.path) like ?2 escape '\\')
          and f.tree = (select max(o.tree) from file o where o.tree in (0, ?3) and o.path = f.path))
@@ -371,18 +385,23 @@ fn paths(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> 
 /// ([`KEY_CHUNKS_SQL`]) only for a vector that can enter the best SCAN, not for each of them: a lookup per vector was
 /// 160 ms of the 180 at 50,000 chunks. (A join of `chunk` with the vectors and `c.id in (select min(id) … group by
 /// key)` made SQLite probe a list once per vector: 37 s for 16,000 chunks.)
-pub const NEAREST_SQL: &str = "select key, vec from vc.chunk_vec";
+pub const NEAREST_SQL: &str = "select key, vec, last_used from vc.chunk_vec";
+
+/// The cache's chunk vectors written (or held again) since `last_used` ?1, by the `last_used` index: what a query
+/// appends to the sign bits it holds (Task 37).
+pub const NEWER_SQL: &str = "select key, vec, last_used from vc.chunk_vec where last_used > ?1";
 
 /// The store's own embeddable chunk keys, one pass over the key index.
 pub const REPO_KEYS_SQL: &str = "select distinct key from chunk where embed = 1";
 
-/// The visible chunks of a content key (?1), in the view ?2: one per `(path, blob)` that holds the text, its first, at
-/// most 8 (none: the vector is kept for a file that is gone, or only another worktree has the content). A text in two
-/// files is two hits, each scored with its own path.
+/// The visible chunks of a content key (?1), in the view ?2: one per chunk row that holds the text (rows are shared by
+/// every file of one parse key), with the first path that names it, at most 8 (none: the vector is kept for a file that
+/// is gone, or only another worktree has the content). A text in two files of one parse key is one hit, scored with that
+/// first path, as the keyword route ranks it.
 pub const KEY_CHUNKS_SQL: &str = concat!(
-    "select min(c.id), c.path from chunk c cross join ",
+    "select c.id, min(f.path) from chunk c cross join ",
     seen_through!("c", "?2"),
-    " where c.key = ?1 and c.embed = 1 and f.blob = c.blob group by c.path, c.blob order by 1 limit 8"
+    " where c.key = ?1 and c.embed = 1 group by c.id order by 1 limit 8"
 );
 
 /// A chunk text's vector for key ?1: one primary-key probe of the cache's `chunk_vec`.
@@ -390,6 +409,11 @@ pub const VEC_SQL: &str = "select vec, scale from vc.chunk_vec where key = ?1";
 
 /// A path's vector for key ?1: one primary-key probe of the cache's `path_vec`.
 pub const PATH_VEC_SQL: &str = "select vec, scale from vc.path_vec where key = ?1";
+
+/// How often STORE's queries read the vectors' sign bits whole (every vector of the attached cache) since it opened.
+pub fn sign_loads(store: &crate::CodeStore) -> u64 {
+    crate::memo::lock(&store.memo()).sign_loads
+}
 
 /// The int8 dot product of the query's values QINTS with the stored vector BLOB (sign bits first, BYTES of them),
 /// dequantised by the vector's own scale.
@@ -407,8 +431,8 @@ fn dot8(blob: &[u8], bytes: usize, qints: &[i8], scale: f64) -> f64 {
 /// The nearest chunks of MODEL to the query vector V: Hamming over the chunk vectors' sign bits for the best SCAN
 /// keys, each key resolved to every place the view sees its text, then each place scored by
 /// `dot8(q, chunk) + PATH_WEIGHT · dot8(q, its path) + DIR_WEIGHT · the best dot8(q, a directory of it)` (the weights
-/// are the query's; a path without a vector adds nothing) and the best RERANKED kept. The sign bits are read from the
-/// store once per change of it (`memo.rs`); a path's and its directories' terms once per query.
+/// are the query's; a path without a vector adds nothing) and the best RERANKED kept. The sign bits are read whole once
+/// and then follow each change ([`follow`], `memo.rs`); a path's and its directories' terms are read once per query.
 fn nearest(
     c: &Connection,
     memo: &mut Memo,
@@ -417,7 +441,15 @@ fn nearest(
     view: View,
     (path_weight, dir_weight): (f32, f32),
 ) -> rusqlite::Result<Vec<i64>> {
-    let (qbits, qints, _) = urdr::graph::search::vec::quantize(v);
+    // the sign bits are around the cache's centre (made once per fingerprint), the query's too
+    let centre: Option<Vec<f32>> = c
+        .query_row("select value from vc.meta where key = 'centre'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .and_then(|t| serde_json::from_str(&t).ok());
+    let tag = centre.as_deref().map_or(0, centre_tag);
+    let (qbits, qints, _) = crate::cache::quantize_around(v, centre.as_deref());
     let bytes = qbits.len();
     // (distance, first chunk id, the key's index): a key enters the SCAN by its nearest bits
     let mut heap: BinaryHeap<(u32, i64, usize)> = BinaryHeap::with_capacity(SCAN + 1);
@@ -425,12 +457,17 @@ fn nearest(
     let candidates: Vec<(usize, [u8; 32])>;
     {
         let memo = memo.at(c)?;
-        if !memo
-            .signs
-            .as_ref()
-            .is_some_and(|s| s.model == model && s.dims == v.len() && s.bytes == bytes)
-        {
-            memo.signs = Some(signs(c, model, v.len(), bytes)?);
+        let behind = std::mem::take(&mut memo.behind);
+        match memo.signs.as_mut() {
+            Some(s)
+                if s.model == model && s.dims == v.len() && s.bytes == bytes && s.centre == tag =>
+            {
+                follow(c, s, behind)?;
+            }
+            _ => {
+                memo.signs = Some(signs(c, model, v.len(), bytes, tag)?);
+                memo.sign_loads += 1;
+            }
         }
         let signs = memo.signs.as_ref().expect("filled above");
         let mut located = c.prepare(KEY_CHUNKS_SQL)?;
@@ -529,54 +566,109 @@ fn nearest(
 /// The attached cache's (MODEL's) vectors of DIMS dimensions whose keys are this store's, in the cache's order: each
 /// key and its sign bits (BYTES of them). A stored vector is its sign bits and then one byte a dimension, so a vector
 /// of other dims has another length and is left out.
-fn signs(c: &Connection, model: &str, dims: usize, bytes: usize) -> rusqlite::Result<Signs> {
+fn signs(
+    c: &Connection,
+    model: &str,
+    dims: usize,
+    bytes: usize,
+    centre: u64,
+) -> rusqlite::Result<Signs> {
     let mut out = Signs {
         model: model.to_string(),
         dims,
         bytes,
+        centre,
         keys: Vec::new(),
         bits: Vec::new(),
-    };
-    let ours: HashSet<[u8; 32]> = {
-        let mut st = c.prepare(REPO_KEYS_SQL)?;
-        let keys = st.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
-        let mut set = HashSet::new();
-        for k in keys {
-            if let Ok(k) = <[u8; 32]>::try_from(k?.as_slice()) {
-                set.insert(k);
-            }
-        }
-        set
+        ours: repo_keys(c)?,
+        have: HashSet::new(),
+        mark: 0,
     };
     let mut st = c.prepare(NEAREST_SQL)?;
-    let mut rows = st.query([])?;
+    append(&mut out, st.query([])?)?;
+    Ok(out)
+}
+
+/// A number for a centre: the sign bits read under another one are read again (FNV-1a over the values' bits; 0 is
+/// for no centre).
+fn centre_tag(centre: &[f32]) -> u64 {
+    centre
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, x| {
+            (h ^ u64::from(x.to_bits())).wrapping_mul(0x0100_0000_01b3)
+        })
+        .max(1)
+}
+
+/// The store's embeddable keys ([`REPO_KEYS_SQL`]).
+fn repo_keys(c: &Connection) -> rusqlite::Result<HashSet<[u8; 32]>> {
+    let mut st = c.prepare(REPO_KEYS_SQL)?;
+    let keys = st.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+    let mut set = HashSet::new();
+    for k in keys {
+        if let Ok(k) = <[u8; 32]>::try_from(k?.as_slice()) {
+            set.insert(k);
+        }
+    }
+    Ok(set)
+}
+
+/// The rows `(key, vec, last_used)` of the store's keys and S's size appended to S, its mark moved past them.
+fn append(s: &mut Signs, mut rows: rusqlite::Rows<'_>) -> rusqlite::Result<()> {
     while let Some(r) = rows.next()? {
+        s.mark = s.mark.max(r.get(2)?);
         let blob = r.get_ref(1)?.as_blob()?;
-        if blob.len() != bytes + dims {
+        if blob.len() != s.bytes + s.dims {
             continue;
         }
         let Ok(key) = <[u8; 32]>::try_from(r.get_ref(0)?.as_blob()?) else {
             continue;
         };
-        if !ours.contains(&key) {
-            continue;
+        if s.ours.contains(&key) {
+            s.push(key, blob);
         }
-        out.keys.push(key);
-        out.bits.extend_from_slice(&blob[..bytes]);
     }
-    Ok(out)
+    Ok(())
+}
+
+/// S brought up to what moved (BEHIND) without reading every vector again (Task 37): after a store write its keys are
+/// read again (one pass over the key index), those that went are dropped and those that came are looked up in the cache
+/// (one probe each); after the
+/// cache's writer committed, the vectors past S's mark are appended. A vector the cache dropped (unheld, collected)
+/// stays until the next whole read; the re-rank's probe finds none and skips it.
+fn follow(c: &Connection, s: &mut Signs, behind: crate::memo::Behind) -> rusqlite::Result<()> {
+    if behind.store {
+        let ours = repo_keys(c)?;
+        // a key of ours with no vector yet is not looked up again: its vector, when written, is past the mark
+        let came: Vec<[u8; 32]> = ours.difference(&s.ours).copied().collect();
+        s.ours = ours;
+        s.keep_ours();
+        let mut probe = c.prepare(VEC_SQL)?;
+        for key in came {
+            let blob: Option<Vec<u8>> = probe.query_row([&key[..]], |r| r.get(0)).optional()?;
+            if let Some(blob) = blob.filter(|b| b.len() == s.bytes + s.dims) {
+                s.push(key, &blob);
+            }
+        }
+    }
+    if behind.cache {
+        let mut st = c.prepare(NEWER_SQL)?;
+        let mark = s.mark;
+        append(s, st.query([mark])?)?;
+    }
+    Ok(())
 }
 
 /// The keyword ranking (?1 the MATCH, ?2 how many), on the FTS index alone: every match is scored (with shared content,
 /// once per distinct content, not per tree), the rowid breaking ties so a longer ranking extends a shorter one.
 pub const KEYWORD_RANK_SQL: &str = "select rowid from chunk_fts where chunk_fts match ?1 \
-     order by bm25(chunk_fts, 5, 5, 2, 1), rowid limit ?2";
+     order by bm25(chunk_fts, 5, 2, 1), rowid limit ?2";
 
 /// Whether the view (?2) sees chunk ?1.
 pub const VISIBLE_SQL: &str = concat!(
     "select 1 from chunk c cross join ",
     seen_through!("c", "?2"),
-    " where c.id = ?1 and f.blob = c.blob"
+    " where c.id = ?1"
 );
 
 /// The keyword list: the best LIST chunks for the MATCH M that VIEW sees. FTS5 ranks first, on its own index
@@ -622,6 +714,24 @@ fn lists(
     let whole = tokens.len() == 1;
     if whole {
         out.pinned = pinned(c, &tokens[0], view)?;
+        let p = parts(&tokens[0]);
+        if exact_like(&tokens[0]) && !p.is_empty() {
+            let m = format!("{{doc body}} : {}", quoted(&p.join(" ")));
+            // a MATCH the engine cannot read is no list
+            if let Ok(found) = keywords(c, &m, view) {
+                out.exact = Some((tokens[0].clone(), false, found));
+            }
+        }
+    } else if tokens.len() >= PHRASE_WORDS {
+        // a phrase (a log line, an error text, a row's name): the chunks that hold its words in order, then the ones
+        // that hold it as written, in any case
+        let p: Vec<String> = tokens.iter().flat_map(|t| parts(t)).collect();
+        if !p.is_empty() {
+            let m = format!("{{doc body}} : {}", quoted(&p.join(" ")));
+            if let Ok(found) = keywords(c, &m, view) {
+                out.exact = Some((tokens.join(" ").to_lowercase(), true, found));
+            }
+        }
     }
     let mut named = Vec::new();
     for t in tokens.iter().filter(|t| identifier_like(t, whole)) {
@@ -662,9 +772,9 @@ struct Meta {
 
 /// A hit's chunk and the class of the view's file row it is seen through; none when the view does not see it.
 pub const META_SQL: &str = concat!(
-    "select c.path, c.line_start, c.line_end, c.symbol, c.embed_text, f.class, f.generated from chunk c cross join ",
+    "select f.path, c.line_start, c.line_end, c.symbol, c.embed_text, f.class, f.generated from chunk c cross join ",
     seen_through!("c", "?2"),
-    " where c.id = ?1 and f.blob = c.blob"
+    " where c.id = ?1 order by f.path limit 1"
 );
 
 fn meta(c: &Connection, id: i64, view: View) -> rusqlite::Result<Option<Meta>> {
@@ -809,6 +919,41 @@ pub async fn search(
                     *s *= DEMOTE;
                 }
             }
+            // the chunks that hold the identifier as written: after the definitions, code before tests and generated
+            // files, each in the keyword ranking's order
+            if let Some((literal, fold, ids)) = &l.exact {
+                let mut exact: Vec<i64> = Vec::new();
+                for id in ids {
+                    if l.pinned.contains(id) || exact.contains(id) {
+                        continue;
+                    }
+                    if !metas.contains_key(id)
+                        && let Some(m) = meta(c, *id, view)?
+                    {
+                        metas.insert(*id, m);
+                    }
+                    if metas.get(id).is_some_and(|m| {
+                        let b = body(&m.embed_text);
+                        scope.admits(&m.class)
+                            && if *fold {
+                                b.to_lowercase().contains(literal.as_str())
+                            } else {
+                                b.contains(literal.as_str())
+                            }
+                    }) {
+                        exact.push(*id);
+                    }
+                }
+                exact.sort_by_key(|id| {
+                    let m = &metas[id];
+                    m.class == "test" || m.generated
+                });
+                rest.retain(|(id, ..)| !exact.contains(id));
+                for id in exact {
+                    routes.entry(id).or_default().insert(0, "exact");
+                    order.push((id, score.get(&id).copied().unwrap_or(0.0) + 0.5, true));
+                }
+            }
             rest.sort_by(|a, b| {
                 b.1.total_cmp(&a.1).then_with(|| {
                     let (ma, mb) = (&metas[&a.0], &metas[&b.0]);
@@ -918,6 +1063,7 @@ mod tests {
             generated: false,
             size: 1,
             indexed_at: 1,
+            parsed: true,
         }
     }
 

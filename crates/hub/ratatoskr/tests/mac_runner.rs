@@ -76,21 +76,21 @@ impl Drop for Report {
         if !std::thread::panicking() {
             return;
         }
-        ratatoskr::soft::err_line("==== the report of a failed wait");
-        ratatoskr::soft::err_line(&format!("-- the runner: {:?}", self.q.runner("mac")));
+        annall::err_line("==== the report of a failed wait");
+        annall::err_line(&format!("-- the runner: {:?}", self.q.runner("mac")));
         for id in &self.ids {
-            ratatoskr::soft::err_line(&format!("-- {id}: {:?}", self.q.row(id)));
-            ratatoskr::soft::err_line(&format!("-- {id}'s hub log: {}", log(&self.dir, id)));
+            annall::err_line(&format!("-- {id}: {:?}", self.q.row(id)));
+            annall::err_line(&format!("-- {id}'s hub log: {}", log(&self.dir, id)));
         }
         {
             let said = saman::lock(&self.said);
-            ratatoskr::soft::err_line("-- the last of what the links and the queue said:");
+            annall::err_line("-- the last of what the links and the queue said:");
             for s in said.iter().rev().take(60).rev() {
-                ratatoskr::soft::err_line(&format!("   {s}"));
+                annall::err_line(&format!("   {s}"));
             }
         }
         if let Some(root) = &self.root {
-            ratatoskr::soft::err_line(&sh_lossy(&format!(
+            annall::err_line(&sh_lossy(&format!(
                 "cd '{root}' || exit 0; echo '-- the root'; ls -la . run jobs 2>&1; \
                      for d in $(find jobs -mindepth 1 -maxdepth 1 -type d 2>/dev/null); do d=\"$d/\"; \
                        echo \"== $d\"; ls -la \"$d\"; \
@@ -101,7 +101,7 @@ impl Drop for Report {
                      echo '-- processes'; ps -axo pid,ppid,pgid,etime,command | grep -E 'sleipnir|sandbox-exec' | grep -v grep"
             )));
         }
-        ratatoskr::soft::err_line("==== end of the report");
+        annall::err_line("==== end of the report");
     }
 }
 
@@ -138,6 +138,7 @@ impl Hub {
             exec_root: dir.join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir),
             db: None,
+            store: dir.join("runtime.db"),
         });
         let reg = Registry::new(Cfg {
             transport: Arc::new(OpensshTransport::new(&run)),
@@ -148,6 +149,7 @@ impl Hub {
             hub_boot_id: "a-hub-elsewhere".into(),
             runtime_dir: run,
             bundles,
+            bundle_foreign: None,
             images: Arc::new(Vec::new),
             toolchains: Arc::new(Vec::new),
         });
@@ -270,7 +272,7 @@ fn project(dir: &Path) -> (PathBuf, PathBuf) {
     let work = dir.join("work");
     std::fs::create_dir_all(&work).unwrap();
     git(&work, &["init", "-q"]);
-    ratatoskr::fsio::write(work.join("hello.txt"), "hello from the hub\n").unwrap();
+    eitri::fs::write(work.join("hello.txt"), "hello from the hub\n").unwrap();
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-qm", "hello"]);
     (work, dir.join("blobs"))
@@ -341,11 +343,13 @@ fn job(id: &str, script: &str, frozen: Frozen, mem_mib: u64) -> Submit {
         fresh: false,
         stop_on_red: false,
         project: "p".into(),
+        role: Default::default(),
         trust,
         keys: vec![],
         local_only: false,
         writes: vec![],
         derived: Default::default(),
+        artifacts: vec![],
         os: forseti::Os::Macos,
     };
     Submit {
@@ -363,7 +367,7 @@ fn job(id: &str, script: &str, frozen: Frozen, mem_mib: u64) -> Submit {
 }
 
 fn log(dir: &Path, id: &str) -> String {
-    ratatoskr::fsio::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
+    eitri::fs::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
 }
 
 /// The account's home, and a root of the row's own under it.

@@ -124,7 +124,7 @@ pub fn run(env: &Env, cmd: PluginsCommand) -> i32 {
         PluginsCommand::Install { path, replace } => {
             match crate::plugins::install(&root, &path, replace) {
                 Ok(i) => {
-                    crate::soft::out_line(&format!(
+                    annall::out_line(&format!(
                         "installed {} {}\nhash {}\napprove it in drgnx (Extensions or Settings → Plugins)",
                         i.name, i.version, i.hash
                     ));
@@ -132,19 +132,19 @@ pub fn run(env: &Env, cmd: PluginsCommand) -> i32 {
                     0
                 }
                 Err(e) => {
-                    crate::soft::err_line(&format!("ratatoskr plugins: {e}"));
+                    annall::err_line(&format!("ratatoskr plugins: {e}"));
                     1
                 }
             }
         }
         PluginsCommand::Remove { name } => match crate::plugins::remove(&root, &name) {
             Ok(()) => {
-                crate::soft::out_line(&format!("removed {name}"));
+                annall::out_line(&format!("removed {name}"));
                 tell_hub(env);
                 0
             }
             Err(e) => {
-                crate::soft::err_line(&format!("ratatoskr plugins: {e}"));
+                annall::err_line(&format!("ratatoskr plugins: {e}"));
                 1
             }
         },
@@ -157,15 +157,15 @@ pub fn run(env: &Env, cmd: PluginsCommand) -> i32 {
                 .and_then(|mut c| c.call("plugins/list", json!({}), CALL))
             {
                 Ok(a) if json_out => {
-                    crate::soft::out_line(&a.to_string());
+                    annall::out_line(&a.to_string());
                     0
                 }
                 Ok(a) => {
-                    crate::soft::out_text(&format_list(&a));
+                    annall::out_text(&format_list(&a));
                     0
                 }
                 Err(e) => {
-                    crate::soft::err_line(&format!("ratatoskr plugins: {e}"));
+                    annall::err_line(&format!("ratatoskr plugins: {e}"));
                     1
                 }
             }
@@ -176,7 +176,7 @@ pub fn run(env: &Env, cmd: PluginsCommand) -> i32 {
 /// A hub that runs looks at the folder now (its cards, its events). One that does not has nothing to be told.
 fn tell_hub(env: &Env) {
     if let Ok(mut c) = Client::user(env, Duration::from_secs(2)) {
-        crate::soft::done(c.call("plugins/list", json!({}), CALL), "plugins_cli");
+        annall::done(c.call("plugins/list", json!({}), CALL), "plugins_cli");
     }
 }
 

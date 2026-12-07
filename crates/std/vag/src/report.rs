@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
+
+/// The most of a report file read (a report is a few hundred bytes of metrics).
+const REPORT_CAP: u64 = 16 << 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -40,18 +42,22 @@ impl Report {
             source,
         })?;
         text.push('\n');
-        fs::write(path, text).map_err(|source| Error::Io {
+        let io = |source: std::io::Error| Error::Io {
             path: path.to_path_buf(),
             source,
-        })
+        };
+        let abs = std::path::absolute(path).map_err(io)?;
+        eitri::replace_file(&abs, text.as_bytes()).map_err(|e| io(e.into()))
     }
 
     pub fn read_json(path: impl AsRef<Path>) -> Result<Report, Error> {
         let path = path.as_ref();
-        let text = fs::read_to_string(path).map_err(|source| Error::Io {
+        let io = |source: std::io::Error| Error::Io {
             path: path.to_path_buf(),
             source,
-        })?;
+        };
+        let abs = std::path::absolute(path).map_err(io)?;
+        let text = eitri::read_string(&abs, REPORT_CAP).map_err(|e| io(e.into()))?;
         serde_json::from_str(&text).map_err(|source| Error::Json {
             path: path.to_path_buf(),
             source,

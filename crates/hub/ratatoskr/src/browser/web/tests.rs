@@ -1,22 +1,46 @@
 use super::*;
 use crate::dispatch::Caller;
-use norn::matrix::Role;
+use crate::front::Front;
+use crate::matrix_gate::{ActionCtx, Gate};
+use gleipnir::net::proxy::ProxyConfig;
+use norn::grants;
+use norn::matrix::{Role, Who};
 use norn::store::CoordDb;
 use norn::write::cards::card_settle;
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::time::Duration;
+use stund::real::timeout;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::time::timeout;
 
 /// A failure guard only: each wait ends as soon as what it waits for happened.
 const WAIT: Duration = Duration::from_secs(10);
 
-fn front(dir: &Path) -> Front {
-    Front::new(
+/// A front whose work.db writer publishes on the front's bus, as the hub's does, and is open (its store registered).
+async fn front(dir: &Path) -> Front {
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    let coord = CoordDb::spawn_with(
+        dir.join("work.db"),
+        urdr::graph::WriterOpts {
+            bus: Some(bus.clone()),
+            ..urdr::graph::WriterOpts::default()
+        },
+    );
+    let f = Front::with_graph(
         runstav::proof::Cap::generate().unwrap(),
         dir.join("hub-x.sock"),
         crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-        CoordDb::spawn(dir.join("work.db")),
-    )
+        coord,
+        None,
+        bus,
+    );
+    f.writer
+        .write(&user(), "coord/open", |_| Ok(()))
+        .await
+        .unwrap();
+    f
 }
 
 async fn preset(f: &Front, name: &str) {
@@ -24,7 +48,7 @@ async fn preset(f: &Front, name: &str) {
         .set_overrides(
             None,
             vec![crate::settings::overrides::Override {
-                name: "drgnx-agents-matrix".into(),
+                name: "agents.matrix".into(),
                 value: json!({"preset": name}),
                 source: "test".into(),
             }],
@@ -56,7 +80,16 @@ async fn web(f: &Front, dir: &Path, sid: &str, redirect: Option<SocketAddr>) -> 
     .unwrap()
 }
 
-/// Until the loop has handled N steps (events and re-reads) in all.
+/// Until the loop has read the stores as they are now: every change committed before this call is in what it read.
+async fn read_through(f: &Front, w: &mut WebProxy) {
+    let head = f.writer.signals.answers_head();
+    timeout(WAIT, w.seen.wait_for(|v| *v >= head))
+        .await
+        .unwrap_or_else(|_| panic!("the loop never read through {head}"))
+        .unwrap();
+}
+
+/// Until the loop has handled N proxy events in all.
 async fn steps(w: &mut WebProxy, n: u64) {
     timeout(WAIT, w.steps.wait_for(|s| *s >= n))
         .await
@@ -108,7 +141,7 @@ async fn echo() -> SocketAddr {
         while let Ok((mut c, _)) = l.accept().await {
             crate::clock::spawn_untracked(module_path!(), async move {
                 let (mut r, mut w) = c.split();
-                crate::soft::done(tokio::io::copy(&mut r, &mut w).await, "tokio::io::copy");
+                annall::done(tokio::io::copy(&mut r, &mut w).await, "tokio::io::copy");
             });
         }
     });
@@ -187,7 +220,7 @@ async fn settle(f: &Front, card: i64, choice: &'static str, grant: Option<Grant>
 fn thirty_hosts_make_one_card() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "balanced").await;
         let mut w = web(&f, dir.path(), "s1", None).await;
         // a page with thirty hosts, the web not granted: each refused, one card, its facts the first host:port
@@ -215,7 +248,7 @@ fn thirty_hosts_make_one_card() {
 fn refuse_stops_further_cards() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "balanced").await;
         let mut w = web(&f, dir.path(), "s1", None).await;
 
@@ -223,11 +256,11 @@ fn refuse_stops_further_cards() {
         steps(&mut w, 1).await;
         let card = cards(&f, "browser.web").await[0].0;
         settle(&f, card, "deny", None).await;
-        steps(&mut w, 2).await;
+        read_through(&f, &mut w).await;
         // after the refusal, later hosts are refused with no card
         let (_s, code) = connect_to(w.socket(), "93.184.215.2:443").await;
         assert_eq!(code, 403);
-        steps(&mut w, 3).await;
+        steps(&mut w, 2).await;
         assert_eq!(cards(&f, "browser.web").await.len(), 1);
         // and so for the session's next web proxy (a hub restart): the refusal is read from the store
         drop(w);
@@ -252,7 +285,7 @@ fn refuse_stops_further_cards() {
 fn web_allow_at_launch_needs_no_card() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "autonomous").await;
         let up = echo().await;
         let mut w = web(&f, dir.path(), "s1", Some(up)).await;
@@ -288,7 +321,7 @@ fn web_allow_at_launch_needs_no_card() {
 fn a_once_yes_opens_its_host_and_the_next_host_asks_again() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "balanced").await;
         let up = echo().await;
         let mut w = web(&f, dir.path(), "s1", Some(up)).await;
@@ -307,14 +340,15 @@ fn a_once_yes_opens_its_host_and_the_next_host_asks_again() {
             Some(now_secs() + 600.0),
         );
         settle(&f, card, "allow", Some(grant)).await;
-        steps(&mut w, 3).await;
+        read_through(&f, &mut w).await;
         let (mut s, code) = connect_to(w.socket(), "93.184.215.1:443").await;
         assert_eq!(code, 200);
         assert!(echoes(&mut s, b"once").await);
         // the second host, refused while the first card was open, asks again on its retry
         let (_s, code) = connect_to(w.socket(), "93.184.215.2:443").await;
         assert_eq!(code, 403);
-        steps(&mut w, 5).await;
+        // its events: the two refused, the host reached, the second host refused again
+        steps(&mut w, 4).await;
         let c = cards(&f, "browser.web").await;
         assert_eq!(c.len(), 2, "{c:?}");
         assert_eq!(c[1].2["facts"]["host"], "93.184.215.2:443");
@@ -325,7 +359,7 @@ fn a_once_yes_opens_its_host_and_the_next_host_asks_again() {
 fn private_card_then_grant_reaches_the_target() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "autonomous").await;
         let up = echo().await;
         let port = up.port();
@@ -352,7 +386,7 @@ fn private_card_then_grant_reaches_the_target() {
             Some(now_secs() + 600.0),
         );
         settle(&f, *card, "allow", Some(grant)).await;
-        steps(&mut w, 2).await;
+        read_through(&f, &mut w).await;
         let (mut s, code) = connect_to(w.socket(), &target).await;
         assert_eq!(code, 200);
         assert!(echoes(&mut s, b"private").await);
@@ -370,7 +404,8 @@ fn private_card_then_grant_reaches_the_target() {
         let other = format!("host.drgnx.internal:{}", port.wrapping_add(1).max(1));
         let (_s, code) = connect_to(w.socket(), &other).await;
         assert_eq!(code, 403);
-        steps(&mut w, 4).await;
+        // its events: the target asked, the target reached, the neighbour asked
+        steps(&mut w, 3).await;
         assert_eq!(cards(&f, "browser.private").await.len(), 2);
     })
 }
@@ -404,17 +439,20 @@ async fn net_events(f: &Front, sid: &'static str) -> Vec<(bool, Value, Value)> {
 fn a_narrowed_cell_refuses_the_next_request() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "autonomous").await;
         let mut w = web(&f, dir.path(), "s1", None).await;
         // Autonomous allows the web: on from the start, and said
         assert_eq!(net_events(&f, "s1").await, [(true, json!([]), json!([]))]);
         // the user narrows the matrix (`config/settings`): the proxy reads it at once, with no request in between
         let p = serde_json::from_value(json!({"overrides": [
-        {"name": "drgnx-agents-matrix", "source": "test", "value": {"preset": "balanced"}}]}))
+        {"name": "agents.matrix", "source": "test", "value": {"preset": "balanced"}}]}))
         .unwrap();
-        f.config_settings(p).await.unwrap();
-        steps(&mut w, 1).await;
+        // the matrix is a trust key: the call holds the change until the user says yes
+        let held = f.config_settings(p).await.unwrap();
+        let yes = serde_json::from_value(json!({"id": held.pending[0].id, "allow": true})).unwrap();
+        f.config_settings_confirm(yes).await.unwrap();
+        read_through(&f, &mut w).await;
         assert_eq!(
             net_events(&f, "s1").await,
             [(true, json!([]), json!([])), (false, json!([]), json!([]))]
@@ -422,14 +460,14 @@ fn a_narrowed_cell_refuses_the_next_request() {
         // so the next request is refused and asks
         let (_s, code) = connect_to(w.socket(), "93.184.215.1:443").await;
         assert_eq!(code, 403);
-        steps(&mut w, 2).await;
+        steps(&mut w, 1).await;
         assert_eq!(cards(&f, "browser.web").await.len(), 1);
         // and a settings change that leaves the cells as they are changes nothing and says nothing
         let p = serde_json::from_value(json!({"overrides": [
-        {"name": "drgnx-agents-matrix", "source": "test", "value": {"preset": "balanced"}}]}))
+        {"name": "agents.matrix", "source": "test", "value": {"preset": "balanced"}}]}))
         .unwrap();
         f.config_settings(p).await.unwrap();
-        steps(&mut w, 3).await;
+        read_through(&f, &mut w).await;
         assert_eq!(net_events(&f, "s1").await.len(), 2);
     })
 }
@@ -438,7 +476,7 @@ fn a_narrowed_cell_refuses_the_next_request() {
 fn one_sessions_flood_does_not_block_another() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         preset(&f, "balanced").await;
         let one = web(&f, dir.path(), "s1", None).await;
         let two = web(&f, dir.path(), "s2", None).await;
@@ -462,7 +500,7 @@ fn the_socket_is_0600_and_goes_with_the_proxy() {
     saman::block_on_current(async move {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let w = web(&f, dir.path(), "s1", None).await;
         let path = w.socket().to_path_buf();
         assert_eq!(path, dir.path().join("s1").join("web.sock"));

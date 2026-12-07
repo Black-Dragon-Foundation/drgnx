@@ -66,11 +66,5 @@ objc2-foundation = { version = "0.3", optional = true }
 objc2-app-kit = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
 
-[profile.release]
-panic = "unwind"
-lto = true
-codegen-units = 1
-debug = 1
-
 [lints]
 workspace = true

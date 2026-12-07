@@ -1,6 +1,6 @@
 {"scenario": "plugins/methods-are-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] plugins/list, plugins/approve and plugins/disable answer the user's connection and are not-allowed on an agent's: no agent approves or switches a plugin, and the plugin stays as it was."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "write_file", "path": "$DATA/plugins/alpha/plugin.json", "json": {"name": "alpha", "version": "1.0.0"}}
 {"do": "write_file", "path": "$DATA/plugins/alpha/plugin.wasm", "text": "wasm-one"}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}

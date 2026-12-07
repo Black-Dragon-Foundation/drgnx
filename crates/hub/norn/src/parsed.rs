@@ -7,7 +7,7 @@
 //!   `data.parent`, and the ids at both ends of each link. One denied path refuses the whole source, which then
 //!   stores nothing (not even its file's time).
 //! - **Consistency.** A `file` source holds plans, tasks, steps, rulings, todos and its `file:` entity, each carrying
-//!   the source's path, and a repository's `.drgnx/settings.el` its shared settings (`option:shared/…`, unified-settings
+//!   the source's path, and a repository's `.drgnx/settings.toml` its shared settings (`option:shared/…`, unified-settings
 //!   Task 24); a `spec` source is one `spec:PATH`; a `commit` or `branch` source holds commits or branches,
 //!   whose ids carry no path. Anything else refuses the source (a plan whose `**Spec:**` names another file sends that
 //!   spec as its own source, and its `derives` link is checked at both ends).
@@ -68,18 +68,25 @@ pub const PATCH_KEYS: &[&str] = &[
 const FLAG_KEYS: &[&str] = &["gone", "stale", "range-stale", "merged"];
 const PATH_KEYS: &[&str] = &["worktree", "repo"];
 
-/// The kinds a `file` source holds (`option` only from a repository's `.drgnx/settings.el`: [`check_option`]).
-const FILE_KINDS: &[&str] = &["plan", "task", "step", "ruling", "todo", "file", "option"];
+/// The kinds a `file` source holds (`option` only from a repository's `.drgnx/settings.toml`: [`check_option`]).  No
+/// `plan` and no `task`: their one owner is the records importer ([`RECORDS_OWN`]).
+const FILE_KINDS: &[&str] = &["step", "ruling", "todo", "file", "option"];
+/// The kinds the scan never makes: a plan file's plan and tasks are the records importer's (`records import`), born
+/// through `plan::write` and `task::born`; two importers of one file would be two owners.
+const RECORDS_OWN: &[&str] = &["plan", "task"];
+
+/// The refusal of a KIND the records importer owns.
+fn records_own(kind: &str) -> String {
+    format!("a {kind} is its plan file's, made by `records import`, not the scan")
+}
 /// The end of a repository's shared settings file's path, the only file whose source holds options.
-const SHARED_SETTINGS: &str = "/.drgnx/settings.el";
+const SHARED_SETTINGS: &str = "/.drgnx/settings.toml";
 /// The `data` keys an option of a scan carries (design §12: its printed value, its file and line).
 const OPTION_KEYS: &[&str] = &["value", "file", "line"];
 /// The kinds whose id is `KIND:PATH#SUFFIX` (the others of a file are `KIND:PATH`).
 const SUFFIXED: &[&str] = &["task", "step", "ruling", "todo"];
 /// The kinds the scan makes (Names: "parsed").
-const PARSED_KINDS: &[&str] = &[
-    "spec", "plan", "task", "step", "ruling", "todo", "file", "commit", "branch",
-];
+const PARSED_KINDS: &[&str] = &["spec", "step", "ruling", "todo", "file", "commit", "branch"];
 
 /// The kind an id names (`plan:/x.md` → `plan`).
 fn kind_of(id: &str) -> Option<&str> {
@@ -209,21 +216,21 @@ fn id_carries(id: &str, kind: &str, path: &str) -> bool {
 }
 
 /// An option entity E of the file source PATH (unified-settings Task 24; the guard's rule holds it again,
-/// [`crate::options::scan_may_write`]): the file is a repository's `.drgnx/settings.el`, the id a well-formed shared
-/// id (that file never holds your global or private settings), and `data` only `value` (printed Lisp), `file` (the
+/// [`crate::options::scan_may_write`]): the file is a repository's `.drgnx/settings.toml`, the id a well-formed shared
+/// id (that file never holds your global or private settings), and `data` only `value` (its text), `file` (the
 /// source's path) and `line`.
 fn check_option(path: &str, e: &api::ParsedEntity) -> Result<(), String> {
     let id = e.id.as_str();
     if !path.ends_with(SHARED_SETTINGS) {
         return Err(format!(
-            "{id}: options come only from a repository's .drgnx/settings.el"
+            "{id}: options come only from a repository's .drgnx/settings.toml"
         ));
     }
     match crate::options::parse_id(id) {
         Ok(o) if matches!(o.scope, crate::options::Scope::Shared(_)) => {}
         Ok(_) => {
             return Err(format!(
-                "{id}: a repository's .drgnx/settings.el holds only shared settings"
+                "{id}: a repository's .drgnx/settings.toml holds only shared settings"
             ));
         }
         Err(why) => return Err(format!("{id}: not an option id ({why})")),
@@ -254,6 +261,9 @@ fn check_shape(tx: &Tx<'_>, s: &ParsedSource) -> Result<(), String> {
     let path = s.source.path.as_ref().map(|p| p.as_str().to_string());
     for e in s.entities.iter().flat_map(|v| v.iter()) {
         let (id, kind) = (e.id.as_str(), e.kind.as_str());
+        if RECORDS_OWN.contains(&kind) {
+            return Err(records_own(kind));
+        }
         let fits = match s.source.kind {
             SourceKind::File => FILE_KINDS.contains(&kind),
             SourceKind::Spec => kind == "spec",
@@ -311,7 +321,8 @@ fn check_shape(tx: &Tx<'_>, s: &ParsedSource) -> Result<(), String> {
     Ok(())
 }
 
-/// An update's checks (door 1 first): a parsed entity, a status from [`STATUSES`] on a task, step or plan, and only
+/// An update's checks (door 1 first): a parsed entity (never a plan or a task: [`RECORDS_OWN`]), a status from
+/// [`STATUSES`] on a step, and only
 /// [`PATCH_KEYS`].
 fn check_update(deny: &DenyList, u: &ParsedUpdate) -> Result<(), String> {
     let id = u.id.as_str();
@@ -324,15 +335,18 @@ fn check_update(deny: &DenyList, u: &ParsedUpdate) -> Result<(), String> {
         return Err(DENIED.into());
     }
     let kind = kind_of(id).unwrap_or("");
+    if RECORDS_OWN.contains(&kind) {
+        return Err(records_own(kind));
+    }
     let path_form = !paths_of(&Source::Recorded, id, &json!({})).is_empty();
     if !PARSED_KINDS.contains(&kind) || (!matches!(kind, "commit" | "branch") && !path_form) {
         return Err(format!("{id} is not a parsed entity"));
     }
     if let Some(st) = &u.status
-        && !(matches!(kind, "task" | "step" | "plan") && STATUSES.contains(&st.as_str()))
+        && !(kind == "step" && STATUSES.contains(&st.as_str()))
     {
         return Err(format!(
-            "an update sets status open or done on a task, step or plan, not {} on a {kind}",
+            "an update sets status open or done on a step, not {} on a {kind}",
             st.as_str()
         ));
     }
@@ -426,143 +440,6 @@ fn live_n(tx: &Tx<'_>, id: &str) -> Result<Option<i64>, WriteError> {
     Ok(entity::by_id(tx.sql(), id)?
         .filter(|e| e.retired_tx.is_none())
         .map(|e| e.n))
-}
-
-/// A link row as migration reads it: src, kind, dst, data, origin, source.
-type LinkRow = (i64, String, i64, Option<String>, String, Option<String>);
-
-/// Before the scanner's entities of a file the importer holds are retired, their links move to the importer's: the
-/// scanner's `plan:/F` to the importer's plan head of F, `spec:/F` to its spec, `task:/F#N` to its task numbered N (a
-/// commit's `implements`, a plan's `on_branch`, a ruling's `parent_of`, whatever a link of any kind says, with its data,
-/// origin and source).  A link between two scanner entities goes between their counterparts (the importer has its plan to
-/// task links already); a step has no counterpart (the importer keeps steps in the task's data) and its links go with it.  Then the scanner's entities are retired, all of
-/// them, so none is left half-migrated.
-fn migrate_legacy(tx: &mut Tx<'_>, held: &HashSet<String>) -> Result<(), WriteError> {
-    if held.is_empty() {
-        return Ok(());
-    }
-    let rows: Vec<(i64, String, String)> = {
-        let mut st = tx.sql().prepare(
-            "select n, id, kind from entity where retired_tx is null and kind in ('plan', 'spec', 'task', 'step') \
-             and id like '%:/%'",
-        )?;
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<_, _>>()?
-    };
-    let legacy: Vec<(i64, String, String, String)> = rows
-        .into_iter()
-        .filter_map(|(n, id, kind)| {
-            let file = legacy_file(&id, &kind)?.to_string();
-            held.contains(&file).then_some((n, id, kind, file))
-        })
-        .collect();
-    if legacy.is_empty() {
-        return Ok(());
-    }
-    // each scanner entity's importer counterpart, where it has one
-    let mut ours: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
-    for (n, id, kind, file) in &legacy {
-        let found: Option<i64> = match kind.as_str() {
-            "plan" | "spec" => tx
-                .sql()
-                .query_row(
-                    // the file's head piece, whatever the importer made of it (a plan a plan names as its spec is
-                    // a plan to the importer)
-                    "select n from entity where retired_tx is null and id like '%:rec-%' \
-                     and json_extract(data, '$.records.file') = ?1 and json_extract(data, '$.records.role') = 'head' \
-                     order by (kind = ?2) desc",
-                    [file.as_str(), kind.as_str()],
-                    |r| r.get(0),
-                )
-                .map(Some)
-                .or_else(none_if_absent)?,
-            "task" => match id.rsplit_once('#') {
-                Some((_, number)) => tx
-                    .sql()
-                    .query_row(
-                        "select n from entity where retired_tx is null and kind = 'task' and id like 'task:rec-%' \
-                         and json_extract(data, '$.records.file') = ?1 and json_extract(data, '$.number') = ?2",
-                        [file.as_str(), number],
-                        |r| r.get(0),
-                    )
-                    .map(Some)
-                    .or_else(none_if_absent)?,
-                None => None,
-            },
-            _ => None,
-        };
-        if let Some(t) = found {
-            ours.insert(*n, t);
-        }
-    }
-    let legacy_ns: HashSet<i64> = legacy.iter().map(|l| l.0).collect();
-    for (n, ..) in &legacy {
-        let Some(&theirs) = ours.get(n) else {
-            continue;
-        };
-        let links: Vec<LinkRow> = {
-            let mut st = tx.sql().prepare(
-                "select src, kind, dst, data, origin, source from link where tx_to = ?1 and (src = ?2 or dst = ?2)",
-            )?;
-            st.query_map((SENTINEL, *n), |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?
-        };
-        for (src, lkind, dst, data, origin, source) in links {
-            let other = if src == *n { dst } else { src };
-            // the other end: its own counterpart when it is a scanner entity too (none: a step, whose link is dropped)
-            let other = if legacy_ns.contains(&other) {
-                match ours.get(&other) {
-                    Some(o) => *o,
-                    None => continue,
-                }
-            } else {
-                other
-            };
-            let (from, to) = if src == *n {
-                (theirs, other)
-            } else {
-                (other, theirs)
-            };
-            let origin = match origin.as_str() {
-                "parsed" => Origin::Parsed,
-                "inferred" => Origin::Inferred,
-                "imported" => Origin::Imported,
-                _ => Origin::Recorded,
-            };
-            // an end retired meanwhile cannot take a link: that link was dead already
-            if let Err(e) = link::add(
-                tx,
-                from,
-                &lkind,
-                to,
-                data.and_then(|d| serde_json::from_str(&d).ok()),
-                origin,
-                source.as_deref(),
-            ) {
-                tracing::debug!(error = ?e, "a link to a retired end was not carried over");
-            }
-        }
-    }
-    for (n, ..) in &legacy {
-        entity::retire(tx, *n)?;
-    }
-    Ok(())
-}
-
-fn none_if_absent<T>(e: urdr::SqliteError) -> Result<Option<T>, urdr::SqliteError> {
-    match e {
-        urdr::SqliteError::QueryReturnedNoRows => Ok(None),
-        e => Err(e),
-    }
 }
 
 /// The file a scanner-made entity (id `plan:/ABS`, `spec:/ABS`, `task:/ABS#N`, `step:/ABS#N.M`) is of, else none.
@@ -752,11 +629,22 @@ fn drop_file(tx: &Tx<'_>, path: &str) -> Result<(), WriteError> {
     Ok(())
 }
 
+/// Forget the file PATH's row unless a live entity still comes from it or from its spec (`spec PATH`): what a privacy
+/// change leaves behind when it retired the entities of the file.
+pub(crate) fn drop_file_and_spec(tx: &Tx<'_>, path: &str) -> Result<(), WriteError> {
+    tx.sql().execute(
+        "delete from parsed_file where path = ?1 and not exists \
+         (select 1 from entity where source in (?1, 'spec ' || ?1) and retired_tx is null)",
+        [path],
+    )?;
+    Ok(())
+}
+
 /// Register the projects PROJECTS resolved and has no `n` for yet (in this tx).
 fn register_projects(tx: &mut Tx<'_>, projects: &mut ProjectCache) -> Result<(), WriteError> {
     for p in projects.unregistered() {
         let n = project::register(tx, &p)?;
-        projects.set_registered(&p.id, n);
+        projects.set_registered(&p.look.key, n);
     }
     Ok(())
 }
@@ -837,7 +725,6 @@ pub fn put_with(
     // and `step:/abs/path#N.M`, would be a second copy of one file on the map.  They are left out of the request (with
     // the links and updates that name them), and `retire_source` below retires the ones stored.
     let held = importer_files(tx)?;
-    migrate_legacy(tx, &held)?;
     let mut dropped: HashSet<String> = HashSet::new();
     if !held.is_empty() {
         for s in accepted.iter_mut() {

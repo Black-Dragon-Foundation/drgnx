@@ -5,7 +5,9 @@ use crate::schema::v1;
 use serde_json::Value;
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use stund::real::Instant;
 
 pub use v1::{
     AgentCapabilities, AuthMethod, ClientCapabilities as ClientCaps, ContentBlock, McpServer,
@@ -111,6 +113,27 @@ pub struct ForkInto {
     pub meta: Option<Value>,
 }
 
+/// How a standing instruction text reaches an agent that does not advertise `sessionCapabilities.systemPrompt`
+/// ([`crate::Conn::set_style`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleFallback {
+    /// `_meta.systemPrompt = {append}` on the requests that open a session (the Claude Code adapter's own extension).
+    Meta,
+    /// The text goes before the first prompt of the session, as a block of its own.
+    FirstPrompt,
+}
+
+/// The way a standing instruction text reaches the sessions of a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleRoute {
+    /// The ACP `systemPrompt` field (`mode: append`) of the requests that open a session.
+    SystemPrompt,
+    /// `_meta.systemPrompt = {append}` ([`StyleFallback::Meta`]).
+    Meta,
+    /// A block before the session's first prompt ([`StyleFallback::FirstPrompt`]).
+    FirstPrompt,
+}
+
 /// What a connection tells its owner.  `Exit` comes exactly once, after every update the child wrote.
 pub enum Event {
     Update {
@@ -154,8 +177,15 @@ pub enum Event {
         update: Value,
     },
     /// A notification outside the schema whose method starts with `_` (an agent's own extension, e.g.
-    /// `_claude/rateLimit`, `_codex/rateLimits`); anything else the schema does not know is dropped.
+    /// `_claude/rateLimit`, `_codex/rateLimits`).
     Ext {
+        method: String,
+        params: Value,
+    },
+    /// Something the agent sent that the schema does not know and no extension claims: a `session/update` that does not
+    /// fit it (an update kind of a later ACP, say), another notification, or a request this client does not serve (the
+    /// agent got a "method not found" for it).  The owner shows it; nothing is dropped.
+    Unrecognised {
         method: String,
         params: Value,
     },

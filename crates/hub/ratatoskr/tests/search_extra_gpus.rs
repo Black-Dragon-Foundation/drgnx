@@ -46,11 +46,11 @@ fn one_gpu_is_no_notice() {
 fn the_notice_names_the_extra_gpus_and_its_two_commands() {
     let n = Offer::new().notice(&two(), None).expect("a notice");
     assert_eq!(n["source"], "hub");
-    assert_eq!(n["id"], NOTICE_ID);
+    assert_eq!(n["key"], NOTICE_ID);
     assert_eq!(n["life"], "condition", "it stays until answered");
-    assert_eq!(n["severity"], "info");
+    assert_eq!(n["level"], "info");
     assert_eq!(n["command"], USE_COMMAND);
-    assert_eq!(n["actions"], json!([DISMISS_COMMAND]));
+    assert_eq!(n["actions"], json!([{"id": DISMISS_COMMAND}]));
     let text = n["text"].as_str().unwrap();
     assert!(
         text.contains("NVIDIA GeForce RTX 3060") && text.contains("Intel UHD"),
@@ -103,7 +103,7 @@ fn use_turns_the_extra_gpu_setting_on_and_dismiss_leaves_it() {
 fn an_answer_keeps_the_other_overrides_and_replaces_its_own() {
     let key = gpu_set_key(&two());
     let other = Override {
-        name: "drgnx-search-cpu-limit".into(),
+        name: "search.cpu-limit".into(),
         value: json!(50),
         source: "editor".into(),
     };
@@ -113,7 +113,7 @@ fn an_answer_keeps_the_other_overrides_and_replaces_its_own() {
     assert_eq!(
         second
             .iter()
-            .filter(|o| o.name == "drgnx-search-gpus-noticed")
+            .filter(|o| o.name == "search.gpus-noticed")
             .count(),
         1,
         "one value per setting"
@@ -134,7 +134,7 @@ fn a_different_set_of_gpus_may_show_it_once_more() {
 #[test]
 fn clearing_names_the_notice_and_nothing_more() {
     let c = clear_notice();
-    assert_eq!(c["id"], NOTICE_ID);
+    assert_eq!(c["key"], NOTICE_ID);
     assert_eq!(c["clear"], true);
 }
 
@@ -142,11 +142,12 @@ fn clearing_names_the_notice_and_nothing_more() {
 fn once_gpus_is_all_the_hub_has_no_extra_gpus_to_offer() {
     // the offer is made from `more_gpus`, which is empty for a set the user already chose
     let mut v = RuntimeValues::default();
-    from_json("drgnx-search-gpus", &json!("all"), &mut v).unwrap();
+    from_json("search.gpus", &json!("all"), &mut v).unwrap();
     let st = EngineSettings::from_values(&v);
     let plan = ratatoskr::search::engine_pick::Plan::Wait {
         why: String::new(),
         options: Vec::new(),
+        notes: Vec::new(),
     };
     assert!(more_gpus(&plan, &st.cfg).is_empty());
 }

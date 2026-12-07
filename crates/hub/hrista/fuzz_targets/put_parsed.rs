@@ -61,10 +61,15 @@ fuzz_target!(|data: &[u8]| {
     };
     WORLD.with(|w| {
         let w = &mut *w.borrow_mut();
-        let _ = parsed::dirs(&w.conn, &w.deny, &req);
+        // a refusal is an answer: only a panic is a failure
+        if let Err(refusal) = std::hint::black_box(parsed::dirs(&w.conn, &w.deny, &req)) {
+            std::hint::black_box(refusal);
+        }
         let meta = TxMeta::new("scan:/w", Class::System, "scan");
         let mut tx = Tx::for_test(&mut w.conn, meta, w.guard.clone());
-        let _ = parsed::put(&mut tx, &w.deny, req);
+        if let Err(refusal) = std::hint::black_box(parsed::put(&mut tx, &w.deny, req)) {
+            std::hint::black_box(refusal);
+        }
         // dropped without a commit: the savepoint rolls back
     });
 });

@@ -8,28 +8,48 @@
 //! test-pattern: pure (D): time is the `now` each call is given, nothing sleeps.
 #![cfg(feature = "test-hooks")]
 
-use crate::search_prefer::{Server, gate, tei};
+use crate::search_prefer::{Server, gate, tei, tei_chain};
 use hrafn::{CodeStore, KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::embed::is_loopback;
 use ratatoskr::search::caches::Caches;
+/// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
+/// any test holds it (the hub holds its own, [`Caches::new`]).
+mod shared_caches {
+    use ratatoskr::search::caches::{CacheSet, Caches};
+    use std::path::Path;
+    use std::sync::{Arc, LazyLock};
+
+    static SET: LazyLock<CacheSet> = LazyLock::new(CacheSet::default);
+
+    pub trait Shared {
+        fn shared(state: &Path) -> Arc<Caches>;
+    }
+
+    impl Shared for Caches {
+        fn shared(state: &Path) -> Arc<Caches> {
+            SET.of(state)
+        }
+    }
+}
 use ratatoskr::search::project::{Project, ProjectSpec};
 use ratatoskr::search::sources::{
     DocSource, FillOutcome, Item, Slot, Source, SourceChain, SourceKind, run_pass,
 };
 use ratatoskr::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
 use serde_json::json;
+use shared_caches::Shared as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::time::Instant;
+use stund::Instant;
 use urdr::graph::search::{BoxFuture, EmbedError};
 
 const DIMS: usize = 8;
 
 fn t0() -> Instant {
-    Instant::from_std(skuld::origin())
+    Instant::ORIGIN
 }
 
 /// An identity of the tiny test model under another name: its own fingerprint, 8 dims.
@@ -53,6 +73,10 @@ struct Fake {
     lookups: Mutex<Vec<(KeyKind, usize)>>,
     /// What a lookup answers from.
     remote: Option<Arc<VectorCache>>,
+    /// A text it fails every request on (a text that breaks the server), while it answers the others.
+    poison: Option<String>,
+    /// Its failure on the poison text is the engine's "over the model's tokens".
+    too_long: bool,
 }
 
 impl Fake {
@@ -70,6 +94,8 @@ impl Fake {
             embeds: Mutex::new(Vec::new()),
             lookups: Mutex::new(Vec::new()),
             remote: None,
+            poison: None,
+            too_long: false,
         }
     }
 
@@ -141,9 +167,21 @@ impl Source for Fake {
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         saman::lock(&self.embeds).push(items.iter().map(|(_, _, t)| t.clone()).collect());
         let up = self.up.load(Ordering::SeqCst);
+        let poisoned = items
+            .iter()
+            .any(|(_, _, t)| self.poison.as_ref() == Some(t));
         Box::pin(async move {
             if !up {
                 return Err(EmbedError(format!("{} is down", self.id)));
+            }
+            if poisoned && self.too_long {
+                return Err(EmbedError(format!(
+                    "{}: a text of 9000 tokens",
+                    ratatoskr::search::engine::TOO_LONG
+                )));
+            }
+            if poisoned {
+                return Err(EmbedError(format!("{} broke on a text", self.id)));
             }
             Ok(vec![vec![0.5; DIMS]; items.len()])
         })
@@ -223,7 +261,7 @@ fn lookup_before_embed() {
             json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
         )
         .await;
-        let e = g.embedders(&[]).unwrap().remove(0);
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
         let id = DocEmbedder::probe(&e).await.unwrap();
         let state = tempfile::tempdir().unwrap();
         let cache = Caches::shared(state.path()).get(&id).await.unwrap();
@@ -296,7 +334,9 @@ fn lookup_only_source_never_sees_text() {
     })
 }
 
-/// Pattern D. A source that fails marks itself down and the same batch, in the same order, goes to the next one.
+/// Pattern D. A source that fails marks itself down and the same batch, in the same order, goes to the next one. Before
+/// it is down, its batch is cut once (F6: one bad text is not the source down): both halves failing with nothing
+/// answered is the source's failure.
 #[test]
 fn failure_falls_through_same_batch() {
     saman::block_on_current(async move {
@@ -316,8 +356,8 @@ fn failure_falls_through_same_batch() {
         let texts: Vec<String> = ["text0", "text1", "text2"].map(String::from).to_vec();
         assert_eq!(
             e1.embeds(),
-            std::slice::from_ref(&texts),
-            "asked once, and it failed"
+            [texts.clone(), texts[..1].to_vec(), texts[1..].to_vec()],
+            "asked once, then its two halves, and it failed"
         );
         assert_eq!(
             e2.embeds(),
@@ -325,6 +365,78 @@ fn failure_falls_through_same_batch() {
             "the same batch, the same order"
         );
         assert!(has_all(&cache, 0..3).await);
+    })
+}
+
+/// Pattern D. F6: one text a source breaks on is not the source going down. The batch is cut in halves until the one
+/// key is found: every other key is filled by the same source, the source stays up, and the key comes back as skipped
+/// (Poison) for whoever holds the store to record. Before, the source went down and the whole batch fell to the next.
+#[test]
+fn f6_one_bad_text_is_bisected_out_and_the_source_stays_up() {
+    saman::block_on_current(async move {
+        let state = tempfile::tempdir().unwrap();
+        let id = ident("bisect");
+        let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+        let mut e = Fake::new("e", SourceKind::Embed, Some(id.clone()));
+        e.poison = Some("text5".into());
+        let e = Arc::new(e);
+        let mut c = chain(&id, &[&e]);
+        let out = c.fill(&cache, &items(0..8), t0()).await;
+        assert_eq!(
+            out,
+            FillOutcome::Filled {
+                n: 7,
+                from: "e".into()
+            }
+        );
+        let keys: Vec<[u8; 32]> = (0..8u8).filter(|i| *i != 5).map(|i| [i; 32]).collect();
+        assert!(
+            cache
+                .has(KeyKind::Chunk, &keys)
+                .await
+                .unwrap()
+                .iter()
+                .all(|h| *h)
+        );
+        assert!(
+            c.status().iter().all(|s| s.state != "down"),
+            "{:?}",
+            c.status()
+        );
+        assert_eq!(
+            c.take_skipped(),
+            [(KeyKind::Chunk, [5; 32], hrafn::state::SkipReason::Poison)]
+        );
+        assert!(c.take_skipped().is_empty(), "taken once");
+    })
+}
+
+/// Pattern D. F4/F6: a text over the model's tokens is the text's failure, not the engine's: it is found as any bad text
+/// is, skipped as TooLong (the error says so: it is never tried again), and the engine is never marked down for it.
+#[test]
+fn f6_a_text_over_the_tokens_is_skipped_not_a_source_down() {
+    saman::block_on_current(async move {
+        let state = tempfile::tempdir().unwrap();
+        let id = ident("too-long");
+        let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+        let mut e = Fake::new("engine", SourceKind::LocalEngine, Some(id.clone()));
+        e.poison = Some("text2".into());
+        e.too_long = true;
+        let e = Arc::new(e);
+        let mut c = chain(&id, &[&e]);
+        let out = c.fill(&cache, &items(0..4), t0()).await;
+        assert_eq!(
+            out,
+            FillOutcome::Filled {
+                n: 3,
+                from: "engine".into()
+            }
+        );
+        assert!(c.status().iter().all(|s| s.state != "down"));
+        assert_eq!(
+            c.take_skipped(),
+            [(KeyKind::Chunk, [2; 32], hrafn::state::SkipReason::TooLong)]
+        );
     })
 }
 
@@ -425,7 +537,7 @@ fn untrusted_remote_never_receives_text() {
         }
         let dir = tempfile::tempdir().unwrap();
         let g = gate(dir.path(), json!([tei("http://192.0.2.1:9")])).await;
-        let e = g.embedders(&[]).unwrap().remove(0);
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
         let s = DocSource::new(Arc::new(e));
         assert_eq!((s.kind(), s.may_send_text()), (SourceKind::Embed, false));
         let dir2 = tempfile::tempdir().unwrap();
@@ -435,7 +547,7 @@ fn untrusted_remote_never_receives_text() {
             json!([tei(&format!("http://127.0.0.1:{}", near.port))]),
         )
         .await;
-        let e = g.embedders(&[]).unwrap().remove(0);
+        let e = g.embedders(&tei_chain()).unwrap().remove(0);
         let s = DocSource::new(Arc::new(e));
         assert_eq!(
             (s.kind(), s.may_send_text(), s.max_batch()),
@@ -465,7 +577,7 @@ async fn project(n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     std::fs::create_dir_all(root.join("core")).unwrap();
     git(&root, &["init", "-q"]);
     for i in 0..n {
-        ratatoskr::fsio::write(
+        eitri::fs::write(
             root.join(format!("core/f{i}.el")),
             format!(";;; f{i}.el\n(defun f{i}-run () \"Run number {i}.\" {i})\n"),
         )
@@ -474,10 +586,13 @@ async fn project(n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-q", "-m", "one"]);
     let p = Project::open(ProjectSpec {
+        door: norn::project::Door::in_dir(state.path()),
         root,
+        caches: Caches::shared(state.path()),
         state: state.path().to_path_buf(),
         home: home.path().to_path_buf(),
         config_dir: home.path().join(".config/drgnx"),
+        parsers: ratatoskr::parse_worker::test_parsers(),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: Path::new("/nonexistent").to_path_buf(),
@@ -565,7 +680,8 @@ fn builtin_fills_while_main_is_down() {
             .await
             .unwrap();
         assert!(out.filled, "{out:?}");
-        assert_eq!((main.embeds().len(), builtin.embeds().len()), (1, 1));
+        // a down source is asked three times (the batch and its two halves: F6, a key refused alone is no failure)
+        assert_eq!((main.embeds().len(), builtin.embeds().len()), (3, 1));
         run_pass(
             &mut slots,
             p.store(),
@@ -575,7 +691,7 @@ fn builtin_fills_while_main_is_down() {
         )
         .await
         .unwrap();
-        assert_eq!(main.embeds().len(), 1, "waits its backoff");
+        assert_eq!(main.embeds().len(), 3, "waits its backoff");
         assert_eq!(builtin.embeds().len(), 2);
     })
 }

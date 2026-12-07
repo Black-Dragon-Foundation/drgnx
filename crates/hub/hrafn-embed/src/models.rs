@@ -469,9 +469,80 @@ pub fn default_gguf() -> &'static GgufSpec {
     &GGUF_MODELS[0]
 }
 
+/// One pinned GGUF file of a model host: the id it installs under, where it comes from (a commit, never a branch), its
+/// sha256 and size, and its licence. The hub's model download takes a list of these (the embedder's, the reranker's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pin {
+    pub id: &'static str,
+    pub repo: &'static str,
+    pub revision: &'static str,
+    pub file: &'static str,
+    pub sha256: &'static str,
+    pub bytes: u64,
+    pub licence: &'static str,
+}
+
+impl Pin {
+    /// The file as a row of the model download.
+    pub fn model_file(&self) -> ModelFile {
+        ModelFile {
+            name: self.file,
+            sha256: self.sha256,
+            bytes: self.bytes,
+        }
+    }
+}
+
+impl GgufSpec {
+    /// The GGUF as a pin (the embedder's licence is Apache-2.0, like the reranker's).
+    pub fn pin(&self) -> Pin {
+        Pin {
+            id: self.id,
+            repo: self.repo,
+            revision: self.revision,
+            file: self.file,
+            sha256: self.sha256,
+            bytes: self.bytes,
+            licence: "Apache-2.0",
+        }
+    }
+}
+
+/// The reranker's GGUF (`hrafn::rerank`; served by the same engine with `--reranking --pooling rank`):
+/// Qwen3-Reranker-0.6B in Q8_0. The file carries its `tokenizer.chat_template.rerank` key (checked at the pin: without
+/// it every score is near zero, which `hrafn::rerank::check_installable` refuses at each start).
+pub const RERANK_MODEL: Pin = Pin {
+    id: "qwen3-reranker-0.6b-q8_0",
+    repo: "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+    revision: "a02f48bb4f057028298c21fa033da2b30d7742d5",
+    file: "qwen3-reranker-0.6b-q8_0.gguf",
+    sha256: "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48",
+    bytes: 639_153_184,
+    licence: "Apache-2.0",
+};
+
+/// Every GGUF the hub's model download fetches for the engine: the embedder first, then the reranker.
+pub fn engine_pins() -> [Pin; 2] {
+    [default_gguf().pin(), RERANK_MODEL]
+}
+
 #[cfg(test)]
 mod gguf_tests {
     use super::*;
+
+    #[test]
+    fn the_rerank_pin_is_a_full_revision_and_sum() {
+        let r = RERANK_MODEL;
+        assert_eq!(r.revision.len(), 40, "a commit, not a branch");
+        assert_eq!(r.sha256.len(), 64);
+        assert!(r.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(r.file.ends_with(".gguf") && r.bytes > 0);
+        assert_ne!(r.sha256, default_gguf().sha256);
+        let pins = engine_pins();
+        assert_eq!(pins[0], default_gguf().pin());
+        assert_eq!(pins[1], r);
+        assert!(pins.iter().all(|p| p.licence == "Apache-2.0"));
+    }
 
     #[test]
     fn every_gguf_has_a_unit_selfcheck_of_its_dims() {

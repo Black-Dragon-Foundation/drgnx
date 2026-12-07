@@ -14,12 +14,13 @@
 //! - `runner` (default): the binary's modes.
 //! - `test-hooks`: test-only entry points, compiled away otherwise.
 
+#[cfg(feature = "sync")]
+pub mod artifact;
 #[cfg(all(feature = "runner", target_os = "linux"))]
 pub mod bench;
 #[cfg(feature = "linux")]
 pub mod darwin;
 #[cfg(any(feature = "linux", feature = "sync"))]
-pub mod fsio;
 #[cfg(all(feature = "linux", target_os = "linux"))]
 pub mod helper;
 pub mod keyline;
@@ -30,7 +31,6 @@ pub mod net;
 #[cfg(feature = "proto")]
 pub mod proto;
 #[cfg(any(feature = "linux", feature = "sync"))]
-pub mod say;
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
 pub mod serve;
 #[cfg(feature = "sync")]

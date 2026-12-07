@@ -1,0 +1,9 @@
+{"scenario": "lifecycle/a-store-step-fails-and-rebuilds", "requires": ["v1"], "doc": "A live store (runtime.db) that is below the base is rebuilt at start after a backup; status names the store, its outcome and the number it came from, so the doctor can say what happened."}
+{"do": "start", "hub": "h"}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0}
+{"do": "sqlite", "path": "$STATE/hub/runtime.db", "sql": ["update meta set value = '1' where key = 'schema'"]}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c", "hub": "h2"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"store": {"stores": [{"file": "runtime.db", "outcome": "rebuilt", "from": 1, "backup": "$string"}]}}}}

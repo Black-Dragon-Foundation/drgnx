@@ -32,6 +32,7 @@ fn machine(arch: &str, gpus: Vec<HostGpu>, driver: Option<u32>, kfd: bool) -> Ma
         arch: arch.into(),
         gpus,
         nvidia_driver: driver,
+        nvidia_error: None,
         kfd,
     }
 }
@@ -127,6 +128,84 @@ fn nvidia_runs_cuda_by_its_driver() {
     let picks = vendor_picks(&none, &no_vis());
     assert_eq!(picks[0].asset.backend, "vulkan");
     assert!(picks[0].fallback.as_deref().unwrap().contains("nvidia-smi"));
+}
+
+/// An NVIDIA card whose driver was updated without a reboot: `nvidia-smi` runs but fails, the CUDA build would run once
+/// the driver answers, so the plan keeps CUDA and waits, naming the failure and the reboot, rather than drop to Vulkan.
+#[test]
+fn an_nvidia_gpu_whose_driver_does_not_answer_waits_for_cuda() {
+    let mut m = machine("x86_64", vec![nvidia()], None, false);
+    m.nvidia_error = Some("Failed to initialize NVML: Driver/library version mismatch".into());
+    let picks = vendor_picks(&m, &no_vis());
+    assert_eq!(picks[0].asset.backend, "cuda", "{picks:?}");
+    assert_eq!(picks[0].fallback, None);
+    let wait = picks[0].wait.as_deref().unwrap_or_default();
+    assert!(
+        wait.contains("nvidia-smi: Failed to initialize NVML: Driver/library version mismatch")
+            && wait.contains("reboot"),
+        "{wait}"
+    );
+    let listed = |_: &hrafn_embed::EngineAsset| None;
+    let p = plan(&picks, &Config::default(), &listed, &Rates::new(), false);
+    let why = p.wait_text().unwrap_or_default();
+    assert!(
+        why.contains("Driver/library version mismatch") && why.contains("reboot"),
+        "{why}"
+    );
+    // no nvidia-smi at all (no driver installed): Vulkan, as before
+    let none = machine("x86_64", vec![nvidia()], None, false);
+    let picks = vendor_picks(&none, &no_vis());
+    assert_eq!(picks[0].asset.backend, "vulkan");
+    assert_eq!(picks[0].wait, None);
+    // a failing nvidia-smi's first line, from its output, else its error stream; none when it answered
+    assert_eq!(
+        ratatoskr::search::engine_pick::smi_failure(
+            false,
+            "Failed to initialize NVML: Driver/library version mismatch\nNVML library version: 620.73\n",
+            ""
+        )
+        .as_deref(),
+        Some("Failed to initialize NVML: Driver/library version mismatch")
+    );
+    assert_eq!(
+        ratatoskr::search::engine_pick::smi_failure(false, "\n", "NVIDIA-SMI has failed\n")
+            .as_deref(),
+        Some("NVIDIA-SMI has failed")
+    );
+    assert_eq!(
+        ratatoskr::search::engine_pick::smi_failure(true, "NVIDIA RTX, 24564, 620.73.04\n", ""),
+        None
+    );
+}
+
+/// A plan that waits says what it saw on the way: a vendor on Vulkan, and why.
+#[test]
+fn a_wait_names_the_vendor_fallback() {
+    let m = machine(
+        "x86_64",
+        vec![gpu(Vendor::Amd, "AMD GPU", 16368, false, Some("gfx906"))],
+        None,
+        true,
+    );
+    let picks = vendor_picks(&m, &no_vis());
+    assert_eq!(picks[0].asset.backend, "vulkan");
+    let listed = |_: &hrafn_embed::EngineAsset| None;
+    let p = plan(&picks, &Config::default(), &listed, &Rates::new(), false);
+    let Plan::Wait { notes, .. } = &p else {
+        panic!("{p:?}")
+    };
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("AMD: Vulkan instead of the vendor build") && n.contains("gfx906")),
+        "{notes:?}"
+    );
+    let text = p.wait_text().unwrap_or_default();
+    assert!(
+        text.contains("does not answer") && text.contains("gfx906"),
+        "{text}"
+    );
+    assert_eq!(p.json()["notes"], serde_json::json!(notes));
 }
 
 #[test]
@@ -500,7 +579,7 @@ fn no_gpu_is_never_a_silent_cpu_index() {
     assert!(picks.is_empty());
     let listed = |_: &hrafn_embed::EngineAsset| None;
     let ask = plan(&picks, &Config::default(), &listed, &Rates::new(), false);
-    let Plan::Wait { why, options } = &ask else {
+    let Plan::Wait { why, options, .. } = &ask else {
         panic!("{ask:?}")
     };
     assert!(why.contains("your choice"), "{why}");
@@ -636,7 +715,7 @@ fn settings_are_parsed_and_refused_by_name() {
             parse_gpu_set(Some(bad))
                 .unwrap_err()
                 .to_string()
-                .contains("drgnx-search-gpus"),
+                .contains("search.gpus"),
             "{bad}"
         );
     }
@@ -645,14 +724,14 @@ fn settings_are_parsed_and_refused_by_name() {
         parse_battery_gpu(Some("both"))
             .unwrap_err()
             .to_string()
-            .contains("drgnx-search-battery-gpu")
+            .contains("search.battery-gpu")
     );
     assert_eq!(parse_no_gpu(Some("cpu-idle")), Ok(NoGpu::CpuIdle));
     assert!(
         parse_no_gpu(Some("always"))
             .unwrap_err()
             .to_string()
-            .contains("drgnx-search-no-gpu")
+            .contains("search.no-gpu")
     );
 }
 
@@ -749,12 +828,18 @@ fn the_video_memory_limit_sizes_checks_and_stops() {
     let small = engine_limits::vram_need_mib(gguf, 512);
     let big = engine_limits::vram_need_mib(gguf, 8192);
     assert!(small < big && small >= 640 + 300, "{small} {big}");
+    // measured (RTX 2060, b12200, the 0.6B GGUF of 604 MiB): 896 MiB of KV at 8,192 and 136 of compute at `-ub 2048`,
+    // so the whole context fits a 6 GB laptop's 3,582 MiB free; the estimate of `-ub` = context said 3,982
+    assert!(
+        (1900..=2200).contains(&big),
+        "the whole context at a 2,048 physical batch: {big}"
+    );
     assert!(engine_limits::vram_check(small, Some(22000), Some(4096)).is_ok());
     let over = engine_limits::vram_check(big, Some(22000), Some(1024))
         .unwrap_err()
         .to_string();
     assert!(
-        over.contains("drgnx-search-vram-limit") && over.contains("1024"),
+        over.contains("search.vram-limit") && over.contains("1024"),
         "{over}"
     );
     let held = engine_limits::vram_check(small, Some(100), None)
@@ -782,7 +867,7 @@ fn limits_outside_their_range_are_refused_by_name() {
         .check()
         .unwrap_err()
         .to_string()
-        .contains("drgnx-search-cpu-limit")
+        .contains("search.cpu-limit")
     );
     assert!(
         Limits {
@@ -792,7 +877,7 @@ fn limits_outside_their_range_are_refused_by_name() {
         .check()
         .unwrap_err()
         .to_string()
-        .contains("drgnx-search-gpu-busy")
+        .contains("search.gpu-busy")
     );
     assert!(
         Limits {
@@ -802,7 +887,7 @@ fn limits_outside_their_range_are_refused_by_name() {
         .check()
         .unwrap_err()
         .to_string()
-        .contains("drgnx-search-memory-limit")
+        .contains("search.memory-limit")
     );
     assert!(
         Limits {
@@ -852,13 +937,13 @@ fn fake_engine(cache: &Path, asset: &hrafn_embed::EngineAsset, devices: &str) {
     let dir = ratatoskr::search::engine_install::dir_for(cache, asset);
     let exe = dir.join("bin").join(asset.binary);
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &exe,
         format!("#!/bin/sh\nif [ \"$1\" = --list-devices ]; then\ncat <<'EOF'\nAvailable devices:\n{devices}EOF\nfi\n"),
     )
     .unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         dir.join(ratatoskr::search::engine_install::MARKER),
         asset.sha256,
     )
@@ -870,7 +955,7 @@ fn resolve_pins_rocm_on_an_amd_machine_and_asks_for_the_download_without_it() {
     let cache = tempfile::tempdir().unwrap();
     let m = machine("x86_64", vec![amd()], None, true);
     let st = EngineSettings::default();
-    let none = resolve(cache.path(), &m, &no_vis(), &st, false);
+    let none = resolve(cache.path(), &m, &no_vis(), &st, false, &[]);
     assert!(
         matches!(none.plan, Plan::Wait { .. }),
         "nothing installed: nothing runs"
@@ -884,7 +969,10 @@ fn resolve_pins_rocm_on_an_amd_machine_and_asks_for_the_download_without_it() {
         rocm,
         "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 22212 MiB free)\n  ROCm1: AMD Ryzen 9 7900X (512 MiB, 400 MiB free)\n",
     );
-    let r = resolve(cache.path(), &m, &no_vis(), &st, false);
+    // the assets the install row names run; the files alone are no install
+    let r = resolve(cache.path(), &m, &no_vis(), &st, false, &[]);
+    assert_eq!(r.to_download().len(), 1, "planted but not in the row");
+    let r = resolve(cache.path(), &m, &no_vis(), &st, false, &[rocm.id()]);
     assert_eq!(members(&r.plan), ["ROCm0"]);
     assert!(r.to_download().is_empty());
     assert_eq!(r.assets[0].asset.backend, "rocm");
@@ -900,8 +988,9 @@ fn resolve_without_a_gpu_waits_for_the_users_choice_and_never_picks_the_cpu() {
         &no_vis(),
         &EngineSettings::default(),
         false,
+        &[],
     );
-    let Plan::Wait { why, options } = &r.plan else {
+    let Plan::Wait { why, options, .. } = &r.plan else {
         panic!("{:?}", r.plan)
     };
     assert!(why.contains("your choice") && options.len() == 3);
@@ -914,7 +1003,7 @@ fn resolve_without_a_gpu_waits_for_the_users_choice_and_never_picks_the_cpu() {
 /// The user guide's table states each download total: its numbers are the pinned sizes' sums.
 #[test]
 fn the_user_guide_states_the_totals() {
-    let guide = ratatoskr::fsio::read_to_string(
+    let guide = eitri::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/guide/search.md"),
     )
     .expect("docs/guide/search.md");
@@ -930,9 +1019,11 @@ fn the_user_guide_states_the_totals() {
         }
         out
     };
+    let rerank = hrafn_embed::RERANK_MODEL.bytes;
     assert!(guide.contains(&group(gguf)), "the model's bytes");
+    assert!(guide.contains(&group(rerank)), "the reranker's bytes");
     for e in ENGINES.iter().filter(|e| e.os != "windows") {
-        let total = group(gguf + e.total_bytes());
+        let total = group(gguf + rerank + e.total_bytes());
         assert!(
             guide.contains(&total),
             "{} costs {total} bytes with the model",

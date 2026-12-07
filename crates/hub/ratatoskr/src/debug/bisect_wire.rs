@@ -70,8 +70,7 @@ pub fn stage_repo(root: &Path, source: &Path, objects: &[PathBuf]) -> villa::Res
         text.push_str(&o.to_string_lossy());
         text.push('\n');
     }
-    crate::fsio::write(info.join("alternates"), text)
-        .map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::write(info.join("alternates"), text).map_err(|e| villa::Error::io(e.to_string()))?;
     Ok(repo)
 }
 
@@ -86,7 +85,7 @@ pub fn materialise(repo: &Path, pending: Vec<Pending>) -> villa::Result<Vec<Cand
         let tree = match p.make {
             Make::Tree(t) => t,
             Make::Texts { base, texts } => {
-                crate::soft::done(std::fs::remove_file(&index), "std::fs::remove_file");
+                annall::done(std::fs::remove_file(&index), "std::fs::remove_file");
                 let modes = match &base {
                     Some(b) => {
                         git(&["read-tree", b])?;
@@ -115,7 +114,7 @@ pub fn materialise(repo: &Path, pending: Vec<Pending>) -> villa::Result<Vec<Cand
         }
         out.push(Candidate { tree, ..p.cand });
     }
-    crate::soft::done(std::fs::remove_file(&index), "std::fs::remove_file");
+    annall::done(std::fs::remove_file(&index), "std::fs::remove_file");
     Ok(out)
 }
 
@@ -296,7 +295,7 @@ struct Live {
 
 impl Bisects {
     pub fn bind(&self, front: &Arc<Front>) {
-        crate::soft::done(self.front.set(Arc::downgrade(front)), "bisect_wire");
+        annall::done(self.front.set(Arc::downgrade(front)), "bisect_wire");
     }
 
     fn front(&self) -> Option<Arc<Front>> {
@@ -475,7 +474,7 @@ impl Prober for Jobs {
         };
         crate::clock::spawn("debug:bisect-stop", async move {
             for id in ids {
-                crate::soft::done(front.core.exec.stop(&id).await, "bisect_wire");
+                annall::done(front.core.exec.stop(&id).await, "bisect_wire");
             }
         });
     }
@@ -731,10 +730,10 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
     let cp = checkpoints(front);
     for (_, l) in old {
         let (work, cp, root) = (l.stage.work.clone(), cp.clone(), PathBuf::from(&p.root));
-        crate::soft::done(
+        annall::done(
             crate::clock::blocking(move || {
                 if let Some(r) = l.now_ref {
-                    crate::soft::done(
+                    annall::done(
                         crate::timeline::snapshot::drop_kept(&cp, &root, &r),
                         "crate::timeline::snapshot::drop_kept",
                     );
@@ -806,7 +805,7 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
             l.stage.clone()
         };
         // the slots go; the stage's repository stays for narrowing
-        crate::soft::done(
+        annall::done(
             crate::clock::blocking(move || stage.drop_slots()).await,
             "crate::clock::blocking",
         );

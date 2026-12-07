@@ -5,10 +5,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::panic::AssertUnwindSafe;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use annall::out_line;
 use smidja::Decl;
 use smidja::sim::{run, start};
+use stund::Instant;
 
 fn s(x: &str) -> String {
     x.to_string()
@@ -151,33 +153,35 @@ fn main() {
         match r {
             Ok(Ok(())) => {}
             Ok(Err((i, step, broken))) => {
-                println!(
+                out_line(&format!(
                     "smidja-fuzz: FAIL seed {seed} step {i} {step:?}: {:?} {}",
                     broken.rule, broken.detail
-                );
+                ));
                 if let Some((before, after)) = texts.take() {
-                    println!("smidja-fuzz: before:\n{before}smidja-fuzz: after:\n{after}");
+                    out_line(&format!(
+                        "smidja-fuzz: before:\n{before}smidja-fuzz: after:\n{after}"
+                    ));
                 }
                 std::process::exit(1);
             }
             Err(_) => {
-                println!(
+                out_line(&format!(
                     "smidja-fuzz: FAIL seed {seed}: a panic after the step {:?}",
                     last.take()
-                );
+                ));
                 std::process::exit(1);
             }
         }
         steps += 400;
-        if seed % 500 == 0 {
-            println!(
+        if seed.is_multiple_of(500) {
+            out_line(&format!(
                 "smidja-fuzz: {seed} seeds, {:.0} s",
                 t0.elapsed().as_secs_f64()
-            );
+            ));
         }
         seed += 1;
     }
-    println!(
+    out_line(&format!(
         "smidja-fuzz: ok, seeds {first}..{seed}, {steps} steps, every rule held after every step ({secs} s)"
-    );
+    ));
 }

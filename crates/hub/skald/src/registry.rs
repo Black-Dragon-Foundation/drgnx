@@ -1,15 +1,14 @@
 //! The grammars the hub parses with (language packs Task 6a): the libraries the pack job built, found through the lock
-//! (`:grammars`), checked against its `:lib-sha256`, loaded once and never dropped. A `Language`, a cached `Tree` or a
-//! compiled `Query` may point into a library, so a loaded one stays until the process ends.
+//! (`:grammars`), checked against its `:lib-sha256` and loaded into a [`Grammars`] value its owner holds. A `Language`,
+//! a `Tree` or a compiled `Query` points into a library, so a library stays open while any [`Loaded`] of it is held
+//! and closes after the last one drops.
 //!
-//! The registry is the only way hub code gets a grammar. A grammar that is not built, does not match the lock or does
-//! not load is a [`Missing`] naming the reason; the caller reads the file as text. Nothing here crashes or blocks:
-//! a later call looks again, so a grammar built after the hub started is found without a restart.
+//! A grammar that is not built, does not match the lock or does not load is a [`Missing`] naming the typed reason; the
+//! caller reads the file as text. Nothing here crashes or blocks. A grammar built later is found by loading a new set
+//! (the hub's `search.packs_reload`).
 
-use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 
 use huginn::read::{Limits, read_all};
 use huginn::value::{Datum, Node};
@@ -32,48 +31,150 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     pub name: String,
-    pub reason: String,
+    pub why: MissingWhy,
+}
+
+/// The reason, typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MissingWhy {
+    /// The lock does not name the grammar.
+    NotInLock,
+    /// The library file is not there.
+    NoFile(PathBuf),
+    /// The library's hash is not the lock's.
+    Hash { got: String, want: String },
+    /// The library did not load (or its hash could not be read).
+    Load(String),
+    /// Its ABI is below [`MIN_ABI`].
+    Abi(usize),
+}
+
+impl fmt::Display for MissingWhy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MissingWhy::NotInLock => write!(f, "the lock does not name it"),
+            MissingWhy::NoFile(p) => write!(f, "{} does not exist", p.display()),
+            MissingWhy::Hash { got, want } => {
+                write!(f, "the library's hash is {got}, the lock's is {want}")
+            }
+            MissingWhy::Load(e) => write!(f, "{e}"),
+            MissingWhy::Abi(abi) => write!(f, "its ABI is {abi}, the lowest is {MIN_ABI}"),
+        }
+    }
+}
+
+impl Missing {
+    /// The reason as a sentence.
+    pub fn reason(&self) -> String {
+        self.why.to_string()
+    }
 }
 
 impl fmt::Display for Missing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "grammar {} is not built: {}", self.name, self.reason)
+        write!(f, "grammar {} is not built: {}", self.name, self.why)
     }
 }
 
 impl std::error::Error for Missing {}
 
-#[derive(Default)]
-struct State {
-    entries: HashMap<String, Entry>,
-    loaded: HashMap<String, Language>,
+/// A grammar's language with the library it points into: the language drops first (field order), the library after,
+/// so nothing built from either (a tree, a query) outlives the library while an `Arc<Loaded>` is held.
+pub struct Loaded {
+    language: Language,
+    sha256: String,
+    _lib: libloading::Library,
 }
 
-static STATE: Mutex<Option<State>> = Mutex::new(None);
+impl Loaded {
+    pub fn language(&self) -> &Language {
+        &self.language
+    }
 
-/// Before anything is installed the registry reads `DRGNX_PACK_LOCK` (a lock file) and `DRGNX_PACK_GRAMMARS` (the
-/// `grammars/` folder) when both are set: how a test run points at libraries built beforehand
-/// (`test/packs/hub-grammars.sh`). The hub installs its own at start and never reads these.
-fn from_env() -> State {
-    let (Some(lock), Some(grammars)) = (
-        std::env::var_os("DRGNX_PACK_LOCK"),
-        std::env::var_os("DRGNX_PACK_GRAMMARS"),
-    ) else {
-        return State::default();
-    };
-    let entries = std::fs::read(&lock)
-        .ok()
-        .and_then(|b| from_lock(&b, Path::new(&grammars)).ok())
-        .unwrap_or_default();
-    State {
-        entries: entries.into_iter().map(|e| (e.name.clone(), e)).collect(),
-        loaded: HashMap::new(),
+    /// The library's hash, as the lock names it and as checked.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
     }
 }
 
-fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    let mut g = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-    f(g.get_or_insert_with(from_env))
+/// The grammars one parser set uses, each loaded (or the reason it is not) when the set was made. Owned by whoever
+/// holds it; its libraries close when the last [`Loaded`] of one is dropped.
+#[derive(Default)]
+pub struct Grammars {
+    loaded: std::collections::BTreeMap<String, Result<std::sync::Arc<Loaded>, Missing>>,
+}
+
+impl Grammars {
+    /// ENTRIES, each checked against its hash and loaded now, on this thread.
+    pub fn load(entries: Vec<Entry>) -> Grammars {
+        Grammars {
+            loaded: entries
+                .into_iter()
+                .map(|e| (e.name.clone(), load_entry(&e).map(std::sync::Arc::new)))
+                .collect(),
+        }
+    }
+
+    /// The lock in LOCK_FILE and the libraries under GRAMMARS, loaded. A lock that is missing names none.
+    pub fn load_lock(lock_file: &Path, grammars: &Path) -> villa::Result<Grammars> {
+        let entries = match std::fs::read(lock_file) {
+            Ok(b) => from_lock(&b, grammars)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(villa::Error::io(format!("{}: {e}", lock_file.display()))),
+        };
+        Ok(Grammars::load(entries))
+    }
+
+    /// The grammar NAME (`rust`, `tsx`), or why it is not there.
+    pub fn get(&self, name: &str) -> Result<std::sync::Arc<Loaded>, Missing> {
+        match self.loaded.get(name) {
+            Some(r) => r.clone(),
+            None => Err(Missing {
+                name: name.into(),
+                why: MissingWhy::NotInLock,
+            }),
+        }
+    }
+
+    /// Every grammar the lock names and whether it is available: for the doctor.
+    pub fn status(&self) -> Vec<(String, Result<(), Missing>)> {
+        self.loaded
+            .iter()
+            .map(|(n, r)| (n.clone(), r.clone().map(|_| ())))
+            .collect()
+    }
+
+    /// The names of the grammars the lock names, in order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.loaded.keys().map(String::as_str)
+    }
+}
+
+fn load_entry(entry: &Entry) -> Result<Loaded, Missing> {
+    let missing = |why: MissingWhy| Missing {
+        name: entry.name.clone(),
+        why,
+    };
+    if !entry.lib.is_file() {
+        return Err(missing(MissingWhy::NoFile(entry.lib.clone())));
+    }
+    let got = file_sha256(&entry.lib).map_err(|e| missing(MissingWhy::Load(e.to_string())))?;
+    if got != entry.sha256 {
+        return Err(missing(MissingWhy::Hash {
+            got,
+            want: entry.sha256.clone(),
+        }));
+    }
+    let (library, language) =
+        load(&entry.lib, &entry.name).map_err(|e| missing(MissingWhy::Load(e.to_string())))?;
+    if language.abi_version() < MIN_ABI {
+        return Err(missing(MissingWhy::Abi(language.abi_version())));
+    }
+    Ok(Loaded {
+        language,
+        sha256: got,
+        _lib: library,
+    })
 }
 
 fn text(n: &Node) -> Option<&str> {
@@ -100,23 +201,27 @@ fn plist_get<'a>(items: &'a [Node], key: &str) -> Option<&'a Node> {
 
 /// The grammars of the lock LOCK (its `:grammars` list, `((NAME :commit C :lib-sha256 S …)…)`), with the libraries
 /// in GRAMMARS (`<data>/grammars/NAME/COMMIT/libtree-sitter-NAME.so`). A lock with no such list names none.
-pub fn from_lock(lock: &[u8], grammars: &Path) -> Result<Vec<Entry>, String> {
+pub fn from_lock(lock: &[u8], grammars: &Path) -> villa::Result<Vec<Entry>> {
     let limits = Limits {
         max_bytes: 8 << 20,
         ..Limits::default()
     };
-    let forms = read_all(lock, limits).map_err(|e| e.to_string())?;
-    let root = forms.first().and_then(items).ok_or("it holds no plist")?;
+    let forms = read_all(lock, limits).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let root = forms
+        .first()
+        .and_then(items)
+        .ok_or_else(|| villa::Error::invalid("it holds no plist"))?;
     let Some(list) = plist_get(root, ":grammars").and_then(items) else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for e in list {
-        let parts = items(e).ok_or("a grammar entry is not a list")?;
+        let parts =
+            items(e).ok_or_else(|| villa::Error::invalid("a grammar entry is not a list"))?;
         let name = parts
             .first()
             .and_then(text)
-            .ok_or("a grammar entry has no name")?
+            .ok_or_else(|| villa::Error::invalid("a grammar entry has no name"))?
             .to_owned();
         let rest = &parts[1..];
         let (Some(commit), Some(sha)) = (
@@ -148,13 +253,16 @@ pub struct ActivePack {
 
 /// The packs of an `active.eld` (`(:version 1 :packs ((NAME :manifest FILE :grammars ((LANG . DIR)…) …)…))`), in its order.
 /// An entry that does not read is skipped; a file that is not a plist is an error.
-pub fn active_from(active: &[u8]) -> Result<Vec<ActivePack>, String> {
+pub fn active_from(active: &[u8]) -> villa::Result<Vec<ActivePack>> {
     let limits = Limits {
         max_bytes: 8 << 20,
         ..Limits::default()
     };
-    let forms = read_all(active, limits).map_err(|e| e.to_string())?;
-    let root = forms.first().and_then(items).ok_or("it holds no plist")?;
+    let forms = read_all(active, limits).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let root = forms
+        .first()
+        .and_then(items)
+        .ok_or_else(|| villa::Error::invalid("it holds no plist"))?;
     let Some(list) = plist_get(root, ":packs").and_then(items) else {
         return Ok(Vec::new());
     };
@@ -199,84 +307,4 @@ pub fn removed_from_lock(lock: &[u8]) -> Vec<String> {
         .and_then(items)
         .map(|l| l.iter().filter_map(text).map(str::to_owned).collect())
         .unwrap_or_default()
-}
-
-/// Install ENTRIES as the grammars the lock names. A grammar already loaded stays loaded (its library is never
-/// dropped); one whose entry changed is loaded again beside it on the next [`language`] call.
-pub fn install(entries: Vec<Entry>) {
-    with(|s| {
-        let new: HashMap<String, Entry> =
-            entries.into_iter().map(|e| (e.name.clone(), e)).collect();
-        let old = std::mem::replace(&mut s.entries, new);
-        let now = &s.entries;
-        s.loaded.retain(|n, _| old.get(n) == now.get(n));
-    });
-}
-
-/// Install what the lock in LOCK_FILE and the libraries under GRAMMARS name. A lock that is missing names nothing.
-pub fn install_from(lock_file: &Path, grammars: &Path) -> Result<usize, String> {
-    let entries = match std::fs::read(lock_file) {
-        Ok(b) => from_lock(&b, grammars)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(format!("{}: {e}", lock_file.display())),
-    };
-    let n = entries.len();
-    install(entries);
-    Ok(n)
-}
-
-/// The grammar NAME (`rust`, `tsx`), loaded and checked on its first use. Never panics.
-pub fn language(name: &str) -> Result<Language, Missing> {
-    let missing = |reason: String| Missing {
-        name: name.into(),
-        reason,
-    };
-    enum Found {
-        Loaded(Language),
-        Entry(Entry),
-        Unknown,
-    }
-    let entry = match with(|s| match (s.loaded.get(name), s.entries.get(name)) {
-        (Some(l), _) => Found::Loaded(l.clone()),
-        (None, Some(e)) => Found::Entry(e.clone()),
-        (None, None) => Found::Unknown,
-    }) {
-        Found::Loaded(language) => return Ok(language),
-        Found::Entry(e) => e,
-        Found::Unknown => return Err(missing("the lock does not name it".into())),
-    };
-    if !entry.lib.is_file() {
-        return Err(missing(format!("{} does not exist", entry.lib.display())));
-    }
-    let got = file_sha256(&entry.lib).map_err(|e| missing(e.to_string()))?;
-    if got != entry.sha256 {
-        return Err(missing(format!(
-            "the library's hash is {got}, the lock's is {}",
-            entry.sha256
-        )));
-    }
-    let (library, language) = load(&entry.lib, &entry.name).map_err(|e| missing(e.to_string()))?;
-    if language.abi_version() < MIN_ABI {
-        return Err(missing(format!(
-            "its ABI is {}, the lowest is {MIN_ABI}",
-            language.abi_version()
-        )));
-    }
-    // a Language, a Tree or a Query may point into the library: it stays until the process ends
-    std::mem::forget(library);
-    with(|s| s.loaded.insert(name.into(), language.clone()));
-    Ok(language)
-}
-
-/// Every grammar the lock names and whether it is available: for the doctor.
-pub fn status() -> Vec<(String, Result<(), Missing>)> {
-    let mut names: Vec<String> = with(|s| s.entries.keys().cloned().collect());
-    names.sort();
-    names
-        .into_iter()
-        .map(|n| {
-            let r = language(&n).map(|_| ());
-            (n, r)
-        })
-        .collect()
 }

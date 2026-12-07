@@ -27,7 +27,7 @@ pub fn launch(
     nice: i32,
     keep: &[BorrowedFd<'_>],
 ) -> io::Result<u32> {
-    let log = crate::fsio::append(dir.join(EXEC_LOG), true)?;
+    let log = eitri::open_append(std::path::Path::new(&dir.join(EXEC_LOG)), Some(0o644))?;
     let log = std::sync::Arc::new(std::os::fd::OwnedFd::from(log));
     // each kept descriptor goes to the child under its own number
     let pass_fds = keep
@@ -52,6 +52,7 @@ pub fn launch(
         nice: (nice != 0).then_some(nice),
         stdout: draugr::Redirect::To(log.clone()),
         stderr: draugr::Redirect::To(log),
+        pass_listeners: true,
         ..draugr::Opts::default()
     };
     let mut child = draugr::spawn_std(&spec, &opts)?;
@@ -65,13 +66,16 @@ pub fn launch(
         }
     })
     .map_err(io::Error::other)?;
-    crate::fsio::write(dir.join(PID), format!("{pid} {start}\n"))?;
+    eitri::replace_file(
+        std::path::Path::new(&dir.join(PID)),
+        format!("{pid} {start}\n").as_bytes(),
+    )?;
     Ok(pid)
 }
 
 /// DIR's job-exec: its pid and start time, from [`PID`].
 pub fn read_pid(dir: &Path) -> Option<(u32, u64)> {
-    let text = crate::fsio::read_to_string(dir.join(PID)).ok()?;
+    let text = eitri::read_string(std::path::Path::new(&dir.join(PID)), eitri::SMALL_FILE).ok()?;
     let mut w = text.split_whitespace();
     Some((w.next()?.parse().ok()?, w.next()?.parse().ok()?))
 }
@@ -124,7 +128,10 @@ mod tests {
             // SAFETY: signal 0 only checks that the process exists
             return unsafe { libc::kill(pid as libc::pid_t, 0) } != 0;
         }
-        match crate::fsio::read_to_string(format!("/proc/{pid}/stat")) {
+        match eitri::read_string(
+            std::path::Path::new(&format!("/proc/{pid}/stat")),
+            eitri::SMALL_FILE,
+        ) {
             Err(_) => true,
             Ok(s) => s
                 .rsplit(')')
@@ -153,7 +160,7 @@ mod tests {
             "not this test's session"
         );
         assert!(active(d.path()));
-        crate::fsio::write(&done, "").unwrap();
+        eitri::replace_file(std::path::Path::new(&done), "".as_bytes()).unwrap();
         skuld::wait_until("the attempt ends", 30, || (!active(d.path())).then_some(()));
     }
 
@@ -169,7 +176,11 @@ mod tests {
             &format!("sleep 300 & echo $! > '{}'; wait", bg.display()),
         );
         let child: u32 = skuld::wait_until("the background child", 30, || {
-            crate::fsio::read_to_string(&bg).ok()?.trim().parse().ok()
+            eitri::read_string(std::path::Path::new(&bg), eitri::SMALL_FILE)
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
         });
         assert!(active(d.path()));
         kill(d.path()).unwrap();
@@ -195,7 +206,7 @@ mod tests {
         )
         .unwrap();
         let prio = rustix::process::getpriority_process(rustix::process::Pid::from_raw(pid as i32));
-        crate::fsio::write(&done, "").unwrap();
+        eitri::replace_file(std::path::Path::new(&done), "".as_bytes()).unwrap();
         assert_eq!(prio.unwrap(), 10);
         skuld::wait_until("the attempt ends", 30, || (!active(d.path())).then_some(()));
     }
@@ -223,7 +234,11 @@ mod tests {
         )
         .unwrap();
         skuld::wait_until("job-exec ends", 30, || (!active(d.path())).then_some(()));
-        let seen = crate::fsio::read_to_string(d.path().join(EXEC_LOG)).unwrap();
+        let seen = eitri::read_string(
+            std::path::Path::new(&d.path().join(EXEC_LOG)),
+            eitri::SMALL_FILE,
+        )
+        .unwrap();
         assert_eq!(seen, format!("{k}\n"));
     }
 
@@ -234,10 +249,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let me = std::process::id();
         let t = reserve::start_time(me).unwrap();
-        crate::fsio::write(d.path().join(PID), format!("{me} {}\n", t + 1)).unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.path().join(PID)),
+            format!("{me} {}\n", t + 1).as_bytes(),
+        )
+        .unwrap();
         assert!(!active(d.path()));
         kill(d.path()).unwrap();
-        crate::fsio::write(d.path().join(PID), "garbage").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.path().join(PID)),
+            "garbage".as_bytes(),
+        )
+        .unwrap();
         assert!(!active(d.path()));
         assert!(read_pid(d.path()).is_none());
     }

@@ -1,11 +1,11 @@
 {"scenario": "panel/features-from-capabilities", "requires": ["v1", "test-hooks"], "doc": "[C] initialize advertises clientCapabilities._meta[\"_drgnx/panel\"] {version: 1}. The agent's advertised features (the mock with --panel, one name unknown) become the snapshot's panel.features, known names only. An agent that advertises nothing has no panel. Claude has no delete tool, so a rule subscribing to it lists delete nowhere (the lock refuses a launch with unhooked kinds before its features are known, so before-tool moves nothing to by_adapter)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-panel\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\" \"--panel\" \"context,bogus,drop,before-tool\" \"--log\" \"$ROOT/acp.log\")) (\"mock-plain\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-panel = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--panel\", \"context,bogus,drop,before-tool\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" }, mock-plain = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
-{"do": "send", "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "drgnx-agents-hook-rules", "source": "row", "value": [{"id": "watch", "point": "before-tool", "tool-kinds": ["execute", "delete"], "command": "^rm ", "verdict": "deny", "reason": "no rm"}]}]}}}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "agents.hook-rules", "source": "row", "value": [{"id": "watch", "point": "before-tool", "tool-kinds": ["execute", "delete"], "command": "^rm ", "verdict": "deny", "reason": "no rm"}]}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": 1}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-panel", "cwd": "$ROOT/work", "role": "worker"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}

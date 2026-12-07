@@ -1,7 +1,8 @@
 //! The graph store: `work.db` schema 7's tables, written through one path (docs/develop/store.md).
 //!
 //! Generic: kinds, link names and policy are the caller's (norn holds drgnx's). Only this module's primitives write
-//! `tx`, `entity`, `entity_hist`, `link`, `link_stat`, `entity_fts`, `entity_vec`, `project_alias` and `excise_log`,
+//! `tx`, `entity`, `entity_hist`, `link`, `link_stat`, `entity_fts`, `entity_vec`, `entity_vec_skip`, `project_alias`
+//! and `excise_log`,
 //! each change with its version, FTS row and stat in the same transaction. No triggers, no foreign keys.
 //!
 //! This file is Task 0's: it declares every module, and the signatures in them are what the parallel tasks build
@@ -25,6 +26,7 @@ pub mod guard;
 pub mod hist;
 pub mod link;
 pub mod pool;
+pub mod publish;
 pub mod schema;
 pub mod search;
 pub mod sqlro;
@@ -36,6 +38,9 @@ pub mod writer;
 /// read is refused (`FsError::TooLarge`), never truncated.
 #[cfg(test)]
 pub(crate) const READ_CAP: u64 = 1 << 30;
+
+/// The file name of the graph store in the data folder: the one place the name is written.
+pub const WORK_DB: &str = "work.db";
 
 pub use pool::ReadPool;
 pub use tx::{Class, Tx, TxMeta, TxState};

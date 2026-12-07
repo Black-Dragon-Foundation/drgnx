@@ -48,7 +48,7 @@ impl JsonSchema for SettingValue {
 /// One runtime setting's value.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct SettingOverride {
-    /// A runtime setting's name (`drgnx-ai-providers`, …); another name is refused.
+    /// A runtime setting's name (`ai.providers`, …); another name is refused.
     pub name: Bounded<String, 128>,
     /// The value as JSON of the setting's runtime type (an alist is an object, a plist an object).
     pub value: SettingValue,
@@ -69,20 +69,91 @@ pub struct SettingsParams {
 #[serde(deny_unknown_fields)]
 pub struct SettingsApplied {
     pub applied: u64,
+    /// The overrides of trust keys the hub holds for the user's answer (`config/settings-confirm`); the value of
+    /// such a key is unchanged until then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<SettingPending>,
+}
+
+/// An override the hub holds for the user: what the client's card shows.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingPending {
+    /// What `config/settings-confirm` names.
+    pub id: String,
+    pub key: String,
+    /// The value in force now, and where it comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<SettingValue>,
+    pub old_from: String,
+    pub new: SettingValue,
+    /// Who asked: the override's `source`.
+    pub origin: String,
+    /// The project, or none for all projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsConfirmParams {
+    /// The `pending` id of a held override.
+    pub id: Bounded<String, 64>,
+    /// Whether the user allows it.
+    pub allow: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsConfirmed {
+    /// Whether the value was applied.
+    pub applied: bool,
+}
+
+/// `config/style`: the writing style in effect.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StyleParams {
+    /// The project's folder: its project files are read too. Without it only the user's levels count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Bounded<String, 4096>>,
+}
+
+/// The writing style in effect (`ai.writing-style`, docs/guide/writing-style.md): none when the setting is empty.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StyleAnswer {
+    /// The style's name; absent when there is no style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The style's text, for the editor to put into the system message of a `chat` request. The `edit`, `complete` and
+    /// `embed` roles get no style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
+            "config/style", ConfigStyle(StyleParams) -> StyleAnswer,
+            classes: [User], writes: false,
+            doc: "the writing style in effect (the setting `ai.writing-style` for the project): its name and text, for the editor's `chat` request; none when the setting is empty; a name that no style has is refused with the names that exist",
+        ),
+        method!(
             "config/settings", ConfigSettings(SettingsParams) -> SettingsApplied,
             classes: [User], writes: false,
-            doc: "the editor's runtime settings values per project (or global), each set kept as last good; a bad value is refused with its path; replaces config/providers",
+            doc: "Emacs-era, re-decide at B1: the editor's runtime settings values per project (or global), each set kept as last good; a bad value is refused with its path; replaces config/providers",
             check: check_settings,
+        ),
+        method!(
+            "config/settings-confirm", ConfigSettingsConfirm(SettingsConfirmParams) -> SettingsConfirmed,
+            classes: [User], writes: false,
+            doc: "the user's answer to an override `config/settings` held (its `pending` id): allowed, the value applies; denied, it is dropped with a notice; an id nothing waits on (answered, timed out after two minutes, lost in a restart) is refused",
         ),
         method!(
             "config/changed", ConfigChanged(Empty) -> bool,
             classes: [User], writes: false,
-            doc: "settings.el may have changed: its stamp is checked now",
+            doc: "Emacs-era, re-decide at B1: settings.el may have changed: its stamp is checked now",
         ),
     ]
 }

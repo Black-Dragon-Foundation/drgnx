@@ -220,8 +220,12 @@ fn run(dir: &Path, cfg: &Config) -> std::io::Result<Vec<Listed>> {
     list(dir, &GitCli, cfg, &allow_all)
 }
 
+/// The parsed paths (dot paths and marked-generated files are listed unparsed, outside the rules these tests set).
 fn names(l: &[Listed]) -> Vec<&str> {
-    l.iter().map(|x| x.path.as_str()).collect()
+    l.iter()
+        .filter(|x| x.parsed)
+        .map(|x| x.path.as_str())
+        .collect()
 }
 
 fn user(rules: RuleSet) -> Config {
@@ -257,7 +261,7 @@ fn linguist_generated_is_ignored_by_default() {
 }
 
 async fn store_of(d: &Path) -> CodeStore {
-    CodeStore::open(&d.join(".git/code.db")).unwrap()
+    crate::open_store(&d.join(".git/code.db")).unwrap()
 }
 
 async fn index(s: &CodeStore, d: &Path, l: &[Listed]) {
@@ -273,7 +277,8 @@ async fn chunk_counts(s: &CodeStore, path: &str) -> (i64, i64) {
     s.handle()
         .read(move |c| {
             Ok(c.query_row(
-                "select count(*), coalesce(sum(embed), 0) from chunk where path = ?1",
+                "select count(*), coalesce(sum(c.embed), 0) from file f join chunk c on c.parse = f.parse
+                  where f.tree = 0 and f.path = ?1",
                 [&path],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?)
@@ -392,7 +397,11 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     let mut snap = Snapshot::default();
     let cfg = Config::default();
     let l = files::list_with(d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
-    let rows: Vec<(&str, bool)> = l.iter().map(|x| (x.path.as_str(), x.embed)).collect();
+    let rows: Vec<(&str, bool)> = l
+        .iter()
+        .filter(|x| x.parsed)
+        .map(|x| (x.path.as_str(), x.embed))
+        .collect();
     assert_eq!(
         rows,
         [

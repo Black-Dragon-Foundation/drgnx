@@ -2247,7 +2247,7 @@ mod tests {
                 std::time::Duration::from_secs(120),
             )
             .unwrap();
-            let said = out.stderr.trim().to_string();
+            let said = out.stderr_text().trim().to_string();
             match out.status.code() {
                 Some(0) => passed.push(said),
                 Some(SKIP) => skipped.push(said),

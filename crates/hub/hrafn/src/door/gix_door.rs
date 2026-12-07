@@ -392,6 +392,10 @@ impl Git for GixDoor {
         Ok(all)
     }
 
+    fn ignored(&self, root: &Path) -> io::Result<Vec<String>> {
+        crate::files::cli::ignored_files(root)
+    }
+
     fn blobs(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
         let repo = open(root)?;
         let pinned = eitri::open_path(root, eitri::Kind::Dir)

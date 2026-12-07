@@ -99,6 +99,12 @@ cargo test -p ratatoskr --features fleet --test fleet_link --no-run      # in th
 cargo test -p ratatoskr --features fleet --test fleet --no-run   # fleet_runners:: and fleet_registry::, fleet_sync::, fleet_keys::, term_scope:: are rows of it too
 ```
 
+`fleet_real_path::` (same binary, built with `test-hooks`) starts the real hub binary: `target/debug/ratatoskr`, copied
+beside the test's `deps/` with the bundle binaries. It adds `r1` with `runner add` and runs one check through `jobs
+check` (docs/develop/ci.md, "The real-path row"). The fleet's hub and runners are containers on one kernel, so they
+share its boot id, by which `runner add` refuses the hub's own machine: the row's hub takes `DRGNX_TEST_HUB_BOOT_ID`
+(read by a test-hooks build only) and stands for another machine.
+
 `test` copies the `sleipnir` binary beside the test's `deps/` into the share and tells the rows where the share is
 (`DRGNX_FLEET_SHARE`); each row installs it into its own runner root as a bundle (`<root>/bin/<name>/sleipnir`).
 A runner's `/proc/pressure`, `/proc/meminfo`, disk and power supplies are the host's, so each row also writes
@@ -144,7 +150,7 @@ They run as the drills do, with `fleet.sh test net::` on one runner.
 
 ## Cloud machines
 
-`up --cloud MOCKBIN` adds a mock cloud: `ratatoskr-mock cloud` (`docs/develop/scenarios.md`, "The cloud mock") in a
+`up --cloud MOCKBIN` adds a mock cloud: `ratatoskr-mock cloud` (`docs/develop/testing.md`, "The cloud mock") in a
 container `<prefix>-<run>-cloud` on the fleet's network, driving a podman API socket of the run's own
 (`podman system service`, stopped by `down` by its PID). Each machine the hub starts through it is a fake runner
 `<prefix>-<run>-cloud-<id>`, so `down` removes them too; `test` passes the harness

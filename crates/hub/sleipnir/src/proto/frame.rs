@@ -121,6 +121,16 @@ pub struct AttemptInfo {
     pub log_offset: u64,
 }
 
+/// One artifact a runner holds, in its `inventory`: the project it was built for, its key and the role it was built in.
+/// The project is part of its identity: the hub never lets one project's artifact serve another's job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub project: String,
+    pub key: String,
+    #[serde(default)]
+    pub role: forseti::Role,
+}
+
 /// What a host is, once it meets the runner contract (`linux::probe::contract`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -339,6 +349,10 @@ pub enum Frame {
         grant_hint: Option<Grant>,
         #[serde(default)]
         expected: Option<Expected>,
+        /// What the hub knows of the job's key for its sizing (the estimate, the warm mode and the machine's
+        /// settings): the runner sizes the grant from it and its own machine state. None: no history.
+        #[serde(default)]
+        sizing: Option<Box<forseti::Basis>>,
     },
     /// runner → hub: admitted with this grant, and reserved.
     Admit {
@@ -362,6 +376,18 @@ pub enum Frame {
         mem_mib: u64,
         #[serde(default)]
         cpu: f64,
+    },
+
+    /// hub → runner, after `hello-ok` and at every change: the hub's live switches for a light runner (the hub's own
+    /// machine): BATTERY_OK lets jobs start on battery, HEAVY_UNTIL (unix seconds) ends the laptop-only mode, and
+    /// MAX_JOB_MIB is the per-job memory ceiling (none: no ceiling). Any other runner ignores it.
+    Rules {
+        #[serde(default)]
+        battery_ok: bool,
+        #[serde(default)]
+        heavy_until: Option<u64>,
+        #[serde(default)]
+        max_job_mib: Option<u64>,
     },
 
     // ---- sync
@@ -436,13 +462,45 @@ pub enum Frame {
         env: Vec<(String, String)>,
         #[serde(default)]
         net_hosts: Vec<String>,
+        /// The project's `net` allow-list entries (`host:port`, `*.suffix:port`): the runner's own check of `net_hosts`
+        /// (`sleipnir::net::check_launch_hosts`). An older hub sends none, and a pack job with `net_hosts` then
+        /// refuses.
+        #[serde(default)]
+        net: Vec<String>,
         /// Names the job's proxy resolves to a fixed address instead of asking DNS (the hub's
-        /// `drgnx-sandbox-proxy-pinned-addresses`); an older hub sends none.
+        /// `sandbox.proxy-pinned-addresses`); an older hub sends none.
         #[serde(default)]
         pins: Vec<(String, std::net::IpAddr)>,
-        /// The row parser (`ert`, `cargo-test`, `plist`, `exit`).
+        /// The row parser (`sleipnir::linux::parse::PARSERS`: `exit`, `regex:PATTERN`, `tap`, `junit`).
         #[serde(default)]
         parser: String,
+    },
+    /// hub → runner, before `start`: the attempt's stage keeps pass records per unit. At its start the runner runs
+    /// ARGV (the stage's `[units]` command) in the attempt's image and mounts and answers with `units`; it then waits
+    /// for `units-plan` before it runs the job. A runner that does not know this frame ignores it and runs the job
+    /// whole.
+    UnitsAsk {
+        r: JobRef,
+        argv: Vec<String>,
+    },
+    /// runner → hub: what the units command printed (TEXT), or why it could not run (ERR): the hub then runs the job
+    /// whole with no cache.
+    Units {
+        r: JobRef,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        err: Option<String>,
+    },
+    /// hub → runner: the command to run in place of the job's own (the units without a pass record at their keys), or
+    /// none: run the job as it is. SKIP: every unit has a record, so nothing runs and the attempt passes, with none of
+    /// the job's row expectations (`min-ran`).
+    UnitsPlan {
+        r: JobRef,
+        #[serde(default)]
+        argv: Option<Vec<String>>,
+        #[serde(default)]
+        skip: bool,
     },
     /// runner → hub: its unit runs.
     Started {
@@ -528,14 +586,105 @@ pub enum Frame {
         since: u64,
     },
 
+    // ---- the disk (editing-model design §4.8; `docs/develop/sleipnir.md`, "The disk guard")
+    /// runner → hub: its disk and the register's items changed or gone since its last report (at hello, every 10 min,
+    /// after a guard pass).
+    Disk(forseti::disk::DiskReport),
+    /// hub → runner: what to keep (in use, and pinned), on hello and at every change; the runner keeps the last ones
+    /// it had while the hub is away.
+    Pins {
+        #[serde(default)]
+        pins: forseti::disk::Pins,
+    },
+    /// hub → runner: remove these items of the register (order ORDER, for WHY); each is re-checked first.
+    Evict {
+        #[serde(default)]
+        order: u64,
+        #[serde(default)]
+        ids: Vec<String>,
+        #[serde(default)]
+        why: String,
+    },
+    /// runner → hub: what a guard pass removed or kept, each with its reason (ORDER: the hub's order it answers; none:
+    /// the runner's own pass).
+    Evicted {
+        #[serde(default)]
+        order: Option<u64>,
+        #[serde(default)]
+        done: Vec<forseti::disk::Evicted>,
+    },
+
+    // ---- artifact presence (the runner owns what it holds; the hub keeps this as live state)
+    /// runner → hub, right after `hello-ok`: every artifact it holds, so a hub whose store was reset learns presence
+    /// without rebuilding anything.
+    Inventory {
+        #[serde(default)]
+        artifacts: Vec<Held>,
+    },
+    /// runner → hub: it committed PROJECT's artifact KEY, built in ROLE (its build job's end says so too; this is the
+    /// runner's own word).
+    Committed {
+        project: String,
+        key: String,
+        #[serde(default)]
+        role: forseti::Role,
+    },
+
+    // ---- resource telemetry (Task 38; `docs/develop/sleipnir.md`, "Resource telemetry")
+    /// hub → runner: a viewer wants LEVEL's samples (IDS, none: all) every EVERY_MS at most; the runner clamps it to
+    /// its `live_min_ms` and streams `telemetry` frames under ID until `telemetry-unwatch` or the link ends.
+    TelemetryWatch {
+        id: u64,
+        level: super::telemetry::Level,
+        #[serde(default)]
+        ids: Vec<String>,
+        #[serde(default)]
+        every_ms: u64,
+    },
+    /// hub → runner: the viewer under ID is gone.
+    TelemetryUnwatch {
+        id: u64,
+    },
+    /// runner → hub: samples for watch ID, batched per 16 ms, at EVERY_MS (the rate the runner settled on), and the
+    /// markers since the last batch.
+    Telemetry {
+        id: u64,
+        #[serde(default)]
+        every_ms: u64,
+        #[serde(default)]
+        samples: Vec<super::telemetry::Sample>,
+        #[serde(default)]
+        markers: Vec<super::telemetry::Marker>,
+    },
+    /// hub → runner: the stored history a viewer asks for.
+    TelemetryRange {
+        id: u64,
+        range: super::telemetry::Range,
+    },
+    /// runner → hub: the history asked for under ID.
+    TelemetryRanged {
+        id: u64,
+        #[serde(default)]
+        ranged: super::telemetry::Ranged,
+    },
+
     // ---- keep-alive and end
+    /// AT is the sender's clock in seconds; MS the same in milliseconds (0: not sent), which the answer echoes.
     Ping {
         #[serde(default)]
         at: u64,
+        #[serde(default)]
+        ms: u64,
     },
+    /// The answer to a `ping`: its AT and MS echoed, and NOW_MS the answerer's clock (ms) as it answered. The hub reads
+    /// the runner's clock from it NTP-style: the runner's NOW_MS against the midpoint of its own send (MS) and receipt.
     Pong {
         #[serde(default)]
         at: u64,
+        #[serde(default)]
+        ms: u64,
+        #[serde(default)]
+        now_ms: u64,
     },
     /// A clean end; an EOF without it is `link-lost`.
     Bye {
@@ -569,6 +718,9 @@ impl Frame {
             | Frame::Bundle { r, .. }
             | Frame::OriginFetch { r, .. }
             | Frame::Start { r, .. }
+            | Frame::UnitsAsk { r, .. }
+            | Frame::Units { r, .. }
+            | Frame::UnitsPlan { r, .. }
             | Frame::Started { r, .. }
             | Frame::Log { r, .. }
             | Frame::Returned { r, .. }

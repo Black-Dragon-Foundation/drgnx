@@ -1,5 +1,7 @@
 # The Work space: how the map is built
 
+> Switched off in the ratatoskr split (Wave 0b): the map, trail and schedule row builders are reference code (`crates/hub/ratatoskr/src/work/REPLACED.md`) until the Living Document UI replaces them.
+
 The Work space's map shows every live piece of a workspace's agent work in eight fixed layers: you asked, specs, plans,
 tasks, agents, branches, files and machines ("Runs on"). `Kind::Task` is layer 4 and `Model::task_state` gives its
 `TaskState` (needs you, running, done, not started); a machine's jobs are `Item.chips`, each linking to its agent.
@@ -181,7 +183,7 @@ description into the events a hub would feed.
 Into a real hub: `test/fixtures/work-space-thirty-fixture.el` builds the description into three git repositories and 30
 mock agents, all sessions (the four subagent entries are sessions of their own, each with its parent's repository),
 every one streaming; `drgnx-work-thirty-premise` signals when that does not hold. The perf workloads
-(`docs/develop/perf.md`, "The Work space's workloads") and the GUI scenes (`drgnx-work-gui/thirty-agent-scenes`: dark,
+and the GUI scenes (`drgnx-work-gui/thirty-agent-scenes`: dark,
 light and high contrast, one shot each at the session's scale) both use it. What the hub derives from the mock agents'
 files, edits and prompts (plans, specs, shared files, machines) is what the map shows; the description's cards and
 machines are not injected.
@@ -335,8 +337,15 @@ channel, session, message_id?}`) and `asked` links from it to specs, plans, task
 - A session's tool call answers only after its writes are linked: every tool on a session's socket is wrapped
   (`sessions::AfterTool`) to call `norn::tools::Hub::after_tool`, which waits for the shell to read the log. A live
   spec (`work::specs`) goes in as the scan, so its write is sent to the shell directly.
-- Current asks are kept in memory and **rebuilt when a session is resumed after a hub restart** (`relaunch` tells the
-  shell `Restoring`, then `Restore` before the session can write; what it writes meanwhile waits, in the core's `held`).
+- Current asks are kept in memory and **rebuilt when a session is resumed after a hub restart**. `load_cell` tells the
+  shell `Restoring` before the session's cell is listed (its socket already serves), and the launch (`attempt`) tells
+  `Restore`; what the session writes meanwhile waits in the core's `held`, and its tool call's flush waits too, so it
+  answers once its writes are linked to the restored ask. Every launch tells `Restoring` too, before its first attempt
+  (`run_launch`), whatever door started it: a send or a wake to an exited session, a retry. A launch that fails tells
+  `NoRestore`: the held writes stay unlinked and the flushes answer
+  (`work/a-write-while-its-session-resumes-waits-for-its-ask`, `work/a-write-while-a-fresh-started-session-resumes-waits-for-its-ask`,
+  `work/a-write-while-a-send-resumes-an-exited-session-waits-for-its-ask`). The hub's log (debug) names the event that
+  ended a restore without its ask, and a restore it ignored.
   A session with a user message in its transcript takes the last one without an `origin` as its ask; the shell adopts the
   `ask` entity an earlier hub made for exactly that message (the same `message_id`, else the same text, of the session's
   newest ask), so a restart, a second restart or a crash in the middle never makes a second ask. A session with none
@@ -408,7 +417,8 @@ it was recorded in, and computes the steps it rests on. `work/conclusions {sessi
 
 ### Machines
 
-`work::machines` keeps the list `machines/list` and the event `machines-changed` carry (types in
+`work::machines` keeps the list `machines/list` answers, and is the owner of the store `machines` on the change bus
+(docs/develop/bus.md): a change of the list is a `bus/change` naming the machines (types in
 `runstav/src/methods/work.rs`).
 
 - `Registry` is pure: `report(r, now)`, `expire(now) -> names`, `set_local(slots)`, `list()`; `local` is always first
@@ -435,7 +445,7 @@ it was recorded in, and computes the steps it rests on. `work/conclusions {sessi
   the usable CPUs less the user's four; never fewer than the queue's jobs running here), the busy ones held by `job`
   (the pool does not say which job). The hub refreshes it, and drops expired reports, on every
   `machines/report` and `machines/list`, and every 2 s (`work::machines::run`, which waits on the clock only, a task named
-  `machines:run` on the hub's clock, so `__test_advance` moves it). `machines-changed` carries the whole list, and only
+  `machines:run` on the hub's clock, so `__test_advance` moves it). A change of the list is one `bus/change` of `machines`, and only
   when it changed. The start seeds the local slots (`work::machines::seed`, once the job runner is open and before
   anything is served), so the slots a hub starts with are its first list, not a change: a quiet hub sends none.
 - The CLI is `ratatoskr machines report --machine M --ttl S [--json FILE|-]` (`machines_cli`): exit 0, 1 on a hub
@@ -464,7 +474,7 @@ Layer 1 of "reads through shell commands" (the files a command names; labelled "
   exist yet) and **only paths under the roots are kept**: a `..`, a symlink or a `cd` that leaves the workspace is
   dropped. A read of something missing is not a read, and a read of a directory is a listing.
 - Tests: `work::shell_read::tests` (class `det`, pattern D, with a property test over the corpus and random words),
-  the corpus in `src/work/shell_read/corpus.txt`, and the timing row `shell_parse_within_200_us`
+  the corpus in `crates/hub/starf/src/work/shell_read/corpus.txt`, and the timing row `shell_parse_within_200_us`
   (`tests/work_timing.rs`, listed in `test/timing-rust.txt`, 200 µs at p95).
 
 Layer 2 (the files a command's processes opened; labelled "seen open") is Gleipnir's tracer
@@ -621,8 +631,7 @@ face under a class. The faces: `drgnx-work-band`, the decoration faces (`drgnx-c
 The selection, the keys and the commands are in `drgnx-work-map.el`; the side panel's buffer is in
 `drgnx-work-detail.el`.
 
-- **Keys answer from the model in Sjá.** Every key is one line through `drgnx-view-nav` (docs/develop/core.md, "Keys
-  through the model"): the hub sends, with each item, where each arrow goes from it (`vegvisir::nav`, above), and the
+- **Keys answer from the model in Sjá.** Every key is one line through `drgnx-view-nav`: the hub sends, with each item, where each arrow goes from it (`vegvisir::nav`, above), and the
   model's classes (`selected`, `match`, `chain`, `dim`) restyle the rows by their `drgnx-work-id` spans.
   `drgnx-work-map--nav` keeps `drgnx-work-map--selection` as `(KIND . ID)` (the kind read from the model with the
   selection) and runs `drgnx-work-map-select-functions` when it moved. The selection is one for every Work view in every
@@ -844,7 +853,7 @@ any agent, else the newest without one (the buffer opens at the top and `drgnx-w
 answer arrives after the keypress; the file opens when it does, and a hub that is not there opens the first path that
 exists at the top. `drgnx-work-code-open-file` is the entry point (the `file` row of `work-open`).
 
-Every name here is the hub's, so an agent's (docs/develop/core.md, "Names an agent gave"): a session's `cwd` counts only
+Every name here is the hub's, so an agent's: a session's `cwd` counts only
 when it is local (`drgnx-work-code-local-dir`), the candidate paths are made with no file name handler, an entry's file
 counts only when it is one of the paths asked about, and a file opens only by the true name
 `drgnx-work-code-local-file` gives: a plain regular file inside the agents' worktrees or the workspace's roots, never a

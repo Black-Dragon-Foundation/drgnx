@@ -104,6 +104,19 @@ pub struct Meta {
     pub regular: bool,
 }
 
+/// The [`Meta`] of a status an `fstat` gave.
+#[allow(clippy::unnecessary_cast)] // the fields' types differ between Linux, Android and macOS
+pub(crate) fn meta_of(st: &rustix::fs::Stat) -> Meta {
+    Meta {
+        dev: st.st_dev as u64,
+        ino: st.st_ino as u64,
+        size: st.st_size as u64,
+        mtime_ns: st.st_mtime as i128 * 1_000_000_000 + st.st_mtime_nsec as i128,
+        ctime_ns: st.st_ctime as i128 * 1_000_000_000 + st.st_ctime_nsec as i128,
+        regular: FileType::from_raw_mode(st.st_mode) == FileType::RegularFile,
+    }
+}
+
 /// The status of `rel` beneath `dir`, resolved as `open_beneath` resolves it (no link in any component, never outside
 /// `dir`): its directory pinned, then [`stat_in`] there, so the file is never opened.
 pub fn stat_beneath(dir: BorrowedFd<'_>, rel: &Path) -> Result<Meta, FsError> {

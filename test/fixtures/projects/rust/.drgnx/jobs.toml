@@ -1,0 +1,46 @@
+jobs = 1
+project = "fixture-rust"
+default-pipeline = "all"
+
+# the toolchain is the image .drgnx/Containerfile builds (FROM the pinned public image, plus the tools the stages call)
+[toolchains.rust]
+image = { artifact = "rust-image" }
+
+[[artifact]]
+name = "rust-image"
+kind = "image"
+dir = ".drgnx"
+path = ".drgnx/Containerfile"
+inputs = [".drgnx/Containerfile"]
+
+[[stage]]
+name = "build"
+preset = "cargo"
+toolchain = "rust"
+run = ["cargo", "build", "--workspace"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/**"]
+mem = [1024, 4096]
+
+[[stage]]
+name = "test"
+preset = "cargo"
+toolchain = "rust"
+run = ["cargo", "nextest", "run", "--workspace"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/**"]
+needs = ["build"]
+split = "units"
+mem = [1024, 4096]
+
+[[stage]]
+name = "lint"
+preset = "cargo"
+toolchain = "rust"
+run = ["cargo", "clippy", "--workspace"]
+inputs = ["Cargo.toml", "crates/**"]
+class = "light"
+
+[pipelines]
+all = ["build", "test", "lint"]
+
+[gate]
+stages = ["build", "test", "lint"]

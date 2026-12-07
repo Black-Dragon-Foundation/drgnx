@@ -1,8 +1,8 @@
 {"scenario": "work/a-workers-ask-survives-a-hub-restart", "requires": ["v1", "test-hooks"], "doc": "AS2-ASKS-RESTART-1, a worker: it has no user message of its own, so after a hub restart its ask is the one that dispatched it, found from the `asked` link that joined the manager's ask to the worker (from data, no notice): a task the worker writes after the restart links to the manager's ask, and no second ask is made."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}
@@ -28,6 +28,7 @@
 {"do": "start", "hub": "h2", "same_root_as": "h"}
 {"do": "connect", "conn": "c2", "hub": "h2"}
 {"do": "poll", "conn": "c2", "json": {"id": 1, "method": "agents/list"}, "expect": {"id": 1, "result": {"sessions": {"$contains": [{"id": "$capture:wsid", "parent": "$sid", "role": "worker"}]}}}, "within_ms": 60000}
+{"do": "poll", "conn": "c2", "json": {"id": 2, "method": "agents/list"}, "expect": {"id": 2, "result": {"sessions": {"$contains": [{"id": "$wsid", "status": "idle"}]}}}, "within_ms": 60000, "every_ms": 100}
 {"do": "connect", "conn": "w", "hub": "h2", "socket": "path:$SOCKET_DIR/s/$wsid/mcp.sock", "as": "raw"}
 {"do": "send", "conn": "w", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "w", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}

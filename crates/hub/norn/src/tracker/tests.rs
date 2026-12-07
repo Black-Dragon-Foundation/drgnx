@@ -19,14 +19,22 @@ pub(crate) struct Fx {
     pub(crate) c: Connection,
     pub(crate) a: i64,
     pub(crate) b: i64,
+    /// The hub's `work.only-user-closes` for the tasks this test makes.
+    pub(crate) closes: CloseRule,
 }
 
 impl Fx {
+    /// A hub whose `work.only-user-closes` is off (a test that wants it unset sets `closes` to the default).
     pub(crate) fn new() -> Fx {
         let mut c = db7();
         let a = project(&mut c, "alpha");
         let b = project(&mut c, "beta");
-        Fx { c, a, b }
+        Fx {
+            c,
+            a,
+            b,
+            closes: CloseRule::fixed(false),
+        }
     }
 
     /// An agent session SID in project alpha.
@@ -60,7 +68,7 @@ impl Fx {
             caller.tx_meta(format!("mcp:task_write/{}", op.name())),
             guard(),
         );
-        let r = super::op(&mut tx, caller, op);
+        let r = super::op(&mut tx, caller, &self.closes, op);
         if r.is_ok() {
             tx.commit_for_test().unwrap();
         }
@@ -68,7 +76,7 @@ impl Fx {
     }
 
     /// F in a committed tx of META.
-    fn write<R>(
+    pub(crate) fn write<R>(
         &mut self,
         meta: TxMeta,
         f: impl FnOnce(&mut Tx<'_>) -> Result<R, WriteError>,
@@ -178,11 +186,9 @@ impl Fx {
         });
     }
 
+    /// The hub's `work.only-user-closes` for the tasks this test makes.
     fn only_user_closes(&mut self, on: bool) {
-        self.write(TxMeta::new("user", Class::User, "test"), |tx| {
-            crate::write::meta::put_text(tx, ONLY_USER_CLOSES, if on { "1" } else { "0" })
-                .map_err(|e| WriteError::Sql(e.to_string()))
-        });
+        self.closes = CloseRule::fixed(on);
     }
 }
 
@@ -268,9 +274,10 @@ fn create_in_own_project_only() {
     assert_eq!(e.project, Some(fx.a));
     assert_eq!(e.status.as_deref(), Some("open"));
     assert_eq!(e.origin, Origin::Recorded);
+    // the birth (`lifecycle::task::born`) writes the state's data beside them
     assert_eq!(
-        e.data,
-        json!({"labels": ["parser"], "acceptance": "tests pass"})
+        (&e.data["labels"], &e.data["acceptance"]),
+        (&json!(["parser"]), &json!("tests pass"))
     );
     // A caller without a project writes nothing.
     let homeless = fx.agent_in("s2", None);
@@ -459,8 +466,10 @@ fn a_task_of_an_imported_plan_file_changes_only_through_plans_write() {
             status: Some("done".into()),
         },
     ));
+    // not adopted yet: read-only, and the refusal names the adopt command
     assert!(
-        t.starts_with("this comes from /w/alpha/docs/plans/x/p.md"),
+        t.contains("imported but not adopted")
+            && t.contains("records adopt /w/alpha/docs/plans/x/p.md"),
         "{t}"
     );
 }
@@ -613,7 +622,7 @@ fn a_conflict_or_a_lost_lease_rolls_its_request_back() {
     for op in ops {
         let kept = std::sync::Mutex::new(None);
         let mut tx = Tx::for_test(&mut fx.c, b.tx_meta("mcp:task_write/x"), guard());
-        let r = op_or_roll_back(&mut tx, &b, op, &kept);
+        let r = op_or_roll_back(&mut tx, &b, &CloseRule::default(), op, &kept);
         assert!(matches!(r, Err(WriteError::Refused(_))), "{r:?}");
         drop(tx);
         let kept = kept.into_inner().unwrap();
@@ -629,7 +638,13 @@ fn a_conflict_or_a_lost_lease_rolls_its_request_back() {
     // a write that wrote goes through
     let kept = std::sync::Mutex::new(None);
     let mut tx = Tx::for_test(&mut fx.c, a.tx_meta("mcp:task_write/x"), guard());
-    let r = op_or_roll_back(&mut tx, &a, TaskOp::Heartbeat { id: t, lease }, &kept);
+    let r = op_or_roll_back(
+        &mut tx,
+        &a,
+        &CloseRule::default(),
+        TaskOp::Heartbeat { id: t, lease },
+        &kept,
+    );
     assert!(matches!(r, Ok(TaskAnswer::Done { .. })), "{r:?}");
     assert!(kept.into_inner().unwrap().is_none());
 }
@@ -693,13 +708,11 @@ fn concurrent_label_adds_lose_none() {
         use crate::store::{CoordDb, CoordError};
         let dir = tempfile::tempdir().unwrap();
         let db = CoordDb::spawn(dir.path().join("work.db"));
-        let root = ProjectRef {
-            id: "project:0123456789ab".into(),
-            root: dir.path().join("alpha"),
-            slug: "alpha".into(),
-            root_commit: Some("0123456789ab0123456789ab0123456789ab0123".into()),
-            roots: vec!["0123456789ab0123456789ab0123456789ab0123".into()],
-        };
+        let root = ProjectRef::fixture(
+            dir.path().join("alpha").to_str().unwrap(),
+            "alpha",
+            &["0123456789ab0123456789ab0123456789ab0123"],
+        );
         let p = db
             .write(TxMeta::new("hub", Class::System, "test"), move |tx| {
                 Ok(project::register(tx, &root)?)
@@ -717,7 +730,7 @@ fn concurrent_label_adds_lose_none() {
         let maker = agent("s0");
         let id = match db
             .write(maker.tx_meta("mcp:task_write/create"), move |tx| {
-                Ok(op(tx, &maker, create("shared"))?)
+                Ok(op(tx, &maker, &CloseRule::default(), create("shared"))?)
             })
             .await
             .unwrap()
@@ -735,6 +748,7 @@ fn concurrent_label_adds_lose_none() {
                     op(
                         tx,
                         &who,
+                        &CloseRule::default(),
                         TaskOp::Label {
                             id,
                             add: vec![format!("l{i}")],
@@ -1136,7 +1150,7 @@ fn split_children_and_replace() {
     }
     // The original waits for its parts.
     assert!(!is_ready(&fx.c, n, now_secs()).unwrap());
-    // Replace: the original dropped, duplicates to the parts.
+    // Replace: the original superseded by its first part (the lifecycle's `split` exit), duplicates to the parts.
     let u = fx.task(&a, "wrong shape");
     let ver = fx.ver(&u);
     let TaskAnswer::Done { parts, .. } = ok(fx.run(
@@ -1150,7 +1164,13 @@ fn split_children_and_replace() {
     )) else {
         unreachable!()
     };
-    assert_eq!(fx.ent(&u).status.as_deref(), Some("dropped"));
+    assert_eq!(fx.ent(&u).status.as_deref(), Some("superseded"));
+    assert_eq!(
+        crate::lifecycle::task::read(&fx.c, &u),
+        Ok(crate::lifecycle::task::State::Superseded {
+            by: parts[0].clone()
+        })
+    );
     let (un, pn) = (fx.n(&u), fx.n(&parts[0]));
     assert_eq!(
         fx.count(&format!(
@@ -1887,7 +1907,7 @@ proptest! {
             for (ag, who) in agents.iter().enumerate() {
                 let Some(&lease) = leases.get(&(ag, tk)) else { continue };
                 let mut tx = Tx::for_test(&mut fx.c, who.tx_meta("test"), guard());
-                let r = super::op(&mut tx, who, TaskOp::Heartbeat { id: id.clone(), lease });
+                let r = super::op(&mut tx, who, &CloseRule::default(), TaskOp::Heartbeat { id: id.clone(), lease });
                 drop(tx);
                 if matches!(r, Ok(TaskAnswer::Done { .. })) {
                     through += 1;
@@ -1967,14 +1987,15 @@ fn a_task_write_grant_lifts_the_users_task_rules_one_operation_at_a_time() {
     assert!(no(fx.update(&a, &t, |f| f.title = Some("x".into()))).contains("permission"));
     assert!(no(fx.update(&a, &t, |f| f.status = Some("done".into()))).contains("the user closes"));
     assert!(
-        no(fx.update(&a, &t, |f| f.status = Some("blocked".into()))).contains("only in-review")
+        no(fx.update(&a, &t, |f| f.status = Some("dropped".into())))
+            .contains("only the user drops it")
     );
-    // update.title opens the title, not the body, not done
-    let g = fx.write_grant("a", What::Task(n), &["update.title", "status.blocked"]);
+    // update.title opens the title, not the body, not done (blocked is no status an update sets: dropped instead)
+    let g = fx.write_grant("a", What::Task(n), &["update.title", "status.dropped"]);
     ok(fx.update(&a, &t, |f| f.title = Some("renamed".into())));
     assert!(no(fx.update(&a, &t, |f| f.body = Some("x".into()))).contains("permission"));
     assert!(no(fx.update(&a, &t, |f| f.status = Some("done".into()))).contains("the user closes"));
-    ok(fx.update(&a, &t, |f| f.status = Some("blocked".into())));
+    ok(fx.update(&a, &t, |f| f.status = Some("dropped".into())));
     // another session has nothing
     assert!(no(fx.update(&b, &t, |f| f.title = Some("b".into()))).contains("permission"));
     // revoking takes effect on the next write
@@ -2021,4 +2042,194 @@ fn a_write_in_another_project_needs_a_grant_naming_it() {
     ok(fx.run(&a, note(&tb)));
     no(fx.update(&a, &tb, |f| f.title = Some("x".into())));
     no(fx.run(&a, TaskOp::Claim { id: tb.clone() }));
+}
+
+// ---- adopted tasks (records canonical): ready, and notices on every path ----
+
+impl Fx {
+    /// A task piece of a record file as the records importer makes it (no project, origin `imported`): VIEW marks the
+    /// file adopted (`data.records.mirror`).  Its `n`.
+    fn piece(&mut self, id: &str, status: &str, view: bool, assignee: Option<&str>) -> i64 {
+        let (id, status, assignee) = (
+            id.to_owned(),
+            status.to_owned(),
+            assignee.map(str::to_owned),
+        );
+        self.write(TxMeta::new("hub", Class::System, "records"), move |tx| {
+            Ok(entity::create(
+                tx,
+                EntityNew {
+                    id: id.clone(),
+                    kind: "task".into(),
+                    project: None,
+                    title: Some(id),
+                    status: Some(status),
+                    body: Some("### Task 1: x\n".into()),
+                    priority: None,
+                    assignee,
+                    data: json!({"records": {"mirror": view, "seq": 1}}),
+                    origin: Origin::Imported,
+                    source: Some("records:f".into()),
+                },
+            )?
+            .n)
+        })
+    }
+
+    fn blocks_n(&mut self, src: i64, dst: i64) {
+        self.write(TxMeta::new("hub", Class::System, "records"), move |tx| {
+            urdr::graph::link::add(
+                tx,
+                src,
+                "blocks",
+                dst,
+                None,
+                Origin::Imported,
+                Some("records:f"),
+            )?;
+            Ok(())
+        });
+    }
+
+    fn set_status(&mut self, n: i64, status: &str) {
+        let status = status.to_owned();
+        self.write(TxMeta::new("hub", Class::System, "records"), move |tx| {
+            entity::update(
+                tx,
+                n,
+                None,
+                Changes {
+                    status: Some(Some(status)),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        });
+    }
+
+    fn ready_ids(&self) -> Vec<String> {
+        let scope = crate::scope::for_caller(&self.c, &Caller::user(), now_secs()).unwrap();
+        ready(&self.c, &scope, &[], 50)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect()
+    }
+
+    /// The unread notices to AGENT that say "now ready".
+    fn now_ready_to(&self, agent: &str) -> i64 {
+        self.count(&format!(
+            "select count(*) from message where recipient = '{agent}' and entity is not null \
+             and state in ('queued', 'delivered') and text like '%now ready%'"
+        ))
+    }
+}
+
+/// Pattern D. A task of an adopted file (its records are canonical) is ready when its blocker closes, like a tracker
+/// task; a task of a file that was only imported (not adopted) never is.
+#[test]
+fn an_adopted_task_is_ready_when_its_blocker_is_done() {
+    let mut fx = Fx::new();
+    let blocker = fx.piece("task:rec-f-1", "in-review", true, None);
+    let waiting = fx.piece("task:rec-f-2", "open", true, None);
+    fx.piece("task:rec-g-2", "open", false, None);
+    fx.blocks_n(blocker, waiting);
+    let before = fx.ready_ids();
+    assert!(
+        !before.contains(&"task:rec-f-2".to_owned()),
+        "in review blocks: {before:?}"
+    );
+    fx.set_status(blocker, "done");
+    let ready = fx.ready_ids();
+    assert!(ready.contains(&"task:rec-f-2".to_owned()), "{ready:?}");
+    assert!(!ready.contains(&"task:rec-g-2".to_owned()), "{ready:?}");
+}
+
+/// Pattern D. A status change that closes a blocker, made by any path (here the hub's apply of a view edit, as the
+/// user), tells the waiting task's assignee "now ready" through the one entry point; a change that closes nothing
+/// tells nobody.
+#[test]
+fn a_status_change_that_closes_a_blocker_sends_now_ready() {
+    let mut fx = Fx::new();
+    let blocker = fx.piece("task:rec-f-1", "in-review", true, None);
+    let waiting = fx.piece("task:rec-f-2", "open", true, Some("agent:c"));
+    fx.blocks_n(blocker, waiting);
+    fx.write(
+        TxMeta::new("user", Class::User, "records:view"),
+        move |tx| {
+            notices::on_status_changed(tx, &Caller::user(), blocker, "in-review", "running")?;
+            Ok(())
+        },
+    );
+    assert_eq!(fx.now_ready_to("agent:c"), 0, "running closes nothing");
+    fx.set_status(blocker, "done");
+    fx.write(
+        TxMeta::new("user", Class::User, "records:view"),
+        move |tx| {
+            notices::on_status_changed(tx, &Caller::user(), blocker, "in-review", "done")?;
+            Ok(())
+        },
+    );
+    assert_eq!(fx.now_ready_to("agent:c"), 1);
+}
+
+/// Two adopted plans' tasks, B2 (plan b) and A3 (plan a): the user's wait point "A3 waits for B2 in review"
+/// (`task_write op=link kind=blocks wait=in-review`) keeps A3 from ready until B2 is in review, not until it is done;
+/// the link carries the wait.
+#[test]
+fn a_cross_plan_wait_on_in_review_clears_when_the_blocker_is_in_review() {
+    let mut fx = Fx::new();
+    let b2 = fx.piece("task:rec-b-2", "running", true, None);
+    fx.piece("task:rec-a-3", "open", true, None);
+    ok(fx.run(
+        &Caller::user(),
+        TaskOp::Wait {
+            src: "task:rec-b-2".into(),
+            dst: "task:rec-a-3".into(),
+            wait: Wait::Status("in-review".into()),
+        },
+    ));
+    let data: String =
+        fx.c.query_row(
+            "select data from link where kind = 'blocks' and tx_to = ?1",
+            [SENTINEL],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&data).unwrap(),
+        json!({"wait": "status", "status": "in-review"})
+    );
+    assert!(!fx.ready_ids().contains(&"task:rec-a-3".to_owned()));
+    fx.set_status(b2, "in-review");
+    assert!(
+        fx.ready_ids().contains(&"task:rec-a-3".to_owned()),
+        "in review is what A3 waits for"
+    );
+}
+
+/// A wait for B2's merge to land: B2 done (its status) clears nothing; the merge that carries B2 landing does.
+#[test]
+fn a_landed_wait_does_not_clear_on_status_alone() {
+    let mut fx = Fx::new();
+    let b2 = fx.piece("task:rec-b-2", "in-review", true, None);
+    fx.piece("task:rec-a-3", "open", true, None);
+    ok(fx.run(
+        &Caller::user(),
+        TaskOp::Wait {
+            src: "task:rec-b-2".into(),
+            dst: "task:rec-a-3".into(),
+            wait: Wait::Landed,
+        },
+    ));
+    fx.set_status(b2, "done");
+    assert!(
+        !fx.ready_ids().contains(&"task:rec-a-3".to_owned()),
+        "done is a status, not a landing"
+    );
+    let m = crate::write::merges::tests::queued(&mut fx, "task/b", "b1", &["task:rec-b-2"], &[]);
+    fx.write(TxMeta::new("hub", Class::System, "refs"), |tx| {
+        crate::write::merges::land(tx, &m, "c0ffee", 100.0)
+    });
+    assert!(fx.ready_ids().contains(&"task:rec-a-3".to_owned()));
 }

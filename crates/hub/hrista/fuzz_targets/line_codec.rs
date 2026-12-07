@@ -18,7 +18,10 @@ fuzz_target!(|data: &[u8]| {
         loop {
             match codec.decode(&mut buf) {
                 Ok(Some(line)) => {
-                    let _ = runstav::line::parse_strict(&line);
+                    // a refusal is an answer: only a panic is a failure
+                    if let Err(refusal) = std::hint::black_box(runstav::line::parse_strict(&line)) {
+                        std::hint::black_box(refusal);
+                    }
                 }
                 Ok(None) => break,
                 // an over-long or non-UTF-8 line closes the connection; the codec is done
@@ -26,7 +29,9 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-    if let Ok(Some(line)) = codec.decode_eof(&mut buf) {
-        let _ = runstav::line::parse_strict(&line);
+    if let Ok(Some(line)) = codec.decode_eof(&mut buf)
+        && let Err(refusal) = std::hint::black_box(runstav::line::parse_strict(&line))
+    {
+        std::hint::black_box(refusal);
     }
 });

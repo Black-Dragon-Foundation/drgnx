@@ -1,8 +1,8 @@
 {"scenario": "recording/effects-land-before-the-tool-call-completes", "requires": ["v1", "test-hooks"], "doc": "Pattern B (gates on the edit step and the permission card that follows it). A mock Claude's edit of hello.txt is recorded, then a permission request the user answers. The hub snapshots the worktree when the edit's tool call completes; on replay (worktree back at its base) the replayer writes the recorded change before it sends that tool_call_update, so the replayed edit step has the live snapshot, checked while the replayer still waits for the permission answer (the turn's end is later)."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && echo hello > $ROOT/work/hello.txt && cp -a $ROOT/work $ROOT/base"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))) (drgnx-agents-matrix (:cells ((:action code.edit :column (:role worker) :verdict ask)))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
 {"do": "start", "hub": "live", "env": {"DRGNX_RECORD": "$ROOT/rec", "DRGNX_RECORD_PROVENANCE": "mock"}}
 {"do": "connect", "conn": "c", "hub": "live"}
 {"do": "connect", "conn": "e", "hub": "live"}
@@ -22,7 +22,7 @@
 {"do": "kill", "hub": "live", "signal": "TERM"}
 {"do": "expect_exit", "hub": "live", "code": 0}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "rm -r $ROOT/work && cp -a $ROOT/base $ROOT/work && mv $DATA/work.db $ROOT/live.db && rm -f $DATA/work.db-wal $DATA/work.db-shm"], "expect_code": 0}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "replay", "env": {"DRGNX_REPLAY": "$ROOT/rec"}}
 {"do": "connect", "conn": "r", "hub": "replay"}
 {"do": "connect", "conn": "f", "hub": "replay"}

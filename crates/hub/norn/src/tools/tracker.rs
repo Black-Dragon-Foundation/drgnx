@@ -290,20 +290,17 @@ pub(super) async fn caller_of(
                         .await
                         .ok()
                 } else {
-                    let id = p.id.clone();
+                    // read only: the project the store already has for this repository (by its history, never made)
+                    let p2 = p.clone();
                     coord
                         .db()
-                        .read(move |c| {
-                            Ok(entity::by_id(c, &id)?
-                                .filter(|e| e.retired_tx.is_none())
-                                .map(|e| e.n))
-                        })
+                        .read(move |c| Ok(project::lookup(c, &p2)?))
                         .await
                         .ok()
                         .flatten()
                 };
                 if let Some(n) = n {
-                    saman::lock(coord.projects()).set_registered(&p.id, n);
+                    saman::lock(coord.projects()).set_registered(&p.look.key, n);
                 }
             }
         }
@@ -563,7 +560,7 @@ fn need<T>(v: Option<T>, field: &str, op: &str) -> Result<T, String> {
 struct TaskReadArgs {
     /// get, find, ready or mine
     op: String,
-    /// get: the task's id
+    /// get: the task's id, or a note's
     id: Option<String>,
     /// get: also links, notes and/or history
     include: Option<Vec<String>>,
@@ -573,13 +570,13 @@ struct TaskReadArgs {
     status: Option<String>,
     /// find: only this assignee
     assignee: Option<String>,
-    /// find, ready: only tasks with all of these labels
+    /// find, ready: tasks with all these labels
     labels: Option<Vec<String>>,
     /// ready: at most this many (up to 50)
     limit: Option<i64>,
     /// find, ready, mine: the `next_cursor` of the page before
     cursor: Option<String>,
-    /// find: task (default), plan, spec or decision
+    /// find: task (default), plan, spec, decision, run
     kind: Option<String>,
     /// Full bodies and links
     detail: Option<bool>,
@@ -590,7 +587,7 @@ struct TaskRead;
 impl RichTool for TaskRead {
     type Args = TaskReadArgs;
     const NAME: &'static str = "task_read";
-    const DESCRIPTION: &'static str = "Read tasks in your project (and projects granted to you): get one by id (include links, notes, history), find by words, ready (what you can claim now), mine (yours). Text by others is fenced as untrusted data";
+    const DESCRIPTION: &'static str = "Read tasks in your project (and projects granted to you): get one by id (include links, notes, history) or a note, find by words, ready (what you can claim now), mine (yours). Text by others is fenced as untrusted data";
 
     fn run<'a>(
         &'a self,
@@ -711,10 +708,15 @@ fn get(
 ) -> Result<Result<Answer, String>, CoordError> {
     let look = Look::new(c, caller, now)?;
     let no = || Err(format!("no such task: {id}"));
-    let Some(e) = entity::by_id(c, id)?.filter(|e| e.retired_tx.is_none() && e.kind == "task")
-    else {
+    let Some(e) = entity::by_id(c, id)?.filter(|e| e.retired_tx.is_none()) else {
         return Ok(no());
     };
+    if e.kind == "note" {
+        return note(&look, &e);
+    }
+    if e.kind != "task" {
+        return Ok(no());
+    }
     let Some((mut view, line)) = look.view(&e, detail)? else {
         return Ok(no());
     };
@@ -735,7 +737,9 @@ fn get(
         view["links"] = json!(ls);
         view["hidden"] = json!(hidden);
     }
-    if full && include.iter().any(|i| i == "notes") {
+    // the notes the caller may read, even about a task it sees as a stub (one of no project, the hub's import): each
+    // note is shown by its own scope
+    if include.iter().any(|i| i == "notes") {
         let notes = look.notes(&e)?;
         for n in &notes {
             let body = n["body"].as_object().map(|_| {
@@ -771,6 +775,45 @@ fn get(
     }))
 }
 
+/// The note E, in full, as `get` of its id answers it: `{note: {id, kind, about, body}}`; a note the caller may not
+/// read in full is no such task.
+fn note(look: &Look, e: &Ent) -> Result<Result<Answer, String>, CoordError> {
+    if look.seen(e) != Seen::Full {
+        return Ok(Err(format!("no such task: {}", e.id)));
+    }
+    let about: Vec<String> = {
+        let mut st = look.conn.prepare(&format!(
+            "select e.id from link l join entity e on e.n = l.dst \
+             where l.src = ?1 and l.kind = 'about' and l.tx_to = {SENTINEL} order by l.id"
+        ))?;
+        st.query_map([e.n], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    let body = authored(look.conn, e, "body")?;
+    let text = format!(
+        "note {} ({}) about {}: {}",
+        e.id,
+        e.data
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("progress"),
+        about.join(", "),
+        body.as_ref().map(Authored::render).unwrap_or_default()
+    );
+    let mut links = vec![e.id.clone()];
+    links.extend(about.iter().cloned());
+    Ok(Ok(Answer {
+        text,
+        structured: json!({"note": {
+            "id": e.id,
+            "kind": e.data.get("kind"),
+            "about": about,
+            "body": body.map(|b| json!(b)),
+        }}),
+        links,
+    }))
+}
+
 /// The kind of record `find` looks for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FindKind {
@@ -778,6 +821,7 @@ enum FindKind {
     Plan,
     Spec,
     Decision,
+    Run,
 }
 
 impl FindKind {
@@ -787,8 +831,9 @@ impl FindKind {
             Some("plan") => Ok(FindKind::Plan),
             Some("spec") => Ok(FindKind::Spec),
             Some("decision") => Ok(FindKind::Decision),
+            Some("run") => Ok(FindKind::Run),
             Some(other) => Err(format!(
-                "kind is task, plan, spec or decision, not {other:?}"
+                "kind is task, plan, spec, decision or run, not {other:?}"
             )),
         }
     }
@@ -799,6 +844,7 @@ impl FindKind {
             FindKind::Plan => "plan",
             FindKind::Spec => "spec",
             FindKind::Decision => "decision",
+            FindKind::Run => "run",
         }
     }
 }
@@ -943,6 +989,8 @@ struct TaskWriteArgs {
     kind: Option<String>,
     /// link, unlink: the target
     dst: Option<String>,
+    /// link blocks: wait for a status (in-review, done…) or landed (a merge carrying src)
+    wait: Option<String>,
     /// label: to add
     add: Option<Vec<String>>,
     /// label: to remove
@@ -1022,7 +1070,18 @@ fn task_op(a: TaskWriteArgs) -> Result<TaskOp, String> {
                 need(a.kind.clone(), "kind", op)?,
                 need(a.dst.clone(), "dst", op)?,
             );
-            if op == "link" {
+            if op == "link"
+                && let Some(w) = a.wait.as_deref()
+            {
+                if kind != "blocks" {
+                    return Err(format!("wait goes with kind=blocks, not {kind}"));
+                }
+                let wait = match w {
+                    "landed" => crate::tracker::Wait::Landed,
+                    s => crate::tracker::Wait::Status(s.to_owned()),
+                };
+                TaskOp::Wait { src, dst, wait }
+            } else if op == "link" {
                 TaskOp::Link { src, kind, dst }
             } else {
                 TaskOp::Unlink { src, kind, dst }
@@ -1182,12 +1241,13 @@ async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<A
     meta.req = req;
     let writer = coord.db().graph_writer().ok_or("work.db is not open yet")?;
     let c2 = caller.clone();
+    let closes = coord.closes().clone();
     // a conflict or a lost lease rolls the request back (no empty tx row) and answers from here
     let kept = Arc::new(Mutex::new(None));
     let k2 = kept.clone();
     let written = writer
         .write(meta, move |tx| {
-            let answer = tracker::op_or_roll_back(tx, &c2, op, &k2)?;
+            let answer = tracker::op_or_roll_back(tx, &c2, &closes, op, &k2)?;
             Ok((answer, tx.id()))
         })
         .await;
@@ -1315,25 +1375,29 @@ async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answe
                 // a file or symbol nobody recorded yet: made as a bare entity of the project (the caller has one: a
                 // caller without is refused above), so the note has an end
                 Err(WriteError::Refused(_)) if code => {
-                    let kind = if about.starts_with("file:") {
-                        "file"
-                    } else {
-                        "symbol"
+                    // each kind named as a literal (skuld's `task_births` reads a row's kind)
+                    let symbol = entity::EntityNew {
+                        id: about.clone(),
+                        kind: "symbol".into(),
+                        project: c2.project,
+                        title: Some(about.clone()),
+                        status: None,
+                        body: None,
+                        priority: None,
+                        assignee: None,
+                        data: json!({}),
+                        origin: Origin::Inferred,
+                        source: None,
                     };
                     entity::create(
                         tx,
-                        entity::EntityNew {
-                            id: about.clone(),
-                            kind: kind.into(),
-                            project: c2.project,
-                            title: Some(about.clone()),
-                            status: None,
-                            body: None,
-                            priority: None,
-                            assignee: None,
-                            data: json!({}),
-                            origin: Origin::Inferred,
-                            source: None,
+                        if about.starts_with("file:") {
+                            entity::EntityNew {
+                                kind: "file".into(),
+                                ..symbol
+                            }
+                        } else {
+                            symbol
                         },
                     )?
                 }

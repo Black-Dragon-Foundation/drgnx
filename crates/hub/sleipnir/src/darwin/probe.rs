@@ -84,7 +84,7 @@ pub fn on_ac(batt: &str) -> bool {
 }
 
 /// The features of `brew list --versions`: `gnutls 3.8.4 3.8.5` → `brew:gnutls` (any version: what a project's
-/// `drgnx-runners-mac-tools` asks) and `brew:gnutls@3.8` (the newest version installed, major and minor; none for a
+/// `runners.mac-tools` asks) and `brew:gnutls@3.8` (the newest version installed, major and minor; none for a
 /// name without a dotted version).
 pub fn brew_features(list: &str) -> Vec<String> {
     let mut out: Vec<String> = list

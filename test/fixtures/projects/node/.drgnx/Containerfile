@@ -1,0 +1,4 @@
+# The fixture's toolchain, an `image` artifact (jobs.toml): the pinned public Node image and pnpm, which it lacks (only
+# corepack, which would fetch pnpm at run time). Built by the runner with `build-net` once per change of this file.
+FROM docker.io/library/node:22@sha256:81ad3f93f122008a146891525948c689cfd8e9ff9f8cb8445cc95991d7a0251c
+RUN npm install -g pnpm@9.15.0 && npm cache clean --force

@@ -5,11 +5,26 @@
 //!
 //! - `card list [--open]` reads the cards (`graph/sql`), `card settle CARD CHOICE` answers one (`cards/settle`).
 //! - `message send TO TEXT` and `message reply ID TEXT` write as the user (`messages/send`).
+//! - `task list`, `task ready` and `task show ID` read the tracker (`tasks/find`, `tasks/ready`, `graph/entity`).
 //! - `task status ID STATUS` sets a tracker task's status (`tasks/write update`, at the version just read).
 //! - `plan status PLAN TASK STATUS` sets a plan task's status (`plans/write`), the one way into a task of an imported
 //!   plan file; `done` ticks the task's steps too, so the file and the graph agree.
 //! - `records status [PATH]` lists the record view files and their conflicts, `records conflict ID` shows a conflicted
 //!   record's file text and graph version, `records resolve ID --keep file|graph` keeps one (`records/status|conflict|resolve`).
+//! - `records adopt PATH... [--root ORG] [--dry-run] [--ledgers]` adopts plans, specs and decision records as mirrors
+//!   of their records (`records/adopt`; exit 1 when a file was refused, each problem named; a `*.ledger.md` only with
+//!   `--ledgers`), `records mirrors` lists them with their states (`records/mirrors`), `records claim
+//!   PATH... [--agent ID]` claims the mirrors a shell command is about to change (`records/claim`, the org hook's,
+//!   before the command) and `records release PATH... [--agent ID]` ends the claim after it (`records/release`; with
+//!   no path and `--agent ID`, the agent's session ended: all its claims), and
+//!   `records edited PATH... --tool T [--agent ID] [--note TEXT]` reports files an edit changed with the tool that made
+//!   it (`records/edited`, the edit hook's: `touched` links from the lane that holds them, the note on that lane).
+//! - `queue list` shows the merge queue, `queue add BRANCH HEAD TARGET [--task ID]... [--waits-for MERGE]...`,
+//!   `queue order MERGE POSITION` and `queue refuse MERGE REASON` change it (`queue/list`, `queue/write`).
+//! - `lane list [--plan PLAN]` shows the lanes and `lane brief LANE` one lane's resume brief (`lanes/list`,
+//!   `lanes/brief`).
+//! - `flake list` shows the flake register, `flake own TEST OWNER` and `flake fixed TEST COMMIT` change it
+//!   (`flakes/list`, `flakes/write`).
 //!
 //! A status is any word of the tracker's status set: this side checks only its shape, and the hub names the set when it
 //! refuses one, so a new status needs no change here.
@@ -32,11 +47,36 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr card settle CARD CHOICE [--json]\n\
     \x20      ratatoskr message send TO TEXT [--json]\n\
     \x20      ratatoskr message reply ID TEXT [--json]\n\
+    \x20      ratatoskr task list [--query WORDS] [--status S] [--assignee A] [--label L]... [--project P] [--cursor N] [--json]\n\
+    \x20      ratatoskr task ready [--label L]... [--project P] [--limit N] [--json]\n\
+    \x20      ratatoskr task show ID [--history] [--json]\n\
     \x20      ratatoskr task status ID STATUS [--reason TEXT] [--json]\n\
     \x20      ratatoskr plan status PLAN TASK STATUS [--reason TEXT] [--json]\n\
     \x20      ratatoskr records status [PATH] [--json]\n\
     \x20      ratatoskr records conflict ID [--json]\n\
-    \x20      ratatoskr records resolve ID --keep file|graph [--json]";
+    \x20      ratatoskr records resolve ID --keep file|graph [--json]\n\
+    \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--ledgers] [--json]\n\
+    \x20      ratatoskr records mirrors [--json]\n\
+    \x20      ratatoskr records claim PATH... [--agent ID] [--json]\n\
+    \x20      ratatoskr records release PATH... [--agent ID] [--json]\n\
+    \x20      ratatoskr records release --agent ID [--json]\n\
+    \x20      ratatoskr records edited PATH... --tool edit|write|shell|script|formatter|generator [--agent ID] [--note TEXT] [--json]\n\
+    \x20      ratatoskr queue list [--json]\n\
+    \x20      ratatoskr queue add BRANCH HEAD TARGET [--repo DIR] [--task ID]... [--waits-for MERGE]... [--json]\n\
+    \x20      ratatoskr queue order MERGE POSITION [--json]\n\
+    \x20      ratatoskr queue refuse MERGE REASON [--json]\n\
+    \x20      ratatoskr lane list [--plan PLAN] [--json]\n\
+    \x20      ratatoskr lane brief LANE [--json]\n\
+    \x20      ratatoskr flake list [--json]\n\
+    \x20      ratatoskr flake own TEST OWNER [--json]\n\
+    \x20      ratatoskr flake fixed TEST COMMIT [--json]\n\
+    \x20      ratatoskr flake wontfix TEST REASON [--json]\n\
+    \x20      ratatoskr memory list [--json]\n\
+    \x20      ratatoskr memory candidates [--json]\n\
+    \x20      ratatoskr memory show ID [--json]\n\
+    \x20      ratatoskr memory forget ID REASON [--json]\n\
+    \x20      ratatoskr memory confirm ID [--json]\n\
+    \x20      ratatoskr memory check [--recall FILE] [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DoorCommand {
@@ -60,6 +100,26 @@ pub enum Sub {
     MessageReply {
         id: u64,
         text: String,
+    },
+    /// Tracker tasks by words, status, assignee, labels and project (`tasks/find`), a page.
+    TaskList {
+        query: Option<String>,
+        status: Option<String>,
+        assignee: Option<String>,
+        labels: Vec<String>,
+        project: Option<String>,
+        cursor: Option<u64>,
+    },
+    /// The ready tracker tasks (`tasks/ready`).
+    TaskReady {
+        labels: Vec<String>,
+        project: Option<String>,
+        limit: Option<u64>,
+    },
+    /// One entity with its links and notes (`graph/entity`).
+    TaskShow {
+        id: String,
+        history: bool,
     },
     TaskStatus {
         id: String,
@@ -85,6 +145,105 @@ pub enum Sub {
         id: String,
         keep: String,
     },
+    /// Plans, specs and decision records adopted as views of their records (`records/adopt`).
+    RecordsAdopt {
+        root: String,
+        paths: Vec<String>,
+        dry_run: bool,
+        /// `*.ledger.md` files adopted too (`--ledgers`).
+        ledgers: bool,
+    },
+    /// The mirrors and their states (`records/mirrors`).
+    RecordsMirrors,
+    /// Mirror files a shell command is about to change, claimed (`records/claim`); or, after it ran, released
+    /// (`records/release`).
+    RecordsClaim {
+        paths: Vec<String>,
+        agent: Option<String>,
+        release: bool,
+    },
+    /// Files an edit changed, reported with the tool that made it (`records/edited`, the org's edit hook).
+    RecordsEdited {
+        paths: Vec<String>,
+        tool: String,
+        agent: Option<String>,
+        note: Option<String>,
+    },
+    /// The merge queue (`queue/list`).
+    QueueList,
+    /// A merge at the queue's end (`queue/write add`), in the repository of REPO (`--repo`, else the folder the
+    /// command runs in).
+    QueueAdd {
+        repo: String,
+        branch: String,
+        head: String,
+        target: String,
+        tasks: Vec<String>,
+        waits_for: Vec<String>,
+    },
+    /// A merge moved to POSITION (`queue/write order`).
+    QueueOrder {
+        id: String,
+        position: u64,
+    },
+    /// A merge taken out of the queue (`queue/write refuse`).
+    QueueRefuse {
+        id: String,
+        reason: String,
+    },
+    /// The lanes, of a plan or all (`lanes/list`).
+    LaneList {
+        plan: Option<String>,
+    },
+    /// A lane's resume brief (`lanes/brief`).
+    LaneBrief {
+        lane: String,
+    },
+    /// The flake register (`flakes/list`).
+    FlakeList,
+    /// A flake owned (`flakes/write own`).
+    FlakeOwn {
+        test: String,
+        owner: String,
+    },
+    /// A flake fixed at a commit (`flakes/write fixed`).
+    FlakeFixed {
+        test: String,
+        commit: String,
+    },
+    /// A flake that will not be fixed, with why (`flakes/write wontfix`).
+    FlakeWontfix {
+        test: String,
+        reason: String,
+    },
+    /// The memories, or only the candidates waiting for the user (`memory/read list`).
+    MemoryList {
+        candidates: bool,
+    },
+    /// One memory (`memory/read show`).
+    MemoryShow {
+        id: String,
+    },
+    /// A memory forgotten, or a candidate dropped, with why (`memory/write forget`).
+    MemoryForget {
+        id: String,
+        reason: String,
+    },
+    /// A candidate confirmed (`memory/write confirm`).
+    MemoryConfirm {
+        id: String,
+    },
+    /// The weekly check now, with the recall set at FILE when given (`memory/read check`).
+    MemoryCheck {
+        recall: Option<String>,
+    },
+}
+
+/// P as an absolute path (from the folder the command runs in), with `.` and `..` left to the hub.
+fn absolute(p: &str) -> villa::Result<String> {
+    std::path::absolute(p)
+        .map(|a| a.to_string_lossy().into_owned())
+        .map_err(|e| villa::Error::invalid(format!("{p}: {e}")))
 }
 
 /// A status word, as the registry's `Status` type takes it (lowercase letters and `-`, a letter first, at most 32).
@@ -101,6 +260,29 @@ fn status_word(s: &str) -> villa::Result<String> {
     }
 }
 
+/// The flags of `task list|ready` that take a value.
+const TASK_OPTS: [&str; 7] = [
+    "query", "status", "assignee", "label", "project", "cursor", "limit",
+];
+
+/// The value of the flag NAME given once (the last wins), taken out of OPTS.
+fn take_opt(opts: &mut Vec<(String, String)>, name: &str) -> Option<String> {
+    let all = take_all(opts, name);
+    all.into_iter().next_back()
+}
+
+/// Every value of the flag NAME, in order, taken out of OPTS.
+fn take_all(opts: &mut Vec<(String, String)>, name: &str) -> Vec<String> {
+    let (mine, rest): (Vec<_>, Vec<_>) = opts.drain(..).partition(|(n, _)| n == name);
+    *opts = rest;
+    mine.into_iter().map(|(_, v)| v).collect()
+}
+
+fn whole(v: &str, what: &str) -> villa::Result<u64> {
+    v.parse::<u64>()
+        .map_err(|_| villa::Error::invalid(format!("{what} takes a whole number, not {v:?}")))
+}
+
 /// The arguments after GROUP (`card`, `message`, `task`, `plan` or `records`).
 pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Result<DoorCommand> {
     use lexopt::Arg::{Long, Value as Word};
@@ -111,9 +293,39 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
     let mut words: Vec<String> = Vec::new();
     let mut reason: Option<String> = None;
     let mut keep: Option<String> = None;
+    let mut opts: Vec<(String, String)> = Vec::new();
+    let mut history = false;
+    let (mut dry_run, mut ledgers) = (false, false);
+    let (mut root, mut agent): (Option<String>, Option<String>) = (None, None);
     while let Some(arg) = p.next().map_err(e)? {
         match arg {
             Long("json") => json = true,
+            Long("dry-run") if group == "records" => dry_run = true,
+            Long("ledgers") if group == "records" => ledgers = true,
+            Long("root") if group == "records" => {
+                root = Some(p.value().map_err(e)?.string().map_err(e)?)
+            }
+            Long("agent") if group == "records" => {
+                agent = Some(p.value().map_err(e)?.string().map_err(e)?)
+            }
+            Long(name @ ("tool" | "note")) if group == "records" => {
+                opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
+            }
+            Long(name @ ("task" | "waits-for" | "repo")) if group == "queue" => {
+                opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
+            }
+            Long("recall") if group == "memory" => opts.push((
+                "recall".to_owned(),
+                p.value().map_err(e)?.string().map_err(e)?,
+            )),
+            Long("plan") if group == "lane" => opts.push((
+                "plan".to_owned(),
+                p.value().map_err(e)?.string().map_err(e)?,
+            )),
+            Long(name) if group == "task" && TASK_OPTS.contains(&name) => {
+                opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
+            }
+            Long("history") if group == "task" => history = true,
             Long("open") if group == "card" => open = true,
             Long("reason") if group == "plan" || group == "task" => {
                 reason = Some(p.value().map_err(e)?.string().map_err(e)?)
@@ -144,6 +356,29 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             id: id_num(id, "a message")?,
             text: (*text).into(),
         },
+        ("task", ["list"]) => Sub::TaskList {
+            query: take_opt(&mut opts, "query"),
+            status: take_opt(&mut opts, "status")
+                .map(|s| status_word(&s))
+                .transpose()?,
+            assignee: take_opt(&mut opts, "assignee"),
+            labels: take_all(&mut opts, "label"),
+            project: take_opt(&mut opts, "project"),
+            cursor: take_opt(&mut opts, "cursor")
+                .map(|c| whole(&c, "--cursor"))
+                .transpose()?,
+        },
+        ("task", ["ready"]) => Sub::TaskReady {
+            labels: take_all(&mut opts, "label"),
+            project: take_opt(&mut opts, "project"),
+            limit: take_opt(&mut opts, "limit")
+                .map(|l| whole(&l, "--limit"))
+                .transpose()?,
+        },
+        ("task", ["show", id]) => Sub::TaskShow {
+            id: (*id).into(),
+            history: std::mem::take(&mut history),
+        },
         ("task", ["status", id, status]) => Sub::TaskStatus {
             id: (*id).into(),
             status: status_word(status)?,
@@ -160,6 +395,93 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             path: Some((*path).into()),
         },
         ("records", ["conflict", id]) => Sub::RecordsConflict { id: (*id).into() },
+        ("records", ["adopt", paths @ ..]) if !paths.is_empty() => Sub::RecordsAdopt {
+            root: absolute(root.take().as_deref().unwrap_or("."))?,
+            paths: paths
+                .iter()
+                .map(|p| absolute(p))
+                .collect::<villa::Result<_>>()?,
+            dry_run: std::mem::take(&mut dry_run),
+            ledgers: std::mem::take(&mut ledgers),
+        },
+        ("records", ["mirrors"]) => Sub::RecordsMirrors,
+        // a release with no path is the session's end: the agent's every claim, so it names the agent
+        ("records", ["release"]) => Sub::RecordsClaim {
+            paths: Vec::new(),
+            agent: Some(agent.take().ok_or_else(|| {
+                villa::Error::invalid("records release with no path needs --agent")
+            })?),
+            release: true,
+        },
+        ("records", [word @ ("claim" | "release"), paths @ ..]) if !paths.is_empty() => {
+            Sub::RecordsClaim {
+                paths: paths
+                    .iter()
+                    .map(|p| absolute(p))
+                    .collect::<villa::Result<_>>()?,
+                agent: agent.take(),
+                release: *word == "release",
+            }
+        }
+        ("records", ["edited", paths @ ..]) if !paths.is_empty() => Sub::RecordsEdited {
+            paths: paths
+                .iter()
+                .map(|p| absolute(p))
+                .collect::<villa::Result<_>>()?,
+            tool: take_opt(&mut opts, "tool")
+                .ok_or_else(|| villa::Error::invalid("records edited needs --tool"))?,
+            agent: agent.take(),
+            note: take_opt(&mut opts, "note"),
+        },
+        ("queue", ["list"]) => Sub::QueueList,
+        ("queue", ["add", branch, head, target]) => Sub::QueueAdd {
+            repo: absolute(&take_opt(&mut opts, "repo").unwrap_or_else(|| ".".into()))?,
+            branch: (*branch).into(),
+            head: (*head).into(),
+            target: (*target).into(),
+            tasks: take_all(&mut opts, "task"),
+            waits_for: take_all(&mut opts, "waits-for"),
+        },
+        ("queue", ["order", id, position]) => Sub::QueueOrder {
+            id: (*id).into(),
+            position: whole(position, "a position")?,
+        },
+        ("queue", ["refuse", id, reason]) => Sub::QueueRefuse {
+            id: (*id).into(),
+            reason: (*reason).into(),
+        },
+        ("lane", ["list"]) => Sub::LaneList {
+            plan: take_opt(&mut opts, "plan"),
+        },
+        ("lane", ["brief", lane]) => Sub::LaneBrief {
+            lane: (*lane).into(),
+        },
+        ("flake", ["list"]) => Sub::FlakeList,
+        ("flake", ["own", test, owner]) => Sub::FlakeOwn {
+            test: (*test).into(),
+            owner: (*owner).into(),
+        },
+        ("flake", ["fixed", test, commit]) => Sub::FlakeFixed {
+            test: (*test).into(),
+            commit: (*commit).into(),
+        },
+        ("flake", ["wontfix", test, reason]) => Sub::FlakeWontfix {
+            test: (*test).into(),
+            reason: (*reason).into(),
+        },
+        ("memory", ["list"]) => Sub::MemoryList { candidates: false },
+        ("memory", ["candidates"]) => Sub::MemoryList { candidates: true },
+        ("memory", ["show", id]) => Sub::MemoryShow { id: (*id).into() },
+        ("memory", ["forget", id, reason]) => Sub::MemoryForget {
+            id: (*id).into(),
+            reason: (*reason).into(),
+        },
+        ("memory", ["confirm", id]) => Sub::MemoryConfirm { id: (*id).into() },
+        ("memory", ["check"]) => Sub::MemoryCheck {
+            recall: take_opt(&mut opts, "recall")
+                .map(|f| absolute(&f))
+                .transpose()?,
+        },
         ("records", ["resolve", id]) => match keep.take().as_deref() {
             Some(k @ ("file" | "graph")) => Sub::RecordsResolve {
                 id: (*id).into(),
@@ -179,6 +501,24 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
     };
     if keep.is_some() {
         return Err(villa::Error::invalid("--keep goes with records resolve"));
+    }
+    if dry_run || ledgers || root.is_some() {
+        return Err(villa::Error::invalid(
+            "--dry-run, --ledgers and --root go with records adopt",
+        ));
+    }
+    if agent.is_some() {
+        return Err(villa::Error::invalid(
+            "--agent goes with records claim and records edited",
+        ));
+    }
+    if let Some((name, _)) = opts.first() {
+        return Err(villa::Error::invalid(format!(
+            "--{name} does not go with this command"
+        )));
+    }
+    if history {
+        return Err(villa::Error::invalid("--history goes with task show"));
     }
     if open && !matches!(sub, Sub::CardList { .. }) {
         return Err(villa::Error::invalid("--open goes with card list"));
@@ -257,6 +597,60 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             }
             let a = hub("messages/send", p)?;
             Ok(sent(&a))
+        }
+        Sub::TaskList {
+            query,
+            status,
+            assignee,
+            labels,
+            project,
+            cursor,
+        } => {
+            let mut p = json!({});
+            for (k, v) in [
+                ("query", query),
+                ("status", status),
+                ("assignee", assignee),
+                ("project", project),
+            ] {
+                if let Some(v) = v {
+                    p[k] = json!(v);
+                }
+            }
+            if !labels.is_empty() {
+                p["labels"] = json!(labels);
+            }
+            if let Some(c) = cursor {
+                p["cursor"] = json!(c);
+            }
+            let a = hub("tasks/find", p)?;
+            Ok((task_rows(&a), a, true))
+        }
+        Sub::TaskReady {
+            labels,
+            project,
+            limit,
+        } => {
+            let mut p = json!({});
+            if !labels.is_empty() {
+                p["labels"] = json!(labels);
+            }
+            if let Some(v) = project {
+                p["project"] = json!(v);
+            }
+            if let Some(l) = limit {
+                p["limit"] = json!(l);
+            }
+            let a = hub("tasks/ready", p)?;
+            Ok((task_rows(&a), a, true))
+        }
+        Sub::TaskShow { id, history } => {
+            let mut include = vec!["links", "notes"];
+            if *history {
+                include.push("history");
+            }
+            let a = hub("graph/entity", json!({"id": id, "include": include}))?;
+            Ok((entity_text(id, &a), a, true))
         }
         Sub::TaskStatus { id, status, reason } => {
             let e = hub("graph/entity", json!({"id": id}))?;
@@ -372,6 +766,332 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             );
             Ok((t, a, true))
         }
+        Sub::RecordsAdopt {
+            root,
+            paths,
+            dry_run,
+            ledgers,
+        } => {
+            let mut params = json!({"root": root, "paths": paths, "dry_run": dry_run});
+            if *ledgers {
+                params["ledgers"] = json!(true);
+            }
+            let a = hub("records/adopt", params)?;
+            let mut out = String::new();
+            for f in a["adopted"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    "{}{}  {} pieces\n",
+                    if *dry_run { "would adopt " } else { "adopted " },
+                    f["path"].as_str().unwrap_or("?"),
+                    f["pieces"]
+                ));
+            }
+            let problems: Vec<&Value> = a["problems"].as_array().into_iter().flatten().collect();
+            for p in &problems {
+                out.push_str(&format!(
+                    "{}:{}: {}{}\n",
+                    p["file"].as_str().unwrap_or("?"),
+                    p["line"],
+                    p["task"]
+                        .as_str()
+                        .map(|t| format!("task {t}: "))
+                        .unwrap_or_default(),
+                    p["message"].as_str().unwrap_or("")
+                ));
+            }
+            Ok((out, a.clone(), problems.is_empty()))
+        }
+        Sub::RecordsMirrors => {
+            let a = hub("records/mirrors", json!({}))?;
+            let mut out = String::new();
+            for v in a["mirrors"].as_array().into_iter().flatten() {
+                let state = match v["reason"].as_str() {
+                    Some(r) => format!("{} ({r})", v["state"].as_str().unwrap_or("?")),
+                    None => v["state"].as_str().unwrap_or("?").to_owned(),
+                };
+                out.push_str(&format!(
+                    "{}  {state}  {}\n",
+                    v["path"].as_str().unwrap_or("?"),
+                    v["entity"].as_str().unwrap_or("-")
+                ));
+            }
+            if out.is_empty() {
+                out.push_str("no mirrors\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::RecordsClaim {
+            paths,
+            agent,
+            release,
+        } => {
+            let mut p = json!({"paths": paths});
+            if let Some(a) = agent {
+                p["agent"] = json!(a);
+            }
+            let (method, did) = if *release {
+                ("records/release", "released")
+            } else {
+                ("records/claim", "claimed")
+            };
+            let a = hub(method, p)?;
+            Ok((format!("{did} {} mirrors\n", a["mirrors"]), a, true))
+        }
+        Sub::RecordsEdited {
+            paths,
+            tool,
+            agent,
+            note,
+        } => {
+            let mut p = json!({"paths": paths, "tool": tool});
+            if let Some(a) = agent {
+                p["agent"] = json!(a);
+            }
+            if let Some(n) = note {
+                p["note"] = json!(n);
+            }
+            let a = hub("records/edited", p)?;
+            Ok((format!("reported {} files\n", a["touched"]), a, true))
+        }
+        Sub::QueueList => {
+            let a = hub("queue/list", json!({}))?;
+            let mut out = String::new();
+            for m in a["merges"].as_array().into_iter().flatten() {
+                let word = |k: &str| m[k].as_str().unwrap_or("");
+                let list = |k: &str| {
+                    m[k].as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                };
+                out.push_str(&format!(
+                    "{}  {}  {}  {} → {}  {}",
+                    m["position"],
+                    word("state"),
+                    word("id"),
+                    word("branch"),
+                    word("target"),
+                    word("head")
+                ));
+                for (k, label) in [("tasks", "tasks"), ("waits_for", "waits for")] {
+                    let l = list(k);
+                    if !l.is_empty() {
+                        out.push_str(&format!("  {label} {l}"));
+                    }
+                }
+                if let Some(r) = m["reason"].as_str() {
+                    out.push_str(&format!("  ({r})"));
+                }
+                out.push('\n');
+            }
+            if out.is_empty() {
+                out.push_str("the merge queue is empty\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::QueueAdd {
+            repo,
+            branch,
+            head,
+            target,
+            tasks,
+            waits_for,
+        } => {
+            let a = hub(
+                "queue/write",
+                json!({"op": "add", "repo": repo, "branch": branch, "head": head, "target": target,
+                       "tasks": tasks, "waits_for": waits_for}),
+            )?;
+            let t = format!(
+                "queued {} ({branch} into {target})\n",
+                a["id"].as_str().unwrap_or("?")
+            );
+            Ok((t, a, true))
+        }
+        Sub::QueueOrder { id, position } => {
+            let a = hub(
+                "queue/write",
+                json!({"op": "order", "id": id, "position": position}),
+            )?;
+            Ok((format!("{id}: position {position}\n"), a, true))
+        }
+        Sub::QueueRefuse { id, reason } => {
+            let a = hub(
+                "queue/write",
+                json!({"op": "refuse", "id": id, "reason": reason}),
+            )?;
+            Ok((format!("{id}: refused ({reason})\n"), a, true))
+        }
+        Sub::LaneList { plan } => {
+            let a = hub(
+                "lanes/list",
+                plan.as_ref()
+                    .map_or_else(|| json!({}), |p| json!({"plan": p})),
+            )?;
+            let mut out = String::new();
+            for l in a["lanes"].as_array().into_iter().flatten() {
+                let word = |k: &str| l[k].as_str().unwrap_or("");
+                out.push_str(&format!(
+                    "{}  {}  {}  {}  {}  {}",
+                    word("id"),
+                    word("name"),
+                    word("state"),
+                    word("branch"),
+                    word("worktree"),
+                    l["head"].as_str().unwrap_or("-")
+                ));
+                if let Some(n) = l["uncommitted"].as_u64().filter(|n| *n > 0) {
+                    out.push_str(&format!("  +{n} uncommitted"));
+                }
+                if let Some(s) = l["next_step"].as_str() {
+                    out.push_str(&format!("  next: {s}"));
+                }
+                out.push('\n');
+            }
+            if out.is_empty() {
+                out.push_str("no lanes\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::LaneBrief { lane } => {
+            let a = hub("lanes/brief", json!({"lane": lane}))?;
+            let mut t = a["brief"].as_str().unwrap_or("").to_owned();
+            if !t.ends_with('\n') {
+                t.push('\n');
+            }
+            Ok((t, a, true))
+        }
+        Sub::FlakeList => {
+            let a = hub("flakes/list", json!({}))?;
+            let mut out = String::new();
+            for f in a["flakes"].as_array().into_iter().flatten() {
+                let word = |k: &str| f[k].as_str().unwrap_or("");
+                out.push_str(&format!(
+                    "{}  {}  {}x  {}  last {}",
+                    word("state"),
+                    word("test"),
+                    f["count"],
+                    f["owner"].as_str().unwrap_or("no owner"),
+                    word("last_run")
+                ));
+                if let Some(c) = f["commit"].as_str() {
+                    out.push_str(&format!("  fixed at {c}, {} green", f["greens"]));
+                }
+                if let Some(r) = f["reason"].as_str() {
+                    out.push_str(&format!("  won't fix: {r}"));
+                }
+                out.push('\n');
+            }
+            if out.is_empty() {
+                out.push_str("no flakes\n");
+            }
+            Ok((out, a, true))
+        }
+        Sub::FlakeOwn { test, owner } => {
+            let a = hub(
+                "flakes/write",
+                json!({"op": "own", "test": test, "owner": owner}),
+            )?;
+            Ok((format!("{test}: owned by {owner}\n"), a, true))
+        }
+        Sub::FlakeFixed { test, commit } => {
+            let a = hub(
+                "flakes/write",
+                json!({"op": "fixed", "test": test, "commit": commit}),
+            )?;
+            Ok((format!("{test}: fixed at {commit}\n"), a, true))
+        }
+        Sub::FlakeWontfix { test, reason } => {
+            let a = hub(
+                "flakes/write",
+                json!({"op": "wontfix", "test": test, "reason": reason}),
+            )?;
+            Ok((format!("{test}: won't fix ({reason})\n"), a, true))
+        }
+        Sub::MemoryList { candidates } => {
+            let a = hub(
+                "memory/read",
+                json!({"op": "list", "candidates": candidates}),
+            )?;
+            let mut out = String::new();
+            for m in a["rows"].as_array().into_iter().flatten() {
+                let word = |k: &str| m[k].as_str().unwrap_or("");
+                out.push_str(&format!(
+                    "{}  {}  {}  {}  {}\n",
+                    m["state"].as_str().unwrap_or(word("status")),
+                    word("authority"),
+                    word("id"),
+                    word("name"),
+                    word("description")
+                ));
+            }
+            if out.is_empty() {
+                out.push_str(if *candidates {
+                    "no candidates waiting\n"
+                } else {
+                    "no memories\n"
+                });
+            }
+            Ok((out, a, true))
+        }
+        Sub::MemoryShow { id } => {
+            let a = hub("memory/read", json!({"op": "show", "id": id}))?;
+            let row = a["rows"].get(0).cloned().unwrap_or(Value::Null);
+            let mut text = format!(
+                "{}\nstate: {}\nauthority: {}\n\n{}\n",
+                row["name"].as_str().unwrap_or(id),
+                row["state"].as_str().unwrap_or("?"),
+                row["authority"].as_str().unwrap_or("?"),
+                row["body"].as_str().unwrap_or("")
+            );
+            if let Some(w) = row["why"].as_str() {
+                text.push_str(&format!("\nWhy: {w}\n"));
+            }
+            Ok((text, a, true))
+        }
+        Sub::MemoryForget { id, reason } => {
+            let a = hub(
+                "memory/write",
+                json!({"op": "forget", "id": id, "reason": reason}),
+            )?;
+            Ok((
+                format!("{id}: {}\n", a["state"].as_str().unwrap_or("forgotten")),
+                a,
+                true,
+            ))
+        }
+        Sub::MemoryConfirm { id } => {
+            let a = hub("memory/write", json!({"op": "confirm", "id": id}))?;
+            Ok((
+                format!("{id}: {}\n", a["state"].as_str().unwrap_or("active")),
+                a,
+                true,
+            ))
+        }
+        Sub::MemoryCheck { recall } => {
+            let mut p = json!({"op": "check"});
+            if let Some(f) = recall {
+                p["recall"] = json!(f);
+            }
+            let a = hub("memory/read", p)?;
+            let mut out = String::new();
+            for r in a["rows"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    "{}: {}\n",
+                    r["id"].as_str().unwrap_or("?"),
+                    r["finding"].as_str().unwrap_or("")
+                ));
+            }
+            if out.is_empty() {
+                out.push_str("nothing is stale\n");
+            }
+            if let Some(r) = a["recall_at_5"].as_f64() {
+                out.push_str(&format!("recall@5: {r:.2}\n"));
+            }
+            Ok((out, a, true))
+        }
     }
 }
 
@@ -387,6 +1107,61 @@ fn sent(a: &Value) -> (String, Value, bool) {
         );
         (t, a.clone(), true)
     }
+}
+
+/// A page of tasks as lines `ID  STATUS  TITLE  @ASSIGNEE`, and where the next page starts.
+fn task_rows(a: &Value) -> String {
+    let mut out = String::new();
+    for t in a["tasks"].as_array().into_iter().flatten() {
+        let word = |k: &str| t[k].as_str().unwrap_or("");
+        out.push_str(&format!(
+            "{}  {}  {}",
+            word("id"),
+            word("status"),
+            word("title")
+        ));
+        if let Some(who) = t["assignee"].as_str() {
+            out.push_str(&format!("  @{who}"));
+        }
+        out.push('\n');
+    }
+    if out.is_empty() {
+        out.push_str("no tasks\n");
+    }
+    if let Some(c) = a["cursor"].as_u64() {
+        out.push_str(&format!("more: --cursor {c}\n"));
+    }
+    out
+}
+
+/// One entity as text: its header, body, links, notes and history, each of the last three one JSON line an item.
+fn entity_text(id: &str, a: &Value) -> String {
+    let e = &a["entity"];
+    let word = |k: &str| e[k].as_str().unwrap_or("");
+    let mut out = format!(
+        "{}  {}  {}  {}\n",
+        e["id"].as_str().unwrap_or(id),
+        word("kind"),
+        word("status"),
+        word("title")
+    );
+    out.push_str(&format!(
+        "project {}  ver {}\n",
+        word("project"),
+        e["ver"].as_i64().unwrap_or(0)
+    ));
+    if let Some(b) = e["body"].as_str().filter(|b| !b.is_empty()) {
+        out.push_str(&format!("{b}\n"));
+    }
+    for name in ["links", "notes", "history"] {
+        if let Some(items) = a[name].as_array().filter(|i| !i.is_empty()) {
+            out.push_str(&format!("{name}:\n"));
+            for i in items {
+                out.push_str(&format!("  {i}\n"));
+            }
+        }
+    }
+    out
 }
 
 fn task_answer(id: &str, status: &str, a: Value) -> (String, Value, bool) {
@@ -411,7 +1186,7 @@ pub fn run(env: &Env, cmd: DoorCommand) -> i32 {
     let mut client = match Client::user(env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr: {e}"));
+            annall::err_line(&format!("ratatoskr: {e}"));
             return 1;
         }
     };
@@ -419,14 +1194,14 @@ pub fn run(env: &Env, cmd: DoorCommand) -> i32 {
     match execute(&cmd.sub, &mut call) {
         Ok((text, answer, ok)) => {
             if cmd.json {
-                crate::soft::out_line(&answer.to_string());
+                annall::out_line(&answer.to_string());
             } else {
-                crate::soft::out_text(&text);
+                annall::out_text(&text);
             }
             i32::from(!ok)
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr: {e}"));
+            annall::err_line(&format!("ratatoskr: {e}"));
             1
         }
     }
@@ -459,6 +1234,208 @@ mod tests {
             execute(sub, &mut hub)
         };
         (r, seen)
+    }
+
+    #[test]
+    fn queue_commands_call_the_hubs_methods() {
+        let c = p(
+            "queue",
+            &[
+                "add",
+                "task/a",
+                "abc",
+                "rel/0.1.0",
+                "--task",
+                "task:x",
+                "--waits-for",
+                "merge:1",
+                "--repo",
+                "/w/repo",
+            ],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"id": "merge:2"}))]);
+        assert_eq!(
+            seen,
+            [(
+                "queue/write".into(),
+                json!({"op": "add", "repo": "/w/repo", "branch": "task/a", "head": "abc", "target": "rel/0.1.0",
+                       "tasks": ["task:x"], "waits_for": ["merge:1"]})
+            )]
+        );
+        assert!(r.unwrap().0.contains("queued merge:2"));
+        let c = p("queue", &["list"]).unwrap();
+        let row = json!({"id": "merge:2", "branch": "task/a", "head": "abc", "target": "rel/0.1.0",
+                         "state": "queued", "position": 1, "tasks": ["task:x"], "waits_for": []});
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"merges": [row]}))]);
+        assert_eq!(seen, [("queue/list".into(), json!({}))]);
+        let text = r.unwrap().0;
+        assert!(
+            text.contains("1  queued  merge:2  task/a → rel/0.1.0  abc  tasks task:x"),
+            "{text}"
+        );
+        let c = p("queue", &["order", "merge:2", "1"]).unwrap();
+        let (_, seen) = run_fake(&c.sub, vec![Ok(json!({"id": "merge:2"}))]);
+        assert_eq!(
+            seen[0].1,
+            json!({"op": "order", "id": "merge:2", "position": 1})
+        );
+        let c = p("queue", &["refuse", "merge:2", "conflicts"]).unwrap();
+        let (_, seen) = run_fake(&c.sub, vec![Ok(json!({"id": "merge:2"}))]);
+        assert_eq!(
+            seen[0].1,
+            json!({"op": "refuse", "id": "merge:2", "reason": "conflicts"})
+        );
+        assert!(p("queue", &["order", "merge:2", "first"]).is_err());
+        assert!(p("records", &["views", "--task", "x"]).is_err());
+    }
+
+    #[test]
+    fn records_adopt_ledgers_asks_the_hub_for_ledgers() {
+        let c = p(
+            "records",
+            &[
+                "adopt",
+                "/o/docs/plans/a.ledger.md",
+                "--root",
+                "/o",
+                "--ledgers",
+            ],
+        )
+        .unwrap();
+        let (_, seen) = run_fake(
+            &c.sub,
+            vec![Ok(json!({"dry_run": false, "adopted": [], "problems": []}))],
+        );
+        assert_eq!(
+            seen[0].1,
+            json!({"root": "/o", "paths": ["/o/docs/plans/a.ledger.md"], "dry_run": false, "ledgers": true})
+        );
+        assert!(p("records", &["views", "--ledgers"]).is_err());
+    }
+
+    #[test]
+    fn records_adopt_mirrors_claim_and_release_call_the_hubs_methods() {
+        let c = p(
+            "records",
+            &["adopt", "/o/docs/plans/a.md", "--root", "/o", "--dry-run"],
+        )
+        .unwrap();
+        let problem =
+            json!({"file": "/o/docs/plans/a.md", "task": "3", "line": 9, "message": "wibble"});
+        let (r, seen) = run_fake(
+            &c.sub,
+            vec![Ok(
+                json!({"dry_run": true, "adopted": [], "problems": [problem]}),
+            )],
+        );
+        assert_eq!(
+            seen,
+            [(
+                "records/adopt".into(),
+                json!({"root": "/o", "paths": ["/o/docs/plans/a.md"], "dry_run": true})
+            )]
+        );
+        let (text, _, ok) = r.unwrap();
+        // a refused file exits non-zero and is named with its task, line and word
+        assert!(!ok);
+        assert!(
+            text.contains("/o/docs/plans/a.md:9: task 3: wibble"),
+            "{text}"
+        );
+        let c = p(
+            "records",
+            &["claim", "/o/docs/plans/a.md", "--agent", "ext:claude:1"],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"mirrors": 1}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/claim".into(),
+                json!({"paths": ["/o/docs/plans/a.md"], "agent": "ext:claude:1"})
+            )]
+        );
+        assert!(r.unwrap().2);
+        // the release after the command names the same agent
+        let c = p(
+            "records",
+            &["release", "/o/docs/plans/a.md", "--agent", "ext:claude:1"],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"mirrors": 1}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/release".into(),
+                json!({"paths": ["/o/docs/plans/a.md"], "agent": "ext:claude:1"})
+            )]
+        );
+        assert!(r.unwrap().0.contains("released 1 mirrors"));
+        // the session's end: no path, every claim of the agent; it must name the agent
+        let c = p("records", &["release", "--agent", "ext:claude:1"]).unwrap();
+        let (_, seen) = run_fake(&c.sub, vec![Ok(json!({"mirrors": 2}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/release".into(),
+                json!({"paths": [], "agent": "ext:claude:1"})
+            )]
+        );
+        assert!(p("records", &["release"]).is_err());
+        assert_eq!(p("records", &["mirrors"]).unwrap().sub, Sub::RecordsMirrors);
+        let (r, seen) = run_fake(
+            &Sub::RecordsMirrors,
+            vec![Ok(json!({"mirrors": [
+                {"path": "/o/docs/plans/a.md", "entity": "plan:rec-a", "state": "held", "reason": "agent-wrote"},
+                {"path": "/o/docs/plans/b.md", "entity": "plan:rec-b", "state": "clean"}]}))],
+        );
+        assert_eq!(seen, [("records/mirrors".into(), json!({}))]);
+        let text = r.unwrap().0;
+        assert!(
+            text.contains("/o/docs/plans/a.md  held (agent-wrote)  plan:rec-a"),
+            "{text}"
+        );
+        assert!(
+            text.contains("/o/docs/plans/b.md  clean  plan:rec-b"),
+            "{text}"
+        );
+        assert!(p("records", &["status", "--dry-run"]).is_err());
+        assert!(p("records", &["adopt"]).is_err());
+    }
+
+    /// [work tracking §5.7] `records edited` reports the files and the tool (with the agent and a rule note when
+    /// given) through `records/edited`; it needs a tool and a file, and `--tool`/`--note` go with it alone.
+    #[test]
+    fn records_edited_reports_the_tool_and_the_note() {
+        let c = p(
+            "records",
+            &[
+                "edited",
+                "/o/src/a.rs",
+                "--tool",
+                "script",
+                "--agent",
+                "claude:s1",
+                "--note",
+                "edit source with the Edit tool",
+            ],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(&c.sub, vec![Ok(json!({"touched": 1}))]);
+        assert_eq!(
+            seen,
+            [(
+                "records/edited".into(),
+                json!({"paths": ["/o/src/a.rs"], "tool": "script", "agent": "claude:s1",
+                       "note": "edit source with the Edit tool"})
+            )]
+        );
+        assert!(r.unwrap().2);
+        assert!(p("records", &["edited", "/o/a.rs"]).is_err());
+        assert!(p("records", &["edited", "--tool", "edit"]).is_err());
+        assert!(p("records", &["views", "--tool", "edit"]).is_err());
+        assert!(p("records", &["views", "--note", "x"]).is_err());
     }
 
     #[test]
@@ -727,6 +1704,106 @@ mod tests {
                 json!({"op": "note", "id": "task:aa-1", "note": "x"})
             )
         );
+    }
+
+    #[test]
+    fn task_readers_call_the_hubs_methods() {
+        // list: only what was asked goes to tasks/find
+        let l = p(
+            "task",
+            &[
+                "list", "--query", "doors", "--status", "open", "--label", "a", "--label", "b",
+                "--cursor", "50",
+            ],
+        )
+        .unwrap();
+        let page = json!({"tasks": [
+            {"id": "task:aa-1", "title": "first", "status": "open", "assignee": "agent:s-1"},
+            {"id": "task:aa-2", "title": "second", "status": "open", "assignee": null}],
+            "cursor": 100});
+        let (r, seen) = run_fake(&l.sub, vec![Ok(page)]);
+        assert_eq!(
+            seen,
+            [(
+                "tasks/find".into(),
+                json!({"query": "doors", "status": "open", "labels": ["a", "b"], "cursor": 50})
+            )]
+        );
+        let (t, _, ok) = r.unwrap();
+        assert_eq!(
+            t,
+            "task:aa-1  open  first  @agent:s-1\ntask:aa-2  open  second\nmore: --cursor 100\n"
+        );
+        assert!(ok);
+        let bare = p("task", &["list"]).unwrap();
+        let (r, seen) = run_fake(&bare.sub, vec![Ok(json!({"tasks": []}))]);
+        assert_eq!(seen, [("tasks/find".into(), json!({}))]);
+        assert_eq!(r.unwrap().0, "no tasks\n");
+        // ready
+        let rd = p(
+            "task",
+            &["ready", "--label", "x", "--project", "proj", "--limit", "5"],
+        )
+        .unwrap();
+        let (r, seen) = run_fake(
+            &rd.sub,
+            vec![Ok(
+                json!({"tasks": [{"id": "task:aa-3", "title": "go", "status": "open"}]}),
+            )],
+        );
+        assert_eq!(
+            seen,
+            [(
+                "tasks/ready".into(),
+                json!({"labels": ["x"], "project": "proj", "limit": 5})
+            )]
+        );
+        assert_eq!(r.unwrap().0, "task:aa-3  open  go\n");
+        // show: the entity with its links and notes; --history asks for the versions too
+        let s = p("task", &["show", "task:aa-1"]).unwrap();
+        let ent = json!({"entity": {"id": "task:aa-1", "kind": "task", "status": "open", "title": "first",
+            "project": "proj", "ver": 3, "body": "do it"},
+            "by": {}, "links": [{"kind": "blocks", "src": "task:aa-1", "dst": "task:aa-2"}],
+            "notes": [{"text": "hello"}]});
+        let (r, seen) = run_fake(&s.sub, vec![Ok(ent.clone())]);
+        assert_eq!(
+            seen,
+            [(
+                "graph/entity".into(),
+                json!({"id": "task:aa-1", "include": ["links", "notes"]})
+            )]
+        );
+        let (t, _, ok) = r.unwrap();
+        assert!(ok);
+        for want in [
+            "task:aa-1  task  open  first\n",
+            "project proj  ver 3\n",
+            "do it\n",
+            "links:\n  {\"kind\":\"blocks\",\"src\":\"task:aa-1\",\"dst\":\"task:aa-2\"}\n",
+            "notes:\n  {\"text\":\"hello\"}\n",
+        ] {
+            assert!(t.contains(want), "{want:?} in {t:?}");
+        }
+        let h = p("task", &["show", "task:aa-1", "--history"]).unwrap();
+        let (_, seen) = run_fake(&h.sub, vec![Ok(ent)]);
+        assert_eq!(seen[0].1["include"], json!(["links", "notes", "history"]));
+    }
+
+    #[test]
+    fn task_reader_flags_go_with_their_commands() {
+        for (g, bad) in [
+            ("task", &["list", "--cursor", "x"][..]),
+            ("task", &["list", "--limit", "5"]),
+            ("task", &["ready", "--query", "x"]),
+            ("task", &["ready", "--limit", "-1"]),
+            ("task", &["list", "--history"]),
+            ("task", &["show"]),
+            ("task", &["show", "a", "b"]),
+            ("task", &["status", "t", "done", "--label", "x"]),
+            ("card", &["list", "--query", "x"]),
+        ] {
+            assert!(p(g, bad).is_err(), "{g} {bad:?} should not parse");
+        }
     }
 
     #[test]

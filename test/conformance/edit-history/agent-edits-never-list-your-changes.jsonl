@@ -1,8 +1,8 @@
 {"scenario": "edit-history/agent-edits-never-list-your-changes", "requires": ["v1", "test-hooks"], "doc": "S1-2 (UX audit 2026-11-16): an agent works in your checkout, which holds an uncommitted line of yours at the end of a.txt and an untracked NOTES.txt. Before the agent writes anything, work/files lists nothing; after it appends a line to a.txt, work/files lists a.txt alone with one line added, and work/hunks shows the agent's line added and yours only as context, so a Reject can never take your line back. Pattern B: work/files is polled until it settles."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && git init -q -b main && printf 'one\\ntwo\\n' > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && printf 'mine\\n' >> a.txt && echo new > NOTES.txt"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

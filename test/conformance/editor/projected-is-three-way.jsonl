@@ -1,9 +1,9 @@
 {"scenario": "editor/projected-is-three-way", "requires": ["v1", "test-hooks"], "doc": "An agent in another worktree of the user's repository appears on the user's checkout, mapped three-way: base (the worktree's base) to agent gives its lines, base to user maps them onto the user's text, which has two lines of the user's own at the top. The agent's appended line shows on the user's last line (14), not on its own line 12, the user's lines are in no agent's gutter, the agent is marked projected with its worktree's name, and the frame is approximate (the user's text was read from disk). Pattern B: the session's base snapshot is polled through work/files before the watch; the projected frame is awaited after the edit."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q -b main && seq -f 'l%g' 1 12 > a.txt && git add a.txt && git -c user.email=t@example.invalid -c user.name=t commit -qm base && git worktree add -q -b agent $ROOT/wt"], "expect_code": 0}
 {"do": "write_file", "path": "$ROOT/repo/a.txt", "text": "u1\nu2\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-claude\" :provider claude :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}

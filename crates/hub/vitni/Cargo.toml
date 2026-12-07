@@ -1,0 +1,31 @@
+[package]
+name = "vitni"
+description = "Vitni, the hub's witness: its log (JSON lines, stderr), `runtime.db` (its schema and opener), the key-value calls on it and the writer of work.db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }  # what may change an answer, followed on the bus (`Signals::follow_answers`)
+eitri = { path = "../eitri", version = "0.1.0" }
+norn = { path = "../norn", version = "0.1.0" }  # work.db's store, which the writer (coord) writes through
+runstav = { path = "../runstav", version = "0.1.0" }  # the caller's class and a method's error (coord)
+mimir = { path = "../mimir", version = "0.1.0" }  # BoxFuture (coord::RecordsTool)
+tokio.workspace = true  # what a write wakes (coord::Signals)
+villa.workspace = true
+annall.workspace = true
+saman.workspace = true
+tracing.workspace = true
+inventory.workspace = true  # runtime.db's `Schema` in urdr's registry
+
+[dev-dependencies]
+tempfile.workspace = true
+skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
+
+[lints]
+workspace = true

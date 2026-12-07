@@ -3,7 +3,7 @@
 //! old copy where it was.
 
 use crate::{Error, History, Result};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -19,32 +19,33 @@ fn copy_via(conn: &Connection, dest: &Path) -> Result<u64> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = tmp_of(dest);
-    let _ = std::fs::remove_file(&tmp);
+    // a copy an earlier crash left half made; not there is the usual case
+    annall::done(std::fs::remove_file(&tmp), "remove a stale backup copy");
     let done = (|| -> Result<u64> {
         let to = tmp
             .to_str()
             .ok_or_else(|| Error::Refused("the backup path is not UTF-8".into()))?;
         conn.execute("vacuum into ?1", [to])?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        let check: String = Connection::open_with_flags(&tmp, OpenFlags::SQLITE_OPEN_READ_ONLY)?
-            .query_row("pragma integrity_check", [], |r| r.get(0))?;
+        let check: String =
+            urdr::open_readonly(&tmp)?.query_row("pragma integrity_check", [], |r| r.get(0))?;
         if check != "ok" {
             return Err(Error::Refused(format!(
                 "the copy failed its check: {check}"
             )));
         }
-        std::fs::rename(&tmp, dest)?;
+        eitri::rename_file(&tmp, dest).map_err(std::io::Error::from)?;
         Ok(std::fs::metadata(dest)?.len())
     })();
     if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        annall::done(std::fs::remove_file(&tmp), "remove a failed backup copy");
     }
     done
 }
 
 /// A checked copy of the `history.db` file SRC (nobody need have it open) as DEST.
 pub fn vacuum_file(src: &Path, dest: &Path) -> Result<u64> {
-    let conn = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let conn = urdr::open_readonly(src)?;
     copy_via(&conn, dest)
 }
 

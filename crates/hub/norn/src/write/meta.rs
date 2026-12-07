@@ -27,6 +27,22 @@ pub(crate) fn put_text(tx: &mut WTx<'_>, key: &str, value: &str) -> Result<(), C
     Ok(())
 }
 
+/// `kv[key] = value`, the guard already satisfied by the caller (a transaction whose class the key admits).
+pub fn upsert(tx: &WTx<'_>, key: &str, value: &str) -> Result<(), urdr::SqliteError> {
+    tx.sql().execute(
+        "insert into kv (key, value) values (?1, ?2) \
+         on conflict (key) do update set value = excluded.value",
+        (key, value),
+    )?;
+    Ok(())
+}
+
+/// `kv[key]` removed, the guard already satisfied by the caller.
+pub fn delete(tx: &WTx<'_>, key: &str) -> Result<(), urdr::SqliteError> {
+    tx.sql().execute("delete from kv where key = ?1", [key])?;
+    Ok(())
+}
+
 /// The text of `kv[key]`, or `None`.
 pub(crate) fn get_text(conn: &Tx, key: &str) -> Result<Option<String>, CoordError> {
     match conn.query_row("select value from kv where key = ?1", [key], |r| r.get(0)) {
@@ -104,13 +120,13 @@ mod tests {
 
     #[test]
     fn the_key_guard_is_asked() {
-        // an agent may not write a `setting:` key (Task 10's rule), the hub's own keys pass
+        // an agent may not write a `privacy:` key (the user's), the hub's own keys pass
         let mut c = db7();
         let mut guard = urdr::graph::guard::Guard::default();
         crate::grants::register(&mut guard);
         let meta = urdr::graph::TxMeta::new("agent:s", urdr::graph::Class::Agent, "mcp:x");
         let mut tx = urdr::graph::Tx::for_test(&mut c, meta, std::sync::Arc::new(guard));
-        assert!(put_text(&mut tx, "setting:only-user-closes", "1").is_err());
+        assert!(put_text(&mut tx, "privacy:deny", "1").is_err());
         put_text(&mut tx, "log-version", "3").unwrap();
     }
 }

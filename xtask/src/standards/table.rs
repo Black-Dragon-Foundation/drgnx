@@ -3,11 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use stofn::proc::Command;
 
 use serde::Deserialize;
 
 use super::Finding;
+use super::schema;
+use super::stores::{self, RawGraph, Store};
 
 /// The rule ids the scanner implements (`scan.rs`).
 pub const SCAN_RULES: &[&str] = &[
@@ -15,6 +17,8 @@ pub const SCAN_RULES: &[&str] = &[
     "no-let-underscore-result",
     "no-print",
     "no-env-home",
+    "no-subscriber-init",
+    "no-calendar-math",
     "no-blocking-recv-on-ui",
     "secret-has-redact",
     "no-hand-luau-binding",
@@ -25,6 +29,18 @@ pub const SCAN_RULES: &[&str] = &[
     "no-ui-observer",
     "no-dependency-list-api",
     "prim-outside-owner",
+    // the state rules (`state.rs`, data-flow design §5): enforced on a crate marked `state`
+    "no-global-state",
+    "no-poll",
+    "no-ttl",
+    "no-blocking-in-async",
+    "sync-transition",
+    "publish-in-transition",
+    "one-writer",
+    "one-door",
+    "raw-graph-write",
+    "no-sqlite-open",
+    "no-content-length-framing",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -36,6 +52,11 @@ pub struct Table {
     pub standard: Vec<Standard>,
     #[serde(default)]
     pub layer: Vec<Layer>,
+    /// The store map (`stores.rs`).
+    #[serde(default)]
+    pub store: Vec<Store>,
+    #[serde(default)]
+    pub raw_graph: RawGraph,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -45,6 +66,10 @@ pub struct Mark {
     pub clean: bool,
     #[serde(default)]
     pub ui: bool,
+    /// The crate has no finding of the state rules (`one-writer`, `no-global-state`, …): they are enforced on it. A
+    /// crate not marked yet has them listed, with a count, and its plan's batch fixes them.
+    #[serde(default)]
+    pub state: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,6 +97,9 @@ pub struct Layer {
     #[serde(rename = "crate")]
     pub krate: String,
     pub may_not_depend: Vec<String>,
+    /// Dev-dependencies of the crate itself count too (a test back-edge); those of its dependencies never do.
+    #[serde(default)]
+    pub dev: bool,
 }
 
 impl Standard {
@@ -82,11 +110,11 @@ impl Standard {
 }
 
 impl Table {
-    pub fn load(root: &Path) -> Result<Table, String> {
+    pub fn load(root: &Path) -> villa::Result<Table> {
         let path = root.join("standards.toml");
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        toml::from_str(&text).map_err(|e| format!("standards.toml: {e}"))
+        let text = eitri::fs::read_to_string(&path)
+            .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))?;
+        toml::from_str(&text).map_err(|e| villa::Error::invalid(format!("standards.toml: {e}")))
     }
 
     pub fn is_clean(&self, krate: &str) -> bool {
@@ -95,6 +123,11 @@ impl Table {
 
     pub fn is_ui(&self, krate: &str) -> bool {
         self.crates.get(krate).is_some_and(|m| m.ui)
+    }
+
+    /// Whether the state rules are enforced on KRATE.
+    pub fn is_state(&self, krate: &str) -> bool {
+        self.crates.get(krate).is_some_and(|m| m.state)
     }
 
     /// Every clippy lint the table denies: the rows' `lints`, and the disallowed-* lints when any row feeds them.
@@ -134,6 +167,8 @@ pub struct Member {
     pub dir: PathBuf,
     /// Its normal and build dependencies, by package name.
     pub deps: Vec<String>,
+    /// Its dev-dependencies, by package name.
+    pub dev_deps: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -155,7 +190,7 @@ struct Dep {
 }
 
 /// The workspace's members (`cargo metadata --no-deps`: no resolution, no network, no lock written).
-pub fn members(root: &Path) -> Result<Vec<Member>, String> {
+pub fn members(root: &Path) -> villa::Result<Vec<Member>> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
         .args([
@@ -168,15 +203,15 @@ pub fn members(root: &Path) -> Result<Vec<Member>, String> {
         ])
         .arg(root.join("Cargo.toml"))
         .output()
-        .map_err(|e| format!("cargo metadata: {e}"))?;
+        .map_err(|e| villa::Error::io(format!("cargo metadata: {e}")))?;
     if !out.status.success() {
-        return Err(format!(
+        return Err(villa::Error::internal(format!(
             "cargo metadata failed: {}",
             String::from_utf8_lossy(&out.stderr)
-        ));
+        )));
     }
-    let meta: Metadata =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata: {e}"))?;
+    let meta: Metadata = serde_json::from_slice(&out.stdout)
+        .map_err(|e| villa::Error::invalid(format!("cargo metadata: {e}")))?;
     Ok(meta
         .packages
         .into_iter()
@@ -189,9 +224,15 @@ pub fn members(root: &Path) -> Result<Vec<Member>, String> {
                 .unwrap_or_default(),
             deps: p
                 .dependencies
-                .into_iter()
+                .iter()
                 .filter(|d| d.kind.as_deref() != Some("dev"))
-                .map(|d| d.name)
+                .map(|d| d.name.clone())
+                .collect(),
+            dev_deps: p
+                .dependencies
+                .iter()
+                .filter(|d| d.kind.as_deref() == Some("dev"))
+                .map(|d| d.name.clone())
                 .collect(),
         })
         .collect())
@@ -209,10 +250,14 @@ fn table_finding(file: &str, message: String) -> Finding {
 }
 
 /// The table's own checks: every row's owner, doc page, conformance file and scan rules exist; every marked crate is a
-/// member; a clean crate takes the workspace's lints; Cargo.toml denies every lint of the table.
-pub fn check(root: &Path, table: &Table, members: &[Member]) -> Vec<Finding> {
+/// member; every member takes the workspace's lints; Cargo.toml denies every lint of the table.
+pub fn check(root: &Path, table: &Table, members: &[Member], separate: &[Member]) -> Vec<Finding> {
     let mut out = Vec::new();
-    let names: BTreeSet<&str> = members.iter().map(|m| m.name.as_str()).collect();
+    let names: BTreeSet<&str> = members
+        .iter()
+        .chain(separate)
+        .map(|m| m.name.as_str())
+        .collect();
     let mut ids = BTreeSet::new();
     for s in &table.standard {
         if !ids.insert(s.id.as_str()) {
@@ -286,14 +331,104 @@ pub fn check(root: &Path, table: &Table, members: &[Member]) -> Vec<Finding> {
             ));
         }
     }
-    for m in members.iter().filter(|m| table.is_clean(&m.name)) {
+    for m in members {
         if !takes_workspace_lints(&m.dir) {
             let rel = rel(root, &m.dir.join("Cargo.toml"));
             out.push(table_finding(
                 &rel,
+                format!("`{}` must have `[lints] workspace = true`", m.name),
+            ));
+        }
+    }
+    out.extend(stores::check(root, &table.store, &table.raw_graph, &names));
+    out.extend(schema::check(root, &table.store));
+    out
+}
+
+/// The separate workspaces (the root's `exclude`: fuzz crates, plugin fixtures): each package is found. Its manifest
+/// must deny every lint of the table in `[lints.clippy]`, or in `[workspace.lints.clippy]` with `[lints] workspace =
+/// true`, since the root's lints do not reach it.
+pub fn separate(root: &Path) -> Vec<Member> {
+    let Some(table) = read_toml(&root.join("Cargo.toml")) else {
+        return Vec::new();
+    };
+    let excluded: Vec<PathBuf> = table
+        .get("workspace")
+        .and_then(|w| w.get("exclude"))
+        .and_then(|e| e.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.as_str())
+        .map(|e| root.join(e))
+        .collect();
+    let mut out = Vec::new();
+    for dir in excluded {
+        manifests_under(&dir, &mut out);
+    }
+    out.sort_by(|a, b| a.dir.cmp(&b.dir));
+    out
+}
+
+/// The packages at DIR or in the folders under it (a folder with a Cargo.toml is one; it is not searched further).
+fn manifests_under(dir: &Path, out: &mut Vec<Member>) {
+    if let Some(name) = read_toml(&dir.join("Cargo.toml"))
+        .and_then(|t| Some(t.get("package")?.get("name")?.as_str()?.to_string()))
+    {
+        out.push(Member {
+            name,
+            dir: dir.to_path_buf(),
+            deps: Vec::new(),
+            dev_deps: Vec::new(),
+        });
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    subs.sort();
+    for p in subs.iter().filter(|p| p.is_dir()) {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+        if name.is_some_and(|n| n != "target" && !n.starts_with('.')) {
+            manifests_under(p, out);
+        }
+    }
+}
+
+/// The findings of the separate workspaces' own manifests (see `separate`).
+pub fn check_separate(root: &Path, table: &Table, separate: &[Member]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for m in separate {
+        let Some(manifest) = read_toml(&m.dir.join("Cargo.toml")) else {
+            continue;
+        };
+        let own = manifest
+            .get("lints")
+            .and_then(|l| l.get("clippy"))
+            .and_then(|c| c.as_table());
+        let shared = manifest
+            .get("workspace")
+            .and_then(|w| w.get("lints"))
+            .and_then(|l| l.get("clippy"))
+            .and_then(|c| c.as_table())
+            .filter(|_| takes_workspace_lints(&m.dir));
+        let lints = own.or(shared);
+        let missing: Vec<String> = table
+            .all_lints()
+            .into_iter()
+            .filter(|l| {
+                let level = lints.and_then(|t| t.get(l));
+                let level = level.and_then(|v| v.as_str().or_else(|| v.get("level")?.as_str()));
+                level != Some("deny")
+            })
+            .collect();
+        if !missing.is_empty() {
+            out.push(table_finding(
+                &rel(root, &m.dir.join("Cargo.toml")),
                 format!(
-                    "`{}` is clean: it must have `[lints] workspace = true`",
-                    m.name
+                    "`{}` must have its own `[lints]` that deny the standards' lints (missing: {})",
+                    m.name,
+                    missing.join(", ")
                 ),
             ));
         }
@@ -302,7 +437,7 @@ pub fn check(root: &Path, table: &Table, members: &[Member]) -> Vec<Finding> {
 }
 
 fn read_toml(path: &Path) -> Option<toml::Table> {
-    std::fs::read_to_string(path).ok()?.parse().ok()
+    eitri::fs::read_to_string(path).ok()?.parse().ok()
 }
 
 /// [workspace.lints.clippy] of the root Cargo.toml, as lint → level.
@@ -359,9 +494,41 @@ fn entry(path: &str, id: &str, owner: &str) -> String {
     )
 }
 
-/// The clippy.toml of a crate (KRATE) or of the root (None): every row's paths but those of the rows KRATE owns.
-fn clippy_config(table: &Table, krate: Option<&str>) -> String {
+/// Clippy paths that an external crate's own macro expands to, by the dependency that brings the macro: `disallowed_methods`
+/// reports such a call at the macro call's span and cannot tell it from our code (it has no check for an expansion
+/// of another crate), so it is left out of the clippy.toml of a crate that depends on that crate. Nothing is exempted
+/// otherwise: the scanner (`scan.rs`) reads the same paths from the table and still bans them in the crate's own
+/// source, macro arguments included, so our own `File::create` in a fuzz target fails the scan.
+///
+/// libfuzzer-sys's `fuzz_target!` expands to `std::fs::File::create` (it opens the debug-output file named by
+/// `RUST_LIBFUZZER_DEBUG_PATH`), once at every target.
+const EXTERNAL_EXPANSIONS: &[(&str, &str)] = &[("libfuzzer-sys", "std::fs::File::create")];
+
+/// The paths of EXTERNAL_EXPANSIONS that the crate in DIR depends on the macro crate for.
+fn external_expansions(dir: &Path) -> Vec<&'static str> {
+    let Some(manifest) = read_toml(&dir.join("Cargo.toml")) else {
+        return Vec::new();
+    };
+    EXTERNAL_EXPANSIONS
+        .iter()
+        .filter(|(dep, _)| {
+            ["dependencies", "dev-dependencies", "build-dependencies"]
+                .iter()
+                .any(|kind| manifest.get(*kind).and_then(|t| t.get(*dep)).is_some())
+        })
+        .map(|(_, path)| *path)
+        .collect()
+}
+
+/// The clippy.toml of a crate (KRATE) or of the root (None): every row's paths but those of the rows KRATE owns, and
+/// but DROPPED (see EXTERNAL_EXPANSIONS).
+fn clippy_config(table: &Table, krate: Option<&str>, dropped: &[&str]) -> String {
     let mut s = String::from(HEADER);
+    for p in dropped {
+        s.push_str(&format!(
+            "# `{p}` is not listed: a macro of an external dependency expands to it, which clippy cannot tell from our code; the scanner still bans it in this crate's source (xtask/src/standards/table.rs, EXTERNAL_EXPANSIONS).\n"
+        ));
+    }
     let rows: Vec<&Standard> = table
         .standard
         .iter()
@@ -369,7 +536,7 @@ fn clippy_config(table: &Table, krate: Option<&str>) -> String {
         .collect();
     s.push_str("disallowed-methods = [\n");
     for r in &rows {
-        for p in &r.clippy {
+        for p in r.clippy.iter().filter(|p| !dropped.contains(&p.as_str())) {
             s.push_str(&entry(p, &r.id, &r.owner));
         }
     }
@@ -383,14 +550,14 @@ fn clippy_config(table: &Table, krate: Option<&str>) -> String {
     s
 }
 
-/// The generated files: one clippy.toml in each clean crate, and the root's. Clippy reads the nearest clippy.toml
+/// The generated files: one clippy.toml in each clean crate, and the root's, and `docs/develop/store-map.md`. Clippy reads the nearest clippy.toml
 /// above a crate, so the root's carries the lists only once every member is clean; until then a crate not yet clean
 /// sees none (its findings are the scanner's report, and the freeze holds it).
 pub fn clippy_files(root: &Path, table: &Table, members: &[Member]) -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
     let all_clean = members.iter().all(|m| table.is_clean(&m.name));
     let root_text = if all_clean {
-        clippy_config(table, None)
+        clippy_config(table, None, &[])
     } else {
         format!(
             "{HEADER}# Not every crate is clean yet: the lists are in each clean crate's own clippy.toml, and reach this file\n# once every member is clean.\n"
@@ -400,7 +567,14 @@ pub fn clippy_files(root: &Path, table: &Table, members: &[Member]) -> Vec<(Path
     for m in members.iter().filter(|m| table.is_clean(&m.name)) {
         files.push((
             m.dir.join("clippy.toml"),
-            clippy_config(table, Some(&m.name)),
+            clippy_config(table, Some(&m.name), &external_expansions(&m.dir)),
+        ));
+    }
+    // the store map's page, a registry: it is written from the rows and compared like the configs
+    if !table.store.is_empty() {
+        files.push((
+            root.join("docs/develop/store-map.md"),
+            stores::doc(&table.store, &table.raw_graph, &schema::targets(root)),
         ));
     }
     files

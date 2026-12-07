@@ -8,6 +8,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod terminal;
+
 pub use bod::Origin;
 
 /// One of the answers offered.

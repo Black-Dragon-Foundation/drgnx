@@ -14,8 +14,8 @@
 
 pub mod anchors;
 pub mod buffer_view;
-pub mod follow;
-pub mod marks;
+pub use einherjar::follow;
+pub use skyggna::marks;
 pub mod project;
 pub mod proposals;
 pub mod ranges;
@@ -56,7 +56,7 @@ pub struct Buffers {
     /// Each watched file's latest body: the answer to a watch while the user types (it is built again after the
     /// quiet). Only files some view shows.
     last: Mutex<BTreeMap<String, Body>>,
-    /// The symbol names found, by (file, hash of its text, line): emptied when it holds [`SYMBOL_CACHE`].
+    /// The symbol names found, by (file, hash of its text and the parser set's version, line): emptied when it holds [`SYMBOL_CACHE`].
     names: Arc<Mutex<SymbolNames>>,
 }
 
@@ -286,7 +286,8 @@ impl Buffers {
             .projected(front, file, mirror, &mut agents, &mut gutter)
             .await;
         let mut gutter = buffer_view::merge_gutter(gutter);
-        self.place(file, text, &mut agents, &mut gutter).await;
+        self.place(front, file, text, &mut agents, &mut gutter)
+            .await;
         let proposals = self.proposals(front, file).await;
         let body = Body {
             agents,
@@ -309,7 +310,7 @@ impl Buffers {
         front: &Front,
         file: &str,
     ) -> Vec<runstav::methods::editor::Proposal> {
-        let Some((top, _)) = presence::checkout_of(Path::new(file)) else {
+        let Some(top) = presence::checkout_top(Path::new(file)) else {
             return Vec::new();
         };
         let Ok(rel) = Path::new(file).strip_prefix(&top) else {
@@ -371,6 +372,7 @@ impl Buffers {
     /// text, kept per (file, text, line).
     async fn place(
         &self,
+        front: &Front,
         file: &str,
         text: Option<String>,
         agents: &mut [BufferAgent],
@@ -384,12 +386,15 @@ impl Buffers {
         };
         let names = self.names.clone();
         let file = file.to_string();
+        // the names are the set's: kept under its version, so a new set misses
+        let set = front.search.parsers().current();
         let (mut a, mut g) = (agents.to_vec(), gutter.to_vec());
         let placed = crate::clock::blocking(move || {
             let lines = marks::Lines::of(&text)?;
             let key = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
+                set.version().hash(&mut h);
                 text.hash(&mut h);
                 h.finish()
             };
@@ -401,7 +406,7 @@ impl Buffers {
                 if let Some(n) = lock(&names).get(&k) {
                     return n.clone();
                 }
-                let n = hrafn::chunk::symbol_at_line(&file, &text, line);
+                let n = hrafn::chunk::symbol_at_line(&set, &file, &text, line);
                 let mut cache = lock(&names);
                 if cache.len() >= SYMBOL_CACHE {
                     cache.clear();
@@ -444,13 +449,14 @@ impl Buffers {
         }
         // the checkouts, from their `.git` entries: the user's, and each session's when it is another of the repository
         let user_file = file.to_string();
+        let live = front.core.presence.clone();
         let Ok((user_top, others)) = crate::clock::blocking(move || {
-            let user_top = presence::checkout_of(Path::new(&user_file)).map(|(top, _)| top);
+            let user_top = presence::checkout_top(Path::new(&user_file));
             let others: Vec<(String, std::path::PathBuf)> = sessions
                 .into_iter()
                 .filter_map(|(sid, wt)| {
-                    let (top, r) = presence::checkout_of(&wt.join(".git"))?;
-                    (r == repo).then_some((sid, top))
+                    let top = presence::checkout_top(&wt.join(".git"))?;
+                    (live.repo_of(&top)? == repo).then_some((sid, top))
                 })
                 .collect();
             (user_top, others)
@@ -610,7 +616,7 @@ async fn history_of(
     let hubs = front.core.history.clone();
     let file = file.to_string();
     crate::clock::blocking(move || {
-        let (top, _) = presence::checkout_of(Path::new(&file))?;
+        let top = presence::checkout_top(Path::new(&file))?;
         let rel = Path::new(&file)
             .strip_prefix(&top)
             .ok()?
@@ -631,7 +637,7 @@ async fn history_of(
 /// The lines of FILE (an absolute path) as the buffer positions of the editor's tracked buffer of it (the edit
 /// history's mirror); none when no buffer of it is tracked or its text is over the marks' limit (`marks::Lines::of`).
 pub(crate) fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lines> {
-    let (top, _) = presence::checkout_of(Path::new(file))?;
+    let top = presence::checkout_top(Path::new(file))?;
     let rel = Path::new(file)
         .strip_prefix(&top)
         .ok()?
@@ -640,36 +646,6 @@ pub(crate) fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lines> {
     let (hub, tree) = front.core.history.open_of(&top)?;
     let text = hub.mirror_text(&tree, &rel).ok().flatten()?;
     marks::Lines::of(&text)
-}
-
-/// The text and version of the editor's tracked buffer of FILE (the history's mirror: unsaved typing included, the
-/// version the last batch or resync carried); none when its project's history is not open, no buffer of it is
-/// tracked, or the buffer has sent nothing since it registered (its text is the disk's).  The editor sends nothing of
-/// the text.
-pub(crate) async fn mirror_of(front: &Front, file: &str) -> Option<(String, u64)> {
-    let hubs = front.core.history.clone();
-    let file = file.to_string();
-    crate::clock::blocking(move || {
-        let (top, _) = presence::checkout_of(Path::new(&file))?;
-        let rel = Path::new(&file)
-            .strip_prefix(&top)
-            .ok()?
-            .to_string_lossy()
-            .into_owned();
-        let (hub, tree) = hubs.open_of(&top)?;
-        let version = hub.mirror_version(&tree, &rel).ok().flatten()?;
-        // version 0: nothing from the editor since it registered the buffer, which is then the file on disk (a
-        // modified one is resynced at once); the document still holds the base commit's text (none for a file in no
-        // commit), so the caller reads the disk
-        if version == 0 {
-            return None;
-        }
-        let text = hub.mirror_text(&tree, &rel).ok().flatten()?;
-        Some((text, version))
-    })
-    .await
-    .ok()
-    .flatten()
 }
 
 /// FILE's text, CRLF and all; none past [`crate::work::detail::EDIT_TEXT_MAX`] bytes, empty when it is not there.
@@ -760,7 +736,7 @@ pub fn follow(f: &Front, c: &Caller, p: FollowParams) -> Result<bool, Error> {
             "only the user follows an agent",
         ));
     }
-    f.core.agents.find(p.session.as_str())?;
+    f.core.agents.find_process(p.session.as_str())?;
     f.follows
         .follow(c.conn_id, p.view.0, p.session.as_str().to_string());
     Ok(true)

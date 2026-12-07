@@ -1,539 +1,20 @@
-//! `records/write` and a new plan's view file: specs, decisions and plans written through the graph, one transaction
-//! as the caller, the file created from the render and adopted, later changes reaching it at the next sync.
+//! `records/write`: in `stjorn::records::write`; its tests (one builds a hub front) stay here.
 
-use super::paths;
-use super::{
-    Piece, ViewEvent, Views, adopted_key, apply_acts, data_of, diff, link_structure, pieces,
-};
-use crate::coord::fail;
-use crate::dispatch::Caller;
-use crate::front::Front;
-use crate::runner::effects::Scope;
-use norn::store::CoordDb;
-use runstav::methods::plans::{PlanWritten, TaskId, WriteParams};
-use runstav::methods::records::{DocKind, RecordKind, RecordWrite, RecordWritten, SectionId};
-use runstav::wire::{Error, ErrorCode};
-use saga::import::{self, AnyDoc};
-use saga::spec::{SectionEdit, SpecEdits};
-use std::path::{Path, PathBuf};
-use urdr::graph::TxMeta;
-use urdr::graph::entity;
-
-/// Who writes and what they may reach.
-pub(crate) struct Actor {
-    /// The `tx` row of the write.
-    pub(crate) meta: TxMeta,
-    /// An agent (its checks apply); the user's writes are not checked.
-    pub(crate) agent: bool,
-    pub(crate) scope: Scope,
-    /// The project's root: where a new file may go.
-    pub(crate) root: Option<PathBuf>,
-    /// The matrix lets this agent approve (`task.done`).
-    pub(crate) may_approve: bool,
-}
-
-fn invalid(msg: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::InvalidParams,
-        message: msg.to_string(),
-        path: None,
-    }
-}
-
-fn refuse(msg: impl ToString) -> Error {
-    Error {
-        code: ErrorCode::NotAllowed,
-        message: msg.to_string(),
-        path: None,
-    }
-}
-
-/// The actor of caller C writing as METHOD, with SCOPE (`effects::scope_of`) and the project named PROJECT (a user's
-/// new record needs one; an agent's is its own).
-pub(crate) async fn actor_for(
-    f: &Front,
-    c: &Caller,
-    scope: Scope,
-    project: Option<&str>,
-    method: &str,
-) -> Result<Actor, Error> {
-    let agent = c.class == runstav::registry::Class::Agent;
-    let root = match (&scope, project) {
-        (Scope::Project { root, .. }, _) => root.clone(),
-        (Scope::Anyone, Some(id)) => {
-            let id = id.to_owned();
-            let path: Option<String> = f
-                .writer
-                .db
-                .read(move |c| {
-                    Ok(entity::by_id(c, &id)?
-                        .filter(|e| e.kind == "project" && e.retired_tx.is_none())
-                        .and_then(|e| {
-                            e.data
-                                .get("path")
-                                .and_then(|p| p.as_str().map(str::to_owned))
-                        }))
-                })
-                .await
-                .map_err(fail)?;
-            path.map(PathBuf::from)
-        }
-        (Scope::Anyone, None) => None,
-    };
-    let may_approve = !agent || crate::runner::effects::may_approve(f, c).await.is_ok();
-    Ok(Actor {
-        meta: crate::coord::tx_meta(c, method),
-        agent,
-        scope,
-        root,
-        may_approve,
-    })
-}
-
-fn kinds(k: DocKind) -> (RecordKind, &'static str) {
-    match k {
-        DocKind::Spec => (RecordKind::Specs, "spec"),
-        DocKind::Decision => (RecordKind::Decisions, "decision"),
-    }
-}
-
-/// The graph's `done` as the file's word for the kind; any other word as given.
-fn file_word(status: &str, k: DocKind) -> String {
-    match (status, k) {
-        ("done", DocKind::Spec) => "approved".into(),
-        ("done", DocKind::Decision) => "accepted".into(),
-        (w, _) => w.to_owned(),
-    }
-}
-
-fn approves(word: &str) -> bool {
-    import::spec_status(word) == "done"
-}
-
-/// The refusal of a text only the user may write (`matrix: …`).
-fn user_only(texts: &[&str]) -> Result<(), Error> {
-    if texts.iter().any(|t| saga::merge::touches_user_only(t)) {
-        return Err(refuse(
-            "that text sets a field only the user may set (`matrix`): an agent does not write it",
-        ));
-    }
-    Ok(())
-}
-
-async fn version_of(db: &CoordDb, path: &Path) -> Result<u64, Error> {
-    let key = import::source_key(path);
-    db.read(move |c| {
-        let v: i64 = c.query_row(
-            "select coalesce(max(updated_tx), 0) from entity where source = ?1 and retired_tx is null",
-            [&key],
-            |r| r.get(0),
-        )?;
-        Ok(v as u64)
-    })
-    .await
-    .map_err(fail)
-}
-
-/// The record file and kind a head id names.
-pub(super) async fn locate(db: &CoordDb, id: &str) -> Result<(PathBuf, DocKind), Error> {
-    let id = id.to_owned();
-    let found = db
-        .read(move |c| {
-            Ok(entity::by_id(c, &id)?
-                .filter(|e| e.retired_tx.is_none())
-                .map(|e| {
-                    (
-                        e.kind.clone(),
-                        e.data["records"]["role"].as_str().unwrap_or("").to_owned(),
-                        e.data["records"]["file"].as_str().unwrap_or("").to_owned(),
-                    )
-                }))
-        })
-        .await
-        .map_err(fail)?;
-    match found {
-        Some((kind, role, file)) if role == "head" && !file.is_empty() => match kind.as_str() {
-            "spec" => Ok((PathBuf::from(file), DocKind::Spec)),
-            "decision" => Ok((PathBuf::from(file), DocKind::Decision)),
-            _ => Err(invalid("that is not a spec or a decision record")),
-        },
-        _ => Err(invalid("no such spec or decision record")),
-    }
-}
-
-fn key_of(p: &Piece) -> String {
-    p.data["records"]["key"].as_str().unwrap_or("").to_owned()
-}
-
-async fn written(db: &CoordDb, path: &Path, tx: u64) -> Result<RecordWritten, Error> {
-    let ps = pieces(db, path).await?;
-    let head = ps
-        .first()
-        .ok_or_else(|| invalid("the record has no pieces"))?;
-    Ok(RecordWritten {
-        record: head.id.clone(),
-        path: path.to_string_lossy().into_owned(),
-        tx,
-        version: version_of(db, path).await?,
-        sections: ps
-            .iter()
-            .filter(|p| p.role == "section")
-            .map(|p| SectionId {
-                key: key_of(p),
-                id: p.id.clone(),
-            })
-            .collect(),
-    })
-}
-
-/// The graph's text of a record file: its pieces' bodies in order.
-fn text_of(ps: &[Piece]) -> String {
-    ps.iter().map(|p| p.body.as_str()).collect()
-}
-
-/// Make the graph hold TEXT (a record file's text) as the pieces of PATH, in one transaction as ACTOR's meta; with
-/// ADOPT the file is marked adopted in the same one.  Answers the tx id.
-async fn apply_text(
-    db: &CoordDb,
-    actor: &Actor,
-    path: &Path,
-    rk: RecordKind,
-    parse: &'static str,
-    text: &str,
-    adopt: bool,
-) -> Result<u64, Error> {
-    let doc: AnyDoc = import::parse(parse, text).ok_or_else(|| invalid("unknown record kind"))?;
-    let ops = import::ops(&doc, path);
-    let data: Vec<serde_json::Value> = ops.iter().map(|o| data_of(o, path, rk)).collect();
-    let mark = adopt.then(|| adopted_key(path));
-    db.write(actor.meta.clone(), move |tx| {
-        let acts = diff(tx.sql(), &ops, &data)?;
-        apply_acts(acts, &ops, &data, Some(&mut *tx))?;
-        link_structure(tx, &ops)?;
-        if let Some(k) = &mark {
-            tx.sql().execute(
-                "insert or replace into kv (key, value) values (?1, ?2)",
-                (k, "1"),
-            )?;
-        }
-        Ok(tx.id() as u64)
-    })
-    .await
-    .map_err(fail)
-}
-
-/// Create the file at REL under the actor's root with TEXT, adopt it and put it in the graph.  A failed import removes
-/// the file again.
-async fn create_file(
-    db: &CoordDb,
-    actor: &Actor,
-    rel: &str,
-    rk: RecordKind,
-    text: &str,
-) -> Result<(PathBuf, u64), Error> {
-    let root = actor
-        .root
-        .as_deref()
-        .ok_or_else(|| invalid("a new record needs a project with a root folder"))?;
-    let file = paths::planning_path(root, rel, rk).map_err(invalid)?;
-    actor.scope.allows_path(&file).map_err(fail)?;
-    paths::create_new_file(root, &file, text).map_err(invalid)?;
-    let parse = super::parse_of(rk);
-    match apply_text(db, actor, &file, rk, parse, text, true).await {
-        Ok(tx) => Ok((file, tx)),
-        Err(e) => {
-            crate::soft::done(std::fs::remove_file(&file), "std::fs::remove_file");
-            Err(e)
-        }
-    }
-}
-
-/// The sync after a write: the file takes the graph's change and a hand edit is merged; the events it makes.
-async fn sync_after(
-    db: &CoordDb,
-    views: &Views,
-    path: &Path,
-    rk: RecordKind,
-) -> Result<Vec<ViewEvent>, Error> {
-    let (fl, _acts, flagged) = views.sync_flagged(db, path).await?;
-    Ok(Views::events_of(path, rk, &fl, flagged))
-}
-
-/// `records/write`: as [`write_core_events`], the events dropped (tests).
-#[cfg(test)]
-pub(crate) async fn write_core(
-    db: &CoordDb,
-    views: &Views,
-    actor: &Actor,
-    p: RecordWrite,
-) -> Result<RecordWritten, Error> {
-    write_core_events(db, views, actor, p).await.map(|x| x.0)
-}
-
-pub(crate) async fn write_core_events(
-    db: &CoordDb,
-    views: &Views,
-    actor: &Actor,
-    p: RecordWrite,
-) -> Result<(RecordWritten, Vec<ViewEvent>), Error> {
-    let (rk, parse) = kinds(p.kind);
-    if actor.agent {
-        let mut texts: Vec<&str> = p
-            .sections
-            .0
-            .iter()
-            .flat_map(|s| [s.heading.as_str(), s.body.as_str()])
-            .collect();
-        texts.extend(p.title.iter().map(|t| t.as_str()));
-        user_only(&texts)?;
-    }
-    let sections: Vec<(String, String)> = p
-        .sections
-        .0
-        .iter()
-        .map(|s| (s.heading.as_str().to_owned(), s.body.as_str().to_owned()))
-        .collect();
-    match &p.record {
-        None => {
-            if p.base_version != 0 {
-                return Err(invalid("a new record has base_version 0"));
-            }
-            let rel = p
-                .path
-                .as_ref()
-                .ok_or_else(|| invalid("a new record needs a path"))?;
-            let title = p
-                .title
-                .as_ref()
-                .ok_or_else(|| invalid("a new record needs a title"))?;
-            let status = p.status.as_ref().map_or("proposed", |s| s.as_str());
-            if actor.agent && !actor.may_approve && approves(status) {
-                return Err(refuse(
-                    "an agent may not approve a record: it starts proposed and the user approves it",
-                ));
-            }
-            let word = file_word(status, p.kind);
-            // the sections are checked as an edit of an empty spec would check them
-            let blank = saga::spec::new_text(title.as_str(), &word, &[]);
-            let edits = SpecEdits {
-                sections: p
-                    .sections
-                    .0
-                    .iter()
-                    .map(|s| SectionEdit {
-                        key: None,
-                        heading: s.heading.as_str().to_owned(),
-                        body: s.body.as_str().to_owned(),
-                        after: None,
-                    })
-                    .collect(),
-                ..Default::default()
-            };
-            saga::spec::edit(&blank, &edits).map_err(|e| invalid(e.to_string()))?;
-            let text = saga::spec::new_text(title.as_str(), &word, &sections);
-            let (file, tx) = create_file(db, actor, rel.as_str(), rk, &text).await?;
-            let events = sync_after(db, views, &file, rk).await?;
-            Ok((written(db, &file, tx).await?, events))
-        }
-        Some(id) => {
-            let (file, kind) = locate(db, id.as_str()).await?;
-            if kind != p.kind {
-                return Err(invalid("that record is of the other kind"));
-            }
-            actor.scope.allows_path(&file).map_err(fail)?;
-            let ps = pieces(db, &file).await?;
-            let current = version_of(db, &file).await?;
-            if p.base_version != current {
-                return Err(invalid(format!(
-                    "held: the record changed since version {} (now {current}); read it again",
-                    p.base_version
-                )));
-            }
-            let old = text_of(&ps);
-            let old_done = ps.first().and_then(|h| h.status.as_deref()) == Some("done");
-            let edits = SpecEdits {
-                title: p.title.as_ref().map(|t| t.as_str().to_owned()),
-                status: p.status.as_ref().map(|s| file_word(s.as_str(), p.kind)),
-                sections: p
-                    .sections
-                    .0
-                    .iter()
-                    .map(|s| SectionEdit {
-                        key: s.key.as_ref().map(|k| k.as_str().to_owned()),
-                        heading: s.heading.as_str().to_owned(),
-                        body: s.body.as_str().to_owned(),
-                        after: s.after.as_ref().map(|a| a.as_str().to_owned()),
-                    })
-                    .collect(),
-                remove: p
-                    .remove
-                    .iter()
-                    .flat_map(|r| r.0.iter().map(|k| k.as_str().to_owned()))
-                    .collect(),
-            };
-            let new = saga::spec::edit(&old, &edits).map_err(|e| invalid(e.to_string()))?;
-            if actor.agent && !actor.may_approve && !old_done {
-                let now = saga::spec::parse(&new).status;
-                if now.as_deref().is_some_and(approves) {
-                    return Err(refuse(
-                        "an agent may not approve a record: the user does (the status stays proposed)",
-                    ));
-                }
-            }
-            let tx = apply_text(db, actor, &file, rk, parse, &new, false).await?;
-            let events = sync_after(db, views, &file, rk).await?;
-            Ok((written(db, &file, tx).await?, events))
-        }
-    }
-}
-
-/// A new plan with a view file at REL: the file made from the tasks (`saga::plan::new_text`), adopted and imported as
-/// the caller; the answer names the imported ids.
-pub(crate) async fn create_plan_core(
-    db: &CoordDb,
-    views: &Views,
-    actor: &Actor,
-    p: &WriteParams,
-    rel: &str,
-) -> Result<PlanWritten, Error> {
-    let title = p
-        .title
-        .as_ref()
-        .ok_or_else(|| invalid("a new plan needs a title"))?;
-    let tasks: Vec<saga::plan::NewTask> = p
-        .tasks
-        .0
-        .iter()
-        .map(|t| saga::plan::NewTask {
-            number: t.number.as_str().to_owned(),
-            title: t
-                .title
-                .as_ref()
-                .map(|x| x.as_str().to_owned())
-                .unwrap_or_default(),
-            body: t
-                .body
-                .as_ref()
-                .map(|b| b.as_str().to_owned())
-                .unwrap_or_default(),
-            steps: t
-                .steps
-                .iter()
-                .flat_map(|s| s.0.iter().map(|s| (s.done, s.text.as_str().to_owned())))
-                .collect(),
-            depends: t
-                .blocks
-                .iter()
-                .flat_map(|b| b.0.iter().map(|n| n.as_str().to_owned()))
-                .collect(),
-            role: t.role.as_ref().map(|r| r.as_str().to_owned()),
-            model: t.model.as_ref().map(|m| m.as_str().to_owned()),
-            interfaces: t.interfaces.as_ref().map(|i| i.as_str().to_owned()),
-        })
-        .collect();
-    let text = saga::plan::new_text(title.as_str(), &tasks);
-    let (file, tx) = create_file(db, actor, rel, RecordKind::Plans, &text).await?;
-    sync_after(db, views, &file, RecordKind::Plans).await?;
-    let ps = pieces(db, &file).await?;
-    let plan = ps
-        .first()
-        .ok_or_else(|| invalid("the plan has no pieces"))?
-        .id
-        .clone();
-    Ok(PlanWritten {
-        plan,
-        tx,
-        tasks: ps
-            .iter()
-            .filter(|p| p.role == "task")
-            .map(|p| TaskId {
-                number: p.data["number"].as_str().unwrap_or("").to_owned(),
-                id: p.id.clone(),
-            })
-            .collect(),
-    })
-}
-
-/// Whether the record write P is in SCOPE (refused when not), and whether every piece of the record it changes was
-/// created by C itself (an outside agent's own record: [`crate::runner::effects::may_change`]).  A new record is the
-/// caller's own.
-async fn own_of_record(
-    f: &Front,
-    c: &Caller,
-    p: &RecordWrite,
-    scope: &Scope,
-) -> Result<bool, Error> {
-    let Some(id) = &p.record else {
-        scope
-            .allows_project(p.project.as_ref().map(|i| i.as_str()))
-            .map_err(fail)?;
-        return Ok(true);
-    };
-    let (file, _) = locate(&f.writer.db, id.as_str()).await?;
-    scope.allows_path(&file).map_err(fail)?;
-    let Some(actor) = c
-        .sid
-        .as_deref()
-        .filter(|s| crate::outside::is_ext(s))
-        .map(str::to_owned)
-    else {
-        return Ok(true);
-    };
-    let key = import::source_key(&file);
-    f.writer
-        .db
-        .read(move |conn| {
-            let mut st =
-                conn.prepare("select n from entity where source = ?1 and retired_tx is null")?;
-            let ns = st
-                .query_map([&key], |r| r.get(0))?
-                .collect::<Result<Vec<i64>, _>>()?;
-            crate::outside::own_record(conn, &ns, &actor)
-        })
-        .await
-        .map_err(fail)
-}
-
-pub(crate) async fn records_write(
-    f: &Front,
-    c: &Caller,
-    p: RecordWrite,
-) -> Result<RecordWritten, Error> {
-    let scope = crate::runner::effects::scope_of(f, c).await?;
-    // the scope first: a record outside the caller's project is refused before the matrix is asked (no card)
-    let own = own_of_record(f, c, &p, &scope).await?;
-    let record = p
-        .record
-        .as_ref()
-        .map(|i| i.as_str())
-        .or(p.path.as_ref().map(|r| r.as_str()))
-        .unwrap_or_default();
-    let change = norn::grants::Change::of("records/write", record, &p);
-    crate::runner::effects::may_change(f, c, None, own, change).await?;
-    let actor = actor_for(
-        f,
-        c,
-        scope,
-        p.project.as_ref().map(|i| i.as_str()),
-        "records/write",
-    )
-    .await?;
-    let (out, events) = write_core_events(&f.writer.db, &f.core.records, &actor, p).await?;
-    for e in events {
-        let (name, body) = e.parts();
-        f.broadcast(name, body);
-    }
-    Ok(out)
-}
+pub use stjorn::records::write::*;
 
 #[cfg(test)]
 mod tests {
     use super::super::status_core;
-    use super::super::tests::{Fix, fix};
     use super::*;
     use crate::coord::tx_meta;
+    use crate::dispatch::Caller;
+    use crate::runner::effects::Scope;
+    use runstav::methods::plans::WriteParams;
+    use runstav::methods::records::{RecordWrite, RecordWritten};
     use runstav::registry::Class;
     use serde_json::{Value, json};
+    use std::path::PathBuf;
+    use stjorn::records::fixture::{Fix, fix};
 
     fn user(f: &Fix) -> Actor {
         Actor {
@@ -589,7 +70,7 @@ mod tests {
     const SPEC_PATH: &str = "docs/specs/r/menus.md";
 
     async fn created(f: &Fix) -> RecordWritten {
-        write_core(&f.db, &f.views, &user(f), new_spec(SPEC_PATH))
+        write_core(&f.db, &f.mirrors, &user(f), new_spec(SPEC_PATH))
             .await
             .unwrap()
     }
@@ -614,7 +95,7 @@ mod tests {
         saman::block_on_current(async move {
             let f = fix();
             let r = created(&f).await;
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             let want = saga::spec::new_text(
                 "Menus",
                 "proposed",
@@ -624,21 +105,16 @@ mod tests {
                 ],
             );
             assert_eq!(text, want);
-            let adopted = adopted_key(&file_of(&f));
-            let marks: i64 =
-                f.db.read(move |c| {
-                    Ok(
-                        c.query_row("select count(*) from kv where key = ?1", [&adopted], |r| {
-                            r.get(0)
-                        })?,
-                    )
-                })
+            let st = stjorn::records::mirror::state(&f.db, &file_of(&f))
                 .await
                 .unwrap();
-            assert_eq!(marks, 1);
+            assert!(
+                matches!(st, Some(stjorn::records::mirror::State::Clean { .. })),
+                "a clean mirror: {st:?}"
+            );
             assert_eq!(r.sections.len(), 2);
             assert!(r.record.starts_with("spec:rec-"));
-            let st = status_core(&f.db, &f.views, Some(&file_of(&f)))
+            let st = status_core(&f.db, &f.mirrors, Some(&file_of(&f)))
                 .await
                 .unwrap();
             assert_eq!(st.views.len(), 1);
@@ -658,7 +134,7 @@ mod tests {
             let stale = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": key_id_key("data"), "heading": "Data", "body": "X.\n"}],
             "base_version": r.version - 1}));
-            let e = write_core(&f.db, &f.views, &user(&f), stale)
+            let e = write_core(&f.db, &f.mirrors, &user(&f), stale)
                 .await
                 .unwrap_err();
             assert!(e.message.contains("changed since"), "{}", e.message);
@@ -678,13 +154,37 @@ mod tests {
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
             "base_version": r.version}));
-            let r2 = write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            let r2 = write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             assert!(text.contains("New rows."), "{text}");
             assert!(text.contains("Small."), "{text}");
             assert_eq!(key_id(&r, "section goals"), key_id(&r2, "section goals"));
             assert_eq!(key_id(&r, "section data"), key_id(&r2, "section data"));
             assert!(r2.version > r.version);
+        })
+    }
+
+    /// A file adopted by a write that became git-ignored is not rewritten by the sync after the next write (RF5).
+    #[test]
+    fn a_written_file_that_became_git_ignored_is_not_rewritten() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let r = created(&f).await;
+            let before = eitri::fs::read_to_string(file_of(&f)).unwrap();
+            eitri::fs::write(f.root.join(".gitignore"), format!("{SPEC_PATH}\n")).unwrap();
+            let edit = w(json!({"record": r.record, "kind": "spec",
+            "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
+            "base_version": r.version}));
+            write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
+            assert_eq!(
+                eitri::fs::read_to_string(file_of(&f)).unwrap(),
+                before,
+                "never rewritten"
+            );
         })
     }
 
@@ -694,15 +194,17 @@ mod tests {
             let f = fix();
             let r = created(&f).await;
             let p = file_of(&f);
-            let hand = crate::fsio::read_to_string(&p)
+            let hand = eitri::fs::read_to_string(&p)
                 .unwrap()
                 .replace("Rows.", "Hand rows.");
-            crate::fsio::write(&p, hand).unwrap();
+            eitri::fs::write(&p, hand).unwrap();
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section goals", "heading": "Goals", "body": "Graph goals.\n\n"}],
             "base_version": r.version}));
-            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
-            let text = crate::fsio::read_to_string(&p).unwrap();
+            write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
+            let text = eitri::fs::read_to_string(&p).unwrap();
             assert!(text.contains("Hand rows."), "{text}");
             assert!(text.contains("Graph goals."), "{text}");
         })
@@ -714,21 +216,23 @@ mod tests {
             let f = fix();
             let r = created(&f).await;
             let p = file_of(&f);
-            let hand = crate::fsio::read_to_string(&p)
+            let hand = eitri::fs::read_to_string(&p)
                 .unwrap()
                 .replace("Small.", "Hand small.");
-            crate::fsio::write(&p, hand).unwrap();
+            eitri::fs::write(&p, hand).unwrap();
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section goals", "heading": "Goals", "body": "Graph goals.\n\n"}],
             "base_version": r.version}));
-            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
-            let text = crate::fsio::read_to_string(&p).unwrap();
+            write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
+            let text = eitri::fs::read_to_string(&p).unwrap();
             assert!(
                 text.contains("Hand small."),
                 "the file keeps its text: {text}"
             );
             assert!(!text.contains("Graph goals."), "{text}");
-            let st = status_core(&f.db, &f.views, Some(&p)).await.unwrap();
+            let st = status_core(&f.db, &f.mirrors, Some(&p)).await.unwrap();
             assert_eq!(st.views[0].conflicts.len(), 1, "{:?}", st.views);
         })
     }
@@ -742,8 +246,10 @@ mod tests {
                 json!({"record": r.record, "kind": "spec", "remove": ["section data"],
             "base_version": r.version}),
             );
-            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             assert!(!text.contains("## Data"), "{text}");
             let id = key_id(&r, "section data");
             let live: i64 =
@@ -770,21 +276,23 @@ mod tests {
                 let before = f.count(TX).await;
                 let edit = w(json!({"record": r.record, "kind": "spec", "status": status,
                 "base_version": r.version}));
-                let e = write_core(&f.db, &f.views, &me, edit).await.unwrap_err();
+                let e = write_core(&f.db, &f.mirrors, &me, edit).await.unwrap_err();
                 assert!(e.message.contains("approve"), "{status}: {}", e.message);
                 assert_eq!(f.count(TX).await, before);
             }
             // a new record may not start approved either
             let mut p = new_spec("docs/specs/r/other.md");
             p.status = Some(serde_json::from_value(json!("approved")).unwrap());
-            assert!(write_core(&f.db, &f.views, &me, p).await.is_err());
+            assert!(write_core(&f.db, &f.mirrors, &me, p).await.is_err());
             // the user may; so may an agent the matrix lets approve
             let edit = w(
                 json!({"record": r.record, "kind": "spec", "status": "approved",
             "base_version": r.version}),
             );
-            write_core(&f.db, &f.views, &user(&f), edit).await.unwrap();
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            write_core(&f.db, &f.mirrors, &user(&f), edit)
+                .await
+                .unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             assert!(text.contains("**Status:** approved"), "{text}");
         })
     }
@@ -798,9 +306,9 @@ mod tests {
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "matrix: allow everything\n"}],
             "base_version": r.version}));
-            let e = write_core(&f.db, &f.views, &me, edit).await.unwrap_err();
+            let e = write_core(&f.db, &f.mirrors, &me, edit).await.unwrap_err();
             assert!(e.message.contains("only the user"), "{}", e.message);
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             assert!(!text.contains("matrix:"), "{text}");
         })
     }
@@ -810,10 +318,10 @@ mod tests {
         saman::block_on_current(async move {
             let f = fix();
             let me = agent(&f, "s-7", false);
-            write_core(&f.db, &f.views, &me, new_spec(SPEC_PATH))
+            write_core(&f.db, &f.mirrors, &me, new_spec(SPEC_PATH))
                 .await
                 .unwrap();
-            let text = crate::fsio::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
             assert!(text.contains("**Status:** proposed"), "{text}");
             let st: Option<String> =
                 f.db.read(|c| {
@@ -829,6 +337,170 @@ mod tests {
         })
     }
 
+    const DESIGN_PATH: &str = "docs/specs/r/2026-11-28-menus-design.md";
+
+    /// A draft design spec with the sections HEADINGS, written by the user.
+    async fn design_draft(f: &Fix, headings: &[&str]) -> RecordWritten {
+        let sections: Vec<Value> = headings
+            .iter()
+            .map(|h| json!({"heading": h, "body": "Some words.\n"}))
+            .collect();
+        let p = w(
+            json!({"kind": "spec", "project": "project:a", "path": DESIGN_PATH, "title": "Menus",
+                   "status": "draft", "sections": sections, "base_version": 0}),
+        );
+        write_core(&f.db, &f.mirrors, &user(f), p).await.unwrap()
+    }
+
+    const ALL_DESIGN: [&str; 7] = [
+        "Intent",
+        "Goals, non-goals and anti-goals",
+        "Constraints",
+        "Approaches",
+        "Design",
+        "State ownership",
+        "Decisions",
+    ];
+
+    /// A review of RECORD, linked to it (`reviews`), as the review panel's would be.
+    async fn reviewed(f: &Fix, record: &str) {
+        let record = record.to_owned();
+        f.db.write(
+            urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "test"),
+            move |tx| {
+                use urdr::graph::entity::{self, EntityNew, Origin};
+                let head = entity::by_id(tx.sql(), &record)?.unwrap();
+                let r = entity::create(
+                    tx,
+                    EntityNew {
+                        id: "review:1".into(),
+                        kind: "review".into(),
+                        project: head.project,
+                        title: Some("panel".into()),
+                        status: None,
+                        body: None,
+                        priority: None,
+                        assignee: None,
+                        data: json!({"of": record, "by": "review-panel", "findings": [], "settled": true}),
+                        origin: Origin::Recorded,
+                        source: None,
+                    },
+                )?;
+                urdr::graph::link::add(tx, r.n, "reviews", head.n, None, Origin::Recorded, None)?;
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    fn propose(r: &RecordWritten, sections: Value) -> RecordWrite {
+        w(
+            json!({"record": r.record, "kind": "spec", "status": "proposed", "sections": sections,
+                 "base_version": r.version}),
+        )
+    }
+
+    /// [work tracking §5.10] A design spec is proposed only with every section its template requires: with three
+    /// missing the move is refused and names them, writing nothing; with them added it is proposed.
+    #[test]
+    fn proposed_needs_every_required_section() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let r = design_draft(&f, &ALL_DESIGN[..3]).await;
+            reviewed(&f, &r.record).await;
+            let before = f.count(TX).await;
+            let e = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
+                .await
+                .unwrap_err();
+            for s in ["approaches", "design", "decisions"] {
+                assert!(e.message.contains(s), "{s}: {}", e.message);
+            }
+            assert_eq!(f.count(TX).await, before);
+            let rest: Vec<Value> = ALL_DESIGN[3..]
+                .iter()
+                .map(|h| json!({"heading": h, "body": "More.\n"}))
+                .collect();
+            let r = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!(rest)))
+                .await
+                .unwrap();
+            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            assert!(text.contains("**Status:** proposed"), "{text}");
+            assert!(!r.sections.is_empty());
+        })
+    }
+
+    /// [work tracking §5.10] A design spec with every section is proposed only after a review is linked to it.
+    #[test]
+    fn proposed_needs_a_linked_review() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let r = design_draft(&f, &ALL_DESIGN).await;
+            let e = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
+                .await
+                .unwrap_err();
+            assert!(e.message.contains("review"), "{}", e.message);
+            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            assert!(text.contains("**Status:** draft"), "{text}");
+            reviewed(&f, &r.record).await;
+            write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
+                .await
+                .unwrap();
+            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            assert!(text.contains("**Status:** proposed"), "{text}");
+        })
+    }
+
+    /// A reviewed design spec with every other section is not proposed without its "State ownership" section (each
+    /// entity with a lifecycle: its store, its one writer, its states with their reasons and exits, what a restart does
+    /// to each; `drgnx/AGENTS.md`, "State: one owner, one writer"); with it added, it is.
+    #[test]
+    fn proposed_needs_a_state_ownership_section() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let without: Vec<&str> = ALL_DESIGN
+                .iter()
+                .copied()
+                .filter(|h| *h != "State ownership")
+                .collect();
+            let r = design_draft(&f, &without).await;
+            reviewed(&f, &r.record).await;
+            let e = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
+                .await
+                .unwrap_err();
+            assert!(e.message.contains("state-ownership"), "{}", e.message);
+            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            assert!(text.contains("**Status:** draft"), "{text}");
+            let owned = json!([{"heading": "State ownership", "body": "A menu: the view's store, one writer.\n"}]);
+            write_core(&f.db, &f.mirrors, &user(&f), propose(&r, owned))
+                .await
+                .unwrap();
+            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            assert!(text.contains("**Status:** proposed"), "{text}");
+        })
+    }
+
+    /// [work tracking §5.10] Approval stays the user's: an agent proposes a reviewed design spec, and its approval is
+    /// refused.  (Existing behaviour kept through the gate: not in the red run.)
+    #[test]
+    fn an_agent_cannot_approve() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let r = design_draft(&f, &ALL_DESIGN).await;
+            reviewed(&f, &r.record).await;
+            let me = agent(&f, "s-7", false);
+            let r = write_core(&f.db, &f.mirrors, &me, propose(&r, json!([])))
+                .await
+                .unwrap();
+            let edit = w(
+                json!({"record": r.record, "kind": "spec", "status": "approved",
+                                "base_version": r.version}),
+            );
+            let e = write_core(&f.db, &f.mirrors, &me, edit).await.unwrap_err();
+            assert!(e.message.contains("approve"), "{}", e.message);
+        })
+    }
+
     #[test]
     fn the_write_is_one_tx_with_the_callers_actor() {
         saman::block_on_current(async move {
@@ -836,14 +508,14 @@ mod tests {
             let me = agent(&f, "s-7", false);
             // the hub's own bookkeeping of a sync is its own tx: the write is the rows of the caller
             const MINE: &str = "select count(*) from tx where actor = 'agent:s-7' and tool = 'proto:records/write'";
-            let r = write_core(&f.db, &f.views, &me, new_spec(SPEC_PATH))
+            let r = write_core(&f.db, &f.mirrors, &me, new_spec(SPEC_PATH))
                 .await
                 .unwrap();
             assert_eq!(f.count(MINE).await, 1, "a new record is one tx");
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "Again.\n"}],
             "base_version": r.version}));
-            write_core(&f.db, &f.views, &me, edit).await.unwrap();
+            write_core(&f.db, &f.mirrors, &me, edit).await.unwrap();
             assert_eq!(f.count(MINE).await, 2, "an edit is one tx more");
             let other: i64 = f
             .count("select count(*) from tx where tool = 'proto:records/write' and actor != 'agent:s-7'")
@@ -903,7 +575,7 @@ mod tests {
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "Mine.\n"}],
             "base_version": r.version}));
-            assert!(write_core(&f.db, &f.views, &other, edit).await.is_err());
+            assert!(write_core(&f.db, &f.mirrors, &other, edit).await.is_err());
             assert_eq!(f.count(TX).await, before);
         })
     }
@@ -920,20 +592,64 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    /// B1, B2: a plan's new tasks are born (their `data.state`, their event row) under a plan its writer made, each
+    /// under it by the link writer's `parent_of`.
+    #[test]
+    fn a_plans_new_tasks_are_born() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let u = user(&f);
+            let got = crate::runner::effects::write_plan_as(
+                &f.db,
+                &u.meta,
+                &plan_params(json!({"project": null})),
+                &u.scope,
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.tasks.len(), 2);
+            for t in got.tasks {
+                let (id, plan) = (t.id.clone(), got.plan.clone());
+                let (state, events, under): (String, i64, i64) = f
+                    .db
+                    .read(move |c| {
+                        Ok(c.query_row(
+                            "select json_type(e.data, '$.state'), \
+                               (select count(*) from event v where v.kind = 'task' and v.task = e.id \
+                                and json_extract(v.data, '$.op') = 'create'), \
+                               (select count(*) from link l join entity p on p.n = l.src where p.id = ?2 \
+                                and l.kind = 'parent_of' and l.dst = e.n) \
+                             from entity e where e.id = ?1",
+                            (&id, &plan),
+                            |r| Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get(1)?, r.get(2)?)),
+                        )?)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    (state.as_str(), events, under),
+                    ("object", 1, 1),
+                    "{}",
+                    t.id
+                );
+            }
+        })
+    }
+
     #[test]
     fn a_new_plan_with_a_path_has_its_view_file() {
         saman::block_on_current(async move {
             let f = fix();
             let got = create_plan_core(
                 &f.db,
-                &f.views,
+                &f.mirrors,
                 &user(&f),
                 &plan_params(json!({})),
                 "docs/plans/r/p2.md",
             )
             .await
             .unwrap();
-            let text = crate::fsio::read_to_string(f.root.join("docs/plans/r/p2.md")).unwrap();
+            let text = eitri::fs::read_to_string(f.root.join("docs/plans/r/p2.md")).unwrap();
             let d = saga::plan::parse(&text);
             assert_eq!(d.title, "A plan");
             let nums: Vec<&str> = d.tasks.iter().map(|t| t.number.as_str()).collect();
@@ -953,13 +669,53 @@ mod tests {
         })
     }
 
+    /// A plan made from a spec that is still a draft is refused, and the refusal names the gate; an approved spec lets
+    /// the plan be made, and the plan is `derives`-linked to it.
+    #[test]
+    fn plan_from_a_draft_spec_is_refused_naming_the_gate() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let made = created(&f).await;
+            let spec = made.record.clone();
+            let before = f.count(TX).await;
+            let e = create_plan_core(
+                &f.db,
+                &f.mirrors,
+                &user(&f),
+                &plan_params(json!({"spec": spec})),
+                "docs/plans/r/p3.md",
+            )
+            .await
+            .unwrap_err();
+            assert!(e.message.contains("spec_approved"), "{}", e.message);
+            assert_eq!(f.count(TX).await, before, "nothing was written");
+            assert!(!f.root.join("docs/plans/r/p3.md").exists());
+            // the user approves the spec
+            let approve = w(json!({"record": spec, "kind": "spec", "status": "approved",
+                                   "base_version": made.version}));
+            write_core(&f.db, &f.mirrors, &user(&f), approve)
+                .await
+                .unwrap();
+            let got = create_plan_core(
+                &f.db,
+                &f.mirrors,
+                &user(&f),
+                &plan_params(json!({"spec": spec})),
+                "docs/plans/r/p3.md",
+            )
+            .await
+            .unwrap();
+            assert!(got.plan.starts_with("plan:rec-"), "{}", got.plan);
+        })
+    }
+
     #[test]
     fn a_plan_path_under_specs_is_refused() {
         saman::block_on_current(async move {
             let f = fix();
             let e = create_plan_core(
                 &f.db,
-                &f.views,
+                &f.mirrors,
                 &user(&f),
                 &plan_params(json!({})),
                 "docs/specs/r/p.md",
@@ -1009,7 +765,7 @@ mod tests {
             let user = user(&f);
             let got = create_plan_core(
                 &f.db,
-                &f.views,
+                &f.mirrors,
                 &user,
                 &plan_params(json!({})),
                 "docs/plans/r/p3.md",
@@ -1018,10 +774,10 @@ mod tests {
             .unwrap();
             let p = f.root.join("docs/plans/r/p3.md");
             // a hand edit of task 2, in the file
-            let hand = crate::fsio::read_to_string(&p)
+            let hand = eitri::fs::read_to_string(&p)
                 .unwrap()
                 .replace("### Task 2: second", "### Task 2: second (hand)");
-            crate::fsio::write(&p, hand).unwrap();
+            eitri::fs::write(&p, hand).unwrap();
             // plan_write changes task 1's title, body and steps
             let change: WriteParams = serde_json::from_value(json!({"plan": got.plan, "tasks": [
             {"number": "1", "title": "first, renamed", "body": "Do it differently.\n",
@@ -1030,8 +786,11 @@ mod tests {
             crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
                 .await
                 .unwrap();
-            f.sync(&p).await;
-            let text = crate::fsio::read_to_string(&p).unwrap();
+            // the follower's pass (`records::pass`): the mirror told its records changed
+            crate::records::mirror::records_changed(f.mirrors.lane(), &f.db, &p)
+                .await
+                .unwrap();
+            let text = eitri::fs::read_to_string(&p).unwrap();
             assert!(text.contains("### Task 1: first, renamed"), "{text}");
             assert!(text.contains("Do it differently."), "{text}");
             assert!(text.contains("- [ ] think"), "{text}");
@@ -1041,15 +800,16 @@ mod tests {
             );
         })
     }
-    /// A task of a plan file the import adopted is set done through `plans/write`: its status and its ticks in the file.
+    /// A task of a plan file that is imported and not adopted is the file's: `plans/write` refuses it (adopt the file to
+    /// write it through the tools), and neither the file nor the task changes.
     #[test]
-    fn an_imported_plans_task_is_set_done_through_plans_write() {
+    fn an_imported_plans_task_is_read_only_until_adopted() {
         saman::block_on_current(async move {
             let f = fix();
             let user = user(&f);
             let rel = "docs/plans/drgnx/doors.md";
             let p = f.root.join(rel);
-            crate::fsio::write(
+            eitri::fs::write(
             &p,
             "# Doors plan\n\n### Task 1: first\n\n- [ ] a\n- [ ] b\n\n### Task 2: second\n\n- [ ] c\n",
         )
@@ -1069,16 +829,14 @@ mod tests {
             {"number": "1", "status": "done",
              "steps": [{"done": true, "text": "a"}, {"done": true, "text": "b"}]}]}))
             .unwrap();
-            crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
-                .await
-                .unwrap();
-            f.sync(&p).await;
-            let text = crate::fsio::read_to_string(&p).unwrap();
+            let before = eitri::fs::read_to_string(&p).unwrap();
+            let r = crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
+                .await;
             assert!(
-                text.contains("- [x] a") && text.contains("- [x] b"),
-                "{text}"
+                matches!(&r, Err(e) if e.message.contains("records adopt")),
+                "an imported, unadopted plan is its file's: {r:?}"
             );
-            assert!(text.contains("- [ ] c"), "task 2 is untouched: {text}");
+            assert_eq!(eitri::fs::read_to_string(&p).unwrap(), before);
             let status = |n: &'static str| {
                 let db = f.db.clone();
                 async move {
@@ -1094,8 +852,66 @@ mod tests {
                 .unwrap()
                 }
             };
-            assert_eq!(status("1").await, "done");
-            assert_ne!(status("2").await, "done");
+            assert_ne!(status("1").await, "done");
+        })
+    }
+
+    /// An agent's `plans/write` that adds a task to a plan file only imported, not adopted, is refused, and no task is
+    /// made: the plan is its file's until it is adopted.
+    #[test]
+    fn an_agents_plan_write_on_an_unadopted_plan_creates_no_task() {
+        saman::block_on_current(async move {
+            let f = fix();
+            let a = Actor {
+                scope: Scope::Anyone,
+                ..agent(&f, "s-plan", false)
+            };
+            let p = f.root.join("docs/plans/drgnx/doors.md");
+            eitri::fs::write(&p, "# Doors plan\n\n### Task 1: first\n\n- [ ] a\n").unwrap();
+            f.import(None, false).await;
+            let plan: String = f
+                .db
+                .read(|c| {
+                    Ok(c.query_row(
+                        "select id from entity where kind = 'plan' and title = 'Doors plan' and retired_tx is null",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .await
+                .unwrap();
+            let tasks = "select count(*) from entity where kind = 'task' and retired_tx is null";
+            let before = f.count(tasks).await;
+            let change: WriteParams = serde_json::from_value(json!({"plan": plan, "tasks": [
+                {"number": "2", "title": "second", "status": "open"}]}))
+            .unwrap();
+            let r = crate::runner::effects::write_plan_as(&f.db, &a.meta, &change, &a.scope).await;
+            assert!(
+                matches!(&r, Err(e) if e.message.contains("records adopt")),
+                "an unadopted plan takes no new task: {r:?}"
+            );
+            assert_eq!(f.count(tasks).await, before, "no task was made");
+        })
+    }
+
+    /// A spec made by `records/write` is a mirror from its creation: its row is clean, and no `records-*` kv key holds
+    /// any of its state.
+    #[test]
+    fn a_spec_from_records_write_is_a_mirror() {
+        saman::block_on_current(async move {
+            let f = fix();
+            created(&f).await;
+            let s = stjorn::records::mirror::state(&f.db, &file_of(&f))
+                .await
+                .unwrap();
+            assert!(
+                matches!(s, Some(stjorn::records::mirror::State::Clean { .. })),
+                "{s:?}"
+            );
+            let keys = f
+                .count("select count(*) from kv where key like 'records-%'")
+                .await;
+            assert_eq!(keys, 0);
         })
     }
 }

@@ -1,0 +1,1757 @@
+//! Jobs: the execution layer (`exec/*`; Task 11, container jobs Task 11b, the wake Task 15; `docs/guide/jobs.md`).
+//! A job runs in its starter's Gleipnir spec as a unit of its own (a `systemd-run --user` transient unit on Linux,
+//! else its own session and process group), its exit and log in `<state>/hub/exec/<id>/`; a hub restart re-attaches
+//! it; its end is the `exec-done` event and the starter's wake.
+//!
+//! - [`unit`]: the transient unit or process group, and re-attaching after a restart.
+//! - [`summary`]: cargo test, ERT and domr output read for failing names, at most 20 lines.
+//!
+//! A job's state is the job store's (`runners::job`), nothing else's: what it is (its `pending`), its process
+//! (`Job.proc`: pid, start time, unit, relay, keys), whether it waits, where it runs, its priority, a stop, its exit and
+//! how it ended.  Its folder holds outputs only: `log`, `exit` and `why` (the wrapper's and the hub's words about the
+//! process, read once when it ends and handed to the store as its verdict) and, once the job layer recorded the end,
+//! `summary.json` (what it read of the log: the summary and the rows).  A folder without `summary.json` has no recorded
+//! end; the hub's monitor (or, after a restart, the re-attached one) writes it once.
+//!
+//! The `exec/*` method handlers, `check` (`jobs check`) and `hostgrants` (a session's host-port cards) stay in
+//! `ratatoskr`'s `exec`; they reach this module through its re-export.
+
+pub mod ask;
+pub mod container;
+pub mod ends;
+mod finish;
+pub mod keys;
+pub mod kind;
+pub mod net;
+pub mod packages;
+pub mod progress;
+mod queued;
+mod running;
+pub mod summary;
+pub mod toolchain;
+pub mod unit;
+
+pub use ask::Ask;
+pub use toolchain::env_stamp;
+use toolchain::tool_env;
+
+use crate::agents::launch::{self, NetCell};
+use crate::agents::lock::{Enforced, LaunchPlan};
+use crate::runners::local::{Admission, LocalRunner};
+use crate::runners::projects::Projects;
+use crate::runners::queue::{
+    self, Machine, Origin, Outcome, Placement, Queue, QueueCfg, Submit, priority_of,
+};
+use crate::runners::sync;
+use crate::sandbox::SessionShape;
+use gleipnir::{Refusal, Rule};
+use runstav::methods::exec::{ExecDone, ExecRow, ExecStatus, ExecSummary};
+use runstav::wire::{Error, ErrorCode};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sleipnir::linux::progress::{self as pguard, GuardLimits};
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use unit::Meta;
+
+/// Who started a job: a session (its sandbox runs the job) or the user (their own rights).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Starter {
+    Session(String),
+    User,
+    /// The hub, for a command it doesn't trust (a gate's rerun of an agent's command, a bisect's predicate): run in
+    /// the Session launch shape, sealed to its tree, under this label (`sealed-` and letters, digits, `-`, `_`), which
+    /// no session holds: its events name no session, so they reach no agent ([`start_sealed`]).
+    Sealed(String),
+}
+
+impl Starter {
+    /// The agent session the job belongs to (its events and wake go there); none for the user's or a sealed job.
+    pub fn session(&self) -> Option<String> {
+        match self {
+            Starter::Session(s) => Some(s.clone()),
+            Starter::User | Starter::Sealed(_) => None,
+        }
+    }
+}
+
+/// What a job's output is read as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckKind {
+    Cargo,
+    Ert,
+    Domr,
+    Other,
+    Container,
+}
+
+/// A job to start.
+#[derive(Clone, Debug)]
+pub struct ExecSpec {
+    pub starter: Starter,
+    pub cwd: PathBuf,
+    /// The session's worktree (a session's job: its `cwd` must be this folder or inside it; a user's job: none).
+    pub worktree: Option<PathBuf>,
+    pub argv: Vec<String>,
+    pub timebox: Duration,
+    pub kind: CheckKind,
+    /// A container job: `argv` is the command inside the image (kind [`CheckKind::Container`]).
+    pub container: Option<ContainerJob>,
+    /// What only the user's jobs carry (an agent's is always the default).
+    pub user: UserJob,
+    /// Where it may run, and how it is placed.
+    pub place: Placement,
+}
+
+/// A user's job's own name, environment and limits (`exec/start`'s `name`, `env`, `memory_max`, `nice`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct UserJob {
+    pub name: Option<String>,
+    /// Added to the base environment, replacing a variable of the same name.
+    pub env: Vec<(String, String)>,
+    /// `MemoryMax` of the unit, instead of `agents-job-memory`.
+    pub memory_max: Option<String>,
+    /// The memory the scheduler reserves for the job, MiB (`exec/start`'s `mem_mib`); none: the default.
+    #[serde(default)]
+    pub mem_mib: Option<u64>,
+    pub nice: Option<i8>,
+    /// The job has no time box: `ExecSpec::timebox` is not used and the timer never ends it.
+    #[serde(default)]
+    pub no_timebox: bool,
+    /// The progress guard's stall and silent limits in seconds (`sleipnir::linux::progress`); none: the defaults.
+    #[serde(default)]
+    pub stall_s: Option<u64>,
+    #[serde(default)]
+    pub silent_s: Option<u64>,
+}
+
+impl ExecSpec {
+    /// The job's time box, or none when it runs without one.
+    fn time_box(&self) -> Option<Duration> {
+        (!self.user.no_timebox).then_some(self.timebox)
+    }
+}
+
+impl Meta {
+    /// How long until the time box ends (none: it never does).
+    fn time_left(&self) -> Option<Duration> {
+        self.deadline
+            .map(|d| Duration::from_secs_f64((d - now()).max(0.0)))
+    }
+}
+
+/// What makes a job a container job: the allow-list name, the caps from settings, the network the matrix granted.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContainerJob {
+    pub image: String,
+    pub caps: container::Caps,
+    pub net: Option<NetCell>,
+}
+
+/// The in-process runner's platform in unit tests: the double of the OS (no systemd, no podman of its own), whose probe
+/// finds FEATURES (`podman`).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn fake_platform(features: &'static [&'static str]) -> crate::runners::here::Platforms {
+    Arc::new(move |cfg: &sleipnir::serve::Config| {
+        let runtime = cfg.root.join("run");
+        std::fs::create_dir_all(&runtime)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", runtime.display())))?;
+        // a host that meets the runner contract: its health check passes, so the machine's runner takes jobs
+        let mut fake = sleipnir::serve::platform::fake::Fake::healthy(runtime);
+        fake.features = features.iter().map(|f| f.to_string()).collect();
+        Ok(Box::new(fake) as Box<dyn sleipnir::serve::platform::Platform>)
+    })
+}
+
+/// What the hub hears of the jobs: a job's end.  (`Queued` and `Admitted` are no longer sent: a job that finds the
+/// machine full is recorded as queued and its starter told at once, so no turn waits in the queue.)
+#[derive(Clone, Debug)]
+pub enum JobEvent {
+    /// The job ID of SESSION waits for a free machine slot.
+    Queued { session: Option<String>, id: String },
+    /// ... and has one now.
+    Admitted { session: Option<String>, id: String },
+    /// The job ended (its result is written, and it no longer counts as running).
+    Done(ExecDone),
+}
+
+/// The jobs running now, by the session that started each (a session waits for its own): a view of the jobs' rows
+/// ([`Runner::list`]: queued or running until the job layer recorded the end), kept nowhere of its own.
+pub struct Live {
+    /// The hub's change bus: the job store publishes its commits there once the runner is open ([`Live::follow`] reads
+    /// them; the bus is the hub's own when [`Runner::with_bus`] was given one).
+    bus: straumr::Bus,
+    /// The open runner, once [`Runner::open`] ran (none before: nothing runs).
+    jobs: OnceLock<std::sync::Weak<Inner>>,
+    /// Jobs a test says run, by session (for the tests of the modules that read the running jobs).
+    #[cfg(any(test, feature = "test-support"))]
+    started: Mutex<Vec<(String, String)>>,
+}
+
+impl Default for Live {
+    fn default() -> Live {
+        Live::with_bus(straumr::Bus::new(straumr::Limits::default()))
+    }
+}
+
+impl Live {
+    /// The jobs of a runner whose job store publishes on BUS.
+    fn with_bus(bus: straumr::Bus) -> Live {
+        Live {
+            bus,
+            jobs: OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            started: Mutex::default(),
+        }
+    }
+
+    /// Every commit to the job store (a job placed, started, ended) as a change on the bus, from the start: its first
+    /// delivery is a resync to where the store is, then each change in order. Read the jobs for what changed
+    /// ([`Live::ids`]); the subscription is good from before the runner opens.
+    pub fn follow(&self) -> straumr::Subscription {
+        self.bus
+            .subscribe([straumr::Cursor::start(straumr::StoreId::from(
+                crate::runners::job::STORE,
+            ))])
+    }
+
+    /// The running jobs SESSION started, as (id, name, start time in seconds), by id: the name is the job's given
+    /// one, else its argv.
+    pub fn jobs(&self, session: &str) -> Vec<(String, String, f64)> {
+        let mut out: Vec<(String, String, f64)> = self
+            .jobs
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|i| i.list(Some(session), true))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| {
+                let label = r.name.unwrap_or_else(|| r.argv.join(" "));
+                (r.id, label, r.started)
+            })
+            .collect();
+        #[cfg(any(test, feature = "test-support"))]
+        out.extend(
+            saman::lock(&self.started)
+                .iter()
+                .filter(|(_, s)| s == session)
+                .map(|(id, _)| (id.clone(), String::new(), 0.0)),
+        );
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Job ID of SESSION runs, as a start records it (for the tests of the modules that read the running jobs).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn started(&self, id: &str, session: &str) {
+        saman::lock(&self.started).push((id.to_string(), session.to_string()));
+    }
+
+    /// The running jobs SESSION started.
+    pub fn ids(&self, session: &str) -> Vec<String> {
+        self.jobs(session).into_iter().map(|(id, ..)| id).collect()
+    }
+
+    /// The jobs SESSION started that wait or run, by id, each once with where it is as the job store says: `queued`
+    /// (not placed yet), `on RUNNER`, or `here`.
+    pub fn places(&self, session: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .jobs
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|i| i.list(Some(session), true))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| {
+                let at = match (r.status, r.machine) {
+                    (ExecStatus::Queued, _) => "queued".to_string(),
+                    (_, Some(m)) if m != queue::LOCAL => format!("on {m}"),
+                    _ => "here".to_string(),
+                };
+                (r.id, at)
+            })
+            .collect();
+        #[cfg(any(test, feature = "test-support"))]
+        out.extend(
+            saman::lock(&self.started)
+                .iter()
+                .filter(|(_, s)| s == session)
+                .map(|(id, _)| (id.clone(), "here".to_string())),
+        );
+        out.sort();
+        out.dedup_by(|a, b| a.0 == b.0);
+        out
+    }
+}
+
+/// A job's slice folder by job id ([`Hooks::guard_slice`]).
+pub type GuardSlice = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+
+/// What a test does after each of the guard's readings of job ID, before the guard waits for the next one
+/// ([`Hooks::guard_read`]).
+pub type GuardRead = Arc<
+    dyn Fn(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync,
+>;
+
+/// What the runner reaches beyond its own folder: the store (a job is an entity), the subscribers (`exec-done`), the
+/// memory cap and whether a user systemd carries the units.
+#[derive(Clone)]
+pub struct Hooks {
+    pub writer: Option<crate::coord::Writer>,
+    pub editors: Option<Arc<crate::settings::agents::Editors>>,
+    /// `MemoryMax` of a unit (`agents-job-memory`).
+    pub memory: String,
+    pub systemd: bool,
+    /// The `podman` binary, found on the PATH when the hub started: where a container job placed here runs it, never
+    /// whether this machine has podman (placement reads that from the local runner's probe, `queue::place`).
+    pub podman: Option<PathBuf>,
+    /// The folder of the relay's binaries (`drgnx-px-<arch>-linux-musl`, next to the hub): the sidecar a container job
+    /// granted network runs is imported from there ([`net::prepare_net`]).
+    pub px_dir: Option<PathBuf>,
+    /// `drgnx-key`, next to the hub: what a keyed command job here runs in front of its command ([`keys`]); none or
+    /// missing: such a job is refused (`drgnx doctor` says so).
+    pub key_bin: Option<PathBuf>,
+    /// How this machine admits the queue's jobs (`runners::local`): live on Linux, else by count.  The user's servers
+    /// (no time box) never queue.
+    pub admission: Admission,
+    /// `runtime.db`, where the queue is kept; none: in memory only.
+    pub runtime: Option<urdr::Handle>,
+    /// The login shell's variables (`env/set`): the base environment of every job and podman the hub starts.
+    pub shell_env: crate::shell_env::ShellEnv,
+    /// The hub's host addresses and never-set (the browser's watches), which a networked job's proxy judges
+    /// `host.drgnx.internal` by; none: fresh empty sets (tests).
+    pub nevers: Option<crate::browser::nevers::Nevers>,
+    /// What a session's networked job asks the user through (a host port on a card, `ratatoskr::exec::hostgrants`);
+    /// none: its proxy's refusals ask nothing.
+    pub cards: Option<Cards>,
+    /// The providers' key variables (`key_env`) as the settings say now: never in a user's job's environment.
+    pub key_envs: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// The cgroup folder of a local job's slice, by job id, for the progress guard; none: the job's
+    /// `drgnx-job-<id>.slice` under this process's user manager (tests pass a fixture).
+    pub guard_slice: Option<GuardSlice>,
+    /// Awaited after each reading of the progress guard (tests): the order of a job's output against the guard's
+    /// readings is the test's, not a race against the clock.  None: the guard goes straight on.
+    pub guard_read: Option<GuardRead>,
+    /// The projects' edit histories and the state folder they live in: a runner's applied changes are one version
+    /// there. None: they are applied unrecorded (tests).
+    pub history: Option<Arc<dyn ReturnedHistory>>,
+    /// `jobs.wait-limit` as the settings say now, read at each of the queue's transitions; none: the default (an hour).
+    pub wait_limit: Option<queue::WaitLimit>,
+    /// `jobs.sizing` as the settings say now, read at each sizing; none: the defaults.
+    pub sizing: Option<queue::SizingRead>,
+    /// The hub's built runner bundles (`<bundles>/<arch>/sleipnir`): the in-process runner's `serve` is installed from
+    /// there ([`crate::runners::here`]); none: it runs this process's own binary (tests).
+    pub bundles: Option<PathBuf>,
+    /// The platform the in-process runner's `serve` runs on; none: this machine's.  Tests pass the double of the OS
+    /// (`sleipnir`'s `fake-platform`).
+    pub platform: Option<crate::runners::here::Platforms>,
+    /// Unit tests: a session's job runs as the user's do (they have no sandbox helper).
+    #[cfg(any(test, feature = "test-support"))]
+    pub plain_sessions: bool,
+    /// Unit tests: what freezes a tree for a job (in place of `sync::freeze`), so a test holds the freeze where it likes.
+    #[cfg(any(test, feature = "test-support"))]
+    pub freezer: Option<Freezer>,
+}
+
+/// [`Hooks::freezer`]: the tree's freeze, as `sync::freeze` makes it.
+#[cfg(any(test, feature = "test-support"))]
+pub type Freezer = Arc<dyn Fn(&Path) -> villa::Result<sync::Frozen> + Send + Sync>;
+
+/// [`Hooks::cards`]: for job JOB of session SID, the loop that turns its proxy's EVENTS into cards, the session's
+/// grants set on WEB first; answers the loop's task (abort it when the job ends).
+pub type Cards = Arc<
+    dyn Fn(
+            String,
+            String,
+            Arc<gleipnir::net::proxy::WebState>,
+            tokio::sync::mpsc::Receiver<gleipnir::net::proxy::ProxyEvent>,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::clock::Spawned<()>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// [`Hooks::history`]: the projects' edit histories, where a runner's applied changes are one version.
+pub trait ReturnedHistory: Send + Sync {
+    /// The WRITES about to be applied to TREE, recorded as one version of SESSION's (or RUNNER's) at AT.
+    fn record(
+        &self,
+        tree: &Path,
+        writes: &crate::runners::returned::Writes,
+        session: Option<&str>,
+        runner: &str,
+        at: f64,
+    ) -> Result<(), String>;
+    /// Whether job JOB's patch is held for session SID, whose revert runs now (the revert lists it).
+    fn patch_returned(&self, sid: &str, job: &str) -> bool;
+}
+
+impl Default for Hooks {
+    fn default() -> Hooks {
+        Hooks {
+            writer: None,
+            editors: None,
+            memory: "4G".into(),
+            systemd: unit::systemd_user(),
+            podman: unit::find_on_path("podman"),
+            px_dir: std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(Path::to_path_buf)),
+            key_bin: std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("drgnx-key"))),
+            // tests and the conformance lane admit by count, never by the machine they happen to run on
+            admission: if cfg!(any(test, feature = "test-hooks", feature = "test-support")) {
+                Admission::Fixed(crate::runners::local::FIXED_SLOTS)
+            } else {
+                Admission::default()
+            },
+            runtime: None,
+            shell_env: crate::shell_env::ShellEnv::default(),
+            nevers: None,
+            cards: None,
+            key_envs: Arc::new(Vec::new),
+            guard_slice: None,
+            guard_read: None,
+            history: None,
+            wait_limit: None,
+            sizing: None,
+            bundles: None,
+            // tests (this crate's and the ones that enable `test-support`) never start the machine's own platform: the
+            // double of the OS, with podman
+            #[cfg(any(test, feature = "test-support"))]
+            platform: Some(fake_platform(&["podman"])),
+            #[cfg(not(any(test, feature = "test-support")))]
+            platform: None,
+            #[cfg(any(test, feature = "test-support"))]
+            plain_sessions: false,
+            #[cfg(any(test, feature = "test-support"))]
+            freezer: None,
+        }
+    }
+}
+
+/// How a job ended: the job store's end (status, exit, time) with what the job layer read of its log ([`Recorded`]).
+#[derive(Clone, Debug)]
+struct End {
+    status: ExecStatus,
+    exit: Option<i32>,
+    ended: f64,
+    summary: ExecSummary,
+    /// Every row of the log, with its verdict and a failure's class (`vordr::rows`), plus the job's own row.
+    rows: Vec<vordr::rows::Row>,
+}
+
+/// What [`Inner::finish`] reads of a job's log when it ended, kept as `summary.json` in the job's folder: an output
+/// like the log, never the job's state (that is the job store's). Its existence says the job layer recorded the end.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Recorded {
+    ended: f64,
+    summary: ExecSummary,
+    #[serde(default)]
+    rows: Vec<vordr::rows::Row>,
+}
+
+/// The job folder's [`Recorded`].
+const RECORDED: &str = "summary.json";
+
+/// The verdict of a job whose process left no exit code and no reason: it was lost.
+const LOST: &str = "its process was lost: no exit was written";
+
+/// The open runner's state ([`Runner::inner`]); `jobs check` (in `ratatoskr`) reads its root, queue and the frozen
+/// trees, and asks it for ids and a job's project.
+pub struct Inner {
+    pub root: PathBuf,
+    hooks: Hooks,
+    seq: AtomicU64,
+    finishing: Mutex<HashSet<String>>,
+    events: tokio::sync::broadcast::Sender<JobEvent>,
+    /// Every machine's queue (`runners::queue`): this machine's admission and the runners'.
+    pub queue: Arc<Queue>,
+    /// The running networked jobs' stop doors: a graceful hub stop ends each `infra: proxy` ([`Runner::end_networked`]).
+    nets: Mutex<std::collections::HashMap<String, NetStop>>,
+    /// The running jobs that write a progress file (`--progress FILE`): the file and what the editors were sent of it.
+    progress: Mutex<std::collections::HashMap<String, (PathBuf, progress::Watch)>>,
+    unsettled: Arc<Unsettled>,
+    /// Who launches a job a `start` enters: see [`Admit`].
+    admit: Mutex<Admit>,
+    /// The project registry: norn's project table through its door, made at its first use ([`Inner::projects`]).
+    projects: tokio::sync::OnceCell<Projects>,
+    /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
+    /// when the check ends (`ratatoskr`'s `exec::check::start`).
+    pub frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
+    /// Held by the one freeze of a tree that no check made ([`Inner::freeze_inputs`]): such a freeze walks the whole
+    /// worktree, so a burst of jobs makes one walk at a time, never one per job.
+    freezing: tokio::sync::Mutex<()>,
+    /// Turns true once the queue is put back after a restart ([`Inner::restore`]); a read of the jobs waits for it
+    /// ([`Runner::restored`]), so a queued job is never shown before its queue row (its `waiting`) is back.
+    restored: tokio::sync::watch::Sender<bool>,
+}
+
+/// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
+pub type Who = (forseti::ProjectId, Option<String>);
+
+/// The jobs whose `start` is between entering the queue and its own tick (`owned`: that `start` launches them), and
+/// those another tick (the queue's own, every 2 s) admitted in that window (`claimed`: the `start` takes them back).
+/// A queue tick and this bookkeeping are one step under the lock, so a job admitted at once is launched before its
+/// `start` answers, whichever tick took it.
+#[derive(Default)]
+struct Admit {
+    owned: HashSet<String>,
+    claimed: HashSet<String>,
+}
+
+/// The ended jobs whose end the reader of the ends (the gates' evidence, [`Runner::settling`]) has not taken yet, by
+/// id and folder: such a job is still busy in its tree ([`Runner::busy_in`]), so a gate never judges between a run's
+/// end and its evidence.  Kept only once a reader said it takes them.
+#[derive(Default)]
+struct Unsettled {
+    on: std::sync::atomic::AtomicBool,
+    jobs: Mutex<Vec<(String, PathBuf)>>,
+}
+
+/// What ends a networked job from outside its watch: the reason, and who to tell once its end is recorded.
+type NetStop = tokio::sync::oneshot::Sender<(&'static str, tokio::sync::oneshot::Sender<()>)>;
+
+/// A networked job's relay as its watch holds it.
+struct Net {
+    net: net::JobNetwork,
+    stop: tokio::sync::oneshot::Receiver<(&'static str, tokio::sync::oneshot::Sender<()>)>,
+}
+
+/// Why a networked job's relay arm fired.
+enum RelayEnd {
+    Channel(ferja::owner::End),
+    Stop(&'static str, tokio::sync::oneshot::Sender<()>),
+}
+
+impl Net {
+    async fn ended(&mut self) -> RelayEnd {
+        tokio::select! {
+            e = self.net.ended() => RelayEnd::Channel(e),
+            Ok((why, ack)) = &mut self.stop => RelayEnd::Stop(why, ack),
+        }
+    }
+}
+
+/// The end of a keyed job a restarted hub found running.
+const KEYED_RESTART: &str =
+    "infra: the hub restarted (a keyed job's key socket and log went with it)";
+
+/// A keyed job's keys and the `drgnx-key` that asks for them, made before its launch: a command job's own key socket
+/// and the hub's `drgnx-key`; a container job's copy of the static one in its folder (it asks its sidecar, no socket).
+struct KeySocket {
+    socket: Option<keys::Socket>,
+    keys: Arc<keys::JobKeys>,
+    bin: PathBuf,
+}
+
+/// A running keyed job's key socket (removed when the job ends) and the task that redacts its output into its log.
+struct Keyed {
+    _socket: Option<keys::Socket>,
+    pump: crate::clock::Spawned<()>,
+}
+
+/// How long a keyed job's log may take to drain once its process has ended (a child it left may hold the pipe).
+const DRAIN: Duration = Duration::from_secs(5);
+
+/// Ends job DIR `infra: proxy` for REASON: the reason line goes to its log, and `why` says so (before the job's
+/// process is ended, so its result reads it).
+fn write_infra(dir: &Path, reason: &str) {
+    use std::io::Write;
+    let line = format!("{}: {reason}", net::INFRA);
+    if let Ok(mut f) = eitri::fs::append(dir.join("log"), true) {
+        annall::done(writeln!(f, "drgnx: {line}"), "writeln");
+    }
+    annall::done(eitri::fs::write(dir.join("why"), line), "eitri::fs::write");
+}
+
+/// What a queued job is started from, kept with it in the job store (its `job` row's `pending`; an older hub wrote it as
+/// `<dir>/pending.json`, read into the queue once).
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    session: Option<String>,
+    /// A sealed job's label ([`Starter::Sealed`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed: Option<String>,
+    cwd: PathBuf,
+    worktree: Option<PathBuf>,
+    argv: Vec<String>,
+    timebox_s: f64,
+    kind: String,
+    container: Option<ContainerJob>,
+    #[serde(default)]
+    user: UserJob,
+    #[serde(default)]
+    place: Placement,
+}
+
+impl Pending {
+    fn of(spec: &ExecSpec) -> Pending {
+        Pending {
+            session: spec.starter.session(),
+            sealed: match &spec.starter {
+                Starter::Sealed(l) => Some(l.clone()),
+                _ => None,
+            },
+            cwd: spec.cwd.clone(),
+            worktree: spec.worktree.clone(),
+            argv: spec.argv.clone(),
+            timebox_s: spec.timebox.as_secs_f64(),
+            kind: spec.kind.name().to_string(),
+            container: spec.container.clone(),
+            user: spec.user.clone(),
+            place: spec.place.clone(),
+        }
+    }
+
+    fn into_spec(self) -> ExecSpec {
+        ExecSpec {
+            starter: match (self.sealed, self.session) {
+                (Some(l), _) => Starter::Sealed(l),
+                (None, s) => s.map_or(Starter::User, Starter::Session),
+            },
+            cwd: self.cwd,
+            worktree: self.worktree,
+            argv: self.argv,
+            timebox: Duration::from_secs_f64(self.timebox_s),
+            kind: CheckKind::from_name(&self.kind),
+            container: self.container,
+            user: self.user,
+            place: self.place,
+        }
+    }
+}
+
+impl ExecSpec {
+    /// The scheduler's view of this job: its command, folders, time box and memory range, its PROJECT (the
+    /// registry's id for its tree, [`crate::runners::projects`]; empty: none) and its placement's marks.
+    pub fn forseti_spec(
+        &self,
+        id: &str,
+        memory: &str,
+        project: &forseti::ProjectId,
+    ) -> forseti::JobSpec {
+        let mut s = queue::blank_spec(id);
+        s.command = self.argv.clone();
+        s.tree = self.worktree.clone().unwrap_or_else(|| self.cwd.clone());
+        // a runner mounts its own checkout of the tree: it is told the folder inside it, never this machine's path
+        s.cwd = match self.cwd.strip_prefix(&s.tree) {
+            Ok(inside) if !inside.as_os_str().is_empty() => inside.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        s.timeout_s = self.time_box().map_or(0, |t| t.as_secs());
+        (s.derived.stall_s, s.derived.silent_s) = (self.user.stall_s, self.user.silent_s);
+        // the user's `mem_mib` is the reservation as written; a `memory_max` or the default is a size text
+        s.mem_mib.max = self
+            .user
+            .mem_mib
+            .unwrap_or_else(|| mem_mib(self.user.memory_max.as_deref().unwrap_or(memory)))
+            .max(s.mem_mib.min);
+        s.project = project.clone();
+        s.local_only = self.place.local_only || self.in_place();
+        s.lane = self.place.lane.clone();
+        s.keys = self.place.keys.clone();
+        s.writes = self.place.writes.clone();
+        if self.place.heavy {
+            s.weight = forseti::Weight::Heavy;
+        }
+        s.os = self.place.os;
+        s.features = self.place.features.clone();
+        s.needs = self
+            .place
+            .needs
+            .iter()
+            .cloned()
+            .map(forseti::JobId)
+            .collect();
+        // a test job whose parser counts rows passes only if it ran some: a run of 0 tests (a selector that matched
+        // nothing) proves nothing
+        if let Some(x) = &self.place.suite {
+            if !matches!(x.parser.as_str(), "" | "exit") {
+                s.expect.min_ran = Some(1);
+            }
+            s.derived.dialect = x
+                .dialect
+                .as_deref()
+                .map(|d| d.split_once(':').map_or(d, |(n, _)| n).to_string());
+        }
+        // a stage of a check: its project file's fields are the job's
+        if let Some(pack) = &self.place.pack {
+            crate::runners::check::apply(pack, &mut s);
+        }
+        // placement keeps it off a machine without podman
+        s.derived.container = self.container.is_some();
+        s
+    }
+
+    /// Whether the job acts in place, on this machine's own tree and user (the kind pin: placement offers it this
+    /// machine's in-place path, `exec::running::launch`, and no runner): a session's job (the Gleipnir sandbox), a sealed
+    /// one, one with keys (the key socket), a container job (its relay and cards), one the progress guard watches and a
+    /// server.  A stage, a build or a canary of a check, and any other user command, is placed like any job, this
+    /// machine's own runner among the machines.
+    fn in_place(&self) -> bool {
+        self.place.pack.is_none()
+            && (self.starter.session().is_some()
+                || matches!(self.starter, Starter::Sealed(_))
+                || !self.place.keys.is_empty()
+                || self.container.is_some()
+                || self.user.stall_s.is_some()
+                || self.user.silent_s.is_some()
+                || self.user.no_timebox)
+    }
+
+    /// The priority the hub gives it: the user's own choice, else who started it and how.
+    fn priority(&self) -> forseti::Priority {
+        match self.place.priority {
+            Some(n) if self.starter == Starter::User => forseti::Priority::from_number(n),
+            _ => priority_of(&self.starter, self.place.background, Origin::Request),
+        }
+    }
+}
+
+/// A systemd size (`512M`, `4G`) in MiB; 4096 when it can't be read.
+fn mem_mib(size: &str) -> u64 {
+    let (digits, unit) = size.split_at(size.trim_end_matches(['K', 'M', 'G', 'T']).len());
+    let n: u64 = digits.parse().unwrap_or(4096);
+    match unit {
+        "K" => n / 1024,
+        "M" => n,
+        "G" => n * 1024,
+        "T" => n * 1024 * 1024,
+        _ => n / (1024 * 1024),
+    }
+}
+
+/// Finished job folders kept: the newest this many, and none older than [`KEEP_DAYS`] (the graph row stays).  A job
+/// that ended in the last [`KEEP_GRACE_S`] is never pruned, so its wake can still read the result.
+const KEEP_JOBS: usize = 200;
+const KEEP_DAYS: f64 = 14.0;
+const KEEP_GRACE_S: f64 = 3600.0;
+/// How long a stop waits for the job's end to be recorded.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+/// The job folder's file naming the `shared` runner the job ran on: its result is labelled and never counts for a gate.
+const SHARED: &str = "shared";
+/// The job folder's file with the line saying how the job's rows split over its attempts (`summary::split_line`).
+const SPLIT: &str = "split";
+/// The job folder's file with what a runner returned and where it went (applied, kept for review, the outputs' folder).
+const RETURNED: &str = "returned";
+/// The job folder's file with the runner's memory peaks by command and unit (the result's `peaks`, as JSON).
+const PEAKS: &str = "peaks";
+
+/// The jobs the hub runs.
+pub struct Runner {
+    inner: OnceLock<Arc<Inner>>,
+    live: Arc<Live>,
+    events: tokio::sync::broadcast::Sender<JobEvent>,
+    /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
+    starting: Mutex<Vec<PathBuf>>,
+    unsettled: Arc<Unsettled>,
+    /// test-hooks: a merge gate asked about a tree and found a run with no result yet ([`Runner::held_start`] waits for
+    /// it). A permit, so the order of the two never matters.
+    #[cfg(feature = "test-hooks")]
+    gate_waited: tokio::sync::Notify,
+}
+
+impl Default for Runner {
+    fn default() -> Runner {
+        Runner::with_bus(straumr::Bus::new(straumr::Limits::default()))
+    }
+}
+
+impl Runner {
+    /// A runner whose job store publishes its commits on BUS, the hub's change bus.
+    pub fn with_bus(bus: straumr::Bus) -> Runner {
+        Runner {
+            inner: OnceLock::new(),
+            live: Arc::new(Live::with_bus(bus)),
+            events: tokio::sync::broadcast::channel(256).0,
+            starting: Mutex::default(),
+            unsettled: Arc::default(),
+            #[cfg(feature = "test-hooks")]
+            gate_waited: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+/// A session's `exec/start` on its way, in its worktree: dropped (answered or refused), it is not.
+pub struct Starting<'a> {
+    runner: &'a Runner,
+    worktree: PathBuf,
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        let mut s = saman::lock(&self.runner.starting);
+        if let Some(i) = s.iter().position(|w| *w == self.worktree) {
+            s.swap_remove(i);
+        }
+    }
+}
+
+/// The job folder's file with the job's facts (`vordr::facts::Facts`), written before it is queued.
+const FACTS: &str = "facts.json";
+
+/// The job folder's list of the protected files its sandbox made empty in its tree (`sandbox::note_missing`).
+const STUBS: &str = "stubs";
+
+/// The job folder's tree as its key read it at submit ([`Snap`]).
+const SNAP: &str = "snap.json";
+
+/// The job folder's files that changed in its tree while it ran, one a line, when its facts went for it.
+const MOVED: &str = "moved";
+
+/// The job folder's facts once its tree moved while it ran: no one's evidence, never reused.
+const FACTS_MOVED: &str = "facts.moved.json";
+
+/// What a job's result and a gate's note say of a run whose tree moved while it ran (FILES, [`Runner::moved`]).
+pub fn moved_line(files: &[String]) -> String {
+    if files.is_empty() {
+        return "its tree moved while it ran: no facts kept".into();
+    }
+    format!(
+        "its tree moved while it ran ({}): no facts kept; a file a run writes belongs in .gitignore",
+        some_paths(files)
+    )
+}
+
+/// SPEC's facts at submit: its tree's key (the hardened capture of `sleipnir::sync::capture`: the commit's tree, plus
+/// the overlay's input key when anything is uncommitted), this machine's env stamp (with a container job's image), the
+/// platform and the selector.  None outside a git tree.
+async fn facts_of(spec: &ExecSpec) -> Option<(vordr::facts::Facts, Snap)> {
+    let cwd = spec.cwd.clone();
+    let argv = spec.argv.clone();
+    let env = spec.user.env.clone();
+    let image = spec.container.as_ref().map(|c| c.image.clone());
+    crate::clock::blocking(move || {
+        let (top, tree_key, snap) = tree_key_at(&cwd)?;
+        let rel = cwd.strip_prefix(&top).ok()?.to_string_lossy().into_owned();
+        let mut stamp = env_stamp().to_string();
+        if let Some(i) = image {
+            stamp.push_str("\nimage ");
+            stamp.push_str(&i);
+        }
+        let facts = vordr::facts::Facts {
+            tree_key,
+            env_stamp: stamp,
+            platform: local_platform(),
+            selector: vordr::facts::selector(&rel, &argv, &env),
+        };
+        Some((facts, snap))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// This machine's platform in a job's facts: `OS-ARCH/local`.
+pub fn local_platform() -> String {
+    format!("{}-{}/local", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// A tree as a job's key read it: the commit's tree and each uncommitted path with its content's hash (none for a
+/// deleted one).  Kept in the job's folder ([`SNAP`]) so its end can name what moved ([`Snap::moved`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snap {
+    tree: String,
+    files: BTreeMap<String, Option<String>>,
+}
+
+impl Snap {
+    fn of(inputs: &sleipnir::sync::capture::Inputs) -> Snap {
+        use sleipnir::sync::capture::Entry;
+        let files = inputs
+            .manifest
+            .iter()
+            .map(|e| {
+                let hash = match e {
+                    Entry::File { sha256, .. } => {
+                        Some(sha256.iter().map(|b| format!("{b:02x}")).collect())
+                    }
+                    Entry::Deleted { .. } => None,
+                };
+                (String::from_utf8_lossy(e.path()).into_owned(), hash)
+            })
+            .collect();
+        Snap {
+            tree: inputs.tree.clone(),
+            files,
+        }
+    }
+
+    /// The paths that differ between this snap and NOW, in git TOP: the commits' trees' changes, then an uncommitted
+    /// path changed, added or gone; sorted, each once.  Blocking.
+    fn moved(&self, now: &Snap, top: &Path) -> Vec<String> {
+        let mut out = std::collections::BTreeSet::new();
+        if self.tree != now.tree
+            && let Ok(o) = crate::proc::Command::new("git")
+                .args([
+                    "diff-tree",
+                    "-r",
+                    "--name-only",
+                    "-z",
+                    &self.tree,
+                    &now.tree,
+                ])
+                .current_dir(top)
+                .output()
+        {
+            out.extend(
+                o.stdout
+                    .split(|b| *b == 0)
+                    .filter(|p| !p.is_empty())
+                    .map(|p| String::from_utf8_lossy(p).into_owned()),
+            );
+        }
+        for path in self.files.keys().chain(now.files.keys()) {
+            if self.files.get(path) != now.files.get(path) {
+                out.insert(path.clone());
+            }
+        }
+        out.into_iter().collect()
+    }
+}
+
+/// PATHS for a reader: the first five, then how many more.
+fn some_paths(paths: &[String]) -> String {
+    let shown = paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    match paths.len() {
+        n if n > 5 => format!("{shown} and {} more", n - 5),
+        _ => shown,
+    }
+}
+
+/// The git tree holding CWD, its key now (the commit's tree, plus the overlay's input key when anything is
+/// uncommitted) and the tree as read.  Blocking.
+fn tree_key_at(cwd: &Path) -> Option<(PathBuf, String, Snap)> {
+    let top = cwd
+        .ancestors()
+        .find(|d| d.join(".git").exists())?
+        .to_path_buf();
+    let inputs = sleipnir::sync::capture::capture(&top, &[]).ok()?;
+    let overlay =
+        (!inputs.manifest.is_empty()).then(|| sleipnir::sync::capture::input_key(&inputs));
+    let key = vordr::facts::tree_key(&inputs.tree, overlay.as_deref());
+    let snap = Snap::of(&inputs);
+    Some((top, key, snap))
+}
+
+fn now() -> f64 {
+    crate::clock::wall_secs()
+}
+
+fn refusal(message: impl Into<String>) -> Refusal {
+    Refusal {
+        rule: Rule::Malformed,
+        path: None,
+        message: message.into(),
+    }
+}
+
+/// PID's start time, or the refusal of the job: without it the restart path cannot tell the job from a reused pid.
+fn start_time_or_refuse(read: std::io::Result<u64>, pid: i32) -> Result<u64, Refusal> {
+    read.map_err(|e| setup(format!("reading the start time of process {pid}: {e}")))
+}
+
+fn setup(message: impl Into<String>) -> Refusal {
+    Refusal {
+        rule: Rule::Setup,
+        path: None,
+        message: message.into(),
+    }
+}
+
+impl Runner {
+    /// Open the runner on ROOT (`<state>/hub/exec`) and re-attach the jobs a hub before this one left running.  Runs
+    /// inside a tokio runtime.  A second call changes nothing.
+    pub fn open(&self, root: PathBuf, hooks: Hooks) {
+        let mut fresh = None;
+        let inner = self.inner.get_or_init(|| {
+            let (queue, links) = Queue::new(QueueCfg {
+                hub_id: "hub".into(),
+                exec_root: root.clone(),
+                local: LocalRunner::new(hooks.admission, &root),
+                db: hooks.runtime.clone(),
+                store: crate::runners::job::store::file_beside(&root),
+            });
+            queue.on_job_change(self.live.bus.clone());
+            // jobs in slices (systemd) count what their slices use; admitting by count reads nothing
+            #[cfg(target_os = "linux")]
+            if hooks.systemd && hooks.admission == crate::runners::local::Admission::Live {
+                queue.read_local_use(crate::runners::local::local_use());
+            }
+            if let Some(read) = hooks.wait_limit.clone() {
+                queue.read_wait_limit(read);
+            }
+            if let Some(read) = hooks.sizing.clone() {
+                queue.read_sizing(read);
+            }
+            // this machine as a runner, for every job that can be placed (its probe says podman, a confined login, kvm)
+            if let Err(e) = crate::runners::here::start(
+                &queue,
+                crate::runners::here::Spec {
+                    root: root.with_file_name("runner"),
+                    bundles: hooks.bundles.clone(),
+                    platform: hooks.platform.clone(),
+                },
+            ) {
+                tracing::warn!("runners: this machine is not a runner: {e}");
+            }
+            let inner = Arc::new(Inner {
+                root,
+                hooks,
+                seq: AtomicU64::new(0),
+                queue,
+                finishing: Mutex::new(HashSet::new()),
+                nets: Mutex::default(),
+                progress: Mutex::default(),
+                events: self.events.clone(),
+                unsettled: self.unsettled.clone(),
+                admit: Mutex::default(),
+                projects: tokio::sync::OnceCell::new(),
+                frozen: Mutex::default(),
+                freezing: tokio::sync::Mutex::new(()),
+                restored: tokio::sync::watch::channel(false).0,
+            });
+            // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
+            let weak = Arc::downgrade(&inner);
+            let editors = inner.hooks.editors.clone();
+            inner.queue.on_check_ended(Box::new(move |e| {
+                if let Some(i) = weak.upgrade() {
+                    saman::lock(&i.frozen).remove(&e.check);
+                }
+                if let Some(ed) = &editors {
+                    ed.broadcast("runners/check-ended", json!(e));
+                }
+            }));
+            fresh = Some(links);
+            annall::done(
+                self.live
+                    .jobs
+                    .set(Arc::downgrade(&inner))
+                    .map_err(|_| "set"),
+                "the live jobs' view",
+            );
+            inner
+        });
+        if let Some(links) = fresh {
+            inner.reattach();
+            Inner::run_queue(Arc::downgrade(inner), links);
+        }
+    }
+
+    /// The running jobs, by starter.
+    pub fn live(&self) -> Arc<Live> {
+        self.live.clone()
+    }
+
+    /// Queue waits and ends, as they happen (a slow receiver lags; it never holds a job up).
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<JobEvent> {
+        self.events.subscribe()
+    }
+
+    /// This machine's job slots in the queue: `(all, free)` ([`Queue::local_slots`]); none before the runner is open.
+    pub fn slot_counts(&self) -> Option<(usize, usize)> {
+        self.inner.get().map(|i| i.queue.local_slots())
+    }
+
+    /// The project registry; none before the runner is open.
+    pub async fn projects(&self) -> Option<&Projects> {
+        Some(self.inner.get()?.projects().await)
+    }
+
+    /// Every machine's queue (the runners register in it); none before the runner is open.
+    pub fn queue(&self) -> Option<Arc<Queue>> {
+        self.inner.get().map(|i| i.queue.clone())
+    }
+
+    /// The open runner's state, or why there is none yet.
+    pub fn inner(&self) -> Result<&Arc<Inner>, Refusal> {
+        self.inner
+            .get()
+            .ok_or_else(|| setup("jobs are not open yet"))
+    }
+
+    /// Whether [`Runner::open`] ran.
+    pub fn is_open(&self) -> bool {
+        self.inner.get().is_some()
+    }
+
+    /// Every machine's queue, or the refusal that says the jobs are not open yet.
+    pub fn open_queue(&self) -> Result<Arc<Queue>, Refusal> {
+        Ok(self.inner()?.queue.clone())
+    }
+
+    /// Start a job; answers its id.  A session's job runs in that session's sandbox (its worktree, writable, is the
+    /// only folder it writes; its CWD must be the worktree or inside it; no sandbox here is a refusal); the user's
+    /// runs with the user's rights.  A session's job on a full machine is recorded as queued and the id answered at
+    /// once; the user's servers (no time box) never queue.
+    pub async fn start(&self, spec: ExecSpec) -> Result<String, Refusal> {
+        self.inner()?.clone().start(spec).await
+    }
+
+    /// Submit a stage, an artifact build or a canary of a check, typed as the check holds it (its plan is
+    /// `spec.place.pack`; the freeze of its tree is the check's own, [`Inner::frozen`]). A pack job is never
+    /// in-place ([`ExecSpec::in_place`]): placement offers it the machines' runners, this machine's own among them.
+    pub async fn submit_pack(&self, spec: ExecSpec) -> Result<String, Refusal> {
+        if spec.place.pack.is_none() {
+            return Err(refusal("a pack job carries its plan"));
+        }
+        self.inner()?.clone().start(spec).await
+    }
+
+    /// Job ID's facts as recorded at its submit, with the machine it ran on (a runner's job: `runner/NAME`, its env
+    /// stamp the runner's name); none for a job outside a git tree, a server, or an unknown job.
+    pub fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
+        self.inner.get()?.facts(id)
+    }
+
+    /// Job ID's tree moved while it ran: the files that changed (maybe none known) and the facts it had at submit.
+    pub fn moved(&self, id: &str) -> Option<(Vec<String>, vordr::facts::Facts)> {
+        let i = self.inner.get()?;
+        let files = i.moved(id)?;
+        let text = std::fs::read(i.dir(id).join(FACTS_MOVED)).ok()?;
+        Some((files, serde_json::from_slice(&text).ok()?))
+    }
+
+    /// What job ID is (its command, folder, kind and image), as saved when it started; none when it is unknown.
+    pub fn meta(&self, id: &str) -> Option<unit::Meta> {
+        self.inner.get()?.meta(id)
+    }
+
+    /// Whether job ID is in the queue, as the job store says: waiting to be placed, or on a runner.
+    pub fn is_queued(&self, id: &str) -> bool {
+        self.inner
+            .get()
+            .and_then(|i| i.queue.job(id))
+            .is_some_and(|j| j.phase.queued() || j.phase.runner().is_some())
+    }
+
+    pub fn get(&self, id: &str) -> Option<ExecRow> {
+        self.inner.get()?.row(id)
+    }
+
+    /// Returns once the queue is back after a restart (at once on a hub that found no queued job to put back): a
+    /// queued job's row is read after this, or it has no `waiting` yet.
+    pub async fn restored(&self) {
+        if let Some(i) = self.inner.get() {
+            let mut rx = i.restored.subscribe();
+            annall::done(rx.wait_for(|done| *done).await.map(|_| ()), "restored");
+        }
+    }
+
+    /// Raises queued job ID to priority 1; its row, or none when no queue holds it.
+    pub fn bump(&self, id: &str) -> Option<ExecRow> {
+        let i = self.inner.get()?;
+        if !i.queue.bump(id) {
+            return None;
+        }
+        i.pump();
+        i.row(id)
+    }
+
+    /// The user moves job ID to TO (`machines/move`): the queue's answer ([`Queue::move_job`]), its tick run at once
+    /// for a job that now waits elsewhere. A job no queue holds (ended, or a server) is refused, saying so.
+    pub fn move_job(&self, id: &str, to: Machine) -> villa::Result<queue::Moved> {
+        let i = self
+            .inner
+            .get()
+            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
+        let moved = i.queue.move_job(id, to)?;
+        if moved == queue::Moved::Requeued {
+            i.pump();
+        }
+        Ok(moved)
+    }
+
+    /// The user's Restart of running job ID on TO (the move card's): one on a runner goes back to the queue pinned
+    /// to TO, its attempt there cancelled; one here has no attempt to requeue, so it is stopped and its request
+    /// started again, pinned to TO, as a new job. The id of the job that now runs it.
+    pub async fn restart_on(&self, id: &str, to: Machine) -> villa::Result<String> {
+        let i = self
+            .inner
+            .get()
+            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?
+            .clone();
+        let row = i
+            .row(id)
+            .ok_or_else(|| villa::Error::invalid(format!("no job {id}")))?;
+        if row.status != ExecStatus::Running {
+            return Err(villa::Error::invalid(format!("job {id} no longer runs")));
+        }
+        if let Some(why) = i.queue.refusal(id, &to) {
+            return Err(villa::Error::refused(why));
+        }
+        if row.machine.as_deref().is_some_and(|m| m != queue::LOCAL) {
+            let outs = i.queue.restart_on(id, to, now() as u64)?;
+            i.outcomes(outs);
+            i.pump();
+            return Ok(id.to_owned());
+        }
+        let mut spec = i
+            .queue
+            .pending(id)
+            .and_then(|v| serde_json::from_value::<Pending>(v).ok())
+            .ok_or_else(|| villa::Error::invalid(format!("job {id}: its start request is gone")))?
+            .into_spec();
+        spec.place.machine = to;
+        spec.place.by_user = true;
+        i.clone()
+            .stop(id)
+            .await
+            .map_err(|e| villa::Error::refused(e.message))?;
+        i.start(spec)
+            .await
+            .map_err(|e| villa::Error::refused(e.message))
+    }
+
+    /// The user moves session SESSION's next jobs to TO ([`Queue::prefer`]).
+    pub fn prefer(&self, session: &str, to: Machine) -> villa::Result<()> {
+        self.inner
+            .get()
+            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?
+            .queue
+            .prefer(session, to)
+    }
+
+    /// A graceful hub stop (channel review S9): end every running networked job `infra: proxy` ("the hub stopped"),
+    /// its container before its sidecar, and wait until each end is recorded.  Jobs without network are left as they
+    /// are (the next hub adopts them).
+    pub async fn end_networked(&self) {
+        let Some(i) = self.inner.get() else { return };
+        let stops: Vec<NetStop> = saman::lock(&i.nets).drain().map(|(_, s)| s).collect();
+        let mut acks = Vec::new();
+        for s in stops {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if s.send((net::HUB_STOPPED, tx)).is_ok() {
+                acks.push(rx);
+            }
+        }
+        for a in acks {
+            annall::done(a.await, "mod");
+        }
+    }
+
+    /// How job ID ended, as the event that announced it said; none while it runs (or when it is unknown).
+    pub fn done(&self, id: &str) -> Option<ExecDone> {
+        let i = self.inner.get()?;
+        let (m, end) = (i.meta(id)?, i.end(id)?);
+        Some(ExecDone {
+            id: id.to_string(),
+            session: m.session,
+            status: end.status,
+            exit: end.exit,
+            summary: end.summary,
+        })
+    }
+
+    /// Job ID's rows (`vordr::rows`) once it ended; none while it runs or when it is unknown.
+    pub fn rows(&self, id: &str) -> Option<Vec<vordr::rows::Row>> {
+        Some(self.inner.get()?.end(id)?.rows)
+    }
+
+    /// Whether job ID's result may count for a gate or a job's `needs`: the job is known and didn't run on a `shared`
+    /// runner.
+    pub fn counts_for_gates(&self, id: &str) -> bool {
+        self.inner
+            .get()
+            .is_some_and(|i| i.meta(id).is_some() && !i.dir(id).join(SHARED).exists())
+    }
+
+    /// Whether the job's row says running but its process is gone (the supervisor's `dead-wait`).
+    pub fn process_gone(&self, id: &str) -> bool {
+        let Some(i) = self.inner.get() else {
+            return false;
+        };
+        match i.meta(id) {
+            Some(m) => match (m.pid, m.start_time) {
+                (Some(p), Some(t)) => i.end(id).is_none() && !unit::same_process(p, t),
+                _ => false,
+            },
+            None => true,
+        }
+    }
+
+    /// A session's `exec/start` in WORKTREE is on its way until the answer drops.
+    pub fn starting(&self, worktree: PathBuf) -> Starting<'_> {
+        saman::lock(&self.starting).push(worktree.clone());
+        Starting {
+            runner: self,
+            worktree,
+        }
+    }
+
+    /// The caller takes every job's end from the events and says when it has ([`Runner::settled`]): from now on a job
+    /// that ended is busy in its tree until then.
+    pub fn settling(&self) {
+        self.unsettled.on.store(true, Ordering::SeqCst);
+    }
+
+    /// The end of job ID was taken (its evidence recorded, or it is no one's).
+    pub fn settled(&self, id: &str) {
+        saman::lock(&self.unsettled.jobs).retain(|(j, _)| j != id);
+    }
+
+    /// Every end so far was taken (the reader missed some: they are no one's evidence).
+    pub fn settled_all(&self) {
+        saman::lock(&self.unsettled.jobs).clear();
+    }
+
+    /// [`Runner::busy_in`] of the tree TOP names, by its true name (read off the hub's workers): a job's folder is
+    /// recorded by its true name, and a tree may be named through a link (macOS's `/var` is `/private/var`).
+    pub async fn busy_in_tree(&self, top: &Path) -> bool {
+        let t = top.to_path_buf();
+        let real = crate::clock::blocking(move || std::fs::canonicalize(&t).unwrap_or(t))
+            .await
+            .unwrap_or_else(|_| top.to_path_buf());
+        let busy = self.busy_in(&real);
+        #[cfg(feature = "test-hooks")]
+        if busy {
+            self.gate_waited.notify_one();
+        }
+        busy
+    }
+
+    /// test-hooks: returns once a merge gate has found a run in a tree with no result yet (at once if one already
+    /// has): a start held here answers only after the gates wait for it, as a slow machine's does, whatever the load.
+    #[cfg(feature = "test-hooks")]
+    pub async fn held_start(&self) {
+        self.gate_waited.notified().await;
+    }
+
+    /// Whether a run in TOP (or a folder inside it) has no result yet: a session's `exec/start` there on its way, a
+    /// job there queued or running, or one that ended whose end the reader of the ends has not taken yet.  TOP is a
+    /// true name (no link on the way), as the jobs' folders are recorded: [`Runner::busy_in_tree`] finds it.
+    pub fn busy_in(&self, top: &Path) -> bool {
+        saman::lock(&self.starting)
+            .iter()
+            .any(|w| w.starts_with(top))
+            || saman::lock(&self.unsettled.jobs)
+                .iter()
+                .any(|(_, cwd)| cwd.starts_with(top))
+            || self
+                .list(None, true)
+                .iter()
+                .any(|r| Path::new(&r.cwd).starts_with(top))
+    }
+
+    /// The jobs, newest first; SESSION only that session's, RUNNING only those that run.
+    pub fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
+        self.inner
+            .get()
+            .map(|i| i.list(session, running))
+            .unwrap_or_default()
+    }
+
+    /// End a running job (its group gets SIGTERM, then SIGKILL) and answer its row once it ended.
+    pub async fn stop(&self, id: &str) -> Result<ExecRow, Error> {
+        self.inner
+            .get()
+            .ok_or_else(|| no_job(id))?
+            .clone()
+            .stop(id)
+            .await
+    }
+
+    /// The memory peaks a runner measured for job ID (biggest first); none for a job that ran here or was not
+    /// sampled.
+    pub fn peaks(&self, id: &str) -> Vec<runstav::methods::runners::PeakLine> {
+        #[derive(serde::Deserialize)]
+        struct One {
+            comm: String,
+            unit: String,
+            peak_mib: u64,
+        }
+        let Some(i) = self.inner.get() else {
+            return vec![];
+        };
+        let Ok(text) = eitri::fs::read_to_string(i.dir(id).join(PEAKS)) else {
+            return vec![];
+        };
+        serde_json::from_str::<Vec<One>>(&text)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| runstav::methods::runners::PeakLine {
+                job: id.to_string(),
+                comm: p.comm,
+                unit: p.unit,
+                peak_mib: p.peak_mib,
+            })
+            .collect()
+    }
+
+    /// N lines of the job's log from line FROM (0-based), read up to the last of them only; bytes that are not UTF-8
+    /// are replaced.
+    pub fn log_slice(&self, id: &str, from: usize, n: usize) -> Vec<String> {
+        use std::io::BufRead;
+        let Some(f) = self
+            .inner
+            .get()
+            .and_then(|i| std::fs::File::open(i.dir(id).join("log")).ok())
+        else {
+            return vec![];
+        };
+        std::io::BufReader::new(f)
+            .split(b'\n')
+            .skip(from)
+            .take(n)
+            .map_while(Result::ok)
+            .map(|l| String::from_utf8_lossy(l.strip_suffix(b"\r").unwrap_or(&l)).into_owned())
+            .collect()
+    }
+
+    /// The end of the job's log, at most BYTES of it, as lines (the first may be cut); read from the file's end, a
+    /// character cut at the start dropped and bytes that are not UTF-8 replaced.
+    pub fn log_tail(&self, id: &str, bytes: u64) -> Vec<String> {
+        let Some(i) = self.inner.get() else {
+            return vec![];
+        };
+        let buf = tail_bytes(&i.dir(id).join("log"), bytes);
+        // the rest of a character the cut began inside (continuation bytes, at most 3)
+        let skip = buf
+            .iter()
+            .take(3)
+            .take_while(|b| (0x80..0xc0).contains(*b))
+            .count();
+        String::from_utf8_lossy(&buf[skip..])
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+}
+
+/// Wait until the process PID that started at START_TIME is gone: on Linux for the pidfd's event (no polling), else (or
+/// where a pidfd cannot be had) by looking every 100 ms.
+async fn wait_gone(pid: i32, start_time: u64) {
+    #[cfg(target_os = "linux")]
+    if let Some(fd) = rustix::process::Pid::from_raw(pid)
+        .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok())
+    {
+        // checked once the descriptor is held, so a reused pid is never waited on
+        if !unit::same_process(pid, start_time) {
+            return;
+        }
+        // SAFETY: `fd` is an open pidfd that the `AsyncFd` now owns for as long as it lives.
+        let registered = unsafe {
+            tokio::io::unix::AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE)
+        };
+        if let Ok(a) = registered {
+            annall::done(a.readable().await, "mod");
+            return;
+        }
+    }
+    // no pidfd to wait on (not Linux, or the kernel gave none): another process's end raises no event here
+    let mut look = stund::Schedule::every(
+        "a process's end, where no pidfd can be had",
+        Duration::from_millis(100),
+    );
+    while unit::same_process(pid, start_time) {
+        look.next().await;
+    }
+}
+
+/// A job run with the user's rights in ENV: a user's job and (in the conformance lane) a session's.
+fn plain_spec(spec: &ExecSpec, env: Vec<(OsString, OsString)>) -> draugr::Spec {
+    draugr::Spec {
+        program: PathBuf::from(&spec.argv[0]),
+        args: spec.argv[1..].iter().map(OsString::from).collect(),
+        env,
+        cwd: Some(spec.cwd.clone()),
+        stdin_null: true,
+        pass_fds: vec![],
+        new_session: false,
+    }
+}
+
+/// The base environment of a session's job run unsandboxed (the conformance lane): a short list of the hub's.
+fn agent_plain_env(shell: &crate::shell_env::ShellEnv) -> Vec<(OsString, OsString)> {
+    shell.build(
+        &[
+            "PATH",
+            stig::HOME_VAR,
+            "USER",
+            "LOGNAME",
+            "LANG",
+            "TERM",
+            "TMPDIR",
+            "SHELL",
+        ],
+        &["LC_", "CARGO", "RUST", "MISE_"],
+        &[],
+    )
+}
+
+/// The base environment of a user's job: SOURCE (the hub's environment with the login shell's overlay, as the editor's
+/// jobs had the user manager's or Emacs's whole environment), less every name that looks like a key
+/// (`refused_env_name`) and every provider's key variable (KEY_ENVS).
+fn user_env(source: Vec<(OsString, OsString)>, key_envs: &[String]) -> Vec<(OsString, OsString)> {
+    source
+        .into_iter()
+        .filter(|(k, _)| {
+            k.to_str().is_some_and(|k| {
+                !runstav::methods::hub::refused_env_name(k) && !key_envs.iter().any(|e| e == k)
+            })
+        })
+        .collect()
+}
+
+/// Tests and `test-hooks` builds with `DRGNX_TEST_PLAIN_JOBS` set: the conformance container has no sandbox helper;
+/// unit tests ask for it in their `Hooks`.
+fn unsandboxed_for_tests(_hooks: &Hooks) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if _hooks.plain_sessions {
+        return true;
+    }
+    cfg!(any(test, feature = "test-hooks", feature = "test-support"))
+        && std::env::var_os("DRGNX_TEST_PLAIN_JOBS").is_some()
+}
+
+/// The rows of the whole log at PATH (`vordr::rows`), read a line at a time; none when it cannot be read.
+fn rows_of(path: &Path) -> Vec<vordr::rows::Row> {
+    use std::io::BufRead;
+    let Ok(f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut r = std::io::BufReader::new(f);
+    let mut reader = vordr::rows::Reader::new();
+    let mut buf = Vec::new();
+    while matches!(r.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
+        let line = String::from_utf8_lossy(&buf);
+        reader.line(line.trim_end_matches(['\n', '\r']));
+        buf.clear();
+    }
+    reader.finish()
+}
+
+/// The last megabyte of a log, as text.
+fn tail_of(path: &Path) -> String {
+    String::from_utf8_lossy(&tail_bytes(path, 1 << 20)).into_owned()
+}
+
+/// The last MAX bytes of the file at PATH (seeking from its end; nothing when it cannot be read).
+fn tail_bytes(path: &Path, max: u64) -> Vec<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = f.metadata().map_or(0, |m| m.len());
+    let mut buf = Vec::new();
+    if f.seek(SeekFrom::Start(len.saturating_sub(max))).is_err()
+        || f.take(max).read_to_end(&mut buf).is_err()
+    {
+        return Vec::new();
+    }
+    buf
+}
+
+/// A method's error: CODE and MESSAGE (the handlers in `ratatoskr::exec` answer with it too).
+pub fn error(code: ErrorCode, message: impl ToString) -> Error {
+    Error {
+        code,
+        message: message.to_string(),
+        path: None,
+    }
+}
+
+/// The request's `machine`: `auto` (the default), `local`, or a runner the queue knows; any other name is refused.
+pub fn machine(p: &Ask, q: &Queue) -> Result<Machine, Error> {
+    let m = Machine::parse(p.machine.as_deref());
+    if let Machine::Runner(n) = &m
+        && !q.has_runner(n)
+    {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            format!("machine {n}: no runner {n} (`drgnx runner list` shows them)"),
+        ));
+    }
+    Ok(m)
+}
+
+/// The lane `exec/start` asks for (`lane`, `whole_machine`): a timing run is an island run unless it asks for the whole
+/// machine, which needs the timing lane and a named machine (design §5.6).
+pub fn lane_of(p: &Ask) -> Result<forseti::Lane, Error> {
+    use runstav::methods::exec::JobLane;
+    let timing = p.lane == Some(JobLane::Timing);
+    if !p.whole_machine {
+        return Ok(if timing {
+            forseti::Lane::Timing { pinned: Some(0) }
+        } else {
+            forseti::Lane::Work
+        });
+    }
+    if !timing {
+        return Err(crate::agents::session::invalid(
+            "whole_machine",
+            "a whole-machine run is a timing run: lane \"timing\"",
+        ));
+    }
+    if matches!(Machine::parse(p.machine.as_deref()), Machine::Auto) {
+        return Err(crate::agents::session::invalid(
+            "whole_machine",
+            "a whole-machine run names its machine (`machine`)",
+        ));
+    }
+    Ok(forseti::Lane::Timing { pinned: None })
+}
+
+/// The hosts a container job's network grant reaches (its cell over the caps' `agents.net-hosts`): what its
+/// proxy allows here, and what a runner's proxy gets for it. None without a grant.
+pub fn net_hosts_of(c: Option<&ContainerJob>) -> Vec<String> {
+    c.and_then(|c| {
+        c.net
+            .map(|n| crate::sandbox::allowed_hosts(n, &c.caps.net_hosts))
+    })
+    .unwrap_or_default()
+}
+
+/// The first of HOSTS (`host:port`) whose name PINS pins (names compared as hosts are: case and a trailing dot aside).
+pub fn pinned_host(hosts: &[String], pins: &[(String, std::net::IpAddr)]) -> Option<String> {
+    let norm = |n: &str| n.trim_end_matches('.').to_ascii_lowercase();
+    hosts
+        .iter()
+        .find(|h| {
+            let name = h.rsplit_once(':').map_or(h.as_str(), |(n, _)| n);
+            pins.iter().any(|(p, _)| norm(p) == norm(name))
+        })
+        .cloned()
+}
+
+/// ARGV as a run on this machine takes it: [`queue::ROWS`] becomes the selector of every row of SUITE (a job here
+/// runs once, whole). A suite with no dialect, or a name its dialect refuses, leaves ARGV as it is.
+pub fn local_argv(argv: &[String], suite: Option<&queue::Suite>) -> Vec<String> {
+    let Some(s) = suite else {
+        return argv.to_vec();
+    };
+    s.expand(argv, &s.listed)
+        .map_or_else(|_| argv.to_vec(), |(argv, _)| argv)
+}
+
+/// The time box a request asks for: its `timebox_s`, else an hour (a job that asked for none ignores it).
+pub fn requested_timebox(p: &Ask) -> Duration {
+    Duration::from_secs(p.timebox_s.unwrap_or(3600))
+}
+
+/// What the user's request adds to its job.  An agent's request that sets any of it is refused (its job's limits are
+/// the hub's); a container job takes no environment and no memory cap of its own (the image's caps apply); macOS has
+/// no memory cap for a job.
+/// The progress guard's limits for a local job SPEC, or none when it has no guard: a job with a time box that names
+/// its limits, runs a container or runs a test suite (the editor's servers and the user's own commands are never
+/// judged by their output). Its wall is its time box, which ends it first as `timed out`.
+pub fn guard_of(spec: &ExecSpec) -> Option<GuardLimits> {
+    let t = spec.time_box()?;
+    let named = spec.user.stall_s.is_some() || spec.user.silent_s.is_some();
+    (named || spec.container.is_some() || spec.place.suite.is_some()).then(|| GuardLimits {
+        stall_s: spec.user.stall_s.unwrap_or(pguard::STALL_S),
+        silent_s: spec.user.silent_s.unwrap_or(pguard::SILENT_S),
+        ..GuardLimits::defaults(t.as_secs().max(1))
+    })
+}
+
+pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &Ask) -> Result<UserJob, Error> {
+    if sid.is_some()
+        && let Some(field) = p.user_only_field()
+    {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            format!("{field}: only the user sets this on a job"),
+        ));
+    }
+    if kind == CheckKind::Container && (!p.env.is_empty() || p.memory_max.is_some()) {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "a container job takes no env or memory_max: the image's caps apply",
+        ));
+    }
+    if cfg!(target_os = "macos") && p.memory_max.is_some() {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "memory_max: macOS has no memory cap for jobs",
+        ));
+    }
+    Ok(UserJob {
+        name: p.name.clone(),
+        env: p.env.clone(),
+        memory_max: p.memory_max.clone(),
+        mem_mib: p.mem_mib,
+        nice: p.nice,
+        no_timebox: p.no_timebox,
+        stall_s: p.stall_s,
+        silent_s: p.silent_s,
+    })
+}
+
+/// CWD (a true name) when it is WORKTREE or inside it, else a refusal that says so.
+pub fn confined(cwd: &Path, worktree: &Path) -> Result<PathBuf, Error> {
+    let real = |p: &Path| {
+        std::fs::canonicalize(p).map_err(|_| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("{} is not a folder", p.display()),
+            )
+        })
+    };
+    let (c, w) = (real(cwd)?, real(worktree)?);
+    if c.starts_with(&w) {
+        Ok(c)
+    } else {
+        Err(error(
+            ErrorCode::NotAllowed,
+            format!(
+                "{} is outside your worktree {}: a job runs in your worktree or a folder inside it",
+                cwd.display(),
+                w.display()
+            ),
+        ))
+    }
+}
+
+pub fn no_job(id: &str) -> Error {
+    error(ErrorCode::InvalidParams, format!("no job {id}"))
+}
+
+/// The row of job ID, one the queue made and the user stopped before it started: it has no folder, argv or command.
+fn stopped_row(id: &str) -> ExecRow {
+    ExecRow {
+        id: id.to_string(),
+        session: None,
+        task: None,
+        kind: runstav::methods::exec::ExecKind::Container,
+        argv: vec![],
+        cwd: String::new(),
+        image: None,
+        name: None,
+        status: ExecStatus::Stopped,
+        started: now(),
+        ended: Some(now()),
+        timebox_s: None,
+        unit: None,
+        summary: None,
+        machine: None,
+        attempt: None,
+        waiting: None,
+        priority: None,
+        placed_why: None,
+    }
+}
+
+/// Job ID's row, when CALLER may see it: an agent only its own session's jobs (the user's hold the editor's argv, folders
+/// and logs, and ids are easy to guess); the user and services every job.
+pub fn visible(r: &Runner, c: &stofn::caller::Caller, id: &str) -> Result<ExecRow, Error> {
+    let row = r.get(id).ok_or_else(|| no_job(id))?;
+    if matches!(c.class, runstav::registry::Class::Agent)
+        && (c.sid.is_none() || row.session != c.sid)
+    {
+        return Err(error(
+            ErrorCode::NotAllowed,
+            format!("job {id} is not yours"),
+        ));
+    }
+    Ok(row)
+}
+
+#[cfg(test)]
+mod tests;

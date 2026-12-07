@@ -135,7 +135,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 #[ignore]
 fn catalog_load() {
     let bytes = catalog();
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "catalog-load: {} packages, {} kB of JSON",
         ARCHIVES.iter().map(|a| a.1).sum::<usize>(),
         bytes.len() / 1024
@@ -152,7 +152,7 @@ fn catalog_load() {
         assert!(index.entries.len() >= 7000);
     }
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "catalog-load: p50 {:.1} ms, p95 {:.1} ms, max {:.1} ms (budget 100 ms)",
         percentile(&times, 0.5),
         percentile(&times, 0.95),
@@ -174,7 +174,7 @@ fn catalog_load() {
         drop(file);
         live_bytes().saturating_sub(before)
     };
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "catalog-load: index of {} rows and the parsed file kept: {} kB live (budget 15360 kB; the index alone {} kB)",
         index.entries.len(),
         kept / 1024,
@@ -235,7 +235,7 @@ fn search() {
         }
     }
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    ratatoskr::soft::out_line(&format!(
+    annall::out_line(&format!(
         "search: {} searches over {} rows: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms (budget p95 3 ms)",
         times.len(),
         index.entries.len(),

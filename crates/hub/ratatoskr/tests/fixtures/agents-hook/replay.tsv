@@ -1,0 +1,217 @@
+# The shell commands one project's agents ran in a day that its first search-and-edit hook judged, with the verdict
+# that hook gave each (tests/agents_hook.rs replays them). One command per line: VERDICT, a tab, the command run in
+# /w/org (a folder the hub serves, its repository /w/org/drgnx and that repository's worktrees). Personal paths are
+# scrubbed (/w/org, ~), and lines naming machines or quoting private notes are left out.
+# Verdicts changed from that hook's, on purpose:
+# - three markdown-heading greps were allowed until `outline` covered headings; now `deny-headings` points at it;
+# - one line refused for a regex grep also greps a plan's headings; `deny-headings` outranks `deny-regex`, so it names
+#   `outline`;
+# - one awk over `$1`, a path the hook cannot know, was refused as a read of a project file; now `allow-unknown`;
+# - 59 lines grepped a name or an exact string over code (some also read a file with sed): `deny-name` now answers them
+#   (`find_usages`, `search`), and it outranks `deny-read`; a count or a file list (`-c`, `-l`) stays allowed.
+deny-name	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0 && sed -n 1217,1260p docs/develop/runtime.md; grep -n '"root"\\|root:' crates/hub/ratatoskr/src/search/mcp*.rs 2>/dev/null | head; ls crates/hub/ratatoskr/src/search/ | tr '\\n' ' '
+deny-def	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0 && grep -rn "fn vendor_picks\\|fn adapters" crates/hub --include=*.rs | head; git log --oneline ad6a997aa..HEAD -- crates/hub/muninn/src/search/engine_pick.rs crates/hub/ratatoskr/src/search/engine_pick.rs crates/hub/hrafn-embed/src/device.rs | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0 && grep -rn "fn vendor_picks" crates/hub; git log --oneline ad6a997aa..HEAD -- crates/hub/muninn/src/search/engine_pick.rs crates/hub/ratatoskr/src/search/engine_pick.rs crates/hub/hrafn-embed/src/device.rs | head
+deny-def	grep -rn "pub struct Machine\\b" crates/hub | head -3 || true; grep -rln nvidia_driver crates/hub/*/src | head
+deny-def	grep -n nvidia-smi crates/hub/muninn/src/search/tei_support.rs | head; grep -n "fn read" crates/hub/muninn/src/search/tei_support.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0/crates/hub && grep -rn Machine::read --include=*.rs . | head -5; grep -rln "pci_ids\\|/sys/bus/pci\\|drm" muninn/src hrafn-embed/src 2>/dev/null | head
+deny-def	n=$(git grep -n "impl Machine" -- crates/hub/muninn/src/search/engine_pick.rs | cut -d: -f2); echo $n; sed -n "${n},$((n+70))p" crates/hub/muninn/src/search/engine_pick.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0 && git grep -n -F '"the engine is not installed' -- crates/hub | head -5
+allow-literal	grep -n "^pub fn\\|^    pub fn" crates/hub/skald/src/registry.rs | head -20; git grep -n "registry::install\\|registry::set\\|registry::use_lock\\|registry::reload" -- crates/hub | grep -v tests | head
+deny-def	git grep -n "fn lang_stamp\\|fn language_stamp" -- crates/hub | head; git grep -ln "lang_stamp" -- crates/hub/hrafn/src | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0 && grep -n "pub async fn tick\\|pub async fn refresh_now\\|fn open\\b\\|pub async fn open" crates/hub/muninn/src/search/project.rs | head; grep -n "META_BUILT_FROM\\|pub const META\\|const META" crates/hub/hrafn/src/index.rs | head
+deny-def	ls crates/hub/muninn/src/search/ crates/hub/muninn/tests 2>&1 | head -40; git grep -n "async fn never_built\\|fn a_project_never_built" -- crates/hub/muninn | head
+allow-literal	git grep -n "not built (" -- crates/hub/ratatoskr/src crates/hub/hrafn/src | head; git grep -n "PacksCommand::SyncBuiltin" -- crates/hub/ratatoskr/src | head
+allow-literal	git diff test/fixtures/projects/rust/.drgnx/jobs.toml; git grep -n "packs sync --plan FILE \\[--out FILE\\] | pin" -- crates docs | head
+deny-name	cd /w/org && grep -rn "prove.sh\\|look-side.sh" drgnx/.githooks tooling/*.sh .claude/hooks 2>/dev/null | grep -v "^tooling/look-side.sh" | head -5
+allow-literal	git diff HEAD -- crates/hub/ratatoskr/src/cli.rs | head -40; grep -n "packs install" crates/hub/ratatoskr/src/cli.rs | head -3; git diff --stat HEAD | tail -1
+allow-literal	for f in crates/hub/protocol/methods.json test/conformance/class-matrix.json; do jq empty $f && echo "json ok: $f"; done; grep -c '"settings/' crates/hub/protocol/methods.json; grep -c '"runners/' crates/hub/protocol/methods.json; git diff --cached --name-only | grep -oE "^crates/[^/]+/[^/]+" | sort -u | tr '\\n' ' '
+allow-literal	grep -n "builder-run\\|heavy-slot\\|install" /w/org/kb/memory/laptop-hub-runs-for-work-tools.md | head -20 | cut -c1-260
+allow-unknown	S=/tmp/claude-1000/-w-org/03310c00-0124-4bb0-88fa-1edad0cf2056/scratchpad; command -v strace >/dev/null || { echo no-strace; exit; }; timeout 15 strace -f -tt -e trace=openat,connect,flock,fcntl,bind,execve,wait4 -o $S/serve.strace ~/.local/share/drgnx/bin/ratatoskr serve --foreground >/dev/null 2>&1; echo RC=$?; wc -l < $S/serve.strace; grep -vE "ENOENT|/proc/|/sys/|\\.so|locale" $S/serve.strace | tail -25 | cut -c1-230
+deny-def	grep -n "sorted_and_complete" -B3 -A12 .claude/tmp/set-w3-gen.out | head -40 | cut -c1-300; grep -n "fn the_registry_is_sorted_and_complete" -A30 drgnx/.claude/worktrees/settings-w3/crates/hub/runstav/src/registry.rs | head -50
+deny-name	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub/norn/src/tools && grep -n 'change(\\|check_change(' settings.rs | sed -n 1,60p; grep -rn '"nil"' settings.rs | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub/norn/src && grep -n "register_key_prefix\\|PREFIX" privacy.rs | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub/norn/src && grep -n "PRIVACY_IS_THE_USERS" privacy.rs; grep -n "KEY_PREFIX\\|PREFIX" -w privacy.rs | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub/norn/src && grep -n "const KEY_PREFIX" -B1 privacy.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub && grep -n "fn forgotten_roots\\|fn adopt_off\\|fn set_level\\|fn only_user_closes_for\\|ProjectLocal\\|Trust::Deny\\|fn take_old_rows" hattr/src/store.rs hattr/src/migrate.rs | head -40; grep -n "fn " hattr/src/migrate/tests.rs | tail -8; grep -n "fn .*ancestor\\|fn .*forgotten\\|fn .*adopt\\|fn .*denied\\|fn .*only_user" hattr/src/tests.rs hattr/src/store/*.rs ratatoskr/src/*.rs 2>/dev/null | head -20
+deny-def	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub && grep -rn "fn set_level\\|fn forgotten_roots\\|fn adopt_off\\|fn only_user_closes_for\\|fn take_old_rows\\|fn move_old_rows" --include=*.rs . ; grep -rn "ProjectLocal" --include=*.rs hattr/src | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub && wc -l hattr/src/store.rs hattr/src/migrate.rs ratatoskr/src/settings.rs; grep -n "pub fn set_level" hattr/src/store.rs
+deny-regex	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub && grep -rn "set_level\\b" --include=*.rs . | cut -c1-160 | head; grep -rn "forgotten_roots" --include=*.rs . | cut -c1-160 | head; grep -rn "only_user_closes_for" --include=*.rs . | cut -c1-160 | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/settings-w3 && grep -rn "set_project_local_for_root" crates | cut -c1-150; grep -rn "only_user_closes_for" crates | cut -c1-150; grep -rn "fn move_old_rows" crates | cut -c1-150
+deny-def	cd /w/org/drgnx/.claude/worktrees/settings-w3 && grep -rn "fn settings_are_user_only\\|fn a_projects_own_value_beats\\|fn a_repositorys_own_file\\|fn .*project_local\\|fn .*project_level\\|fn .*denied_key\\|fn .*refuses" crates/hub/hattr crates/hub/stjorn/src/graph.rs crates/hub/ratatoskr/src/settings_cli.rs crates/hub/ratatoskr/src/front.rs | cut -c1-170
+deny-name	cd /w/org/drgnx/.claude/worktrees/settings-w3 && grep -rln "settings/set" crates test | head; grep -rn "may not be set in a repository" crates test | cut -c1-200 | head
+allow-literal	cd /w/org/drgnx/.claude/worktrees/settings-w3 && grep -rl "settings\\.el" test crates docs | grep -v methods.json | head -40; echo ---; grep -rc "settings\\.el" test | grep -v ":0"
+deny-def	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub && grep -n "pub fn \\|pub async fn " eykt/src/clock.rs | cut -c1-140; grep -n "pub fn spawn\\|pub use\\|pub async fn" ratatoskr/src/clock.rs | head; grep -n "pub fn \\|pub struct" ratatoskr/src/front/hosts.rs | head -5; grep -n "settings" ratatoskr/src/lib.rs | head
+deny-regex	cd /w/org/drgnx/.claude/worktrees/settings-w3/test/conformance && cut -c1-700 settings/the-hub-reads-settings-el.jsonl; ls ../../crates/hub/conformance/src | head -30; grep -rhoE '"do": "[a-z_]+"' . | sort | uniq -c | sort -rn | head -50
+deny-def	cd /w/org/drgnx/.claude/worktrees/settings-w3 && grep -rlF '"do": "poll"' test/conformance | head -3; f=$(grep -rlF '"do": "poll"' test/conformance | head -1); grep -F '"do": "poll"' $f | head -2 | cut -c1-500; grep -n "fn poll" crates/hub/conformance/src/exec.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub/ratatoskr && grep -n "settings_cli" src/lib.rs src/main.rs; grep -n "^notify\\|^tokio\\|^stund\\|^stofn" Cargo.toml
+deny-name	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub/ratatoskr && grep -c "" Cargo.toml; grep -n "notif\\|hrafn" Cargo.toml | head; sed -n 150,160p src/lib.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/settings-w3/crates/hub/hattr/src && grep -n "pub fn stamp" -B6 -A14 load.rs; grep -n "pub struct Stamp" -B3 -A8 load.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/split-rest/crates/hub && grep -rn 'fn wire_for' -A4 ratatoskr/src/timeline* | head; grep -n 'fn reanchor' -B3 -A10 ratatoskr/src/work/comments.rs; grep -n 'reanchor' -B4 -A4 stjorn/src/records.rs | head -30; grep -n 'row_for' -B6 -A3 stjorn/src/runner/git.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/split-rest/crates/hub && grep -rn -A4 'fn wire_for' ratatoskr/src/timeline.rs ratatoskr/src/timeline/
+deny-def	cd /w/org/drgnx/.claude/worktrees/split-rest/crates/hub && grep -n -B3 -A10 'fn reanchor' ratatoskr/src/work/comments.rs; grep -n -B4 -A4 'reanchor' stjorn/src/records.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/split-rest/crates/hub && grep -rn 'Views::new' ratatoskr/src stjorn/src | head; grep -n -A25 'pub struct Views' stjorn/src/records.rs | head -40
+deny-def	cd /w/org/drgnx/.claude/worktrees/split-rest/crates/hub/ratatoskr/src && grep -n 'table' timeline.rs | head -3; grep -n 'Step' timeline.rs | head -3; grep -n 'pub struct Obs' ../../stjorn/src/supervisor.rs; grep -n 'pub enum At\\b' ../../stjorn/src/hook_points.rs; grep -n 'pub struct Site' ../../stjorn/src/hook_points.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-b3f/crates/hub/sleipnir/tests && grep -n 'wall_s' runner_host.rs support/*.rs | head -5; grep -n 'fn spec' -A22 runner_host.rs | head -40
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-b3f/crates/hub/sleipnir && grep -rn 'pub wall_s\\|pub stall_s' src | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-b3f/crates/hub/sleipnir && grep -n 'stall_s\\|wall_s\\|timeout_s' src/linux/jobexec.rs | head
+deny-body	cd /w/org/drgnx/.claude/worktrees/runners-b3f && sed -n 180,215p test/runners/fleet.sh; grep -n 'target/' test/runners/fleet.sh | head -20; grep -n 'host)' -A12 test/runners/fleet.sh | head -30
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub && grep -rn 'units_listed' --include='*.rs' . | cut -c1-140 | head; grep -rn 'fn discover' --include='*.rs' leidangr vordr | head -3; grep -rn 'presets:' --include='*.rs' leidangr/src vordr/src | cut -c1-140 | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub && grep -rln 'units_listed' leidangr ratatoskr; grep -rn 'fn discover' leidangr/src vordr/src ratatoskr/src | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub && grep -n 'units_listed\\|record_units\\|fn units_ask\\|fn on_units' leidangr/src/runners/queue.rs | head -20
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/ratatoskr/tests && grep -n 'mod pool_rows' fleet_sync.rs; grep -n 'fleet_a_second_check' fleet_sync.rs; grep -n 'fleet_sync' ../Cargo.toml fleet.rs 2>/dev/null | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'pub enum LinkEvent' -A30 link.rs
+deny-regex	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n '^    fn [a-z_]*(' queue.rs | sed -n '/5820/,$p' | awk -F: '$1>5820' | head -60
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'fn finished' queue.rs | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'admitted(&q' queue.rs | head -2; grep -rn 'fn admitted' . | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'fn units_listed\\|fn record_units\\|fn pass_cache\\|fn answer' queue.rs unitcache.rs; wc -l unitcache.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'fn units_listed' queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'fn record_units' queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && sed -n 180,330p unitcache.rs | cut -c1-200; grep -n 'mod tests' unitcache.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'pub struct PackJob' -B3 -A30 queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'struct PackJob' queue.rs; grep -n record_units queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'pub struct PackJob' -A28 check.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'struct PackJob' check.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'Frame::Finished' queue.rs | head; grep -n 'pub fn peek' -B2 -A12 records.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'a_runners_rows' queue.rs | head -3; grep -n '"finished"' queue.rs | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'pub fn peek' -A14 records.rs; grep -n 'UnitsPlan' -B2 -A6 ../../../sleipnir/src/proto/frame.rs | head -40
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'fn merged' -A45 queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'pub fn peek' -A14 records.rs; grep -n 'UnitsPlan' -B3 -A8 ../../../sleipnir/src/proto/frame.rs | head -50
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'fn merged' queue.rs
+deny-regex	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/exec && for t in nextest CARGO_ RUSTC RUSTUP sccache /target libtest Cargo.toml package.json; do echo "== $t"; grep -rn -- "$t" . --include=*.rs | grep -v '^./tests.rs' | cut -c1-170; done
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/exec && grep -rn '/target' . | cut -c1-170
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/exec && grep -rnF /target . | cut -c1-170
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/exec && grep -n 'cfg(test)' *.rs progress/*.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -rn '"--light"' crates | head -3; grep -rn '"--detach"' crates | head -3; grep -rln 'rn-fleet.sh' /w/org/tooling /w/org/.claude/hooks /w/org/kb 2>/dev/null | head
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-a3b/test/fixtures/projects/cmake/.drgnx && grep -c 'preset =' jobs.toml; grep -c 'stage' jobs.toml
+deny-name	cd /w/org/drgnx/.claude/worktrees && for p in p2 p3; do git -C runners-$p checkout -q -f --detach task/runners-a3b; done; git -C runners-p2 log --oneline -1; grep -n '"plain"' runners-p3/crates/hub/vordr/src/preset.rs; tail -3 runners-p2/crates/hub/leidangr/src/exec/ends.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'pub struct Request' -B2 -A14 check.rs; grep -n 'fn no_words_run_the_default_pipeline\\|fn a_grant_over_the_ceiling\\|fn wall_min_reaches\\|fn deny_is_light\\|fn a_missing_tool\\|fn drgnx_build_runs_in_two_steps\\|fn wincheck_runs_alone\\|fn the_shims_words' *.rs ../../../ratatoskr/src/*.rs ../../../ratatoskr/src/*/*.rs ../../../vordr/src/*.rs ../../../vordr/tests/*.rs ../../../ratatoskr/tests/*.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n '"fresh"' crates/hub/protocol/methods.json | head; grep -rn 'UPDATE_METHODS_JSON' docs/develop/*.md | head -3; ls crates/hub/protocol
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -rln 'placed_why' crates | head -20; grep -rn 'notes: vec' crates --include=*.rs | wc -l; grep -rn 'MachineLine {' crates --include=*.rs | cut -c1-120
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -rn 'MachineLine {' crates --include=*.rs | cut -c1-140
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'graph_tick\\|fn graph_facts\\|evicting\\|stored:' queue.rs | head -20
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'fn disk_view' -A40 queue.rs | head -80; ls
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub && grep -rn 'impl Hub for\\|impl norn::tools::Hub for\\|tools::Hub for' norn ratatoskr stjorn --include='*.rs' | cut -c1-150
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -rn 'graph::Request {' crates | cut -c1-140; grep -rn 'check::Request {' crates | cut -c1-140; grep -rn ' Request {$' crates/hub/ratatoskr/src crates/hub/leidangr | cut -c1-140
+allow-literal	cd /w/org && grep -n 'output pool' docs/plans/drgnx/2026-11-23-runners-cutover.md | cut -c1-400; grep -n 'output pool' docs/plans/drgnx/2026-11-23-runners-cutover.ledger.md | cut -c1-500
+deny-headings	cd /w/org && grep -n '### Task 33' docs/plans/drgnx/2026-11-23-runners-cutover.md
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -rn 'pub const GB' crates/hub/forseti/src
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pub struct Facts' -B3 -A25 crates/hub/leidangr/src/runners/health.rs | head -60
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'pub arch' registry.rs queue.rs; grep -n 'RemoteRunner {' ../../../ratatoskr/src/runners/*.rs ../../../ratatoskr/src/*.rs registry.rs | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'allow\\.set\\|\\.allow = \\|set_allow\\|derived.host' queue.rs | head -20
+allow	cd /w/org/.claude/tmp/check/rw4c-red && ls; grep -hE '^\\s+(FAIL|PASS)|Summary|error(\\[|:)' *nextest* 2>/dev/null | sed 's/\\[ *[0-9.]*s\\] *//' | sort | uniq | head -80
+deny-body	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'name = "build"' -B2 -A12 .drgnx/jobs.toml
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pub struct JobRef' -A6 crates/hub/sleipnir/src/proto/*.rs | head -12
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pub fn on_battery_run' -B3 -A6 crates/hub/forseti/src/admit.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'pub fn uses' -B3 -A40 graph.rs; grep -n 'pub fn node' -A12 graph.rs; sed -n 1,58p graph.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'fn claimed' -B2 -A140 unitcache.rs | sed -n 1,200p
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/ratatoskr/src && wc -l jobs_cli.rs && grep -n 'VALUED\\|fn parse\\|Sub::Check\\|Sub::Run\\|wall_min\\|image' jobs_cli.rs | head -80
+deny-headings	cd /w/org/docs/plans/drgnx && grep -n '^### Task 3[4-9]\\|^### Task 40\\|^### Task 26' 2026-11-23-runners-cutover.md
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -rln 'fleet_fixture_project_end_to_end\\|fleet_a_scenario_edit_reruns_one_conformance_group\\|green_asks_for_the_whole_record' crates test | head; git log --oneline -4
+deny-body	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n -B1 -A3 'runners:` is the runners' crates/hub/norn/src/tools/graph.rs
+allow-literal	cd /w/org && grep -n -i 'methods\\|copyback\\|copy back\\|xtask' tooling/drgnx-check.sh | head -30
+deny-read	cd /w/org && sed -n 120,160p tooling/drgnx-check.sh; ls tooling | head -40
+allow-literal	cd /w/org/docs/plans/drgnx && grep -n -E 'H1|H3|H7|cache-trust|cache trust' 2026-11-23-runners-cutover.ledger.md | head -30; grep -n -E 'Task 22' 2026-11-23-runners-cutover.md | head
+deny-headings	cd /w/org/docs/plans/drgnx && wc -l 2026-11-23-runners-cutover.ledger.md; grep -n '^\\*\\*Status:\\*\\*' 2026-11-23-runners-cutover.md | grep -E ' (31|33|34|37|39|40)|review|blocked' | head -20; grep -n '^### Task \\(31\\|34\\|37\\|40\\)' 2026-11-23-runners-cutover.md
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pguard' crates/hub/leidangr/src/exec/mod.rs | head -12; grep -n 'fn wait_lines\\|fn machine_block\\|fn notes_of' crates/hub/leidangr/src/runners/queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pguard' crates/hub/leidangr/src/exec/mod.rs | head -5; grep -n 'jobs/status\\|pub struct MachineLine' -A12 crates/hub/runstav/src/methods/runners.rs | grep -n 'MachineLine' | head
+deny-body	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'stops: Vec<super::checks::Notice>' -B3 -A2 crates/hub/leidangr/src/runners/queue.rs
+allow-unknown	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/ratatoskr/tests && for f in "fleet_keys.rs 261" "fleet_runners.rs 306" "fleet_runners.rs 493" "fleet_runners.rs 620" "fleet_runners.rs 924" "fleet_sync.rs 383"; do set -- $f; echo "== $1 $2"; awk -v s=$2 'NR>=s && NR<=s+6' $1; done
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'RowClass' crates/hub/forseti/src/row.rs | head -3; grep -n 'mod tests' crates/hub/sleipnir/src/linux/probe.rs; grep -n 'fn a_probe_error_keeps_the_laptop_light_only' -B3 -A40 crates/hub/leidangr/src/runners/local.rs | head -90
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -rn 'fsio::write\\|fsio::create_dir_all' crates/hub/leidangr/src/runners/*.rs | head -5; grep -n 'pub fn' crates/hub/leidangr/src/fsio.rs 2>/dev/null | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'pub mem_mib' crates/hub/forseti/src/model.rs; grep -n 'pub struct MinMax\\|pub struct Range\\|pub struct Span' crates/hub/forseti/src/model.rs
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n -i 'allow-list\\|Allow-lists\\|jobs green\\|--fresh\\|probe\\|battery' docs/guide/jobs.md
+allow	cd /w/org/.claude/tmp/check/rw5-mut && ls; grep -hE 'FAIL|PASS|Summary|panicked' * 2>/dev/null | sort | uniq | head -30
+allow-literal	cd /w/org && grep -n -i 'fleet\\|runner-host\\|rn-fleet\\|ignored' tooling/drgnx-check.sh | head -20; ls tooling/*.sh; which rn-fleet.sh 2>&1 | head -2; ls ~/drgnx-builder 2>&1 | head
+allow	cd /w/org/.claude/tmp && ls -t rn | head -3; f=$(ls -t rn/runners-a3b-fleet-*.log | head -1); grep -v '^warning\\|^package\\|^workspace' $f | tail -40 | cut -c1-220
+deny-read	cd /w/org/.claude/tmp && wc -l rw5-khost.log; head -20 rw5-khost.log | cut -c1-250; sed -n '/^host)/,/;;/p' ../../drgnx/.claude/worktrees/runners-a3b/test/runners/fleet.sh | head -40
+allow	cd /w/org/.claude/tmp && grep -n 'runner_host\\|FAILED\\|BIN::' rn-fleet.sh | cut -c1-230; ls ../../drgnx/.claude/worktrees/runners-a3b/crates/hub/sleipnir/tests | tr '\\n' ' '
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-a3b && git status --short | head -3; git switch -c task/runners-w5b rel/0.1.0 2>&1 | tail -1; git log --oneline -1; cd ../../../../docs/plans/drgnx && grep -n 'Task 23' 2026-11-23-runners-cutover.md | head; grep -n 'verdict' 2026-11-23-runners-cutover.ledger.md | tail -4
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-a3b && git status --short | head -3; git switch -c task/runners-w5b rel/0.1.0 2>&1 | tail -1; git log --oneline -1; grep -n 'Task 23' ../../../../docs/plans/drgnx/2026-11-23-runners-cutover.md | head; grep -n 'Task 22: verdict' ../../../../docs/plans/drgnx/2026-11-23-runners-cutover.ledger.md
+deny-body	ls ~/.cargo/registry/src/*/ 2>/dev/null | grep -i '^openssh' ; cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'name = "openssh' -A1 Cargo.lock | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b && grep -n 'io-pct\\|io_pct\\|max-job-mib\\|"island"\\|--island' crates/hub/ratatoskr/src/runner_cli.rs | head -20
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/runstav/src/methods && grep -n 'check_start\\|fn check\\|"runners/set"\\|"runners/add"\\|SetParams\\|fn invalid' exec.rs runners.rs | head -30
+deny-regex	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src/runners && grep -n 'fn .*island\\|fn .*reserve\\|#\\[test\\]\\|async fn ' registry.rs | sed -n '1,400p' | tail -70
+deny-def	cd /w/org/drgnx/.claude/worktrees/hrafn-h1b/crates/hub/ratatoskr; sed -n 200,330p tests/search_manage.rs; sed -n 760,834p tests/search_manage.rs; grep -n "loadavg\\|fn power\\|statvfs" tests/search_manage.rs | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/hrafn-h1b/crates/hub/ratatoskr; grep -n "fn machine" -B3 -A22 tests/search_manage.rs; grep -n "^const GB\\|^const" tests/search_manage.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/hrafn-h1b/crates/hub; grep -rn "packs::export\\|packs::import\\|Imported {" ratatoskr/src ratatoskr/tests muninn/src | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/hrafn-h1b/crates/hub/muninn/src/search; grep -n "pub enum PauseWhy" -A30 manage.rs | head -70; grep -n "pub fn set_engine_wait\\|pub fn why\\|pub fn text\\|pub fn state\\|pub fn add_sources\\|pub fn status" *.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/hrafn-h1b/crates/hub/muninn/src/search; grep -n "Engine(" project.rs | head -20; grep -n "pub fn set_" project.rs; grep -n "LocalEngine" sources.rs | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/hrafn-h1b/crates/hub; grep -rn "PauseWhy::Engine" muninn/src ratatoskr/src ratatoskr/tests | head; grep -n "engine_wait\\|fn set_battery_engine\\|fn start_tier2\\|fn add_sources\\|fn state(\\|async fn tier2\\|fn tier2_loop\\|Tier2::Load" muninn/src/search/project.rs | head -30
+deny-def	cd /w/org/drgnx/.claude/worktrees/hrafn-h1b/crates/hub/urdr/src; grep -n "GRAPH_DDL" graph/schema.rs | head -3; grep -n "pub mod schema\\|pub use schema\\|mod schema" graph/mod.rs lib.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a; ls crates/hub; ls crates/hub/leidangr/src crates/hub/leidangr/src/exec; grep -rn '"waiting"' crates/hub --include=*.rs | grep -v tests | head -20
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/leidangr/src/runners; sed -n 3370,3420p queue.rs; sed -n 3490,3560p queue.rs; sed -n 2960,2995p queue.rs; grep -n "fn restore\\b\\|fn restore(" queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/leidangr/src/runners; grep -n "pub fn restore\\|pub fn tick\\|fn place(\\|self.place(\\|pub fn row(" queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/leidangr/src/runners; grep -n "fn tick" queue.rs; grep -n "fn restore" queue.rs; grep -n "fn row" queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/leidangr/src/exec; grep -n "reattach\\|restored\\|async fn get\\|fn get(\\|pub async fn list\\|pub fn list" mod.rs | head -30; grep -n "exec/get\\|exec_get" -r ../../../ratatoskr/src/*.rs ../../../runstav/src | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; sed -n 600,640p ratatoskr/src/exec.rs; grep -n "inner()" leidangr/src/exec/mod.rs | head -40; grep -n "^pub struct Inner\\|^struct Inner" -A30 leidangr/src/exec/mod.rs | head -50
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/leidangr/src/exec; grep -n "fn row" mod.rs; grep -n "fn get" mod.rs; grep -n "self.row(" mod.rs | head -30
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -n "\\.get(" ratatoskr/src/exec.rs | head -20; grep -rn "exec/get" ratatoskr/src runstav/src | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -n "pub async fn get\\|pub async fn list" -A25 ratatoskr/src/exec.rs | head -90
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -rn "Inner {" leidangr/src ratatoskr/src | head; grep -n "visible" ratatoskr/src/exec.rs | head -4; grep -n "pub fn list" leidangr/src/exec/mod.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -n restore leidangr/src/exec/tests.rs | head; grep -n "queued: true" leidangr/src/exec/tests.rs | head
+deny-regex	cd /w/org/drgnx/.claude/worktrees/runners-c2a; ls test/conformance/system; grep -rhoE '"do": "[a-z_]+"' test/conformance | sort | uniq -c | sort -rn
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/conformance/src; wc -l scenario.rs hub.rs matcher.rs; grep -n '"poll"\\|Poll' scenario.rs | head; grep -n "expect_silent\\|ExpectSilent" scenario.rs | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/conformance/src; grep -n -i "fn expect\\|fn poll\\|unread\\|backlog\\|pending" hub.rs | head -30; sed -n 400,520p scenario.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; sed -n 1170,1240p leidangr/src/exec/mod.rs; grep -rn "is_starting\\|has_starting\\|start_in_progress" --include=*.rs . | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/ratatoskr/src/runner; ls; wc -l *.rs; grep -n Notify *.rs | head -30; grep -n "TICK\\|tick" mod.rs | head -40
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/ratatoskr/src; grep -rln "gates wait" . ; ls; ls orch | head -40
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates; grep -rln busy_in_tree . | head; grep -rln "has no result yet" . | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/stjorn/src/orch; grep -n busy_in_tree gates.rs; grep -n -i "gates wait" *.rs ../*.rs | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/conformance/src/mock_acp; grep -n "fn sleep" -A40 mod.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/conformance/src/mock_acp; grep -n "self.sleep\\|sleep(" mod.rs | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/vordr/src; grep -n "default-pipeline\\|default_pipeline" jobs.rs | head; grep -n "wall" jobs.rs | head; grep -n "tools" jobs.rs | head; grep -n "max_job_mib" -r ../../ --include=*.rs -l | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -rn "io_limit\\|battery" --include=*.rs -l . | head; grep -n "pub struct Settings\\|pub struct RunnerSettings" -r . --include=*.rs | head
+allow-unparsed	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -n -A14 "fn failure_text" leidangr/src/runners/artifacts.rs; grep -rn "fn state_text\\|\\"infra" leidangr/src/runners/queue.rs | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a; grep -rn "forseti::size" crates app xtask | head; grep -rn "size(&" crates/hub/forseti/src | head; grep -rn "admit::size\\|size(job" crates | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -n "key-paths\\|key_paths" forseti/src/passkey.rs leidangr/src/runners/unitcache.rs | head -30; ls /w/org/drgnx/.claude/worktrees/runners-c2a/test/conformance | head -30
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -rn "create_dir_all" leidangr/src | head -4; grep -rn "pub fn ensure_dir\\|pub fn create_dir" eitri stig stofn leidangr 2>/dev/null | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -n "JobsStatus {" ratatoskr/src/jobs_cli.rs ratatoskr/tests/*.rs ratatoskr/src/*.rs | head; sed -n 1255,1330p ratatoskr/src/jobs_cli.rs
+deny-regex	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -rn "with_io_pct\\|with_reserve(" --include=*.rs . | grep -v "forseti/src" | head; grep -rn "io_mbps\\|\\"io-mbps\\"" --include=*.rs . | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -rln "io_pct\\|io-pct" . | head; grep -rn "fn limits_for\\|fn set_limits\\|fn limits(" leidangr ratatoskr | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -n "wait_text(" leidangr/src/runners/*.rs | head; grep -n "STAGE_FEATURES" forseti/src/place.rs | head -3; sed -n 195,218p forseti/src/place.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -n "pub struct Candidate" -A40 forseti/src/place.rs | head -60; sed -n 200,225p forseti/src/place.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates; grep -rn "no machine has" . | head
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-c2a; grep -rn "machine has" crates test/conformance docs --include=* -l | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub; grep -n "records-prune\\|RecordsPrune\\|records_prune" -r runstav/src ratatoskr/src protocol/src 2>/dev/null | head -20
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates; grep -rn "Kept {" . | head; grep -rn "unit_lists: vec" . | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/ratatoskr/src; ls | grep -i "^runners"; awk '/pub use|pub mod|mod /{print FNR": "$0}' runners.rs | head -30; grep -n "^leidangr" ../Cargo.toml
+deny-regex	cd /w/org/drgnx/.claude/worktrees/runners-c2a/; grep -rn '"\\$string"' crates/hub/conformance/src | head -3; grep -rln 'absent' crates/hub/conformance/src | head; 
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a; sed -n 318,351p .drgnx/jobs.toml; grep -n "key-paths\\|key_paths" crates/hub/vordr/src/jobs.rs crates/hub/forseti/src/artifact.rs docs/guide/job-packs.md | head -20
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-c2a/crates/hub/leidangr/src/runners; sed -n 295,335p waits.rs; grep -n "fn ten_now\\|fn follow_check\\|FIVE\\|minutes" waits.rs | head -20
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-c2a/test/conformance; grep -rh '"do": "poll"' . | head -3 | cut -c1-400; git show fb4d27fcf --stat | head -20
+deny-regex	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0; for n in every_command_is_hardened a_planted_post_checkout_hook_never_runs core_fsmonitor_in_a_planted_config_never_runs a_dot_git_file_in_the_slot_is_deleted_not_followed a_planted_core_hookspath_never_runs push_into_the_mirror_runs_no_hook a_symlink_planted_in_a_cache_is_never_followed a_wrong_nonce_changes_nothing a_late_attempt_never_overrides forced_options_come_first_and_exactly no_ssh_auth_sock_on_a_runner_that_allows_forwarding a_remote_command_in_the_users_config_is_overridden local_forwards_in_the_users_config_never_open never_sends_o_exit one_unpushed_commit_keeps_a_public_job_off_shared drgnx_key_exec_sets_env_in_the_process_only helper_is_not_dumpable origin_fetch_with_a_token_leaves_no_file the_ca_never_reaches_a_file user_data_holds_no_secret trust_levels_never_share_a_dir a_keyed_job_never_mounts_an_unkeyed_cache_or_target two_running_jobs_never_share_a_dnf_cache a_held_slot_is_never_evicted_even_when_ordered without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor the_owners_quota_evicts_a_pin_but_never_an_active_item a_tree_whose_image_inputs_changed_never_runs_on_the_registrys_older_image another_tree_takes_another_slot an_edit_after_submit_never_reaches_the_job; do printf '%s: ' $n; grep -rln --include=*.rs "fn $n\\b" crates | tr '\\n' ' '; echo; done
+deny-def	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0; grep -n "fn mine_names" -A12 crates/hub/leidangr/src/runners/queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0; grep -n "overlay" crates/hub/ratatoskr/src/exec/check.rs | head -30; grep -n "fn env_stamp" -r crates/hub/ratatoskr/src crates/hub/leidangr/src | head
+deny-def	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0; grep -rn "SCHEDULER" crates/hub/leidangr/src | head; grep -rn "fn release\\b\\|fn remove\\b\\|fn drop_reservation\\|fn clear" crates/hub/sleipnir/src/linux/reserve.rs | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/rel-0.1.0; grep -n "\\.release(" crates/hub/leidangr/src/runners/queue.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/mgr/crates/ui/skel && ls tests tests/common; wc -l tests/common/*.rs; grep -n "rebind\\|keep-socket\\|down_ms\\|fn restart\\|unlink\\|remove_file\\|bind(" tests/common/*.rs | head -60
+deny-name	find ~/.cargo/registry/src ~/.local/share/mise -maxdepth 3 -name 'smithay*' -o -maxdepth 3 -name 'wayland-server*' 2>/dev/null | head; grep -n "smithay\\|calloop" /w/org/drgnx/.claude/worktrees/mgr/Cargo.toml
+allow-unparsed	cd ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ && grep -rn "Io error" wayland-backend-0.3.17/src wayland-client-0.31*/src | head; cd /w/org/drgnx/.claude/worktrees/mgr/crates/ui && grep -rn "Io error\\|{e}\\")\\|eprintln" skel/src/wayland/reader.rs ritari/src/main.rs | head
+allow	cd ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/calloop-0.14.5/src/sources && sed -n 1,400p timer.rs | grep -v "^\\s*///" | sed -n 60,330p
+deny-headings	cd /w/org; grep -n '^## ' drgnx/AGENTS.md; echo ---; wc -l .claude/tmp/lean-rules.md .claude/tmp/handover-2026-11-28.md
+allow	cd /w/org/.claude/tmp; grep -l -E 'MAX_JOBS|build-jobs|test-threads' *.sh 2>/dev/null; grep -n -E 'MAX_JOBS|build-jobs|test-threads|--cpus|cpuset' ratatoskr-cargo.sh ctr.sh slot-lib.sh 2>/dev/null | cut -c1-200 | head -40
+deny-regex	cd /w/org; grep -n -e '-j [0-9]' -e '--memory' -e 'MAX_MEM' tooling/drgnx-check.sh tooling/drgnx-cache-lib.sh | cut -c1-220; grep -n -i ssh tooling/drgnx-check.sh | head -5
+allow-literal	cd /w/org; grep -n -i -E 'GB|RAM|cores|threads|ssh ' kb/memory/desktop-builder.md kb/memory/desktop-perf-island.md | cut -c1-200 | head -20
+deny-name	cd /w/org/drgnx; grep -rn -F '"runners.image"' crates | cut -c1-220 | head; grep -rln -F 'registry_repo' crates | head
+deny-read	cd /w/org; cat .claude/tmp/lean-rules.md; sed -n 60,140p drgnx/AGENTS.md; grep -n "Task 23" docs/plans/drgnx/2026-11-23-runners-cutover.md | head
+allow-literal	cd /w/org; grep -n "Task 23\\|Task 24" docs/plans/drgnx/2026-11-23-runners-cutover.md | head; grep -n "^## \\|^### " docs/plans/drgnx/2026-11-23-runners-cutover.ledger.md | tail -30; ls tooling/org-hub
+allow-literal	cd /w/org; grep -n "Task 23" docs/plans/drgnx/2026-11-23-runners-cutover.md | head; grep -n "^## \\|^### " docs/plans/drgnx/2026-11-23-runners-cutover.ledger.md | tail -30; ls tooling/org-hub
+allow-literal	cd /w/org; grep -n "Task 23" docs/plans/drgnx/2026-11-23-runners-cutover.md
+allow-literal	cd /w/org; grep -nF "Task 23" docs/plans/drgnx/2026-11-23-runners-cutover.md
+deny-name	cd /w/org; cat .claude/tmp/rn-fleet.sh | head -60; grep -rn "NeedsLogin\\|TailscaleCheck" drgnx/.claude/worktrees/runners-a3b/crates --include=*.rs | head -30
+deny-read	cd /w/org/drgnx/.claude/worktrees/runners-a3b; sed -n 300,385p crates/hub/ratatoskr/tests/fleet_link.rs; sed -n 1,130p crates/hub/leidangr/src/runners/transport.rs
+deny-def	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub; grep -n "whole_if_missing\\|fresh_enough\\|have(" leidangr/src/runners/unitcache.rs | head -30; grep -n -B2 -A4 "fn fresh_enough" forseti/src/passkey.rs
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub; grep -n "reserve_mib\\|reserve-mib" leidangr/src/runners/registry.rs runstav/src/methods/runners.rs ratatoskr/src/runner_cli.rs sleipnir/src/serve/mod.rs; grep -rn "reserve_mib" --include=*.rs -l . | head -30
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub; grep -n "let reserve\\|reserve-mib\\|build-net\\|BuildNet\\|build_net" ratatoskr/src/runner_cli.rs leidangr/src/runners/registry.rs forseti/src/model.rs runstav/src/methods/runners.rs
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-a3b; git grep -l "reserve-mib\\|reserve_mib" -- docs test ':!crates' | head
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-a3b; grep -n '"runners/add"\\|`runners/set`\\|`runners/add`' docs/develop/hub.md | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr/src; ls | head -50; grep -n "pub fn\\|pub async fn\\|pub use" clock.rs | head -20
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/leidangr; grep -rl "tokio::select!" src | head -3; grep -n "^tokio" Cargo.toml
+allow-literal	cd /w/org/drgnx/.claude/worktrees/runners-a3b; grep -n "project-add\\|jobs/allow\\|project add" docs/guide/runners.md; tail -3 /w/org/.claude/tmp/w5b-green.out
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/ratatoskr/src; grep -n '"project"' jobs_cli.rs cli.rs main.rs | head; grep -n '"allow"' jobs_cli.rs cli.rs main.rs | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/protocol; grep -n '"reserve_mib"' methods.json; grep -n '"island"' methods.json | head
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b/crates/hub/protocol; grep -n 'runners/add\\|runners/set' methods.json
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b && git grep -n -E "runner-bundle|linux-musl" -- ':!*.md' ':!Cargo.lock' | grep -v "^xtask/runner-bundle.sh" | head -30
+deny-name	cd /w/org/drgnx/.claude/worktrees/runners-a3b && git grep -n '"runners.image"' ; git grep -n 'runners\\.image' -- crates docs | head -20
+deny-regex	cd /w/org/drgnx/.claude/worktrees/runners-a3b && git grep -n -E '\\.image\\b' -- crates/hub/leidangr/src/runners/queue.rs crates/hub/leidangr/src/runners/health.rs | head -40

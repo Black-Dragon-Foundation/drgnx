@@ -15,28 +15,41 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr status [--json]\n\
     \x20      ratatoskr doctor [--json]\n\
     \x20      ratatoskr restart\n\
-    \x20      ratatoskr version [--json]\n\
+    \x20      ratatoskr debug stacks   (a hub that stopped answering: it writes its threads, lock and tasks to a file in its log folder)\n\
+    \x20      ratatoskr version [--json] | --manifest DIR   (the build's numbers; write DIR/manifest.json)\n\
+    \x20      ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--runners now|later] [--json]\n\
+    \x20      ratatoskr update --back [--accept-loss] [--wait MIN] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
     \x20      ratatoskr methods --json|--markdown\n\
     \x20      ratatoskr sandbox-inner --spec-fd 3 -- CMD...   (the sandbox's inner helper; run by the sandbox only)\n\
     \x20      ratatoskr relay --parent-pid PID [--ready-fd N] PORT=SOCKET...   (the sandbox's relay; run by the sandbox only)\n\
     \x20      ratatoskr browser-host --hub-fd 3 --ready-fd 4 --program P --dir D --web-port N [--max-message B]\n\
     \x20          [--headless-shell|--full]   (Chromium over a pipe for the hub; run by the sandbox only)\n\
     \x20      ratatoskr sandbox check [--json] [--tier full|reduced]   (does the job sandbox start here?)\n\
-    \x20      ratatoskr store migrate-check --db FILE --scratch DIR [--json]   (migrate a copy of work.db; counts only)\n\
-    \x20      ratatoskr store restore-pre7 [--yes]   (the hub stopped: work.db back from before schema 7)\n\
     \x20      ratatoskr graph export|import|backup|revert|excise|scrub|grants|sql|compact|proposed ...   (the store, from a terminal)\n\
     \x20      ratatoskr job propose PLAN [--repo DIR] [--budget USD] [--auto] [--json]   (plan runs, from a terminal)\n\
     \x20      ratatoskr job approve ID [--budget USD] | status [ID] | stop ID | resume ID [--budget USD]   [--json]\n\
     \x20      ratatoskr browser install [--version V] | list   [--json]   (the agent browser: a pinned download; what sessions get)\n\
     \x20      ratatoskr machines report --machine M --ttl SECS [--json FILE|-]   (a machine's slots, from jobq)\n\
     \x20      ratatoskr runner list [--json] | add HOST --trust T [--name N] [--profile P] [--accept A] [--root DIR] [--prefix P]\n\
-    \x20          | check NAME | bench NAME | trust NAME T | unbench NAME | remove NAME [--yes] | audit   (the runners)\n\
+    \x20          | check NAME | bench NAME | upgrade NAME | trust NAME T | unbench NAME | remove NAME [--yes] | audit   (the runners)\n\
+    \x20      ratatoskr runner feature NAME F on|off --project P   (a runner's opt-in for a project; NAME local: this machine)\n\
+    \x20      ratatoskr jobs [--once]   (the runners' live jobs and each machine)\n\
+    \x20      ratatoskr jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--over SIZE]\n\
+    \x20      ratatoskr jobs check WORKTREE [tag=NAME] [STAGE...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME]\n\
+    \x20      ratatoskr jobs green WORKTREE|COMMIT [--run] [--tag T] [--role author|gate]   (exit 0: every gate unit has a pass record; 1: MISSING lines)\n\
+    \x20      ratatoskr jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
+    \x20      ratatoskr jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | retire NAME...\n\
+    \x20      ratatoskr jobs pack show [--json] [--overlay DIR] [WORKTREE] | pack lint FILE   (the project file)\n\
+    \x20      ratatoskr jobs project add PATH [--name N] | project list | project remove ID   (the registered repositories)\n\
+    \x20      ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host or net allow-list)\n\
     \x20      ratatoskr packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
     \x20      ratatoskr packs sync --plan FILE [--out FILE] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
+    \x20      ratatoskr packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\
     \x20      ratatoskr plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
     \x20      ratatoskr search index ROOT [--rebuild] [--now]   (build or rebuild a project's code index)\n\
     \x20      ratatoskr search query ROOT QUESTION... [-k N] [--scope code|tests|docs|all] [--json]\n\
     \x20      ratatoskr search download MODEL [--consent-bytes N]   (without N: lists every file, the total and the command; with N: consent, and start it)\n\
+    \x20      ratatoskr search model import MODEL FROM   (install a model from a folder on this machine: the air-gapped install)\n\
     \x20      ratatoskr search mcp [ROOT]   (the MCP search tool on stdio, for an agent outside drgnx)\n\
     \x20      ratatoskr search list [--json] | status [ROOT] [--json] | pause|resume|stop ROOT|--all | delete ROOT [--yes]\n\
     \x20          (every root's index; pause, resume, stop or delete one)\n\
@@ -46,12 +59,25 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr mcp-bridge --outside --kind KIND [--cwd DIR]   (an agent outside drgnx: stdio to the hub)\n\
     \x20      ratatoskr outside bind --kind K --root DIR --role manager|worker|chat | unbind ID | list   [--json]\n\
     \x20          (the outside agents you bind to a role in a project)\n\
+    \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]\n\
+    \x20          (the MCP servers, the hook, the skills and the rules an agent CLI needs to use drgnx's tools)\n\
+    \x20      ratatoskr agents hook EVENT [--kind K] [--project DIR] | stats [--since D] [--json]   (the agent hooks: pre-bash, post-bash, pre-edit, post-edit, pre-monitor, stop, session-end)\n\
+    \x20      ratatoskr settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
+    \x20      ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
     \x20      ratatoskr card list [--open] | settle CARD CHOICE   (answer what agents ask: ask_user, escalate, access, changes)\n\
     \x20      ratatoskr message send TO TEXT | reply ID TEXT   (write to an agent as the user)\n\
+    \x20      ratatoskr task list|ready|show ...   (read the tracker's tasks)\n\
     \x20      ratatoskr task status ID STATUS | plan status PLAN TASK STATUS   (set a task's status: the user closes tasks)\n\
     \x20      ratatoskr embed-worker --model ID --dir D --device auto|cpu --device-cache FILE [--threads N] [--idle-ms N]\n\
     \x20          (Hrafn's embed worker; run by the hub only)\n\
     \x20      ratatoskr recording lint DIR...   (the secret lint over recorded runs: bin/drgnx record lint)\n\
+    \x20      ratatoskr recording list --root DIR [--sizes] [--json] | pin NAME | unpin NAME   (the recordings the disk register counts)\n\
+    \x20      ratatoskr recording start NAME [--cap-usd N] [--cap-weekly P] [--max-minutes M] [--root DIR] [--mock]\n\
+    \x20          (a hub on a fresh root in record mode; the run is in the recordings folder)\n\
+    \x20      ratatoskr recording stop NAME   (end that hub: the manifest, the lint and report.md)\n\
+    \x20      ratatoskr recording export NAME --to DIR [--hooks SRC]   (a run, or a folder of hook payloads, as a repository fixture)\n\
+    \x20      ratatoskr store reset NAME [--yes] | restore NAME FILE [--yes]   (a store file: back it up, then make it again or put a copy in place; no hub may run)\n\
+    \x20      ratatoskr store plan [--json] | apply [--accept-loss] [--json]   (what each store file does at this build: read-only; apply is the update's step)\n\
     \x20      ratatoskr sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH]\n\
     \x20          [--pause-before-spawn FIFO] [--landlock-omit PATH]... [--landlock-abi-cap N] [--settings-guards]\n\
     \x20          [--browser-probe ARG]... -- CMD...   (test builds only)";
@@ -62,12 +88,19 @@ pub const ENSURE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long `stop` waits for the lock to be released.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Command {
     Serve(ServeArgs),
     Version {
         json: bool,
     },
+    /// `version --manifest DIR`: write `manifest.json` for the build in DIR (`bin/`, `bundle/`), from this binary's own
+    /// numbers (`crate::update::manifest`).
+    VersionManifest {
+        dir: PathBuf,
+    },
+    /// `update …`: the install of a new build (`crate::update`).
+    Update(crate::update::Args),
     /// The registry: `runtime/protocol/methods.json`'s content, or the docs' Markdown table.
     Methods {
         markdown: bool,
@@ -91,6 +124,9 @@ pub enum Command {
     SandboxCheck(SandboxCheckArgs),
     /// Ask the running hub to restart (the editor's Hub: Restart Now).
     Restart,
+    /// `debug stacks`: ask the running hub, by a signal and never its socket, to write a dump of its own state
+    /// (`crate::stacks_cli`).
+    DebugStacks,
     /// The sandbox's inner helper (`gleipnir::inner::inner_main`): every argument after the command is its own,
     /// untouched. `main` runs it before any thread or runtime exists.
     SandboxInner {
@@ -122,13 +158,20 @@ pub enum Command {
     },
     /// `mcp-bridge`: an agent's stdio MCP server, copied to the hub (`crate::bridge`).
     McpBridge(BridgeArgs),
-    /// `store migrate-check` and `store restore-pre7` (`crate::store_cli`).
-    Store(StoreCommand),
     /// `graph …`: the store's commands, a client of the running hub (`crate::graph_cli`).
     Graph(crate::graph_cli::GraphCommand),
     /// `outside bind|unbind|list`: the user's bindings of outside agents, a client of the running hub
     /// (`crate::outside_cli`).
     Outside(crate::outside_cli::OutsideCommand),
+    /// `agents hook EVENT|stats` and `agents setup`: the agent kit for agent CLIs outside drgnx
+    /// (`crate::agents_cli`).
+    Agents(crate::agents_cli::AgentsCommand),
+    /// `setups apply drgnx-process --outside`: the process skills for the agent CLIs outside drgnx
+    /// (`crate::setups_cli`).
+    Setups(crate::setups_cli::SetupsCommand),
+    /// `settings get|set`: the user's door to the settings files, a client of the running hub
+    /// (`crate::settings_cli`).
+    Settings(crate::settings_cli::SettingsCommand),
     /// `card|message|task|plan …`: the user's doors to cards, messages and task or plan status
     /// (`crate::door_cli`).
     Door(crate::door_cli::DoorCommand),
@@ -136,6 +179,8 @@ pub enum Command {
     Browser(crate::browser::BrowserCommand),
     /// `job …`: plan runs, a client of the running hub (`crate::job_cli`).
     Job(crate::job_cli::JobCommand),
+    /// `jobs …`: the runners' jobs, a client of the running hub (`crate::jobs_cli`).
+    Jobs(crate::jobs_cli::JobsCommand),
     /// `machines report …`: a machine's slots, from jobq (`crate::machines_cli`).
     Machines(crate::machines_cli::MachinesCommand),
     /// `runner …`: the runners, a client of the running hub (`crate::runner_cli`).
@@ -160,19 +205,9 @@ pub enum Command {
     },
     /// `recording lint DIR…`: the secret lint over recorded runs (`crate::recording_cli`).
     Recording(crate::recording_cli::RecordingCommand),
-}
-
-/// `store`'s subcommands.
-#[derive(Debug, PartialEq, Eq)]
-pub enum StoreCommand {
-    /// `migrate-check --db FILE --scratch DIR [--json]`: migrate a copy, print the counts.
-    MigrateCheck {
-        db: PathBuf,
-        scratch: PathBuf,
-        json: bool,
-    },
-    /// `restore-pre7 [--yes]`: the newest pre-migration copy back as work.db.
-    RestorePre7 { yes: bool },
+    /// `store reset|restore …`: the user's door to a store file, with a backup first, never while a hub runs
+    /// (`crate::store_cli`).
+    Store(crate::store_cli::StoreCommand),
 }
 
 /// `mcp-bridge`'s arguments.
@@ -190,42 +225,20 @@ pub struct BridgeArgs {
 pub enum BridgeTarget {
     /// `--socket PATH`: a session's `mcp.sock` (an absolute path); whoever connects is that session's agent.
     Socket(PathBuf),
-    /// `--outside --kind KIND [--cwd DIR]`: the hub's main socket, as the bridge of an agent drgnx did not start.
-    /// KIND is an `AgentKind`; DIR an absolute local path.
-    Outside { kind: String, cwd: Option<PathBuf> },
+    /// `--outside --kind KIND [--cwd DIR] [--tier core|process|full]`: the hub's main socket, as the bridge of an agent
+    /// drgnx did not start.  KIND is an `AgentKind`; DIR an absolute local path; TIER how many tools it serves
+    /// (`process` when left out).
+    Outside {
+        kind: String,
+        cwd: Option<PathBuf>,
+        tier: Option<runstav::methods::mcp::ToolTier>,
+    },
 }
 
-/// `sandbox check`'s arguments.
-#[derive(Debug, PartialEq, Eq)]
-pub struct SandboxCheckArgs {
-    pub json: bool,
-    pub tier: gleipnir::Tier,
-    /// `--bwrap PATH` (test-hooks only): the only bwrap looked at, held to the same rules.
-    pub bwrap: Option<std::path::PathBuf>,
-}
-
-/// `sandbox run`'s arguments (test-hooks only).
+// `sandbox check`'s and `sandbox run`'s arguments live in `dromi`, which runs them
+pub use dromi::SandboxCheckArgs;
 #[cfg(feature = "test-hooks")]
-#[derive(Debug, PartialEq, Eq)]
-pub struct SandboxRunArgs {
-    /// The spec, as `gleipnir::Spec` JSON.
-    pub spec: PathBuf,
-    /// Where `{"refused", "layers", "exit"}` is written.
-    pub result: PathBuf,
-    pub tier: gleipnir::Tier,
-    pub bwrap: Option<PathBuf>,
-    /// Write `opened\n` here once the sources are opened, then wait for one line back.
-    pub pause_before_spawn: Option<PathBuf>,
-    pub landlock_omit: Vec<PathBuf>,
-    pub landlock_abi_cap: Option<u8>,
-    /// `--settings-guards`: close your config files and pin the write roots' settings files, as a job will
-    /// (`crate::sandbox_settings`).
-    pub settings_guards: bool,
-    /// `--browser-probe ARG`, one per argument: the browser host's argv in place of the plan's, so the escape probe
-    /// runs under the browser layer (the spec has a `browser`; the run makes the socketpair and holds the hub's end).
-    pub browser_probe: Vec<String>,
-    pub command: Vec<String>,
-}
+pub use dromi::SandboxRunArgs;
 
 /// What restarts a hub that exits 75 (and what `serve` maps its exits for).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -248,6 +261,8 @@ pub struct ServeArgs {
     pub supervisor: Supervisor,
     /// `--idle-tick-ms N` (test-hooks only): the restart-when-idle tick, 2 s otherwise.
     pub idle_tick_ms: Option<u64>,
+    /// `--embed-idle-ms N` (test-hooks only): the entity embedder's quiet time before a round, 60 s otherwise.
+    pub embed_idle_ms: Option<u64>,
     /// `--agent-socket SID[:JOB]` (test-hooks only, and only with `--foreground`): the hello task serves them.
     pub agent_sockets: Vec<AgentSocket>,
     /// `--gateway-port N` (test-hooks only): the gateway's loopback port, instead of the kept or a free one.
@@ -316,6 +331,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                             ));
                         }
                         a.idle_tick_ms = Some(ms);
+                    }
+                    #[cfg(feature = "test-hooks")]
+                    Long("embed-idle-ms") => {
+                        let ms: u64 = p.value().map_err(e)?.parse().map_err(e)?;
+                        if ms == 0 {
+                            return Err(villa::Error::invalid(
+                                "--embed-idle-ms takes a number above 0",
+                            ));
+                        }
+                        a.embed_idle_ms = Some(ms);
                     }
                     #[cfg(feature = "test-hooks")]
                     Long("agent-socket") => {
@@ -402,16 +427,36 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
             None => Ok(Command::Restart),
             Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
         },
+        // `debug stacks` (the test-hooks `debug-mock` and `debug-lsp-mock` are their own commands)
+        "debug" => match p.next().map_err(e)? {
+            Some(Value(v)) if v == "stacks" => match p.next().map_err(e)? {
+                None => Ok(Command::DebugStacks),
+                Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
+            },
+            Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
+            None => Err(villa::Error::invalid(
+                "debug stacks is the one debug command",
+            )),
+        },
         "version" => {
             let mut json = false;
+            let mut manifest = None;
             while let Some(arg) = p.next().map_err(e)? {
                 match arg {
                     Long("json") => json = true,
+                    Long("manifest") => manifest = Some(PathBuf::from(p.value().map_err(e)?)),
                     other => return Err(villa::Error::invalid(other.unexpected().to_string())),
                 }
             }
-            Ok(Command::Version { json })
+            match manifest {
+                Some(dir) if !json => Ok(Command::VersionManifest { dir }),
+                Some(_) => Err(villa::Error::invalid(
+                    "version --manifest DIR takes no --json",
+                )),
+                None => Ok(Command::Version { json }),
+            }
         }
+        "update" => crate::update::parse(p.raw_args().map_err(e)?).map(Command::Update),
         "methods" => {
             let mut markdown = None;
             while let Some(arg) = p.next().map_err(e)? {
@@ -458,14 +503,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
             }
         }
         "mcp-bridge" => mcp_bridge(&mut p).map(Command::McpBridge),
-        "store" => store(&mut p).map(Command::Store),
         "graph" => crate::graph_cli::parse(p.raw_args().map_err(e)?).map(Command::Graph),
         "outside" => crate::outside_cli::parse(p.raw_args().map_err(e)?).map(Command::Outside),
-        group @ ("card" | "message" | "task" | "plan" | "records") => {
-            crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door)
-        }
+        "agents" => crate::agents_cli::parse(p.raw_args().map_err(e)?).map(Command::Agents),
+        "setups" => crate::setups_cli::parse(p.raw_args().map_err(e)?).map(Command::Setups),
+        "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
+        group @ ("card" | "message" | "task" | "plan" | "records" | "queue" | "lane" | "flake"
+        | "memory") => crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door),
         "browser" => crate::browser::parse(p.raw_args().map_err(e)?).map(Command::Browser),
         "job" => crate::job_cli::parse(p.raw_args().map_err(e)?).map(Command::Job),
+        "jobs" => crate::jobs_cli::parse(p.raw_args().map_err(e)?).map(Command::Jobs),
         "machines" => crate::machines_cli::parse(p.raw_args().map_err(e)?).map(Command::Machines),
         "runner" => crate::runner_cli::parse(p.raw_args().map_err(e)?).map(Command::Runner),
         "packs" => crate::packs_cli::parse(p.raw_args().map_err(e)?).map(Command::Packs),
@@ -504,6 +551,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "recording" => {
             crate::recording_cli::parse(p.raw_args().map_err(e)?).map(Command::Recording)
         }
+        "store" => crate::store_cli::parse(p.raw_args().map_err(e)?).map(Command::Store),
         other => Err(villa::Error::invalid(format!("unknown command {other:?}"))),
     }
 }
@@ -606,55 +654,6 @@ fn embed_worker(p: &mut lexopt::Parser) -> villa::Result<crate::search::worker::
     })
 }
 
-/// `store migrate-check --db FILE --scratch DIR [--json]`, or `store restore-pre7 [--yes]`.
-fn store(p: &mut lexopt::Parser) -> villa::Result<StoreCommand> {
-    use lexopt::prelude::*;
-    let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
-    let sub = match p.next().map_err(e)? {
-        Some(Value(v)) => v.string().map_err(e)?,
-        Some(other) => return Err(villa::Error::invalid(other.unexpected().to_string())),
-        None => {
-            return Err(villa::Error::invalid(
-                "store needs a subcommand: migrate-check or restore-pre7",
-            ));
-        }
-    };
-    match sub.as_str() {
-        "migrate-check" => {
-            let (mut db, mut scratch, mut json) = (None, None, false);
-            while let Some(arg) = p.next().map_err(e)? {
-                match arg {
-                    Long("db") => db = Some(PathBuf::from(p.value().map_err(e)?)),
-                    Long("scratch") => scratch = Some(PathBuf::from(p.value().map_err(e)?)),
-                    Long("json") => json = true,
-                    other => return Err(villa::Error::invalid(other.unexpected().to_string())),
-                }
-            }
-            Ok(StoreCommand::MigrateCheck {
-                db: db
-                    .ok_or_else(|| villa::Error::invalid("store migrate-check needs --db FILE"))?,
-                scratch: scratch.ok_or_else(|| {
-                    villa::Error::invalid("store migrate-check needs --scratch DIR")
-                })?,
-                json,
-            })
-        }
-        "restore-pre7" => {
-            let mut yes = false;
-            while let Some(arg) = p.next().map_err(e)? {
-                match arg {
-                    Long("yes") => yes = true,
-                    other => return Err(villa::Error::invalid(other.unexpected().to_string())),
-                }
-            }
-            Ok(StoreCommand::RestorePre7 { yes })
-        }
-        other => Err(villa::Error::invalid(format!(
-            "unknown store subcommand {other:?}"
-        ))),
-    }
-}
-
 /// `sandbox check [--json] [--tier full|reduced]`, and with test-hooks `[--bwrap PATH]`.
 fn sandbox_check(p: &mut lexopt::Parser) -> villa::Result<SandboxCheckArgs> {
     use lexopt::prelude::*;
@@ -750,12 +749,12 @@ fn sandbox_run(p: &mut lexopt::Parser) -> villa::Result<SandboxRunArgs> {
     })
 }
 
-/// `mcp-bridge --socket PATH`, or `mcp-bridge --outside --kind KIND [--cwd DIR]`; with test-hooks also
-/// `[--bridge-backoff-ms N] [--bridge-give-up-ms N]`.
+/// `mcp-bridge --socket PATH`, or `mcp-bridge --outside --kind KIND [--cwd DIR] [--tier core|process|full]`; with
+/// test-hooks also `[--bridge-backoff-ms N] [--bridge-give-up-ms N]`.
 fn mcp_bridge(p: &mut lexopt::Parser) -> villa::Result<BridgeArgs> {
     use lexopt::prelude::*;
     let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
-    let (mut socket, mut outside, mut kind, mut cwd) = (None, false, None, None);
+    let (mut socket, mut outside, mut kind, mut cwd, mut tier) = (None, false, None, None, None);
     #[cfg_attr(not(feature = "test-hooks"), allow(unused_mut))]
     let (mut backoff_ms, mut give_up_ms) = (None, None);
     while let Some(arg) = p.next().map_err(e)? {
@@ -764,6 +763,16 @@ fn mcp_bridge(p: &mut lexopt::Parser) -> villa::Result<BridgeArgs> {
             Long("outside") => outside = true,
             Long("kind") => kind = Some(p.value().map_err(e)?.string().map_err(e)?),
             Long("cwd") => cwd = Some(PathBuf::from(p.value().map_err(e)?)),
+            Long("tier") => {
+                let word = p.value().map_err(e)?.string().map_err(e)?;
+                tier = Some(
+                    serde_json::from_value(serde_json::json!(word)).map_err(|_| {
+                        villa::Error::invalid(format!(
+                            "--tier takes core, process or full, not {word:?}"
+                        ))
+                    })?,
+                );
+            }
             #[cfg(feature = "test-hooks")]
             Long("bridge-backoff-ms") => backoff_ms = Some(millis_above_0(p, "bridge-backoff-ms")?),
             #[cfg(feature = "test-hooks")]
@@ -782,8 +791,10 @@ fn mcp_bridge(p: &mut lexopt::Parser) -> villa::Result<BridgeArgs> {
                 "mcp-bridge needs --socket PATH or --outside --kind KIND",
             ));
         }
-        (Some(_), false) if kind.is_some() || cwd.is_some() => {
-            return Err(villa::Error::invalid("--kind and --cwd go with --outside"));
+        (Some(_), false) if kind.is_some() || cwd.is_some() || tier.is_some() => {
+            return Err(villa::Error::invalid(
+                "--kind, --cwd and --tier go with --outside",
+            ));
         }
         (Some(s), false) if !s.is_absolute() => {
             return Err(villa::Error::invalid(format!(
@@ -809,7 +820,7 @@ fn mcp_bridge(p: &mut lexopt::Parser) -> villa::Result<BridgeArgs> {
                     c.display()
                 )));
             }
-            BridgeTarget::Outside { kind, cwd }
+            BridgeTarget::Outside { kind, cwd, tier }
         }
     };
     Ok(BridgeArgs {
@@ -871,43 +882,6 @@ mod tests {
     }
 
     #[test]
-    fn store_parses() {
-        assert_eq!(
-            p(&[
-                "store",
-                "migrate-check",
-                "--db",
-                "c/work.db",
-                "--scratch",
-                "c/s",
-                "--json"
-            ]),
-            Ok(Command::Store(StoreCommand::MigrateCheck {
-                db: PathBuf::from("c/work.db"),
-                scratch: PathBuf::from("c/s"),
-                json: true,
-            }))
-        );
-        assert_eq!(
-            p(&["store", "restore-pre7"]),
-            Ok(Command::Store(StoreCommand::RestorePre7 { yes: false }))
-        );
-        assert_eq!(
-            p(&["store", "restore-pre7", "--yes"]),
-            Ok(Command::Store(StoreCommand::RestorePre7 { yes: true }))
-        );
-        for bad in [
-            &["store"][..],
-            &["store", "migrate-check", "--db", "x"],
-            &["store", "migrate-check", "--scratch", "x"],
-            &["store", "restore-pre7", "--force"],
-            &["store", "vacuum"],
-        ] {
-            assert!(p(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
     fn serve_and_version_parse() {
         assert_eq!(p(&["serve"]), Ok(Command::Serve(ServeArgs::default())));
         assert_eq!(
@@ -963,6 +937,9 @@ mod tests {
         assert_eq!(p(&["doctor", "--json"]), Ok(Command::Doctor { json: true }));
         assert_eq!(p(&["doctor"]), Ok(Command::Doctor { json: false }));
         assert_eq!(p(&["restart"]), Ok(Command::Restart));
+        assert_eq!(p(&["debug", "stacks"]), Ok(Command::DebugStacks));
+        assert!(p(&["debug"]).is_err());
+        assert!(p(&["debug", "stacks", "now"]).is_err());
         assert_eq!(p(&["version"]), Ok(Command::Version { json: false }));
         assert_eq!(
             p(&["version", "--json"]),
@@ -1206,6 +1183,23 @@ mod tests {
         }
     }
 
+    // [D] the usage is what a caller reads with no arguments or a wrong word: the runners' `jobs` lines are in it (the
+    // callers call `ratatoskr jobs` directly), and the runner's `feature` door
+    #[test]
+    fn the_usage_lists_the_jobs_lines() {
+        for line in [
+            "ratatoskr jobs [--once]",
+            "ratatoskr jobs check WORKTREE",
+            "ratatoskr jobs green WORKTREE|COMMIT",
+            "ratatoskr jobs why J",
+            "ratatoskr jobs project add PATH",
+            "ratatoskr jobs allow PROJECT CLASS",
+            "feature NAME F on|off --project P",
+        ] {
+            assert!(USAGE.contains(line), "the usage lacks {line:?}");
+        }
+    }
+
     #[test]
     fn mcp_bridge_parses() {
         let bridge = |target| {
@@ -1223,9 +1217,37 @@ mod tests {
             p(&["mcp-bridge", "--outside", "--kind", "codex"]),
             bridge(BridgeTarget::Outside {
                 kind: "codex".into(),
-                cwd: None
+                cwd: None,
+                tier: None
             })
         );
+        use runstav::methods::mcp::ToolTier;
+        for (word, want) in [
+            ("core", ToolTier::Core),
+            ("process", ToolTier::Process),
+            ("full", ToolTier::Full),
+        ] {
+            assert_eq!(
+                p(&["mcp-bridge", "--outside", "--kind", "codex", "--tier", word]),
+                bridge(BridgeTarget::Outside {
+                    kind: "codex".into(),
+                    cwd: None,
+                    tier: Some(want)
+                })
+            );
+        }
+        assert!(
+            p(&[
+                "mcp-bridge",
+                "--outside",
+                "--kind",
+                "codex",
+                "--tier",
+                "all"
+            ])
+            .is_err()
+        );
+        assert!(p(&["mcp-bridge", "--socket", "/s", "--tier", "core"]).is_err());
         assert_eq!(
             p(&[
                 "mcp-bridge",
@@ -1237,7 +1259,8 @@ mod tests {
             ]),
             bridge(BridgeTarget::Outside {
                 kind: "gry-worker_2".into(),
-                cwd: Some("/w/x".into())
+                cwd: Some("/w/x".into()),
+                tier: None
             })
         );
         for bad in [
@@ -1347,6 +1370,14 @@ mod tests {
             }))
         );
         assert!(p(&["serve", "--idle-tick-ms", "0"]).is_err());
+        assert_eq!(
+            p(&["serve", "--embed-idle-ms", "1000"]),
+            Ok(Command::Serve(ServeArgs {
+                embed_idle_ms: Some(1000),
+                ..ServeArgs::default()
+            }))
+        );
+        assert!(p(&["serve", "--embed-idle-ms", "0"]).is_err());
         assert_eq!(
             p(&["serve", "--gateway-port", "4100", "--test-ignore-shutdown"]),
             Ok(Command::Serve(ServeArgs {

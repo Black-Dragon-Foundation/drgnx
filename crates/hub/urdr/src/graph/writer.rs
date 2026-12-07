@@ -33,6 +33,9 @@ pub struct WriterOpts {
     pub synchronous_full: bool,
     /// The caller's class rules, handed to every [`Tx`] ([`super::guard`]; norn registers drgnx's).
     pub guard: Arc<Guard>,
+    /// The hub's change bus: the writer is the owner of the store `records` on it, registers it when the file is open and
+    /// publishes each committed write as one change ([`super::publish`]). None: nothing is published.
+    pub bus: Option<straumr::Bus>,
 }
 
 impl Default for WriterOpts {
@@ -42,8 +45,15 @@ impl Default for WriterOpts {
             max_wait: Duration::from_millis(10),
             synchronous_full: true,
             guard: Arc::new(Guard::default()),
+            bus: None,
         }
     }
+}
+
+/// The rows the request being run has touched, as the connection's update hook reports them (`table`, `rowid`).
+#[derive(Default)]
+pub(super) struct Touched {
+    pub(super) rows: Vec<(String, i64)>,
 }
 
 /// What the caller's opening rule decided (call 18: `Failed` is never re-tried in this process).
@@ -55,10 +65,6 @@ pub enum OpenOutcome {
     },
     /// Re-tried at each [`WriterHandle::tick`]; writes answer [`WriteError::NotReady`] with the text.
     NotReady(String),
-    /// A newer schema: writes answer [`WriteError::ReadOnly`].
-    ReadOnly {
-        schema: u32,
-    },
     /// Never re-tried until the process restarts; writes answer [`WriteError::NotReady`] with the reason.
     Failed(String),
 }
@@ -79,10 +85,6 @@ pub enum WriteError {
     Conflict(serde_json::Value),
     /// The batch's `COMMIT` failed: nothing of it was written; a retry may succeed.
     Retryable(String),
-    /// The file is a newer schema: readable, never written.
-    ReadOnly {
-        schema: u32,
-    },
     /// The store is not open (the rule's text), or its opening failed for good (the reason).
     NotReady(String),
     /// The writer thread is gone.
@@ -96,12 +98,6 @@ impl fmt::Display for WriteError {
             WriteError::Refused(text) | WriteError::NotReady(text) => f.write_str(text),
             WriteError::Conflict(v) => write!(f, "conflict: {v}"),
             WriteError::Retryable(text) => write!(f, "the write was not committed ({text}); retry"),
-            WriteError::ReadOnly { schema } => {
-                write!(
-                    f,
-                    "the store is schema {schema}, newer than this drgnx: read-only"
-                )
-            }
             WriteError::Closed => f.write_str("the store is closed"),
             WriteError::Sql(text) => write!(f, "sql: {text}"),
         }
@@ -273,6 +269,8 @@ fn spawn(
         id: None,
         last_at: 0.0,
         status: status.clone(),
+        touched: Arc::default(),
+        hooked: false,
     };
     let thread = saman::spawn_thread("urdr-writer", move || {
         state.open();
@@ -477,6 +475,10 @@ struct Ran {
     replay: bool,
     /// It put an entity's text ([`WriterStatus::texts`]).
     text: bool,
+    /// The rows it touched, for its change on the bus.
+    touched: Touched,
+    /// It changed no row and kept no `tx` row: no version, nothing on the bus.
+    noop: bool,
 }
 
 /// The writer thread's state; only the thread touches it.
@@ -492,6 +494,10 @@ struct State {
     /// The last `tx.at` given out (or read from the file at open): `at` never goes back.
     last_at: f64,
     status: Arc<Mutex<WriterStatus>>,
+    /// The rows the running request touches, filled by the connection's update hook and taken after each request.
+    touched: Arc<Mutex<Touched>>,
+    /// The open connection's update hook fills `touched`, so an empty `touched` means the write changed no row.
+    hooked: bool,
 }
 
 fn file_id(path: &Path) -> Option<(u64, u64)> {
@@ -541,8 +547,37 @@ pub(super) fn next_at(last_at: &mut f64, clock: Option<&Clock>) -> f64 {
     *last_at
 }
 
+/// What [`one`] did with a request.
+struct One {
+    /// `(tx, replayed)`, or the error.
+    out: Result<(i64, bool), WriteError>,
+    /// Answered from a stored answer.
+    replay: bool,
+    /// It changed no row and kept nothing (see [`one`]).
+    noop: bool,
+    /// It put an entity's text.
+    text: bool,
+}
+
+impl One {
+    fn of(out: Result<(i64, bool), WriteError>) -> One {
+        One {
+            out,
+            replay: false,
+            noop: false,
+            text: false,
+        }
+    }
+
+    fn err(e: WriteError) -> One {
+        One::of(Err(e))
+    }
+}
+
 /// One request inside the open batch: a stored answer for a repeated `(actor, req)`, else the closure in its own
-/// savepoint after its `tx` row. Answers the outcome and whether it was a replay.
+/// savepoint after its `tx` row. CHANGED (when the connection's update hook reports rows) says whether the closure
+/// changed a row: a write without a `req` that changed none is no version of the store, so its savepoint is rolled
+/// back, `tx` row and all, and it answers the store's head. A keyed one keeps its row, whose answer a repeat replays.
 fn one(
     conn: &mut Connection,
     guard: &Arc<Guard>,
@@ -550,8 +585,8 @@ fn one(
     clock: Option<&Clock>,
     meta: TxMeta,
     job: &mut dyn Job,
-    text: &mut bool,
-) -> (Result<(i64, bool), WriteError>, bool) {
+    changed: Option<&dyn Fn() -> bool>,
+) -> One {
     if let Some(req) = &meta.req {
         let hit = conn
             .query_row(
@@ -561,9 +596,12 @@ fn one(
             )
             .optional();
         match hit {
-            Err(e) => return (Err(e.into()), false),
+            Err(e) => return One::err(e.into()),
             Ok(Some((id, answer))) => {
-                return (job.replay(answer.as_deref()).map(|()| (id, true)), true);
+                return One {
+                    replay: true,
+                    ..One::of(job.replay(answer.as_deref()).map(|()| (id, true)))
+                };
             }
             Ok(None) => {}
         }
@@ -572,33 +610,47 @@ fn one(
     let keyed = meta.req.is_some();
     let mut tx = match Tx::begin(conn, meta, at, guard.clone()) {
         Ok(tx) => tx,
-        Err(e) => return (Err(e.into()), false),
+        Err(e) => return One::err(e.into()),
     };
     let id = tx.id();
     // An `Err` or a panic drops `tx`, which rolls its savepoint back: the batch's other requests stay.
     let answer = match catch_unwind(AssertUnwindSafe(|| job.run(&mut tx, keyed))) {
         Ok(Ok(answer)) => answer,
-        Ok(Err(e)) => return (Err(e), false),
+        Ok(Err(e)) => return One::err(e),
         Err(p) => {
             let text = panic_text(&*p);
-            return (
-                Err(WriteError::Sql(format!("the write panicked: {text}"))),
-                false,
-            );
+            return One::err(WriteError::Sql(format!("the write panicked: {text}")));
         }
     };
+    if !keyed && changed.is_some_and(|f| !f()) {
+        // no row changed: dropping `tx` rolls its savepoint back, the `tx` row with it, so the store has no new version
+        drop(tx);
+        let head = conn.query_row("select coalesce(max(id), 0) from tx", [], |r| {
+            r.get::<_, i64>(0)
+        });
+        return match head {
+            Ok(head) => One {
+                noop: true,
+                ..One::of(Ok((head, false)))
+            },
+            Err(e) => One::err(e.into()),
+        };
+    }
     if let Some(answer) = answer
         && let Err(e) = tx.sql().execute(
             "update tx set answer = ?1 where id = ?2",
             params![answer, id],
         )
     {
-        return (Err(e.into()), false);
+        return One::err(e.into());
     }
-    *text = tx.wrote_text();
+    let text = tx.wrote_text();
     match tx.release() {
-        Ok(()) => (Ok((id, false)), false),
-        Err(e) => (Err(e.into()), false),
+        Ok(()) => One {
+            text,
+            ..One::of(Ok((id, false)))
+        },
+        Err(e) => One::err(e.into()),
     }
 }
 
@@ -622,6 +674,7 @@ impl State {
     /// Open the file at the path and run the rule; keep the connection only when it answers `Ready`.
     fn open(&mut self) {
         self.conn = None;
+        self.hooked = false;
         let outcome = match open_conn(&self.path, self.opts.synchronous_full) {
             Err(e) => {
                 self.id = None;
@@ -645,13 +698,14 @@ impl State {
                     {
                         self.last_at = self.last_at.max(max);
                     }
+                    self.hooked = self.watch_rows(&mut conn);
                     self.conn = Some(conn);
                 }
                 out
             }
         };
         let schema = match outcome {
-            OpenOutcome::Ready { schema } | OpenOutcome::ReadOnly { schema } => schema,
+            OpenOutcome::Ready { schema } => schema,
             _ => 0,
         };
         let open = matches!(outcome, OpenOutcome::Ready { .. });
@@ -664,11 +718,42 @@ impl State {
         self.outcome = Some(outcome);
     }
 
+    /// The file is open: its owner is registered on the bus at the instance and the newest `tx` it holds, and the
+    /// connection reports the rows each write touches ([`super::publish`]). Answers whether it does.
+    fn watch_rows(&self, conn: &mut Connection) -> bool {
+        let Some(bus) = &self.opts.bus else {
+            return false;
+        };
+        let touched = self.touched.clone();
+        let hook = conn.update_hook(Some(
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, rowid: i64| {
+                if super::publish::named(table) {
+                    saman::lock(&touched).rows.push((table.to_string(), rowid));
+                }
+            },
+        ));
+        let hooked = match hook {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("work.db's writes are not published on the bus: {e}");
+                false
+            }
+        };
+        if let Some(instance) = super::publish::instance(conn) {
+            bus.register(
+                straumr::StoreId::from(super::publish::STORE),
+                &instance,
+                super::publish::head(conn),
+            );
+        }
+        hooked
+    }
+
     /// The schema tick: re-run the rule while not ready (never after `Failed`), re-open a replaced file.
     fn tick(&mut self) {
         match &self.outcome {
             Some(OpenOutcome::Failed(_)) => {}
-            Some(OpenOutcome::Ready { .. } | OpenOutcome::ReadOnly { .. }) => {
+            Some(OpenOutcome::Ready { .. }) => {
                 let now = file_id(&self.path);
                 if now.is_none() || now != self.id {
                     self.open();
@@ -682,9 +767,6 @@ impl State {
     fn writable(&self) -> Result<(), WriteError> {
         match (&self.outcome, &self.conn) {
             (Some(OpenOutcome::Ready { .. }), Some(_)) => Ok(()),
-            (Some(OpenOutcome::ReadOnly { schema }), _) => {
-                Err(WriteError::ReadOnly { schema: *schema })
-            }
             (Some(OpenOutcome::NotReady(text) | OpenOutcome::Failed(text)), _) => {
                 Err(WriteError::NotReady(text.clone()))
             }
@@ -777,21 +859,35 @@ impl State {
         let mut ran: Vec<Ran> = Vec::with_capacity(n);
         let mut items = items.into_iter();
         for Item { meta, mut job } in items.by_ref() {
-            let mut text = false;
-            let (out, replay) = one(
+            saman::lock(&self.touched).rows.clear();
+            let touched_now = || !saman::lock(&self.touched).rows.is_empty();
+            let changed: Option<&dyn Fn() -> bool> = self.hooked.then_some(&touched_now);
+            let One {
+                out,
+                replay,
+                noop,
+                text,
+            } = one(
                 conn,
                 &guard,
                 &mut self.last_at,
                 clock.as_ref(),
                 meta,
                 &mut *job,
-                &mut text,
+                changed,
             );
+            // what a failed request touched was rolled back with its savepoint: it publishes nothing
+            let touched = match out {
+                Ok((_, false)) if !noop => std::mem::take(&mut *saman::lock(&self.touched)),
+                _ => Touched::default(),
+            };
             ran.push(Ran {
                 job,
                 out,
                 replay,
                 text,
+                touched,
+                noop,
             });
             if conn.is_autocommit() {
                 // SQLite rolled the whole transaction back (a full disk, an I/O error): nothing of the batch stays.
@@ -801,6 +897,8 @@ impl State {
                         out: Err(WriteError::Retryable(String::new())),
                         replay: true,
                         text: false,
+                        touched: Touched::default(),
+                        noop: false,
                     });
                 }
                 fail(ran, "SQLite rolled the batch back");
@@ -823,7 +921,7 @@ impl State {
         }
         let writes = ran
             .iter()
-            .filter(|r| matches!(r.out, Ok((_, false))))
+            .filter(|r| !r.noop && matches!(r.out, Ok((_, false))))
             .count() as u64;
         let texts = ran
             .iter()
@@ -840,6 +938,17 @@ impl State {
             s.replays += replays;
             s.last_commit_ms = Some(ms);
         });
+        // the batch is committed: each write that wrote is one change on the bus, before any answer leaves (a subscriber
+        // never waits: `publish` only appends to the ring)
+        if let Some(bus) = &self.opts.bus
+            && let Some(conn) = self.conn.as_ref()
+        {
+            for r in ran.iter().filter(|r| !r.noop) {
+                if let Ok((tx, false)) = r.out {
+                    super::publish::transition(bus, conn, tx, &r.touched);
+                }
+            }
+        }
         for r in ran {
             r.job.finish(r.out);
         }
@@ -910,6 +1019,7 @@ pub(crate) mod tests {
             max_wait: Duration::from_millis(max_wait_ms),
             synchronous_full: false,
             guard: Arc::default(),
+            bus: None,
         }
     }
 
@@ -1435,6 +1545,54 @@ pub(crate) mod tests {
         })
     }
 
+    /// A write that changes no row is no version of the store: no `tx` row stays, nothing goes on the bus (a subscriber
+    /// reads a change as "the store moved", so an empty one made a new subscriber see a change nobody made), and its
+    /// answer names the store's head. A keyed write keeps its row: its stored answer is what a repeat replays.
+    #[test]
+    fn a_write_that_changes_nothing_is_no_version() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("work.db");
+            let base = rule();
+            let with_instance: OpenRule = Arc::new(move |c: &mut Connection, p: &Path| {
+                let out = base(c, p);
+                c.execute_batch(
+                    "create table if not exists kv (key text primary key, value text);
+                     insert or ignore into kv (key, value) values ('instance', 'i1');",
+                )
+                .unwrap();
+                out
+            });
+            let bus = straumr::Bus::new(straumr::Limits::default());
+            let mut o = opts(256, 1);
+            o.bus = Some(bus.clone());
+            let (w, h) =
+                Writer::spawn_with_hooks(&path, o, with_instance, Hooks::default()).unwrap();
+            let first = h.write(meta(), put(1)).await.unwrap();
+            let mut sub = bus.subscribe(bus.heads());
+            let none = h
+                .write(meta(), |_: &mut Tx<'_>| Ok::<_, WriteError>(()))
+                .await
+                .unwrap();
+            assert_eq!(none.tx, first.tx, "the answer names the head");
+            assert_eq!(
+                count(&path, "select count(*) from tx"),
+                1,
+                "no tx row stays"
+            );
+            assert!(sub.try_next().is_none(), "nothing goes on the bus");
+            let keyed_none = h
+                .write(keyed("agent:s1", "k"), |_: &mut Tx<'_>| {
+                    Ok::<_, WriteError>(())
+                })
+                .await
+                .unwrap();
+            assert_eq!(keyed_none.tx, first.tx + 1, "a keyed write keeps its row");
+            assert_eq!(count(&path, "select count(*) from tx"), 2);
+            stop(w).await;
+        })
+    }
+
     #[test]
     fn secure_delete_is_on() {
         saman::block_on_current(async {
@@ -1621,23 +1779,6 @@ pub(crate) mod tests {
                 vec![2],
                 "the new file at the path is written"
             );
-            stop(w).await;
-        })
-    }
-
-    #[test]
-    fn a_newer_schema_is_read_only() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let rule: OpenRule =
-                Arc::new(|_: &mut Connection, _: &Path| OpenOutcome::ReadOnly { schema: 8 });
-            let (w, h) = Writer::spawn(dir.path().join("work.db"), opts(256, 1), rule).unwrap();
-            assert_eq!(
-                h.write(meta(), put(1)).await,
-                Err(WriteError::ReadOnly { schema: 8 })
-            );
-            assert_eq!(h.status().schema, 8);
-            assert!(!h.status().open);
             stop(w).await;
         })
     }

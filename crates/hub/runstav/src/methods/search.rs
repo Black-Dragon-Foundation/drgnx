@@ -21,6 +21,36 @@ pub enum Scope {
     All,
 }
 
+/// How a query reads its text (Hrafn one-engine design §3, "The planner").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryMode {
+    /// Every mode that applies: the exact hits of the text first (a complete group), then the ranked ones.
+    #[default]
+    Auto,
+    /// The text as it is: every match, complete.
+    Text,
+    /// A regular expression (the regex crate's syntax): every match, complete.
+    Regex,
+    /// A name: its definitions, then the text's exact hits as a whole word.
+    Name,
+    /// A structural pattern (`$A` metavariables) in the language `lang` names: every match.
+    Pattern,
+    /// Ranked by meaning alone (names, keywords and vectors fused).
+    Meaning,
+}
+
+/// How case counts in an exact mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryCase {
+    /// Any case unless the text has an upper-case letter (the default).
+    Smart,
+    Sensitive,
+    /// Unicode simple case folding.
+    Insensitive,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct QueryParams {
     /// The project's root: any checkout of it.
@@ -29,12 +59,66 @@ pub struct QueryParams {
     /// Default `code`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
-    /// How many hits, 1 to 100; default 10.
+    /// How many ranked hits, 1 to 100; default 10. The exact group is complete up to 10 000 hits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k: Option<u32>,
     /// True: answer from the base (the main checkout's rows) even when `root` is a linked worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
+    /// Default `auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<QueryMode>,
+    /// Default `smart`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case: Option<QueryCase>,
+    /// Whole words only (the exact modes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<bool>,
+    /// Ignored files too: gitignored files and dot paths. A secret-looking file is never answered on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_ignored: Option<bool>,
+    /// `pattern`'s language, as a file's language is named (`rust`, `python`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    /// Only the files that match one of these globs (each string may hold several, comma-separated). A glob without
+    /// `/` matches at any depth; a trailing `/` means everything below. Applies to the exact group and the ranked hits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<String>>,
+    /// Never the files that match one of these globs (same form as `include`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<Vec<String>>,
+    /// Only the files of a git scope: the working tree's changes, the staged files or the branch's changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_scope: Option<GitScopeKind>,
+    /// `branch`'s base (none: the upstream, else `main`, else `master`). Only with `git_scope: branch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_base: Option<String>,
+}
+
+/// The git scopes `search/query` takes (the Search view's `changed`, `staged` and `branch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum GitScopeKind {
+    /// The working tree's modified, added and untracked files.
+    Changed,
+    /// The files whose index entry differs from HEAD.
+    Staged,
+    /// The files changed since the merge base of HEAD and the base, and the working tree's changes.
+    Branch,
+}
+
+/// One exact match.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExactHit {
+    pub path: String,
+    /// Its first line, from 1.
+    pub line: u32,
+    /// Its bytes in the file: `start` to `end`.
+    pub start: u64,
+    pub end: u64,
+    /// Its first line, without the line end.
+    pub text: String,
 }
 
 /// Which view answered: the base, or a linked worktree's rows over it.
@@ -99,6 +183,17 @@ pub struct QueryAnswer {
     /// The line that ends a text answer, e.g. "vectors: 12 files behind (…); keyword and symbol results are current".
     pub lag_line: String,
     pub view: QueryView,
+    /// The snapshot every part of the answer was read from (the store's epoch; it only moves up).
+    pub epoch: u64,
+    /// The exact group is the view's whole answer: every visible text file searched to its end, nothing cut by the
+    /// limit, no file moved since the snapshot, and the view's own rows applied (a seeding worktree is not).
+    pub complete: bool,
+    /// The exact hits (`text`, `regex`, `name`, `pattern`, and first in `auto`), by path then line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exact: Vec<ExactHit>,
+    /// The files whose bytes changed after the snapshot: not searched.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -151,11 +246,13 @@ pub struct StatusAnswer {
     /// Where each fingerprint's vectors come from here: its chain of sources as the last pass of tier 2 left it.
     pub sources: Vec<ChainStatus>,
     pub worker: WorkerStatus,
-    /// `stopped`, `idle`, `running`, `typing`, `battery`, `load`, `disk-floor`, `paused` or `failed`.
+    /// Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,
+    /// `disk-floor`, `no-source` or `failed` (tried again when due).
     pub tier2: String,
     /// The root's state as the user sees it: `idle`, `running`, `paused` or `stopped` (Hrafn redesign §11A).
     pub state: String,
-    /// Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor` or `no-embedder`, and its words.
+    /// Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` or `failed`, and
+    /// its words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<PauseReason>,
     /// Vectors tier 2 wrote since the hub opened the project.
@@ -182,7 +279,8 @@ pub struct SourceEntry {
     pub id: String,
     /// `cache`, `lookup`, `embed`, `engine` or `builtin`.
     pub kind: String,
-    /// `answering`, `down`, `held` (battery) or `no text` (a remote not allowed text).
+    /// `answering`, `down`, `held` (battery, or another program uses the engine's device: `why` says which) or
+    /// `no text` (a remote not allowed text).
     pub state: String,
     /// Why it is down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -201,7 +299,7 @@ pub struct TreeInfo {
     /// The git door: `cli`, or `gix` for a tree an agent's sandbox touched.
     pub door: String,
     pub differing_files: u32,
-    /// Whether the project's watcher serves it (else a query checks it, at most every 5 s).
+    /// Whether the project's watcher serves it (else every query checks it; queries at once share one check).
     pub watched: bool,
 }
 
@@ -236,7 +334,8 @@ pub struct ModelCount {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PauseReason {
-    /// `user`, `battery`, `load`, `disk-floor` or `no-embedder`.
+    /// `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the
+    /// last pass's failure, tried again when due).
     pub name: String,
     pub text: String,
 }
@@ -289,7 +388,7 @@ pub struct ManageAnswer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ExtraGpusChoice {
-    /// Turn `drgnx-search-gpus` to `"all"`.
+    /// Turn `search.gpus` to `"all"`.
     Use,
     /// Leave it; the notice is not shown again for this set of GPUs.
     Dismiss,
@@ -397,13 +496,14 @@ pub struct BuiltinInfo {
     pub fingerprint: String,
     /// The model as the user reads it.
     pub label: String,
-    /// `missing`, `partial`, `downloading`, `ready` or `corrupt`.
+    /// Its install row's state: `missing` (never installed), `downloading`, `importing`, `ready`, `failed` or `gone`
+    /// (installed, and a file of it is gone).
     pub state: String,
     /// What the download is, in bytes.
     pub bytes: u64,
-    /// Bytes held (all of them when ready).
+    /// Bytes held: the download's so far, all of them when ready.
     pub downloaded: u64,
-    /// Why the last download failed.
+    /// Why the last install failed, or which file is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -472,7 +572,27 @@ pub struct DownloadParams {
     pub consent: ConsentParam,
 }
 
-/// Which files a text search and the ranked file query look in (the setting `drgnx-search-ignore-rules`).
+/// `search/model-import`: MODEL's files from the folder FROM on this machine (the built-in model's files, or the
+/// engine's GGUF and this machine's engine archives as the download names them).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelImportParams {
+    pub model: Id,
+    pub from: AbsPath,
+}
+
+/// The model installed by an import.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelImportAnswer {
+    pub model: String,
+    /// What was verified: the model's revision, or the GGUF's sum.
+    pub sha: String,
+    /// The engine assets installed with it (none for the built-in model).
+    pub assets: Vec<String>,
+}
+
+/// Which files a text search and the ranked file query look in (the setting `search.ignore-rules`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum GrepIgnore {
@@ -495,7 +615,7 @@ pub struct RunParams {
     pub view: String,
     pub root: AbsPath,
     pub search: SearchSpec,
-    /// Default: the setting `drgnx-search-ignore-rules`.
+    /// Default: the setting `search.ignore-rules`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore: Option<GrepIgnore>,
     /// The match ids of the view's last run the user unticked: a match of this run that is the same match (its file,
@@ -1157,7 +1277,7 @@ pub struct FilesParams {
     /// How many rows, 1 to 1000; default 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<u32>,
-    /// Default: the setting `drgnx-search-ignore-rules`.
+    /// Default: the setting `search.ignore-rules`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore: Option<GrepIgnore>,
     /// True: only a file whose name (the basename) holds every word (the Explorer's Find). Default false.
@@ -1211,9 +1331,14 @@ pub enum NameMatch {
 #[serde(deny_unknown_fields)]
 pub struct SymbolsParams {
     pub root: AbsPath,
-    /// A name, a prefix, part of a name or a regular expression, 1 to 200 characters.
-    pub name: String,
-    /// Default `auto`.
+    /// A name, a prefix, part of a name or a regular expression, 1 to 200 characters. NAME or NAMES, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Several names, 1 to 20 of 1 to 200 characters, each answered on its own (`by_name`); the match defaults to
+    /// `exact` for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<String>>,
+    /// Default `auto` (`exact` with NAMES).
     #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
     pub mode: Option<NameMatch>,
     /// Only these kinds (`function`, `method`, `struct`, `class`, `macro`, `variable`, …), at most 12.
@@ -1266,8 +1391,21 @@ pub struct Fresh {
 pub struct SymbolsAnswer {
     /// The match that answered (never `auto`).
     pub matched: NameMatch,
+    /// With NAMES: every group's hits, in the order of the names.
     pub symbols: Vec<SymbolHit>,
+    /// With NAMES: one group per name, in their order; a name with no definition has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_name: Option<Vec<SymbolsOfName>>,
     pub fresh: Fresh,
+}
+
+/// The definitions of one of `search/symbols`' NAMES.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SymbolsOfName {
+    pub name: String,
+    pub matched: NameMatch,
+    pub symbols: Vec<SymbolHit>,
 }
 
 /// `search/outline`: one file's definitions, in ROOT's view.
@@ -1412,16 +1550,30 @@ pub struct MapAnswer {
 #[serde(deny_unknown_fields)]
 pub struct UsagesParams {
     pub root: AbsPath,
-    /// 1 to 200 characters.
-    pub name: String,
+    /// 1 to 200 characters. NAME or NAMES, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Several names, 1 to 20 of 1 to 200 characters, each answered on its own (`by_name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<String>>,
     /// Default `all`; tests are ranked after code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
-    /// 1 to 100; default 20.
+    /// The page size, 1 to 100; default 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
+    /// The `next` of the page before: the page after it, read at the same epoch. A cursor of an older epoch is
+    /// refused (`invalid-params`, `cursor`): ask again from the first page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Only the usages in files that match one of these globs (as `search/query`'s `include`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<String>>,
+    /// Never the usages in files that match one of these globs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<Vec<String>>,
 }
 
 /// One file's use of the name.
@@ -1444,10 +1596,156 @@ pub struct Usage {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UsagesAnswer {
-    /// Where the name is defined (exact).
+    /// Where the name is defined (exact). With NAMES: every group's, in the order of the names.
     pub defined: Vec<SymbolHit>,
     pub usages: Vec<Usage>,
+    /// With NAMES: one group per name, in their order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_name: Option<Vec<UsagesOfName>>,
     pub fresh: Fresh,
+    /// The cursor of the next page (one NAME only); none: this was the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// Where one of `search/usages`' NAMES is defined and used.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UsagesOfName {
+    pub name: String,
+    pub defined: Vec<SymbolHit>,
+    pub usages: Vec<Usage>,
+}
+
+/// `search/commits`: a question to a project's history (Hrafn §11B). Every field narrows it; with no `query` the
+/// commits come newest first (a `symbol`'s life oldest first).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitsParams {
+    pub root: AbsPath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// The commits that touched this file (relative to ROOT), through its renames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The life of a definition of this name: the commits that added, changed or removed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    /// Part of the author's name, any case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Author time, seconds since the epoch, inclusive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// Only the commits this branch or tag reaches (none for a name the repository does not have).
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    /// With `symbol`: git's own line history of the definition (`git log -L :symbol:file`, the file `path` or where
+    /// the symbol last was), at most 50 commits, newest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact: Option<bool>,
+    /// The most commits (default 10, at most 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k: Option<u32>,
+}
+
+/// One hunk of a commit: its changed lines (`+`/`-` prefixed) and where they are in the new file.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitHunk {
+    pub path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub text: String,
+}
+
+/// One commit of a `search/commits` answer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitHitWire {
+    pub sha: String,
+    pub subject: String,
+    /// Author time, seconds since the epoch.
+    pub time: i64,
+    pub author: String,
+    pub score: f64,
+    /// The routes that found it: `keyword`, `vector`, `path`, `symbol`.
+    pub routes: Vec<String>,
+    /// The hunk that matched best.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunk: Option<CommitHunk>,
+    /// A symbol's life: `added`, `changed` or `removed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    /// The file's path in that commit, for a `path` or `symbol` question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The work graph's task, plan and session of the commit, when it has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// The history index's state.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryState {
+    pub commits: u64,
+    /// Vectors still to make (the keyword and path routes answer meanwhile).
+    pub missing: u64,
+    /// Why they wait, in the words of the file index's state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitsAnswer {
+    pub commits: Vec<CommitHitWire>,
+    pub history: HistoryState,
+}
+
+/// `search/commit`: one commit of a project's history, by its sha or a prefix of four or more characters that names
+/// one; with `query`, only the hunks that hold one of its words (all when none does).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitParams {
+    pub root: AbsPath,
+    pub sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+/// A file of a commit and how history keeps it (`embed`, `keyword`: rows without vectors, `names`: listed only).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    /// `A`, `M`, `D` or `R`.
+    pub status: String,
+    pub treat: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitAnswer {
+    pub sha: String,
+    pub subject: String,
+    pub body: String,
+    pub author: String,
+    pub time: i64,
+    pub merge: bool,
+    /// A commit of more than 200 files: its hunks are of its first 50 files only.
+    pub cut: bool,
+    pub files: Vec<CommitFile>,
+    pub hunks: Vec<CommitHunk>,
 }
 
 /// `search/files`'s answer: QUERY numbers the query.
@@ -1508,7 +1806,7 @@ pub struct ExplorerStarted {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 pub enum FindQuery {
-    /// Text or a regular expression (`hrafn::grep`).
+    /// Text or a regular expression (`hrafn::exact`).
     Text {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1688,6 +1986,16 @@ pub struct ExportParams {
     /// Every key of every tree the repo's index has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_trees: Option<bool>,
+    /// The history's rows and vectors too (off by default: a commit message can name people and machines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<bool>,
+}
+
+impl ExportParams {
+    /// Whether the pack takes the history: only when the caller asked (`history: true`).
+    pub fn wants_history(&self) -> bool {
+        self.history == Some(true)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1762,19 +2070,9 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "download the built-in model after the user agreed to its size; nothing downloads without this consent",
         ),
         method!(
-            "search/run", SearchRun(RunParams) -> RunStarted,
-            classes: [User], writes: false,
-            doc: "run the Search view's search over a folder and stream the matches to a hub-fed view as rows (view-patch: a reset, then each file's header and matches; ids m:RUN:N), ending with search-run-done; a newer search of the view stops the old one, and the matches the user unticked in it stay unticked when found again",
-        ),
-        method!(
-            "search/buffer", SearchBuffer(BufferParams) -> bool,
-            classes: [User], writes: false,
-            doc: "an editor buffer with unsaved edits: the Search view's searches search its text in place of its file (the current search at once), the text sent or, with mirror, the edit history's mirror of the tracked buffer (false while it is behind version or no buffer is tracked), or say the buffer is too large and is searched on disk; without text, mirror or large the file is searched again",
-        ),
-        method!(
-            "search/files", SearchFiles(FilesParams) -> FilesStarted,
-            classes: [User], writes: false,
-            doc: "rank a folder's file names for a query and send a hub-fed view the best as rows (view-patch); git's list in a repository, a walk that follows no link elsewhere; a newer query of the view stops the old one",
+            "search/model-import", SearchModelImport(ModelImportParams) -> ModelImportAnswer,
+            classes: [User], writes: true,
+            doc: "install a model from a folder on this machine (an air-gapped install): every file checked by its sum, then linked or copied; refused while an install of the model runs",
         ),
         method!(
             "search/symbol-at", SearchSymbolAt(SymbolAtParams) -> SymbolAt,
@@ -1807,79 +2105,14 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "where a name is used in a project's view, by name only (no type resolution): the files and first lines, under the definition that uses it, ranked by the using file; its definitions first",
         ),
         method!(
-            "search/grep-replace", SearchGrepReplace(GrepReplaceParams) -> bool,
+            "search/commits", SearchCommits(CommitsParams) -> CommitsAnswer,
             classes: [User], writes: false,
-            doc: "the replacement a view's grep rows preview changed: the rows are patched, nothing is searched again; false when the view has no search",
+            doc: "a project's history searched: commits ranked over their messages and hunks (keyword, vector, path), or narrowed to a file through its renames, a definition's life, an author or a time; each with its best hunk and, when the work graph has it, its task",
         ),
         method!(
-            "search/group", SearchGroup(GroupParams) -> bool,
+            "search/commit", SearchCommit(CommitParams) -> CommitAnswer,
             classes: [User], writes: false,
-            doc: "regroup a view's search (by file, folder tree or definition; by path, count or the files' rank in the map) without searching again: its rows and model again, the match ids and ticks kept; false when the view has no search",
-        ),
-        method!(
-            "search/fold", SearchFold(FoldParams) -> bool,
-            classes: [User], writes: false,
-            doc: "fold or open a folder of a view's search grouped by Folders: only its rows change (the model keeps every node); false when the view has no search or no such folder",
-        ),
-        method!(
-            "search/grep-skipped", SearchGrepSkipped(GrepSkippedParams) -> bool,
-            classes: [User], writes: false,
-            doc: "a view's grep rows after Replace All: only the matches it skipped, each with why; the search stops; false when the view has no search",
-        ),
-        method!(
-            "search/edit-doc", SearchEditDoc(EditDocParams) -> EditDocAnswer,
-            classes: [User], writes: false,
-            doc: "the lines of a view's search for an Edit Results buffer: each source line once (a match's, or context around one), with its id, file, line number and text; none past the max (over), files that cannot be written skipped with why",
-        ),
-        method!(
-            "search/edits", SearchEdits(EditsParams) -> EditsAnswer,
-            classes: [User], writes: false,
-            doc: "the edit set of a view's search (its ticked matches, the ids named, edits the caller names, or the changed lines of an Edit Results buffer): per file the edits with lines, character columns, byte ranges, old and new text; overlapping matches, files changed since the search, large and binary files skipped with why; kept as a change set for search/apply",
-        ),
-        method!(
-            "search/handoff", SearchHandoff(HandoffParams) -> HandoffAnswer,
-            classes: [User], writes: true,
-            doc: "hand a view's ticked matches to an agent: a brief (the instruction, the query, the matches grouped by file, at most 300 lines, the rest through the drgnx-search tool search_results) to a new worker in its own worktree or to a live session; hidden paths left out unless asked; its progress is search-handoff-state",
-        ),
-        method!(
-            "search/handoff-context", SearchHandoffContext(HandoffContextParams) -> HandoffContext,
-            classes: [User], writes: false,
-            doc: "what Ask an Agent's card shows before Send: the first places of the matches it would hand off, how many in all, the brief's size in tokens and the hidden paths left out",
-        ),
-        method!(
-            "search/handoff-mark", SearchHandoffMark(HandoffMarkParams) -> bool,
-            classes: [User], writes: false,
-            doc: "a hand-off's rows show the agent's mark from now on: a new worker's, known once its first snapshot comes (after search/handoff answered); the asking window's own hand-offs only",
-        ),
-        method!(
-            "search/handoff-state", SearchHandoffState(HandoffStateParams) -> HandoffState,
-            classes: [User], writes: false,
-            doc: "where a hand-off is: sent, editing or done, and which of its matches the agent's edits took out, which are still there and which cannot be found again",
-        ),
-        method!(
-            "search/preview", SearchPreview(PreviewParams) -> PreviewAnswer,
-            classes: [User], writes: false,
-            doc: "one file's changes of a view's search as a unified diff: lines added and removed, the hunks with their matches' ids and a regexp's groups, the matches skipped with why",
-        ),
-        method!(
-            "search/apply", SearchApply(ApplyParams) -> bool,
-            classes: [User], writes: true,
-            doc: "write a change set from search/edits, one file at a time in the hub's write queue (shared with pair writes): a file an editor has open by that editor (search-apply), any other on disk atomically over a check that it is as the edit set read it; ends with search-change",
-        ),
-        method!(
-            "search/applied", SearchApplied(AppliedParams) -> bool,
-            classes: [User], writes: false,
-            doc: "the editor's answer to search-apply: the edits applied and skipped, their inverse, the buffer's tick and whether it saved; true when the hub was waiting for it",
-        ),
-        method!(
-            "search/undo", SearchUndo(UndoParams) -> bool,
-            classes: [User], writes: true,
-            doc: "put back every file a change set wrote (the hub keeps the last 20, open files' inverse edits included), leaving alone a file edited since; ends with search-change",
-        ),
-        method!(
-            "search/grep-look", SearchGrepLook(GrepLookParams) -> bool,
-            classes: [User], writes: false,
-            doc: "a view's grep rows go on: one more window of rows (more), or the rows up to a match beyond them and a margin (upto); false when the view has no search; a search sends only its first 200 rows until asked",
+            doc: "one commit of a project's history: its message, author, files (with how history keeps each) and hunks; a sha it does not have is an error on sha",
         ),
         method!(
             "search/recent", SearchRecent(RootParams) -> RecentAnswer,
@@ -1912,11 +2145,6 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "the Branch scope's menu for a folder's repository: the current branch, its upstream, the default base, the recent branches, and whether HEAD is detached",
         ),
         method!(
-            "explorer/subscribe", ExplorerSubscribe(ExplorerParams) -> ExplorerStarted,
-            classes: [User], writes: false,
-            doc: "list the Explorer's roots and open folders for a hub-fed view on a thread: its tree model (view-model) and its rows (view-patch) to every class; ask again with the new open folders to expand or collapse; a newer listing of the view stops the old one",
-        ),
-        method!(
             "search/typing", SearchTyping(Empty) -> Empty,
             classes: [User], writes: false,
             doc: "the editor's keystroke signal: the vectors wait between requests while typing holds",
@@ -1944,7 +2172,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "search/extra-gpus", SearchExtraGpus(ExtraGpusParams) -> ExtraGpusAnswer,
             classes: [User], writes: true,
-            doc: "answer the one-time notice about GPUs beyond the chosen one: use turns drgnx-search-gpus to all, dismiss leaves it; either is stored (drgnx-search-gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
+            doc: "answer the one-time notice about GPUs beyond the chosen one: use turns search.gpus to all, dismiss leaves it; either is stored (search.gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
         ),
         method!(
             "search/resume", SearchResume(ManageParams) -> ManageAnswer,
@@ -1960,6 +2188,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "search/delete", SearchDelete(DeleteParams) -> DeleteAnswer,
             classes: [User], writes: true,
             doc: "delete a root's index (confirm must be true): its store, its packs and the vectors no other root holds; recorded with its reason; the user's, never an MCP tool's",
+        ),
+        method!(
+            "search/packs-reload", SearchPacksReload(Empty) -> bool,
+            classes: [User], writes: true,
+            doc: "read the installed grammars and fetched packs again and parse with them from now on; true when the parser set changed (the code indexes parse their files again); the user's, never an MCP tool's",
         ),
         method!(
             "search/forget-pin", SearchForgetPin(ForgetPinParams) -> bool,
@@ -2001,5 +2234,18 @@ mod tests {
         assert_eq!(wire["token"], "tok-0123456789");
         let back: ServeToken = serde_json::from_value(wire).unwrap();
         assert_eq!(back.token.expose(), "tok-0123456789");
+    }
+
+    /// `search/export` as the wire sends it: the history goes into a pack only when the call says `history: true`.
+    #[test]
+    fn export_takes_the_history_only_when_asked() {
+        let of = |v: serde_json::Value| -> bool {
+            serde_json::from_value::<ExportParams>(v)
+                .unwrap()
+                .wants_history()
+        };
+        assert!(!of(serde_json::json!({"root": "/r"})), "absent: no history");
+        assert!(!of(serde_json::json!({"root": "/r", "history": false})));
+        assert!(of(serde_json::json!({"root": "/r", "history": true})));
     }
 }

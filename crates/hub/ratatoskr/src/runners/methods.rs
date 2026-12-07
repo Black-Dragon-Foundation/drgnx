@@ -1,25 +1,124 @@
 //! The `runners/*` methods: the handlers over the hub's [`Registry`] (docs/develop/hub.md, "Runners: the registry"),
 //! and the job keys' handover and audit (`runners/keys`, `runners/keys-held`, `runners/audit`; "Runners: keys").
-//! All are the user's alone (the method registry's classes). A change sends `runners-changed` with the whole list and
-//! tells the machine registry which runners there are.
+//! All are the user's alone (the method registry's classes) but `runners/disk`, which an agent may read; the disk's
+//! (`runners/disk`, `runners/reclaim`, `runners/pin`) go to the queue's disk register ("Runners: the disk"). A change
+//! publishes one change of `runners` on the bus (naming the runners) and tells the machine registry which runners there are.
 
 use crate::dispatch::Caller;
 use crate::front::Front;
 use runstav::methods::Empty;
+use runstav::methods::jobs_q::{
+    AllowParams, Allowed, Project, ProjectAddParams, ProjectRemoveParams, Projects,
+};
 use runstav::methods::runners::{
-    AddParams, Audit, AuditParams, ByName, FeatureParams, KeyNames, KeysParams, ProbeParams,
-    Probed, RemoveParams, Removed, Runner, Runners, SetParams,
+    AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
+    DiskParams, Disks, FeatureParams, KeyNames, KeysParams, MachineDisk, PinParams, ProbeParams,
+    Probed, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner, Runners, SetParams,
+    TelemetryHistory, TelemetryRange, TelemetrySubscribe, TelemetryWatching,
 };
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
-use serde_json::json;
-
 fn error(code: ErrorCode, message: impl ToString) -> Error {
     Error {
         code,
         message: message.to_string(),
         path: None,
     }
+}
+
+/// The wire's view of a registered project.
+fn project_view(p: crate::runners::projects::Project) -> Project {
+    Project {
+        id: p.id.0,
+        name: p.name,
+        origin: p.origin,
+        roots: p.roots,
+    }
+}
+
+/// `jobs/project-add`: the repository at the path registered (the user's alone; refusals are `invalid-params` at
+/// `path` with the reason and its fix).
+pub async fn project_add(f: &Front, _: &Caller, p: ProjectAddParams) -> Result<Project, Error> {
+    let projects = crate::exec::projects(f).await?;
+    let name = p.name.map(|n| n.into_inner());
+    let r = projects
+        .add(std::path::Path::new(p.path.as_str()), name.as_deref())
+        .await;
+    r.map(project_view).map_err(|e| invalid_at(e, "path"))
+}
+
+/// A refused input as the wire says it: `invalid-params` at PATH, with the reason and its fix.
+fn invalid_at(e: villa::Error, path: &str) -> Error {
+    Error {
+        code: ErrorCode::InvalidParams,
+        message: e.message().to_string(),
+        path: Some(path.into()),
+    }
+}
+
+/// `jobs/project-list`: every registered project.
+pub async fn project_list(f: &Front, _: &Caller, _: Empty) -> Result<Projects, Error> {
+    let projects = crate::exec::projects(f).await?;
+    let list = projects.list().await;
+    Ok(Projects {
+        projects: list.into_iter().map(project_view).collect(),
+    })
+}
+
+/// `jobs/allow`: a value added to or removed from PROJECT's allow-list of a class, or the list read. The method is the
+/// user's alone (an agent connection is refused by its class before this runs), so no class needs a check of its own:
+/// `host` included.
+pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Error> {
+    let queue = crate::exec::queue(f)?;
+    // the queue keys a list by the project's id: a name is turned into it, and a text no project has is refused
+    let projects = crate::exec::projects(f).await?;
+    let project = projects
+        .find(p.project.as_str())
+        .await
+        .map_err(|e| invalid_at(e, "project"))?;
+    let class = p.class.into_inner();
+    let values = match p.value {
+        Some(v) => queue
+            .set_allow(&project, &class, v.as_str(), p.on)
+            .map_err(|e| invalid_at(e, "class"))?,
+        None => {
+            if !crate::runners::allow::CLASSES.contains(&class.as_str()) {
+                return Err(invalid_at(
+                    villa::Error::invalid(format!(
+                        "{class:?} is not an allow class: image, tool, host or net"
+                    )),
+                    "class",
+                ));
+            }
+            queue.allow_list(&project, &class)
+        }
+    };
+    Ok(Allowed {
+        project: project.0,
+        class,
+        values,
+    })
+}
+
+/// `jobs/project-remove`: a project and its clones' mappings removed.
+pub async fn project_remove(f: &Front, _: &Caller, p: ProjectRemoveParams) -> Result<bool, Error> {
+    let projects = crate::exec::projects(f).await?;
+    let id = forseti::ProjectId(p.id.into_inner());
+    let r = projects.remove(&id).await;
+    r.map(|()| true).map_err(|e| invalid_at(e, "id"))
+}
+
+/// Where the built bundles are: `DRGNX_RUNNER_BUNDLES`, else `bundle/` beside the hub's own build folder
+/// (`runtime/target/bundle`, where `drgnx build runner-bundle` puts them).
+pub(crate) fn bundles() -> std::path::PathBuf {
+    if let Some(p) = std::env::var_os("DRGNX_RUNNER_BUNDLES") {
+        return p.into();
+    }
+    // the link is followed: the install's stable path leads into `versions/<id>/bin/`, so the bundle is the version's
+    std::env::current_exe().map_or_else(
+        |_| std::path::PathBuf::from("bundle"),
+        |e| crate::update::manifest::own_bundle_set(&e).dir,
+    )
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
@@ -32,7 +131,13 @@ mod on {
 
     /// This machine's boot id, as a runner's `serve` reports its own: `runner add` of the hub's machine is refused.
     /// Linux's `/proc/sys/kernel/random/boot_id`; a Mac's `kern.bootsessionuuid`. Empty when unreadable (no refusal).
+    /// A test-hooks build takes `DRGNX_TEST_HUB_BOOT_ID` first: a fleet's hub and runners are containers on one kernel,
+    /// so they share its boot id, and the real-path row's hub stands for another machine.
     pub(crate) fn hub_boot_id() -> String {
+        #[cfg(feature = "test-hooks")]
+        if let Ok(id) = std::env::var("DRGNX_TEST_HUB_BOOT_ID") {
+            return id;
+        }
         #[cfg(target_os = "macos")]
         {
             let mut buf = [0u8; 64];
@@ -57,7 +162,7 @@ mod on {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            crate::fsio::read_to_string("/proc/sys/kernel/random/boot_id")
+            eitri::fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default()
         }
@@ -95,9 +200,10 @@ mod on {
                 hub_boot_id: boot_id,
                 runtime_dir,
                 bundles: bundles(),
+                bundle_foreign: crate::update::manifest::own_bundle_reason(),
                 images: Arc::new(move || {
                     settings
-                        .effective("drgnx-runners-image", None)
+                        .effective("runners.image", None)
                         .and_then(|(v, _)| v.as_str().map(String::from))
                         .filter(|s| !s.is_empty())
                         .into_iter()
@@ -105,7 +211,7 @@ mod on {
                 }),
                 toolchains: Arc::new(move || {
                     let mut all: Vec<String> = pins
-                        .values_everywhere("drgnx-runners-mac-toolchains")
+                        .values_everywhere("runners.mac-toolchains")
                         .into_iter()
                         .filter_map(|v| serde_json::from_value::<Vec<String>>(v).ok())
                         .flatten()
@@ -159,18 +265,6 @@ mod on {
             ));
         }
         Ok(dir)
-    }
-
-    /// Where the built bundles are: `DRGNX_RUNNER_BUNDLES`, else `bundle/` beside the hub's own build folder
-    /// (`runtime/target/bundle`, where `drgnx build runner-bundle` puts them).
-    fn bundles() -> PathBuf {
-        if let Some(p) = std::env::var_os("DRGNX_RUNNER_BUNDLES") {
-            return p.into();
-        }
-        std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent()?.parent().map(|d| d.join("bundle")))
-            .unwrap_or_else(|| PathBuf::from("bundle"))
     }
 
     pub(super) fn map(e: RegError) -> Error {
@@ -269,7 +363,7 @@ fn map_fact(r: &runstav::methods::runners::Runner) -> vegvisir::RunnerFact {
     }
 }
 
-/// The runners now, sent as `runners-changed` and given to the machine registry.
+/// The runners now, published as one change of `runners` on the bus and given to the machine registry.
 #[cfg(all(unix, not(target_os = "android")))]
 async fn changed(f: &Front) {
     if let Ok(reg) = f.core.runners.get(f)
@@ -281,7 +375,9 @@ async fn changed(f: &Front) {
                 .map(|r| (r.name.clone(), map_fact(r), r.cores))
                 .collect(),
         );
-        f.broadcast("runners-changed", json!(Runners { runners: list }));
+        f.bus.runners.transition(straumr::Delta::Runners {
+            names: list.iter().map(|r| r.name.clone()).collect(),
+        });
     }
 }
 
@@ -325,6 +421,13 @@ pub async fn bench(f: &Front, _: &Caller, p: ByName) -> Result<Runner, Error> {
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
+pub async fn upgrade(f: &Front, _: &Caller, p: ByName) -> Result<Runner, Error> {
+    let r = reg!(f).upgrade(p.name.as_str()).await.map_err(on::map)?;
+    changed(f).await;
+    Ok(r)
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
 pub async fn set(f: &Front, _: &Caller, p: SetParams) -> Result<Runner, Error> {
     let r = reg!(f).set(p).await.map_err(on::map)?;
     changed(f).await;
@@ -352,6 +455,207 @@ pub async fn remove(f: &Front, _: &Caller, p: RemoveParams) -> Result<Removed, E
     Ok(Removed {
         name: p.name.as_str().to_string(),
     })
+}
+
+/// A disk error as the wire says it.
+fn disk_error(e: villa::Error) -> Error {
+    let code = match e.kind() {
+        villa::Kind::NotFound | villa::Kind::Refused | villa::Kind::Invalid => {
+            ErrorCode::InvalidParams
+        }
+        _ => ErrorCode::Internal,
+    };
+    error(code, e.message())
+}
+
+/// One filesystem reading as the wire shows it, judged by the standard floors. STILL_S: how long btrfs's reclaim
+/// counters have stood still.
+fn disk_fs(r: &forseti::disk::FsReading, still_s: Option<u64>) -> DiskFs {
+    use forseti::disk::{BtrfsLevel, DiskRules, btrfs_level, btrfs_slack};
+    let word = |l: forseti::disk::FsLevel| match l {
+        forseti::disk::FsLevel::Ok => "ok",
+        forseti::disk::FsLevel::Warn => "warn",
+        forseti::disk::FsLevel::Alarm => "alarm",
+    };
+    DiskFs {
+        mount: r.mount.clone(),
+        fstype: r.fstype.clone(),
+        free: r.free,
+        total: r.total,
+        effective_free: r.effective_free(),
+        level: word(r.level(&DiskRules::standard())).into(),
+        adapter: r.adapter,
+        read_only: r.read_only,
+        network: r.network,
+        memory: r.memory,
+        inodes_free: r.inodes_free,
+        inodes_total: r.inodes_total,
+        quota_free: r.quota_free,
+        latency_ms: r.latency_ms,
+        temp_c: r.temp_c,
+        btrfs: r.btrfs.as_ref().map(|b| DiskBtrfs {
+            unallocated: b.unallocated,
+            data_total: b.data_total,
+            data_used: b.data_used,
+            meta_total: b.meta_total,
+            meta_used: b.meta_used,
+            slack: btrfs_slack(b),
+            level: match btrfs_level(b) {
+                BtrfsLevel::Ok => "ok",
+                BtrfsLevel::Warn => "warn",
+                BtrfsLevel::Floor => "floor",
+                BtrfsLevel::Hold => "hold",
+            }
+            .into(),
+            reclaim_count: b.reclaim_count,
+            reclaim_bytes: b.reclaim_bytes,
+            dynamic_reclaim: b.dynamic_reclaim,
+            still_s,
+        }),
+        notes: r
+            .notes
+            .iter()
+            .map(|n| DiskNote {
+                level: word(n.level).into(),
+                text: n.text.clone(),
+                command: n.command.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// `runners/disk`: each runner's disk as it last reported it (the disk register, editing-model design §4.8).
+pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> {
+    let q = crate::exec::queue(f)?;
+    let now = crate::clock::wall_secs() as u64;
+    let machines = q
+        .disk_view(p.name.as_ref().map(|n| n.as_str()), now)
+        .into_iter()
+        .map(|v| MachineDisk {
+            name: v.machine,
+            free: v.free,
+            total: v.total,
+            ours: v.ours,
+            quota: v.quota,
+            btrfs_unallocated: v.btrfs_unallocated,
+            fs: v.fs.iter().map(|r| disk_fs(r, v.reclaim_still_s)).collect(),
+            ephemeral: v.ephemeral,
+            classes: v
+                .classes
+                .iter()
+                .map(|c| DiskClass {
+                    kind: c.kind.name().into(),
+                    items: c.items,
+                    bytes: c.bytes,
+                    evictable_bytes: c.evictable_bytes,
+                })
+                .collect(),
+            items: v
+                .items
+                .iter()
+                .map(|(i, s)| DiskEntry {
+                    id: i.id.clone(),
+                    kind: i.kind.name().into(),
+                    owner: i.owner.clone(),
+                    bytes: i.bytes,
+                    last_used: i.last_used,
+                    // an item the runner refused to remove says why, until the runner reports it changed
+                    state: match v.refused.get(&i.id) {
+                        Some(why) => format!("refused: {why}"),
+                        None => crate::runners::disk::state_word(*s).into(),
+                    },
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(Disks { machines })
+}
+
+/// `runners/reclaim`: a runner's items past their age, not pinned or in use, ordered removed (or listed, dry).
+pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaimed, Error> {
+    let q = crate::exec::queue(f)?;
+    let now = crate::clock::wall_secs() as u64;
+    let plan = q
+        .disk_reclaim(p.name.as_str(), p.dry_run, now)
+        .map_err(disk_error)?;
+    Ok(Reclaimed {
+        ids: plan.into_iter().map(|e| e.id).collect(),
+        dry_run: p.dry_run,
+    })
+}
+
+/// `runners/pin`: an item on a runner's disk kept or let go; the runner hears its pins again.
+pub async fn pin(f: &Front, _: &Caller, p: PinParams) -> Result<bool, Error> {
+    let q = crate::exec::queue(f)?;
+    q.disk_pin(p.name.as_str(), p.id.as_str(), p.on)
+        .map_err(disk_error)?;
+    Ok(true)
+}
+
+/// The level a wire word names (the registry's check has refused any other).
+fn telemetry_level(word: &str) -> Result<sleipnir::proto::telemetry::Level, Error> {
+    sleipnir::proto::telemetry::Level::parse(word)
+        .ok_or_else(|| error(ErrorCode::InvalidParams, format!("no level {word}")))
+}
+
+/// `runners/telemetry/subscribe`: the caller's connection hears RUNNER's LEVEL samples as `runners-telemetry` events
+/// until it goes; the runner keeps one sampler for all its viewers, at the fastest rate any of them asked.
+pub async fn telemetry_subscribe(
+    f: &Front,
+    c: &Caller,
+    p: TelemetrySubscribe,
+) -> Result<TelemetryWatching, Error> {
+    let q = crate::exec::queue(f)?;
+    let level = telemetry_level(&p.level)?;
+    let editors = f.editors.clone();
+    let conn = c.conn_id;
+    let sink: crate::runners::telemetry::Sink =
+        Box::new(move |data| editors.send_to(conn, "runners-telemetry", data));
+    let watch = q
+        .telemetry_watch(p.runner.as_str(), level, p.ids.clone(), p.every_ms, sink)
+        .map_err(disk_error)?;
+    Ok(TelemetryWatching {
+        watch,
+        runner: p.runner,
+        level: p.level,
+        every_ms: p.every_ms,
+    })
+}
+
+/// How long a runner has to answer a range.
+const RANGE_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `runners/telemetry/range`: RUNNER's stored history, asked of the runner (it keeps it).
+pub async fn telemetry_range(
+    f: &Front,
+    _: &Caller,
+    p: TelemetryRange,
+) -> Result<TelemetryHistory, Error> {
+    let q = crate::exec::queue(f)?;
+    let level = telemetry_level(&p.level)?;
+    let rx = q
+        .telemetry_range(
+            p.runner.as_str(),
+            sleipnir::proto::telemetry::Range {
+                level,
+                ids: p.ids,
+                from: p.from,
+                to: p.to,
+                step_ms: p.step_ms,
+            },
+        )
+        .map_err(disk_error)?;
+    match stund::timeout(RANGE_WITHIN, rx).await {
+        Ok(Ok(h)) => Ok(h),
+        Ok(Err(_)) => Err(error(
+            ErrorCode::Internal,
+            format!("the link to {} ended before it answered", p.runner.as_str()),
+        )),
+        Err(_) => Err(error(
+            ErrorCode::Internal,
+            format!("{} did not answer within 30 s", p.runner.as_str()),
+        )),
+    }
 }
 
 /// `runners/keys`: job keys to the hub's memory, nowhere else (refused, taking nothing, while the hub can't keep other
@@ -414,6 +718,9 @@ mod off {
         Err(no(f))
     }
     pub async fn bench(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no(f))
+    }
+    pub async fn upgrade(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
         Err(no(f))
     }
     pub async fn set(f: &Front, _: &Caller, _: SetParams) -> Result<Runner, Error> {

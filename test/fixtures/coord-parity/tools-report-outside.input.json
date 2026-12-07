@@ -1,6 +1,6 @@
 {
   "setup": [
-    "insert into job values ('j4', 'Outside', null, null, 'running', 1.0, null)",
+    "insert into job (id, title, plan, repo, status, created, data) values ('j4', 'Outside', null, null, 'running', 1.0, null)",
     "insert into jtask (id, job, n, title, role, status) values ('j4#1', 'j4', 1, 'One', 'implement', 'ready')"
   ],
   "clock": [],

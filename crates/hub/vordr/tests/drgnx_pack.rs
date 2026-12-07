@@ -1,0 +1,289 @@
+//! drgnx's own job pack (`.drgnx/jobs.toml`, docs/guide/job-packs.md): it lints clean, it names no machine, and it has a
+//! stage for every stage `tooling/drgnx-check.sh` offered.
+
+use vordr::jobs::{FILE, JobPack, load};
+
+const TEXT: &str = include_str!("../../../../.drgnx/jobs.toml");
+
+fn pack() -> JobPack {
+    load(TEXT, FILE).unwrap_or_else(|errs| {
+        panic!(
+            "{}",
+            errs.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    })
+}
+
+/// [D] pure
+#[test]
+fn drgnx_project_file_lints_clean() {
+    let p = pack();
+    assert_eq!(p.project, "drgnx");
+    // every stage resolves: its defaults, toolchain and caches inlined
+    for s in &p.stages {
+        p.resolve(&s.name)
+            .unwrap_or_else(|e| panic!("stage {}: {e}", s.name));
+    }
+    for a in &p.artifacts {
+        p.resolve(&a.name)
+            .unwrap_or_else(|e| panic!("artifact {}: {e}", a.name));
+    }
+}
+
+/// [D] pure (Task 31): the `build` stage compiles in two steps, so the largest crate's library and its library test
+/// never compile together under the memory cap: the libraries and binaries first, then every target, both at the `{jobs}`
+/// the runner sizes from the stage's runs (a fixed `-j 12` let the last large crates pass the 22 GiB cap; the switch's
+/// proof run, 2026-12-06).
+#[test]
+fn drgnx_build_runs_in_two_steps() {
+    let p = pack();
+    let run = format!("{:?}", p.resolve("build").unwrap().get("run"));
+    let at = |needle: &str| {
+        run.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {run}"))
+    };
+    let (first, second) = (at("--lib --bins -j {jobs}"), at("--all-targets -j {jobs}"));
+    assert!(
+        first < second,
+        "the libraries and binaries come first: {run}"
+    );
+    assert_eq!(run.matches("cargo build").count(), 2, "{run}");
+}
+
+/// [D] pure (runners batch 2, the manager 2026-11-28): the heavy stages take the desktop's room: at most 22 GiB each
+/// (clippy, build, nextest), and nextest runs 16 test threads.
+#[test]
+fn drgnx_heavy_stages_take_the_desktops_limits() {
+    let p = pack();
+    for name in ["clippy", "build", "nextest"] {
+        let mem = format!("{:?}", p.resolve(name).unwrap().get("mem"));
+        assert!(mem.contains("22528"), "{name}: mem {mem}");
+    }
+    let run = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
+    let at = run
+        .find("--test-threads")
+        .unwrap_or_else(|| panic!("nextest: no --test-threads in {run}"));
+    let next: String = run[at + "--test-threads".len()..]
+        .chars()
+        .take(16)
+        .collect();
+    assert!(
+        next.contains("16"),
+        "nextest: --test-threads {next} in {run}"
+    );
+}
+
+/// [D] pure: the file is public, so it holds no machine's name, no path of a home folder and no address
+#[test]
+fn the_public_project_file_names_no_machine() {
+    for bad in [
+        "/home/",
+        "/Users/",
+        "desktop",
+        "laptop",
+        "tailscale",
+        ".ts.net",
+        "machine =",
+        "192.168.",
+        "ssh ",
+    ] {
+        assert!(!TEXT.contains(bad), "the public pack mentions {bad:?}");
+    }
+    // the timing stage asks for its island by placeholder: the hub fills in whichever cores the runner's island has
+    assert!(TEXT.contains("{island}"));
+}
+
+/// [D] pure: what `tooling/drgnx-check.sh` offered each has its stage here (`conformance` and `wincheck` come with the
+/// gate's own tasks)
+#[test]
+fn every_drgnx_check_stage_has_a_stage() {
+    let p = pack();
+    for stage in [
+        "fmt", "clippy", "build", "nextest", "doctest", "deny", "xtask", "measure",
+    ] {
+        assert!(p.entry(stage).is_some(), "no stage `{stage}`");
+    }
+    let quick = p.pipelines.iter().find(|x| x.name == "quick").unwrap();
+    assert_eq!(quick.stages, ["fmt", "clippy", "build"]);
+    assert!(p.pipelines.iter().any(|x| x.name == "full"));
+    // the nextest stage selects rows and units with args templates (one nextest filterset an item) and reads JUnit
+    let n = p.entry("nextest").unwrap();
+    assert_eq!(
+        n.select.as_deref(),
+        Some("args:--filterset=binary_id(={class}) & test(={test})")
+    );
+    assert_eq!(n.parser.as_deref(), Some("junit"));
+    assert_eq!(n.class, vordr::jobs::Class::IoHeavy);
+    // the toolchain is an image artifact of the pack, whose key follows the container build's inputs
+    let t = p.toolchains.iter().find(|t| t.name == "ci-rust").unwrap();
+    assert_eq!(
+        t.image,
+        vordr::jobs::ImageSrc::Artifact("ci-rust-image".into())
+    );
+    // the image's inputs: the system packages, mise and its tools file and lock (the one place that names each version),
+    // and no `rust-version` file or Fedora Rust any more
+    let inputs = &p.entry("ci-rust-image").unwrap().inputs;
+    for want in [
+        "rust-packages.sh",
+        "mise.sh",
+        "mise-tools.sh",
+        "mise.toml",
+        "mise.lock",
+        "nidhogg.sh",
+    ] {
+        assert!(
+            inputs.iter().any(|i| i.ends_with(want)),
+            "ci-rust-image does not name {want}"
+        );
+    }
+    for gone in ["rust-version", "zig.sh"] {
+        assert!(
+            !inputs.iter().any(|i| i.ends_with(gone)),
+            "ci-rust-image still names {gone}"
+        );
+    }
+}
+
+/// [D] pure (pack fetch Task 11): the stages that build read their crates from one `deps-cargo` fetch (made by `deps = true`,
+/// one for all of them), the advisory data and the models are fetches too, and no stage but `fmt` keeps cargo's registry
+/// cache.
+#[test]
+fn drgnx_fetches_its_crates_advisory_data_models_and_grammar_sources() {
+    let p = pack();
+    let fetch = p.entry("deps-cargo").expect("deps = true makes deps-cargo");
+    assert_eq!(fetch.kind.as_deref(), Some("fetch"));
+    assert_eq!(fetch.toolchain.as_deref(), Some("ci-rust"));
+    assert!(fetch.hosts.iter().any(|h| h == "index.crates.io:443"));
+    for name in [
+        "clippy",
+        "build",
+        "nextest",
+        "doctest",
+        "deny",
+        "xtask",
+        "measure",
+        "conformance",
+    ] {
+        let s = p.entry(name).unwrap();
+        assert!(
+            s.uses.iter().any(|u| u.artifact == "deps-cargo"),
+            "{name} does not use deps-cargo"
+        );
+        assert!(
+            !s.caches.iter().any(|c| c == "cargo-home"),
+            "{name} keeps the registry cache"
+        );
+        assert!(s.hosts.is_empty(), "{name} has a network");
+    }
+    assert!(
+        p.entry("fmt")
+            .unwrap()
+            .caches
+            .iter()
+            .any(|c| c == "cargo-home")
+    );
+    // the models are a `files` fetch of the list the hrafn-embed test keeps equal to its table
+    let models = p.entry("test-models").unwrap();
+    assert_eq!(models.kind.as_deref(), Some("fetch"));
+    assert_eq!(models.preset.as_deref(), Some("files"));
+    assert_eq!(models.pins, [".github/ci/models.files"]);
+    // the advisory data is fresh for the day the gate counts a `deny` record
+    let deny = p.entry("deny-data").unwrap();
+    assert_eq!(deny.pinned.as_deref(), Some("none"));
+    assert_eq!(deny.refresh.as_deref(), Some("24h"));
+    // no entry that reaches a network is a stage
+    for s in &p.stages {
+        assert!(s.hosts.is_empty(), "stage {} has a network", s.name);
+    }
+    // the grammars are built from the fetched sources
+    let g = p.entry("hub-grammars").unwrap();
+    for a in ["grammar-sources", "deps-cargo"] {
+        assert!(g.uses.iter().any(|u| u.artifact == a), "hub-grammars: {a}");
+    }
+}
+
+/// [D] pure (pack fetch Task 11): `.gitlinks` is the `:name`, `:repo` and `:commit` of every grammar of the built-in packs,
+/// line for line (PATH is `NAME/COMMIT`, as `packs sync --sources` reads it), so a pin change that skips it fails here.
+#[test]
+fn gitlinks_equal_the_packs_grammar_pins() {
+    let packs = [
+        include_str!("../../../../packs/c/pack.eld"),
+        include_str!("../../../../packs/cpp/pack.eld"),
+        include_str!("../../../../packs/csharp/pack.eld"),
+        include_str!("../../../../packs/go/pack.eld"),
+        include_str!("../../../../packs/java/pack.eld"),
+        include_str!("../../../../packs/javascript/pack.eld"),
+        include_str!("../../../../packs/json/pack.eld"),
+        include_str!("../../../../packs/python/pack.eld"),
+        include_str!("../../../../packs/rust/pack.eld"),
+        include_str!("../../../../packs/shell/pack.eld"),
+        include_str!("../../../../packs/tsx/pack.eld"),
+        include_str!("../../../../packs/typescript/pack.eld"),
+    ];
+    let quoted = |s: &str, key: &str| -> String {
+        let at = s.find(key).unwrap_or_else(|| panic!("no {key} in {s}")) + key.len();
+        s[at..].split('"').next().unwrap().to_string()
+    };
+    let mut want: Vec<String> = vec![];
+    for text in packs {
+        for part in text.split("(:name ").skip(1) {
+            let name = part.split_whitespace().next().unwrap();
+            // a grammar's name is a symbol; a debug configuration's is a string
+            if name.starts_with('"') {
+                continue;
+            }
+            let repo = quoted(part, ":repo \"");
+            let commit = quoted(part, ":commit \"");
+            want.push(format!("{name}/{commit} {repo} {commit}"));
+        }
+    }
+    want.sort();
+    let mut have: Vec<String> = include_str!("../../../../.gitlinks")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    have.sort();
+    assert_eq!(have, want);
+}
+
+/// [D] pure: drgnx's `[gate]` is `tooling/drgnx-green.sh`'s list: the shell asks for `fmt clippy build nextest conformance
+/// deny`, and `deny` counts for 24 hours. `conformance` is the one stage of the shell's list the file does not have yet
+/// (it comes with the stage words' task, which appends it to the gate: a `[gate]` cannot name a stage the file lacks).
+#[test]
+fn drgnx_gate_lists_drgnx_greens_stages() {
+    let p = pack();
+    let gate = p.gate.as_ref().expect("drgnx's file has a [gate]");
+    let mut names: Vec<&str> = gate.stages.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["build", "clippy", "deny", "fmt", "nextest"]);
+    assert_eq!(gate.max_age, [("deny".to_string(), 24 * 3600)]);
+}
+
+/// [D] pure: the stages the shell's result cache split per package split per unit here: clippy, build and nextest, with
+/// clippy and build run whole (feature unification) and the shell's ignore list as `key-ignore`
+#[test]
+fn drgnx_splits_clippy_build_and_nextest_per_unit() {
+    let p = pack();
+    for name in ["clippy", "build", "nextest"] {
+        let e = p.entry(name).unwrap();
+        assert_eq!(e.split.as_deref(), Some("units"), "{name}");
+        let c = p.resolve(name).unwrap();
+        for g in ["docs/**", "*.md", "crates/*/*.md"] {
+            assert!(
+                e.key_ignore.iter().any(|k| k == g),
+                "{name}: key-ignore {g}"
+            );
+        }
+        let all = matches!(
+            c.get("split-select"),
+            Some(forseti::Canon::Str(s)) if s == "all"
+        );
+        assert_eq!(all, name != "nextest", "{name}: split-select");
+    }
+    // fmt always runs and records: no split
+    assert_eq!(p.entry("fmt").unwrap().split, None);
+}

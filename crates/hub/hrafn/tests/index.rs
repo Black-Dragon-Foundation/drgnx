@@ -26,6 +26,8 @@ fn el(path: &str, blob: &str) -> Listed {
         generated: false,
         embed: true,
         size: 1,
+        digest: None,
+        parsed: true,
     }
 }
 
@@ -82,7 +84,7 @@ impl std::ops::Deref for Fx {
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("code")).unwrap();
-    let s = CodeStore::open(&dir.path().join("code/a.db")).unwrap();
+    let s = crate::open_store(&dir.path().join("code/a.db")).unwrap();
     let c = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
     Fx { dir, s, c }
 }
@@ -90,7 +92,7 @@ async fn store() -> Fx {
 impl Fx {
     /// Another repo store over the same cache.
     fn other(&self, id: &str) -> CodeStore {
-        CodeStore::open(&self.dir.path().join(format!("code/{id}.db"))).unwrap()
+        crate::open_store(&self.dir.path().join(format!("code/{id}.db"))).unwrap()
     }
 }
 
@@ -288,33 +290,26 @@ fn branch_switch_embeds_only_the_diff() {
     })
 }
 
-/// Pattern D (Task 12). A schema-7 store (vectors in its own `vec` table) opens at schema 8 without that table, and
-/// every key is embedded again into the cache.
+/// Pattern D (no migrations before the launch). A store of another schema version (here an old one, with its vectors
+/// in its own `vec` table) is not migrated: it is made anew at the schema's version, and the next pass rebuilds it
+/// from the tree, every key embedded again into the cache.
 #[test]
-fn v8_drops_vec_and_reembeds() {
+fn a_store_of_another_schema_is_rebuilt() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("old.db");
         {
             let c = rusqlite::Connection::open(&file).unwrap();
-            c.execute_batch("create table meta(key text primary key, value text not null)")
-                .unwrap();
-            for (v, sql) in hrafn::MIGRATIONS.iter().filter(|(v, _)| *v <= 7) {
-                c.execute_batch(sql).unwrap();
-                c.execute(
-                    "insert or replace into meta(key, value) values ('schema', ?1)",
-                    [v.to_string()],
-                )
-                .unwrap();
-            }
-            c.execute(
-                "insert into vec(model, kind, dims, key, bits, vec, scale, last_used)
-                 values ('m', 0, 4, x'00', 8, x'00', 1.0, 1)",
-                [],
+            c.execute_batch(
+                "create table meta(key text primary key, value text not null);
+                 insert into meta(key, value) values ('schema', '7');
+                 create table vec(model text, kind integer, dims integer, key blob, bits integer, vec blob,
+                   scale real, last_used integer);
+                 insert into vec values ('m', 0, 4, x'00', 8, x'00', 1.0, 1);",
             )
             .unwrap();
         }
-        let s = CodeStore::open(&file).unwrap();
+        let s = crate::open_store(&file).unwrap();
         let (tables, schema): (i64, Option<String>) = s
             .handle()
             .read(|c| {
@@ -329,7 +324,9 @@ fn v8_drops_vec_and_reembeds() {
             })
             .await
             .unwrap();
-        assert_eq!((tables, schema.as_deref()), (0, Some("8")));
+        // made anew: the schema's version, and nothing of the old file
+        let latest = hrafn::schema::SCHEMA_VERSION.to_string();
+        assert_eq!((tables, schema), (0, Some(latest)));
         let cache = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
         let tree = Tree::new(&[("a.el", A), ("b.el", B)]);
         let r = run_in(&s, &cache, &tree, &[el("a.el", "a1"), el("b.el", "b1")]).await;
@@ -426,7 +423,7 @@ async fn keys_of(s: &CodeStore, path: &str) -> Vec<([u8; 32], String)> {
     s.handle()
         .read(move |c| {
             let mut q =
-                c.prepare("select key, embed_text from chunk where path = ?1 order by id")?;
+                c.prepare("select c.key, c.embed_text from file f join chunk c on c.parse = f.parse where f.tree = 0 and f.path = ?1 order by c.id")?;
             let rows = q
                 .query_map([&path], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -466,31 +463,15 @@ fn same_text_two_paths_one_key() {
     })
 }
 
-/// Pattern D (Hrafn redesign Task 8). The path is no longer in a chunk's embedded text, but the FTS `path` column and
-/// the path route still have it.
+/// Pattern D (Hrafn redesign Task 8). The path is in no chunk's embedded text and in no FTS column (chunk rows are
+/// keyed by content, not by path), but the path route still finds it.
 #[test]
-fn fts_path_column_still_holds_the_path() {
+fn path_route_finds_the_path_though_no_chunk_has_it() {
     saman::block_on_current(async {
         let s = store().await;
         let tree = Tree::new(&[("core/drgnx-walrus.el", A)]);
         run(&s, &tree, &[el("core/drgnx-walrus.el", "w1")]).await;
-        let hits: i64 = s
-            .handle()
-            .read(|c| {
-                Ok(c.query_row(
-                    "select count(*) from chunk_fts where chunk_fts match 'path : \"drgnx walrus\"'",
-                    [],
-                    |r| r.get(0),
-                )?)
-            })
-            .await
-            .unwrap();
         let chunks = keys_of(&s, "core/drgnx-walrus.el").await;
-        assert_eq!(
-            hits as usize,
-            chunks.len(),
-            "every chunk's FTS row has the path"
-        );
         for (_, t) in &chunks {
             assert!(!t.contains("walrus") && !t.contains("core/"), "{t:?}");
         }
@@ -659,7 +640,7 @@ async fn ids_of(s: &CodeStore, path: &str) -> Vec<i64> {
     let path = path.to_string();
     s.handle()
         .read(move |c| {
-            let mut q = c.prepare("select id from chunk where path = ?1 order by id")?;
+            let mut q = c.prepare("select c.id from file f join chunk c on c.parse = f.parse where f.tree = 0 and f.path = ?1 order by c.id")?;
             let ids = q
                 .query_map([&path], |r| r.get(0))?
                 .collect::<Result<Vec<i64>, _>>()?;
@@ -762,7 +743,7 @@ async fn line_starts(s: &CodeStore, path: &str) -> Vec<i64> {
     let path = path.to_string();
     s.handle()
         .read(move |c| {
-            let mut st = c.prepare("select line_start from chunk where path = ?1 order by id")?;
+            let mut st = c.prepare("select c.line_start from file f join chunk c on c.parse = f.parse where f.tree = 0 and f.path = ?1 order by c.id")?;
             let rows = st
                 .query_map([&path], |r| r.get(0))?
                 .collect::<Result<Vec<i64>, _>>()?;
@@ -785,12 +766,10 @@ fn an_index_of_the_old_chunker_is_chunked_again() {
         let right = line_starts(&s, "a.el").await;
         assert!(!right.is_empty());
         // the old chunker's rows: the same chunks, each first line one too early, under its version number
-        s.handle()
-            .write(|c| {
-                c.execute("update chunk set line_start = line_start - 1", [])?;
-                Ok(())
-            })
-            .await
+        // an old store's rows, written from outside the hub (the store's own writer never writes these)
+        rusqlite::Connection::open(s.path())
+            .unwrap()
+            .execute_batch("update chunk set line_start = line_start - 1")
             .unwrap();
         s.meta_set("chunker_version", "1").await.unwrap();
         assert_ne!(line_starts(&s, "a.el").await, right);
@@ -802,11 +781,9 @@ fn an_index_of_the_old_chunker_is_chunked_again() {
 
 mod fresh {
     use super::*;
-    use hrafn::fresh::{Due, Fresh, Settle, diff};
+    use hrafn::fresh::diff;
     use hrafn::{Config, GitCli, list};
-    use skuld::{Core, Partial, events};
     use std::path::Path;
-    use std::time::Duration;
 
     fn git(dir: &Path, args: &[&str]) {
         crate::gitfx::git(dir, args);
@@ -994,95 +971,5 @@ mod fresh {
             assert!(capped.capped);
             assert_eq!(index(&s, d.path(), &now).await.files_changed, 2);
         })
-    }
-
-    const QUIET: Duration = Duration::from_millis(2000);
-
-    #[derive(Clone, Debug)]
-    enum Ev {
-        /// A change under the gitdir (HEAD, index, refs).
-        Git,
-        /// `index.lock` appeared (true) or went (false).
-        Lock(bool),
-        /// The clock reads this many ms.
-        At(u64),
-    }
-    events!(Ev { Git, Lock, At });
-
-    /// The settle core, recording every refresh it calls for and the state it called for it in.
-    struct Probe {
-        settle: Settle,
-        now: Duration,
-        locked: bool,
-        last_git: Option<Duration>,
-        dues: Vec<(Duration, bool, Option<Duration>)>,
-    }
-
-    impl Core for Probe {
-        type Event = Ev;
-        fn step(&mut self, ev: Ev) -> Vec<Ev> {
-            let fed = match ev {
-                Ev::Git => {
-                    self.last_git = Some(self.now);
-                    Fresh::Git
-                }
-                Ev::Lock(on) => {
-                    self.locked = on;
-                    Fresh::Lock(on)
-                }
-                Ev::At(ms) => {
-                    self.now = Duration::from_millis(ms);
-                    Fresh::At(self.now)
-                }
-            };
-            if let Some(Due::All) = self.settle.feed(fed) {
-                self.dues.push((self.now, self.locked, self.last_git));
-                self.last_git = None;
-            }
-            vec![]
-        }
-    }
-
-    /// Pattern A. A checkout writes HEAD and the index under `index.lock`: in every order of those writes, the lock and
-    /// the clock, a refresh is called for only once the lock is gone and the gitdir has been quiet for the period, and
-    /// the last write is always followed by one.
-    #[test]
-    fn git_event_waits_for_index_lock() {
-        let mut p = Partial::new();
-        let git = p.source("gitdir", vec![Ev::Git, Ev::Git]);
-        let lock = p.source("lock", vec![Ev::Lock(true), Ev::Lock(false)]);
-        let clock = p.source("clock", vec![Ev::At(500), Ev::At(1500), Ev::At(9000)]);
-        // the shell's claims: git takes the lock before it writes, drops it after; the last reading comes last
-        p.before((lock, 0), (git, 0))
-            .before((git, 1), (lock, 1))
-            .before((git, 1), (clock, 2))
-            .before((lock, 1), (clock, 2));
-        let report = skuld::every_order(
-            &p,
-            skuld::Bound::default(),
-            || Probe {
-                settle: Settle::new(QUIET, Duration::from_secs(30)),
-                now: Duration::ZERO,
-                locked: false,
-                last_git: None,
-                dues: vec![],
-            },
-            |probe, _| {
-                for (at, locked, last) in &probe.dues {
-                    if *locked {
-                        return Err(format!("a refresh at {at:?} while index.lock is there"));
-                    }
-                    let last = last.ok_or(format!("a refresh at {at:?} with no git change"))?;
-                    if *at < last + QUIET {
-                        return Err(format!("a refresh at {at:?}, {last:?} + quiet not reached"));
-                    }
-                }
-                if probe.last_git.is_some() {
-                    return Err("the last change was never followed by a refresh".into());
-                }
-                Ok(())
-            },
-        );
-        assert!(report.orders > 1, "{report:?}");
     }
 }

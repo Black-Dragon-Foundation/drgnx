@@ -42,11 +42,13 @@ fn spec(name: &str) -> JobSpec {
         fresh: false,
         stop_on_red: false,
         project: "alpha".into(),
+        role: Default::default(),
         trust: JobTrust::Private,
         keys: vec![],
         local_only: false,
         writes: vec![],
         derived: Default::default(),
+        artifacts: vec![],
     }
 }
 
@@ -75,6 +77,8 @@ fn machine(profile: Profile, avail: u64, now: u64) -> MachineState {
         psi: Psi::default(),
         disk_free_gb: 500,
         disk_total_gb: 1000,
+        disk_unused_gib: 0,
+        disk_health: Default::default(),
         on_ac: true,
         last_start: None,
         last_start_small: false,
@@ -104,6 +108,7 @@ fn running(
             minutes,
             cpu: 0.0,
             mem_p95_mib: Some(0),
+            io_p95_mbps: None,
         },
         restartable: true,
         evicted_once: false,
@@ -242,7 +247,7 @@ proptest! {
         for (t, &x) in l.arrivals.iter().enumerate() {
             let now = t as u64 * TICK;
             add(&mut queue, &mut minutes, x, now);
-            let exp = |j: &JobId| Expected { minutes: minutes[j], cpu: 1.0, mem_p95_mib: Some(512) };
+            let exp = |j: &JobId| Expected { minutes: minutes[j], cpu: 1.0, mem_p95_mib: Some(512), io_p95_mbps: None };
             let order = queue_order(&queue, &HashMap::new(), &exp, now);
             let head = order[0].clone();
             queue.retain(|j| j.id != head);
@@ -322,11 +327,16 @@ impl Two {
             minutes: 10.0,
             cpu: 0.1,
             mem_p95_mib: p95,
+            io_p95_mbps: None,
         };
-        if admit(&j, Priority::P3, &exp, &m, &b, &lim).is_err() {
+        if admit_with_need(&j, Priority::P3, &exp, &m, &b, &lim, 0).is_err() {
             return false;
         }
-        let g = size(&j, &exp, &b, 1);
+        // the grant holds the job's need: it waits when the budget has no room for it
+        let Ok(sized) = size_for(None, name, &j.spec, &m, &lim, &b, 0) else {
+            return false;
+        };
+        let g = sized.grant;
         self.ours[s].push(running(name, Priority::P3, self.now, &g, 10.0));
         let total: i64 = self
             .ours
@@ -607,6 +617,7 @@ fn run_job(id: JobId, reserve: u64, current: u64, cpu: f64, minutes: f64) -> Run
             minutes,
             cpu,
             mem_p95_mib: Some(reserve),
+            io_p95_mbps: None,
         },
         restartable: true,
         evicted_once: false,
@@ -766,6 +777,9 @@ fn hist(machine: &str, wall_s: f64, warm: bool, at: u64, disturbed: bool) -> His
         disturbed,
         at,
         warm,
+        disk_gib: None,
+        io_mib: 0,
+        sz: Default::default(),
     }
 }
 
@@ -879,7 +893,7 @@ proptest! {
         prop_assert_eq!(&pick_with(&j, &cands, &ctx, &learn(true), &warm_of), &got);
         prop_assert_eq!(&pick_with(&j, &cands, &ctx, &learned, &warm_of), &got);
         let total = |c: &Candidate| finish_with(&j, c, 0, &learned, warm_of(c)).total_s;
-        let passes = |c: &Candidate| filter(&j, c, send, cell).is_ok();
+        let passes = |c: &Candidate| filter(&j, c, send, cell, ctx.commits_not_on_origin).is_ok();
         let best_own = cands
             .iter()
             .filter(|c| c.cloud.is_none() && passes(c))
@@ -926,7 +940,10 @@ proptest! {
         let weights: HashMap<String, f64> = projects.iter().enumerate().map(|(i, (_, w))| (i.to_string(), f64::from(*w) / 2.0)).collect();
         let mut drr = Drr::default();
         let q = drr.quantum_s;
-        let out = drr.order(&order, &eff, &project, &usage, &weights);
+        let owner = |j: &JobId| FairOwner::of(ProjectId(project(j)));
+        let usage_by: HashMap<ProjectId, f64> = usage.iter().map(|(k, v)| (ProjectId(k.clone()), *v)).collect();
+        let weights_by: HashMap<ProjectId, f64> = weights.iter().map(|(k, v)| (ProjectId(k.clone()), *v)).collect();
+        let out = drr.order(&order, &eff, &owner, &usage_by, &weights_by);
         let mut sorted_in = order.clone();
         sorted_in.sort();
         let mut sorted_out = out.clone();
@@ -970,5 +987,40 @@ proptest! {
         let b = budget(&m, &lim);
         let bound = avail as i64 - lim.floor_mib as i64 - lim.reserve_user_mib as i64 - reserve.max(current) as i64;
         prop_assert!(b.mem_mib >= bound, "budget {} below {} (reserve {}, current {}, age {})", b.mem_mib, bound, reserve, current, age);
+    }
+}
+
+proptest! {
+    /// §4.8: whatever its kind, age, pins and the rules, an item in use is never evictable (active beats pinned beats
+    /// age).
+    #[test]
+    fn state_of_never_calls_an_active_item_evictable(
+        kind in 0usize..forseti::disk::ItemKind::ALL.len(),
+        last_used in 0u64..20_000_000,
+        now in 0u64..20_000_000,
+        pinned in any::<bool>(),
+        build_idle_s in 0u64..200_000,
+        other_idle_s in 0u64..400_000,
+    ) {
+        use forseti::disk::{DiskItem, DiskRules, ItemKind, ItemState, state_of};
+        use std::collections::BTreeSet;
+        let item = DiskItem {
+            id: "x".into(),
+            kind: ItemKind::ALL[kind],
+            owner: "alpha".into(),
+            machine: "m".into(),
+            bytes: 1,
+            last_used,
+            created: last_used,
+            name: None,
+            budget_bytes: None,
+            trust: JobTrust::Private,
+        };
+        let r = DiskRules { build_idle_s, other_idle_s, recording_idle_s: 0, ..DiskRules::standard() };
+        let active: BTreeSet<String> = ["x".to_string()].into();
+        let pins: BTreeSet<String> = if pinned { active.clone() } else { BTreeSet::new() };
+        prop_assert_eq!(state_of(&item, now, &active, &pins, &r), ItemState::Active);
+        let s = state_of(&item, now, &BTreeSet::new(), &pins, &r);
+        prop_assert!(!(pinned && s == ItemState::Evictable));
     }
 }

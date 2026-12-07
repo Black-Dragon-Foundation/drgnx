@@ -1,0 +1,245 @@
+//! The ref watcher on fixture repositories: a merge lands when its head is in an integration branch, never in another
+//! branch, and a branch moving back keeps what landed.
+//! test-pattern: D (a temp repository and work.db; git through the hub's own process seam).
+
+use super::*;
+use crate::records::fixture::fix;
+use norn::lifecycle::merge::{RefuseWhy, State as MergeState};
+use norn::write::merges::{self, NewMerge};
+use std::path::PathBuf;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = crate::proc::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A repository: `main` and `rel/0.1.0` at one commit, `next` beside them, and `task/a` one commit ahead.  Its folder
+/// and `task/a`'s head.
+fn repo(dir: &Path) -> (PathBuf, String) {
+    let r = dir.join("repo");
+    std::fs::create_dir_all(&r).unwrap();
+    git(&r, &["init", "-q", "-b", "main"]);
+    eitri::fs::write(r.join("a.txt"), "a\n").unwrap();
+    git(&r, &["add", "-A"]);
+    git(&r, &["commit", "-q", "-m", "one"]);
+    git(&r, &["branch", "rel/0.1.0"]);
+    git(&r, &["branch", "next"]);
+    git(&r, &["checkout", "-q", "-b", "task/a"]);
+    eitri::fs::write(r.join("b.txt"), "b\n").unwrap();
+    git(&r, &["add", "-A"]);
+    git(&r, &["commit", "-q", "-m", "two"]);
+    let head = git(&r, &["rev-parse", "HEAD"]);
+    (r, head)
+}
+
+/// BRANCH merged into INTO (a merge commit): INTO's new head.
+fn merge_into(r: &Path, branch: &str, into: &str) -> String {
+    git(r, &["checkout", "-q", into]);
+    git(r, &["merge", "-q", "--no-ff", "-m", "merge", branch]);
+    git(r, &["rev-parse", "HEAD"])
+}
+
+/// A merge of `task/a` at HEAD into TARGET in the repository R, queued while TARGET is watched.
+async fn queue(db: &CoordDb, r: &Path, target: &str, head: &str) -> String {
+    let m = NewMerge {
+        repo: repo_of(r).expect("a repository"),
+        branch: "task/a".into(),
+        head: head.into(),
+        target: target.into(),
+        tasks: vec![],
+        waits_for: vec![],
+    };
+    let u = norn::scope::Caller::user();
+    let watched = vec![target.to_owned()];
+    db.write(u.tx_meta("test"), move |tx| {
+        Ok(merges::add(tx, &u, m, &watched)?)
+    })
+    .await
+    .unwrap()
+}
+
+async fn state(db: &CoordDb, id: &str) -> MergeState {
+    let id = id.to_owned();
+    db.read(move |c| {
+        Ok(merges::list(c)?
+            .into_iter()
+            .find(|m| m.id == id)
+            .map(|m| m.state))
+    })
+    .await
+    .unwrap()
+    .expect("the merge is listed")
+}
+
+fn branches() -> Vec<String> {
+    vec!["rel/0.1.0".into(), "main".into()]
+}
+
+#[test]
+fn a_merged_branch_marks_its_merge_landed() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let (r, head) = repo(f._dir.path());
+        let id = queue(&f.db, &r, "rel/0.1.0", &head).await;
+        // not merged yet: nothing lands (rel is an ancestor of the branch, not the other way round)
+        assert_eq!(on_git_event(&f.db, &r, &branches()).await.unwrap(), []);
+        assert!(matches!(state(&f.db, &id).await, MergeState::Queued { .. }));
+        let sha = merge_into(&r, "task/a", "rel/0.1.0");
+        let landed = on_git_event(&f.db, &r, &branches()).await.unwrap();
+        assert_eq!(
+            landed,
+            [Landed {
+                merge: id.clone(),
+                target: "rel/0.1.0".into(),
+                sha: sha.clone(),
+                tasks: vec![],
+            }]
+        );
+        assert!(
+            matches!(state(&f.db, &id).await, MergeState::Landed { sha: s, .. } if s == sha),
+            "landed at the target's head"
+        );
+        // a second event lands nothing again
+        assert_eq!(on_git_event(&f.db, &r, &branches()).await.unwrap(), []);
+    })
+}
+
+/// A merge into a branch that is no longer an integration branch lands nothing: it is refused, since it never could.
+#[test]
+fn a_merge_into_a_non_integration_branch_lands_nothing() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let (r, head) = repo(f._dir.path());
+        let id = queue(&f.db, &r, "next", &head).await;
+        merge_into(&r, "task/a", "next");
+        assert_eq!(on_git_event(&f.db, &r, &branches()).await.unwrap(), []);
+        assert_eq!(
+            state(&f.db, &id).await,
+            MergeState::Refused {
+                why: RefuseWhy::TargetNotWatched
+            }
+        );
+    })
+}
+
+/// C2: a merge queued in another repository is never moved by this one's refs, though its branch name is here too.
+#[test]
+fn another_repositorys_merge_is_left_alone() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let (r, head) = repo(f._dir.path());
+        let other = f._dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let (o, _) = repo(&other);
+        let id = queue(&f.db, &o, "rel/0.1.0", "0123abcd").await;
+        merge_into(&r, "task/a", "rel/0.1.0");
+        assert_eq!(on_git_event(&f.db, &r, &branches()).await.unwrap(), []);
+        assert_eq!(
+            state(&f.db, &id).await,
+            MergeState::Queued {
+                head: "0123abcd".into()
+            },
+            "{head} is this repository's"
+        );
+    })
+}
+
+#[test]
+fn a_branch_moving_back_keeps_landed_and_warns() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let (r, head) = repo(f._dir.path());
+        let id = queue(&f.db, &r, "rel/0.1.0", &head).await;
+        let sha = merge_into(&r, "task/a", "rel/0.1.0");
+        assert_eq!(on_git_event(&f.db, &r, &branches()).await.unwrap().len(), 1);
+        // rel is reset to before the merge
+        git(&r, &["reset", "-q", "--hard", "HEAD~1"]);
+        for _ in 0..2 {
+            assert_eq!(on_git_event(&f.db, &r, &branches()).await.unwrap(), []);
+        }
+        assert!(
+            matches!(state(&f.db, &id).await, MergeState::Landed { sha: s, .. } if s == sha),
+            "still landed"
+        );
+        let id2 = id.clone();
+        let notes: Vec<String> = f
+            .db
+            .read(move |c| {
+                let mut st = c.prepare(
+                    "select n.body from entity n join link l on l.src = n.n join entity m on m.n = l.dst \
+                     where l.kind = 'about' and m.id = ?1 and json_extract(n.data, '$.kind') = 'rule'",
+                )?;
+                let rows = st
+                    .query_map([&id2], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap();
+        assert_eq!(notes.len(), 1, "warned once: {notes:?}");
+        assert!(notes[0].contains("no longer in rel/0.1.0"), "{notes:?}");
+    })
+}
+
+/// Pattern D. A lane of a plan works in the repository on `task/a`: a commit on it and a file left uncommitted reach the
+/// lane's `head` and `uncommitted` at the next git event.
+#[test]
+fn the_ref_watcher_refreshes_lane_head() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let (r, _) = repo(f._dir.path());
+        let plan = crate::records::adopt::tests::adopted(
+            &f,
+            "docs/plans/drgnx/w.md",
+            crate::records::adopt::tests::SMALL,
+        )
+        .await;
+        let head_id = crate::records::adopt::tests::head_id(&f, &plan).await;
+        let put = norn::write::lanes::LanePut {
+            plan: head_id,
+            name: "A".into(),
+            branch: Some("task/a".into()),
+            worktree: Some(r.to_string_lossy().into_owned()),
+            base: Some("rel/0.1.0".into()),
+            ..Default::default()
+        };
+        let lane =
+            f.db.write(norn::scope::Caller::user().tx_meta("test"), move |tx| {
+                Ok(norn::write::lanes::put(tx, put)?)
+            })
+            .await
+            .unwrap();
+        eitri::fs::write(r.join("c.txt"), "c\n").unwrap();
+        git(&r, &["add", "-A"]);
+        git(&r, &["commit", "-q", "-m", "three"]);
+        let new = git(&r, &["rev-parse", "HEAD"]);
+        eitri::fs::write(r.join("d.txt"), "left\n").unwrap();
+        on_git_event(&f.db, &r, &branches()).await.unwrap();
+        let l =
+            f.db.read(move |c| Ok(norn::write::lanes::get(c, &lane)?))
+                .await
+                .unwrap()
+                .expect("the lane");
+        assert_eq!(
+            (l.head.as_deref(), l.uncommitted),
+            (Some(new.as_str()), Some(1))
+        );
+    })
+}

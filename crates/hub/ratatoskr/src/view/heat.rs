@@ -1,4 +1,4 @@
-//! The minimap's heat layers (design X3, docs/develop/core.md "Minimap"): per-line values of one source, 0..=1000,
+//! The minimap's heat layers (design X3): per-line values of one source, 0..=1000,
 //! as spans the hub pushes to Sjá as `heat:S` ([`super::minimap`]).  Each span keeps a fact (the peek's text, "2 days
 //! ago · 9f3c21e read tables lazily · r.okafor"); the wire sends it once Sjá reads a 4th item element (Task 15).
 //!
@@ -300,7 +300,7 @@ pub fn profile(bytes: &[u8], file: &str) -> Vec<Span> {
     let w = if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut out = Vec::new();
         use std::io::Read;
-        crate::soft::done(
+        annall::done(
             flate2::read::GzDecoder::new(bytes)
                 .take(REPORT_MAX)
                 .read_to_end(&mut out),

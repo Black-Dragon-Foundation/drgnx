@@ -58,8 +58,8 @@ struct Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        ratatoskr::soft::done(self.mock.kill(), "search_download");
-        ratatoskr::soft::done(self.mock.wait(), "search_download");
+        annall::done(self.mock.kill(), "search_download");
+        annall::done(self.mock.wait(), "search_download");
     }
 }
 
@@ -69,7 +69,7 @@ fn rig(flags: &[&str]) -> Rig {
     for (name, size) in FILES {
         let (path, bytes) = (served.path().join(name), bytes_of(name, size));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        ratatoskr::fsio::write(&path, &bytes).unwrap();
+        eitri::fs::write(&path, &bytes).unwrap();
         let sum: String = Sha256::digest(&bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -80,7 +80,7 @@ fn rig(flags: &[&str]) -> Rig {
             bytes: size as u64,
         });
     }
-    ratatoskr::fsio::write(served.path().join("model.onnx"), b"not ours").unwrap();
+    eitri::fs::write(served.path().join("model.onnx"), b"not ours").unwrap();
     let spec = Box::leak(Box::new(ModelSpec {
         id: "tiny",
         repo: "org/tiny",
@@ -151,7 +151,7 @@ impl Rig {
     }
 
     fn requests(&self, server: &str) -> Vec<Value> {
-        ratatoskr::fsio::read_to_string(&self.log)
+        eitri::fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
@@ -328,7 +328,7 @@ fn a_part_past_the_files_size_is_thrown_away() {
     saman::block_on_current(async move {
         let r = rig(&[]);
         std::fs::create_dir_all(r.dir()).unwrap();
-        ratatoskr::fsio::write(r.dir().join("config.json.part"), vec![0u8; 500]).unwrap();
+        eitri::fs::write(r.dir().join("config.json.part"), vec![0u8; 500]).unwrap();
         r.run().await.unwrap();
         assert_eq!(r.state(), ModelState::Ready);
     })
@@ -368,7 +368,7 @@ fn offline_is_reported_once() {
         saman::spawn("hang-up-host", async move {
             while let Ok((mut s, _)) = l.accept().await {
                 SEEN.fetch_add(1, Ordering::SeqCst);
-                ratatoskr::soft::done(s.shutdown().await, "search_download");
+                annall::done(s.shutdown().await, "search_download");
             }
         })
         .detach("the host lives as long as the test");
@@ -383,15 +383,8 @@ fn mirror_setting_used() {
     saman::block_on_current(async move {
         let r = rig(&[]);
         let config = TempDir::new().unwrap();
-        let file = config.path().join("settings.el");
-        ratatoskr::fsio::write(
-            &file,
-            format!(
-                "(drgnx-settings\n :version 1\n (drgnx-search-model-mirror \"{}\"))\n",
-                r.base
-            ),
-        )
-        .unwrap();
+        let file = config.path().join("settings.toml");
+        eitri::fs::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let loaded = settings::load::load(config.path(), &Default::default());
         assert_eq!(loaded.problems, []);
@@ -440,7 +433,7 @@ fn release() -> Vec<u8> {
 
 /// The archive ARCHIVE served by R's host as `engine.tar.gz`, and an asset row for it (leaked) at its sum.
 fn asset(r: &Rig, archive: &[u8]) -> &'static EngineAsset {
-    ratatoskr::fsio::write(r.served.path().join("engine.tar.gz"), archive).unwrap();
+    eitri::fs::write(r.served.path().join("engine.tar.gz"), archive).unwrap();
     let sum: String = Sha256::digest(archive)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -565,20 +558,6 @@ fn wrong_sum_keeps_part_and_says_so() {
     })
 }
 
-/// The built-in model of the model volume, in ROOT's cache.
-fn install_builtin(root: &support::Root) {
-    let volume =
-        std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume");
-    let models = root.dir.path().join("h/xk/drgnx/models");
-    std::fs::create_dir_all(&models).unwrap();
-    let spec = hrafn_embed::default_model();
-    std::os::unix::fs::symlink(
-        std::path::Path::new(&volume).join(spec.id),
-        model_dir(&models, spec),
-    )
-    .unwrap();
-}
-
 /// Pattern C. With the shipped `embed` role (the engine) and no engine installed, tier 2 runs on the built-in model and
 /// settles: nothing is fetched from the model host (the mirror is the test host) and no engine folder appears.
 #[test]
@@ -587,20 +566,12 @@ fn no_download_on_an_idle_path() {
     let root = support::Root::new();
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
-    let file = conf.join("settings.el");
-    ratatoskr::fsio::write(
-        &file,
-        format!(
-            "(drgnx-settings\n :version 1\n (drgnx-search-model-mirror \"{}\"))\n",
-            r.base
-        ),
-    )
-    .unwrap();
+    let file = conf.join("settings.toml");
+    eitri::fs::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    install_builtin(&root);
     let proj = root.dir.path().join("h/proj");
     std::fs::create_dir_all(&proj).unwrap();
-    ratatoskr::fsio::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
+    eitri::fs::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
     for args in [
         &["init", "-q"][..],
         &["add", "-A"],
@@ -620,6 +591,7 @@ fn no_download_on_an_idle_path() {
     hub.wait_ready(&socket);
     let mut c = support::Client::open(&socket);
     c.hello(&socket);
+    c.import_builtin(800);
     let mut id = 1;
     c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
     assert_eq!(c.answer(id).0["result"]["started"], true);
@@ -666,18 +638,16 @@ fn an_install_end_reopens_the_open_projects() {
     let root = support::Root::new();
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
-    let file = conf.join("settings.el");
-    ratatoskr::fsio::write(
+    let file = conf.join("settings.toml");
+    eitri::fs::write(
         &file,
-        format!(
-            "(drgnx-settings\n :version 1\n (drgnx-search-model-mirror \"http://127.0.0.1:{port}\"))\n"
-        ),
+        format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
     )
     .unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let proj = root.dir.path().join("h/proj");
     std::fs::create_dir_all(&proj).unwrap();
-    ratatoskr::fsio::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
+    eitri::fs::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
     for args in [
         &["init", "-q"][..],
         &["add", "-A"],
@@ -732,12 +702,269 @@ fn an_install_end_reopens_the_open_projects() {
     );
 }
 
+/// Pattern D. One install of a model at a time, through its row: while a download of `test-tiny` runs (its host takes
+/// the connection and never answers), a second download joins it (`started: false`) and an import is refused, typed;
+/// nothing is installed twice.
+#[test]
+fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let (held_tx, held) = std::sync::mpsc::channel();
+    saman::spawn_thread("silent-host", move || {
+        for sock in silent.incoming().flatten() {
+            // kept open, never answered
+            if held_tx.send(sock).is_err() {
+                return;
+            }
+        }
+    })
+    .unwrap();
+    let root = support::Root::new();
+    let conf = root.dir.path().join("h/c");
+    std::fs::create_dir_all(&conf).unwrap();
+    let file = conf.join("settings.toml");
+    eitri::fs::write(
+        &file,
+        format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut hub = support::Hub::start(&root, 1);
+    let socket = root.socket();
+    hub.wait_ready(&socket);
+    let mut c = support::Client::open(&socket);
+    c.hello(&socket);
+    let tiny = &ratatoskr::search::TEST_TINY;
+    let download = json!({"model": tiny.id, "consent": {"bytes": download_bytes(tiny)}});
+    c.send(json!({"id": 1, "method": "search/model-download", "params": download}));
+    assert_eq!(c.answer(1).0["result"]["started"], true);
+    // the download has reached the host: it runs
+    let _first = held
+        .recv_timeout(FAILED_AFTER)
+        .expect("the download connects to its host");
+    c.send(json!({"id": 2, "method": "search/model-download", "params": download}));
+    assert_eq!(c.answer(2).0["result"]["started"], false, "joined");
+    let served =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/test-tiny");
+    c.send(json!({"id": 3, "method": "search/model-import", "params": {
+        "model": tiny.id, "from": served}}));
+    let (a, _) = c.answer(3);
+    assert_eq!(a["error"]["code"], "not-allowed", "{a}");
+    assert_eq!(a["error"]["path"], "model", "{a}");
+    assert!(
+        a["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("its download runs")),
+        "{a}"
+    );
+    assert!(
+        !model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny)
+            .join("model.safetensors")
+            .exists(),
+        "nothing imported beside the download"
+    );
+}
+
+/// What happens to one model's install in the proptest.
+#[derive(Clone, Debug)]
+enum InstallEv {
+    Start(ratatoskr::search::install::By),
+    Done,
+    Fail,
+    /// The hub ends and starts again: a new owner (a new run) over the same `runtime.db`, its start story run once or
+    /// twice.
+    Restart {
+        twice: bool,
+    },
+    /// The installed file is deleted, and a reader looks.
+    Delete,
+    /// The file is put back (by hand: no install).
+    PutBack,
+}
+
+fn install_ev() -> impl proptest::strategy::Strategy<Value = InstallEv> {
+    use ratatoskr::search::install::By;
+    proptest::prop_oneof![
+        proptest::strategy::Just(InstallEv::Start(By::Download)),
+        proptest::strategy::Just(InstallEv::Start(By::Import)),
+        proptest::strategy::Just(InstallEv::Done),
+        proptest::strategy::Just(InstallEv::Fail),
+        proptest::bool::ANY.prop_map(|twice| InstallEv::Restart { twice }),
+        proptest::strategy::Just(InstallEv::Delete),
+        proptest::strategy::Just(InstallEv::PutBack),
+    ]
+}
+
+use proptest::strategy::Strategy as _;
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: 64, ..Default::default() })]
+
+    /// The install's state over random events, restarts included (the State rule's property): every state but
+    /// `Installed` has its typed reason; a restart ends every install of the run before it (nothing stays running
+    /// across the hub's end: everything ends, and the hub's end stops any install), and its start story run twice is
+    /// run once; one install runs at a time; a reader never finds a model ready whose file is gone, and a file put back
+    /// by hand is no install. The row is checked against a model of it.
+    #[test]
+    fn an_install_ends_and_restarts_idempotently(evs in proptest::collection::vec(install_ev(), 1..24)) {
+        run_installs(evs);
+    }
+}
+
+/// Pattern D. The proptest's seed of 2026-11-29 (`proptest-regressions/search_download.txt`), replayed by name: an
+/// install interrupted by restarts, failed and done while nothing runs, started again, its file deleted while it runs
+/// and put back by hand.
+#[test]
+fn an_install_started_after_restarts_and_its_file_deleted_mid_run() {
+    use ratatoskr::search::install::By;
+    run_installs(vec![
+        InstallEv::Restart { twice: false },
+        InstallEv::Fail,
+        InstallEv::Start(By::Download),
+        InstallEv::PutBack,
+        InstallEv::Restart { twice: true },
+        InstallEv::Restart { twice: true },
+        InstallEv::PutBack,
+        InstallEv::Fail,
+        InstallEv::Restart { twice: true },
+        InstallEv::Done,
+        InstallEv::Start(By::Download),
+        InstallEv::Delete,
+        InstallEv::PutBack,
+    ]);
+}
+
+/// The hub's end for STORE: its thread stopped and joined, so its connection is closed (on a blocking thread, never a
+/// blocking stop on the runtime).
+async fn end(store: urdr::Store) {
+    saman::spawn_blocking("test: runtime.db ends", move || store.shutdown())
+        .await
+        .unwrap();
+}
+
+/// The install property's run of EVS against its model (see `an_install_ends_and_restarts_idempotently`).
+fn run_installs(evs: Vec<InstallEv>) {
+    {
+        use ratatoskr::search::install::{By, Event, Install, InstallFailure, Installs, Refused};
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("weights");
+            eitri::fs::write(&file, b"w").unwrap();
+            let files = |_: &[String]| vec![(file.clone(), Some(1))];
+            let open = || {
+                let (store, db) = vitni::runtime_db::open(dir.path()).unwrap();
+                (store, Installs::new(db))
+            };
+            let (mut store, mut i) = open();
+            // the model: whether an install of this run runs (and by what), and what the row says otherwise
+            let mut model: Option<Install> = None;
+            for ev in evs {
+                let before = i.row("m").await;
+                assert_eq!(before, model, "the row is the model's");
+                match ev {
+                    InstallEv::Start(by) => {
+                        let got = i.apply("m", Event::Start(by)).await;
+                        match &model {
+                            Some(Install::Installing { by: running, .. }) => {
+                                assert_eq!(got, Err(Refused::Running(*running)), "one at a time");
+                            }
+                            _ => {
+                                let Ok(Some(Install::Installing { by: b, .. })) = &got else {
+                                    panic!("{got:?}")
+                                };
+                                assert_eq!(*b, by);
+                                model = got.unwrap();
+                            }
+                        }
+                    }
+                    InstallEv::Done | InstallEv::Fail => {
+                        let e = if matches!(ev, InstallEv::Done) {
+                            Event::Done {
+                                sha: "s".into(),
+                                assets: Vec::new(),
+                            }
+                        } else {
+                            Event::Fail {
+                                detail: "cut".into(),
+                            }
+                        };
+                        let got = i.apply("m", e).await;
+                        match &model {
+                            Some(Install::Installing { .. }) => model = got.unwrap(),
+                            _ => assert_eq!(got, Err(Refused::NotRunning)),
+                        }
+                    }
+                    InstallEv::Restart { twice } => {
+                        // the old hub has ended (its connection closed) before the new one opens, as a process's end
+                        // does: an open racing the old close found the file locked (mrg-h6, the 2026-11-29 seed)
+                        drop(i);
+                        end(store).await;
+                        (store, i) = open();
+                        i.at_start(&["m"]).await;
+                        let once = i.row("m").await;
+                        if twice {
+                            i.at_start(&["m"]).await;
+                            assert_eq!(i.row("m").await, once, "the start story is idempotent");
+                        }
+                        if let Some(Install::Installing { .. }) = model {
+                            model = Some(Install::Failed {
+                                reason: InstallFailure::Interrupted,
+                            });
+                        }
+                    }
+                    InstallEv::Delete => {
+                        annall::done(std::fs::remove_file(&file), "remove");
+                        assert_eq!(i.ready("m", files).await, None, "a gone file is no install");
+                        if let Some(Install::Installed { .. }) = model {
+                            let Some(Install::NotInstalled { .. }) = i.row("m").await else {
+                                panic!("an installed row whose file is gone moves")
+                            };
+                            model = i.row("m").await;
+                        }
+                    }
+                    InstallEv::PutBack => {
+                        eitri::fs::write(&file, b"w").unwrap();
+                        let ready = i.ready("m", files).await.is_some();
+                        assert_eq!(
+                            ready,
+                            matches!(model, Some(Install::Installed { .. })),
+                            "ready is the row's"
+                        );
+                    }
+                }
+                // every state but installed has its reason, typed
+                let row = i.row("m").await;
+                match &row {
+                    Some(Install::Installing { run, by, .. }) => {
+                        assert!(!run.is_empty() && matches!(by, By::Download | By::Import))
+                    }
+                    Some(r @ (Install::Failed { .. } | Install::NotInstalled { .. })) => {
+                        assert!(!r.text().is_empty())
+                    }
+                    Some(Install::Installed { .. }) | None => {}
+                }
+            }
+            // stop from every state: the hub's end ends whatever runs
+            drop(i);
+            end(store).await;
+            let (store, i) = open();
+            i.at_start(&["m"]).await;
+            assert!(
+                !matches!(i.row("m").await, Some(Install::Installing { .. })),
+                "nothing runs across the hub's end"
+            );
+            drop(i);
+            end(store).await;
+        });
+    }
+}
+
 /// A mock process that ends with the test, however it ends.
 struct Kill(Child);
 
 impl Drop for Kill {
     fn drop(&mut self) {
-        ratatoskr::soft::done(self.0.kill(), "kill the mock");
-        ratatoskr::soft::done(self.0.wait(), "reap the mock");
+        annall::done(self.0.kill(), "kill the mock");
+        annall::done(self.0.wait(), "reap the mock");
     }
 }

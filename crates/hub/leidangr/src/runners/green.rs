@@ -1,0 +1,209 @@
+//! `ratatoskr jobs green`: whether a tree is green (drgnx-green's equal, for any project). It reads the project file's
+//! `[gate]` (from the tree's base, as gates read packs), computes the tree's keys, and asks for a record of every unit of
+//! every gate stage, each within the stage's `max-age`. The core knows no stage name. Pure: the tree's keys and the
+//! records come as parameters.
+//!
+//! Exit codes: 0 green, 1 something is missing, 2 no answer (no hub, no project file, no `[gate]`, key material failed).
+//! A stage that was never recorded is never assumed green.
+
+use forseti::Role;
+use vordr::jobs::JobPack;
+
+use super::jobpack::Source;
+
+/// What a tree lacks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Green {
+    /// `(stage, unit)`, in the gate's order.
+    pub missing: Vec<(String, String)>,
+}
+
+/// The stages the project file's `[gate]` names, in its order, each with its `max-age`.
+pub fn gate_stages(pack: &JobPack) -> villa::Result<Vec<(String, Option<u64>)>> {
+    let gate = pack
+        .gate
+        .as_ref()
+        .filter(|g| !g.stages.is_empty())
+        .ok_or_else(|| villa::Error::invalid("the project file has no `[gate]` naming stages"))?;
+    Ok(gate
+        .stages
+        .iter()
+        .map(|s| {
+            let max_age = gate.max_age.iter().find(|(n, _)| n == s).map(|(_, a)| *a);
+            (s.clone(), max_age)
+        })
+        .collect())
+}
+
+/// The gate of the pack a gate reads from SRC: the base commit's file, so a branch cannot loosen its own gate.
+pub fn gate_of(src: &dyn Source) -> villa::Result<Vec<(String, Option<u64>)>> {
+    let found = super::jobpack::discover(Role::Gate, src)?
+        .ok_or_else(|| villa::Error::invalid("no project file at the base: there is no gate"))?;
+    gate_stages(&found.pack)
+}
+
+/// The gate's missing units from the job store's answers: `(stage, units without a fresh pass)`, in the gate's order. The
+/// store ([`super::job::Store::green`]) keys each stage's units and reads the passes; this only lists what it found.
+pub fn missing_of(answers: Vec<(String, Vec<String>)>) -> Green {
+    Green {
+        missing: answers
+            .into_iter()
+            .flat_map(|(stage, units)| units.into_iter().map(move |u| (stage.clone(), u)))
+            .collect(),
+    }
+}
+
+/// The `MISSING stage unit` lines, one each.
+pub fn lines(g: &Green) -> String {
+    g.missing
+        .iter()
+        .map(|(s, u)| match u.is_empty() {
+            true => format!("MISSING {s}\n"),
+            false => format!("MISSING {s} {u}\n"),
+        })
+        .collect()
+}
+
+/// The stages with something missing, once each, in the gate's order: what `--run` submits.
+pub fn run_stages(g: &Green) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (s, _) in &g.missing {
+        if !out.contains(s) {
+            out.push(s.clone());
+        }
+    }
+    out
+}
+
+/// 0 green, 1 something missing, 2 no answer.
+pub fn exit_code(answer: &villa::Result<Green>) -> i32 {
+    match answer {
+        Ok(g) if g.missing.is_empty() => 0,
+        Ok(_) => 1,
+        Err(_) => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forseti::Role;
+
+    // [D] pure: the store's answers (the units without a fresh pass; its own tests cover the keys, the age and the
+    // architecture) become the MISSING lines and the exit code
+    #[test]
+    fn green_is_0_only_when_nothing_is_missing() {
+        let g = missing_of(vec![("clippy".into(), vec![]), ("deny".into(), vec![])]);
+        assert_eq!(g, Green::default());
+        assert_eq!(lines(&g), "");
+        assert_eq!(exit_code(&Ok(g)), 0);
+        let g = missing_of(vec![
+            ("clippy".into(), vec!["b".into()]),
+            ("nextest".into(), vec!["a".into(), "b".into()]),
+        ]);
+        assert_eq!(g.missing.len(), 3);
+        assert_eq!(
+            lines(&g),
+            "MISSING clippy b\nMISSING nextest a\nMISSING nextest b\n"
+        );
+        assert_eq!(exit_code(&Ok(g)), 1);
+    }
+
+    // [D] pure
+    #[test]
+    fn run_submits_only_the_missing_stages() {
+        let g = Green {
+            missing: vec![
+                ("nextest".into(), "a".into()),
+                ("nextest".into(), "b".into()),
+                ("deny".into(), ".".into()),
+            ],
+        };
+        assert_eq!(run_stages(&g), ["nextest", "deny"]);
+        assert!(run_stages(&Green::default()).is_empty());
+    }
+
+    // [D] pure
+    #[test]
+    fn no_answer_exits_2() {
+        assert_eq!(
+            exit_code(&Err(villa::Error::io("the hub is not running"))),
+            2
+        );
+    }
+
+    fn pack(gate: &str) -> String {
+        format!(
+            r#"jobs = 1
+project = "p"
+
+[[stage]]
+name = "clippy"
+run = ["lint"]
+
+[[stage]]
+name = "deny"
+run = ["audit"]
+{gate}
+"#
+        )
+    }
+
+    struct Fixed {
+        tree: Option<String>,
+        base: Option<String>,
+    }
+
+    impl Source for Fixed {
+        fn tree(&self) -> villa::Result<Option<String>> {
+            Ok(self.tree.clone())
+        }
+        fn base(&self) -> villa::Result<Option<String>> {
+            Ok(self.base.clone())
+        }
+        fn overlay(&self) -> villa::Result<Option<String>> {
+            Ok(None)
+        }
+        fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
+            Ok(vec![])
+        }
+    }
+
+    // [D] pure
+    #[test]
+    fn no_gate_exits_2() {
+        let src = Fixed {
+            tree: Some(pack("")),
+            base: Some(pack("")),
+        };
+        let err = gate_of(&src).unwrap_err();
+        assert!(err.to_string().contains("[gate]"), "{err}");
+        assert_eq!(exit_code(&Err(err)), 2);
+        // no project file at all
+        let src = Fixed {
+            tree: None,
+            base: None,
+        };
+        assert!(gate_of(&src).is_err());
+    }
+
+    // [D] pure: a branch that loosens its own gate does not loosen it for a gate: the base's file decides
+    #[test]
+    fn the_gate_comes_from_the_base() {
+        let strict =
+            pack("\n[gate]\nstages = [\"clippy\", \"deny\"]\nmax-age = { deny = \"24h\" }\n");
+        let loose = pack("\n[gate]\nstages = [\"clippy\"]\n");
+        let src = Fixed {
+            tree: Some(loose),
+            base: Some(strict),
+        };
+        let got = gate_of(&src).unwrap();
+        assert_eq!(
+            got,
+            [
+                ("clippy".to_string(), None),
+                ("deny".to_string(), Some(24 * 3600))
+            ]
+        );
+    }
+}

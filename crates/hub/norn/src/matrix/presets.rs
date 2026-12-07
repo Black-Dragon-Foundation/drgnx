@@ -2,7 +2,8 @@
 //! Balanced allows work that reaches beyond the worktree; Autonomous allows most of what Balanced asks of the manager
 //! (a done task, the CI configuration, a larger spend and fleet), but still asks for pushes to main and settings,
 //! asks the worker for the CI configuration, and keeps `spend.over` Ask for the manager and chat.
-//! `unsandboxed` and `user.private` are Never in every column of every preset.  The browser rows: `browser` asks in
+//! `unsandboxed`, `user.private` and `accept-level.change` are Never in every column of every preset;
+//! `stream.accept` is Ask for a manager and Never for a worker and a chat.  The browser rows: `browser` asks in
 //! Cautious, is allowed in Balanced for managers and workers (asked of chat) and everywhere in Autonomous;
 //! `browser.web` is allowed only in Autonomous; `browser.private` asks in every preset (and no layer can allow it).
 
@@ -98,6 +99,10 @@ fn row(a: Action, p: Preset) -> [Cell; 3] {
         (DebugLiveEval | DebugDrive, Cautious) => [NEVER, NEVER, NEVER],
         (DebugLiveEval, _) | (DebugDrive, Balanced) => [ASK, ASK, ASK],
         (DebugDrive, Autonomous) => [ALLOW, ALLOW, ALLOW],
+        // acceptance (editing-model spec §4.3): a manager asks before a stream's events go onto a real branch, a
+        // worker and a chat never accept; a level is the user's alone, so no column has it (`always_never`)
+        (StreamAccept, _) => [ASK, NEVER, NEVER],
+        (AcceptLevelChange, _) => [NEVER, NEVER, NEVER],
     }
 }
 

@@ -14,8 +14,15 @@ use forseti::{Limits, MachineState, Profile};
 use std::io;
 use std::path::Path;
 
+/// An attempt's folder of output folders, under its own folder (one subfolder per declared output).
+pub(in crate::serve) const OUTPUTS_DIR: &str = "outputs";
+
+#[cfg(target_os = "linux")]
+mod artifacts;
 #[cfg(target_os = "macos")]
 mod darwin;
+#[cfg(any(test, feature = "fake-platform"))]
+pub mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
 
@@ -24,7 +31,106 @@ pub use darwin::DarwinPlatform;
 #[cfg(target_os = "linux")]
 pub use linux::LinuxPlatform;
 #[cfg(all(test, target_os = "linux"))]
-pub(in crate::serve) use linux::{job_caps, net_helper};
+pub(in crate::serve) use linux::{job_caps, mount_of, net_helper, unallocated};
+
+/// This machine's own platform for CFG (its binary, [`super::Config::exe_path`]).
+pub fn native(cfg: &super::Config) -> villa::Result<Box<dyn Platform>> {
+    let exe = cfg.exe_path()?;
+    #[cfg(target_os = "linux")]
+    let platform = LinuxPlatform::new(cfg, &exe)?;
+    #[cfg(target_os = "macos")]
+    let platform = DarwinPlatform::new(cfg, &exe)?;
+    Ok(Box::new(platform))
+}
+
+/// The owner's disk cap a runner's own config sets, GB: the `quota_gb = N` line under `[disk]` of its `runner.conf`.
+/// Only that one shape is read (a TOML subset); anything else is ignored. The hub's value can lower it, never raise it
+/// ([`forseti::disk::owners_quota`]).
+pub fn disk_quota_gb(text: &str) -> Option<u64> {
+    conf_number(text, "disk", "quota_gb")
+}
+
+/// How many instances of one slot family the runner's own `runner.conf` allows: `max_slots = N` under `[slots]`;
+/// [`crate::sync::slot::DEFAULT_MAX_SLOTS`] without it.
+pub fn max_slots(text: &str) -> u32 {
+    conf_number(text, "slots", "max_slots")
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(crate::sync::slot::DEFAULT_MAX_SLOTS)
+}
+
+/// The most folders one output's pool partition may have: `outputs_max = N` under `[outputs]` of the runner's
+/// `runner.conf`; [`DEFAULT_OUTPUTS_MAX`] without it.
+pub fn outputs_max(text: &str) -> u32 {
+    conf_number(text, "outputs", "outputs_max")
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_OUTPUTS_MAX)
+}
+
+/// The budget of one pool folder, GB: `output_cap_gb = N` under `[outputs]`; [`DEFAULT_OUTPUT_CAP_GB`] without it.
+pub fn output_cap_gb(text: &str) -> u64 {
+    conf_number(text, "outputs", "output_cap_gb")
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_OUTPUT_CAP_GB)
+}
+
+/// The storage a `runner.conf` names: `ephemeral = true` and `hosted = true` under `[disk]`.
+pub fn storage(text: &str) -> Storage {
+    let flag = |key: &str| {
+        let mut inside = false;
+        let mut on = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                inside = line == "[disk]";
+            } else if inside
+                && let Some(v) = line
+                    .strip_prefix(key)
+                    .map(str::trim_start)
+                    .and_then(|r| r.strip_prefix('='))
+            {
+                on = v.trim() == "true";
+            }
+        }
+        on
+    };
+    Storage {
+        ephemeral: flag("ephemeral"),
+        hosted: flag("hosted"),
+    }
+}
+
+/// The desktop's own numbers (the shell's): six folders a partition, 80 GB each.
+pub const DEFAULT_OUTPUTS_MAX: u32 = 6;
+pub const DEFAULT_OUTPUT_CAP_GB: u64 = 80;
+
+/// What the runner's disk can move, MiB/s: `device_mbps = N` under `[io]` of its `runner.conf`; none: unknown (admission
+/// counts no IO and the machine's state says so).
+pub fn io_device_mbps(text: &str) -> Option<f64> {
+    conf_number(text, "io", "device_mbps")
+        .map(|n| n as f64)
+        .filter(|n| *n > 0.0)
+}
+
+/// The number KEY is set to under `[SECTION]` of a `runner.conf` (a TOML subset: `key = N` lines under a table header);
+/// anything else is ignored.
+fn conf_number(text: &str, section: &str, key: &str) -> Option<u64> {
+    let header = format!("[{section}]");
+    let mut inside = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == header;
+        } else if inside
+            && let Some(v) = line
+                .strip_prefix(key)
+                .map(str::trim_start)
+                .and_then(|r| r.strip_prefix('='))
+        {
+            return v.trim().parse().ok();
+        }
+    }
+    None
+}
 
 /// An attempt to start, as `serve` hands it to [`Platform::launch`]: its folder and record, the source it runs on,
 /// and what the hub's `start` said.
@@ -37,6 +143,32 @@ pub struct LaunchReq<'a> {
     pub net_hosts: &'a [String],
     pub pins: Pins,
     pub parser: &'a str,
+    /// The read-only git dir of a `git = "ro"` job (outside its slot), mounted read-only as `GIT_DIR`.
+    pub git_ro: Option<&'a Path>,
+    /// The machine's jobserver fifo, for a job that takes part in it.
+    pub jobserver: Option<&'a Path>,
+    /// The folders the output pool lent the attempt (`Lease::path`), by output name: mounted for those outputs.
+    pub pooled: &'a [(String, std::path::PathBuf)],
+}
+
+/// The kind of storage a runner works on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Storage {
+    /// An instance store or a hosted runner's work disk: it may vanish, so nothing is pinned there and the guard plans
+    /// for it going.
+    pub ephemeral: bool,
+    /// A hosted CI machine: no user to ask, so the guard's floors scale to the disk and a notice is a log line.
+    pub hosted: bool,
+}
+
+/// How an artifact build's end left the store ([`Platform::artifact_done`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactEnd {
+    /// What the build made is the key's artifact now (or a failed build left nothing).
+    Committed,
+    /// The store held the key already: the same artifact (a key names its content), used as it is. The job passes
+    /// with the reason `already-present`.
+    AlreadyPresent,
 }
 
 /// The machine under `serve`. Every call is blocking and short; none prompts.
@@ -62,6 +194,10 @@ pub trait Platform {
     /// Starts the attempt (its `job.json` written, job-exec running past this `serve`): the name the attempt runs
     /// under (its unit) and job-exec's pid (0 when unknown).
     fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)>;
+    /// Runs ARGV (a stage's units command) as the attempt would run its command (REQ's image, source and mounts, with
+    /// no keys and no network) and returns its output, within a time limit. An error means the job runs with no pass
+    /// records.
+    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String>;
     /// Whether the attempt running under UNIT is still up.
     fn active(&self, unit: &str) -> bool;
     /// Kills job ID's command; job-exec sees it end and writes the verdict the reason written before names.
@@ -79,11 +215,21 @@ pub trait Platform {
     fn weight_unit(&self, id: &str) -> Option<String>;
     /// Sets the CPU weight of UNIT.
     fn set_weight(&self, unit: &str, w: u32) -> villa::Result<()>;
+    /// Sets the IO weight of UNIT (`IOWeight`); a platform with none says so once and does nothing.
+    fn set_io_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+        Ok(())
+    }
+    /// Caps job ID's IO at MBPS MiB/s (`io.max`), or lifts the cap (none).
+    fn io_cap(&self, _id: &str, _mbps: Option<f64>) -> villa::Result<()> {
+        Ok(())
+    }
     /// Hands key NAME's VALUE to the job helper of the attempt in DIR. `NotFound` or `ConnectionRefused`: the helper
     /// isn't listening yet (the key waits); any other error ends the key.
     fn hand_key(&self, dir: &Path, name: &str, value: &[u8]) -> io::Result<()>;
-    /// Removes what this hub's attempts left under ROOT and on the machine (only OWNER's prefixed, labelled items).
-    fn cleanup(&self, root: &Path, owner: &cleanup::Owner);
+    /// The pass that removes what this hub's attempts left under ROOT and on the machine (only OWNER's prefixed,
+    /// labelled items), to run on a thread of its own: its `podman ps`, `systemctl` lists and removals may take
+    /// minutes on a busy machine, and the protocol loop (its pings) must not wait for them.
+    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send>;
     /// The ladder's level from the kernel's own memory-pressure event (a Mac's), when the platform has one: it sets
     /// the ladder in place of PSI, and a kill it calls for is an eviction (the user's own load, not the runner's fault).
     /// None: the ladder reads the machine (`forseti::ladder_level`).
@@ -100,5 +246,69 @@ pub trait Platform {
     /// The island on (its CPU list: timing jobs there, work on the rest) or off (work on every CPU again).
     fn island(&self, _on: Option<&str>) -> villa::Result<()> {
         Ok(())
+    }
+    /// The runner folder ROOT's filesystem, as the disk guard reads it (`statvfs`).
+    fn df(&self, root: &Path) -> io::Result<crate::sync::guard::Df> {
+        crate::sync::guard::df(root)
+    }
+    /// The unallocated bytes of ROOT's filesystem when it is btrfs (sysfs, no root); none otherwise.
+    fn btrfs_unallocated(&self, _root: &Path) -> Option<u64> {
+        None
+    }
+    /// Every filesystem the runner's roots (ROOTS: the runner folder first) live on, as the adapters read them; the
+    /// common readings only where a platform has no adapters.
+    fn fs_readings(&self, _roots: &[std::path::PathBuf]) -> Vec<forseti::disk::FsReading> {
+        Vec::new()
+    }
+    /// What kind of storage the runner works on (`runner.conf` `[disk] ephemeral` and `hosted`).
+    fn storage(&self) -> Storage {
+        Storage::default()
+    }
+    /// The machine owner's cap on what drgnx keeps here, GB (`runner.conf` `[disk] quota_gb`); none: no cap of its own.
+    fn disk_quota_gb(&self) -> Option<u64> {
+        None
+    }
+    /// The most instances one slot family may have here (`runner.conf` `[slots] max_slots`).
+    fn max_slots(&self) -> u32 {
+        crate::sync::slot::DEFAULT_MAX_SLOTS
+    }
+    /// An artifact build of SPEC in DIR ended: PASSED commits what it made into the store, else drops it; a key the
+    /// store holds already is used as it is ([`ArtifactEnd::AlreadyPresent`]). A platform without artifacts has nothing
+    /// to do.
+    fn artifact_done(
+        &self,
+        _dir: &Path,
+        _spec: &forseti::JobSpec,
+        _passed: bool,
+    ) -> villa::Result<ArtifactEnd> {
+        Ok(ArtifactEnd::Committed)
+    }
+    /// An attempt (ATTEMPT, `<job>.<attempt>`) of SPEC in DIR ended: what it kept for itself alone goes (a networked
+    /// job's private caches). A platform with none has nothing to do.
+    fn attempt_ended(
+        &self,
+        _dir: &Path,
+        _spec: &forseti::JobSpec,
+        _attempt: &str,
+    ) -> villa::Result<()> {
+        Ok(())
+    }
+    /// What the runner's disk can move, MiB/s (`runner.conf` `[io] device_mbps`); none: unknown.
+    fn io_device_mbps(&self) -> Option<f64> {
+        None
+    }
+    /// Where resource telemetry reads (the machine's files, its cgroup tree) and its GPU reader, where there is one;
+    /// none on a platform that has no such files (no series there, and no error).
+    fn telemetry_source(
+        &self,
+    ) -> Option<(
+        crate::serve::telemetry::Roots,
+        Option<Box<dyn crate::serve::telemetry::GpuReader>>,
+    )> {
+        None
+    }
+    /// Job ID's cgroup directory, where it has one.
+    fn job_cgroup(&self, _id: &str) -> Option<std::path::PathBuf> {
+        None
     }
 }

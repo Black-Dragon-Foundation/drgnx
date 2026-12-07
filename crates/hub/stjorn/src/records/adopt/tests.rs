@@ -1,0 +1,458 @@
+//! Adoption: a file becomes the records once and is a mirror from then on.  The helpers here serve the render and
+//! the mirror tests too.
+//! test-pattern: D (a temp org folder and work.db; the records as the hub reads them).
+
+use super::*;
+use crate::records::fixture::{Fix, fix};
+use norn::deny::DenyList;
+use serde_json::Value;
+use urdr::graph::entity::{self, Changes};
+use urdr::graph::{Class, TxMeta};
+
+include!("../../../../saga/tests/fixtures/runners_like.rs");
+
+/// A plan of two tasks, the second waiting on the first, the first in review.
+pub(crate) const SMALL: &str = "# W\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n\n### Task 2: b\n\n**Depends:** Task 1\n\n- [ ] y\n";
+
+pub(crate) fn put(f: &Fix, rel: &str, text: &str) -> PathBuf {
+    let p = f.root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::write(&p, text).unwrap();
+    p
+}
+
+/// REL with TEXT, adopted: its path.
+pub(crate) async fn adopted(f: &Fix, rel: &str, text: &str) -> PathBuf {
+    let p = put(f, rel, text);
+    let ledger = rel.ends_with(".ledger.md");
+    let r = adopt(
+        f.mirrors.lane(),
+        &f.db,
+        &f.root,
+        std::slice::from_ref(&p),
+        false,
+        ledger,
+    )
+    .await
+    .unwrap();
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(r.adopted.len(), 1, "{r:?}");
+    p
+}
+
+/// The value of one SQL row's first column, as text ("" for null).
+pub(crate) async fn one(f: &Fix, sql: &str, args: Vec<String>) -> String {
+    let sql = sql.to_owned();
+    f.db.read(move |c| {
+        let v: Option<String> = match args.as_slice() {
+            [a] => c.query_row(&sql, [a], |r| r.get::<_, Option<String>>(0)),
+            [a, b] => c.query_row(&sql, [a, b], |r| r.get::<_, Option<String>>(0)),
+            _ => panic!("one or two arguments"),
+        }
+        .ok()
+        .flatten();
+        Ok(v.unwrap_or_default())
+    })
+    .await
+    .unwrap()
+}
+
+/// The id of task NUMBER of the plan at PATH.
+pub(crate) async fn task_id(f: &Fix, path: &Path, number: &str) -> String {
+    one(
+        f,
+        "select id from entity where kind = 'task' and retired_tx is null \
+         and json_extract(data, '$.records.file') = ?1 and json_extract(data, '$.number') = ?2",
+        vec![path.to_string_lossy().into_owned(), number.to_owned()],
+    )
+    .await
+}
+
+pub(crate) async fn status(f: &Fix, path: &Path, number: &str) -> String {
+    let id = task_id(f, path, number).await;
+    one(f, "select status from entity where id = ?1", vec![id]).await
+}
+
+/// Task NUMBER of the plan at PATH set to STATUS by the hub (a record change, as a tool makes one).
+pub(crate) async fn set_status(f: &Fix, path: &Path, number: &str, status: &str) {
+    set_field(
+        f,
+        path,
+        number,
+        Changes {
+            status: Some(Some(status.to_owned())),
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+pub(crate) async fn set_field(f: &Fix, path: &Path, number: &str, ch: Changes) {
+    let id = task_id(f, path, number).await;
+    f.db.write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+        let e = entity::by_id(tx.sql(), &id)?.unwrap();
+        entity::update(tx, e.n, None, ch)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+/// The notes about the entity ID: (kind, body).
+pub(crate) async fn notes_about(f: &Fix, id: &str) -> Vec<(String, String)> {
+    let id = id.to_owned();
+    f.db.read(move |c| {
+        let mut st = c.prepare(
+            "select coalesce(json_extract(n.data, '$.kind'), ''), coalesce(n.body, '') from link l \
+             join entity n on n.n = l.src join entity e on e.n = l.dst \
+             where e.id = ?1 and l.kind = 'about' and n.kind = 'note' and n.retired_tx is null order by n.n",
+        )?;
+        Ok(st
+            .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
+    })
+    .await
+    .unwrap()
+}
+
+/// The head of the file at PATH.
+pub(crate) async fn head_id(f: &Fix, path: &Path) -> String {
+    one(
+        f,
+        "select id from entity where retired_tx is null and json_extract(data, '$.records.file') = ?1 \
+         and json_extract(data, '$.records.seq') = 0",
+        vec![path.to_string_lossy().into_owned()],
+    )
+    .await
+}
+
+/// Pattern D. The 2026-11-27 scenario: a plan whose tasks say `**Status:** review` adopts with every one of them in
+/// review, under the plan, and nothing refused.
+#[test]
+fn adopting_the_runners_fixture_counts_thirty_in_review() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, "docs/plans/drgnx/runners.md", &runners_like()).await;
+        let head = head_id(&f, &p).await;
+        let count = |s: &'static str| {
+            one(
+                &f,
+                "select cast(count(*) as text) from node where kind = 'task' and parent = ?1 and status = ?2",
+                vec![head.clone(), s.to_owned()],
+            )
+        };
+        assert_eq!(count("in-review").await, "30");
+        assert_eq!(count("done").await, "5");
+        assert_eq!(count("open").await, "7");
+        assert!(is_mirror(&f.db, &p).await.unwrap());
+    })
+}
+
+/// Pattern D. A file with a status word that maps to none is not adopted: nothing of it reaches the graph, and the
+/// problem names the file, the task and the word.
+#[test]
+fn a_file_with_an_unknown_word_is_not_adopted_and_the_cli_names_it() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = put(
+            &f,
+            "docs/plans/drgnx/bad.md",
+            "# B\n\n### Task 1: a\n\n**Status:** wibble — hmm\n\n- [ ] x\n",
+        );
+        let r = adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(r.adopted.is_empty(), "{r:?}");
+        assert_eq!(r.problems.len(), 1, "{r:?}");
+        let shown = r.problems[0].to_string();
+        assert!(
+            shown.contains("bad.md") && shown.contains("task 1") && shown.contains("wibble"),
+            "{shown}"
+        );
+        assert_eq!(head_id(&f, &p).await, "", "nothing adopted");
+        assert!(!is_mirror(&f.db, &p).await.unwrap());
+    })
+}
+
+/// Pattern D. Once adopted, the walker (`records/import`) leaves the file alone: an edit made to it is not imported.
+#[test]
+fn an_adopted_file_is_not_imported_again_by_the_walker() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let text = eitri::fs::read_to_string(&p).unwrap();
+        eitri::fs::write(&p, text.replace("### Task 2: b", "### Task 2: renamed")).unwrap();
+        let r = f.import(None, false).await;
+        let row = r.files.iter().find(|x| Path::new(&x.path) == p);
+        assert!(row.is_none_or(|x| x.entities == 0 && x.ops == 0), "{row:?}");
+        let id = task_id(&f, &p, "2").await;
+        let title = one(&f, "select title from entity where id = ?1", vec![id]).await;
+        assert_eq!(title, "2 b", "the walker did not take the edit");
+    })
+}
+
+/// Pattern D. A plan's ledger adopts like the plan: its head and sections become notes, each `about` the plan beside it
+/// (`<x>.md`), and the mirror rendered from them is the file, byte for byte.
+#[test]
+fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let plan = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let text = include_str!("../../../../saga/tests/fixtures/ledger-a.md");
+        let ledger = adopted(&f, "docs/plans/drgnx/w.ledger.md", text).await;
+        assert!(is_mirror(&f.db, &ledger).await.unwrap());
+        let notes = notes_about(&f, &head_id(&f, &plan).await).await;
+        let sections: Vec<&str> = notes
+            .iter()
+            .filter(|(k, _)| k == "ledger")
+            .map(|(_, b)| b.as_str())
+            .collect();
+        assert!(
+            sections
+                .iter()
+                .any(|b| b.starts_with("## Task 0 (manager)")),
+            "{notes:?}"
+        );
+        assert!(
+            sections.iter().any(|b| b.contains("Done at `def5678`")),
+            "{notes:?}"
+        );
+        // rendered from the records, the file stays what it was (deleted, it is rendered again)
+        std::fs::remove_file(&ledger).unwrap();
+        crate::records::mirror::file_seen(
+            f.mirrors.lane(),
+            &f.db,
+            &ledger,
+            crate::records::mirror::Author::User,
+        )
+        .await
+        .unwrap();
+        assert_eq!(eitri::fs::read_to_string(&ledger).unwrap(), text);
+    })
+}
+
+/// Pattern D. Ledgers are not adopted until the user turns that on: a `*.ledger.md` is refused by its name, the
+/// problem says how to ask, nothing of it reaches the graph; asked for (`ledgers`), it adopts.
+#[test]
+fn a_ledger_is_refused_by_name_unless_asked() {
+    saman::block_on_current(async move {
+        let f = fix();
+        adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let text = include_str!("../../../../saga/tests/fixtures/ledger-a.md");
+        let p = put(&f, "docs/plans/drgnx/w.ledger.md", text);
+        let r = adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(r.adopted.is_empty(), "{r:?}");
+        assert_eq!(r.problems.len(), 1, "{r:?}");
+        let shown = r.problems[0].to_string();
+        assert!(
+            shown.contains("w.ledger.md") && shown.contains("--ledgers"),
+            "{shown}"
+        );
+        assert_eq!(head_id(&f, &p).await, "", "nothing adopted");
+        assert!(!is_mirror(&f.db, &p).await.unwrap());
+        let r = adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(r.problems.is_empty(), "{r:?}");
+        assert!(is_mirror(&f.db, &p).await.unwrap());
+    })
+}
+
+/// Pattern D. An agent's write to a mirror is refused with the tools that change its records; any other file (a plan
+/// not adopted, a source file) is the agent's to write.
+#[test]
+fn an_agent_write_to_a_mirror_is_refused_with_the_tools() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let why = mirror_refusal(&f.db, &p).await.unwrap();
+        let why = why.expect("a mirror is refused");
+        assert!(
+            why.contains("task_write") && why.contains("records_write") && why.contains("mirror"),
+            "{why}"
+        );
+        let other = put(&f, "docs/plans/drgnx/free.md", SMALL);
+        assert_eq!(mirror_refusal(&f.db, &other).await.unwrap(), None);
+        assert_eq!(
+            mirror_refusal(&f.db, &f.root.join("src/a.rs"))
+                .await
+                .unwrap(),
+            None
+        );
+    })
+}
+
+/// Pattern D. The `node` view gives an adopted plan its view file and its status.
+#[test]
+fn node_view_has_path_and_plan_status() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, "docs/plans/drgnx/runners.md", &runners_like()).await;
+        let head = head_id(&f, &p).await;
+        let path = one(
+            &f,
+            "select path from node where id = ?1",
+            vec![head.clone()],
+        )
+        .await;
+        let status = one(&f, "select status from node where id = ?1", vec![head]).await;
+        assert_eq!(path, p.to_string_lossy());
+        assert_eq!(status, "running");
+    })
+}
+
+/// Pattern D. Two plans with the same tasks keep their own records: the identity is the file and the task's number,
+/// never the text.
+#[test]
+fn two_plans_with_equal_tasks_keep_their_own_records() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let a = adopted(&f, "docs/plans/drgnx/a.md", SMALL).await;
+        let b = adopted(&f, "docs/plans/drgnx/b.md", SMALL).await;
+        let (ia, ib) = (task_id(&f, &a, "1").await, task_id(&f, &b, "1").await);
+        assert!(!ia.is_empty() && !ib.is_empty() && ia != ib, "{ia} {ib}");
+        set_status(&f, &a, "1", "done").await;
+        assert_eq!(status(&f, &a, "1").await, "done");
+        assert_eq!(status(&f, &b, "1").await, "in-review");
+        let data = one(&f, "select data from entity where id = ?1", vec![ib]).await;
+        let d: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(d["records"]["mirror"], true);
+    })
+}
+
+/// A plan with a lane table and a task with a `**Files:**` line.
+const OWNED: &str = "# O\n\n| Lane | Owns | Waits for |\n|---|---|---|\n| A | `crates/hub/norn/`, `docs/a.md` | — |\n\
+                     | B | `crates/hub/starf/` | A |\n\n### Task 1: a\n\n**Files:** create `crates/hub/norn/src/x.rs`; \
+                     modify `docs/a.md`\n\n- [ ] x\n";
+
+/// Pattern D. Task 1's fields reach the records: a task keeps the paths its `**Files:**` line names, and the plan's
+/// head keeps what each lane owns (backticks dropped).
+#[test]
+fn task_files_and_lane_owns_are_stored() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, "docs/plans/drgnx/o.md", OWNED).await;
+        let task = task_id(&f, &p, "1").await;
+        let data = one(&f, "select data from entity where id = ?1", vec![task]).await;
+        let d: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(
+            d["files"],
+            serde_json::json!(["crates/hub/norn/src/x.rs", "docs/a.md"]),
+            "{d}"
+        );
+        let head = head_id(&f, &p).await;
+        let data = one(&f, "select data from entity where id = ?1", vec![head]).await;
+        let d: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(
+            d["owns"],
+            serde_json::json!({"A": ["crates/hub/norn/", "docs/a.md"], "B": ["crates/hub/starf/"]}),
+            "{d}"
+        );
+    })
+}
+
+/// A ledger with a moved-file map under two waves (the 2026-11-24 split's shape).
+const MOVES: &str = "# L\n\n## Wave 3 — eykt\n\n- Moved (`git mv`): `clock.rs`, `disk.rs` -> `crates/hub/eykt/src/`. \
+                     Stays: `stall.rs`.\n\n## Wave 4 — hattr\n\n- Moved (`git mv`):\n  - `ratatoskr/src/settings/load.rs` \
+                     -> `crates/hub/hattr/src/load.rs`;\n- Notes: `a.rs` -> `b.rs` is no move.\n";
+
+/// Pattern D. An adopted ledger's moved-file map becomes `move` records: one per file, with its wave and its plan,
+/// a folder target keeping the file's name; a bullet that is no `Moved` one moves nothing.
+#[test]
+fn a_moved_file_map_becomes_move_records() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let plan = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        adopted(&f, "docs/plans/drgnx/w.ledger.md", MOVES).await;
+        let head = head_id(&f, &plan).await;
+        let moves = f.db.read(crate::records::moves::list).await.unwrap();
+        let got: Vec<(&str, &str, &str)> = moves
+            .iter()
+            .map(|m| (m.from.as_str(), m.to.as_str(), m.wave.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("clock.rs", "crates/hub/eykt/src/clock.rs", "Wave 3"),
+                ("disk.rs", "crates/hub/eykt/src/disk.rs", "Wave 3"),
+                (
+                    "ratatoskr/src/settings/load.rs",
+                    "crates/hub/hattr/src/load.rs",
+                    "Wave 4"
+                ),
+            ]
+        );
+        assert!(
+            moves
+                .iter()
+                .all(|m| m.plan.as_deref() == Some(head.as_str()))
+        );
+    })
+}
+
+/// Pattern D (a sandbox's two stores, never a real one). work.db made again (a new empty file) gets its records back
+/// from the org folder's files: the plans, then the ledgers, each a mirror again, the ledger's moves too.
+#[test]
+fn a_store_made_again_gets_its_records_back_from_the_files() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let plan = put(&f, "docs/plans/drgnx/w.md", SMALL);
+        let ledger = put(&f, "docs/plans/drgnx/w.ledger.md", MOVES);
+        let again = CoordDb::spawn(f._dir.path().join("work-again.db"));
+        assert!(!is_mirror(&again, &plan).await.unwrap(), "empty at first");
+        let r = readopt(f.mirrors.lane(), &again, &f.root, &f.deny)
+            .await
+            .unwrap();
+        let names: Vec<&Path> = r.adopted.iter().map(|a| a.path.as_path()).collect();
+        assert!(names.contains(&plan.as_path()), "{r:?}");
+        let (at_plan, at_ledger) = (
+            names.iter().position(|p| *p == plan.as_path()).unwrap(),
+            names.iter().position(|p| *p == ledger.as_path()).unwrap(),
+        );
+        assert!(at_plan < at_ledger, "plans before ledgers: {names:?}");
+        assert!(is_mirror(&again, &plan).await.unwrap());
+        assert!(is_mirror(&again, &ledger).await.unwrap());
+        let moves = again.read(crate::records::moves::list).await.unwrap();
+        assert_eq!(moves.len(), 3, "the ledger's moves are records again");
+        // the first store was never touched
+        assert!(!is_mirror(&f.db, &plan).await.unwrap());
+    })
+}
+
+/// Pattern D. A root the deny-list keeps out adopts nothing.
+#[test]
+fn a_denied_root_is_not_adopted_again() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let home = f._dir.path().join("home");
+        std::fs::create_dir_all(home.join("org")).unwrap();
+        let deny = DenyList::load(&home, &f._dir.path().join("config"));
+        let err = readopt(f.mirrors.lane(), &f.db, &home.join("org"), &deny)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), villa::Kind::Refused);
+    })
+}

@@ -42,7 +42,7 @@ async fn forward(tcp: TcpStream, socket: PathBuf) {
     match UnixStream::connect(&socket).await {
         // Errors mid-stream (a peer reset) end this connection only; there is nothing to report.
         Ok(unix) => splice(tcp, unix).await,
-        Err(e) => crate::say(&format!(
+        Err(e) => annall::err_line(&format!(
             "gleipnir relay: cannot reach {}: {e}",
             socket.display()
         )),
@@ -93,8 +93,14 @@ async fn accept_loop(listener: TcpListener, socket: PathBuf) {
             }
             Err(e) => {
                 // EMFILE and friends: back off instead of spinning.
-                crate::say(&format!("gleipnir relay: accept: {e}"));
-                stund::sleep(Duration::from_millis(100)).await;
+                annall::err_line(&format!("gleipnir relay: accept: {e}"));
+                // nothing announces that descriptors are free again: a stated schedule, not an event wait
+                stund::Schedule::every(
+                    "an accept failed: descriptors may be exhausted",
+                    Duration::from_millis(100),
+                )
+                .next()
+                .await;
             }
         }
     }
@@ -109,8 +115,12 @@ pub async fn run(pairs: Vec<RelayPair>, ready: Option<OwnedFd>) -> io::Result<()
         listeners.push((l, p.socket));
     }
     if let Some(fd) = ready {
-        let mut f = std::fs::File::from(fd);
-        f.write_all(b"ready\n")?;
+        saman::spawn_blocking("relay-ready", move || {
+            let mut f = std::fs::File::from(fd);
+            f.write_all(b"ready\n")
+        })
+        .await
+        .map_err(io::Error::other)??;
     }
     let mut set = tokio::task::JoinSet::new();
     for (l, socket) in listeners {
@@ -125,8 +135,13 @@ pub async fn run(pairs: Vec<RelayPair>, ready: Option<OwnedFd>) -> io::Result<()
 
 /// Resolves when the parent process changes (the sandbox's init went away).
 async fn parent_gone(initial: Option<rustix::process::Pid>) {
+    // the parent is another process's: no event reaches this helper when it changes, so its pid is read once a second
+    let mut watch = stund::Schedule::every(
+        "the sandbox's init went away: a parent change raises no event here",
+        Duration::from_secs(1),
+    );
     loop {
-        stund::sleep(Duration::from_secs(1)).await;
+        watch.next().await;
         if rustix::process::getppid() != initial {
             return;
         }
@@ -208,32 +223,32 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     } = match parse_args(args) {
         Ok(v) => v,
         Err(e) => {
-            crate::say(&format!("gleipnir relay: {e}"));
+            annall::err_line(&format!("gleipnir relay: {e}"));
             return 2;
         }
     };
     if let Err(e) = adopt_parent(parent) {
-        crate::say(&format!("gleipnir relay: {e}"));
+        annall::err_line(&format!("gleipnir relay: {e}"));
         return 1;
     }
     let initial = Some(parent);
     let pool = match saman::Executor::new(1) {
         Ok(pool) => pool,
         Err(e) => {
-            crate::say(&format!("gleipnir relay: runtime: {e}"));
+            annall::err_line(&format!("gleipnir relay: runtime: {e}"));
             return 1;
         }
     };
     pool.block_on(async {
         let Ok(mut term) = signal(SignalKind::terminate()) else {
-            crate::say("gleipnir relay: cannot watch SIGTERM");
+            annall::err_line("gleipnir relay: cannot watch SIGTERM");
             return 1;
         };
         tokio::select! {
             r = run(pairs, ready) => match r {
                 Ok(()) => 0,
                 Err(e) => {
-                    crate::say(&format!("gleipnir relay: {e}"));
+                    annall::err_line(&format!("gleipnir relay: {e}"));
                     1
                 }
             },
@@ -468,7 +483,7 @@ mod tests {
             let (bad_port, good_port) = (ports[0], ports[1]);
             let mut c = TcpStream::connect(("127.0.0.1", bad_port)).await.unwrap();
             let mut buf = Vec::new();
-            let n = tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut buf))
+            let n = stund::real::timeout(Duration::from_secs(5), c.read_to_end(&mut buf))
                 .await
                 .expect("closed, not hung");
             assert!(n.is_err() || n.unwrap() == 0);
@@ -627,11 +642,11 @@ mod tests {
             "{pair} --parent-pid {}",
             std::os::unix::process::parent_id()
         ));
-        assert_eq!(out.status.code(), Some(1), "{}", out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{}", out.stderr_text());
         // "it has gone" is `adopt_parent`'s refusal, which `main` returns before it binds anything. (No connect to the
         // port here: the child has exited, so nothing it bound could still listen, and another test of this process
         // may hold that free port: ci/ci-gate, 1 of 60 local runs.)
-        assert!(out.stderr.contains("it has gone"));
+        assert!(out.stderr_text().contains("it has gone"));
         let out = run(pair);
         assert_eq!(out.status.code(), Some(2), "no --parent-pid: usage");
         let parse = |a: &[&str]| parse_args(a.iter().map(OsString::from)).map(|a| a.pairs.len());

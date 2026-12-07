@@ -1,0 +1,352 @@
+//! Task 37, the generic proof: the runners on five projects that are not drgnx (`test/fixtures/projects/*`), through
+//! the CLI against a hub that has a runner for each fixture's image (the org hub, Task 23). They run only there
+//! (`#[ignore = "fleet"]`): the `fleet` test binary (`--features fleet`) with `--ignored --test-threads=1 --exact
+//! fleet_fixtures::…`, as the user whose hub it is, from the tree's root, with `DRGNX_FIXTURE_RATATOSKR` naming that
+//! hub's own `ratatoskr` and the hub's environment set. Each fixture's toolchain is an `image` artifact
+//! (`.drgnx/Containerfile`, FROM a pinned public image plus the tools its stages call): the runner builds it with
+//! `build-net`, which the user allows for each fixture's project (`fleet_fixture_projects_registered` registers them
+//! first), from a base the runner already has (it never pulls one). Each row copies a fixture to a git repository of its
+//! own and registers it as `fixture-NAME`.
+//!
+//! `FIXTURE_RED=1` reaches a job through its project file (a stage's `env`), so its row edits the copy's file.
+//! Not covered here: the reused-output-folder check (rust `target`, node `node_modules`, ...), which is the fake fleet's
+//! `fleet_sync::pool_rows` over a real folder.
+
+use std::path::{Path, PathBuf};
+
+/// The CLI the rows drive: `DRGNX_FIXTURE_RATATOSKR` when set (the org hub's own, so the rows run against its hub and
+/// runners), else the one this build made.
+fn ratatoskr() -> String {
+    std::env::var("DRGNX_FIXTURE_RATATOSKR")
+        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_ratatoskr").to_string())
+}
+
+/// Fixture NAME in the tree: where the build left the tree, else under the current folder. A binary built in a
+/// container (at `/work`) runs where that path isn't; the fleet's harness and the checks start in the tree's root.
+fn fixture(name: &str) -> PathBuf {
+    const IN_TREE: &str = "test/fixtures/projects";
+    let built = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join(IN_TREE);
+    let base = if built.is_dir() {
+        built
+    } else {
+        std::env::current_dir().unwrap().join(IN_TREE)
+    };
+    base.join(name)
+}
+
+fn run(dir: &Path, program: &str, args: &[&str]) -> (i32, String) {
+    let out = ratatoskr::proc::Command::new(program)
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("{program}: {e}"));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code().unwrap_or(-1), text)
+}
+
+/// Git ARGS in DIR, its commits dated and signed alike every run.
+fn git(dir: &Path, args: &[&str]) {
+    let mut all = vec![
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    all.extend_from_slice(args);
+    let date = "2026-01-01T00:00:00Z";
+    let out = ratatoskr::proc::Command::new("git")
+        .current_dir(dir)
+        .args(&all)
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .unwrap_or_else(|e| panic!("git: {e}"));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A copy of fixture NAME as a git repository in TMP, registered with the hub as `fixture-NAME` (a tree in no
+/// registered project never leaves this machine). Its root commit is an empty one, `fixture-NAME`, dated alike every
+/// run: the same in every copy whatever the fixture's files are now, so a later run's copy is that project, and its add
+/// is refused as that project already (`is project "fixture-NAME" (…) already`). The fixture's files are the second
+/// commit. A refusal for the name alone (a registration from an older root) fails here, naming it.
+fn repo(name: &str, tmp: &Path) -> PathBuf {
+    let wt = tmp.join(name);
+    let (rc, text) = run(
+        tmp,
+        "cp",
+        &["-r", fixture(name).to_str().unwrap(), wt.to_str().unwrap()],
+    );
+    assert_eq!(rc, 0, "{text}");
+    let project = format!("fixture-{name}");
+    git(&wt, &["init", "-q", "-b", "main"]);
+    git(&wt, &["commit", "-q", "--allow-empty", "-m", &project]);
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-q", "-m", "fixture"]);
+    let (rc, text) = run(
+        &wt,
+        &ratatoskr(),
+        &[
+            "jobs",
+            "project",
+            "add",
+            wt.to_str().unwrap(),
+            "--name",
+            &project,
+        ],
+    );
+    assert!(
+        rc == 0 || text.contains(&format!("is project \"{project}\" (")),
+        "{name}: jobs project add: {text}"
+    );
+    wt
+}
+
+/// `jobs check WT` with no words (the default pipeline): its exit status, its output and `summary.txt`.
+fn check(wt: &Path, tag: &str) -> (i32, String, String) {
+    let out = wt.join(".claude/tmp/check").join(tag);
+    let (rc, text) = run(
+        wt,
+        &ratatoskr(),
+        &[
+            "jobs",
+            "check",
+            wt.to_str().unwrap(),
+            &format!("tag={tag}"),
+            "--role",
+            "gate",
+            "--wait",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    let summary = eitri::fs::read_to_string(out.join("summary.txt")).unwrap_or_default();
+    (rc, text, summary)
+}
+
+/// `jobs green WT --role gate`: its exit status and output (the gate units, which the check above passed or not).
+fn green_gate(wt: &Path) -> (i32, String) {
+    run(
+        wt,
+        &ratatoskr(),
+        &["jobs", "green", wt.to_str().unwrap(), "--role", "gate"],
+    )
+}
+
+/// `jobs check WT --json` (no words): each stage of the check it started, with the job that answers it. A stage whose
+/// tree has a pass is answered by that pass's job, so a check whose every job is an earlier check's runs nothing.
+fn started(wt: &Path, tag: &str) -> Vec<(String, String)> {
+    let (rc, text) = run(
+        wt,
+        &ratatoskr(),
+        &[
+            "jobs",
+            "check",
+            wt.to_str().unwrap(),
+            &format!("tag={tag}"),
+            "--role",
+            "gate",
+            "--json",
+        ],
+    );
+    assert_eq!(rc, 0, "{text}");
+    let line = text
+        .lines()
+        .find(|l| l.starts_with('{'))
+        .unwrap_or_else(|| panic!("no answer: {text}"));
+    let v: serde_json::Value = serde_json::from_str(line).unwrap();
+    v["stages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no stages: {line}"))
+        .iter()
+        .map(|s| {
+            (
+                s["stage"].as_str().unwrap_or_default().to_string(),
+                s["job"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// A one-line change to FILE of the fixture, as a comment (`prefix` the language's).
+fn touch(wt: &Path, file: &str, prefix: &str) {
+    let p = wt.join(file);
+    let mut s = eitri::fs::read_to_string(&p).unwrap();
+    s.push_str(&format!("\n{prefix} changed\n"));
+    eitri::fs::write(&p, s).unwrap();
+    git(wt, &["commit", "-q", "-am", "edit"]);
+}
+
+/// Every file under DIR.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// FILE of the copy WT with FROM replaced by TO (FROM must be there), committed.
+fn edit(wt: &Path, file: &str, from: &str, to: &str) {
+    let p = wt.join(file);
+    let s = eitri::fs::read_to_string(&p).unwrap();
+    assert!(s.contains(from), "{file} has {from:?}");
+    eitri::fs::write(&p, s.replacen(from, to, 1)).unwrap();
+    git(wt, &["commit", "-q", "-am", "edit"]);
+}
+
+/// One fixture end to end: the default pipeline passes every stage; a second check of the same tree runs nothing;
+/// `jobs green` is 0 after the check and 1 after an edit, naming what is missing.
+fn end_to_end(name: &str, edit: (&str, &str)) {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = repo(name, tmp.path());
+    // the check's jobs, then the check followed to its end (it joins them)
+    let first = started(&wt, "fx0");
+    let (rc, text, summary) = check(&wt, "fx1");
+    assert_eq!(rc, 0, "{name}: {text}\n{summary}");
+    assert!(
+        summary.lines().count() > 0 && summary.lines().all(|l| l.ends_with("rc=0")),
+        "{name}: every stage ends rc=0:\n{summary}"
+    );
+    // the second check runs nothing: every stage is answered by the first check's job
+    assert!(!first.is_empty(), "{name}: the check has stages");
+    assert_eq!(
+        started(&wt, "fx2"),
+        first,
+        "{name}: the second check's stages are the first's jobs"
+    );
+    let (rc, text) = green_gate(&wt);
+    assert_eq!(rc, 0, "{name}: green after the check: {text}");
+    touch(&wt, edit.0, edit.1);
+    let (rc, text) = green_gate(&wt);
+    assert_eq!(rc, 1, "{name}: green after an edit: {text}");
+    assert!(text.contains("MISSING"), "{name}: {text}");
+}
+
+/// The five fixtures registered, and nothing run: each one's toolchain is an `image` artifact the runner builds with
+/// `build-net`, which the user allows per project id (`runner feature NAME build-net on --project ID`, USER-STEPS step
+/// 9). `ratatoskr jobs project list` then shows their ids (`ID  fixture-NAME  (no origin)`).
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_projects_registered() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["rust", "node", "go", "python", "cmake"] {
+        repo(name, tmp.path());
+    }
+    let (rc, text) = run(tmp.path(), &ratatoskr(), &["jobs", "project", "list"]);
+    assert_eq!(rc, 0, "jobs project list: {text}");
+    for name in ["rust", "node", "go", "python", "cmake"] {
+        assert!(
+            text.contains(&format!("  fixture-{name}  ")),
+            "fixture-{name} is registered:\n{text}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_project_end_to_end_rust() {
+    end_to_end("rust", ("crates/a/src/lib.rs", "//"));
+}
+
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_project_end_to_end_node() {
+    end_to_end("node", ("packages/util/index.js", "//"));
+}
+
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_project_end_to_end_go() {
+    end_to_end("go", ("util/util.go", "//"));
+}
+
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_project_end_to_end_python() {
+    end_to_end("python", ("fixture/__init__.py", "#"));
+}
+
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_project_end_to_end_cmake() {
+    end_to_end("cmake", ("src/one.c", "//"));
+}
+
+/// Task 37: `FIXTURE_RED=1` in the test stage's `env` makes the fixture's own red test fail: the check exits 1 with
+/// the test stage not `rc=0` while the build passes, and `jobs green` says the tree is not green.
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_red_on_request_fails_the_test_stage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = repo("go", tmp.path());
+    edit(
+        &wt,
+        ".drgnx/jobs.toml",
+        "split = \"units\"",
+        "split = \"units\"\nenv = { FIXTURE_RED = \"1\" }",
+    );
+    let (rc, text, summary) = check(&wt, "fxred");
+    assert_eq!(rc, 1, "{text}\n{summary}");
+    let line = |stage: &str| {
+        summary
+            .lines()
+            .find(|l| l.starts_with(stage))
+            .unwrap_or_else(|| panic!("no {stage} line:\n{summary}"))
+            .to_string()
+    };
+    assert!(line("build").ends_with("rc=0"), "{summary}");
+    assert!(!line("test").ends_with("rc=0"), "{summary}");
+    let (rc, text) = green_gate(&wt);
+    assert_eq!(rc, 1, "{text}");
+}
+
+/// Task 31: the core's toolcheck fails a stage whose image lacks a tool the project file names: the go fixture on its
+/// public image alone (no `gotestsum`), the file's `tools` naming it, fails before its command runs and says which.
+#[test]
+#[ignore = "fleet"]
+fn a_missing_tool_fails_toolcheck() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = repo("go", tmp.path());
+    edit(
+        &wt,
+        ".drgnx/Containerfile",
+        "RUN GOBIN=/usr/local/bin go install gotest.tools/gotestsum@v1.13.0 && go clean -modcache -cache",
+        "",
+    );
+    edit(
+        &wt,
+        ".drgnx/jobs.toml",
+        "default-pipeline = \"all\"",
+        "default-pipeline = \"all\"\ntools = [\"gotestsum\"]",
+    );
+    let (rc, text, summary) = check(&wt, "fxtools");
+    assert_ne!(rc, 0, "{text}\n{summary}");
+    // the job's own log, wherever the check put it under its folder
+    let mut all = format!("{text}\n{summary}");
+    let out = wt.join(".claude/tmp/check/fxtools");
+    for e in walk(&out) {
+        all.push_str(&eitri::fs::read_to_string(&e).unwrap_or_default());
+    }
+    assert!(
+        all.contains("toolcheck: the image has no gotestsum"),
+        "the missing tool is named:\n{all}"
+    );
+}

@@ -177,15 +177,15 @@ pub fn write_private(file: &Path, text: &str) -> io::Result<()> {
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
-    crate::soft::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     let written = (|| {
         let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
-        crate::fsio::rename(&tmp, file)
+        eitri::fs::rename(&tmp, file)
     })();
     if written.is_err() {
-        crate::soft::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     }
     written
 }
@@ -254,6 +254,107 @@ pub fn launchd_start(
     } else {
         Err(villa::Error::invalid(format!("launchctl {verb} failed")))
     }
+}
+
+/// `systemd-run` and `systemctl`, as far as `ensure` needs them.
+pub trait Systemd {
+    /// `systemd-run ARGS`: `Ok(Ok(()))` when it started the unit, `Ok(Err(stderr))` when it refused.
+    fn run(&self, args: &[OsString]) -> villa::Result<Result<(), String>>;
+    /// UNIT's `ActiveState` (`active`, `activating`, `deactivating`, `inactive`, `failed`; empty when not known).
+    fn state(&self, unit: &str) -> String;
+}
+
+/// The real programs: `systemd-run`, and `systemctl` beside it when it is there.
+pub struct RealSystemd {
+    pub run: PathBuf,
+    pub ctl: Option<PathBuf>,
+}
+
+impl Systemd for RealSystemd {
+    fn run(&self, args: &[OsString]) -> villa::Result<Result<(), String>> {
+        let out = crate::proc::Command::new(&self.run)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| villa::Error::invalid(format!("systemd-run: {e}")))?;
+        if out.status.success() {
+            Ok(Ok(()))
+        } else {
+            Ok(Err(String::from_utf8_lossy(&out.stderr).into_owned()))
+        }
+    }
+
+    fn state(&self, unit: &str) -> String {
+        let Some(ctl) = &self.ctl else {
+            return String::new();
+        };
+        crate::proc::Command::new(ctl)
+            .args(["--user", "show", "-p", "ActiveState", "--value", unit])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// Start UNIT with ARGS through SD: Ok once a unit runs that will answer.  A unit that exists is a racing `ensure`'s
+/// only when its hub ANSWERS (both then ping).  Any other unit that exists is the last hub's, still ending: `stop`
+/// answers when that hub has let go of its lock, before its process and unit are gone, and the unit reads `active`
+/// until then.  It is waited for, calling PAUSE between looks, and `systemd-run` runs again, until DEADLINE.  A unit
+/// that stays says so: what `systemd-run` answered and the unit's state.
+pub fn systemd_start(
+    sd: &dyn Systemd,
+    unit: &str,
+    args: &[OsString],
+    deadline: stund::real::Instant,
+    mut pause: impl FnMut(),
+    mut answers: impl FnMut() -> bool,
+) -> villa::Result<()> {
+    loop {
+        let said = match sd.run(args)? {
+            Ok(()) => return Ok(()),
+            Err(said) => said,
+        };
+        if !(said.contains("already exists") || said.contains("already loaded")) {
+            return Err(villa::Error::invalid(format!(
+                "systemd-run failed: {}",
+                said.trim()
+            )));
+        }
+        if answers() {
+            return Ok(());
+        }
+        let state = sd.state(unit);
+        if crate::clock::real_now() >= deadline {
+            return Err(villa::Error::invalid(format!(
+                "the unit {unit} of the last hub is still there ({}) and no hub answers; systemd-run said: {}",
+                if state.is_empty() {
+                    "state unknown"
+                } else {
+                    state.as_str()
+                },
+                said.trim()
+            )));
+        }
+        pause();
+    }
+}
+
+/// Wait until DEADLINE for process PID to have exited, calling PAUSE between looks: true once it has.
+pub fn wait_exit(
+    procs: &impl Procs,
+    pid: u32,
+    deadline: stund::real::Instant,
+    mut pause: impl FnMut(),
+) -> bool {
+    while procs.alive(pid) {
+        if crate::clock::real_now() >= deadline {
+            return false;
+        }
+        pause();
+    }
+    true
 }
 
 /// PATH when it is a file owned by root that no one else can write, in a directory the same holds for.
@@ -338,30 +439,31 @@ fn quiet() -> draugr::Opts {
     }
 }
 
-/// What `ensure` runs once nothing answers.  Err is the reason it could not start one.
-fn start(env: &Env, socket: &Path, exe: &Path) -> villa::Result<Option<std::process::Child>> {
+/// What `ensure` runs once nothing answers, until DEADLINE.  Err is the reason it could not start one.
+fn start(
+    env: &Env,
+    socket: &Path,
+    exe: &Path,
+    deadline: stund::real::Instant,
+) -> villa::Result<Option<std::process::Child>> {
     let h = hash(socket);
     match choose(env) {
         Mode::Systemd(prog) => {
-            let args = systemd_args(&unit_name(&h), exe, &present(env));
-            let out = crate::proc::Command::new(prog)
-                .args(args)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|e| villa::Error::invalid(format!("systemd-run: {e}")))?;
-            let said = String::from_utf8_lossy(&out.stderr);
-            // a racing `ensure` already made the unit: both then ping
-            if out.status.success()
-                || said.contains("already exists")
-                || said.contains("already loaded")
-            {
-                Ok(None)
-            } else {
-                Err(villa::Error::invalid(format!(
-                    "systemd-run failed: {}",
-                    said.trim()
-                )))
-            }
+            let unit = unit_name(&h);
+            let args = systemd_args(&unit, exe, &present(env));
+            let sd = RealSystemd {
+                run: prog,
+                ctl: program(&["/usr/bin/systemctl", "/bin/systemctl"]),
+            };
+            systemd_start(
+                &sd,
+                &unit,
+                &args,
+                deadline,
+                || stund::real::sleep_blocking(Duration::from_millis(50)),
+                || client::ping(socket, Duration::from_secs(1)).is_some(),
+            )?;
+            Ok(None)
         }
         Mode::Launchd(prog) => {
             let state = paths::state_dir(env).join("hub");
@@ -372,14 +474,13 @@ fn start(env: &Env, socket: &Path, exe: &Path) -> villa::Result<Option<std::proc
                 .filter_map(|n| env.vars.get(n).map(|v| (n.to_string(), v.clone())))
                 .collect();
             let text = launchd_plist(&label(&h), exe, &vars, &state.join("launchd.log"));
-            let changed =
-                crate::fsio::read_to_string(&plist).ok().as_deref() != Some(text.as_str());
+            let changed = eitri::fs::read_to_string(&plist).ok().as_deref() != Some(text.as_str());
             write_private(&plist, &text)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", plist.display())))?;
             match launchd_start(&RealLaunchctl(prog), env.uid, &label(&h), &plist, changed)? {
                 Launched::Started => Ok(None),
                 Launched::NoDomain => {
-                    crate::soft::err_line(&format!(
+                    annall::err_line(&format!(
                         "ratatoskr ensure: no gui/{} launchd domain (an SSH session?): the hub detaches itself and is not restarted on a crash",
                         env.uid
                     ));
@@ -391,7 +492,7 @@ fn start(env: &Env, socket: &Path, exe: &Path) -> villa::Result<Option<std::proc
         }
         Mode::SelfDetach(why) => {
             if let Some(why) = why {
-                crate::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "ratatoskr ensure: {why}: the hub detaches itself and is not restarted on a crash"
                 ));
             }
@@ -424,6 +525,13 @@ fn log_reason(env: &Env) -> Option<(String, PathBuf)> {
     reason.map(|r| (r, file))
 }
 
+/// The path a supervisor starts the hub at: a hub of the install runs at its stable path (`bin/ratatoskr`, through
+/// `current`), so a supervisor that restarts it after a swap of `current` starts the new build, not the folder of the old
+/// one. EXE is the running binary as resolved; any other binary (a development build) keeps its own path.
+pub fn unit_exe(env: &Env, exe: &Path) -> PathBuf {
+    crate::idle::watch_target(exe, &paths::data_dir(env))
+}
+
 /// `ensure`: the exit code (0 running, 1 not started, 3 a Lisp hub serves).
 pub fn ensure(env: &Env, timeout: Duration) -> i32 {
     ensure_say(env, timeout, true)
@@ -438,13 +546,13 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
     let socket = paths::socket_path(env);
     // a socket directory that is not this user's private one: nothing there is trusted, and no hub could start there
     if let Some(why) = client::refused(&socket) {
-        crate::soft::err_line(&format!("ratatoskr ensure: {why}"));
+        annall::err_line(&format!("ratatoskr ensure: {why}"));
         return 1;
     }
     // a Lisp hub from before Ratatoskr serves here, answering a ping or not: said as `serve` says it (review M1)
     let lock_path = paths::lock_path(&socket);
     if let Some((pid, lock::LispLock::Respect)) = lock::lisp_dir(&lock_path, &lock::System) {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "ratatoskr ensure: {} (pid {})",
             lock::LISP_HUB_SERVES,
             pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
@@ -453,7 +561,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
     }
     if client::ping(&socket, Duration::from_secs(1)).is_some() {
         if say {
-            crate::soft::out_line(&(socket.display()).to_string());
+            annall::out_line(&(socket.display()).to_string());
         }
         return 0;
     }
@@ -461,7 +569,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
     // a hub that has stopped serving still writes its store's queue under the lock: no second hub starts on that store
     // until it has ended (a killed one releases the lock at once)
     if let Some(pid) = ending(&lock_path, deadline) {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "ratatoskr ensure: a hub is ending here (pid {}): it still writes its store; try again once it has ended",
             pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
         ));
@@ -470,14 +578,15 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
     let exe = match crate::idle::resolve_exe() {
         Ok(e) => e,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr ensure: cannot find its own path: {e}"));
+            annall::err_line(&format!("ratatoskr ensure: cannot find its own path: {e}"));
             return 1;
         }
     };
-    let mut child = match start(env, &socket, exe) {
+    let exe = unit_exe(env, exe);
+    let mut child = match start(env, &socket, &exe, deadline) {
         Ok(c) => c,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr ensure: cannot start a hub: {e}"));
+            annall::err_line(&format!("ratatoskr ensure: cannot start a hub: {e}"));
             return 1;
         }
     };
@@ -485,7 +594,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
     loop {
         if client::ping(&socket, Duration::from_secs(1)).is_some() {
             if say {
-                crate::soft::out_line(&(socket.display()).to_string());
+                annall::out_line(&(socket.display()).to_string());
             }
             return 0;
         }
@@ -513,7 +622,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
             paths::state_dir(env).display()
         ),
     };
-    crate::soft::err_line(&format!(
+    annall::err_line(&format!(
         "ratatoskr ensure: the hub did not answer within {} s: {why}",
         timeout.as_secs()
     ));
@@ -539,8 +648,11 @@ fn wait_stopped(path: &Path, within: Duration) -> bool {
 }
 
 /// Wait until DEADLINE for a hub that marked the lock at PATH stopping to end.  Its pid (when the file names one) if it
-/// is still ending then; None when no hub is ending, or it ended.
-fn ending(path: &Path, deadline: std::time::Instant) -> Option<Option<u32>> {
+/// is still ending then; None when no hub is ending, or it ended.  It has ended when its process is gone, not when it
+/// let go of the lock: the lock goes first ([`lock::Lock`]'s drop), and a start in between met its unit still there.
+fn ending(path: &Path, deadline: stund::real::Instant) -> Option<Option<u32>> {
+    let pause = || stund::real::sleep_blocking(Duration::from_millis(50));
+    let mut seen = None;
     loop {
         match lock::holder(path, &lock::System) {
             Ok(Holder::Ratatoskr {
@@ -548,10 +660,19 @@ fn ending(path: &Path, deadline: std::time::Instant) -> Option<Option<u32>> {
                 stopping: true,
                 ..
             }) if crate::clock::real_now() >= deadline => return Some(pid),
-            Ok(Holder::Ratatoskr { stopping: true, .. }) => {}
-            _ => return None,
+            Ok(Holder::Ratatoskr {
+                pid,
+                stopping: true,
+                ..
+            }) => seen = pid.or(seen),
+            _ => {
+                return match seen {
+                    Some(pid) if !wait_exit(&lock::System, pid, deadline, pause) => Some(Some(pid)),
+                    _ => None,
+                };
+            }
         }
-        stund::real::sleep_blocking(Duration::from_millis(50));
+        pause();
     }
 }
 
@@ -589,11 +710,11 @@ pub fn stop(env: &Env, timeout: Duration) -> i32 {
     match lock::holder(&lock_path, &lock::System) {
         // a refused directory says why itself
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            crate::soft::err_line(&format!("ratatoskr stop: {e}"));
+            annall::err_line(&format!("ratatoskr stop: {e}"));
             1
         }
         Err(e) => {
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr stop: cannot look at {}: {e}",
                 lock_path.display()
             ));
@@ -601,7 +722,7 @@ pub fn stop(env: &Env, timeout: Duration) -> i32 {
         }
         // nothing holds it: no signal at all, whatever pid a stale file names
         Ok(Holder::Nobody) => {
-            crate::soft::out_line("not running");
+            annall::out_line("not running");
             0
         }
         Ok(Holder::Lisp { pid }) => stop_lisp(&socket, &lock_path, pid, timeout),
@@ -625,12 +746,12 @@ fn stop_ratatoskr(
     let asked = Client::user_at(socket, Duration::from_secs(5))
         .and_then(|mut c| c.call("shutdown", json!({}), Duration::from_secs(5)));
     if let Err(e) = asked {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "ratatoskr stop: the hub did not take a shutdown ({e})"
         ));
     }
     if wait_stopped(lock_path, timeout) {
-        crate::soft::out_line(&format!("stopped Ratatoskr{}", named(pid)));
+        annall::out_line(&format!("stopped Ratatoskr{}", named(pid)));
         return 0;
     }
     // the target is the process listening on the socket, never what the lock's text or a command line names
@@ -644,10 +765,10 @@ fn stop_ratatoskr(
     match signalled {
         Ok(p) => {
             if wait_stopped(lock_path, timeout) {
-                crate::soft::out_line(&format!("stopped Ratatoskr (pid {p}, by SIGTERM)"));
+                annall::out_line(&format!("stopped Ratatoskr (pid {p}, by SIGTERM)"));
                 0
             } else {
-                crate::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "ratatoskr stop: pid {p} did not stop within {} s",
                     timeout.as_secs()
                 ));
@@ -655,7 +776,7 @@ fn stop_ratatoskr(
             }
         }
         Err(why) => {
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr stop: the hub did not stop and {why}; signal it yourself{}",
                 pid.map_or_else(String::new, |p| format!(": pid {p}"))
             ));
@@ -668,7 +789,7 @@ fn stop_lisp(socket: &Path, lock_dir: &Path, pid: Option<u32>, timeout: Duration
     // a Lisp hub serves a v0 `shutdown` without a hello
     client::v0_call(socket, "shutdown");
     if wait_gone(lock_dir, timeout) {
-        crate::soft::out_line(&format!("stopped the Lisp hub{}", named(pid)));
+        annall::out_line(&format!("stopped the Lisp hub{}", named(pid)));
         return 0;
     }
     // it stays: SIGTERM only a live process whose command line names the hub
@@ -679,10 +800,10 @@ fn stop_lisp(socket: &Path, lock_dir: &Path, pid: Option<u32>, timeout: Duration
         Some(p) if lock::alive(p) && lock::System.is_lisp_hub(p) => {
             term(p);
             if wait_gone(lock_dir, timeout) {
-                crate::soft::out_line(&format!("stopped the Lisp hub (pid {p}, by SIGTERM)"));
+                annall::out_line(&format!("stopped the Lisp hub (pid {p}, by SIGTERM)"));
                 0
             } else {
-                crate::soft::err_line(&format!(
+                annall::err_line(&format!(
                     "ratatoskr stop: the Lisp hub (pid {p}) did not stop within {} s",
                     timeout.as_secs()
                 ));
@@ -695,14 +816,14 @@ fn stop_lisp(socket: &Path, lock_dir: &Path, pid: Option<u32>, timeout: Duration
             } else {
                 "is gone"
             };
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr stop: the lock names pid {p}, which {what}: remove {}",
                 lock_dir.display()
             ));
             1
         }
         None => {
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr stop: the lock names no process: remove {}",
                 lock_dir.display()
             ));
@@ -874,7 +995,7 @@ mod tests {
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let got = crate::fsio::read_to_string(&file).unwrap();
+        let got = eitri::fs::read_to_string(&file).unwrap();
         assert!(
             got.contains(&format!("<key>Label</key><string>{label}</string>")),
             "{got}"
@@ -987,6 +1108,179 @@ mod tests {
             Ok(Launched::NoDomain)
         );
         assert!(stub.calls.borrow().iter().all(|c| c[0] == "print"));
+    }
+
+    /// A `systemd` whose `systemd-run` answers SAID in turn (then starts) and whose unit is in STATE.
+    struct FakeSystemd {
+        said: RefCell<Vec<&'static str>>,
+        state: &'static str,
+        runs: RefCell<usize>,
+    }
+
+    impl Systemd for FakeSystemd {
+        fn run(&self, _args: &[OsString]) -> villa::Result<Result<(), String>> {
+            *self.runs.borrow_mut() += 1;
+            let mut said = self.said.borrow_mut();
+            if said.is_empty() {
+                Ok(Ok(()))
+            } else {
+                Ok(Err(said.remove(0).to_string()))
+            }
+        }
+
+        fn state(&self, _unit: &str) -> String {
+            self.state.to_string()
+        }
+    }
+
+    const EXISTS: &str =
+        "Failed to start transient service unit: Unit ratatoskr-0a1b2c3d.service already exists.";
+
+    fn later() -> stund::real::Instant {
+        stund::real::instant() + Duration::from_secs(3600)
+    }
+
+    /// `ensure` right after `stop`: the stopped hub's unit is still ending when `systemd-run` runs, so it says the unit
+    /// exists. That is not a racing `ensure`: the start waits for the unit to go and runs again (it started nothing, and
+    /// a second `ensure` was needed).
+    #[test]
+    fn an_ending_unit_is_waited_for_and_started_again() {
+        for state in ["deactivating", "inactive", "failed", ""] {
+            let sd = FakeSystemd {
+                said: RefCell::new(vec![EXISTS]),
+                state,
+                runs: RefCell::new(0),
+            };
+            let mut pauses = 0;
+            let r = systemd_start(
+                &sd,
+                "ratatoskr-0a1b2c3d",
+                &[],
+                later(),
+                || pauses += 1,
+                || false,
+            );
+            assert_eq!(r, Ok(()), "{state}");
+            assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
+            assert!(pauses >= 1, "{state}");
+        }
+        // past the deadline it says so, never a start it did not make
+        let sd = FakeSystemd {
+            said: RefCell::new(vec![EXISTS, EXISTS, EXISTS]),
+            state: "deactivating",
+            runs: RefCell::new(0),
+        };
+        let r = systemd_start(
+            &sd,
+            "ratatoskr-0a1b2c3d",
+            &[],
+            stund::real::instant(),
+            || {},
+            || false,
+        );
+        assert!(
+            r.as_ref().is_err_and(|e| e.to_string().contains("still")),
+            "{r:?}"
+        );
+    }
+
+    /// A unit that runs when `systemd-run` says it exists and whose hub answers is a racing `ensure`'s: it is not
+    /// started twice.
+    #[test]
+    fn an_answering_unit_is_a_racing_ensures() {
+        for state in ["active", "activating", "reloading"] {
+            let sd = FakeSystemd {
+                said: RefCell::new(vec![EXISTS]),
+                state,
+                runs: RefCell::new(0),
+            };
+            assert_eq!(
+                systemd_start(&sd, "ratatoskr-0a1b2c3d", &[], later(), || {}, || true),
+                Ok(())
+            );
+            assert_eq!(*sd.runs.borrow(), 1, "{state}");
+        }
+    }
+
+    /// `ensure` right after `stop`: the old hub let go of its lock but its process still ends, so its unit reads
+    /// `active` and no hub answers. That is not a start: the unit is waited for, then `systemd-run` runs again.
+    #[test]
+    fn an_active_unit_without_an_answering_hub_is_started_again() {
+        for state in ["active", "activating", "reloading"] {
+            let sd = FakeSystemd {
+                said: RefCell::new(vec![EXISTS]),
+                state,
+                runs: RefCell::new(0),
+            };
+            let mut pauses = 0;
+            let r = systemd_start(
+                &sd,
+                "ratatoskr-0a1b2c3d",
+                &[],
+                later(),
+                || pauses += 1,
+                || false,
+            );
+            assert_eq!(r, Ok(()), "{state}");
+            assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
+            assert!(pauses >= 1, "{state}");
+        }
+    }
+
+    /// A unit that stays and never answers ends the wait at the deadline with an error that names what `systemd-run`
+    /// said and the unit's state.
+    #[test]
+    fn a_unit_that_never_answers_is_named_at_the_deadline() {
+        let sd = FakeSystemd {
+            said: RefCell::new(vec![EXISTS, EXISTS]),
+            state: "active",
+            runs: RefCell::new(0),
+        };
+        let r = systemd_start(
+            &sd,
+            "ratatoskr-0a1b2c3d",
+            &[],
+            stund::real::instant(),
+            || {},
+            || false,
+        );
+        let text = r
+            .as_ref()
+            .map_or_else(|e| e.to_string(), |()| String::new());
+        assert!(
+            text.contains("already exists") && text.contains("active"),
+            "{r:?}"
+        );
+    }
+
+    /// Processes that stay alive for N looks.
+    struct Dies(RefCell<u32>);
+
+    impl Procs for Dies {
+        fn alive(&self, _pid: u32) -> bool {
+            let mut n = self.0.borrow_mut();
+            *n = n.saturating_sub(1);
+            *n > 0
+        }
+
+        fn is_lisp_hub(&self, _pid: u32) -> bool {
+            false
+        }
+    }
+
+    /// The stopped hub released its lock before its process ended (its unit still runs it): `ensure` waits for the
+    /// process, and says when it is still there at the deadline.
+    #[test]
+    fn ensure_waits_for_the_stopped_hubs_process() {
+        let mut pauses = 0;
+        assert!(wait_exit(&Dies(RefCell::new(3)), 7, later(), || pauses += 1));
+        assert_eq!(pauses, 2, "it looked until the process was gone");
+        assert!(!wait_exit(
+            &Dies(RefCell::new(u32::MAX)),
+            7,
+            stund::real::instant(),
+            || {}
+        ));
     }
 
     #[test]

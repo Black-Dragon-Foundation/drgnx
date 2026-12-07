@@ -1,6 +1,12 @@
 use super::*;
+use crate::matrix_gate::{ActionCtx, MatrixGate};
+use norn::matrix::{Action, Role, Who};
 use norn::store::CoordDb;
 use norn::write::jobs::{NewJob, NewTask, job_create};
+use runstav::methods::plans::BriefPart;
+use serde_json::json;
+use urdr::graph::entity::{self, EntityNew, Origin};
+use urdr::graph::link;
 use urdr::graph::{Class, TxMeta};
 
 fn meta(c: Class) -> TxMeta {
@@ -13,9 +19,9 @@ async fn setup() -> (tempfile::TempDir, CoordDb, String) {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
-    crate::fsio::write(repo.join("AGENTS.md"), "# Rules\n\nbe kind\n").unwrap();
+    eitri::fs::write(repo.join("AGENTS.md"), "# Rules\n\nbe kind\n").unwrap();
     let plan = dir.path().join("plan.md");
-    crate::fsio::write(&plan, PLAN).unwrap();
+    eitri::fs::write(&plan, PLAN).unwrap();
     let db = CoordDb::spawn(dir.path().join("work.db"));
     let (p, r) = (
         plan.to_string_lossy().into_owned(),

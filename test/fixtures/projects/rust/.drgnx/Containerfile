@@ -1,0 +1,9 @@
+# The fixture's toolchain, an `image` artifact (jobs.toml): the pinned public Rust image and what the stages and the
+# cargo preset call that it lacks (jq for the preset's unit listing, sccache, cargo-nextest, clippy). Built by the runner
+# with `build-net` once per change of this file; every tool's version is pinned.
+FROM docker.io/library/rust:1.95@sha256:443dd9a3260cf23c22fc05051dd5661dd7b4028d3d25dbaffab6563b63c3539c
+RUN apt-get update && apt-get install -y --no-install-recommends 'jq=1.7.1*' && rm -rf /var/lib/apt/lists/*
+RUN rustup component add clippy
+RUN cargo install --locked --root /usr/local cargo-nextest@0.9.152 \
+ && cargo install --locked --root /usr/local --no-default-features sccache@0.20.1 \
+ && rm -rf /usr/local/cargo/registry /usr/local/cargo/git

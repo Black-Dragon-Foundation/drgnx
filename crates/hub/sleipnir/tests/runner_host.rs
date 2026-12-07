@@ -41,10 +41,13 @@ fn exists(p: &Path) -> Option<()> {
 }
 
 fn boot_id() -> String {
-    sleipnir::fsio::read_to_string("/proc/sys/kernel/random/boot_id")
-        .unwrap()
-        .trim()
-        .to_string()
+    eitri::read_string(
+        std::path::Path::new("/proc/sys/kernel/random/boot_id"),
+        eitri::SMALL_FILE,
+    )
+    .unwrap()
+    .trim()
+    .to_string()
 }
 
 fn now_s() -> u64 {
@@ -69,7 +72,13 @@ fn child_admits() {
     let rs = Reservations::at(&dir.join("run"));
     let me = std::process::id();
     let start = reserve::start_time(me).unwrap();
-    let mark = |what: &str| sleipnir::fsio::write(dir.join(format!("{name}.{what}")), b"").unwrap();
+    let mark = |what: &str| {
+        eitri::replace_file(
+            std::path::Path::new(&dir.join(format!("{name}.{what}"))),
+            b"",
+        )
+        .unwrap()
+    };
     rs.with_admit_lock(|| {
         mark("inside");
         skuld::wait_until("the test's go", 60, || {
@@ -138,12 +147,12 @@ fn two_admissions_in_one_second_cannot_both_fit() {
         !f("sched-b.inside").exists(),
         "b was inside the lock while a held it"
     );
-    sleipnir::fsio::write(f("sched-a.go"), b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&f("sched-a.go")), b"").unwrap();
     skuld::wait_until("a decided", 60, || {
         exists(&f("sched-a.admitted")).or(exists(&f("sched-a.refused")))
     });
     skuld::wait_until("b inside the lock", 60, || exists(&f("sched-b.inside")));
-    sleipnir::fsio::write(f("sched-b.go"), b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&f("sched-b.go")), b"").unwrap();
     skuld::wait_until("b decided", 60, || {
         exists(&f("sched-b.admitted")).or(exists(&f("sched-b.refused")))
     });
@@ -164,7 +173,7 @@ fn two_admissions_in_one_second_cannot_both_fit() {
         .sum();
     assert!(held <= 3000, "{held} MiB admitted against 3000");
     for n in ["sched-a", "sched-b"] {
-        sleipnir::fsio::write(f(&format!("{n}.exit")), b"").unwrap();
+        eitri::replace_file(std::path::Path::new(&f(&format!("{n}.exit"))), b"").unwrap();
     }
     assert!(a.wait().unwrap().success() && b.wait().unwrap().success());
 }
@@ -221,7 +230,9 @@ fn a_dead_pids_reservation_is_ignored() {
 
 use sleipnir::linux::jobexec::JobExec;
 use sleipnir::linux::parse::Parser;
-use sleipnir::linux::podman::{self, Caps, ContainerImage, ContainerReq, RunnerArgs, RunnerMounts};
+use sleipnir::linux::podman::{
+    self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
+};
 use sleipnir::linux::probe::Probe;
 use sleipnir::linux::result::ResultJson;
 use sleipnir::linux::{slices, unit};
@@ -270,6 +281,18 @@ fn caps(memory: &str) -> Caps {
 
 /// `podman run …` for job ID in its slice, with CMD in the base image, through the shared argv builder.
 fn podman_run(id: &str, source: &Path, target: &Path, memory: &str, cmd: &[&str]) -> Vec<String> {
+    podman_run_tmp(id, source, target, memory, cmd, None)
+}
+
+/// [`podman_run`] with `/tmp` a host folder TMP (`tmp = "disk"`) instead of the memory tmpfs.
+fn podman_run_tmp(
+    id: &str,
+    source: &Path,
+    target: &Path,
+    memory: &str,
+    cmd: &[&str],
+    tmp: Option<&Path>,
+) -> Vec<String> {
     let req = ContainerReq {
         features: vec![],
         image: "base".into(),
@@ -281,15 +304,67 @@ fn podman_run(id: &str, source: &Path, target: &Path, memory: &str, cmd: &[&str]
         keys: None,
         runner: Some(RunnerMounts {
             writes_tree: false,
-            target: target.to_path_buf(),
+            overlay: None,
+            outputs: vec![OutputMount {
+                host: target.to_path_buf(),
+                inside: "/outputs/scratch".into(),
+            }],
             caches: vec![],
-            cargo_jobs: 0,
+            git_ro: None,
+            jobserver: None,
+            uses: vec![],
+            out: None,
+            env: vec![],
+        }),
+    };
+    let mut ra = RunnerArgs::runner(PREFIX, "hubtest", &slices::job_slice(ROOT, id).unwrap());
+    ra.tmp = tmp.map(Path::to_path_buf);
+    let mut a = vec!["podman".to_string()];
+    a.extend(
+        podman::argv(&req, &caps(memory), &ra)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap()),
+    );
+    a
+}
+
+/// [`podman_run`] with the source under the attempt's own writable layer LAYER.
+fn podman_run_layer(
+    id: &str,
+    source: &Path,
+    target: &Path,
+    cmd: &[&str],
+    layer: &sleipnir::linux::overlay::Overlay,
+) -> Vec<String> {
+    let req = ContainerReq {
+        features: vec![],
+        image: "base".into(),
+        argv: cmd.iter().map(|s| s.to_string()).collect(),
+        worktree: source.to_path_buf(),
+        subdir: PathBuf::new(),
+        job: id.into(),
+        net: false,
+        keys: None,
+        runner: Some(RunnerMounts {
+            writes_tree: false,
+            overlay: Some(layer.clone()),
+            outputs: vec![OutputMount {
+                host: target.to_path_buf(),
+                inside: "/outputs/scratch".into(),
+            }],
+            caches: vec![],
+            git_ro: None,
+            jobserver: None,
+            uses: vec![],
+            out: None,
+            env: vec![],
         }),
     };
     let ra = RunnerArgs::runner(PREFIX, "hubtest", &slices::job_slice(ROOT, id).unwrap());
     let mut a = vec!["podman".to_string()];
     a.extend(
-        podman::argv(&req, &caps(memory), &ra)
+        podman::argv(&req, &caps("256M"), &ra)
             .unwrap()
             .into_iter()
             .map(|s| s.into_string().unwrap()),
@@ -350,7 +425,11 @@ fn running_pid(name: &str) -> u32 {
 }
 
 fn proc_file(pid: u32, f: &str) -> String {
-    sleipnir::fsio::read_to_string(format!("/proc/{pid}/{f}")).unwrap_or_default()
+    eitri::read_string(
+        std::path::Path::new(&format!("/proc/{pid}/{f}")),
+        eitri::SMALL_FILE,
+    )
+    .unwrap_or_default()
 }
 
 fn cgroup_of(pid: u32) -> String {
@@ -436,6 +515,8 @@ fn spec(id: &str, j: &JobDir, argv: Vec<String>) -> JobExec {
         cwd: None,
         log: j.dir.join(format!("{id}.1.log")),
         state_logs: vec![],
+        overlay: None,
+        report: None,
         keyed: false,
         parser: Parser::Exit,
         expect: forseti::Expect::default(),
@@ -447,6 +528,7 @@ fn spec(id: &str, j: &JobDir, argv: Vec<String>) -> JobExec {
         timeout_s: 300,
         stall_s: None,
         silent_s: None,
+        unit_from_argv: None,
         helper: None,
     }
 }
@@ -488,9 +570,12 @@ fn slice_tree_takes_the_container() {
     let p = probe();
     let root_dir = p.slice_dir(&format!("{ROOT}.slice"));
     assert_eq!(
-        sleipnir::fsio::read_to_string(root_dir.join("cpu.weight"))
-            .unwrap()
-            .trim(),
+        eitri::read_string(
+            std::path::Path::new(&root_dir.join("cpu.weight")),
+            eitri::SMALL_FILE
+        )
+        .unwrap()
+        .trim(),
         "20"
     );
     slices::set(&format!("{ROOT}.slice"), &[("MemoryMax", "1G".into())]).unwrap();
@@ -511,9 +596,12 @@ fn slice_tree_takes_the_container() {
     );
     // 3. the root's cap
     assert_eq!(
-        sleipnir::fsio::read_to_string(root_dir.join("memory.max"))
-            .unwrap()
-            .trim(),
+        eitri::read_string(
+            std::path::Path::new(&root_dir.join("memory.max")),
+            eitri::SMALL_FILE
+        )
+        .unwrap()
+        .trim(),
         "1073741824"
     );
     // 4. OOM scores: the container 1000; the podman client and conmon in the unit, at 900
@@ -594,9 +682,12 @@ fn the_island_moves_running_work_and_back() {
     );
     let timing = p.slice_dir(&slices::timing_slice(ROOT, &island).unwrap());
     assert_eq!(
-        sleipnir::fsio::read_to_string(timing.join("cpuset.cpus.effective"))
-            .unwrap()
-            .trim(),
+        eitri::read_string(
+            std::path::Path::new(&timing.join("cpuset.cpus.effective")),
+            eitri::SMALL_FILE
+        )
+        .unwrap()
+        .trim(),
         island
     );
     slices::island_on(&p.manager, ROOT, None, by_systemd, &said).unwrap();
@@ -734,11 +825,11 @@ fn a_job_runs_in_its_own_slice_with_its_containers() {
         cgroup_of(pid)
     );
     assert_eq!(proc_file(pid, "oom_score_adj").trim(), "1000");
-    sleipnir::fsio::write(j.source.join("go"), b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&j.source.join("go")), b"").unwrap();
     let r = result_of(&j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
     assert!(
-        sleipnir::fsio::read_to_string(&s.log)
+        eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE)
             .unwrap()
             .contains("the job ran")
     );
@@ -771,6 +862,268 @@ fn oom_in_a_job_is_oom() {
         (!unit::active("sltest-o1-1.service")).then_some(())
     });
     stopped_with_its_slice("sltest-run-o1");
+}
+
+/// [C] (Task 32) `tmp = "disk"`: a job writes 512 MiB to `/tmp` under a 128 MiB cap and passes, because the folder is on
+/// the runner's disk and not a tmpfs counted against the cap; the file is in the host folder afterwards.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    // on the runner's disk: the runner's `/tmp` is a tmpfs, whose pages the writing job would be charged for
+    let disk = tempfile::Builder::new()
+        .prefix("sltest-disk")
+        .tempdir_in("/var/tmp")
+        .unwrap();
+    let tmp = disk.path().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let s = spec(
+        "t1",
+        &j,
+        podman_run_tmp(
+            "t1",
+            &j.source,
+            &j.target,
+            "128M",
+            &[
+                "sh",
+                "-c",
+                "head -c 512M /dev/zero > /tmp/fill && echo wrote",
+            ],
+            Some(&tmp),
+        ),
+    );
+    start_job("sltest-t1-1", &s, &j);
+    let r = result_of(&j);
+    assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
+    assert_eq!(
+        std::fs::metadata(tmp.join("fill")).unwrap().len(),
+        512 << 20
+    );
+    skuld::wait_until("the container gone", 120, || gone("sltest-run-t1"));
+}
+
+/// [C] (step 9: the read-only slot refused cargo's Cargo.lock, pnpm's per-package node_modules, a junit report at the
+/// top and cmake's `-B build-lint`) a stage writes all over its tree in its own layer: every write lands in the layer's
+/// upper folder, the source is untouched, and the next stage, on a fresh layer, sees none of it.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    std::fs::create_dir_all(j.source.join("packages/app")).unwrap();
+    eitri::replace_file(
+        std::path::Path::new(&j.source.join("packages/app/package.json")),
+        "{}\n".as_bytes(),
+    )
+    .unwrap();
+    let writes = "echo lock > Cargo.lock && mkdir -p packages/app/node_modules/@f && ln -s ../../../util \
+                  packages/app/node_modules/@f/util && echo '<testsuites/>' > junit.xml && mkdir build-lint && \
+                  echo ok > build-lint/CMakeCache.txt && echo wrote";
+    let first = sleipnir::linux::overlay::make(&j.dir, "tree").unwrap();
+    let s = spec(
+        "w1",
+        &j,
+        podman_run_layer("w1", &j.source, &j.target, &["sh", "-c", writes], &first),
+    );
+    start_job("sltest-w1-1", &s, &j);
+    let r = result_of(&j);
+    assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
+    for f in [
+        "Cargo.lock",
+        "junit.xml",
+        "build-lint/CMakeCache.txt",
+        "packages/app/node_modules/@f/util",
+    ] {
+        assert!(
+            std::fs::symlink_metadata(first.upper.join(f)).is_ok(),
+            "{f} is in the layer"
+        );
+        assert!(
+            std::fs::symlink_metadata(j.source.join(f)).is_err(),
+            "{f} never reaches the source"
+        );
+    }
+    skuld::wait_until("the container gone", 120, || gone("sltest-run-w1"));
+    // the next stage: its own fresh layer over the same source
+    let k = JobDir {
+        dir: j.dir.with_file_name("job2"),
+        source: j.source.clone(),
+        target: j.target.clone(),
+        _d: tempfile::tempdir().unwrap(),
+    };
+    std::fs::create_dir_all(&k.dir).unwrap();
+    let second = sleipnir::linux::overlay::make(&k.dir, "tree").unwrap();
+    let s = spec(
+        "w2",
+        &k,
+        podman_run_layer(
+            "w2",
+            &k.source,
+            &k.target,
+            &[
+                "sh",
+                "-c",
+                "test ! -e Cargo.lock && test ! -e junit.xml && test ! -d build-lint",
+            ],
+            &second,
+        ),
+    );
+    start_job("sltest-w2-1", &s, &k);
+    let r = result_of(&k);
+    assert_eq!(
+        r.verdict,
+        forseti::Verdict::Pass,
+        "the next stage saw the first's writes: {r:?}"
+    );
+    skuld::wait_until("the container gone", 120, || gone("sltest-run-w2"));
+    sleipnir::linux::overlay::remove(&first);
+    sleipnir::linux::overlay::remove(&second);
+    assert!(
+        !first.upper.exists() && !second.upper.exists(),
+        "the layers go"
+    );
+}
+
+/// [C] (Task 32) A job at its memory cap, with the kernel reclaiming to keep it there (`memory.events` `max` climbing)
+/// and almost no CPU, for five minutes ends as `infra: thrash` with a stuck report, not as a stall or a timeout: it
+/// holds 64 MiB and writes 8 MiB of page cache a second into a 128 MiB cap, on 1 % of a core. The row takes six minutes.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_thrashing_job_ends_as_infra_thrash() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    let slice = slices::job_slice(ROOT, "k1").unwrap();
+    slices::set(&slice, &slices::job_props(128, 128)).unwrap();
+    // the cache file is on the runner's disk (its `/tmp` is a tmpfs, whose pages cannot be reclaimed): the job rewrites
+    // a 512 MiB file 16 MiB at a time, so its page cache climbs to the 128 MiB cap and the kernel reclaims to keep it
+    // there; two seconds between writes keep the forks, and so the CPU, well under 2 % of a core
+    let disk = tempfile::Builder::new()
+        .prefix("sltest-cache")
+        .tempdir_in("/var/tmp")
+        .unwrap();
+    let script = format!(
+        "dd if=/dev/zero bs=64M count=1 2>/dev/null | {{ i=0; while :; do \
+         dd if=/dev/zero of={}/cache bs=1M count=16 seek=$((i % 32 * 16)) conv=notrunc 2>/dev/null; \
+         i=$((i + 1)); sleep 2; done; }}",
+        disk.path().display()
+    );
+    let mut s = guarded("k1", &j, &script);
+    // the stall, silence and wall limits sit past the thrash window: this job prints nothing and uses almost no CPU, so
+    // a 20 s stall limit would end it as a stall long before five minutes, and the spec's 300 s wall as a timeout
+    s.stall_s = Some(900);
+    s.silent_s = Some(1800);
+    s.timeout_s = 900;
+    start_job("sltest-k1-1", &s, &j);
+    let r = skuld::wait_until("result.json (thrash)", 480, || {
+        ResultJson::read(&j.dir).ok()
+    });
+    assert_eq!(r.verdict, forseti::Verdict::Infra("thrash".into()), "{r:?}");
+    assert_eq!(r.infra.as_deref(), Some("infra: thrash"));
+    let report = eitri::read_string(
+        std::path::Path::new(&j.dir.join("stuck.txt")),
+        eitri::SMALL_FILE,
+    )
+    .unwrap();
+    assert!(report.contains("== memory.events"), "{report}");
+    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
+    assert!(
+        log.lines()
+            .last()
+            .is_some_and(|l| l.starts_with("=== stopped as thrash (")),
+        "{log}"
+    );
+    skuld::wait_until("the job's unit stopped", 120, || {
+        (!unit::active("sltest-k1-1.service")).then_some(())
+    });
+}
+
+/// [C] (Task 32) A crashing child dumps no core and the job ends at once: the container's core limit is 1 byte (a piped
+/// `core_pattern` honours 1, not 0), so the crash is not a long dump that reads as a hang. The job is red or crashed,
+/// within a minute, and leaves no core file in its outputs.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_crashing_child_dumps_no_core_and_ends_at_once() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    let s = spec(
+        "c1",
+        &j,
+        podman_run(
+            "c1",
+            &j.source,
+            &j.target,
+            "256M",
+            &["sh", "-c", "cd /outputs/scratch && kill -SEGV $$"],
+        ),
+    );
+    start_job("sltest-c1-1", &s, &j);
+    let r = result_of(&j);
+    assert!(
+        matches!(r.verdict, forseti::Verdict::Crash | forseti::Verdict::Red),
+        "{r:?}"
+    );
+    assert!(r.wall_s < 60.0, "{r:?}");
+    let cores: Vec<_> = std::fs::read_dir(&j.target)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("core"))
+        .collect();
+    assert!(cores.is_empty(), "{cores:?}");
+    skuld::wait_until("the container gone", 120, || gone("sltest-run-c1"));
+}
+
+/// [C] (Task 32) The container's PID 1 reaps: an orphaned grandchild that ends after its parent is gone is not left a
+/// zombie.
+#[test]
+#[ignore = "runner-host"]
+fn pid_1_reaps_an_orphan() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    let script = "sh -c 'sleep 1 &'; sleep 3; \
+         grep -l '^State:.Z' /proc/[0-9]*/status 2>/dev/null | wc -l > /outputs/scratch/zombies";
+    let s = spec(
+        "p1",
+        &j,
+        podman_run("p1", &j.source, &j.target, "256M", &["sh", "-c", script]),
+    );
+    start_job("sltest-p1-1", &s, &j);
+    let r = result_of(&j);
+    assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
+    let zombies = eitri::read_string(
+        std::path::Path::new(&j.target.join("zombies")),
+        eitri::SMALL_FILE,
+    )
+    .unwrap();
+    assert_eq!(zombies.trim(), "0", "an orphan was left a zombie");
+    skuld::wait_until("the container gone", 120, || gone("sltest-run-p1"));
+}
+
+/// [C] (Task 32) A `host` stage runs its command with no container, in the job's own unit and slice, under the guard:
+/// it passes when it ends, its environment and folder are its own, and a silent one stops at stall as `infra: stuck`.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_host_stage_runs_under_the_guard_without_a_container() {
+    let j = job_dir();
+    slices::ensure_tree(ROOT, forseti::Profile::Dedicated).unwrap();
+    let mut s = guarded("h1", &j, "echo $HOST_STAGE_VAR; pwd; echo done > marker");
+    s.env = vec![("HOST_STAGE_VAR".into(), "from-the-stage".into())];
+    s.cwd = Some(j.source.clone());
+    start_job("sltest-h1-1", &s, &j);
+    let r = result_of(&j);
+    assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
+    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
+    assert!(log.contains("from-the-stage"), "{log}");
+    assert!(log.contains(&j.source.display().to_string()), "{log}");
+    assert!(j.source.join("marker").exists());
+    assert!(podman(&["container", "exists", "sltest-run-h1"]).is_some_and(|o| !o.status.success()));
+
+    let j2 = job_dir();
+    let mut s2 = guarded("h2", &j2, "sleep 600");
+    s2.cwd = Some(j2.source.clone());
+    start_job("sltest-h2-1", &s2, &j2);
+    stopped_as_stuck("sltest-h2-1", &s2, &j2, "stall");
 }
 
 /// [C] A hub's own container job (laptop-shaped: the hub's `systemd-run --user --scope --slice=drgnx-job-<id>.slice`
@@ -852,7 +1205,11 @@ fn stopped_as_stuck(name: &str, s: &JobExec, j: &JobDir, rule: &str) {
         r.infra.as_deref(),
         Some(format!("infra: stuck ({rule})").as_str())
     );
-    let report = sleipnir::fsio::read_to_string(j.dir.join("stuck.txt")).unwrap();
+    let report = eitri::read_string(
+        std::path::Path::new(&j.dir.join("stuck.txt")),
+        eitri::SMALL_FILE,
+    )
+    .unwrap();
     assert!(
         report.starts_with(&format!("stuck ({rule}): no progress for ")),
         "{report}"
@@ -865,7 +1222,7 @@ fn stopped_as_stuck(name: &str, s: &JobExec, j: &JobDir, rule: &str) {
     ] {
         assert!(report.contains(section), "{section}: {report}");
     }
-    let log = sleipnir::fsio::read_to_string(&s.log).unwrap();
+    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
     assert!(
         log.lines().last().is_some_and(|l| l
             .starts_with(&format!("=== stopped as stuck ({rule}, "))
@@ -929,7 +1286,7 @@ fn progress_slow_but_printing_is_not_stopped() {
     let r = result_of(&j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
     assert!(!j.dir.join("stuck.txt").exists());
-    let log = sleipnir::fsio::read_to_string(&s.log).unwrap();
+    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
     let deadline: u64 = log
         .lines()
         .find_map(|l| l.strip_prefix("deadline="))
@@ -993,7 +1350,7 @@ fn child_starts_a_job() {
         vec![sleipnir_bin(), "job-exec".into(), dir.display().to_string()],
     ))
     .unwrap();
-    sleipnir::fsio::write(dir.join("started"), b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&dir.join("started")), b"").unwrap();
     skuld::wait_until("the test kills the starter", 600, || None::<()>);
 }
 
@@ -1022,11 +1379,11 @@ fn a_job_survives_its_starter() {
         unit::active("sltest-v1-1.service"),
         "the job died with its starter"
     );
-    sleipnir::fsio::write(&go, b"").unwrap();
+    eitri::replace_file(std::path::Path::new(&go), b"").unwrap();
     let r = result_of(&j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
     assert!(
-        sleipnir::fsio::read_to_string(&s.log)
+        eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE)
             .unwrap()
             .contains("finished")
     );
@@ -1197,7 +1554,7 @@ fn grow_reaches_the_container() {
     let name = "sltest-run-g1";
     running_pid(name);
     skuld::wait_until("the container's fill", 120, || {
-        sleipnir::fsio::read_to_string(&log)
+        eitri::read_string(std::path::Path::new(&log), eitri::SMALL_FILE)
             .ok()
             .filter(|l| l.contains("filled"))
             .map(|_| ())
@@ -1222,7 +1579,7 @@ fn grow_reaches_the_container() {
     let scope = resize::scope_of(&cg).expect("the container's scope");
     let bytes = |mib: u64| (mib * 1024 * 1024).to_string();
     let read = |f: &str| {
-        sleipnir::fsio::read_to_string(cg.join(f))
+        eitri::read_string(std::path::Path::new(&cg.join(f)), eitri::SMALL_FILE)
             .unwrap()
             .trim()
             .to_string()
@@ -1286,9 +1643,17 @@ fn sandbox_unmasks_proc_under_the_runners_argv() {
             keys: None,
             runner: Some(RunnerMounts {
                 writes_tree: false,
-                target: j.target.clone(),
+                overlay: None,
+                outputs: vec![OutputMount {
+                    host: j.target.clone(),
+                    inside: "/outputs/scratch".into(),
+                }],
                 caches: vec![],
-                cargo_jobs: 0,
+                git_ro: None,
+                jobserver: None,
+                uses: vec![],
+                out: None,
+                env: vec![],
             }),
         };
         let mut ra = RunnerArgs::runner(PREFIX, "hubtest", &slices::job_slice(ROOT, id).unwrap());

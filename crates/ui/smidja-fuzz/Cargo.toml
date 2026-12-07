@@ -12,8 +12,27 @@ publish = false
 
 [dependencies]
 smidja = { path = "../smidja" }
+# the run's clock and its output lines
+stund = { path = "../../hub/stund" }
+stofn = { path = "../../hub/stofn" }
+annall = { path = "../../std/annall" }
 
 [workspace]
+
+# the product workspace's lints do not reach a workspace of its own: the same ones (standards.toml, "lints")
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
+let_underscore_must_use = "deny"
+unused_result_ok = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+
+[lints]
+workspace = true
 
 [profile.release]
 debug = 1

@@ -300,7 +300,7 @@ mod tests {
     use std::fs;
 
     use super::super::SyncError;
-    use super::super::slot::{self, Overlay, SlotId};
+    use super::super::slot::{self, Overlay, SlotFamily};
     use super::super::testutil::{self, DirBlobs, user_git, write};
     use super::*;
 
@@ -370,7 +370,7 @@ mod tests {
         fs::remove_file(repo.join("b")).unwrap();
         user_git(&repo, &["rm", "-q", "c"]);
         // touched, not changed: not in the overlay
-        crate::fsio::write(repo.join("same"), b"same\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&repo.join("same")), b"same\n").unwrap();
         let i = capture(&repo, &[]).unwrap();
         assert_eq!(i.commit, commit);
         assert_eq!(
@@ -402,16 +402,16 @@ mod tests {
         let one = input_key(&capture(&repo, &[]).unwrap());
         assert_eq!(one, input_key(&capture(&repo, &[]).unwrap()));
         assert_eq!(one.len(), 64);
-        crate::fsio::write(repo.join("new"), b"new\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
         assert_eq!(
             one,
             input_key(&capture(&repo, &[]).unwrap()),
             "a rewrite with the same bytes keeps the key"
         );
-        crate::fsio::write(repo.join("new"), b"other\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&repo.join("new")), b"other\n").unwrap();
         assert_ne!(one, input_key(&capture(&repo, &[]).unwrap()));
         use std::os::unix::fs::PermissionsExt;
-        crate::fsio::write(repo.join("new"), b"new\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
         fs::set_permissions(repo.join("new"), fs::Permissions::from_mode(0o755)).unwrap();
         assert_ne!(
             one,
@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(paths(&i.manifest), want);
 
         let blobs = DirBlobs::of(&t.path().join("blobs"), &repo, &i);
-        let p = slot::paths(&t.path().join("runner"), &key());
+        let p = slot::paths(&t.path().join("runner"), &key(), 0);
         slot::update(&p, &repo.join(".git"), &commit, &Overlay::of(&i, &blobs)).unwrap();
         for (n, name) in odd.iter().enumerate() {
             assert_eq!(
@@ -493,11 +493,11 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n")]);
         let ignore = t.path().join("global-ignore");
-        crate::fsio::write(&ignore, "*.secret\n").unwrap();
+        eitri::replace_file(std::path::Path::new(&ignore), "*.secret\n".as_bytes()).unwrap();
         let global = t.path().join("gitconfig");
-        crate::fsio::write(
-            &global,
-            format!("[core]\n\texcludesFile = {}\n", ignore.display()),
+        eitri::replace_file(
+            std::path::Path::new(&global),
+            format!("[core]\n\texcludesFile = {}\n", ignore.display()).as_bytes(),
         )
         .unwrap();
         write(&repo, b"key.secret", b"hush\n");
@@ -506,12 +506,13 @@ mod tests {
         assert_eq!(paths(&i.manifest), vec![(&b"kept"[..], false)]);
     }
 
-    fn key() -> SlotId {
-        SlotId {
+    fn key() -> SlotFamily {
+        SlotFamily {
             project: "p".into(),
-            worktree: "w".into(),
             trust: forseti::JobTrust::Private,
             toolchain: "t".into(),
+            cone: String::new(),
+            role: forseti::Role::Author,
         }
     }
 }

@@ -7,8 +7,8 @@
 //! 4. only while holding it: a stale socket removed, the cap written (0600, temp + rename), the socket bound and made
 //!    0600, and the agent sockets (test-hooks) bound as `s/SID/hub.sock`, each session's dir private;
 //! 5. `runtime.db`, then the read-only `work.db` reader, whose schema is read now and at each 2 s tick, and the
-//!    store (`open_store`): the graph writer with `norn::migrate7`'s opening rule (a missing file made at schema 7,
-//!    a schema-6 one migrated after a checked copy), waited for, so a migration ends before the first request; the
+//!    store (`open_store`): the graph writer with `norn::schema`'s opening rule (a missing file made whole, a file of
+//!    another schema deleted first), waited for, so the file is made before the first request; the
 //!    coordination writer (`norn::store::CoordDb`) on the same file, and the graph store the tools use
 //!    ([`crate::coord`]);
 //! 6. the process groups `runtime.db` recorded reaped (a crashed hub's children, an old hub's Lisp backend), the
@@ -46,8 +46,9 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 /// `sqlite3_libversion_number()` Ratatoskr needs: 3.51.3.
 pub const SQLITE_FLOOR: i32 = 3_051_003;
 
-/// How often work.db's schema is read (read-only while it is newer).
-pub const SCHEMA_TICK: Duration = Duration::from_secs(2);
+// how often work.db's schema is read (read-only while it is newer): beside work.db's writer, so the embedder's tests
+// (`muninn`) step at the same pace
+pub use vitni::coord::SCHEMA_TICK;
 
 pub async fn run(args: ServeArgs) -> Exit {
     // `--test-clock`: every timer of the hub's reads the virtual clock, so it is in place before any task starts
@@ -78,13 +79,13 @@ pub async fn run(args: ServeArgs) -> Exit {
     }
     // the executable's path, once, while it still names the file on disk (restart-when-idle, re-exec)
     if let Err(e) = idle::resolve_exe() {
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "ratatoskr: cannot resolve its own path ({e}): restart-when-idle is off"
         ));
     }
     if let Err(e) = urdr::check_floor(SQLITE_FLOOR) {
         let have = urdr::sqlite_version_number();
-        crate::soft::err_line(&format!(
+        annall::err_line(&format!(
             "ratatoskr: cannot start: SQLite {}.{}.{} is below 3.51.3 ({e})",
             have / 1_000_000,
             have / 1000 % 1000,
@@ -102,17 +103,21 @@ pub async fn run(args: ServeArgs) -> Exit {
         &log_dir,
     ] {
         if let Err(e) = paths::private_dir(dir) {
-            crate::soft::err_line(&format!("ratatoskr: cannot start: {e}"));
+            annall::err_line(&format!("ratatoskr: cannot start: {e}"));
             return Exit::CannotStart;
         }
     }
     // the hub's folder by its true name, found once: what it makes under it (forks' trees, plugins) is then named
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
-    let hub_dir = std::fs::canonicalize(&hub_dir).unwrap_or(hub_dir);
+    let true_hub_dir = hub_dir.clone();
+    let hub_dir = match crate::clock::blocking(move || std::fs::canonicalize(true_hub_dir)).await {
+        Ok(Ok(real)) => real,
+        _ => hub_dir,
+    };
     let _log = match log::init(&log_dir) {
         Ok(g) => g,
         Err(e) => {
-            crate::soft::err_line(&format!(
+            annall::err_line(&format!(
                 "ratatoskr: cannot start: the log in {}: {e}",
                 log_dir.display()
             ));
@@ -146,7 +151,7 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     // a recorded or replayed run: the recorder, or the replayer the providers are pointed at, before any setting is read
-    if let Err(e) = crate::recording::start(&env).await {
+    if let Err(e) = crate::recording::start(&env, crate::version::COMMIT).await {
         tracing::error!("cannot start: {e}");
         return Exit::CannotStart;
     }
@@ -161,6 +166,16 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     let hardened = harden();
+    // `ratatoskr debug stacks`: the hub dumps its own state on SIGUSR2, from a thread that needs neither the runtime nor
+    // the socket (a hub that stops answering is why it exists); a hub without it still serves
+    match saman::Handle::current() {
+        Ok(handle) => {
+            if let Err(e) = crate::stacks::install(log_dir.clone(), handle) {
+                tracing::warn!("`debug stacks` is off: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("`debug stacks` is off: {e}"),
+    }
     let cap_path = paths::cap_path(&socket);
     let (listener, cap) = match bind(&socket, &cap_path) {
         Ok(x) => x,
@@ -186,6 +201,14 @@ pub async fn run(args: ServeArgs) -> Exit {
             }
         }
     }
+    // every store file is opened through the schema manager (`urdr::schema`): this install's commit names the snapshots it
+    // makes (`<data>/backup/pre-<commit>/`), and the hub's own start never empties a source store
+    urdr::schema::set_install(urdr::schema::Install {
+        commit: crate::version::COMMIT,
+        backup_root: paths::data_dir(&env).join("backup"),
+        log: urdr::schema::Log::default(),
+        by: urdr::schema::By::HubStart,
+    });
     let (store, runtime) = match runtime_db::open(&hub_dir) {
         Ok(x) => x,
         Err(e) => {
@@ -196,7 +219,7 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
-    let work_db = match WorkDb::spawn(paths::data_dir(&env).join("work.db")) {
+    let work_db = match WorkDb::spawn(paths::data_dir(&env).join(urdr::graph::WORK_DB)) {
         Ok(w) => w,
         Err(e) => {
             tracing::error!("cannot start: no work.db reader: {e}");
@@ -206,7 +229,9 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     // the graph writer: work.db made at schema 7, or a schema-6 file migrated, before anything is served
-    let (graph_writer, graph, coord_db, home) = match open_store(&env).await {
+    // the hub's one change bus: work.db's writer publishes on it from its first commit, the front serves it
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    let (graph_writer, graph, coord_db, home) = match open_store(&env, bus.clone()).await {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: no work.db writer: {e}");
@@ -227,12 +252,20 @@ pub async fn run(args: ServeArgs) -> Exit {
         work_db,
         coord_db,
         Some(graph),
+        bus,
     ));
     front.tool_hub.bind(&front);
+    // `debug stacks` reads the runners queue from here on (once the runner is open; a dump before says so)
+    {
+        let weak = Arc::downgrade(&front);
+        crate::stacks::set_queue(Arc::new(move || {
+            weak.upgrade().and_then(|f| f.core.exec.queue())
+        }));
+    }
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
     // live from now on (the gateway's port is added once it listens)
     front.browser_nevers.start();
-    crate::soft::done(
+    annall::done(
         front.dirs.set(crate::graph::StoreDirs {
             home,
             config: paths::config_dir(&env),
@@ -242,13 +275,19 @@ pub async fn run(args: ServeArgs) -> Exit {
     );
     front.extensions.configure(&env);
     front.search.bind(&front);
-    front.debug.bind(&front);
-    front.core.views.bind(&front);
+    // before the debug sessions are made: they take the hub's parser set holder from here
     if let Some(d) = front.dirs.get() {
-        front
-            .search
-            .configure(&env, d.home.clone(), d.config.clone(), runtime.clone());
+        front.search.configure(
+            &env,
+            d.home.clone(),
+            d.config.clone(),
+            runtime.clone(),
+            // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now
+            Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(&env))),
+        );
     }
+    front.debug.bind(&front);
+    front.core.git.bind(&front);
     // before anything is served: a hub that could not be hardened takes no key
     front.gate.set_hardened(hardened);
     #[cfg(feature = "test-hooks")]
@@ -272,6 +311,11 @@ pub async fn run(args: ServeArgs) -> Exit {
         "wake:run",
         crate::agents::wake::run(front.clone(), front.core.exec.subscribe()),
     );
+    // the job store's commits tell the cells of the sessions whose jobs they moved
+    crate::clock::spawn(
+        "wake:watch",
+        crate::agents::wake::watch(front.clone(), front.core.exec.live().follow()),
+    );
     // a task's session's job is that task's evidence once it ends; until the watcher has taken an end, the job is
     // still busy in its tree for the gates (exec's `settling`)
     front.core.exec.settling();
@@ -279,15 +323,12 @@ pub async fn run(args: ServeArgs) -> Exit {
         "orch:evidence",
         crate::orch::evidence::run(front.clone(), front.core.exec.subscribe()),
     );
-    // `RATATOSKR_SEED_SCENE=1` (test-hooks): one plan run for the look scenes, once, into a fresh store; `map` seeds
-    // the same run with the Work map's graph (the mockup's) in place of the Flow's one agent
+    // `RATATOSKR_SEED_SCENE=1` (test-hooks): one plan run for the look scenes, once, into a fresh store
     #[cfg(feature = "test-hooks")]
-    if let Some(mode) = std::env::var_os("RATATOSKR_SEED_SCENE").filter(|v| v == "1" || v == "map")
-    {
+    if std::env::var_os("RATATOSKR_SEED_SCENE").is_some_and(|v| v == "1") {
         let f = front.clone();
-        let map = mode == "map";
         crate::clock::spawn("orch:scene", async move {
-            if let Err(e) = crate::orch::scene::seed(&f, map).await {
+            if let Err(e) = crate::orch::scene::seed(&f).await {
                 tracing::warn!("the scene's plan run was not seeded: {e}");
             }
         });
@@ -314,18 +355,15 @@ pub async fn run(args: ServeArgs) -> Exit {
     crate::debug::fork_seal::sweep(&crate::debug::fork_seal::forks_root(
         &front.shell_env.paths_env(),
     ));
-    // the Work map follows the store's records and the clock's minutes while a map is open
-    crate::clock::spawn("map:run", crate::work::map::run(front.clone()));
-    crate::clock::spawn("trail:run", crate::work::trail::run(front.clone()));
     // the editors' buffer views follow the presence model from now on
     front.core.buffers.bind(&front);
     // an edit step's file is checked against the other worktrees' from now on
-    front.core.predict.bind(&front);
-    // settings.el and the shipped defaults, as data, before anything is served (its last good values in runtime.db)
-    front
-        .settings
-        .open(paths::config_dir(&env), runtime.clone());
+    front.core.predict.bind(&front.host());
+    // the settings files and the shipped defaults, as data, before anything is served (its last good values in runtime.db)
+    let config_dir = paths::config_dir(&env);
+    front.settings.open(config_dir, runtime.clone());
     front.refresh_settings().await;
+    crate::settings::watch(&front);
     // the matrix cards an earlier hub's sessions waited on: nobody waits any more (before any session resumes, so a
     // card a resumed session raises is never taken for one of them)
     {
@@ -360,11 +398,37 @@ pub async fn run(args: ServeArgs) -> Exit {
             Err(e) => tracing::warn!("matrix cards of an earlier hub not withdrawn: {e:?}"),
         }
     }
+    // a settings card settled before a crash cut its follow-up short is finished now (its proposal, or its failure)
+    let finished =
+        stjorn::graph::follow_ups::on_start(&front.writer, Some(front.tools.as_ref())).await;
+    if finished > 0 {
+        tracing::info!("{finished} settled cards' follow-ups finished");
+    }
+    // the lifecycles' bounds (task leases and waits, merges, fixed flakes, grants): fired now, from the store, and
+    // again on the hub's timer
+    lifecycle_bounds(&front).await;
+    {
+        let weak = Arc::downgrade(&front);
+        crate::clock::spawn("lifecycle:bounds", async move {
+            // a lease or a wait that ends by time raises no event: the bounds are a schedule by their nature
+            let mut due = stund::Schedule::every(
+                "the lifecycles' time bounds (task leases and waits, grants)",
+                std::time::Duration::from_secs(norn::lifecycle::TICK_SECS),
+            );
+            loop {
+                due.next().await;
+                let Some(front) = weak.upgrade() else { return };
+                beat(&front).await;
+            }
+        });
+    }
     // the sessions recorded before this start: resumed (their profiles are in the settings now), queues delivered
     // (in the background: a slow agent never delays serving)
     // The jobs a hub before this one left running are watched again first (a session resumed then knows it waits),
     // and a job end that reached no session is delivered once they are back.
     crate::exec::ensure_open(&front);
+    // the records' backups and the recordings join the disk register
+    crate::records::disk::add_sources(&front, &paths::data_dir(&env));
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
     crate::work::machines::seed(&front);
@@ -412,22 +476,19 @@ pub async fn run(args: ServeArgs) -> Exit {
     }
     // read-only at start and at each tick while work.db is newer than this hub
     front.set_schema(front.work_db.schema().await.unwrap_or(0));
-    front.note_migration(
-        front
-            .work_db
-            .meta(norn::migrate7::REPORT_KEY)
-            .await
-            .ok()
-            .flatten()
-            .as_deref(),
-    );
+    note_store_marks(&front).await;
+    // what the schema manager did to a store file at this start: a notice for each file made again or refused
+    for notice in crate::doctor::store_notices(&crate::doctor::store_outcomes()) {
+        front.broadcast("notice", notice);
+    }
     crate::clock::spawn("server:watch-schema", watch_schema(front.clone()));
     crate::clock::spawn(
         "coord:broadcast-events",
         coord::broadcast_events(front.clone()),
     );
-    crate::records::install_tool(&front);
-    crate::clock::spawn("records:follow", crate::records::follow(front.clone()));
+    crate::records::install_tool(&front.host());
+    // the mirrors' one task: their restart, the follower's passes and the OS watch on their folders, in order
+    crate::clock::spawn("records:mirrors", crate::records::watch::run(front.clone()));
     crate::clock::spawn("past:follow", crate::agents::past::follow(front.clone()));
     // a matrix change that makes a paired chat's chat.project-edit never closes its pair door at once
     crate::clock::spawn(
@@ -437,7 +498,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     let mut git = crate::runner::git::HubGit::new(
         crate::sandbox::runs_root(&env),
         crate::runner::TreeMode::Snapshot,
-        Box::new(crate::runner::git::HubPolicy(Arc::downgrade(&front))),
+        Box::new(crate::runner::git::HubPolicy(Arc::downgrade(&front.host()))),
         Some(runtime.clone()),
     )
     .with_shell_env(front.shell_env.clone());
@@ -463,6 +524,11 @@ pub async fn run(args: ServeArgs) -> Exit {
     crate::clock::spawn("supervisor:run", crate::supervisor::run(front.clone()));
     crate::clock::spawn("manager:run", crate::manager::run(front.clone()));
     #[cfg(feature = "test-hooks")]
+    front.search.embed.idle_ms.store(
+        args.embed_idle_ms.unwrap_or(0),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    #[cfg(feature = "test-hooks")]
     let tick = args.idle_tick_ms.map_or(idle::TICK, Duration::from_millis);
     #[cfg(not(feature = "test-hooks"))]
     let tick = idle::TICK;
@@ -486,6 +552,14 @@ pub async fn run(args: ServeArgs) -> Exit {
     });
     // real time on any clock: it watches a real process, and on the test clock it is no task's timer
     let mut parent = parent_pid.map(|p| (p, crate::clock::real_interval(Duration::from_secs(1))));
+    // a recording's `minutes` cap: the hub ends itself when they are over, on the hub's clock
+    let record_minutes = crate::recording::caps().and_then(|c| c.minutes);
+    let mut out_of_minutes = std::pin::pin!(async {
+        match record_minutes {
+            Some(m) => crate::clock::sleep(Duration::from_secs(m * 60)).await,
+            None => std::future::pending().await,
+        }
+    });
     let exit = loop {
         let parent_gone = async {
             match &mut parent {
@@ -501,7 +575,10 @@ pub async fn run(args: ServeArgs) -> Exit {
         tokio::select! {
             a = listener.accept() => match a {
                 Ok((stream, _)) => {
-                    crate::stall::spawn("conn", conn::serve(stream, front.clone(), Socket::Main));
+                    crate::stall::spawn(
+                        "conn",
+                        crate::stacks::counted(conn::serve(stream, front.clone(), Socket::Main)),
+                    );
                 }
                 Err(e) => {
                     // out of descriptors, for example: never a hot loop
@@ -512,6 +589,10 @@ pub async fn run(args: ServeArgs) -> Exit {
             how = front.stopped() => {
                 tracing::info!(exit = how as u8, "shutdown or restart asked: stopping");
                 break how;
+            }
+            () = &mut out_of_minutes => {
+                tracing::info!(minutes = record_minutes, "the recording's minutes are over: stopping");
+                break Exit::Stopped;
             }
             _ = term.recv() => {
                 tracing::info!("SIGTERM: stopping");
@@ -534,7 +615,9 @@ pub async fn run(args: ServeArgs) -> Exit {
         tracing::info!(ms = began.elapsed().as_millis() as u64, "stopping: {what}");
     };
     // a nightly copy running (or checked) is interrupted, its partial file removed: the stop never waits for one
-    urdr::graph::backup::interrupt_all();
+    if let Some(g) = front.tools.graph() {
+        g.pool.copies().interrupt_all();
+    }
     // the hub's own sessions end with it (their rows, transcripts and queues stay for the next start)
     front.core.agents.shutdown().await;
     stage("the sessions ended");
@@ -570,14 +653,15 @@ pub async fn run(args: ServeArgs) -> Exit {
         hold_store(&runtime).await;
     }
     // the store threads stop once what is queued to them is written: no write is dropped, however long it takes
-    let queue = runtime.clone();
+    let (queue, now) = (runtime.clone(), runtime.clone());
     stop_threads(
         vec![
             Stopping::start(
                 "runtime.db's thread",
                 move || queue.queued(),
                 move || store.shutdown(),
-            ),
+            )
+            .running(move || now.running()),
             Stopping::start(
                 "work.db's writer thread",
                 move || graph_queue.queued(),
@@ -669,13 +753,61 @@ async fn reap_recorded(db: &urdr::Handle) -> villa::Result<()> {
     Ok(())
 }
 
+/// One beat of the hub's timer: the lifecycles' bounds, then the weekly memory check (it runs only when a week has
+/// passed since its last run).
+pub(crate) async fn beat(front: &Arc<Front>) {
+    lifecycle_bounds(front).await;
+    crate::memory::weekly(front).await;
+}
+
+/// The lifecycles' bounds that passed fire (`norn::lifecycle::on_start`), read from the store; a pass with nothing due
+/// writes nothing.
+async fn lifecycle_bounds(front: &Front) {
+    let at = crate::clock::wall_secs();
+    let due = front
+        .writer
+        .db
+        .read(move |c| Ok(norn::lifecycle::due(c, at)?))
+        .await;
+    match due {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            tracing::warn!("the lifecycles' bounds were not read: {e:?}");
+            return;
+        }
+    }
+    let caller = crate::dispatch::Caller {
+        class: runstav::registry::Class::Service,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    };
+    match front
+        .writer
+        .write(&caller, "lifecycle/bounds", move |tx| {
+            Ok(norn::lifecycle::on_start(tx, at).map_err(urdr::graph::WriteError::from)?)
+        })
+        .await
+    {
+        Ok(n) if n > 0 => tracing::info!("{n} lifecycle bounds fired"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("the lifecycles' bounds did not fire: {e:?}"),
+    }
+}
+
 /// How often, in real time, the hub's end says which store thread is still stopping.
 const STOP_NOTE_EVERY: Duration = Duration::from_secs(5);
 
-/// A store thread being stopped: its name, how much it still has queued, and the blocking join, run off the runtime.
+/// What a store thread runs now: the place its request was asked from and for how long (none: nothing, or unknown).
+type RunningNow = Box<dyn Fn() -> Option<(String, Duration)> + Send>;
+
+/// A store thread being stopped: its name, how much it still has queued, what it runs now, and the blocking join, run
+/// off the runtime.
 struct Stopping {
     what: &'static str,
     queued: Box<dyn Fn() -> usize + Send>,
+    running: Option<RunningNow>,
     join: saman::Task<()>,
 }
 
@@ -689,8 +821,18 @@ impl Stopping {
         Stopping {
             what,
             queued: Box::new(queued),
+            running: None,
             join: saman::spawn_blocking("server:stop-store", stop),
         }
+    }
+
+    /// RUNNING says what the thread runs now, so a note of a slow stop names the request that holds it.
+    fn running(
+        mut self,
+        running: impl Fn() -> Option<(String, Duration)> + Send + 'static,
+    ) -> Stopping {
+        self.running = Some(Box::new(running));
+        self
     }
 }
 
@@ -714,7 +856,7 @@ async fn stop_threads(mut threads: Vec<Stopping>, term: &mut Signal, int: &mut S
         }
         let all = async {
             for t in threads.iter_mut() {
-                crate::soft::done((&mut t.join).await, "server");
+                annall::done((&mut t.join).await, "server");
             }
         };
         let signal = tokio::select! {
@@ -727,12 +869,19 @@ async fn stop_threads(mut threads: Vec<Stopping>, term: &mut Signal, int: &mut S
         };
         for t in threads.iter().filter(|t| !t.join.is_finished()) {
             let queued = (t.queued)();
+            let now = t
+                .running
+                .as_ref()
+                .and_then(|r| r())
+                .map_or_else(String::new, |(at, age)| {
+                    format!(", running the request from {at} for {} ms", age.as_millis())
+                });
             match signal {
                 None => tracing::error!(
                     thread = t.what,
                     queued,
-                    "{} is still stopping, {queued} more queued: the hub ends once its queue is written (SIGTERM \
-                     or SIGINT abandons it)",
+                    "{} is still stopping, {queued} more queued{now}: the hub ends once its queue is written \
+                     (SIGTERM or SIGINT abandons it)",
                     t.what
                 ),
                 Some(sig) => tracing::error!(
@@ -761,9 +910,9 @@ async fn hold_store(db: &urdr::Handle) {
     let (release, released) = std::sync::mpsc::channel::<()>();
     let h = db.clone();
     crate::clock::spawn("server:hold-store", async move {
-        crate::soft::done(
+        annall::done(
             h.read(move |_| {
-                crate::soft::done(held.send(()), "held send");
+                annall::done(held.send(()), "held send");
                 // only SIGUSR1 releases it: a runtime that ends (the sender dropped) leaves it held, as a hung job
                 if released.recv().is_err() {
                     loop {
@@ -776,11 +925,11 @@ async fn hold_store(db: &urdr::Handle) {
             "held send",
         );
     });
-    crate::soft::done(holding.await, "server");
+    annall::done(holding.await, "server");
     // queued now, behind the job holding the thread: its first poll sends it on the channel
     let h = db.clone();
     let mut queued = Box::pin(async move {
-        crate::soft::done(
+        annall::done(
             h.write(|c| {
                 c.execute(
                     "insert or replace into meta(key, value) values ('test-hold-store', 'written')",
@@ -800,7 +949,7 @@ async fn hold_store(db: &urdr::Handle) {
     }
     crate::clock::spawn("server:hold-store", async move {
         usr1.recv().await;
-        crate::soft::done(release.send(()), "release send");
+        annall::done(release.send(()), "release send");
     });
 }
 
@@ -809,24 +958,33 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                crate::stall::spawn("conn", conn::serve(stream, front.clone(), socket.clone()));
+                crate::stall::spawn(
+                    "conn",
+                    crate::stacks::counted(conn::serve(stream, front.clone(), socket.clone())),
+                );
             }
             Err(e) => {
                 tracing::warn!("accept failed: {e}");
-                crate::clock::sleep(Duration::from_millis(50)).await;
+                // nothing announces that descriptors are free again: a stated schedule, not an event wait
+                stund::Schedule::every(
+                    "an accept failed: descriptors may be exhausted",
+                    Duration::from_millis(50),
+                )
+                .next()
+                .await;
             }
         }
     }
 }
 
 /// The store at start (Urdr Task 11): the data dir made when missing, the graph writer spawned on `<data>/work.db` with
-/// the migration's opening rule (`norn::migrate7`: a missing file made at schema 7, a schema-6 one migrated after a
-/// checked copy in `<data>/backup/`), and its first answer waited for, so a migration ends before the first request;
-/// then the coordination store on the same file, and the graph store the tools use (a read pool, the deny-list).  A
-/// migration that failed or waits is no reason not to start: writes answer its text, `status.store` and the doctor
-/// say why.
+/// the opening rule (`norn::schema`: a missing file made whole; a file of another schema deleted first, no migrations
+/// before launch), and its first answer waited for, so the file is made before the first request; then the
+/// coordination store on the same file, and the graph store the tools use (a read pool, the deny-list).  A file that
+/// could not be made is no reason not to start: writes answer its text, `status.store` and the doctor say why.
 async fn open_store(
     env: &Env,
+    bus: straumr::Bus,
 ) -> Result<
     (
         urdr::graph::Writer,
@@ -838,11 +996,16 @@ async fn open_store(
 > {
     let data = paths::data_dir(env);
     // made 0700 when missing; one that is there (perhaps a link the user made) is used as it is
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&data)
-        .map_err(|e| format!("{}: {e}", data.display()))?;
+    let made = data.clone();
+    crate::clock::blocking(move || {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(made)
+    })
+    .await
+    .map_err(|e| format!("{}: {e}", data.display()))?
+    .map_err(|e| format!("{}: {e}", data.display()))?;
     let home = env
         .vars
         .get(stig::HOME_VAR)
@@ -850,22 +1013,18 @@ async fn open_store(
         .map(PathBuf::from)
         .ok_or("HOME is not set to an absolute path: the personal-notes deny-list needs it")?;
     let config = paths::config_dir(env);
-    let path = data.join("work.db");
+    let path = data.join(urdr::graph::WORK_DB);
     crate::backup_timer::seed(&data.join("backup"));
-    let opts = norn::migrate7::MigrateOpts {
-        backup_dir: data.join("backup"),
-        home: home.clone(),
-        config_dir: config.clone(),
-    };
     let mut guard = urdr::graph::guard::Guard::default();
     norn::grants::register(&mut guard);
     let (writer, handle) = urdr::graph::Writer::spawn(
         &path,
         urdr::graph::WriterOpts {
             guard: Arc::new(guard),
+            bus: Some(bus),
             ..urdr::graph::WriterOpts::default()
         },
-        norn::migrate7::open_rule(opts),
+        norn::schema::open_rule(&path),
     )
     .map_err(|e| e.to_string())?;
     // the writer runs the rule before it serves anything: a tick's answer comes after it
@@ -891,6 +1050,16 @@ async fn open_store(
     Ok((writer, graph, db, home))
 }
 
+/// work.db's `instance` and `rebuilt` into `status.store`; a read that fails keeps the last ones.
+async fn note_store_marks(front: &Front) {
+    if let (Ok(instance), Ok(rebuilt)) = (
+        front.work_db.meta("instance").await,
+        front.work_db.meta("rebuilt").await,
+    ) {
+        front.note_store_marks(instance, rebuilt);
+    }
+}
+
 /// work.db's schema every 2 s: read-only while it is newer than this hub's.  A read that fails keeps the last state.
 /// The writer looks at the file too (opened when it is there, again when it was replaced), and the `events`
 /// broadcaster sends what another process wrote meanwhile (its 2 s tick).
@@ -908,11 +1077,9 @@ async fn watch_schema(front: Arc<Front>) {
             Ok(n) => front.set_schema(n),
             Err(e) => tracing::warn!("cannot read work.db's schema: {e}"),
         }
-        if let Ok(report) = front.work_db.meta(norn::migrate7::REPORT_KEY).await {
-            front.note_migration(report.as_deref());
-        }
+        note_store_marks(&front).await;
         let db = front.writer.db.clone();
-        crate::soft::done(
+        annall::done(
             crate::clock::blocking(move || db.tick()).await,
             "crate::clock::blocking",
         );
@@ -931,7 +1098,7 @@ async fn watch_schema(front: Arc<Front>) {
             if let Some(text) = r.notice {
                 front.broadcast(
                     "notice",
-                    serde_json::json!({"source": "hub", "severity": "warn", "id": "privacy-opt-ins",
+                    serde_json::json!({"source": "hub", "level": "warning", "key": "privacy-opt-ins",
                                        "life": "event", "text": text}),
                 );
             }
@@ -977,10 +1144,6 @@ fn embed_idle(front: &Arc<Front>) {
         "embed",
     );
     let providers = front.gate.embedders(&steps).unwrap_or_default();
-    let builtin = front
-        .search
-        .builtin()
-        .map(|b| b as Arc<dyn urdr::graph::search::Embedder>);
     let search_builtin = current.loaded.values.search_builtin;
     let (front, deny) = (
         front.clone(),
@@ -990,10 +1153,15 @@ fn embed_idle(front: &Arc<Front>) {
             .clone(),
     );
     crate::clock::spawn("server:embed", async move {
+        let builtin = front
+            .search
+            .builtin()
+            .await
+            .map(|b| b as Arc<dyn urdr::graph::search::Embedder>);
         // a server's vectors are keyed by the fingerprint it proves: each provider states its model before the chain
         // is built, and one that does not answer stays `unprobed:<provider>` (it embeds nothing)
         for p in &providers {
-            crate::soft::done(
+            annall::done(
                 crate::search::DocEmbedder::probe(p).await,
                 "crate::search::DocEmbedder::probe",
             );
@@ -1007,7 +1175,13 @@ fn embed_idle(front: &Arc<Front>) {
         let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
         let entries = crate::embed::ordered(&steps, providers, engine, builtin, search_builtin);
         let mut guard = guard;
-        let driver = guard.get_or_insert_with(|| crate::embed::Driver::new(now));
+        let driver = guard.get_or_insert_with(|| {
+            let d = crate::embed::Driver::new(now);
+            match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
+                0 => d,
+                ms => d.with_idle(Duration::from_millis(ms)),
+            }
+        });
         if retry {
             driver.retry_now(now);
         }
@@ -1044,10 +1218,10 @@ fn embed_idle(front: &Arc<Front>) {
         if !step.changes.is_empty() {
             let notice = match crate::embed::notice_text(chain, &labels) {
                 Some(text) => serde_json::json!({
-                    "source": "hub", "severity": "warn", "id": EMBED_NOTICE, "life": "condition",
-                    "text": text, "command": "search-embed-settings", "actions": ["search-embed-retry"]}),
+                    "source": "hub", "level": "warning", "key": EMBED_NOTICE, "life": "condition",
+                    "text": text, "command": "search-embed-settings", "actions": [{"id": "search-embed-retry"}]}),
                 None => serde_json::json!({
-                    "source": "hub", "severity": "info", "id": EMBED_NOTICE, "life": "condition",
+                    "source": "hub", "level": "info", "key": EMBED_NOTICE, "life": "condition",
                     "text": "Embeddings: the chain answers", "clear": true}),
             };
             front.broadcast("notice", notice);
@@ -1071,10 +1245,15 @@ fn nightly_backup(front: &Front) {
     }
     let g = g.clone();
     let hub = front.dirs.get().map(|d| d.hub.clone());
+    let db = front.writer.db.clone();
     crate::clock::spawn(
         "server:backup",
         crate::backup_timer::guarded(async move {
             crate::graph::run_backup(&g, hub.as_deref()).await;
+            // the copy is kept first; then the stages of old runs go
+            if let Err(e) = crate::records::runs::compact_runs(&db, 90).await {
+                tracing::warn!("the nightly run compaction failed: {e}");
+            }
         }),
     );
 }
@@ -1140,8 +1319,6 @@ fn bind(socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", socket.display())))?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", socket.display())))?;
-    // close-on-exec, and never a child's (call 14)
-    draugr::spawn::never_pass(&listener);
     Ok((listener, cap))
 }
 
@@ -1150,15 +1327,15 @@ fn write_private(file: &Path, text: &[u8]) -> std::io::Result<()> {
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
-    crate::soft::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     let written = (|| {
         let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text)?;
         f.sync_all()?;
-        crate::fsio::rename(&tmp, file)
+        eitri::fs::rename(&tmp, file)
     })();
     if written.is_err() {
-        crate::soft::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+        annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     }
     written
 }
@@ -1181,7 +1358,7 @@ mod tests {
     /// Whether this process has `CAP_SYS_PTRACE` (bit 19 of `CapEff`), which reads a non-dumpable process anyway.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn has_cap_sys_ptrace() -> bool {
-        crate::fsio::read_to_string("/proc/self/status")
+        eitri::fs::read_to_string("/proc/self/status")
             .ok()
             .and_then(|s| {
                 s.lines()
@@ -1206,7 +1383,7 @@ mod tests {
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0, "fork failed");
         if pid == 0 {
-            crate::soft::done(harden(), "harden"); // what it did is read back below
+            annall::done(harden(), "harden"); // what it did is read back below
             // SAFETY: prctl(PR_GET_DUMPABLE) takes no pointer
             let d = unsafe { libc::prctl(libc::PR_GET_DUMPABLE) } as u8;
             // SAFETY: one byte from a live buffer to the pipe's write end
@@ -1241,7 +1418,7 @@ mod tests {
         r.read_exact(&mut d).unwrap();
         assert_eq!(d[0], 0, "the child is not dumpable after harden");
         if has_cap_sys_ptrace() {
-            crate::soft::err_line(
+            annall::err_line(
                 "skipped: CAP_SYS_PTRACE is effective here, so /proc/PID/exe of a non-dumpable process reads",
             );
         } else {
@@ -1308,7 +1485,7 @@ mod tests {
                 "a test thread",
                 || 1,
                 move || {
-                    crate::soft::done(released.recv(), "server");
+                    annall::done(released.recv(), "server");
                     d.store(true, Ordering::SeqCst);
                 },
             )];

@@ -141,3 +141,9 @@ fn raw_out_writes_the_bytes_it_is_given_and_nothing_else() {
     read.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes, b"\x00key\xff", "no newline, no encoding");
 }
+
+#[test]
+fn done_says_whether_the_result_was_ok() {
+    assert!(annall::done(Ok::<_, String>(1), "a sum"));
+    assert!(!annall::done(Err::<(), _>("no".to_string()), "a failure"));
+}

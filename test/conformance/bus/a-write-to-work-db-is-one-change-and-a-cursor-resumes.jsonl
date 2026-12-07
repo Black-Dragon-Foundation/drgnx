@@ -1,0 +1,21 @@
+{"scenario": "bus/a-write-to-work-db-is-one-change-and-a-cursor-resumes", "requires": ["v1"], "doc": "A write to work.db is one bus/change of the store records, whose delta names the entities it wrote and whose version is the write's tx. A subscriber that disconnects and subscribes again from its cursor (same instance, the version it last saw) hears only what came after; one that names the head hears nothing; a cursor of another instance hears one bus/resync."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/work/notes.md", "text": "- [ ] one\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "records", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/resync", "data": {"store": "records", "head": {"store": "records", "instance_id": "$capture:instance", "version": "$capture:before"}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "graph/put-parsed", "params": {"root": "$ROOT/work", "sources": [{"source": {"kind": "file", "path": "$ROOT/work/notes.md"}, "mtime": 1.0, "entities": [{"id": "todo:$ROOT/work/notes.md#1", "kind": "todo", "title": "one", "status": "open", "data": {"path": "$ROOT/work/notes.md", "line": 1}}]}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"changed": 1, "retired": 0, "refused": []}}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/change", "data": {"store": "records", "instance_id": "$instance", "version": "$number", "delta": {"kind": "records", "ids": {"$contains": ["todo:$ROOT/work/notes.md#1"]}}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "bus/unsubscribe"}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "connect", "conn": "d", "hub": "h"}
+{"do": "send", "conn": "d", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "records", "instance_id": "$instance", "version": "$before"}]}}}
+{"do": "expect", "conn": "d", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "d", "json": {"event": "bus/change", "data": {"store": "records", "instance_id": "$instance", "delta": {"kind": "records", "ids": {"$contains": ["todo:$ROOT/work/notes.md#1"]}}}}, "within_ms": 10000}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "records", "instance_id": "another-instance", "version": 5}]}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "e", "json": {"event": "bus/resync", "data": {"store": "records", "reason": "instance_changed"}}, "within_ms": 10000}

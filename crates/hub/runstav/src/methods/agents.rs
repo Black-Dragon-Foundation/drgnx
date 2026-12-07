@@ -121,6 +121,20 @@ pub struct Snapshot {
     pub commands: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Value>,
+    /// Who the agent said it is when it initialized: `{name, version, authMethods, proto}` (`authMethods` as the agent
+    /// listed them, each with its `id` and `name`).  None for a session with no process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Value>,
+    /// What the agent reported of the session's setup, in the shape of ACP's answer that opens a session: `modes`
+    /// (`currentModeId` as of its last `current_mode_update`, and `availableModes`), `models` (`currentModelId`,
+    /// `availableModels`) and `configOptions` (each option with its `currentValue`, as the agent last sent them: a
+    /// model, a thinking level).  None when it reported none of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Value>,
+    /// What the agent said of the session itself in its `session_info_update`s: `title`, `updatedAt` and `_meta`.
+    /// None until it sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<Value>,
     /// The agent process's exit status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i64>,
@@ -230,6 +244,75 @@ pub struct Snapshot {
     /// was started again as v1).  Absent: no fallback (the agent answered 1, or v2 was not asked).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v2_fallback: Option<String>,
+    /// The writing style the session runs (the one it started with, or its process started with after a resume), and
+    /// how it reached the agent.  Absent: no style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<SessionStyle>,
+    /// When it entered its current state (seconds since the epoch), as its row keeps it: the same after a hub restart
+    /// that keeps the state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<f64>,
+    /// Why it ended, once it has (its row is a tombstone then): the last snapshot an editor gets of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
+    /// Why it has no agent process while it lives on: closed on purpose, and a wake or a send brings it back.  Absent
+    /// while a process runs (and once it has ended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<Closed>,
+}
+
+/// The writing style a session runs (`ai.writing-style`, docs/guide/writing-style.md).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionStyle {
+    /// The style's name.
+    pub name: String,
+    /// How the style reached the agent: `system-prompt` (the ACP field), `meta` (`_meta.systemPrompt`, an adapter with no
+    /// `systemPrompt`), `file` (a read-only instruction file the CLI reads), `overlay` (the CLI's boot overlay) or
+    /// `first-prompt` (a block before the session's first prompt: the CLI has no standing instruction the hub can set).
+    pub via: String,
+    /// Claude Code's subagents got the style too (`extraArgs`, as the adapter forwards it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagents: bool,
+}
+
+/// Why a live session has no agent process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Closed {
+    /// Idle on a job it started, past `agents.close-idle-after`: the job's end wakes it.
+    IdleOnJob,
+    /// A conversation swap whose new conversation never came.
+    Detached,
+}
+
+/// Why a session ended.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Ended {
+    pub reason: EndedReason,
+    /// What the reason names: the lock's refusal, the last launch's failure, the profile that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum EndedReason {
+    /// `agents/stop` with no turn running.
+    UserStop,
+    /// `agents/kill`.
+    UserKill,
+    /// Its agent switched to a mode its lock refuses.
+    LockBroken,
+    /// Its agent exited (`agents.after-exit = end`, or the user ended it after the exit).
+    AgentExit,
+    /// Its agent would not come back after its retries.
+    ResumeFailed,
+    /// Its agent profile is gone.
+    ProfileGone,
+    /// Its row could not be read back.
+    Unreadable,
 }
 
 /// What woke the agent: the background item whose end came before a turn nobody asked for.
@@ -675,9 +758,14 @@ pub struct StartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<AbsPath>,
     /// Variables an editor module adds to the agent's environment, after the profile's and the lock's.  A name must be
-    /// on `drgnx-agents-start-env-names` and must not look like a credential, else `invalid-params` at `env[i].name`.
+    /// on `agents.start-env-names` and must not look like a credential, else `invalid-params` at `env[i].name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Bounded<Vec<EnvVar>, 8>>,
+    /// The writing style of this session: a style's name, or `""` for none.  Absent: the setting `ai.writing-style`
+    /// (the project's, else the user's).  A name that no style has is `invalid-params` at `style`, naming the styles
+    /// that exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Bounded<String, 64>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -966,6 +1054,11 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "the session ends",
         ),
         method!(
+            "agents/resume", AgentsResume(ById) -> bool,
+            classes: [User], writes: true,
+            doc: "a session whose agent exited (or that was closed on a job) starts its agent again on the same transcript",
+        ),
+        method!(
             "agents/permission", AgentsPermission(PermissionParams) -> bool,
             classes: [User], writes: true,
             doc: "the user's answer to a permission request: the only way one is answered",
@@ -1000,11 +1093,6 @@ pub(crate) fn methods() -> Vec<Method> {
             "agents/entries/unsubscribe", AgentsEntriesUnsubscribe(SessionRef) -> bool,
             classes: [User], writes: false,
             doc: "this connection no longer gets the session's `agent-entries` events",
-        ),
-        method!(
-            "agents/panel/look", AgentsPanelLook(PanelLook) -> bool,
-            classes: [User], writes: false,
-            doc: "what the user chose for an agent panel's rows (the step types open, rows opened or folded by hand, one window further back): its view-patch follows",
         ),
         method!(
             "agents/tool-input", AgentsToolInput(ToolInputParams) -> ToolInput,

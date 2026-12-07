@@ -117,7 +117,7 @@ fn podman_run(
             villa::Error::unavailable(format!("podman: {e}")).with_source(e)
         }
     })?;
-    Ok((out.status.success(), out.stderr))
+    Ok((out.status.success(), out.stderr_text()))
 }
 
 #[cfg(test)]
@@ -326,7 +326,7 @@ mod tests {
             .unwrap()
         };
         let out = podman(&["run", "--rm", "--pull=never", &r, "--version"]);
-        assert!(out.status.success(), "{}", out.stderr);
+        assert!(out.status.success(), "{}", out.stderr_text());
         assert!(
             String::from_utf8_lossy(&out.stdout).contains("drgnx-px"),
             "{}",

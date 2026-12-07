@@ -1,0 +1,100 @@
+# Hrafn's exact index and snapshot
+
+How an exact search (`text`, `regex`, `name`, `pattern`) finds its files, and how a save reaches the next query. The
+user-facing side is in [Search](../guide/search.md). The code is `crates/hub/hrafn` (`ngram/`, `snapshot.rs`,
+`snapshot/ngram.rs`, `published.rs`, `reads.rs`, `exact.rs`, `save.rs`).
+
+## The index
+
+A sparse n-gram index over blobs: each blob (a git blob id) is indexed once, whatever paths hold it. Three tables, all
+written by the one writer (`CodeStore::apply`, `snapshot/ngram.rs`) in the transaction that writes the files' rows:
+
+- `ngram_seg`: a segment, `live`, `building` (a merge's, read by no query) or `dropped` (merged away, its rows deleted
+  in later chunks). A pass writes one segment per batch; a save writes a one-row segment.
+- `ngram_blob`: each indexed blob and its id (autoincrement, so an id is never reused).
+- `ngram_post`: per gram and segment, the count `n` and the delta-encoded blob ids. Blobs that hold a code point a
+  case-insensitive match may reach through another byte are the gram `-1` (`wild`), a list like any other.
+
+`meta` `ngram_total` is the writer's count of indexed blobs, so a plan reads it and never counts.
+
+The index only narrows. The scan verifies every candidate, so an answer is the one a search of every file gives, and a
+property test (`tests/saves.rs`) checks that after any run of saves, deletes, passes, merges, folds and restarts.
+
+## The plan
+
+`ngram/seg.rs::plan` reads as little as it can, from the counts alone:
+
+1. each gram of the need is counted from the posting rows' `n` (no list decoded);
+2. a gram held by more than `DROP_SHARE` (50) percent of the blobs is not read (`plan::order`);
+3. the rest are read rarest first, as sorted `u32` arrays, and intersected (merge for similar sizes, galloping when one
+   list is over 32 times the other, `ngram/sets.rs`);
+4. reading stops once the running set is at most `STOP_AT` (64) blobs or the next list is over `GALLOP` (32) times the
+   running set (`plan::keep_reading`);
+5. a result over `SCAN_SHARE` (30) percent of the blobs is no narrowing: the answer is a scan.
+
+Each constant is a planner choice, never correctness. The result is a list of blob ids; an entry of the snapshot carries
+its blob's id (`Entry::nid`), so the scan maps candidates to files with no lookup by name.
+
+## The published snapshot
+
+The base view's files are a value (`published.rs`): a **base** (a `Vec` sorted by path, the blob ids' table to ordinals,
+the bits of each name's visibility, built once) under a small **delta** of the paths written since. The one writer
+derives the next value from the batch's own changes in the same store-thread job that commits them and publishes it
+after the commit (`CodeStore::apply` → `urdr::Handle::write_then`). It keeps the current value and the one before it. The
+rows of `file` are never read to make a snapshot of the base view, except once at open.
+
+A **fold** turns the delta into a new base off the store thread (`fold_begin`), and one command swaps it in
+(`fold_swap`), keeping the delta rows written after the fold's epoch. It changes the representation, not the content, so
+no epoch moves. A worktree's snapshot is read from its rows and kept by its epoch.
+
+`hrafn::maintain` folds when due and runs the merge a step at a time; the owner calls it after a pass and after saves,
+never inside a pass's last batch.
+
+## The read pool and one version per query
+
+A planned read (`CodeStore::snapshot_planned`) runs on a read-only connection of a small pool (`reads.rs`,
+`urdr::open_readonly`), in a job of the blocking pool. It needs the store thread for nothing, so a long write does not
+hold a query. Inside one transaction of that connection it reads the epoch `e`, takes the published snapshot of epoch
+`e` (the current one or the previous one; a commit not published yet is waited for while a write is in flight, an
+event, no poll), and plans against the index of that transaction. A merge drops only blobs no file names, and a
+transaction of epoch `e` sees no later commit, so every blob `e`'s snapshot names is in the index it reads (P4). When both
+kept values are newer than `e`, the read begins again.
+
+## The scan
+
+`exact.rs` reads the candidates in path order with up to eight threads: each worker takes a run of 16 files from one
+cursor and finishes it, so the runs taken are a prefix of the files; once more hits than the limit are found no new run
+is taken, and the first `limit` hits of the prefix are the answer. A first hit reads the files it needs and what the
+workers had in flight, not the tree.
+
+**Bytes by status.** A file's bytes count only when their git blob id is the snapshot's. A row whose file's status
+(device, inode, size, mtime, ctime) is the status the row was written with, before and after the read, is trusted with no
+hash. A status is kept only when it is clean by git's rule: the newest of mtime and ctime is at least two seconds older
+than the write that recorded it (a later write in the same tick would leave the status as it was). `save::restamp` reads
+the rows without a status once the window has passed and stamps the ones whose bytes still are the row's blob; a file that
+differs is marked dirty.
+
+## The save path
+
+A watcher's `File` event of the main checkout becomes `save::saved`: the saver reads the file on the CPU (never in the
+store thread), takes its blob id and grams, and sends `Change::Saved` (one small commit for 32 saves at most): the
+row, its one-row segment, the dirty row and the **owed parse** in one transaction. The next query finds it with no
+pass; the parse modes (names, keywords, meaning) do not have it yet and say so (`pending`). The next pass writes the
+chunks, symbols and references and clears `owed`.
+
+What the fast path cannot vouch for goes to the pass: a path git converts (`core.autocrlf`, a filter, `eol`, `ident`),
+a file over 256 KiB or with over 16 Ki grams, a file the rules list unparsed, a path no row names that git does not list,
+and a burst's overflow (256 saves). A change of `.gitattributes`, `.gitignore`, `.drgnx/search.toml` or git's own config
+makes a pass over everything due.
+
+**Order.** The watcher's sequence is the save's `seq`, kept in the row (`file.seq`). A save no newer than the row's is
+refused, and a pass carries the sequence its listing began at (`Pass::mark`, `Change::Guard`): a row whose save is
+newer is left as the save wrote it. A row whose parse is owed keeps its dirty row until the pass writes it.
+
+## Merges
+
+Size-tiered, in steps (`ngram::merge::step`), each one transaction: `begin` picks eight segments of one tier and makes a
+`building` segment; each chunk copies the next grams of the inputs, leaving out the ids of blobs no file names (and
+deleting those blobs' rows in the same transaction, so a blob that comes back is indexed afresh under a new id); the swap
+makes it `live` and the inputs `dropped`; later chunks delete the dropped rows. No epoch moves. A `building` segment a
+kill left is deleted at open.

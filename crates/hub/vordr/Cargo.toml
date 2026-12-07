@@ -8,12 +8,17 @@ license.workspace = true
 publish = false
 
 [dependencies]
+forseti = { path = "../forseti", version = "0.1.0" }  # the key's `Canon` and the selector dialects
+saga = { path = "../saga", version = "0.1.0" }  # a plan's red rows and mutations table, the facts the process gates read
+toml_edit.workspace = true  # `.drgnx/jobs.toml`, read with spans for `file:line` errors
 serde.workspace = true
 serde_json.workspace = true
 villa.workspace = true
+stund = { path = "../stund", version = "0.1.0", default-features = false }  # the one duration syntax (`stund::parse_duration`), without the runtime clock
 
 [dev-dependencies]
 skuld = { path = "../skuld", version = "0.1.0" }  # every order of the reruns' results
+eitri = { path = "../eitri", version = "0.1.0" }  # the agnosticism scan reads the product sources
 
 [lints]
 workspace = true

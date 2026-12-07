@@ -1,0 +1,185 @@
+# Runners
+
+A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a Mac. You add one with
+`drgnx runner add HOST --trust mine` and list them with `drgnx runner list`. Your own machine runs light jobs too.
+What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
+
+## What a stage writes
+
+A stage sees your tree at `/work` as it was when the check froze it. It may write anywhere in it: a lock file, a
+`junit.xml` at the top, `node_modules` in every package, a second build folder. Each run of a stage writes into a layer
+of its own on the runner's disk, so nothing it writes reaches your tree, another stage or what the next check reuses;
+the layer is removed when the stage ends and counts against the stage's `disk_gib`. The build folders your toolchain's
+preset declares (`target`, `node_modules`, `build`) are kept between runs on that runner and shared by the stages of
+one toolchain, so a test stage finds what its build stage built. A stage whose preset names a report (`junit.xml`) and
+that ends without writing it says so in its log, naming the file; it fails when it must show rows (`min_ran`), and
+otherwise its exit code decides (a build or a lint of that preset never writes the report). A stage that must change your tree says `writes` in the
+project file and gets a private copy whose changes come back.
+
+## Upgrades
+
+`ratatoskr update` ([installing and updating](update.md)) upgrades the runners one at a time at its end, or leaves them
+to their next link with `--runners later`. A runner that cannot be upgraded is named, and takes no jobs until
+`drgnx runner upgrade NAME` works. A runner on another runner protocol than the hub stays linked, takes no job, and its
+row says `old protocol N (hub M): drgnx runner upgrade NAME`.
+
+A runner runs the hub's own build of its program (the bundle). After you upgrade the hub, the hub copies its bundle to
+each runner the next time it links it, checks every file, and starts the runner's service from it. The runner's
+trust, profile, features, island and IO limit stay as they were, and nothing needs adding again. If the copy fails
+(the runner's disk is full, say), the runner keeps running its old bundle, and `drgnx runner list` shows an
+`old bundle:` line saying why. Fix the cause, then run `drgnx runner upgrade NAME` to copy it again now. The old
+bundle's folder goes at the runner's next cleanup.
+
+While the hub copies a bundle (on a slow link it can take a while), the runner's state in `drgnx runner list` is
+`copying the bundle (2 of 3, 41 MB of 120 MB)`: the file it is on, and the megabytes of the files already in. `drgnx
+runner check NAME` answers at once with that state instead of waiting for the copy; only `drgnx runner upgrade NAME`
+waits for it.
+
+Before v1, an upgrade may delete the hub's stores and start them empty. The queue and history then start empty: jobs
+queued at the upgrade are lost (start them again), and the hub learns what each runner holds from that runner's next
+hello, so an artifact a runner holds is not built again (`already-present`) and nothing is rebuilt to find out. Run history starts empty too (each project keeps its own): the first runs of a stage get its
+project file's time box, and later ones the box their own history gives.
+
+`drgnx runner upgrade NAME` lets the runner's jobs finish first: no new job goes there, and the upgrade waits for the
+ones running, up to 30 minutes. If any still run after that, the upgrade is refused and names them, and the runner
+keeps its old bundle and takes jobs again. Stopping the command (Ctrl-C) puts the runner back the same way.
+
+A runner you just added, or one with a new bundle, takes no job until its health check passes: the check runs at
+once, and the list shows `unproven: its health check runs` meanwhile. When the check fails, the list says why
+(`unproven: its health check failed: …`); fix it and run `drgnx runner check NAME`, or wait for the next check five
+minutes later.
+
+## Disk
+
+Every runner keeps its own disk in order. drgnx removes only what it made there and recorded, and never anything in
+use: a running job's folder, its checkout and build folder, what a queued job will need, or what you pinned.
+
+- **Below 80 GB free** the runner removes what has gone unused longest: finished job folders and outputs, then build
+  folders unused for a day, then checkouts and caches unused for three days (recordings: 30 days), then images older
+  than the newest two of each name.
+- **Below 20 GB free** no new job starts there, and a running job that keeps filling the disk is stopped as
+  `infra: disk`, never a red test. It runs again elsewhere or later.
+- **Your quota.** To cap what drgnx keeps on a machine, put this in its `runner.conf` (in the runner's folder):
+
+  ```toml
+  [disk]
+  quota_gb = 200
+  ```
+
+  Over the quota drgnx removes whatever isn't in use or pinned, oldest first, until it is under.
+- **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are a
+  small pool of reused folders per project, so a second worktree rebuilds only what differs. A job borrows one folder at
+  a time and waits when all are in use. `[outputs] outputs_max = N` (6 without) is how many folders one output may
+  have, and `output_cap_gb = N` (80) how big each may grow: the disk guard trims a folder (old files first, then the
+  parts its toolchain can rebuild most cheaply), and never removes one. `drgnx runner disk` lists them.
+- **Slots and IO.** Several worktrees of one project each get their own checkout on a runner, as many
+  as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). To tell drgnx what your disk moves, so it
+  doesn't start jobs that would saturate it, put `[io] device_mbps = N` (MiB/s) in `runner.conf`. No job starts while
+  the machine's IO pressure (`full avg10`) is above the runner's limit: `drgnx runner add HOST --io-pct N` or
+  `drgnx runner profile NAME dedicated --io-pct N` sets it (1 to 100; without it, the profile's). IO priority needs the
+  `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the
+  disk has none.
+- **Removal is gentle.** While the disk is busy (IO pressure above 20 %) the runner waits, up to a minute, before
+  each removal.
+- **Your laptop** runs light jobs only and keeps 2 GB of memory for you. When your apps need memory, no job starts;
+  when the machine runs short, drgnx stops its newest job and runs it again later.
+
+See and steer it from a terminal:
+
+| Command | What it does |
+|---|---|
+| `drgnx runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the use per kind (and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned` |
+| `drgnx runner reclaim NAME [--dry-run]` | removes now what is past its age and not pinned or in use; `--dry-run` only lists it |
+| `drgnx runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again |
+
+A folder in the runner's folder that drgnx didn't make or record is listed and kept. On a btrfs disk `runner disk`
+also shows the unallocated space, since the free space it reports may not all be usable.
+
+`runner disk` shows every file system the runner's folders live on, by its mount and type, with what its adapter
+reads: ext4's error count, xfs project quotas, zfs pool fullness and snapshots, bcachefs's rebalance, f2fs's cleaning,
+apfs snapshots, and tmpfs as memory. A quota that is smaller than the free space is the limit; free inodes below a
+tenth, a disk that flipped to read-only and a network file system are marked. On btrfs the sizes read `≤`: shared
+extents are counted twice, so what a removal really gives back (`df`'s change) is kept per removal and the plan
+learns from it.
+
+- **btrfs:** under 32 GiB unallocated warns, under 16 GiB runs a cleanup pass as if the disk were below the floor, and
+  under 4 GiB holds heavy jobs (`WaitReason::DiskAlloc`). You get a notice at most once a day while unallocated is
+  under 16 GiB, or while over 50 GiB of data chunks sit unused and btrfs's reclaim counters have not moved for an
+  hour, and one line when it clears. The notice names the command to run, for example
+  `sudo btrfs balance start -dusage=50 /srv`; drgnx never runs it, nor anything with `sudo`.
+- **A read-only disk** holds every job; **a network file system** holds heavy jobs (`WaitReason::DiskNetwork`).
+- **Merged work goes first.** What a merged or retired worktree left (slots, build dirs, outputs) is removed before
+  anything else, at any age; an integration worktree's never.
+- **Hosted and ephemeral storage.** In `runner.conf`, `[disk] hosted = true` scales the floors to the disk (a seventh
+  of it stops work, two sevenths start cleaning) and logs the notices instead of asking you; `[disk] ephemeral = true`
+  pins nothing, since the disk may vanish.
+
+## Watching a runner
+
+Every runner samples itself: its CPU, memory, pressure, disk and network, and each running job's CPU, memory and IO,
+once a second (kept 14 days), and as fast as every 5 ms while you watch.
+
+| Command | What it does |
+|---|---|
+| `drgnx runner top [NAME] [--every MS]` | a live view of the machine, its slots and its jobs, redrawn until you end it (the first ready runner without a name) |
+| `drgnx runner telemetry NAME [--since 1h] [--level runner\|slot\|reservation\|job] [--ids A,B] [--step MS] [--json]` | the stored history, with each window's lowest and highest value kept so a short spike still shows; `--json` for scripts |
+
+To change the rates, put this in the runner's `runner.conf`; it applies within a second, with no restart:
+
+```toml
+[telemetry]
+store_ms = 1000      # the width of a stored point
+live_min_ms = 5      # the fastest a viewer may ask
+keep_days = 14
+disk_every_s = 60
+gpu = true           # off: the GPU is not read
+```
+
+On an NVIDIA machine drgnx reads the card through the driver's own library (nothing to install), on an AMD card
+through the kernel's files: utilisation, memory used and total, temperature and power, for all the cards together. A
+runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says nothing is wrong.
+
+## Memory peaks
+
+Every runner job records its biggest processes by memory peak, sampled from its cgroup every 50 ms and read once more
+as each process ends, so a short-lived compiler shows too. `drgnx jobs peaks [JOB] [--top N] [--over 3G]` lists them
+biggest first, by command and the unit it worked on (a crate, a source file; the preset says how, `unit-from-argv`),
+for one job or for every job. `--over 3G` lists only the units above that size. The hub also learns a stage's expected
+memory from the p95 of its last 10 runs' peaks, so the declared memory is only the first guess.
+
+## Projects
+
+A runner takes only jobs of a **registered project**. You register a repository once (`ratatoskr jobs project add
+PATH`, which prints the id), through the hub's methods:
+
+| Method | Params | Does |
+|---|---|---|
+| `jobs/project-add` | `{path, name?}` | registers the repository `path` is in |
+| `jobs/project-list` | `{}` | the registered projects: id, name, origin, root commits |
+| `jobs/project-remove` | `{id}` | forgets a project and its clones |
+
+The hub records the repository's root commits (every one: a repository may have several), its origin URL and the name
+(default: the folder's), and gives the project an id. Every clone and worktree of that repository is that project: the
+hub maps a clone (by its git folder, which all its worktrees share) to the project the first time it sees it, by the
+same origin and a shared root commit, and afterwards checks the mapping with one object lookup, so a clone deleted and
+replaced by another repository at the same path is looked up again. A fork with another origin is another project (its
+caches are not the upstream's). Refused: a shallow clone (`git fetch --unshallow` first: its cut-off commit would look
+like a root), the same repository a second time (`… is project "NAME" (ID) already`: checked before the name, so a
+copy of a registered repository is told which project it is), and a name already taken by another history. A
+project's identity is its root commits: a copy whose first commit differs (other files, another date) is another
+history, even under the same name. `ratatoskr jobs project remove ID` forgets one. Only you register or remove
+projects; an agent's connection is refused.
+
+Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`; `ptrace` and the others are only for a
+`mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|fetch VALUE`: what a project's jobs may pull
+or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
+id. Budgets, caches and fairness do too. This machine is the runner `local`: `ratatoskr runner feature local build-net
+on --project P` lets it build P's images from the tree (a stage's toolchain image), with the network; without it, and
+without podman, an image build waits saying so, or goes to a runner. A stage then runs where its image was made. A job's
+project comes
+only from this registry, never from its folder's name or from what its job pack says (a pack whose `project` is not the
+registered name is refused). A job whose tree is in no registered project still runs on this machine as before; it never
+goes to a runner, and while it waits its row says so, with the command that registers it (or, for a shallow clone or a
+clone that matches two projects, what to do). Such a job that this machine can't take either (an image build with no
+podman here or no `build-net` for it, or a stage whose artifact is on a runner) never waits: it ends at once as infra,
+saying both, and the stages that use its artifact end naming it.

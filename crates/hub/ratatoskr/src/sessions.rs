@@ -28,14 +28,13 @@ use crate::front::Front;
 use crate::hello::Session;
 use crate::peer;
 use mimir::{Limits, ServerInfo, Tool};
-use norn::tools::{Coord, Ctx, Identity};
+use norn::tools::{Coord, Ctx, Identity, ToolTier};
 use runstav::methods::hub::McpStatus;
 use runstav::methods::mcp::{SessionAnswer, SessionParams};
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -262,6 +261,8 @@ struct Live {
     /// It has the debugger's tools: they came with the session or when its project began to debug, and stay until it
     /// ends (an agent mid-investigation never loses them between two calls).
     debug: bool,
+    /// It has the manager tools: they came with the session or when it was made a manager.
+    manager: bool,
     /// Its `gateway.sock`, once a registration asked for it.
     gateway: Option<PathBuf>,
     /// Its `search.sock`, when the row has one.
@@ -273,14 +274,42 @@ struct Live {
     changed: Arc<AtomicBool>,
 }
 
+/// A live outside bridge the hub follows: where it works, and its list as each of its lines is served.
+struct OutsideLive {
+    home: Option<PathBuf>,
+    /// A bound `full` bridge without the debugger's tools: they come when its project begins to debug.
+    awaits_debug: bool,
+    tx: tokio::sync::watch::Sender<ToolList>,
+}
+
+/// The live outside bridges, by a number of their own.
+type OutsideTable = Arc<Mutex<BTreeMap<u64, OutsideLive>>>;
+
+/// A live outside bridge's place among the ones the hub follows ([`Sessions::outside_watch`]): dropped when its
+/// connection ends, which takes it off the table.
+pub(crate) struct OutsideSeat {
+    n: u64,
+    table: OutsideTable,
+}
+
+impl Drop for OutsideSeat {
+    fn drop(&mut self) {
+        saman::lock(&self.table).remove(&self.n);
+    }
+}
+
 /// The front's MCP hosting.
 pub struct Sessions {
     uid: u32,
     tools: Arc<Coord>,
     /// Every tool: an unbound outside bridge's.
     list: ToolList,
-    /// A bound outside bridge's: every tool and the plan and record tools (`norn::tools::OUTSIDE_TOOLS`).
-    outside_list: ToolList,
+    /// A bound outside bridge's, by its tier (core, process, full, full with the debugger's):
+    /// `norn::tools::outside_tools_at`.
+    outside_lists: [ToolList; 4],
+    /// The outside bridges connected now, each with its live list ([`Sessions::debug_seen`] adds to a `full` one).
+    outside_live: OutsideTable,
+    outside_next: std::sync::atomic::AtomicU64,
     /// A session's, made when first served, by [`set_index`]: with or without the tracker tools, and the debugger's.
     by_sets: [OnceLock<ToolList>; 4],
     store: OnceLock<Store>,
@@ -302,7 +331,7 @@ pub struct Sessions {
     outside_end: CancellationToken,
     /// One open or close at a time: a row and its socket change together.
     serial: tokio::sync::Mutex<()>,
-    /// The front (for the `drgnx-agents-mcp` setting and the questions a `search.sock` answers), once bound.
+    /// The front (for the `agents.mcp` setting and the questions a `search.sock` answers), once bound.
     front: OnceLock<std::sync::Weak<Front>>,
     /// The tools of a `search.sock`.
     search_tools: OnceLock<Arc<[Box<dyn Tool<crate::search::mcp::SearchCtx>>]>>,
@@ -317,8 +346,8 @@ pub const SLOW_OPEN: Duration = Duration::from_secs(1);
 /// [`SLOW_OPEN`]: where a late answer spent its time is then in the hub's log.  One that is still running after
 /// [`SLOW_OPEN`] says so at that time, with the last stage it finished: a request that never ends leaves its place.
 struct Stages {
-    start: std::time::Instant,
-    last: std::time::Instant,
+    start: stund::real::Instant,
+    last: stund::real::Instant,
     done: Vec<(&'static str, u128)>,
     /// What the late notice reads: the last stage finished, and whether the open has ended.
     place: Arc<StagePlace>,
@@ -367,7 +396,7 @@ impl Stages {
         let place = Arc::new(StagePlace::default());
         let p = place.clone();
         crate::clock::spawn("sessions:slow-open", async move {
-            crate::soft::done(
+            annall::done(
                 crate::clock::real_timeout(SLOW_OPEN, std::future::pending::<()>()).await,
                 "crate::clock::real_timeout",
             );
@@ -473,16 +502,7 @@ pub fn owner_alive(row: &Row) -> bool {
         .is_some_and(|start| start == row.owner_start)
 }
 
-/// PATH bound as a session socket: a stale one removed first, then mode 0600 (its directory is 0700 already).
-pub fn bind_socket(path: &Path) -> io::Result<UnixListener> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
-}
+pub use stofn::socket::bind_socket;
 
 /// A session's directory gone with what is in it, unless its agent `hub.sock` is still there (13b's: the stop
 /// removes it).
@@ -681,12 +701,19 @@ async fn accept<C, F, Fut>(
 
 impl Sessions {
     /// No session yet, and none until [`Sessions::open_store`] gives it `runtime.db`.
-    pub fn new(uid: u32, tools: Arc<Coord>, list: ToolList, outside_list: ToolList) -> Sessions {
+    pub fn new(
+        uid: u32,
+        tools: Arc<Coord>,
+        list: ToolList,
+        outside_lists: [ToolList; 4],
+    ) -> Sessions {
         Sessions {
             uid,
             tools,
             list,
-            outside_list,
+            outside_lists,
+            outside_live: OutsideTable::default(),
+            outside_next: std::sync::atomic::AtomicU64::new(0),
             by_sets: Default::default(),
             store: OnceLock::new(),
             live: Mutex::new(BTreeMap::new()),
@@ -755,10 +782,10 @@ impl Sessions {
         }
     }
 
-    /// The front, once it is in its `Arc`: a session gets a `search.sock` when `drgnx-agents-mcp` holds `search`, and
+    /// The front, once it is in its `Arc`: a session gets a `search.sock` when `agents.mcp` holds `search`, and
     /// the socket's questions go to the front's search.
     pub fn bind_search(&self, front: &Arc<Front>) {
-        crate::soft::done(self.front.set(Arc::downgrade(front)), "sessions");
+        annall::done(self.front.set(Arc::downgrade(front)), "sessions");
     }
 
     /// Whether a session started now with working folder CWD gets a `search.sock`: the setting holds `search` and the
@@ -961,6 +988,40 @@ impl Sessions {
                 );
             }
         }
+        // a bound `full` outside bridge working there gets them too, told to its client the same way
+        let debugging = self.outside_lists[3].clone();
+        for (n, l) in saman::lock(&self.outside_live).iter_mut() {
+            let there = l
+                .home
+                .as_deref()
+                .is_some_and(|h| roots.iter().any(|r| related(h, Path::new(r))));
+            if l.awaits_debug && there {
+                l.awaits_debug = false;
+                l.tx.send_replace(debugging.clone());
+                tracing::info!(bridge = n, "the debugger's tools came to an outside bridge");
+            }
+        }
+    }
+
+    /// Session SID was made a manager after its socket opened (the socket is the session's, and stays through the
+    /// swap that restarts it as one): its socket serves the manager tools now, told to its agent at once.
+    pub async fn manager_tools(&self, sid: &str) {
+        let _one = self.serial.lock().await;
+        let marked = saman::lock(&self.managers).contains(sid);
+        let (row, debug) = {
+            let live = saman::lock(&self.live);
+            match live.get(sid) {
+                Some(l) if marked && !l.manager => (l.row.clone(), l.debug),
+                _ => return,
+            }
+        };
+        let list = self.list_for(&row, debug).await;
+        if let Some(l) = saman::lock(&self.live).get_mut(sid) {
+            l.manager = true;
+            l.tools = list.len();
+            l.tools_tx.send_replace(list);
+            tracing::info!(sid, "the manager's tools came to a running session");
+        }
     }
 
     /// The tools ROW's socket serves (call 16): the tracker tools as its task says, else as its profile says, else on;
@@ -977,23 +1038,17 @@ impl Sessions {
         let manager = saman::lock(&self.managers).contains(&row.sid);
         let hooked = saman::lock(&self.before_tool).contains(&row.sid);
         let chat = saman::lock(&self.project_chats).contains(&row.sid);
+        // one list per role (`norn::tools::session_tools`): a manager's tools, a chat in a project's pair tools (a hooked
+        // Codex chat keeps the pair tools its edits go through), and the work, memory and process slices for all
+        let role = if manager {
+            norn::matrix::Role::Manager
+        } else if chat {
+            norn::matrix::Role::Chat
+        } else {
+            norn::matrix::Role::Worker
+        };
         if hooked && let Some(front) = self.front.get().cloned() {
-            let mut all = if manager {
-                norn::tools::tools_for(norn::tools::ToolSets {
-                    debug,
-                    ..norn::tools::ToolSets::default()
-                })
-            } else {
-                norn::tools::tools_for(sets)
-            };
-            if manager {
-                all.extend(norn::tools::manager_tools());
-            }
-            // a hooked Codex chat in a project keeps the pair tools its edits go through
-            if chat {
-                all.extend(norn::tools::pair_tools());
-            }
-            let mut list: Vec<Box<dyn Tool<Ctx>>> = all
+            let mut list: Vec<Box<dyn Tool<Ctx>>> = norn::tools::session_tools(sets, role)
                 .into_iter()
                 .map(|t| Box::new(AfterTool(t)) as Box<dyn Tool<Ctx>>)
                 .collect();
@@ -1004,27 +1059,16 @@ impl Sessions {
         }
         if manager {
             return self.manager_list[usize::from(debug)]
-                .get_or_init(|| {
-                    let mut all = norn::tools::tools_for(norn::tools::ToolSets {
-                        debug,
-                        ..norn::tools::ToolSets::default()
-                    });
-                    all.extend(norn::tools::manager_tools());
-                    after_each(all)
-                })
+                .get_or_init(|| after_each(norn::tools::session_tools(sets, role)))
                 .clone();
         }
         if chat {
             return self.pair_sets[set_index(sets)]
-                .get_or_init(|| {
-                    let mut all = norn::tools::tools_for(sets);
-                    all.extend(norn::tools::pair_tools());
-                    after_each(all)
-                })
+                .get_or_init(|| after_each(norn::tools::session_tools(sets, role)))
                 .clone();
         }
         self.by_sets[set_index(sets)]
-            .get_or_init(|| after_each(norn::tools::tools_for(sets)))
+            .get_or_init(|| after_each(norn::tools::session_tools(sets, role)))
             .clone()
     }
 
@@ -1067,6 +1111,7 @@ impl Sessions {
             row.sid.clone(),
             Live {
                 started_set: row.plugins.clone().unwrap_or_default(),
+                manager: saman::lock(&self.managers).contains(&row.sid),
                 row,
                 dir,
                 path,
@@ -1097,7 +1142,7 @@ impl Sessions {
             }
         };
         let ctx = Arc::new(crate::abilities::AbilityCtx::new(
-            &front,
+            &front.host(),
             &row.sid,
             who.clone(),
         ));
@@ -1148,7 +1193,6 @@ impl Sessions {
         let ctx = Arc::new(crate::search::mcp::SearchCtx {
             root: PathBuf::from(cwd),
             backend: Arc::new(crate::search::mcp::HubBackend(front)),
-            session: Some(row.sid.clone()),
         });
         let list = self
             .search_tools
@@ -1257,7 +1301,7 @@ impl Sessions {
             .chain(live.plugins.clone())
             .collect();
         let dir = live.dir.clone();
-        crate::soft::done(
+        annall::done(
             crate::clock::blocking(move || {
                 socks.iter().for_each(|s| remove_socket(s));
                 remove_dir(&dir);
@@ -1386,6 +1430,7 @@ impl Sessions {
         &self,
         who: Identity,
         bound: Option<crate::outside::BoundGuard>,
+        tier: ToolTier,
         r: R,
         w: W,
     ) where
@@ -1396,9 +1441,10 @@ impl Sessions {
         let _bound = bound;
         let id = who.id().unwrap_or_default().to_owned();
         tracing::info!(identity = id, "an outside agent's bridge attached");
-        let list = self.outside_list_for(&who);
+        // a live list: the debugger's tools come to a `full` bridge when its project begins to debug
+        let (_seat, tools) = self.outside_watch(&who, tier);
         let ctx: Arc<Ctx> = Arc::new((self.tools.clone(), who));
-        let serve = mimir::serve(ctx, list, ServerInfo::default(), r, w, Limits::default());
+        let serve = mimir::serve_live(ctx, tools, ServerInfo::default(), r, w, Limits::default());
         tokio::select! {
             end = serve => tracing::info!(identity = id, ?end, "an outside agent's bridge ended"),
             () = self.outside_end.cancelled() => {
@@ -1409,12 +1455,53 @@ impl Sessions {
 
     /// The tools an outside bridge WHO is served: a bound one's (its role as read at `mcp/attach`) has the plan and
     /// record tools; the hub reads the binding again at each of their calls.
+    #[cfg(test)]
     pub(crate) fn outside_list_for(&self, who: &Identity) -> ToolList {
-        if who.outside_role().is_some() {
-            self.outside_list.clone()
-        } else {
-            self.list.clone()
+        self.outside_list_at(who, ToolTier::Process)
+    }
+
+    /// [`Sessions::outside_list_for`] at the tier the bridge asked for (`mcp-bridge --tier`). A `full` one has the
+    /// debugger's tools only where its folder's project has something to debug ([`Sessions::debug_wanted`], the hub
+    /// sessions' rule; the user, 2026-12-05: option (c)).
+    pub(crate) fn outside_list_at(&self, who: &Identity, tier: ToolTier) -> ToolList {
+        if who.outside_role().is_none() {
+            return self.list.clone();
         }
+        let at = match tier {
+            ToolTier::Core => 0,
+            ToolTier::Process => 1,
+            ToolTier::Full if self.debug_wanted(who.home().and_then(Path::to_str)) => 3,
+            ToolTier::Full => 2,
+        };
+        self.outside_lists[at].clone()
+    }
+
+    /// A live outside bridge's seat: the list WHO is served at TIER now, as a channel the hub changes when its project
+    /// begins to debug ([`Sessions::debug_seen`]); the seat holds its place among the live bridges until it is dropped.
+    pub(crate) fn outside_watch(
+        &self,
+        who: &Identity,
+        tier: ToolTier,
+    ) -> (OutsideSeat, tokio::sync::watch::Receiver<ToolList>) {
+        let now = self.outside_list_at(who, tier);
+        let awaits_debug = who.outside_role().is_some()
+            && tier == ToolTier::Full
+            && !Arc::ptr_eq(&now, &self.outside_lists[3]);
+        let (tx, rx) = tokio::sync::watch::channel(now);
+        let n = self.outside_next.fetch_add(1, Ordering::Relaxed);
+        saman::lock(&self.outside_live).insert(
+            n,
+            OutsideLive {
+                home: who.home().map(Path::to_path_buf),
+                awaits_debug,
+                tx,
+            },
+        );
+        let seat = OutsideSeat {
+            n,
+            table: self.outside_live.clone(),
+        };
+        (seat, rx)
     }
 
     /// The tools' shared state (tests call a tool as a connection would).
@@ -1463,6 +1550,7 @@ mod tests {
     use crate::store::WorkDb;
     use runstav::proof::Cap;
     use serde_json::{Value, json};
+    use std::os::unix::fs::PermissionsExt;
 
     struct Hub {
         dir: tempfile::TempDir,

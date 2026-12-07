@@ -9,12 +9,29 @@ use std::sync::Mutex;
 
 use rodd::Row;
 use rodd::RowBuilder;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum Level {
+    #[default]
     Info,
     Warning,
     Error,
+}
+
+/// How long a notice lasts (what the hub's emitters say): until it is read, while a condition holds, or for the session.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Life {
+    /// Said once.
+    #[default]
+    Event,
+    /// Kept while its condition holds; a notice with `clear` takes it away.
+    Condition,
+    /// Kept to the end of the session it is about.
+    Session,
 }
 
 impl Level {
@@ -43,23 +60,44 @@ impl Level {
 }
 
 /// What makes two postings one notice.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
 pub struct DedupTag(pub String);
 
-/// Something the user can do about a notice.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// Something the user can do about a notice: a command (`id`), with a label where the editor shows a button.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Action {
     pub id: String,
+    #[serde(default)]
     pub label: String,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// A message for the user: the one model, in the editor's list and on the wire (the hub's `notice` event).
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Notice {
+    /// Who says it (`hub`, `agents`, an extension's name).
+    #[serde(default)]
+    pub source: String,
     pub level: Level,
+    #[serde(default)]
+    pub life: Life,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
-    pub body: String,
+    pub text: String,
+    /// The command that acts on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// More commands that act on it, each a button after the command's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
+    /// What makes it the same notice again: posting one with this key updates the one on the list in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<DedupTag>,
+    /// The notice `key` is over: the editor takes it away (the other fields are not shown).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -150,16 +188,18 @@ impl Notices {
                 let mut b = RowBuilder::new(format!("notice:{}", h.id.0));
                 b.push(h.notice.level.name(), Some(h.notice.level.face()));
                 b.push(": ", None);
-                b.push(&h.notice.title, Some(rodd::faces::FaceId::Bold.name()));
+                if !h.notice.title.is_empty() {
+                    b.push(&h.notice.title, Some(rodd::faces::FaceId::Bold.name()));
+                }
                 if h.count > 1 {
                     b.push(
                         &format!(" (\u{d7}{})", h.count),
                         Some(rodd::faces::FaceId::Shadow.name()),
                     );
                 }
-                if !h.notice.body.is_empty() {
+                if !h.notice.text.is_empty() {
                     b.push(": ", None);
-                    b.push(&h.notice.body, None);
+                    b.push(&h.notice.text, None);
                 }
                 b.finish()
             })

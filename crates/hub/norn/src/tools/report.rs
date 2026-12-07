@@ -8,6 +8,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use mimir::BoxFuture;
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
+use super::gitfacts::{Facts, GitRun};
 use super::guard::{CoordTool, guarded, line, lisp_trim, text_cut};
 use super::{Coord, Ctx, Identity};
 use crate::read::agents::{Agent, agent};
@@ -348,15 +350,23 @@ async fn git(dir: &Path, args: &[&str]) -> Option<String> {
 
 /// The git worktree DIR is in (its truename), or `None` — `None` too for the home folder itself: a repository of
 /// dotfiles holds no project (`drgnx-coord-mcp--worktree`).
-async fn worktree(dir: &Path) -> Option<PathBuf> {
-    let top = truename(Path::new(
-        &git(dir, &["rev-parse", "--show-toplevel"]).await?,
-    ));
+fn worktree_of(facts: &Facts) -> Option<PathBuf> {
+    let top = truename(Path::new(facts.top.as_deref()?));
     if home_dir().as_ref() == Some(&top) {
         None
     } else {
         Some(top)
     }
+}
+
+/// [`git`] as the [`GitRun`] the facts are read through.
+pub fn real_git() -> GitRun {
+    Arc::new(|dir, args| {
+        Box::pin(async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            git(&dir, &args).await
+        })
+    })
 }
 
 /// The folder the agent started in, as a truename (the Lisp server's `default-directory`).
@@ -367,11 +377,18 @@ fn start_dir(who: &Identity) -> Result<PathBuf, String> {
 }
 
 /// The folder the agent may report about (`drgnx-coord-mcp--home`): the git worktree of the folder it started in,
-/// else that folder.  Returns (start, home).
-async fn home(who: &Identity) -> Result<(PathBuf, PathBuf), String> {
-    let start = start_dir(who)?;
-    let home = worktree(&start).await.unwrap_or_else(|| start.clone());
+/// else that folder.  Returns (start, home).  From git's facts as they are now ([`GitFacts`]).
+async fn home(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf), String> {
+    let (start, home, _) = home_facts(coord, who).await?;
     Ok((start, home))
+}
+
+/// [`home`] with the git facts of the start folder it read.
+async fn home_facts(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf, Facts), String> {
+    let start = start_dir(who)?;
+    let facts = coord.git().get(&start).await;
+    let home = worktree_of(&facts).unwrap_or_else(|| start.clone());
+    Ok((start, home, facts))
 }
 
 /// ME's row when ME is one of drgnx's job agents (a job, and the row's kind `job` with a cwd), else `None`: its
@@ -393,7 +410,7 @@ async fn where_(coord: &Coord, who: &Identity, me: &str) -> Result<(PathBuf, Pat
         let root = row.worktree.map_or_else(|| cwd.clone(), PathBuf::from);
         return Ok((cwd, root));
     }
-    let (start, home) = home(who).await?;
+    let (start, home) = home(coord, who).await?;
     Ok(where_registered(coord, me, start, home).await)
 }
 
@@ -516,11 +533,15 @@ async fn hello_register(
     me: &str,
     args: HelloArgs,
 ) -> Result<String, String> {
-    let (start, home) = home(who).await?;
+    let (start, home, start_facts) = home_facts(coord, who).await?;
     // not given: the one an earlier hello registered (when still valid), else where the agent started
     let cwd = match args.cwd.as_deref() {
         Some(given) => local(given, &start)?,
-        None => where_registered(coord, me, start, home.clone()).await.0,
+        None => {
+            where_registered(coord, me, start.clone(), home.clone())
+                .await
+                .0
+        }
     };
     if !under(&cwd, &home) {
         return Err(format!(
@@ -534,23 +555,26 @@ async fn hello_register(
     }
     let kind = who.outside_kind().map(str::to_owned);
     let task = own_task(coord, who, args.task.as_deref()).await?;
-    let worktree = worktree(&cwd).await.as_deref().map(path_text);
+    // the folder's git facts, read now: the start folder's are the ones this call read already
+    let facts = if cwd == start {
+        start_facts
+    } else {
+        coord.git().get(&cwd).await
+    };
+    let worktree = worktree_of(&facts).as_deref().map(path_text);
     let old = agent_row(coord, me).await.map_err(err)?;
     let fresh = match &old {
         None => true,
         Some(old) => old.base.is_none() || old.worktree != worktree,
     };
     let base = if fresh {
-        match worktree {
-            Some(_) => git(&cwd, &["rev-parse", "HEAD"]).await,
-            None => None,
-        }
+        worktree.as_ref().and(facts.head.clone())
     } else {
         old.as_ref().and_then(|o| o.base.clone())
     };
     let branch = match line(args.branch.as_deref(), 200) {
         Some(b) => Some(b),
-        None if worktree.is_some() => git(&cwd, &["branch", "--show-current"]).await,
+        None if worktree.is_some() => facts.branch.clone(),
         None => None,
     };
     let name = line(args.name.as_deref(), 80)
@@ -653,6 +677,12 @@ struct ReportEditArgs {
     paths: Strings,
     /// What you changed, one line
     summary: Option<String>,
+    /// Paths are views a command changed: not applied
+    claim: Option<bool>,
+    /// What made the edit: edit, write, shell, script, formatter or generator
+    // listed as a string: the words are in the description, and another word is refused when the call is read
+    #[schemars(with = "Option<String>")]
+    tool: Option<runstav::methods::records::EditTool>,
 }
 
 /// `split-string` with OMIT-NULLS and TRIM `[ \t\r]+`.
@@ -767,12 +797,23 @@ async fn report_edit(
         summary: args
             .summary
             .unwrap_or_else(|| format!("{n} file{}", if n > 1 { "s" } else { "" })),
-        data: Some(edit_data(&root, kept, n - kept.len())),
+        data: Some({
+            let mut d = edit_data(&root, kept, n - kept.len());
+            // the view watcher does not apply a change to a view file an agent claimed
+            if args.claim == Some(true) {
+                d["claim"] = json!(true);
+            }
+            if let Some(t) = args.tool {
+                d["tool"] = json!(t.word());
+            }
+            d
+        }),
         turn: false,
     };
     let id = event_add_best_effort(coord.db(), who.tx_meta("mcp:report_edit"), e)
         .await
         .map_err(err)?;
+    touched(coord, me, &root, &paths).await?;
     seen(coord, who, me).await?;
     coord.hub().notify();
     Ok(match id {
@@ -783,6 +824,26 @@ async fn report_edit(
         }),
         None => json_text(&BUSY),
     })
+}
+
+/// The `touched` links of ME's edit of PATHS (relative to ROOT): from ME's lane (the one whose worktree holds ROOT),
+/// written by the hub (the guard keeps links of hub records the hub's).  No lane: no links.
+async fn touched(coord: &Coord, me: &str, root: &str, paths: &[String]) -> Result<(), String> {
+    let (me, root, paths) = (me.to_owned(), PathBuf::from(root), paths.to_vec());
+    coord
+        .db()
+        .write(
+            urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "mcp:report_edit"),
+            move |tx| {
+                if let Some(lane) = crate::write::touched::lane_for(tx.sql(), Some(&me), &root)? {
+                    let files: Vec<PathBuf> = paths.iter().map(|p| root.join(p)).collect();
+                    crate::write::touched::record(tx, &lane, &files)?;
+                }
+                Ok(())
+            },
+        )
+        .await
+        .map_err(err)
 }
 
 // ---- report_test ----
@@ -797,6 +858,9 @@ struct ReportTestArgs {
     failed: Option<u64>,
     /// One line
     summary: Option<String>,
+    /// The id of the run record these tests are of (the hub's own record of a check): without it, this is only
+    /// your claim, and no gate reads it
+    run: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -833,6 +897,25 @@ async fn report_test(
     if let Some(held) = coord.held_report(me, who.job()).await {
         return Ok(held);
     }
+    // a run named must be the hub's own record; without one the report is only a claim
+    let run = match line(args.run.as_deref(), 200) {
+        Some(run) => {
+            let id = run.clone();
+            let known = coord
+                .db()
+                .read(move |c| {
+                    Ok(urdr::graph::entity::by_id(c, &id)?
+                        .is_some_and(|e| e.kind == "run" && e.retired_tx.is_none()))
+                })
+                .await
+                .map_err(err)?;
+            if !known {
+                return Err(format!("no such run: {run}"));
+            }
+            Some(run)
+        }
+        None => None,
+    };
     let Some(command) = line(Some(args.command.as_str()), 200) else {
         return Err("command is required: the test command you ran".into());
     };
@@ -850,6 +933,10 @@ async fn report_test(
     }
     if let Some(f) = args.failed {
         data["failed"] = json!(f);
+    }
+    match &run {
+        Some(run) => data["run"] = json!(run),
+        None => data["claim"] = json!(true),
     }
     let e = Event {
         at: coord.now(),
@@ -1013,6 +1100,9 @@ async fn ask_user(coord: &Coord, who: &Identity, args: AskUserArgs) -> Result<St
         }
     })
 }
+
+#[cfg(test)]
+mod claim_tests;
 
 #[cfg(test)]
 mod tests {

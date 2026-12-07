@@ -12,7 +12,7 @@ use std::io;
 
 /// PATH's references in LANG, by name.
 fn refs(path: &str, lang: Lang, text: &str) -> HashMap<String, Ref> {
-    let (_, _, refs) = chunk_file_refs(path, lang, false, text, BUDGET);
+    let (_, _, refs) = chunk_file_refs(crate::set(), path, lang, false, text, BUDGET);
     refs.into_iter().map(|r| (r.name.clone(), r)).collect()
 }
 
@@ -105,6 +105,27 @@ fn each_language_gives_its_references() {
 }
 
 /// A name used on many lines keeps its count and its first 8 lines.
+/// Pattern D (h6 T4). Every segment of a Rust path is a use, called or not: `Params::SearchModelDownload` uses both
+/// names, in a pattern, an expression and a type position, and `a::b::Gamma` its tail as well as its head.
+#[test]
+fn every_segment_of_a_rust_path_is_a_use() {
+    let rust = refs(
+        "src/a.rs",
+        Lang::Rust,
+        "fn a(p: Params) -> u8 {\n    match p {\n        Params::SearchModelDownload => 1,\n        _ => 0,\n    }\n}\n\
+         fn b() {\n    let _x = Params::Other;\n    let _y: top::mid::Gamma = make();\n}\n",
+    );
+    for want in ["Params", "SearchModelDownload", "Other", "Gamma", "make"] {
+        assert!(
+            rust.contains_key(want),
+            "{want} missing: {:?}",
+            names(&rust)
+        );
+    }
+    assert_eq!(rust["SearchModelDownload"].lines, vec![3]);
+    assert_eq!(rust["Params"].lines, vec![1, 3, 8]);
+}
+
 #[test]
 fn a_reference_keeps_its_first_eight_lines() {
     let mut text = String::from("fn a() {\n");
@@ -126,6 +147,7 @@ fn row(path: &str, blob: &str) -> FileRow {
         generated: false,
         size: 1,
         indexed_at: 1,
+        parsed: true,
     }
 }
 
@@ -151,7 +173,7 @@ async fn seen(s: &CodeStore, view: View, name: &str) -> Vec<(String, u32, Vec<u3
 fn a_view_sees_its_own_references_and_the_sweep_takes_them() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
         let t = s
             .tree_open("t", "/w/t", "/g/t", DoorKind::Cli)
             .await
@@ -200,11 +222,12 @@ fn a_view_sees_its_own_references_and_the_sweep_takes_them() {
         let left: i64 = s
             .handle()
             .read(|c| {
-                Ok(
-                    c.query_row("select count(*) from ref where path = 'b.rs'", [], |r| {
-                        r.get(0)
-                    })?,
-                )
+                Ok(c.query_row(
+                    "select count(*) from ref r
+                          where not exists (select 1 from file f where f.parse = r.parse)",
+                    [],
+                    |r| r.get(0),
+                )?)
             })
             .await
             .unwrap();
@@ -223,7 +246,7 @@ fn a_view_sees_its_own_references_and_the_sweep_takes_them() {
 fn tier1_writes_references_and_the_reset_clears_them() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
         let text = "fn a() {\n    bee();\n}\n\nfn bee() {}\n";
         let l = vec![Listed {
             path: "src/a.rs".into(),
@@ -233,6 +256,8 @@ fn tier1_writes_references_and_the_reset_clears_them() {
             generated: false,
             embed: true,
             size: text.len() as u64,
+            digest: None,
+            parsed: true,
         }];
         let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
         refresh(&s, &l, &read, &[]).await.unwrap();
@@ -257,7 +282,7 @@ fn tier1_writes_references_and_the_reset_clears_them() {
 fn tier1_gives_back_its_page_cache() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
         let size = |s: &CodeStore| {
             let h = s.handle().clone();
             async move {
@@ -276,6 +301,8 @@ fn tier1_gives_back_its_page_cache() {
             generated: false,
             embed: true,
             size: text.len() as u64,
+            digest: None,
+            parsed: true,
         }];
         let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
         refresh(&s, &l, &read, &[]).await.unwrap();
@@ -289,7 +316,7 @@ fn tier1_gives_back_its_page_cache() {
 fn a_store_from_the_parse_before_references_gains_them() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = CodeStore::open(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
         let text = "fn a() {\n    bee();\n}\n\nfn bee() {}\n";
         let l = vec![Listed {
             path: "src/a.rs".into(),
@@ -299,19 +326,18 @@ fn a_store_from_the_parse_before_references_gains_them() {
             generated: false,
             embed: true,
             size: text.len() as u64,
+            digest: None,
+            parsed: true,
         }];
         let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
         refresh(&s, &l, &read, &[]).await.unwrap();
-        s.handle()
-            .write(|c| {
-                c.execute("delete from ref", [])?;
-                c.execute(
-                    "update meta set value = '7' where key = 'parse_version'",
-                    [],
-                )?;
-                Ok(())
-            })
-            .await
+        // an old store's rows, written from outside the hub (the store's own writer never writes these)
+        rusqlite::Connection::open(s.path())
+            .unwrap()
+            .execute_batch(
+                "delete from ref;
+                 update meta set value = '7' where key = 'parse_version'",
+            )
             .unwrap();
         refresh(&s, &l, &read, &[]).await.unwrap();
         assert_eq!(

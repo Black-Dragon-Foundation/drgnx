@@ -1,0 +1,90 @@
+//! Leidangr, the hub's jobs and runners (`docs/develop/hub.md`, "Crates of the hub"):
+//!
+//! - [`exec`]: the execution layer: a job's unit or process group, its log, result and wake, its sandbox, its
+//!   container and network, the progress guard, and the job's queue entry;
+//! - [`runners`]: the queue over every machine, the runners' link, sync, keys, returned changes and clouds.
+//!
+//! The `exec/*` and `runners/*` method handlers stay in `ratatoskr` (they read the front); it reaches this crate as
+//! `crate::exec` and `crate::runners`.  What a job reaches above this crate comes in through [`exec::Hooks`]: the
+//! host-port cards ([`exec::Cards`]) and the edit histories a runner's changes are recorded in
+//! ([`exec::ReturnedHistory`]).
+
+// the hub's paths the moved files use
+use dromi as sandbox;
+use eykt::clock;
+use stofn::{proc, shell_env};
+#[cfg(test)]
+use vitni::runtime_db;
+
+mod agents {
+    pub use dromi::launch;
+    pub use las as lock;
+    pub mod session {
+        pub use stofn::errors::invalid_at as invalid;
+    }
+}
+mod browser {
+    pub use kanna::nevers;
+}
+mod coord {
+    pub use vitni::coord::Writer;
+}
+mod settings {
+    #[cfg(test)]
+    pub use hattr::*;
+    pub use kall::editors as agents;
+}
+#[cfg(test)]
+mod idle {
+    pub use stofn::exe::pin_exe_for_test;
+}
+
+pub mod exec;
+pub mod runners;
+
+/// What an async caller asks of the disk: each runs on the blocking pool, never on an async worker.
+pub(crate) mod disk {
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    async fn on_pool<T: Send + 'static>(
+        f: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        crate::clock::blocking(f).await.map_err(io::Error::other)?
+    }
+
+    /// DIR and its parents made.
+    pub(crate) async fn make_dirs(dir: &Path) -> io::Result<()> {
+        let dir = dir.to_path_buf();
+        on_pool(move || std::fs::create_dir_all(dir)).await
+    }
+
+    /// DIR and everything under it removed.
+    pub(crate) async fn remove_tree(dir: &Path) -> io::Result<()> {
+        let dir = dir.to_path_buf();
+        on_pool(move || std::fs::remove_dir_all(dir)).await
+    }
+
+    /// The bytes of the file PATH.
+    pub(crate) async fn read(path: PathBuf) -> io::Result<Vec<u8>> {
+        on_pool(move || std::fs::read(path)).await
+    }
+
+    /// The entries of the folder DIR, as their paths and whether each is a folder.
+    pub(crate) async fn folders(dir: &Path) -> io::Result<Vec<(PathBuf, String, bool)>> {
+        let dir = dir.to_path_buf();
+        on_pool(move || {
+            Ok(std::fs::read_dir(dir)?
+                .flatten()
+                .map(|e| {
+                    (
+                        e.path(),
+                        e.file_name().to_string_lossy().into_owned(),
+                        e.file_type().is_ok_and(|t| t.is_dir()),
+                    )
+                })
+                .collect())
+        })
+        .await
+    }
+}

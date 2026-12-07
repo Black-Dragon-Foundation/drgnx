@@ -27,6 +27,9 @@ ratatoskr outside unbind binding:claude-0123456789ab
   repository cannot be bound.
 - `--role` is a column of the permissions matrix: `worker` (the usual choice), `manager` or `chat`. A chat never
   changes anything.
+- `--kind any` binds every outside agent of the project, whatever kind its bridge says (`ratatoskr outside bind --kind
+  any --root DIR --role worker`; its id is `binding:any-…`). A binding for one kind wins over the `any` binding of the
+  same project for that kind. No bridge has the kind `any`.
 - A binding is yours alone: no agent can write one, and one an agent's change touched no longer counts.
 - An unbind applies at the agent's next call; it does not need to restart.
 - `--json` prints the answer as JSON.
@@ -41,10 +44,59 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   another change and asks again; so does the same call after the window or after it went through once. Your no
   refuses that call for the same window, so a no given by mistake is undone by waiting: after the window the
   agent's retry makes a new card you can answer again.
-- It never marks a task done (unless you gave it a `status.done` write grant, below), approves a record, pushes,
-  merges, starts or steers agents, spends, or changes settings, whatever the matrix says for its role.
+- Marking a task done, approving a record, pushing, merging, starting or steering agents, spending, changing a setting
+  and the debugger's probes are an Ask for it at most (a card), whatever the matrix says for its role: an Allow in any
+  layer reads as an Ask, and a Never stays a Never. Only the acceptance level and the rows no agent gets stay Never.
+  It claims a task with `claim_task` (a card, like any change to a task it did not make) unless a task of the same
+  wave that is claimed or dispatched owns a path it owns.
+- A bridge started with `--tier core|process|full` serves fewer or more tools (`process` is the default): `core` is
+  the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop, and
+  `full` adds the debugger's six tools (`debug_read`, `debug_probe`, `debug_fork`, `debug_live`, `debug_hypothesis`,
+  `debug_fix`) and the two record-conflict tools. A debugger call goes through the matrix as the agent's `ext:` id: a
+  read is as the matrix says for its role, a probe, a fork or a live step is an Ask at most (a card). The debugger's
+  tools follow the same rule as a hub session's: a `full` bridge gets them only when its project has something to debug
+  (a `.vscode/launch.json` in its folder or a folder above, a live debug session or a recorded run). If the project
+  begins to debug while the bridge is connected, the hub adds them and tells the client (`tools/list_changed`). A client
+  that does not read that message gets them when its bridge connects again. The conflict tools need no condition.
+- Some tools of the agents drgnx runs stay theirs, each for a reason: the job tools (`job_start` and the other three: a
+  job ends the agent's turn and wakes the session with its result, and runs in the session's own worktree; an outside
+  agent has its shell and `ratatoskr jobs`), `report_submit` (it ends a job's task: report with `report_edit` and
+  `report_test`), `procedure_get` (the rule pack of a job), `extensions_suggest` (its card goes when the suggesting
+  session ends), `huddle_reply` and `comment_reply` (the hub can tell a huddle or a comment only to a session it
+  runs), the manager tools and the pair tools (they work through a hub session's children and its editor port).
+  A list in `norn::tools::HUB_ONLY_TOOLS` names them, and a test keeps a hub session's list equal to an outside
+  agent's `full` list plus these.
+- It never changes a setting by itself. Its `settings_change` makes a card ("ext:claude:… asks to set fill-column to
+  100") with the setting, the old and new value, the scope and its reason; nothing changes until you answer with
+  `ratatoskr card settle CARD once` (the change goes to the editor as the agent's, which you can undo) or `refuse`.
+  Every change asks again: no grant of yours lets one through without a card. Security settings (the deny-list) are
+  refused outright, with no card.
+- Only an agent you bound as `manager` records your decisions (`record_decision` with `origin: needs-user` and your
+  words quoted as a source); they stay proposed until you accept them, and each becomes a file under
+  `docs/decisions/<repo>/` that search finds.
 - It never runs drgnx jobs: you start those, and drgnx's own agents run them.
 - Its decisions are always proposals, and each names where it comes from.
+- It reads the merge queue with `queue_read`; only an agent you bound as `manager` changes it with `queue_write` (add
+  a merge of a repository, its home folder's unless it names `repo`; order, gating, ready with a green run on the
+  merge's head, refuse with a reason). You see and change the same queue with
+  `ratatoskr queue list|add [--repo DIR]|order|refuse`. A merge queued again after it landed is a new one; a merge
+  whose branch is gone, whose target is not one of `work.integration-branches`, or that waits a day after its gate
+  is refused, with the reason shown. drgnx marks a merge landed itself when its head is in one of
+  `work.integration-branches`, and a task waiting for it (`task_write op=link kind=blocks wait=landed`) becomes ready;
+  the manager and the waiting task's assignee are told. No agent is started by it.
+- It keeps its lane of a plan with `lane_write` (its branch, worktree and base; its current task, next step, last run
+  and waits) and reads the lanes with `lane_read`: `lane_read plan=PLAN` lists them, `lane_read lane=LANE` answers
+  the lane's resume brief, everything an agent picking the lane up needs first. drgnx keeps each lane's head and
+  uncommitted count current itself. You see the same with `ratatoskr lane list|brief`.
+- It reads the flake register with `flake_read`: the tests that failed where their branch changed nothing. You own
+  and fix them with `ratatoskr flake own|fixed`, or end one with `ratatoskr flake wontfix TEST REASON`. A fix is
+  proved only by passing runs whose tree has the fix commit.
+- `graph_read op=overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
+  repository) will collide: the paths both touch, now or in tasks to come, each `trivial` or a `conflict`.
+- An adopted plan or spec file is a mirror of its records: drgnx's own agents get their file write refused with the
+  tools to use (`task_write`, `plan_write`, `records_write`). An outside agent's shell command that changes a mirror
+  is held with its bytes (its harness hook claims the file before the command and releases it after), so the file is
+  never rendered over until you answer.
 - Every change it makes is its own entry in the history, so `ratatoskr graph revert --tx N` undoes it.
 
 An agent can ask what the grants you made let it do: its tool `my_grants` lists the active grants that apply to it (its
@@ -68,11 +120,17 @@ ratatoskr card list --open                 # what waits for you: questions, acce
 ratatoskr card settle 12 yes               # answer card 12 (the choices are the card's own)
 ratatoskr message send agent:s-3 "go on"   # write to an agent as yourself
 ratatoskr message reply 41 "use the new API"   # answer a question message: it goes to the asker
+ratatoskr task list --status open --label docs   # tracker tasks by words (--query), status, assignee, labels, project; --cursor N for the next page
+ratatoskr task ready --project aa          # the tasks nothing blocks and nobody holds, by priority then age
+ratatoskr task show task:aa-00001 [--history]   # one task: its fields, links and notes (and every version)
 ratatoskr task status task:aa-00001 done   # set a task's status (a status the tracker knows)
 ratatoskr plan status plan:aa-00002 3 done # set a task of a plan; done also ticks its steps in the file
-ratatoskr records status                   # the record view files and their conflicts
+ratatoskr records status                   # the record files and their conflicts
 ratatoskr records conflict spec:aa-00004   # a conflicted record: the file's text and the graph's
 ratatoskr records resolve spec:aa-00004 --keep file   # keep the file's text (or `graph`: write the graph's back)
+ratatoskr records adopt docs/plans/x.md --dry-run   # adopt a plan, spec or decision as a mirror of its records (once)
+ratatoskr records mirrors                  # the mirrors and their states: edit them by hand; agents change the records by tools
+ratatoskr records release --agent ID       # end every claim an agent's session still holds (its hook does this at the end)
 ratatoskr graph settings only-user-closes on          # "only I close my tasks" (no argument shows it)
 ```
 
@@ -108,6 +166,8 @@ ratatoskr graph settings only-user-closes on          # "only I close my tasks" 
   call, so a bridge started elsewhere, or one that moved, gets no rights and is told both folders. On other systems
   the folder is taken as the bridge names it. The kind (`--kind`) is the bridge's word: drgnx cannot check it, so a
   program running as you could start a bridge as another kind in a bound folder.
-- "Its own" records are those made by the same agent process; a new Claude Code session is a new process, so
-  yesterday's plans count as another's.
+- "Its own" records are those made under the same binding: by any outside agent that acts under that binding, whatever
+  its process, session or kind. A new Claude Code session counts as the same agent as yesterday's, and a record of
+  yours, of a drgnx agent or of an agent under another binding is another's. Messages, reports and history keep each
+  process's own `ext:` identity. An agent whose id is its pid alone (the system gave no start time) owns nothing.
 - Two MCP connections from one agent process share one identity; the folder of the latest one counts.

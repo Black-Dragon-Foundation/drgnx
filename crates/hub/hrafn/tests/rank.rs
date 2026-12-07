@@ -1,7 +1,7 @@
 //! The ranked file query: the name list a root gives (a repository's `git ls-files`, a walk elsewhere) and the ranking
 //! of a query over it.
 
-use hrafn::grep::Ignore;
+use hrafn::files::Caller;
 use hrafn::rank::{NameList, names};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -73,7 +73,7 @@ fn respects_ignore_rules() {
     for f in ["a.rs", "build/out.rs", "x.log", "vendor/v.rs"] {
         write(d.path(), f, b"x\n");
     }
-    let got = names(d.path(), Ignore::Index, &["vendor/**".into()]).unwrap();
+    let got = names(d.path(), false, Caller::Agent, &["vendor/**".into()]).unwrap();
     assert_eq!(got, ["a.rs"]);
 }
 
@@ -88,7 +88,7 @@ fn lists_binary_and_large_files() {
         &vec![b'a'; 2 * hrafn::files::MAX_FILE_BYTES as usize],
     );
     assert_eq!(
-        names(d.path(), Ignore::Index, &[]).unwrap(),
+        names(d.path(), false, Caller::Agent, &[]).unwrap(),
         ["big.txt", "bin.dat"]
     );
 }
@@ -102,7 +102,7 @@ fn lists_links_without_following() {
     std::os::unix::fs::symlink(d.path().join("d/f.rs"), d.path().join("lf")).unwrap();
     std::os::unix::fs::symlink("/", d.path().join("root")).unwrap();
     assert_eq!(
-        names(d.path(), Ignore::Index, &[]).unwrap(),
+        names(d.path(), false, Caller::Agent, &[]).unwrap(),
         ["d/f.rs", "ld", "lf", "root"]
     );
 }
@@ -135,7 +135,7 @@ fn non_git_root_lists_files() {
         write(d.path(), f, b"x\n");
     }
     assert_eq!(
-        names(d.path(), Ignore::Index, &[]).unwrap(),
+        names(d.path(), false, Caller::Agent, &[]).unwrap(),
         [
             "a.rs",
             "gen.rs",
@@ -175,21 +175,24 @@ fn dotted() -> tempfile::TempDir {
     d
 }
 
-/// Pattern D. `search.ignore-rules` = real: dot paths and secret-looking names are listed.
+/// Pattern D. The user's query with ignored files included: dot paths and secret-looking names are listed.
 #[test]
 fn search_setting_real_lists_dot_paths() {
     let d = dotted();
     assert_eq!(
-        names(d.path(), Ignore::Real, &[]).unwrap(),
+        names(d.path(), true, Caller::User, &[]).unwrap(),
         [".env", ".github/ci.yml", "a.rs", "id_rsa.pem"]
     );
 }
 
-/// Pattern D. `search.ignore-rules` = index (the default): the index's filters leave them out.
+/// Pattern D. Without ignored files (the default): the one admission leaves them out.
 #[test]
 fn search_setting_index_hides_them() {
     let d = dotted();
-    assert_eq!(names(d.path(), Ignore::Index, &[]).unwrap(), ["a.rs"]);
+    assert_eq!(
+        names(d.path(), false, Caller::Agent, &[]).unwrap(),
+        ["a.rs"]
+    );
 }
 
 /// Pattern D. A `.gitignore` that is a link is not read: the walk never follows a link out of the tree for rules.
@@ -201,7 +204,7 @@ fn a_gitignore_that_is_a_link_is_not_read() {
     write(d.path(), "linked.rs", b"x\n");
     write(d.path(), "a.rs", b"x\n");
     assert_eq!(
-        names(d.path(), Ignore::Index, &[]).unwrap(),
+        names(d.path(), false, Caller::Agent, &[]).unwrap(),
         ["a.rs", "linked.rs", "rules.txt"]
     );
 }

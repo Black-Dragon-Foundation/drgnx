@@ -55,7 +55,7 @@ fn run_git(dir: &Path, args: &[&str]) -> draugr::Output {
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = run_git(dir, args);
-    assert!(out.status.success(), "git {args:?}: {}", out.stderr);
+    assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
@@ -325,4 +325,55 @@ fn the_child_check_function_gives_the_same_answers_in_process() {
         skald::job::check_library(&staged[0].lib, "json", 14, &bad),
         Err(JobError::Query { .. })
     ));
+}
+
+/// A sources folder holding the fixture grammar's checkout as `SOURCES/json/COMMIT/` (no `.git`, as a fetch step keeps
+/// it); the unit names a repository that does not exist, so a job that tried to fetch would fail.
+fn sources_for(root: &Path, repo: &Path, commit: &str) -> PathBuf {
+    let sources = root.join("sources");
+    let at = sources.join("json").join(commit);
+    copy_dir(&repo.join("src"), &at.join("src"));
+    sources
+}
+
+/// [D] The pack job reads the pinned sources from a folder and needs no network: the unit's repository does not exist,
+/// the checkout in the folder is the one the tree hash names, and the grammar builds, loads and stages as it does from a
+/// fetch.
+#[test]
+fn sync_from_sources_needs_no_network() {
+    let d = tempfile::tempdir().unwrap();
+    let (repo, commit, tree) = fixture_repo(d.path());
+    let sources = sources_for(d.path(), &repo, &commit);
+    let mut o = opts(d.path(), 14);
+    o.sources = Some(sources);
+    let nowhere = d.path().join("no-such-repository");
+    let staged = run(&[unit(&nowhere, &commit, &tree)], &[], &o).unwrap();
+    assert_eq!(staged[0].tree_sha256, tree);
+    assert_eq!(staged[0].abi, 14);
+    assert!(staged[0].lib.exists());
+}
+
+/// [D] A source whose tree is not the pinned one is refused naming the grammar, as a fetched one is; a grammar with no
+/// folder in SOURCES is refused naming the folder it looked in.
+#[test]
+fn a_source_whose_tree_differs_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let (repo, commit, tree) = fixture_repo(d.path());
+    let sources = sources_for(d.path(), &repo, &commit);
+    let mut o = opts(d.path(), 14);
+    o.sources = Some(sources.clone());
+    let at = sources.join("json").join(&commit).join("src");
+    eitri::replace_file(&at.join("extra.txt"), b"not in the pin\n").unwrap();
+    let nowhere = d.path().join("no-such-repository");
+    let e = run(&[unit(&nowhere, &commit, &tree)], &[], &o).unwrap_err();
+    assert!(
+        matches!(&e, JobError::TreeHash { name, .. } if name == "json"),
+        "{e}"
+    );
+    let other = "f".repeat(40);
+    let e = run(&[unit(&nowhere, &other, &tree)], &[], &o).unwrap_err();
+    assert!(
+        matches!(&e, JobError::Fetch(m) if m.contains("json") && m.contains(&other)),
+        "{e}"
+    );
 }

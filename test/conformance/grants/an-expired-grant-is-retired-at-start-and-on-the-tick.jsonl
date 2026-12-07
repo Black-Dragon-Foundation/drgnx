@@ -1,0 +1,21 @@
+{"scenario": "grants/an-expired-grant-is-retired-at-start-and-on-the-tick", "requires": ["v1", "test-hooks"], "doc": "The lifecycles' bounds fire at the hub's start and on its 60 s timer (server.rs `lifecycle_bounds`): a grant whose `expires` passed while the hub was down is expired and retired by the next start, before it serves; on a hub on the virtual clock a grant past its `expires` is still active 59 s after the last pass and expired at 60 s. The expiries are set in work.db (an `expires` in the past cannot be asked for)."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "graph/grants", "params": {"grant": {"who": "profile:p", "what": "*", "access": "read"}}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"grant": {"id": "$capture:g", "active": true}}}}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0}
+{"do": "sqlite", "path": "$DATA/work.db", "sql": ["update entity set data = json_set(data, '$.expires', 1.0) where id = '$g'"]}
+{"do": "start", "hub": "h2", "same_root_as": "h", "args": ["--test-clock"]}
+{"do": "connect", "conn": "d", "hub": "h2"}
+{"do": "sql_expect", "sql": "select status, retired_tx is not null from entity where id = '$g'", "rows": [["expired", 1]]}
+{"do": "send", "conn": "d", "json": {"id": 2, "method": "graph/grants", "params": {"grant": {"who": "profile:q", "what": "*", "access": "read"}}}}
+{"do": "expect", "conn": "d", "json": {"id": 2, "result": {"grant": {"id": "$capture:g2", "active": true}}}}
+{"do": "sqlite", "path": "$DATA/work.db", "sql": ["update entity set data = json_set(data, '$.expires', 1.0) where id = '$g2'"]}
+{"do": "send", "conn": "d", "json": {"id": 3, "method": "__test_advance", "params": {"ms": 59000}}}
+{"do": "expect", "conn": "d", "json": {"id": 3, "result": "$any"}}
+{"do": "sql_expect", "sql": "select status, retired_tx is null from entity where id = '$g2'", "rows": [["active", 1]]}
+{"do": "send", "conn": "d", "json": {"id": 4, "method": "__test_advance", "params": {"ms": 1000}}}
+{"do": "expect", "conn": "d", "json": {"id": 4, "result": "$any"}}
+{"do": "poll", "conn": "d", "json": {"id": 5, "method": "graph/sql", "params": {"sql": "select status from entity where id = ?1", "params": ["$g2"]}}, "expect": {"id": 5, "result": {"rows": [["expired"]]}}, "within_ms": 5000, "every_ms": 100}

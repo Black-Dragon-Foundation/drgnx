@@ -1,0 +1,773 @@
+//! `settings::tests`: the shipped defaults, the runtime entries, the fallbacks and the file checks (unified
+//! settings Task 20), on TOML files read through skipan.
+
+use super::*;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+/// A config folder holding settings.toml with the text TEXT (mode 0600).
+fn config(text: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), text);
+    dir
+}
+
+fn write(dir: &Path, text: &str) {
+    let file = dir.join("settings.toml");
+    eitri::fs::write(&file, text).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn ids(l: &Loaded) -> Vec<&str> {
+    l.providers.iter().map(|p| p.id.as_str()).collect()
+}
+
+// [D] pure: `jobs.wait-limit` takes seconds, at least one: a zero would end every wait at once
+#[test]
+fn the_wait_limit_refuses_zero() {
+    let mut v = defaults().values.clone();
+    assert!(overrides::from_json("jobs.wait-limit", &json!(0), &mut v).is_err());
+    overrides::from_json("jobs.wait-limit", &json!(600), &mut v).unwrap();
+    assert_eq!(v.jobs_wait_limit, 600);
+    assert_eq!(overrides::to_json("jobs.wait-limit", &v), Some(json!(600)));
+}
+
+#[test]
+fn defaults_parse() {
+    let d = defaults();
+    assert_eq!(d.problems, Vec::<String>::new());
+    assert_eq!(d.presets.len(), 17);
+    assert_eq!(d.presets[0].id, "openrouter");
+    assert_eq!(d.presets[0].key_env.as_deref(), Some("OPENROUTER_API_KEY"));
+    assert_eq!(
+        d.roles.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(),
+        ["complete", "edit", "chat", "embed", "agent"]
+    );
+    assert_eq!(
+        d.roles[0].chain,
+        [ChainStep {
+            provider: "ollama".into(),
+            model: Some("qwen2.5-coder:1.5b".into())
+        }]
+    );
+    assert_eq!(d.roles[3].chain[0].model, None);
+    assert_eq!(d.profiles.len(), 7);
+    assert_eq!(d.profiles[0].name, "claude");
+    // Kimi and DeepSeek run their own agents; only the Claude Code profiles are job-safe
+    for p in &d.profiles {
+        assert_eq!(p.job_safe, p.command == ["claude-agent-acp"], "{}", p.name);
+    }
+    let (kimi, deepseek) = (&d.profiles[3], &d.profiles[4]);
+    assert_eq!(
+        (kimi.name.as_str(), kimi.command.as_slice()),
+        ("kimi", ["kimi", "acp"].map(String::from).as_slice())
+    );
+    assert_eq!(kimi.provider(), Some(profiles::Provider::Kimi));
+    assert_eq!(kimi.model.as_deref(), Some("kimi-k3"));
+    assert_eq!(
+        (deepseek.name.as_str(), deepseek.command.as_slice()),
+        (
+            "deepseek",
+            ["dsh", "--profile", "acp"].map(String::from).as_slice()
+        )
+    );
+    assert_eq!(deepseek.provider(), Some(profiles::Provider::DeepSeek));
+    assert_eq!(
+        d.profiles.iter().filter(|p| p.job_safe).count(),
+        5,
+        "claude, OpenRouter, Ollama, Kimi and DeepSeek via OpenRouter"
+    );
+    // the defaults
+    assert_eq!(d.values.agents_mcp, ["coordination"]);
+    assert_eq!(d.values.agents_default, None);
+    assert!(!d.values.agents_allow_unsandboxed);
+    assert!(d.values.agents_profiles.is_empty());
+    assert_eq!(d.values.agents_matrix, json!({"preset": "balanced"}));
+    assert_eq!(d.values.runners_send, "heavy");
+    assert_eq!(d.values.jobs_wait_limit, 3600);
+    assert_eq!(d.values.agents_model_prices.len(), 5);
+    // with no file: every preset and built-in profile
+    let none = tempfile::tempdir().unwrap();
+    let l = Settings::load(none.path(), &Kv::default());
+    assert_eq!(l.file, FileState::Absent);
+    assert_eq!(l.providers.len(), 16);
+    assert_eq!(l.values.profile_names().len(), 7);
+    assert!(l.problems.is_empty());
+}
+
+/// Every runtime setting has a default that decodes, and every key the defaults file names is one.
+#[test]
+fn every_runtime_setting_has_a_decoding_default() {
+    let d = defaults();
+    assert_eq!(d.json.len(), RUNTIME.len());
+    for s in RUNTIME {
+        assert!(!s.doc.is_empty(), "{} has no doc", s.name);
+        let mut v = RuntimeValues::default();
+        let got = d.json.get(s.name).unwrap();
+        overrides::from_json(s.name, got, &mut v)
+            .unwrap_or_else(|e| panic!("{}: {}", s.name, e.message));
+    }
+}
+
+#[test]
+fn browser_settings_defaults() {
+    let dir = config("agents.default = \"review\"\n");
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.problems, []);
+    let v = &l.values;
+    assert_eq!(v.agents_browser_program, None);
+    assert_eq!(
+        v.agents_browser_local_ports,
+        [3000, 3001, 4173, 4200, 5000, 5173, 8000, 8080, 8888]
+    );
+    assert_eq!(v.agents_browser_deny_hosts, Vec::<String>::new());
+    assert_eq!(v.agents_browser_max_message, 67_108_864);
+    assert_eq!(v.agents_browser_idle, 600);
+    assert_eq!(v.agents_browser_once_window, 600);
+    assert_eq!(v.agents_session_memory, "4G");
+    assert_eq!(v.agents_browser_memory_high, 75);
+}
+
+#[test]
+fn browser_settings_refuse_bad_values() {
+    for (name, toml, json) in [
+        ("agents.browser-local-ports", "[0]", json!([0])),
+        (
+            "agents.browser-local-ports",
+            "[3000, 70000]",
+            json!([3000, 70000]),
+        ),
+        ("agents.browser-program", "\"chromium\"", json!("chromium")),
+        ("agents.session-memory", "\"4 G\"", json!("4 G")),
+        ("agents.browser-memory-high", "0", json!(0)),
+        ("agents.browser-memory-high", "100", json!(100)),
+    ] {
+        let dir = config(&format!("{name} = {toml}\n"));
+        let l = Settings::load(dir.path(), &Kv::default());
+        assert_eq!(l.problems.len(), 1, "{name} {toml}: {:?}", l.problems);
+        assert_eq!(l.problems[0].setting, Some(name), "{toml}");
+        assert_eq!(l.problems[0].line, Some(1), "{toml}");
+        // it fell back to the shipped default
+        assert_eq!(l.values.agents_browser_program, None);
+        assert_eq!(l.values.agents_browser_memory_high, 75);
+        assert_eq!(l.values.agents_session_memory, "4G");
+        assert_eq!(l.values.agents_browser_local_ports.len(), 9);
+        // the editor's override is refused the same way
+        let mut values = RuntimeValues::default();
+        assert!(
+            overrides::from_json(name, &json, &mut values).is_err(),
+            "{name} {toml}"
+        );
+    }
+    // good values are taken
+    let dir = config(
+        "agents.browser-program = \"/usr/bin/chromium\"\nagents.browser-local-ports = [3000]\nagents.session-memory = \"512M\"\nagents.browser-memory-high = 99\n",
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.problems, []);
+    assert_eq!(
+        l.values.agents_browser_program.as_deref(),
+        Some("/usr/bin/chromium")
+    );
+    assert_eq!(l.values.agents_browser_local_ports, [3000]);
+    assert_eq!(l.values.agents_session_memory, "512M");
+    assert_eq!(l.values.agents_browser_memory_high, 99);
+}
+
+/// Pure (D): a row of the price table reaches the hub's values, and the shipped table is gone then; with no table in
+/// the file the dated shipped rows stay.
+#[test]
+fn a_row_in_settings_reaches_the_hub() {
+    let dir = config(
+        "agents.model-prices = { my-model = { in = 1, out = 2, cache_read = 0.1, write_5m = 1.5, write_1h = 2 } }\n",
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.problems, []);
+    let rows = &l.values.agents_model_prices;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, "my-model");
+    assert_eq!((rows[0].input, rows[0].output), (1.0, 2.0));
+    assert_eq!(rows[0].cache_read, Some(0.1));
+    assert_eq!(rows[0].write_1h, Some(2.0));
+    let none = config("");
+    let l = Settings::load(none.path(), &Kv::default());
+    assert!(!l.values.agents_model_prices.is_empty());
+}
+
+/// Pure (D): a negative price is refused and the shipped table stays.
+#[test]
+fn a_negative_price_falls_back_to_the_shipped_table() {
+    let dir = config("agents.model-prices = { x = { in = -1, out = 2 } }\n");
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.problems.len(), 1, "{:?}", l.problems);
+    assert_eq!(
+        l.values.agents_model_prices,
+        defaults().values.agents_model_prices
+    );
+}
+
+#[test]
+fn only_runtime_names_decode() {
+    let dir = config(
+        r#"agents.default = "review"
+agents.mcp = ["coordination", "search"]
+agents.allow-unsandboxed = true
+agents.routes = { review = "claude", code = ["a", "b"] }
+agents.openrouter = { only = ["anthropic"], data_collection = "deny", zdr = true }
+ai.roles = [{ role = "chat", chain = [{ provider = "ollama", model = "m" }, { provider = "tei" }] }]
+fill-column = 100
+[keys]
+layers = ["vscode"]
+"#,
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.file, FileState::Ok);
+    assert_eq!(
+        l.problems,
+        [],
+        "the editor's keys are never the hub's problem"
+    );
+    let v = &l.values;
+    assert_eq!(v.agents_default.as_deref(), Some("review"));
+    assert_eq!(v.agents_mcp, ["coordination", "search"]);
+    assert!(v.agents_allow_unsandboxed);
+    let route = |role: &str| {
+        v.agents_routes
+            .iter()
+            .find(|r| r.role == role)
+            .map(|r| r.profiles.clone())
+    };
+    assert_eq!(route("review"), Some(vec!["claude".to_string()]));
+    assert_eq!(route("code"), Some(vec!["a".to_string(), "b".to_string()]));
+    let or = v.agents_openrouter.as_ref().unwrap();
+    assert_eq!(or.only.as_deref(), Some(&["anthropic".to_string()][..]));
+    assert_eq!(or.zdr, Some(true));
+    assert_eq!(v.ai_roles[0].chain.len(), 2);
+    // what is not a runtime setting has no place to go: RUNTIME is the whole list
+    assert_eq!(RUNTIME_NAMES.len(), 87);
+    assert!(RUNTIME_NAMES.iter().all(|n| {
+        [
+            "agents.",
+            "ai.",
+            "jobs.",
+            "recordings.",
+            "records.",
+            "runners.",
+            "sandbox.",
+            "search.",
+            "work.",
+        ]
+        .iter()
+        .any(|area| n.starts_with(area))
+    }));
+}
+
+/// Pattern D. `sandbox.proxy-pinned-addresses` is read: each name with its address literal, IPv4 or IPv6.  A
+/// value that is no address is a problem naming the setting, and the setting falls back alone (no last good: none).
+#[test]
+fn the_proxy_pins_are_read() {
+    let dir = config(
+        "sandbox.proxy-pinned-addresses = { \"registry.corp\" = \"10.0.0.5\", \"v6.test\" = \"::1\" }\n",
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.problems, []);
+    let want: ProxyPins = vec![
+        ("registry.corp".into(), "10.0.0.5".parse().unwrap()),
+        ("v6.test".into(), "::1".parse().unwrap()),
+    ];
+    assert_eq!(l.values.sandbox_proxy_pins, want);
+    let bad = config("sandbox.proxy-pinned-addresses = { \"x.test\" = \"no-address\" }\n");
+    let l = Settings::load(bad.path(), &Kv::default());
+    assert!(l.values.sandbox_proxy_pins.is_empty());
+    assert_eq!(l.problems.len(), 1, "{:?}", l.problems);
+    assert_eq!(
+        l.problems[0].setting,
+        Some("sandbox.proxy-pinned-addresses")
+    );
+}
+
+#[test]
+fn a_package_entry_is_skipped() {
+    // entries the hub does not know, of any shape
+    let dir = config(
+        r#"some-package-option = { a = 1, b = "x", c = [1, 2] }
+eglot-server-programs = [["python-mode", "pylsp"]]
+agents.default = "claude"
+[unknown-thing]
+x = 1
+"#,
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.file, FileState::Ok);
+    assert_eq!(
+        l.problems,
+        [],
+        "a package's entry is never the hub's problem"
+    );
+    assert_eq!(l.values.agents_default.as_deref(), Some("claude"));
+}
+
+#[test]
+fn a_bad_runtime_entry_falls_back_alone() {
+    let mut kv = Kv::default();
+    kv.last_good.insert(
+        "ai.providers".into(),
+        r#"{"mine": {"kind": "openai", "url": "https://mine.example/v1", "caps": ["chat"]}}"#
+            .into(),
+    );
+    let dir = config(
+        r#"agents.default = "review"
+agents.mcp = ["coordination", "bogus"]
+ai.providers = { x = { kind = "no-such-kind", url = "https://x.example" } }
+ai.roles = [{ role = "chat", chain = [{ provider = "ollama", model = "m" }] }]
+"#,
+    );
+    let l = Settings::load(dir.path(), &kv);
+    assert_eq!(l.file, FileState::Ok);
+    // the two bad ones fell back, each by its rule; the good ones stand
+    assert_eq!(
+        l.values.agents_mcp,
+        ["coordination"],
+        "strict: the shipped default"
+    );
+    assert_eq!(l.values.ai_providers[0].id, "mine", "the last good value");
+    assert_eq!(l.values.agents_default.as_deref(), Some("review"));
+    assert_eq!(l.values.ai_roles[0].role, "chat");
+    assert_eq!(l.problems.len(), 2, "{:?}", l.problems);
+    assert_eq!(l.problems[0].setting, Some("agents.mcp"));
+    assert_eq!(l.problems[0].line, Some(2));
+    assert!(
+        l.problems[0].text.contains("shipped default"),
+        "{}",
+        l.problems[0].text
+    );
+    assert_eq!(l.problems[1].line, Some(3));
+    assert!(
+        l.problems[1].text.contains("last good"),
+        "{}",
+        l.problems[1].text
+    );
+    // the last good value is kept on; the roles' good value becomes their last good
+    assert!(l.kv.last_good["ai.providers"].contains("mine"));
+    let roles: Value = serde_json::from_str(&l.kv.last_good["ai.roles"]).unwrap();
+    assert_eq!(
+        roles,
+        json!([{"role": "chat", "chain": [{"provider": "ollama", "model": "m"}]}])
+    );
+    // with no last good value: its default
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert!(l.values.ai_providers.is_empty());
+    assert!(
+        l.problems[1].text.contains("else its default"),
+        "{}",
+        l.problems[1].text
+    );
+    // a value of the wrong type falls back as a bad one does
+    let dir = config("agents.allow-unsandboxed = \"yes\"\n");
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert!(!l.values.agents_allow_unsandboxed);
+    assert_eq!(l.problems[0].setting, Some("agents.allow-unsandboxed"));
+}
+
+#[test]
+fn a_broken_file_gives_strict_defaults_and_last_good() {
+    let dir = config(
+        r#"agents.allow-unsandboxed = true
+agents.mcp = ["coordination", "search"]
+ai.providers = { mine = { kind = "openai", url = "https://mine.example/v1", caps = ["chat"] } }
+"#,
+    );
+    let good = Settings::load(dir.path(), &Kv::default());
+    assert!(good.values.agents_allow_unsandboxed);
+    assert_eq!(ids(&good)[0], "mine");
+    // the same file, broken: an unclosed table
+    write(
+        dir.path(),
+        "agents.allow-unsandboxed = true\nai.providers = { other = { kind = \"openai\"\n",
+    );
+    let l = Settings::load(dir.path(), &good.kv);
+    assert_eq!(l.file, FileState::Failed);
+    assert!(
+        !l.values.agents_allow_unsandboxed,
+        "strict: never a half-read value"
+    );
+    assert_eq!(l.values.agents_mcp, ["coordination"]);
+    assert_eq!(ids(&l)[0], "mine", "the providers' last good value");
+    assert_eq!(l.providers.len(), 17);
+    assert_eq!(l.problems.len(), 1, "{:?}", l.problems);
+    assert_eq!(l.problems[0].setting, None);
+    assert!(
+        l.problems[0].text.contains("settings.toml:"),
+        "{}",
+        l.problems[0].text
+    );
+    assert_eq!(l.kv, good.kv, "the last good values are kept on");
+}
+
+#[test]
+fn a_group_writable_file_is_refused() {
+    let dir = config("agents.allow-unsandboxed = true\n");
+    let file = dir.path().join("settings.toml");
+    for mode in [0o620, 0o602] {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        let l = Settings::load(dir.path(), &Kv::default());
+        assert_eq!(l.file, FileState::Failed, "{mode:o}");
+        assert!(!l.values.agents_allow_unsandboxed);
+        assert!(
+            l.problems[0].text.contains("writable by others"),
+            "{}",
+            l.problems[0].text
+        );
+    }
+    // not a regular file, and too big
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert!(
+        l.problems[0].text.contains("not a regular file"),
+        "{}",
+        l.problems[0].text
+    );
+    std::fs::remove_dir(&file).unwrap();
+    eitri::fs::write(&file, vec![b' '; (load::MAX_BYTES + 1) as usize]).unwrap();
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert!(
+        l.problems[0].text.contains("over 1 MiB"),
+        "{}",
+        l.problems[0].text
+    );
+}
+
+#[test]
+fn a_link_is_followed() {
+    // a stow link: settings.toml in the config folder points into a dotfiles checkout
+    let dots = config("agents.default = \"linked\"\n");
+    let conf = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        dots.path().join("settings.toml"),
+        conf.path().join("settings.toml"),
+    )
+    .unwrap();
+    let l = Settings::load(conf.path(), &Kv::default());
+    assert_eq!(l.file, FileState::Ok);
+    assert_eq!(l.values.agents_default.as_deref(), Some("linked"));
+    // what it points at is checked
+    std::fs::set_permissions(
+        dots.path().join("settings.toml"),
+        std::fs::Permissions::from_mode(0o666),
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::load(conf.path(), &Kv::default()).file,
+        FileState::Failed
+    );
+    // a dangling link is no file
+    let gone = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        gone.path().join("nothing.toml"),
+        gone.path().join("settings.toml"),
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::load(gone.path(), &Kv::default()).file,
+        FileState::Absent
+    );
+}
+
+/// The machine's file is the level above the user's, with the same checks.
+#[test]
+fn the_machine_file_beats_the_user_file() {
+    let dir = config("agents.default = \"user\"\nagents.history-days = 10\n");
+    let machine = dir.path().join("machine.toml");
+    eitri::fs::write(&machine, "agents.default = \"machine\"\n").unwrap();
+    std::fs::set_permissions(&machine, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.problems, []);
+    assert_eq!(l.values.agents_default.as_deref(), Some("machine"));
+    assert_eq!(l.values.agents_history_days, 10);
+    std::fs::set_permissions(&machine, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.values.agents_default.as_deref(), Some("user"));
+    assert!(
+        l.problems[0].text.contains("machine.toml"),
+        "{:?}",
+        l.problems
+    );
+}
+
+#[test]
+fn the_provider_table() {
+    let dir = config(
+        r#"[ai.providers.ollama]
+name = "My Ollama"
+kind = "ollama"
+url = "http://10.0.0.5:11434"
+caps = ["chat", "chat", "fim", "nonsense"]
+[ai.providers.work]
+kind = "openai"
+url = "https://llm.example/v1"
+key_env = "WORK_KEY"
+caps = ["chat"]
+price = [3, 15]
+messages = true
+[ai.providers.claude]
+kind = "anthropic"
+url = "https://api.anthropic.com/v1"
+key_env = "K"
+auth = "x-api-key"
+messages = true
+[ai.providers.nourl]
+kind = "openai"
+caps = ["chat"]
+[ai.providers.nokind]
+url = "https://nokind.example"
+[ai.providers.badurl]
+kind = "openai"
+url = "ftp://x.example"
+"#,
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.file, FileState::Ok);
+    assert_eq!(l.problems.len(), 1, "{:?}", l.problems);
+    // the user's go first, in the file's order, each replacing the preset of its id; one without a URL or a kind
+    // is no provider; a bad URL is left out, said
+    assert_eq!(&ids(&l)[..3], ["ollama", "work", "claude"]);
+    assert_eq!(l.providers.len(), 2 + 16, "{:?}", ids(&l));
+    assert_eq!(ids(&l).iter().filter(|i| **i == "ollama").count(), 1);
+    let json = serde_json::to_value(&l.providers[..3]).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!([
+            {"id": "ollama", "kind": "ollama", "base": "http://10.0.0.5:11434", "auth": "none", "messages": false,
+             "caps": ["chat", "fim"]},
+            {"id": "work", "kind": "openai", "base": "https://llm.example/v1", "auth": "bearer", "messages": true,
+             "caps": ["chat"], "price": {"input": 3.0, "output": 15.0}},
+            {"id": "claude", "kind": "anthropic", "base": "https://api.anthropic.com/v1", "auth": "x-api-key",
+             "messages": true, "caps": []},
+        ])
+    );
+    assert!(
+        l.problems[0].text.starts_with("ai.providers: badurl: "),
+        "{}",
+        l.problems[0].text
+    );
+    // a price that is not two amounts is a mistake of the whole value
+    write(
+        dir.path(),
+        "ai.providers = { p = { kind = \"openai\", url = \"https://p.example\", price = [-1, 2] } }\n",
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert!(l.values.ai_providers.is_empty());
+    assert!(
+        l.problems[0].text.contains("p.price"),
+        "{}",
+        l.problems[0].text
+    );
+}
+
+#[test]
+fn a_bad_profile_has_a_path() {
+    let dir = config(
+        "agents.profiles = { ok = { command = [\"agent\"] }, review = { command = [\"claude-agent-acp\"], mode = \"sideways\" } }\n",
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert!(
+        l.values.agents_profiles.is_empty(),
+        "strict: the whole value falls back"
+    );
+    assert_eq!(l.problems.len(), 1);
+    let text = &l.problems[0].text;
+    assert!(text.contains("settings.toml:1:"), "{text}");
+    assert!(text.contains("review.mode"), "{text}");
+    assert!(text.contains("sideways"), "{text}");
+    // a profile without its command
+    write(
+        dir.path(),
+        "agents.profiles = { x = { doc = \"no command\" } }\n",
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert!(
+        l.problems[0].text.contains("command"),
+        "{}",
+        l.problems[0].text
+    );
+    // a good one, with the keys the schema names (and one it does not, ignored)
+    write(
+        dir.path(),
+        "agents.profiles = { r = { command = [\"a\", \"-x\"], env = [\"A=1\"], mode = \"steer\", ai = \"claude-openrouter\", model = \"m\", tracker_tools = \"off\", doc = \"d\", later = 1 } }\n",
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.problems, []);
+    let p = &l.values.agents_profiles[0];
+    assert_eq!(
+        (p.name.as_str(), p.mode, p.tracker_tools),
+        (
+            "r",
+            Some(profiles::Mode::Steer),
+            Some(profiles::TrackerTools::Off)
+        )
+    );
+    assert_eq!(p.ai.as_deref(), Some("claude-openrouter"));
+    assert_eq!(l.values.profile_names().len(), 8);
+}
+
+#[test]
+fn a_repositorys_file_is_refused_a_deny_listed_key_at_set_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+    let s = Settings::new();
+    s.open(dir.path().to_path_buf(), db);
+    let folder = tempfile::tempdir().unwrap();
+    let e = s
+        .set_level(
+            "work.only-user-closes",
+            serde_json::json!(true),
+            "project",
+            Some(folder.path()),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("may not be set in a repository's file"), "{e}");
+}
+
+/// A fresh install has no config folder yet: a `set` at the user or the machine level makes it and writes the file
+/// (the org hub's first `settings set runners.image … --level user` answered "could not be used").
+#[test]
+fn a_set_on_a_fresh_install_makes_the_config_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("data").join("config");
+    let db_dir = tempfile::tempdir().unwrap();
+    let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+    let s = Settings::new();
+    s.open(config.clone(), db);
+    for (level, file) in [("user", load::FILE), ("machine", load::MACHINE_FILE)] {
+        let r = s.set_level(
+            "work.only-user-closes",
+            serde_json::json!(true),
+            level,
+            None,
+        );
+        assert!(r.is_ok(), "{level}: {r:?}");
+        assert_eq!(r.unwrap(), config.join(file));
+        let text = eitri::read_string(&config.join(file), 1 << 20).unwrap_or_default();
+        assert!(text.contains("only-user-closes = true"), "{level}: {text}");
+    }
+    // `graph settings only-user-closes on` writes the user's file the same way
+    let fresh = home.path().join("other").join("config");
+    let db_dir2 = tempfile::tempdir().unwrap();
+    let (_store2, db2) = vitni::runtime_db::open(db_dir2.path()).unwrap();
+    let s = Settings::new();
+    s.open(fresh.clone(), db2);
+    let r = s.set_only_user_closes(true, None);
+    assert!(r.is_ok(), "{r:?}");
+    let text = eitri::read_string(&fresh.join(load::FILE), 1 << 20).unwrap_or_default();
+    assert!(text.contains("only-user-closes = true"), "{text}");
+}
+
+#[test]
+fn an_edit_of_a_settings_file_shows_until_the_next_read() {
+    saman::block_on_current(async move {
+        let dir = config("agents.mcp = [\"bogus\"]\n");
+        let db_dir = tempfile::tempdir().unwrap();
+        let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+        let s = Settings::new();
+        assert!(!s.files_changed(), "nothing is read before open");
+        s.open(dir.path().to_path_buf(), db);
+        s.refresh().await;
+        assert!(!s.files_changed(), "the file is the one just read");
+        write(dir.path(), "agents.mcp = [\"bogus\", \"another\"]\n");
+        assert!(s.files_changed(), "the file is not the one that was read");
+        s.refresh().await;
+        assert!(!s.files_changed(), "read again");
+    })
+}
+
+#[test]
+fn refresh_reads_again_only_when_the_stamp_changed() {
+    saman::block_on_current(async move {
+        let dir = config("agents.mcp = [\"bogus\"]\n");
+        let db_dir = tempfile::tempdir().unwrap();
+        let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+        let s = Settings::new();
+        assert!(s.refresh().await.is_empty(), "nothing before open");
+        s.open(dir.path().to_path_buf(), db.clone());
+        let told = s.refresh().await;
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0]["key"], "settings-agents.mcp");
+        assert!(runstav::events::event("notice").is_some_and(|e| (e.check)(&told[0]).is_ok()));
+        assert!(
+            s.refresh().await.is_empty(),
+            "the same stamp: not read again"
+        );
+        // a good providers entry is kept in kv as the last good value
+        write(
+            dir.path(),
+            "agents.mcp = [\"bogus\"]\nai.providers = { m = { kind = \"openai\", url = \"https://m.example\" } }\n",
+        );
+        assert!(
+            s.refresh().await.is_empty(),
+            "the same problem is not told again"
+        );
+        assert_eq!(s.current().status().presets, 17);
+        let kept = vitni::kv::kv_get(&db, load::KV_LAST_GOOD).await.unwrap();
+        assert!(kept.contains("m.example"), "{kept}");
+    })
+}
+
+// ACP v2 is a draft: only the `claude` and `codex` profiles ask for it unless a profile says so, and `off` never does.
+#[test]
+fn acp_v2_defaults_per_profile() {
+    use profiles::AcpV2;
+    let d = defaults();
+    for p in &d.profiles {
+        let want = if p.name == "claude" || p.name == "codex" {
+            AcpV2::Auto
+        } else {
+            AcpV2::Off
+        };
+        assert_eq!(p.acp_v2(), want, "{}", p.name);
+    }
+    let dir = config(
+        "agents.profiles = { claude = { command = [\"a\"], acp_v2 = \"off\" }, codex = { command = [\"b\"] }, other = { command = [\"c\"], acp_v2 = \"auto\" }, plain = { command = [\"d\"] } }\n",
+    );
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.problems, []);
+    let mut got: Vec<(&str, AcpV2)> = l
+        .values
+        .agents_profiles
+        .iter()
+        .map(|p| (p.name.as_str(), p.acp_v2()))
+        .collect();
+    got.sort_by_key(|(n, _)| *n);
+    assert_eq!(
+        got,
+        [
+            ("claude", AcpV2::Off),
+            ("codex", AcpV2::Auto),
+            ("other", AcpV2::Auto),
+            ("plain", AcpV2::Off)
+        ]
+    );
+}
+
+/// `search.rules` reads as a table of the three lists, from the file and from the editor's JSON alike; a key that is
+/// none of them is refused.
+#[test]
+fn search_rules_read_the_three_lists() {
+    let dir = config("search.rules = { ignore = [\"a/**\", \"b\"], no-embed = [\"*.json\"] }\n");
+    let l = Settings::load(dir.path(), &Kv::default());
+    assert_eq!(l.problems, []);
+    let r = &l.values.search_rules;
+    assert_eq!(r.ignore, ["a/**", "b"]);
+    assert_eq!(r.no_embed, ["*.json"]);
+    assert!(r.include.is_empty());
+    let mut values = RuntimeValues::default();
+    overrides::from_json("search.rules", &json!({"include": ["src/**"]}), &mut values).unwrap();
+    assert_eq!(values.search_rules.include, ["src/**"]);
+    assert!(overrides::from_json("search.rules", &json!({"exclude": ["x"]}), &mut values).is_err());
+    assert_eq!(
+        overrides::to_json("search.rules", &values),
+        Some(json!({"include": ["src/**"], "ignore": [], "no-embed": []}))
+    );
+}

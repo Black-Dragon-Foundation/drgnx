@@ -13,23 +13,6 @@ fn code(c: i32) -> ExitCode {
     ExitCode::from(u8::try_from(c).unwrap_or(1))
 }
 
-/// The pack-built grammars the lock names, for everything that parses code. A grammar that is not built reads as
-/// text; the first miss of each pack is logged. `DRGNX_PACK_LOCK` (a test run's libraries) is left as it is.
-fn install_grammars(env: &Env) {
-    if std::env::var_os("DRGNX_PACK_LOCK").is_none() {
-        ratatoskr::soft::done(
-            skald::registry::install_from(
-                &runstav::paths::config_dir(env).join("drgnx.lock.eld"),
-                &runstav::paths::data_dir(env).join("grammars"),
-            ),
-            "skald::registry::install_from",
-        );
-    }
-    hrafn::chunk::on_missing(|pack, why| {
-        tracing::warn!("pack {pack} not built ({why}): its files read as text");
-    });
-}
-
 fn main() -> ExitCode {
     // the per-step wrapper of a traced shell step: before anything else, with no runtime and no thread
     let argv0 = std::env::args_os().next().unwrap_or_default();
@@ -41,23 +24,23 @@ fn main() -> ExitCode {
     let command = match cli::parse(std::env::args_os().skip(1)) {
         Ok(c) => c,
         Err(e) => {
-            ratatoskr::soft::err_line(&format!("ratatoskr: {e}\n{}", cli::USAGE));
+            annall::err_line(&format!("ratatoskr: {e}\n{}", cli::USAGE));
             return ExitCode::from(Exit::Usage as u8);
         }
     };
-    install_grammars(&Env::process());
     match command {
-        Command::Version { json: true } => {
-            ratatoskr::soft::out_line(&(version::json()).to_string())
+        Command::Version { json: true } => annall::out_line(&(version::json()).to_string()),
+        Command::Version { json: false } => annall::out_line(&(version::text()).to_string()),
+        Command::VersionManifest { dir } => {
+            return code(ratatoskr::update::run_manifest(&dir));
         }
-        Command::Version { json: false } => {
-            ratatoskr::soft::out_line(&(version::text()).to_string())
-        }
+        // No runtime: the update drives the hub and the runners through the commands the user would type.
+        Command::Update(args) => return code(ratatoskr::update::host::run(&Env::process(), &args)),
         Command::Methods { markdown: false } => {
-            ratatoskr::soft::out_text(&runstav::registry::methods_json_text())
+            annall::out_text(&runstav::registry::methods_json_text())
         }
         Command::Methods { markdown: true } => {
-            ratatoskr::soft::out_text(&runstav::registry::markdown_table())
+            annall::out_text(&runstav::registry::markdown_table())
         }
         Command::Ensure { timeout } => return code(supervise::ensure(&Env::process(), timeout)),
         Command::Stop { timeout } => return code(supervise::stop(&Env::process(), timeout)),
@@ -65,6 +48,8 @@ fn main() -> ExitCode {
         Command::Doctor { json } => return code(doctor::doctor(&Env::process(), json)),
         Command::SandboxCheck(args) => return code(ratatoskr::sandbox::check_command(args)),
         Command::Restart => return code(doctor::restart(&Env::process())),
+        // No runtime, and never the hub's socket: a signal to the hub the lock names, then the file it writes.
+        Command::DebugStacks => return code(ratatoskr::stacks_cli::run(&Env::process())),
         // Before any thread or runtime exists: the helper asserts it is single-threaded. Not Linux: it exits 125 with
         // "the inner helper is Linux only" (Android: no backend; apps get no user namespaces; fails closed).
         Command::SandboxInner { args } => {
@@ -77,27 +62,20 @@ fn main() -> ExitCode {
         Command::BrowserHost { args } => return code(ratatoskr::browser::host_main(args)),
         // Its own single-threaded runtime; it reads no environment variable but, outside, the data dir's.
         Command::McpBridge(args) => return ExitCode::from(ratatoskr::bridge::main(args)),
-        // No runtime: the migration and the copy run on this thread, and refuse while a hub holds the store.
-        Command::Store(cli::StoreCommand::MigrateCheck { db, scratch, json }) => {
-            return code(ratatoskr::store_cli::migrate_check(
-                &Env::process(),
-                &db,
-                &scratch,
-                json,
-            ));
-        }
-        Command::Store(cli::StoreCommand::RestorePre7 { yes }) => {
-            return code(ratatoskr::store_cli::restore_pre7(&Env::process(), yes));
-        }
         // No runtime: a blocking client of the running hub (started first when none runs).
         Command::Graph(g) => return code(ratatoskr::graph_cli::run(&Env::process(), g)),
         // The same: one call to the running hub.
         Command::Outside(o) => return code(ratatoskr::outside_cli::run(&Env::process(), o)),
+        // A blocking client too; the hook never starts a hub.
+        Command::Agents(a) => return code(ratatoskr::agents_cli::run(&Env::process(), a)),
+        Command::Setups(s) => return code(ratatoskr::setups_cli::run(&Env::process(), s)),
+        Command::Settings(s) => return code(ratatoskr::settings_cli::run(&Env::process(), s)),
         Command::Door(d) => return code(ratatoskr::door_cli::run(&Env::process(), d)),
         // Its own current-thread runtime for the download; never started but by this command.
         Command::Browser(b) => return code(ratatoskr::browser::run(&Env::process(), b)),
         // No runtime either: the job commands are one call each to the running hub.
         Command::Job(j) => return code(ratatoskr::job_cli::run(&Env::process(), j)),
+        Command::Jobs(j) => return code(ratatoskr::jobs_cli::run(&Env::process(), j)),
         Command::Machines(m) => {
             return code(ratatoskr::machines_cli::run(&Env::process(), &m));
         }
@@ -126,6 +104,8 @@ fn main() -> ExitCode {
         Command::EmbedWorker(args) => return code(ratatoskr::search::worker::run(args)),
         // No hub, no runtime: the lint reads files.
         Command::Recording(r) => return code(ratatoskr::recording_cli::run(&r)),
+        // No hub either: the file's one writer must not run, and the command backs the file up first.
+        Command::Store(s) => return code(ratatoskr::store_cli::run(&Env::process(), s)),
         // Test builds only: one command under the sandbox, judged by its --result file.
         #[cfg(feature = "test-hooks")]
         Command::SandboxRun(args) => return code(ratatoskr::sandbox::run(args)),
@@ -138,8 +118,6 @@ fn main() -> ExitCode {
         #[cfg(feature = "test-hooks")]
         Command::DebugMock { script } => return ratatoskr::debug::mock_main(&script),
         Command::Serve(args) => {
-            // the fetched packs' grammars: workers under the sandbox, started on first use
-            ratatoskr::parse_worker::install_hub(&Env::process());
             let supervisor = args.supervisor;
             let runtime = match saman::Executor::tuned(2, |_builder| {
                 // the virtual clock's look at the workers: a parked worker holds no deferred wake
@@ -150,9 +128,7 @@ fn main() -> ExitCode {
             }) {
                 Ok(r) => r,
                 Err(e) => {
-                    ratatoskr::soft::err_line(&format!(
-                        "ratatoskr: cannot start: no async runtime: {e}"
-                    ));
+                    annall::err_line(&format!("ratatoskr: cannot start: no async runtime: {e}"));
                     return ExitCode::from(Exit::CannotStart as u8);
                 }
             };
@@ -163,7 +139,7 @@ fn main() -> ExitCode {
                 (Exit::Restart, Supervisor::SelfDetached) => reexec(),
                 // launchd restarts on every non-zero exit, so only 75 and a crash may reach it
                 (Exit::CannotStart | Exit::Usage | Exit::AnotherHub, Supervisor::Launchd) => {
-                    ratatoskr::soft::err_line(&format!(
+                    annall::err_line(&format!(
                         "ratatoskr: exit {} mapped to 0 for launchd (the reason is in the hub's log)",
                         exit as u8
                     ));
@@ -180,7 +156,7 @@ fn main() -> ExitCode {
 /// across this call and goes with the exec (every descriptor is close-on-exec); only a failed exec returns.
 fn reexec() -> ExitCode {
     let Some(exe) = idle::start_exe() else {
-        ratatoskr::soft::err_line("ratatoskr: cannot restart: no resolved executable path");
+        annall::err_line("ratatoskr: cannot restart: no resolved executable path");
         return ExitCode::from(Exit::CannotStart as u8);
     };
     let mut env: Vec<_> = std::env::vars_os()
@@ -196,7 +172,7 @@ fn reexec() -> ExitCode {
         pass_fds: Vec::new(),
         new_session: false,
     });
-    ratatoskr::soft::err_line(&format!(
+    annall::err_line(&format!(
         "ratatoskr: cannot execute {} again: {err}",
         exe.display()
     ));

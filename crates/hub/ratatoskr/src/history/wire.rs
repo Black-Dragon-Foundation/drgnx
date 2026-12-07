@@ -10,82 +10,95 @@ use runstav::methods::history as w;
 use runstav::wire::Error;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// The open projects' histories, and which hub each tracked buffer belongs to.
 #[derive(Default)]
 pub struct Hubs {
+    /// The hub's change bus: each project's history is the owner of `history/<project>` on it.
+    bus: Option<straumr::Bus>,
     open: Mutex<HashMap<String, Arc<Hub>>>,
     buffers: Mutex<HashMap<String, Arc<Hub>>>,
+    /// The trees whose watcher events reach their hub (once per tree), by tree id.
+    watched: Mutex<Vec<String>>,
     /// The revert previews not applied yet, and the worktrees a revert runs in.
     pub(crate) reverts: super::revert::Reverts,
+}
+
+/// The histories under the state folder as the sessions reach them (einherjar's port).
+pub struct Histories {
+    pub hubs: Arc<Hubs>,
+    pub state: PathBuf,
+}
+
+impl einherjar::history::EditHistory for Histories {
+    fn of_tree(&self, root: &Path) -> Option<Arc<dyn einherjar::history::TreeHistory>> {
+        let (hub, tree) = self.hubs.of_tree(&self.state, root).ok()?;
+        Some(Arc::new(InTree { hub, tree }))
+    }
+}
+
+/// One worktree's history: its hub and its tree.
+struct InTree {
+    hub: Arc<Hub>,
+    tree: Tree,
+}
+
+impl einherjar::history::TreeHistory for InTree {
+    fn attach_agent(&self, flight: Arc<super::Flight>) -> Box<dyn Send + Sync> {
+        Box::new(self.hub.attach_agent(&self.tree, flight))
+    }
+    fn claim(
+        &self,
+        named: &[String],
+        plain_git: bool,
+        sid: &str,
+        cause: verdandi::Cause,
+        end: f64,
+    ) -> verdandi::Result<()> {
+        self.hub
+            .claim(&self.tree, named, plain_git, sid, cause, end)
+            .map(drop)
+    }
+    fn newest_caused(&self, sid: &str, end: f64, step: Option<i64>) -> Option<i64> {
+        self.hub.with(|h| {
+            let op = h.last_caused_by(sid, end).ok().flatten()?;
+            let mine = step.is_none_or(|k| {
+                h.op(op)
+                    .is_ok_and(|r| r.cause.step.as_deref() == Some(k.to_string().as_str()))
+            });
+            mine.then_some(op.0)
+        })
+    }
+    fn boundary(&self, now: f64) -> verdandi::Result<i64> {
+        self.hub.boundary(now)
+    }
+    fn changes_since(&self, since: i64) -> verdandi::Result<(String, Vec<String>)> {
+        self.hub.changes_since(&self.tree, since)
+    }
+    fn note_cause(&self, cause: verdandi::Cause) {
+        self.hub.note_cause(cause);
+    }
+    fn on_agent_write(
+        &self,
+        rel: &str,
+        bytes: &[u8],
+        sid: &str,
+        cause: verdandi::Cause,
+        now: f64,
+    ) -> verdandi::Result<()> {
+        self.hub
+            .on_agent_write(&self.tree, rel, bytes, sid, cause, now)
+            .map(drop)
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     saman::lock(m)
 }
 
-/// P with its `.` and `..` components taken away by name (no link is read): a linked worktree's `commondir` (`../..`)
-/// names its project's common folder as the main worktree's `.git` is named, so both share one history.
-fn tidy(p: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// ROOT's git directory and its common folder, read as an agent-writable pointer is: no link followed.  A `.git` file
-/// (a linked worktree) is followed to its `gitdir:` and `commondir`.  The common folder, which names the project's
-/// history, is given by its true name: git writes a linked worktree's `gitdir:` resolved, so a project under a link
-/// (macOS's /var, a moved home) would otherwise be two projects, its main tree's and its worktrees'.
-pub(crate) fn git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
-    let (git_dir, common) = git_dirs_as_named(root)?;
-    let common = std::fs::canonicalize(&common).unwrap_or(common);
-    Some((git_dir, common))
-}
-
-fn git_dirs_as_named(root: &Path) -> Option<(PathBuf, PathBuf)> {
-    use rustix::fs::{Mode, OFlags};
-    let dir = rustix::fs::open(
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let dot = root.join(".git");
-    if eitri::open_beneath(dir.as_fd(), Path::new(".git"), eitri::Kind::Dir).is_ok() {
-        return Some((dot.clone(), dot));
-    }
-    let text =
-        String::from_utf8(eitri::read_regular(dir.as_fd(), Path::new(".git"), 4096).ok()?).ok()?;
-    let target = text.trim().strip_prefix("gitdir:")?.trim();
-    let gitdir = if Path::new(target).is_absolute() {
-        PathBuf::from(target)
-    } else {
-        root.join(target)
-    };
-    let gd = rustix::fs::open(
-        &gitdir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let common = eitri::read_regular(gd.as_fd(), Path::new("commondir"), 4096)
-        .ok()
-        .and_then(|b| String::from_utf8(b).ok())
-        .map_or_else(|| gitdir.clone(), |c| gitdir.join(c.trim()));
-    Some((gitdir, tidy(&common)))
-}
+pub(crate) use stofn::gitdirs::git_dirs;
 
 fn key_of(common: &Path) -> String {
     Sha256::digest(common.as_os_str().as_encoded_bytes())
@@ -96,12 +109,24 @@ fn key_of(common: &Path) -> String {
 }
 
 impl Hubs {
+    /// Histories whose records are published on BUS.
+    pub fn with_bus(bus: straumr::Bus) -> Hubs {
+        Hubs {
+            bus: Some(bus),
+            ..Hubs::default()
+        }
+    }
+
     fn hub_for(&self, dir: &Path, key: &str) -> Result<Arc<Hub>, Error> {
         let mut open = lock(&self.open);
         if let Some(h) = open.get(key) {
             return Ok(h.clone());
         }
         let hub = Arc::new(Hub::open(&dir.join(key)).map_err(|e| internal(e.to_string()))?);
+        if let Some(bus) = &self.bus {
+            hub.with(|h| h.publish_to(bus.clone(), &format!("history/{key}")))
+                .map_err(|e| internal(e.to_string()))?;
+        }
         hub.start_timers();
         open.insert(key.to_owned(), hub.clone());
         Ok(hub)
@@ -214,7 +239,7 @@ pub async fn register(f: &Front, _: &Caller, p: w::RegisterParams) -> Result<w::
 /// sandboxed agent touched (plain git never runs there; its steps' rescans record it).
 pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     let Some(dirs) = f.dirs.get() else { return };
-    // the folder is looked at off the hub's workers (a look that waits on the disk holds none: [`crate::disk`])
+    // the folder is looked at off the hub's workers (a look that waits on the disk holds none: `eykt::disk`)
     let r = root.to_path_buf();
     let git = crate::clock::blocking(move || git_dirs(&r).is_some())
         .await
@@ -241,20 +266,30 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
 
 /// The watcher's events for TREE reach the hub, once per tree: a second reader of the project's one watcher.
 async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
-    static WATCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let watched = &f.core.history.watched;
     {
-        let mut w = lock(&WATCHED);
+        let mut w = lock(watched);
         if w.contains(&tree.id.0) {
             return;
         }
         w.push(tree.id.0.clone());
     }
     let Ok(project) = f.search.project(f, &root).await else {
-        lock(&WATCHED).retain(|i| *i != tree.id.0);
+        lock(watched).retain(|i| *i != tree.id.0);
         return;
     };
     // the versions reach the project's worktree overlays (once per project)
     project.feed(hub.subscribe());
+    // the merge queue's ref watcher reads the same watcher's git events (once per repository)
+    {
+        use stjorn::host::Host as _;
+        f.ref_watches.watch(
+            project.base_root().to_path_buf(),
+            project.tap(),
+            f.tools().db().clone(),
+            f.settings().clone(),
+        );
+    }
     // the tree's key among the project's watcher: main is `MAIN_TREE`, a worktree joins the one watcher under its id
     let key = {
         let (t, p) = (tree.clone(), project.clone());
@@ -281,26 +316,59 @@ async fn start_watch(f: &Front, hub: Arc<Hub>, tree: Tree, root: PathBuf) {
         .flatten()
     };
     let Some(key) = key else {
-        lock(&WATCHED).retain(|i| *i != tree.id.0);
+        lock(watched).retain(|i| *i != tree.id.0);
         return;
     };
-    let rx = Arc::new(Mutex::new(project.tap()));
+    // the integration branches are watched by their refs: a merge made in a worktree the hub does not watch lands too
+    {
+        use stjorn::host::Host as _;
+        for b in f.settings().values_for(None).work_integration_branches {
+            project.watch_ref(&b);
+        }
+    }
+    // The watcher's own events are the wake: one thread owns the blocking read of the tap and hands each event on.
+    // Held events are released when the hold ends ([`Hub::idle`]: a session detached), never by looking again.
+    let tap = project.tap();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    if let Err(e) = saman::spawn_thread("history:tap", move || {
+        while let Ok(ev) = tap.recv() {
+            if tx.send(ev).is_err() {
+                return;
+            }
+        }
+    }) {
+        tracing::warn!("history: {} runs unwatched: {e}", tree.root.display());
+        lock(watched).retain(|i| *i != tree.id.0);
+        return;
+    }
     let weak = Arc::downgrade(&hub);
     drop(hub);
     crate::clock::spawn("history:watch", async move {
         loop {
+            let Some(idle) = weak.upgrade() else { return };
+            let mut batch = Vec::new();
+            // an event or the end of a hold wakes the pump; what else arrived by then is fed with it
+            tokio::select! {
+                first = events.recv() => match first {
+                    Some(e) => batch.push(e),
+                    None => return,
+                },
+                () = idle.idle.notified() => {}
+            }
+            while let Ok(e) = events.try_recv() {
+                batch.push(e);
+            }
+            drop(idle);
             let Some(hub) = weak.upgrade() else { return };
-            let (t, r, k) = (tree.clone(), rx.clone(), key.clone());
+            let (t, k) = (tree.clone(), key.clone());
             let now = crate::clock::wall_secs();
-            crate::soft::done(
+            annall::done(
                 crate::clock::blocking(move || {
-                    let rx = lock(&r);
-                    watch::pump(&hub, &t, &k, &rx, now);
+                    watch::pump(&hub, &t, &k, batch, now);
                 })
                 .await,
                 "crate::clock::blocking",
             );
-            crate::clock::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
 }
@@ -329,9 +397,6 @@ pub async fn batch(f: &Front, _: &Caller, p: w::BatchParams) -> Result<w::BatchR
             .await
             .map_err(|e| internal(e.to_string()))?
             .map_err(failed)?;
-    if let Some(file) = &file {
-        crate::view::outline::touched(f, &file.to_string_lossy());
-    }
     if by_agent && let Some(file) = file {
         let file = crate::work::presence::true_name(&file.to_string_lossy());
         f.core.buffers.changed(&[file]);
@@ -351,15 +416,11 @@ pub async fn batch(f: &Front, _: &Caller, p: w::BatchParams) -> Result<w::BatchR
 /// `history/resync`.
 pub async fn resync(f: &Front, _: &Caller, p: w::ResyncParams) -> Result<w::Done, Error> {
     let hub = f.core.history.of_buffer(&p.buffer_id)?;
-    let file = hub.buffer_file(&p.buffer_id);
     let now = crate::clock::wall_secs();
     crate::clock::blocking(move || hub.resync(&p.buffer_id, &p.text, p.version, now))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(failed)?;
-    if let Some(file) = file {
-        crate::view::outline::touched(f, &file.to_string_lossy());
-    }
     Ok(w::Done { ok: true })
 }
 

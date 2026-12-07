@@ -91,11 +91,7 @@ fuzz_target!(|data: &[u8]| {
         if anim.is_null() {
             break;
         }
-        p.frame_index = p
-            .frame_index
-            .saturating_add(i32::from(round) + 1)
-            .rem_euclid(6)
-            - 1;
+        p.frame_index = p.frame_index.saturating_add(round + 1).rem_euclid(6) - 1;
     }
     // SAFETY: a state from the last decode, not handed back since; NULL is allowed.
     unsafe { glitnir_img_anim_free(anim) };

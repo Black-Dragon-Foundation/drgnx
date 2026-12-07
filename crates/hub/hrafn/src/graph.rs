@@ -37,13 +37,16 @@ pub(crate) struct Edge {
 /// A view's reference graph.
 pub(crate) struct Graph {
     pub paths: Vec<String>,
-    pub blobs: Vec<String>,
+    /// Each file's parse key (`file.parse`): the key of its `symbol` and `ref` rows, which files of one content share.
+    pub parses: Vec<String>,
     /// Whether each file is code (not a test or docs).
     pub code: Vec<bool>,
     /// Each file's class.
     pub class: Vec<Class>,
     pub names: Vec<String>,
     by_path: HashMap<String, u32>,
+    /// The files that hold each parse key.
+    of_parse: HashMap<String, Vec<u32>>,
     /// The out-edges of file `i` are `edges[start[i]..start[i + 1]]`.
     start: Vec<u32>,
     edges: Vec<Edge>,
@@ -74,15 +77,18 @@ pub fn weight(name: &str, n: u32, definers: usize, named: bool) -> f64 {
     (n as f64).sqrt() * m
 }
 
-/// The view's files (`?1` the view's tree).
-pub const FILES_SQL: &str = "select f.path, f.blob, f.class from file f where f.blob is not null
+/// The view's parsed files (`?1` the view's tree); a file listed unparsed has no definitions or references.
+pub const FILES_SQL: &str =
+    "select f.path, f.parse, f.class from file f where f.parse is not null and f.parsed = 1
   and f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)";
 
 impl Graph {
-    /// One pass over `file`, `symbol` and `ref`, keeping the view's pairs.
+    /// One pass over `file`, `symbol` and `ref`, keeping the view's parse keys (each is every file of the view that
+    /// holds it).
     fn build(c: &Connection, view: View) -> rusqlite::Result<Graph> {
         let mut paths = Vec::new();
-        let mut blobs = Vec::new();
+        let mut parses = Vec::new();
+        let mut of_parse: HashMap<String, Vec<u32>> = HashMap::new();
         let mut code = Vec::new();
         let mut class = Vec::new();
         let mut by_path = HashMap::new();
@@ -93,7 +99,12 @@ impl Graph {
                 let path: String = r.get(0)?;
                 by_path.insert(path.clone(), paths.len() as u32);
                 paths.push(path);
-                blobs.push(r.get::<_, String>(1)?);
+                let parse: String = r.get(1)?;
+                of_parse
+                    .entry(parse.clone())
+                    .or_default()
+                    .push(paths.len() as u32 - 1);
+                parses.push(parse);
                 let c = match r.get_ref(2)?.as_str()? {
                     "test" => Class::Test,
                     "docs" => Class::Docs,
@@ -103,22 +114,20 @@ impl Graph {
                 class.push(c);
             }
         }
-        // the node of a (path, blob) the view sees
-        let node = |path: &str, blob: &str| -> Option<u32> {
-            let &i = by_path.get(path)?;
-            (blobs[i as usize] == blob).then_some(i)
-        };
+        // the nodes of a parse key the view sees
+        let nodes = |parse: &str| of_parse.get(parse).map_or(&[][..], Vec::as_slice);
         let mut names: Vec<String> = Vec::new();
         let mut name_ix: HashMap<String, u32> = HashMap::new();
         let mut definers: Vec<Vec<u32>> = Vec::new();
         {
-            let mut q = c.prepare("select path, blob, name from symbol")?;
+            let mut q = c.prepare("select parse, name from symbol")?;
             let mut it = q.query([])?;
             while let Some(r) = it.next()? {
-                let Some(i) = node(r.get_ref(0)?.as_str()?, r.get_ref(1)?.as_str()?) else {
+                let held = nodes(r.get_ref(0)?.as_str()?);
+                if held.is_empty() {
                     continue;
-                };
-                let name = r.get_ref(2)?.as_str()?;
+                }
+                let name = r.get_ref(1)?.as_str()?;
                 let k = match name_ix.get(name) {
                     Some(&k) => k,
                     None => {
@@ -129,7 +138,7 @@ impl Graph {
                         k
                     }
                 };
-                definers[k as usize].push(i);
+                definers[k as usize].extend_from_slice(held);
             }
         }
         for d in &mut definers {
@@ -138,20 +147,23 @@ impl Graph {
         }
         let mut out: Vec<Vec<Edge>> = vec![Vec::new(); paths.len()];
         {
-            let mut q = c.prepare("select path, blob, name, n from ref")?;
+            let mut q = c.prepare("select parse, name, n from ref")?;
             let mut it = q.query([])?;
             while let Some(r) = it.next()? {
-                let Some(u) = node(r.get_ref(0)?.as_str()?, r.get_ref(1)?.as_str()?) else {
+                let held = nodes(r.get_ref(0)?.as_str()?);
+                if held.is_empty() {
                     continue;
-                };
-                let name = r.get_ref(2)?.as_str()?;
+                }
+                let name = r.get_ref(1)?.as_str()?;
                 let Some(&k) = name_ix.get(name) else {
                     continue;
                 };
                 let defs = &definers[k as usize];
-                let w = weight(name, r.get(3)?, defs.len(), false) as f32;
-                for &v in defs.iter().filter(|&&v| v != u) {
-                    out[u as usize].push(Edge { to: v, name: k, w });
+                let w = weight(name, r.get(2)?, defs.len(), false) as f32;
+                for &u in held {
+                    for &v in defs.iter().filter(|&&v| v != u) {
+                        out[u as usize].push(Edge { to: v, name: k, w });
+                    }
                 }
             }
         }
@@ -164,16 +176,22 @@ impl Graph {
         start.push(edges.len() as u32);
         Ok(Graph {
             paths,
-            blobs,
+            parses,
             code,
             class,
             names,
             by_path,
+            of_parse,
             start,
             edges,
             rank_all: OnceLock::new(),
             rank_code: OnceLock::new(),
         })
+    }
+
+    /// The files of the view that hold PARSE's content.
+    pub fn nodes_of(&self, parse: &str) -> &[u32] {
+        self.of_parse.get(parse).map_or(&[][..], Vec::as_slice)
     }
 
     pub fn len(&self) -> usize {
@@ -333,7 +351,7 @@ impl Graph {
             .paths
             .iter()
             .chain(&self.paths)
-            .chain(&self.blobs)
+            .chain(&self.parses)
             .chain(&self.names)
             .map(|s| s.len() + 24)
             .sum();
@@ -454,7 +472,8 @@ mod tests {
         let paths: Vec<String> = (0..n).map(|i| format!("f{i:06}")).collect();
         Arc::new(Graph {
             by_path: HashMap::new(),
-            blobs: paths.clone(),
+            of_parse: HashMap::new(),
+            parses: paths.clone(),
             code: vec![true; n],
             class: vec![Class::Code; n],
             names: Vec::new(),

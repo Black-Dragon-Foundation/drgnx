@@ -3,11 +3,10 @@
 //! process of its own is a `[[test]]` of its own in Cargo.toml, with the reason there, and is named in `APART`.
 
 mod canary;
-mod entity_vec_fingerprint;
-mod entity_vec_schema8;
 mod parity;
 mod parsed;
 mod plugin_hooks;
+mod schema;
 mod tools;
 mod tools_schema;
 mod tracker_tools;
@@ -64,6 +63,22 @@ pub(crate) fn fixtures() -> std::path::PathBuf {
     std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
         .unwrap()
         .join("../../../test/fixtures")
+}
+
+/// A `work.db` at FILE made whole (`test/fixtures/work-db.sql`), then SETUP run on it. A setup writes rows as schema 6
+/// kept them (`insert into node ...`, `jtask`, `decision`, `edge`, `meta`): the views of those names take the inserts
+/// through the triggers of `work-db-seed.sql`, dropped again before the hub opens the file.
+pub(crate) fn seeded_work_db(file: &std::path::Path, setup: &[&str]) {
+    let conn = urdr::Connection::open(file).unwrap();
+    conn.execute_batch(&read_file(fixtures().join("work-db.sql")))
+        .unwrap();
+    conn.execute_batch(&read_file(fixtures().join("work-db-seed.sql")))
+        .unwrap();
+    for sql in setup {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute_batch(&read_file(fixtures().join("work-db-unseed.sql")))
+        .unwrap();
 }
 
 /// PROGRAM run with ARGS in CWD and exactly the environment ENV, to its end (a minute at most): through draugr, on a

@@ -122,11 +122,13 @@ fn spec(script: &str) -> JobSpec {
         fresh: false,
         stop_on_red: false,
         project: "p".into(),
+        role: Default::default(),
         trust: JobTrust::Private,
         keys: vec![],
         local_only: false,
         writes: vec![],
         derived: Default::default(),
+        artifacts: vec![],
         os: Default::default(),
     }
 }
@@ -240,7 +242,7 @@ impl Link {
 
     /// Cuts the channel: ssh killed, so `serve` sees an EOF without `bye`.
     async fn cut(mut self) {
-        ratatoskr::soft::done(self.child.kill().await, "fleet_runners");
+        annall::done(self.child.kill().await, "fleet_runners");
     }
 }
 
@@ -270,6 +272,14 @@ async fn drive_at<T>(
             if let LinkEvent::Lost { why, .. } = &ev {
                 panic!("the link was lost waiting for {what}: {why}");
             }
+            // the session reads the skew on both ends' wall clocks: the hub's OFFSET is the runner's clock behind
+            let ev = match ev {
+                LinkEvent::Clock { runner, mut skew } => {
+                    skew.ms -= offset as i64 * 1000;
+                    LinkEvent::Clock { runner, skew }
+                }
+                ev => ev,
+            };
             outcomes.extend(q.on_link(ev, now() + offset));
         }
         outcomes.extend(q.tick(now() + offset).outcomes);
@@ -296,6 +306,7 @@ fn queue_with_r1(
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(Admission::Fixed(1), dir),
         db: None,
+        store: dir.join("runtime.db"),
     });
     q.adopt("xbusy", Priority::P1, now());
     let (channels, child) = serve("r1", root, prefix, hub);
@@ -305,6 +316,7 @@ fn queue_with_r1(
             os: Default::default(),
             name: "r1".into(),
             trust: forseti::RunnerTrust::Mine,
+            arch: std::env::consts::ARCH.into(),
             accept: forseti::Accept::All,
             grace_s: 600,
             image: Some(img.into()),
@@ -451,7 +463,7 @@ mod health {
             .await;
             assert_eq!(r1.strikes, 1, "{r1:?}");
             let last = r1.last.unwrap_or_default();
-            assert!(last.contains("clock is -5 s off the hub's"), "{last}");
+            assert!(last.contains("clock is -5.0 s off the hub's"), "{last}");
         })
     }
 }
@@ -467,7 +479,7 @@ fn now() -> u64 {
 mod queue {
     use super::*;
 
-    /// [C] The project sends only heavy jobs (`drgnx-runners-send heavy`), and this machine's one slot is taken: the
+    /// [C] The project sends only heavy jobs (`runners.send heavy`), and this machine's one slot is taken: the
     /// heavy job is offered to the runner and runs there, the light one waits here, saying why. A real `serve` admits
     /// and runs the heavy one; its result comes back through the link.
     #[test]
@@ -483,6 +495,7 @@ mod queue {
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
                 db: None,
+                store: dir.path().join("runtime.db"),
             });
             q.adopt("xbusy", Priority::P1, now());
             let (channels, _child) = serve(r1, &root, prefix, hub);
@@ -492,6 +505,7 @@ mod queue {
                     os: Default::default(),
                     name: r1.into(),
                     trust: forseti::RunnerTrust::Mine,
+                    arch: std::env::consts::ARCH.into(),
                     accept: forseti::Accept::All,
                     grace_s: 600,
                     image: Some(img.clone()),
@@ -565,8 +579,7 @@ mod queue {
                 light.waiting.as_deref().is_some_and(|w| !w.is_empty()),
                 "{light:?}"
             );
-            let log =
-                ratatoskr::fsio::read_to_string(dir.path().join("xheavy/log")).unwrap_or_default();
+            let log = eitri::fs::read_to_string(dir.path().join("xheavy/log")).unwrap_or_default();
             assert!(log.contains("heavy"), "{log}");
         })
     }
@@ -613,12 +626,14 @@ mod drill {
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
                 db: None,
+                store: dir.path().join("runtime.db"),
             });
             q.adopt("xbusy", Priority::P1, now());
             let runner = |name: &str, grace_s: u64| RemoteRunner {
                 os: Default::default(),
                 name: name.into(),
                 trust: forseti::RunnerTrust::Mine,
+                arch: std::env::consts::ARCH.into(),
                 accept: forseti::Accept::All,
                 grace_s,
                 image: Some(img.clone()),
@@ -628,12 +643,11 @@ mod drill {
                 runner("r1", 0),
                 Session::start("r1", channels, q.route(), q.link_events()),
             );
-            let script = format!(
-                "sel='{ROWS}'; for i in $(seq 1 240); do printf 't%s\\n' $i | grep -q -- \"$sel\" || continue; \
-             echo \"(:name \\\"t$i\\\" :verdict pass)\"; \
-             if [ $i = 150 ]; then mkfifo /tmp/gate; read x < /tmp/gate; fi; done"
-            );
-            let mut s = spec(&script);
+            // the selector's items follow the script as its arguments: `t1 t2 …`; each row is a TAP line
+            let script = "for n in \"$@\"; do echo \"ok 1 - $n\"; \
+             if [ $n = t150 ]; then mkfifo /tmp/gate; read x < /tmp/gate; fi; done";
+            let mut s = spec(script);
+            s.command.extend(["sh".into(), ROWS.into()]);
             s.weight = Weight::Heavy;
             q.submit(
                 Submit {
@@ -646,8 +660,10 @@ mod drill {
                         send: SendMode::Heavy,
                         image: Some(img.clone()),
                         suite: Some(Suite {
-                            parser: "plist".into(),
+                            parser: "tap".into(),
+                            dialect: Some("args:{name}".into()),
                             listed: (1..=240).map(|i| format!("t{i}")).collect(),
+                            classes: Default::default(),
                         }),
                         ..Placement::default()
                     },
@@ -664,9 +680,9 @@ mod drill {
                 &mut outcomes,
                 "row 150 in the hub's copy of the log",
                 |_, _| {
-                    ratatoskr::fsio::read_to_string(&log)
+                    eitri::fs::read_to_string(&log)
                         .ok()
-                        .filter(|l| l.contains("\"t150\""))
+                        .filter(|l| l.contains("ok 1 - t150"))
                         .map(|_| ())
                 },
             )
@@ -677,7 +693,7 @@ mod drill {
                 Session::start("r2", channels, q.route(), q.link_events()),
             );
             // the cut: r1's link is lost, and with no grace attempt 1 ends at once
-            ratatoskr::soft::done(child1.kill().await, "fleet_runners");
+            annall::done(child1.kill().await, "fleet_runners");
             let (attempt, result) =
                 drive_through_losses(&q, &mut events, &mut outcomes, "attempt 2's result", |o| {
                     o.iter().find_map(|o| match o {
@@ -706,20 +722,19 @@ mod drill {
             );
             let rows = |text: &str| -> Vec<String> {
                 text.lines()
-                    .filter(|l| l.starts_with("(:name"))
+                    .filter(|l| l.starts_with("ok 1 - t"))
                     .map(String::from)
                     .collect()
             };
-            let first =
-                rows(&ratatoskr::fsio::read_to_string(dir.path().join("xdrill/log.1")).unwrap());
-            let second = rows(&ratatoskr::fsio::read_to_string(&log).unwrap());
+            let first = rows(&eitri::fs::read_to_string(dir.path().join("xdrill/log.1")).unwrap());
+            let second = rows(&eitri::fs::read_to_string(&log).unwrap());
             assert_eq!(first.len(), 150, "{first:?}");
             assert_eq!(
                 second.len(),
                 90,
                 "attempt 2 reran only the rest: {second:?}"
             );
-            assert!(second[0].contains("\"t151\"") && second[89].contains("\"t240\""));
+            assert!(second[0].ends_with(" - t151") && second[89].ends_with(" - t240"));
             // r1 is back: its attempt 1, late, is stopped where it parked
             let (channels, _child1) = serve("r1", &root1, prefix, hub);
             assert!(q.set_session(
@@ -785,6 +800,7 @@ mod link {
                 input_key: String::new(),
                 grant_hint: None,
                 expected: None,
+                sizing: None,
             });
             let admitted = a
                 .frame("admit or refuse", |f| match f {
@@ -799,6 +815,7 @@ mod link {
                 image: Some(img),
                 env: vec![],
                 net_hosts: vec![],
+                net: vec![],
                 pins: vec![],
                 parser: "exit".into(),
             });
@@ -911,6 +928,7 @@ mod watchdog {
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
                 db: None,
+                store: dir.path().join("runtime.db"),
             });
             // this machine's one slot is taken, so the requeued job has nowhere to go
             q.adopt("xbusy", Priority::P1, now());
@@ -922,6 +940,7 @@ mod watchdog {
                     os: Default::default(),
                     name: r1.into(),
                     trust: forseti::RunnerTrust::Mine,
+                    arch: std::env::consts::ARCH.into(),
                     accept: forseti::Accept::All,
                     grace_s: 600,
                     image: Some(img.clone()),
@@ -964,7 +983,9 @@ mod watchdog {
                         }
                         outcomes.extend(q.on_link(ev, now()));
                         got = q.row("xspot").filter(|r| {
-                            r.waiting.as_deref().is_some_and(|w| w.contains("requeued"))
+                            r.waiting
+                                .as_deref()
+                                .is_some_and(|w| w.contains("back in the queue"))
                         });
                     }
                     if got.is_none() {
@@ -975,7 +996,7 @@ mod watchdog {
                 .await;
             assert_eq!(
                 row.waiting.as_deref(),
-                Some("requeued (infra: preempted)"),
+                Some("back in the queue: preempted"),
                 "{row:?}"
             );
             assert_eq!(row.machine, None, "{row:?}");

@@ -149,7 +149,7 @@ density value or icon change without a regeneration fails the unit suite.
 ## The pictures
 
 The pictures are drgnx's own, never the mockups: `bin/drgnx ui look-scenes OUT` (in a container, through the slot, at
-scale 1; see [the harness](harness.md)) draws the scenes, and `bin/drgnx design --shots OUT` cuts the boxes of
+scale 1) draws the scenes, and `bin/drgnx design --shots OUT` cuts the boxes of
 `drgnx-design-shots` out of them (it needs ImageMagick). Scenes that need the Work space run on their own
 (`DRGNX_LOOK_ONLY='work-space-dark\|work-space-light'`, on Nidhogg's line image), and the others together. A picture is
 judged by people; the unit test only checks that every component page shows its pictures and that they exist.

@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use stofn::proc::Command;
 
 const CONFORMANCE: &str = env!("CARGO_BIN_EXE_domr");
 const HUB_NONCE: &str = "00112233445566778899aabbccddeeff";
@@ -35,18 +35,19 @@ fn scripted_hub() {
     let dir = socket.parent().unwrap();
     std::fs::create_dir_all(dir).unwrap();
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _ = std::fs::remove_file(&socket);
-    std::fs::write(socket.with_extension("cap"), CAP).unwrap();
+    // a socket left by an earlier run, when there is one
+    annall::done(std::fs::remove_file(&socket), "remove an old socket");
+    eitri::fs::write(socket.with_extension("cap"), CAP).unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
     for stream in listener.incoming().flatten() {
-        std::thread::spawn(move || serve(stream));
+        saman::spawn_thread("scripted-hub", move || serve(stream)).unwrap();
     }
 }
 
 fn serve(stream: UnixStream) {
     let mut out = stream.try_clone().unwrap();
     let mut send = move |v: Value| {
-        let _ = writeln!(out, "{v}");
+        annall::done(writeln!(out, "{v}"), "a line to the client");
     };
     send(json!({"event": "challenge", "data": {"nonce": HUB_NONCE}}));
     let (mut first, mut proven) = (true, false);
@@ -129,7 +130,7 @@ fn rows(dir: &Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         let path = dir.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+        eitri::fs::write(path, text).unwrap();
     }
 }
 
@@ -307,7 +308,7 @@ const BAD_PARAMS_ROW: &str = r#"{"scenario": "params/bad", "requires": ["v1"], "
 
 fn registry(dir: &Path, methods: Value) -> PathBuf {
     let path = dir.join("methods.json");
-    std::fs::write(&path, json!({"proto": 1, "methods": methods}).to_string()).unwrap();
+    eitri::fs::write(&path, json!({"proto": 1, "methods": methods}).to_string()).unwrap();
     path
 }
 
@@ -368,7 +369,7 @@ fn class_matrix_calls_every_method_from_every_class_and_the_ending_ones_last() {
     let hub = wrapper(dir.path());
     let table = |name: &str, t: Value| {
         let path = dir.path().join(name);
-        std::fs::write(&path, t.to_string()).unwrap();
+        eitri::fs::write(&path, t.to_string()).unwrap();
         path
     };
     // t/end ends the hub when a user calls it: sent last, in a hub of its own, or t/user after it would fail

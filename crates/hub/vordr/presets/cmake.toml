@@ -1,0 +1,21 @@
+# CMake (C, C++): the build dir via -B; ccache as the compiler cache.
+tools = ["cmake", "ctest"]
+# the memory peaks name a compiler by the source file it builds
+unit-from-argv = '\s(\S+\.(?:c|cc|cpp|cxx|m|mm))(?:\s|$)'
+jobs-flag = ["-j", "{jobs}"]
+
+[outputs.build]
+path = "build"
+point = { flag = ["-B", "{dir}"] }
+mtime = true
+reuse = "always"
+trim = { unread-days = 14, dirs = ["CMakeFiles"] }
+
+[caches.ccache]
+kind = "compiler"
+env = { CCACHE_DIR = "{cache:ccache}", CCACHE_BASEDIR = "{src}" }
+
+[results]
+parser = "junit"
+report = "build/junit.xml"
+unit = "test"

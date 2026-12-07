@@ -26,7 +26,7 @@ fn run(mut c: crate::proc::Command, input: Option<&[u8]>) -> villa::Result<Vec<u
         .map_err(|e| villa::Error::io(e.to_string()))?;
     if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
         // a broken pipe is git's own error, reported by its exit status
-        crate::soft::done(stdin.write_all(bytes), "blob");
+        annall::done(stdin.write_all(bytes), "blob");
     }
     let out = child
         .wait_with_output()

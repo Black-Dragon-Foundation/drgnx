@@ -1,0 +1,19 @@
+{"scenario": "search/history-commits", "requires": ["v1"], "doc": "Hrafn §11B: `search/commits` answers from a project's history: a question finds the commit whose message and hunk match it (its subject, author, sha and the matching hunk's file), `path` gives the commits that touched a file, newest first (all four commits are made in one second, dated so the newer `calc.rs` commit has the larger sha: in a second, a commit comes before its parents, never by sha); the path and keyword answers need no engine; the MCP `commits` tool and `search` with `scope: history` give the same as text."}
+{"do": "root"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.mcp = [\"coordination\", \"search\"]\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "export GIT_AUTHOR_DATE='1700000002 +0000' GIT_COMMITTER_DATE='1700000002 +0000' &&mkdir -p $ROOT/p && cd $ROOT/p && git init -q -b main && c() { git add -A && git -c user.name=Tess -c user.email=t@t commit -q -m \"$1\"; } && printf '<form>login</form>\\n' > login.html && c 'add a login page' && printf 'tei = off\\n' > units.conf && c 'stop TEI at login' && printf 'fn offset() {}\\n' > calc.rs && c 'fix the offset' && printf 'fn offset() { 1 }\\n' > calc.rs && c 'offset returns one'"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "search/commits", "params": {"root": "$ROOT/p", "query": "why is TEI off"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"commits": {"$contains": [{"subject": "stop TEI at login", "author": "Tess", "sha": "$capture:tei", "hunk": {"path": "units.conf"}}]}, "history": {"commits": 4}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/commits", "params": {"root": "$ROOT/p", "path": "calc.rs"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"commits": [{"subject": "offset returns one"}, {"subject": "fix the offset"}]}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "mcp/session", "params": {"agent": "s-hist", "cwd": "$ROOT/p", "owner": "$HARNESS_PID"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"sid": "$capture:sid", "socket": "$string"}}}
+{"do": "connect", "conn": "m", "hub": "h", "socket": "path:$SOCKET_DIR/s/$sid/search.sock", "as": "raw"}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "commits", "arguments": {"query": "TEI"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["stop TEI at login", "units.conf"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search", "arguments": {"query": "why is TEI off", "scope": "history"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["stop TEI at login"]}}], "isError": "$absent"}}, "within_ms": 30000}

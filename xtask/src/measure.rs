@@ -3,9 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::time::Duration;
 
+use annall::{err_line, out_line};
+use stofn::proc::{Command, Io};
 use vag::{Report, pss_kib, wakeups};
 
 /// How long a spawned command gets to start up and go idle before it is measured.
@@ -27,12 +29,16 @@ enum Target {
     Spawn(Vec<String>),
 }
 
-fn parse(args: Vec<String>) -> Result<Args, String> {
+fn invalid(what: &str) -> villa::Error {
+    villa::Error::invalid(what)
+}
+
+fn parse(args: Vec<String>) -> villa::Result<Args> {
     let mut it = args.into_iter();
     let scenario = it
         .next()
         .filter(|s| !s.starts_with("--"))
-        .ok_or("missing <scenario>")?;
+        .ok_or_else(|| invalid("missing <scenario>"))?;
     let (mut pid, mut spawn, mut out, mut base) = (None, None, None, None);
     while let Some(flag) = it.next() {
         match flag.as_str() {
@@ -40,62 +46,166 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
                 pid = Some(
                     it.next()
                         .and_then(|v| v.parse().ok())
-                        .ok_or("--pid needs a number")?,
+                        .ok_or_else(|| invalid("--pid needs a number"))?,
                 )
             }
             // the command and its arguments are everything after --spawn, so it goes last
             "--spawn" => spawn = Some(it.by_ref().collect::<Vec<_>>()),
-            "--out" => out = Some(PathBuf::from(it.next().ok_or("--out needs a path")?)),
-            "--base" => base = Some(PathBuf::from(it.next().ok_or("--base needs a path")?)),
-            other => return Err(format!("unknown flag `{other}`")),
+            "--out" => {
+                out = Some(PathBuf::from(
+                    it.next().ok_or_else(|| invalid("--out needs a path"))?,
+                ))
+            }
+            "--base" => {
+                base = Some(PathBuf::from(
+                    it.next().ok_or_else(|| invalid("--base needs a path"))?,
+                ))
+            }
+            other => return Err(villa::Error::invalid(format!("unknown flag `{other}`"))),
         }
     }
     let target = match (pid, spawn) {
         (Some(p), None) => Target::Pid(p),
         (None, Some(cmd)) if !cmd.is_empty() => Target::Spawn(cmd),
-        _ => return Err("give exactly one of --pid PID or --spawn CMD".into()),
+        _ => return Err(invalid("give exactly one of --pid PID or --spawn CMD")),
     };
     Ok(Args {
         scenario,
         target,
-        out: out.ok_or("missing --out FILE")?,
+        out: out.ok_or_else(|| invalid("missing --out FILE"))?,
         base,
     })
 }
 
-pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
+/// The records scene's report, unless `--out` names another.
+const RECORDS_BASELINE: &str = "crates/std/vag/baselines/records_org_scale.json";
+
+/// This machine's name, as the kernel gives it.
+fn hostname() -> String {
+    eitri::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// `cargo xtask measure records_org_scale [--reps N] [--out FILE]`: ratatoskr's `records_org_scale` example (release)
+/// on a generated tree shaped like the org folder, under `target/`; its medians become a report (a baseline the
+/// bars are set from, not a bar).
+fn records_org_scale(args: &[String]) -> villa::Result<ExitCode> {
+    let (mut reps, mut out) = ("5".to_string(), PathBuf::from(RECORDS_BASELINE));
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--reps" => {
+                reps = it
+                    .next()
+                    .ok_or_else(|| invalid("--reps needs a number"))?
+                    .clone()
+            }
+            "--out" => out = PathBuf::from(it.next().ok_or_else(|| invalid("--out needs a path"))?),
+            other => return Err(villa::Error::invalid(format!("unknown flag `{other}`"))),
+        }
+    }
+    let tree = PathBuf::from("target/records_org_scale");
+    let json = PathBuf::from("target/records_org_scale.json");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let run = Command::new(cargo)
+        .args([
+            "run",
+            "--release",
+            "--locked",
+            "-p",
+            "ratatoskr",
+            "--example",
+            "records_org_scale",
+            "--",
+        ])
+        .arg(&tree)
+        .arg(&json)
+        .arg(&reps)
+        .output()
+        .map_err(|e| villa::Error::io(format!("cannot start cargo: {e}")))?;
+    if !run.status.success() {
+        return Err(villa::Error::internal(format!(
+            "records_org_scale: {}\n{}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        )));
+    }
+    let text = eitri::fs::read_to_string(&json)?;
+    let metrics: BTreeMap<String, f64> = serde_json::from_str(&text)
+        .map_err(|e| villa::Error::invalid(format!("{}: {e}", json.display())))?;
+    let report = Report {
+        name: "records_org_scale".to_string(),
+        commit: git_commit(),
+        machine: hostname(),
+        metrics,
+    };
+    report
+        .write_json(&out)
+        .map_err(|e| villa::Error::io(e.to_string()))?;
+    out_line(&format!("{}: {:?}", report.name, report.metrics));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A timing run's cores: when `DRGNX_PERF_ISLAND` names the island the hub gave it (the `Cpus_allowed_list` text of its
+/// cores, such as `8-15`), the process must run on exactly those cores, else the numbers are another job's noise.
+fn on_island(island: Option<&str>, allowed: &str) -> Result<(), String> {
+    match island.map(str::trim).filter(|i| !i.is_empty()) {
+        Some(i) if i != allowed.trim() => Err(format!(
+            "DRGNX_PERF_ISLAND is {i} but this process may run on {}: a timing run takes the island's cores and no others",
+            allowed.trim()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The cores this process may run on, as `Cpus_allowed_list` in `/proc/self/status` says.
+fn cpus_allowed() -> String {
+    eitri::fs::read_sys_to_string("/proc", "/proc/self/status")
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default()
+}
+
+pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
+    on_island(
+        std::env::var("DRGNX_PERF_ISLAND").ok().as_deref(),
+        &cpus_allowed(),
+    )
+    .map_err(villa::Error::refused)?;
+    if args.first().map(String::as_str) == Some("records_org_scale") {
+        return records_org_scale(&args[1..]);
+    }
     let args = parse(args)?;
-    let mut child: Option<Child> = None;
+    let mut child: Option<std::process::Child> = None;
     let pid = match &args.target {
         Target::Pid(pid) => *pid,
         Target::Spawn(cmd) => {
             let spawned = Command::new(&cmd[0])
                 .args(&cmd[1..])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("cannot start `{}`: {e}", cmd[0]))?;
+                .spawn(Io::Null, Io::Null, Io::Null)
+                .map_err(|e| villa::Error::io(format!("cannot start `{}`: {e}", cmd[0])))?;
             let pid = spawned.id();
             child = Some(spawned);
-            std::thread::sleep(SETTLE);
+            stund::sleep_blocking(SETTLE);
             pid
         }
     };
     let measured = measure(pid);
     if let Some(mut c) = child {
-        let _ = c.kill();
-        let _ = c.wait();
+        // the measured child is ours to end; one that already exited is no failure of the measurement
+        annall::done(c.kill(), "end the measured child");
+        annall::done(c.wait(), "reap the measured child");
     }
     let (pss, w) = measured?;
 
     let report = Report {
         name: args.scenario,
         commit: git_commit(),
-        machine: std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .unwrap_or_default()
-            .trim()
-            .to_string(),
+        machine: hostname(),
         metrics: BTreeMap::from([
             ("pss_kib".to_string(), pss as f64),
             (
@@ -104,19 +214,21 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
             ),
         ]),
     };
-    report.write_json(&args.out).map_err(|e| e.to_string())?;
-    println!("{}: {:?}", report.name, report.metrics);
+    report
+        .write_json(&args.out)
+        .map_err(|e| villa::Error::io(e.to_string()))?;
+    out_line(&format!("{}: {:?}", report.name, report.metrics));
     for (comm, n) in w.per_thread.iter().filter(|(_, n)| *n > 0) {
-        println!("  {n:>6} switches  {comm}");
+        out_line(&format!("  {n:>6} switches  {comm}"));
     }
 
     let Some(base_path) = args.base else {
         return Ok(ExitCode::SUCCESS);
     };
-    let base = Report::read_json(&base_path).map_err(|e| e.to_string())?;
+    let base = Report::read_json(&base_path).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let regressions = report.compare(&base, TOLERANCE);
     for r in &regressions {
-        eprintln!("regression: {r}");
+        err_line(&format!("regression: {r}"));
     }
     Ok(if regressions.is_empty() {
         ExitCode::SUCCESS
@@ -125,9 +237,9 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, String> {
     })
 }
 
-fn measure(pid: u32) -> Result<(u64, vag::ThreadWakeups), String> {
-    let pss = pss_kib(pid).map_err(|e| e.to_string())?;
-    let w = wakeups(pid, WINDOW).map_err(|e| e.to_string())?;
+fn measure(pid: u32) -> villa::Result<(u64, vag::ThreadWakeups)> {
+    let pss = pss_kib(pid).map_err(|e| villa::Error::io(e.to_string()))?;
+    let w = wakeups(pid, WINDOW).map_err(|e| villa::Error::io(e.to_string()))?;
     Ok((pss, w))
 }
 
@@ -139,4 +251,23 @@ fn git_commit() -> String {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "unknown".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_island;
+
+    /// [D] pure
+    #[test]
+    fn measure_refuses_off_the_island() {
+        // on the island's cores, or no island named: it runs
+        assert!(on_island(Some("8-15"), "8-15").is_ok());
+        assert!(on_island(Some("8-15"), "8-15\n").is_ok());
+        assert!(on_island(None, "0-15").is_ok());
+        assert!(on_island(Some(""), "0-15").is_ok());
+        // any other cores: refused, saying both
+        let e = on_island(Some("8-15"), "0-15").unwrap_err();
+        assert!(e.contains("8-15") && e.contains("0-15"), "{e}");
+        assert!(on_island(Some("8-15"), "").is_err());
+    }
 }

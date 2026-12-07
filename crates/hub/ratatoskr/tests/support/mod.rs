@@ -19,6 +19,8 @@ pub const BIN: &str = env!("CARGO_BIN_EXE_ratatoskr");
 
 pub struct Root {
     pub dir: tempfile::TempDir,
+    /// More variables for the hub and the CLI (a test-hooks override a row needs).
+    pub extra: Vec<(String, String)>,
 }
 
 impl Root {
@@ -33,10 +35,10 @@ impl Root {
         // quiet, and a disk with room, whatever the build machine's own state (a full desktop disk paused tier 2)
         let q = dir.path().join("q");
         std::fs::create_dir_all(q.join("devices/system/cpu")).unwrap();
-        ratatoskr::fsio::write(q.join("devices/system/cpu/online"), "0-3\n").unwrap();
-        ratatoskr::fsio::write(q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
-        ratatoskr::fsio::write(q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
-        Root { dir }
+        eitri::fs::write(q.join("devices/system/cpu/online"), "0-3\n").unwrap();
+        eitri::fs::write(q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
+        eitri::fs::write(q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
+        Root { dir, extra: vec![] }
     }
 
     pub fn vars(&self) -> Vec<(String, String)> {
@@ -63,6 +65,7 @@ impl Root {
                 v.push((k.into(), x));
             }
         }
+        v.extend(self.extra.iter().cloned());
         v
     }
 
@@ -120,7 +123,7 @@ impl Hub {
         let pid = child.id();
         let (tx, ended) = std::sync::mpsc::channel();
         saman::spawn_thread("hub-wait", move || {
-            ratatoskr::soft::done(tx.send(child.wait().unwrap()), "tx send");
+            annall::done(tx.send(child.wait().unwrap()), "tx send");
         })
         .unwrap();
         Hub {
@@ -173,7 +176,7 @@ impl Hub {
     }
 
     pub fn stderr_text(&self) -> String {
-        ratatoskr::fsio::read_to_string(&self.stderr).unwrap_or_default()
+        eitri::fs::read_to_string(&self.stderr).unwrap_or_default()
     }
 
     pub fn term(&mut self) {
@@ -189,7 +192,7 @@ impl Drop for Hub {
         if self.status.is_none() && self.ended.recv_timeout(FAILED_AFTER).is_err() {
             // it ignored SIGTERM: a failure of its own, and no process is left behind
             unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
-            ratatoskr::soft::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
+            annall::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
         }
     }
 }
@@ -263,6 +266,21 @@ impl Client {
         let (a, _) = self.answer(0);
         assert_eq!(a["result"]["class"], "user", "{a}");
     }
+
+    /// The model volume's built-in model installed in the hub through `search/model-import` (call ID), as a user
+    /// installs one: its files checked, then linked or copied, and its install row written. Files put into the cache by
+    /// hand are no install.
+    pub fn import_builtin(&mut self, id: u64) {
+        let volume =
+            std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume");
+        let spec = hrafn_embed::default_model();
+        self.send(
+            json!({"id": id, "method": "search/model-import", "params": {
+            "model": spec.id, "from": Path::new(&volume).join(spec.id)}}),
+        );
+        let (a, _) = self.answer(id);
+        assert_eq!(a["result"]["model"], spec.id, "the import: {a}");
+    }
 }
 
 /// `ratatoskr-mock`, in the test build's profile folder ([`skuld::profile_dir`]); built once when it is not there.
@@ -274,7 +292,7 @@ pub fn ping(socket: &Path) -> bool {
     let Ok(stream) = UnixStream::connect(socket) else {
         return false;
     };
-    ratatoskr::soft::done(
+    annall::done(
         stream.set_read_timeout(Some(Duration::from_millis(500))),
         "mod",
     );

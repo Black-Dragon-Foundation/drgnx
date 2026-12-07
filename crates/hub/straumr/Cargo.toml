@@ -1,0 +1,23 @@
+[package]
+name = "straumr"
+description = "The change bus: versioned changes per store, bounded rings, cursors that resume or resync, and the cause rule"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+saman.workspace = true
+serde.workspace = true
+# the wire types (`Change`, `Cursor`, `Resync`) are the protocol's: one definition, and its schema
+schemars.workspace = true
+# `sync`: the one wake-up a subscriber waits on (a watch), so no subscriber polls
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["sync", "macros"] }
+
+[lints]
+workspace = true

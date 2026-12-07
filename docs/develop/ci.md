@@ -1,6 +1,8 @@
 # Continuous integration
 
-GitHub Actions runs the same commands you run locally; nothing in CI is CI-only.
+GitHub Actions runs the same commands you run locally; no step needs CI to run. Some lanes are not in the push gate
+(the `timing` tier, the terminal tier, the macOS real install): they run nightly, weekly or on dispatch, and you run
+them locally the same way.
 
 ## The flow: `ci/*` before `main`
 
@@ -75,7 +77,7 @@ builds it.
 | `CI` (`.github/workflows/ci.yml`) | every push to `main` or `ci/*`, every pull request, on demand | the `runtime` job (calls `runtime.yml`, below: a `needs:` cannot reach another workflow file, so the call puts its jobs in `CI gate`); the `tiers` job, which calls `drgnx-tiers.yml` ([The tiers workflow](#the-tiers-workflow)) with `unit no-lisp-writes hub-chaos`: the unit suite on **Nidhogg 31.1** (drgnx's own Emacs build, from its release tarball; Fedora 45, `bin/drgnx test --container`) against a test-hooks `ratatoskr` built once on the runner (`bins-linux`), with `ratatoskr-mock` beside it (the gateway tests' provider) (`DRGNX_RATATOSKR_BIN`; the runner's glibc is older than Fedora 45's, so it runs in the container; the tests that need it fail rather than skip, `test/no-skip.eld`), and huginn's `dump` example (`DRGNX_HUGINN_DUMP`: the editor's differential test, `drgnx-huginn/differential-fresh-seed`, reads a fresh seed with it and with Emacs's reader; on `test/no-skip.eld`), its files in parallel, a failed file rerun once, the `:timing` tests left out by name ([Parallel files](#parallel-files)); `no-lisp-writes`, the same suite once with `DRGNX_WORK_DB_GATE=1` (it fetches the same `ratatoskr`, `ratatoskr-mock` and huginn `dump`, and the same pinned packages through the `test-elpa` action, so `test/no-skip.eld` holds there too) (opening `work.db` read-write signals; only the tests tagged `:work-db-writer` are left out; docs/develop/store.md, "The one-writer gate"); `hub-chaos`, the `hub-client` and `ai-gateway` files once per seed (1 to 3) under seeded hub answer delays, with no rerun ([Hub chaos](#hub-chaos)); `shellcheck --severity=warning` on `install.sh`, `bin/drgnx`, the pre-commit hook, `test/container/nidhogg.sh` and `.github/ci/`'s scripts; the path filter's self-test; the leak scan; `CI gate` |
 | `GUI tier` (`.github/workflows/gui.yml`) | every push to `main` or `ci/*` (not `ci/joint/*`), every pull request, nightly, on demand (a dispatched run's `GUI tier gate` does not count for `main`'s protection, so a pull request runs it itself) | `drgnx-tiers.yml` with `ui scenario perf`: real Nidhogg sessions under headless mutter, three jobs: `ui` (`bin/drgnx test --container --ui`, `DRGNX_TEST_NO_TIMING=1`: the GUI and live tiers, the `:timing` tests left out; it fetches the run's test-hooks `ratatoskr` for the live tests that start a hub, `DRGNX_RATATOSKR_BIN`), `scenario` (`--container --scenario`, `DRGNX_TEST_NO_TIMING=1`: the frame budget is reported, not judged; it fetches the run's test hub as `ui` does, since the Explorer's rows are the hub's, and has Zig for one built there) and `perf` (`--container --perf`, `DRGNX_PERF_CPU_FACTOR=2`, `DRGNX_PERF_RESULTS=perf-results.json` uploaded as the `perf-results` artifact, also when the run fails); `GUI tier gate`. A newer push to a `ci/*` branch cancels an older run of the same branch |
 | `Terminal tier` (`.github/workflows/tty.yml`) | nightly, on demand | a `tiers` job calling `drgnx-tiers.yml` with `tty`: `bin/drgnx test --container --tty --fedora 45`, the terminal tests (Emacs in tmux) on Emacs 31.1, after fetching the pinned kkp and `bins-linux`'s test hub. No gate: it is not a push workflow |
-| `Bootstrap` (`.github/workflows/bootstrap.yml`) | weekly (Monday), on demand with a Fedora release (45 by default, or 44; the pinned Nidhogg release is unpacked first, so no build) | `bin/drgnx test --bootstrap --fedora N`: the exit test of a second machine — `install.sh --yes --config … --identity …` in a fresh Fedora container reaches a green doctor with the configuration, the locked packages and the provider keys back, and a second run changes nothing ([harness.md](harness.md)) |
+| `Bootstrap` (`.github/workflows/bootstrap.yml`) | weekly (Monday), on demand with a Fedora release (45 by default, or 44; the pinned Nidhogg release is unpacked first, so no build) | `bin/drgnx test --bootstrap --fedora N`: the exit test of a second machine — `install.sh --yes --config … --identity …` in a fresh Fedora container reaches a green doctor with the configuration, the locked packages and the provider keys back, and a second run changes nothing |
 | `SBPL upstream` (`.github/workflows/sbpl-upstream.yml`) | weekly (Tuesday), on demand | one `diff` job: fetches Codex's `codex-rs/sandboxing/src/seatbelt_base_policy.sbpl` from `main` over HTTPS (public, no secret) and runs `.github/ci/sbpl-upstream.sh` against gleipnir's `crates/hub/gleipnir/src/sbpl/base.sbpl`, both from their `(version 1)` line on (our licence header is not a difference). The same: green. A difference (exit 1, the diff in the log) or a file that is not a Seatbelt profile (the page moved: exit 2, never read as "the same"): the run fails and, on a scheduled run, an `alert` job opens one issue "Codex's Seatbelt base profile changed" (or comments on the open one). Nothing in a push's gate: the base is pinned to a commit on purpose (gleipnir.md), and this says when upstream moved on |
 | `Runtime` (`.github/workflows/runtime.yml`) | called by `ci.yml` (so on every push to `main` or `ci/*` and every pull request, inside `CI gate`); daily; on demand | the Rust workspace in `runtime/` ([runtime.md](runtime.md)). The `linux` job also fails if `cargo tree -i h2` or `-i aws-lc-sys` (all targets, all dependency kinds) prints anything: the gateway is HTTP/1.1 over rustls with ring. `linux` and `macos` run the workspace tests with the pinned model files (`DRGNX_TEST_MODELS`, from `.github/ci/models.sh`; What is cached); `linux` runs the GPU tests on llvmpipe (`DRGNX_TEST_ADAPTER=llvmpipe`, Mesa's software Vulkan driver from `rust-packages.sh`), and macOS, with no GPU on the runner, ignores them. `linux` (Fedora 45, as root, util-linux installed for `setpriv`: the image has only util-linux-core, and draugr's pdeathsig test and the `sudo` rows run it): `cargo fmt --check`, `clippy -D warnings`, `cargo test --locked --no-fail-fast --workspace` with `ratatoskr/test-hooks` and `drgnx-px/test-hooks` (clippy too); installs Nidhogg and runs the conformance suite with `--require-all` (every row against Ratatoskr; as root the `sudo` rows run, so `security/another-uid-is-refused` is not skipped); a release build whose `version --json` must say `"test_hooks":false`; the perf baseline (`--perf`, artifact `ratatoskr-perf-linux`). `macos`, `macos-conformance` and `macos-perf` (macOS 27: four jobs at once, of the five macOS slots, each within its 45 minutes, where one job took about 105; each sets itself up through `.github/actions/macos-runtime` and builds what it runs, sccache sharing the compiled crates between them; the image's `rustup` with clippy, not Homebrew's rust: no formula to fetch per run; before the tests `sudo xcode-select -s` points at the Command Line Tools the image installs, because draugr runs only the git of the selected developer dir and refuses Xcode under the admin-writable `/Applications`, whose git is the runner user's there; Homebrew's `vttest` is installed for drgnx-term's vttest rows): `macos` the same tests, `macos-conformance` the conformance suite in two halves (`domr --shard 1/2` and `2/2`) as the runner user, the `sudo` rows through passwordless `sudo -n -u nobody` (`--require-all` fails if that row is skipped), `macos-perf` the perf baseline on a release build (`ratatoskr-perf-macos`), and `macos`, whatever its tests said, `clippy --all-targets -D warnings` on the seven pure-Rust crates (runstav, draugr, eitri, gleipnir, mimir, bifrost and huginn, as on Android; only clippy's test build shows code that is dead on macOS). The Gleipnir escape suite ([gleipnir.md](gleipnir.md), "Proving it") runs in three places. `linux` (the container, as root, `--init`): builds `gleipnir-probe` and `gleipnir-escape`, fails if `cargo tree -e features -i gleipnir -p ratatoskr` shows `test-hooks` in a default build (under `bash` with `pipefail`, and the tree must name gleipnir, so a failed `cargo tree` never passes), and runs `--rows rows --rows rows/container` without `--require-all` (the full-tier rows skip there with "inside a container", and the reduced rows with "Landlock ABI N below 9" if the runner's kernel is older; what runs is that every row parses, the probes reach with no sandbox, `check-in-a-container`, and the floor and fail-closed rows); report `escape-report-container`. `macos-conformance` 1/2: the Seatbelt rows and `rows/any` (no row there needs Linux: a unit test holds it) for real with `/usr/bin/sandbox-exec`, `--require-all` (a skip fails the job), whatever its conformance step said (and it whatever this says); report `escape-report-macos`. `escape-host` (`ubuntu-24.04` and `ubuntu-24.04-arm`, no container): Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, so the job runs `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (the runner user has passwordless sudo) and builds bubblewrap 0.12.0 (gleipnir's floor; apt has 0.9.0) from its checksummed release tarball; then `cargo test` for `gleipnir`, `draugr`, `eitri` and `gleipnir-escape` (the arm64 run is the first real one on arm64 Linux, for the seccomp call numbers) and `--rows rows/linux --rows rows/any` without `--require-all`, because the runner kernel's Landlock ABI is probably below 9 (the reduced rows skip with "Landlock ABI N below 9"; only listed reasons may skip). The job gates (green on both runners since 74be75cf; it was `continue-on-error` until then); reports `escape-report-host-X64` and `-ARM64`. The 60-row full run with `--require-all` stays on the escape VM (`gleipnir-vm.sh run`). `escape-host` also runs the agent core's `#[ignore]`d sandbox tests (`cargo test -p ratatoskr --features test-hooks -- --ignored`) with the bubblewrap it built, skipping the crate's timing rows (`test/timing-rust.txt`: they are the timing lane's, judged on a release build) and the debug rows the `debug-live` job runs (below), so the Python and JS forks of `debug::tests_fork_live` are what the debug adapters installed above serve; `agent-containers` (on `ubuntu-26.04`, whose preinstalled podman is 5.x: the hub needs podman 5, and 24.04's is 4.9) builds the static relay sidecar `drgnx-px` beside the hub as `drgnx-px-x86_64-linux-musl` (its own target dir, as `drgnx runtime build` does) and, in that target dir, `sleipnir` static in jobq's shape (its `linux` and `sync` features for `x86_64-unknown-linux-musl`, [sleipnir.md](sleipnir.md)), gives the runner's user a systemd user session (`loginctl enable-linger`, then `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` for the steps after: without one rootless podman falls back to cgroupfs and the hub refuses container jobs, whose caps it could not enforce) and runs the `container*/*` rows with `--require-all`; both restore the cargo cache before the build and save it right after (`actions/cache/restore` and `/save`). `android` type-checks `runstav`, `draugr`, `eitri`, `gleipnir`, `huginn`, `ratatoskr` and `forseti` for `aarch64-linux-android` (a fake C compiler stands in for urdr's bundled SQLite; nothing links), and `sleipnir` with only its `proto` and `sync` features (the shape jobq and the Android door take), then runs `clippy --all-targets -D warnings` there on the eight pure-Rust crates (runstav, draugr, eitri, gleipnir, mimir, bifrost, huginn and forseti; not norn, whose urdr needs a C cross toolchain; only clippy's test build shows code that is dead on Android) and on `sleipnir` in that `proto,sync` shape. `msrv` (Rust 1.95.0, `cargo build --locked`). `deny` (cargo-deny 0.20.2, its checksum verified: advisories, licenses, bans, sources; the whole workspace, so every crate under `crates/hub/`, for the targets `deny.toml` lists: Linux glibc and musl, macOS, Android). `fuzz` (nightly-2026-10-15, cargo-fuzz 0.13.2, the runner's g++; four parallel shards of `cargo fuzz list`'s targets; every target runs, whatever an earlier one found): 10 minutes a target daily, `fuzz_minutes` a target on demand, none on a pull request, and on `main`'s push (the cache run) only the build; a crash uploads its input as `fuzz-crashes-N`. The daily run is `deny` and `fuzz`: advisories land with no change on our side. Each job with a build has a cargo cache ([What is cached](#what-is-cached)); `only` (from `ci.yml`'s path filter, or by hand) names the jobs to run |
 | `Reduced tier VM` (`.github/workflows/reduced-tier-vm.yml`) | weekly (Wednesday), on demand, and on any push or pull request that changes `crates/hub/gleipnir/`, `tests/launch_sandboxed.rs`, this workflow or `browser-vm.sh` | one `launch-rows` job on `ubuntu-26.04`: checks `/dev/kvm` first (a runner without it fails with the runner's kernel, `/dev/kvm` and the CPU flags in the log), then runs `tests/launch_sandboxed.rs` (`--ignored`) in the Fedora 45 VM of `browser-vm.sh` (Landlock ABI 9 or later), so the reduced tier's launch rows run on the reduced tier. A row that says it ran on the full tier (the kernel below ABI 9) fails the job. No secrets; not part of the `CI gate` (AS1-REDUCED-TIER-CI-1; [The reduced tier's launch rows in a VM](#the-reduced-tiers-launch-rows-in-a-vm)) |
@@ -234,10 +236,22 @@ lane on a `ci/*` branch. When it passes, the drills (`tests/fleet_drills.rs`, `t
 `fleet` feature rows (`fleet_keys`, `fleet_runners`, `fleet_registry`, `fleet_sync`, `fleet_link`) are added to the job
 and it joins the gate. Until then the fleet rows run on the desktop (`test/runners/README.md`).
 
+**The real-path row.** `fleet_real_path::a_check_runs_on_a_real_runner_through_the_cli` (a row of the `fleet` binary,
+`#[ignore = "fleet"]`) is the runners' end-to-end proof: the real `ratatoskr` binary serves, `runner add` takes a fake
+runner, and `jobs check` runs one stage there; it passes on `ok rc=0`, the stage's log, and the job store's job ended
+as a pass with a running event on the runner. Until the `fleet` lane gates, the runners work's gate runs it on the
+desktop as a second step after the plain stages, through the slot queue, and the merge check runs the same: build the
+`fleet` binary (`--features fleet,test-hooks`), `target/debug/ratatoskr` and the test-hooks `sleipnir`, copy them out of
+the build's target, `fleet.sh up --runners 2`, then `fleet.sh test --test-threads=1 --exact fleet_real_path::…`, and
+`fleet.sh down` on exit. Its exit status is a gate stage: a missing podman, image or binary fails it (75 is a failure,
+never a skip). It is never cached.
+
 ### macOS
 
-A Mac is a hub, never a runner (`docs/guide/runners.md`): OpenSSH ships with macOS and the private agent's socket is
-under `$TMPDIR`. `crates/hub/ratatoskr/tests/macos.rs` holds the rows that say the hub works there, among them:
+A Mac (Apple silicon) is a hub and a runner: `runner add` stages the `aarch64-apple-darwin` bundle on it like a Linux
+runner's (an Intel Mac and any other kernel are refused with the contract; `docs/guide/runners.md`). OpenSSH ships with
+macOS and the private agent's socket is under `$TMPDIR`. `crates/hub/ratatoskr/tests/macos.rs` holds the rows that say
+the hub works there, among them:
 
 - `placement_and_trust_filter`: the trust table and the pick, with the Mac as the local candidate;
 - `returned_files_never_go_through_a_link`: a runner's returned files are written beneath the job's folder and never
@@ -246,9 +260,9 @@ under `$TMPDIR`. `crates/hub/ratatoskr/tests/macos.rs` holds the rows that say t
 - `an_agents_job_with_no_runner_runs_here_with_its_reason`: a job no runner may take is placed on the Mac with the
   design's "runs here: …" words, and a queue with no runner starts it there;
 - `sync_into_a_local_mirror`: a commit reaches a mirror (real git), the hub measures the gap, and the plan is a push;
-- `runner_add_of_a_macos_host_is_refused_with_the_contract`: the host's `uname` says Darwin, so the add is refused
-  with what a runner is and nothing is recorded (the row stands in a `uname` that says Darwin, so it runs on Linux
-  too);
+- `runner_add_of_a_mac_stages_its_bundle`, `runner_add_of_a_mac_installs_its_toolchains`,
+  `runner_add_of_an_intel_mac_is_refused` and `runner_add_of_another_kernel_is_refused_with_the_contract`: the host's
+  `uname` decides (the rows stand in a `uname` that says Darwin, so they run on Linux too);
 - `the_generated_config_against_a_localhost_sshd`: the generated ssh config's forced options win over the user's
   file, and the transport opens a session over it. It is `#[ignore = "macos-sshd"]` and needs a real `sshd`.
 
@@ -322,7 +336,7 @@ commit (`github.sha`), never for a `drgnx_ref` another repository's run names:
 
 - `build-test-bins`: Ratatoskr with the test hooks, `ratatoskr-mock` and huginn's `dump` (with `term: "true"`, which
   `bins-linux` passes after installing Zig and fetching libghostty-vt's tarballs, `drgnx-term` too: the same test hub
-  `bin/drgnx test --ui` builds, [harness.md](harness.md#the-test-hub)), with a cargo cache
+  `bin/drgnx test --ui` builds), with a cargo cache
   (`cargo-OS-drgnx-test-bins-TOOLCHAIN-HASH`, [What is cached](#what-is-cached)) saved on Linux by a push or manual run of
   `main` only, never by a pull request, a `ci/*` branch or a fork (Nidhogg's run restores it and never writes; macOS rebuilds
   through sccache). `bins-linux` runs it once, for `unit`, `no-lisp-writes`, `hub-chaos`, `ui` and `perf` (whose agent workloads start a hub with
@@ -431,8 +445,7 @@ few minutes after `bins-linux`, the image pull and the binaries' download.
 
 After the seeds the job's last step runs `bin/drgnx test --orders --container`, whatever the seeds said and with no
 rerun (the files at the same time, one per CPU: in sequence, 82 runs of 9 files took 19 minutes, with 2 files to go,
-past the job's 20): every file whose `;; test-pattern:` line names `gated` once per swapped pair of lines across connections
-([Orders](check.md#orders-bindrgnx-test---orders)). A red names the file and its K, and
+past the job's 20): every file whose `;; test-pattern:` line names `gated` once per swapped pair of lines across connections. A red names the file and its K, and
 `DRGNX_TEST_GATE_SWAP=K DRGNX_TEST_ONLY=FILE bin/drgnx test --container` replays it.
 
 ## The timing lane and the pre-flight
@@ -500,13 +513,13 @@ The `unit` job (Linux, Fedora 45) also sets `DRGNX_TEST_LOCALE=C.UTF-8`, which `
 `LC_ALL` in the container; the other jobs run with no locale, so both are covered.
 
 The `unit` and `no-lisp-writes` jobs run the runtime audit and fail on it (`DRGNX_TEST_AUDIT=1`,
-`DRGNX_TEST_AUDIT_FAIL=1`; [harness.md](harness.md), "The audit"): a `det` test that really sleeps, waits with a timeout,
+`DRGNX_TEST_AUDIT_FAIL=1`): a `det` test that really sleeps, waits with a timeout,
 or starts a process or a socket is red there, as it is in the pre-flight. The primitives are advised only around `det`
 tests, so the other tests run as before.
 
 No CI job runs a `:timing` test: a shared runner's clock judges nothing, so a budget in wall time lives where the
-machine is quiet (`bin/drgnx check`'s `unit-timing` job, [check.md](check.md)) and, for the frame and the work in a
-command, in the perf job (allocation, CPU time and counts; [perf.md](perf.md)). `bin/drgnx check` stays as the local
+machine is quiet (`bin/drgnx check`'s `unit-timing` job) and, for the frame and the work in a
+command, in the perf job (allocation, CPU time and counts). `bin/drgnx check` stays as the local
 equivalent of the merge wave; no workflow runs it.
 
 Tests tagged `:frozen` (tests of Lisp that a plan replaces with Rust, run against the in-Emacs Lisp hub) are left out of
@@ -546,26 +559,52 @@ container works; the tests only read it.
 
 CI builds with one pinned Rust, never the runners' moving `stable`: when the runners' `stable` moved to 1.100,
 whose build-dir layout puts test binaries in `target/<profile>/build/<package>/<hash>/out/` instead of `deps/`, every
-test that found a sibling binary two folders up failed in one round. `test/container/rust-version` names the version,
-the one place it is written. The rustup jobs install it with `.github/ci/rust.sh` (directly, or through the
+test that found a sibling binary two folders up failed in one round. The `rust` line of `test/container/mise.toml`
+names the version, the one place it is written; `.github/ci/rust-version.sh` reads it (with its own `--self-test`) for
+every CI host script. The rustup jobs install it with `.github/ci/rust.sh` (directly, or through the
 `macos-runtime` and `build-test-bins` actions), which makes it the default and sets `RUSTUP_TOOLCHAIN` for the job's
-later steps. The Fedora job's image installs Fedora's packages of that version (`rust-packages.sh`), and fails to
-build when Fedora no longer has them.
+later steps. The Fedora job's image installs the same version with mise, not with Fedora's packages (Fedora 45 has no
+Rust standard library for the musl targets, and a Fedora Rust moves with the distribution).
 
-That is the one place where a distribution's update forces the bump: Fedora's updates repository keeps only the newest
-build of a package, so once Fedora 45 ships a newer Rust and the pinned version is in neither its release nor its
-updates repository, a rebuild of the image (a change to anything it is built from, `rust-version` included) fails in
-`rust-packages.sh`, naming the version. The prebuilt image already
-published keeps working until then; nothing floats silently. What to do then: move `rust-version` to the version
-Fedora ships (the rustup jobs follow, as the same file names it), fix what the new compiler finds (clippy's new lints,
-a changed cargo layout like 1.100's), and land it as any change, through the checks. Never pin an older Fedora build
-or install Rust from elsewhere in that image to dodge it: the two would drift apart.
+**mise installs every developer tool of the image** (`Containerfile.rust`, the runners' `ci-rust-image` artifact): the
+Rust toolchain with clippy, rustfmt and the x86_64 and aarch64 musl targets, `sccache`, `cargo-deny`, `cargo-nextest`
+and `zig`, each at an exact version in `test/container/mise.toml`. Fedora gives only system packages
+(`rust-packages.sh`). The steps, in order, and the same ones a job without the prebuilt image runs (`runtime.yml`):
+
+1. `rust-packages.sh`: the Fedora packages.
+2. `mise.sh`: installs the pinned mise (v2026.12.4) from its release tarball, after a check of the tarball's sha256
+   against the release's published `SHASUMS256.txt`. mise is the one tool that mise cannot install.
+3. `mise-tools.sh`: `mise install --locked` from `mise.toml` and `mise.lock` (it refuses a tool with no locked version
+   and a download with no checksum), `rustup default` for the pinned version (mise selects a toolchain only inside its
+   own environment, and a job has no mise), links of every tool into `/usr/local/bin` (the rustup proxies, `rustdoc` among them: `cargo test --doc` runs it
+   by name, and the `minimal` profile has it in the `rustc` component, not on a job's `PATH`; `sccache`,
+   `cargo-deny`, `cargo-nextest`, `zig`), removal of mise's downloads and caches, and a check that each tool reports the
+   locked version. `RUSTUP_HOME=/usr/local/rustup` is an `ENV` of the image.
+
+`mise.lock` holds the URL and sha256 of every tool for `linux-x64` and `linux-arm64`, except Rust: its lock entry is the
+version only, and rustup checks each component against the release's channel manifest. Only `mise lock` writes it,
+never a hand edit, and it runs in a Fedora 45 container (the image's libc) on the desktop:
+`mise lock --platform linux-x64,linux-arm64`, then `mise lock --check` for both. To bump a tool, edit its version in
+`mise.toml`, run `mise lock` the same way, and commit both files (`ci-rust-image`'s inputs in `.drgnx/jobs.toml` name
+every file of the image, so the change is a new image on every runner). To bump mise itself, edit `MISE_VERSION` and the
+two sha256 lines of `mise.sh` from the new release's `SHASUMS256.txt`.
+
+The CI hosts (GitHub's rustup runners, macOS: `rust.sh`, `nextest.sh`, `zig.sh`) keep their scripts; moving them to mise
+is the parked CI plan's work.
+
+Every Linux build carries `--cfg tokio_unstable` (`.cargo/config.toml`, `[target.'cfg(target_os = "linux")']`): the
+hub's task dump (`ratatoskr debug stacks`) needs tokio's `Handle::dump`, which is behind it, and `saman` is the only
+crate that uses it. The flag changes the compile of every crate, so the result cache's keys changed once when it came
+(one cold rebuild per machine). Do not set `RUSTFLAGS` in a workflow or a script: it replaces the config's flags, and the
+build then has no task dump (`task dump: not built in`). The musl runner bundle (`xtask/runner-bundle.sh`) is a Linux
+build and carries the flag too.
 
 The image also carries `gcc-c++` (`rust-packages.sh`): sattr's Luau host (mlua's `luau` feature) compiles the Luau VM from C++, and the extension API's tests cannot build without it.
 
 The MSRV job (1.95.0) and the fuzz nightly name their own pinned versions.
 `drgnx-ci/the-rust-toolchain-is-one-pinned-version` (test/unit/ci-workflows-test.el) fails on a workflow that names
-`stable` or installs another toolchain. Moving to a newer Rust is an edit of `rust-version`, checked like any change.
+`stable` or installs another toolchain. Moving to a newer Rust is an edit of the `rust` line of `mise.toml` and one
+`mise lock`, checked like any change.
 
 Tests find the workspace's binaries (the hub, `ratatoskr-mock`, `drgnx-term`) with `skuld::workspace_bin`: cargo's
 `CARGO_BIN_EXE_<name>` where it gives one, else the variable that names it, else the profile folder above the test's
@@ -604,9 +643,9 @@ other inputs. Only this repository's runs publish. The calls of `ci.yml` and `gu
   files, and its `# base: NAME FILE` line names the base; `image-tag.sh` puts the base's tag into the image's, so a
   base change re-tags every image on it and a Nidhogg bump re-tags none of the bases. `image.sh` resolves a base as it
   does an image (local, GHCR, build), so a local run after a Nidhogg bump builds only the thin top.
-- `drgnx-test-rust` (`Containerfile.rust`: Fedora 45 with `test/container/rust-packages.sh` and Nidhogg): the container
+- `drgnx-test-rust` (`Containerfile.rust`: Fedora 45 with `test/container/rust-packages.sh`, the mise tools and Nidhogg): the container
   of `runtime.yml`'s `linux` job, by digest, from that workflow's own `images` lookup job before it; without one the job runs plain
-  `fedora:45`, and its steps run `rust-packages.sh` and `nidhogg.sh` themselves. The job's `container` is one
+  `fedora:45`, and its steps run `rust-packages.sh`, `mise.sh`, `mise-tools.sh` and `nidhogg.sh` themselves. The job's `container` is one
   expression with both cases: GitHub refuses a job whose `credentials` come out empty before any step runs, so only
   the prebuilt image gets them (`drgnx-ci/a-job-container-names-credentials-only-with-its-image`). The timing lane's Rust step
   (`test/timing-rust.sh`, `DRGNX_TEST_RUST_IMAGE`) runs in it too.

@@ -5,18 +5,26 @@
 //!   second until the project is dropped. The watcher is the host's (`notify`); without one a query diffs the blobs.
 //! - **Rules.** What is indexed follows three layers (`hrafn::rules`): the built-in defaults, the repo's
 //!   `.drgnx/search.toml` (read as data by tier 1 at every listing, not here; one that does not read is an error the
-//!   listing reports, never the defaults) and the user's `drgnx-search-rules` for the project (the editor sends them
+//!   listing reports, never the defaults) and the user's `search.rules` for the project (the editor sends them
 //!   per project; read here when the project opens). `search/why` says which layer decided a file.
 //! - **A query** refreshes tier 1 when the files changed, picks the model (`search::prefer`: a server that answers and
 //!   covers 95 % of the chunks, else the built-in model), embeds the question with it and asks `hrafn::search`. With no
 //!   model the answer is keyword, symbol and path results at once, and says why.
 //! - **The embedders** of a project are the local engine (when the `embed` role names it and its download was
-//!   consented and is in place), the servers the gateway has, and the built-in model's worker (when
-//!   `drgnx-search-builtin` is on and the model is `Ready`). A change in that set opens the project again.
+//!   consented and its install row says installed), the servers the gateway has, and the built-in model's worker (when
+//!   `search.builtin` is on and its install row says installed). A change in that set opens the project again.
+//! - **Installs** go through the one owner ([`super::install::Installs`]): a download and an import of a model each begin
+//!   with its `Start` and end with `Done` or `Fail`; a second one while one runs joins it (`started: false`) or, for an
+//!   import, is refused.
+
+mod models;
+mod serve;
+mod transfer;
 
 use super::engine_pool::EnginePool;
+use super::install::{Event, Refused};
 use super::manage::{PauseWhy, RootState};
-use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, project_id};
+use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, Wait, project_id};
 use super::saved::Saved;
 use super::worker::WorkerEmbedder;
 use super::{DocEmbedder, Search, download, power, prefer, saved, scope};
@@ -24,10 +32,9 @@ use crate::clock;
 use crate::dispatch::Caller;
 use crate::embed::ProviderEmbedder;
 use crate::front::Front;
-use hrafn::{Config, Lag, Query, Scope};
-use hrafn_embed::cache::{ModelState, model_dir, state};
+use hrafn::{Config, Lag, Query, Scope, VectorCache};
+use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
-use hrafn_embed::{default_model, download_bytes};
 use runstav::methods::Params;
 use runstav::methods::gateway::ProviderKind;
 use runstav::methods::search as w;
@@ -39,29 +46,35 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-/// How often a project's driver looks at its watcher.
-pub const DRIVER_TICK: Duration = Duration::from_millis(500);
-
 /// What the hub needs to open a project.
 struct Dirs {
     env: Env,
     home: PathBuf,
     config: PathBuf,
     runtime: urdr::Handle,
+    /// The state's vector caches, shared by every project and the embed server.
+    caches: Arc<super::caches::Caches>,
+    /// The parser set holder every project of the hub opens its store with (the hub's one).
+    parsers: Arc<hrafn::chunk::Parsers>,
 }
 
-#[derive(Default)]
-struct Download {
-    running: bool,
+/// A running download's progress: bytes held and bytes in all. Whether it runs, and how it ended, is the install row's.
+#[derive(Clone, Copy, Default)]
+struct Progress {
     have: u64,
     total: u64,
-    failed: Option<String>,
 }
+
+/// The downloads' progress, by model.
+type Downloads = Arc<Mutex<HashMap<String, Progress>>>;
 
 struct Open {
     project: Arc<Project>,
-    /// The models that fill it: a different set is another project.
+    /// Its base checkout: another base is another project.
     sig: String,
+    /// What its sources are (the models' fingerprints and the engine's wait): another set is a transition of the same
+    /// project ([`Project::set_sources`]), never a reopen.
+    sources: String,
     _watch: Arc<hrafn::ProjectWatch>,
     /// Keeps the entry of `Hub::watches` alive as long as the project is open.
     _watch_state: Arc<Mutex<hrafn::WatchState>>,
@@ -89,7 +102,7 @@ async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
     };
     for root in roots {
         // a root that cannot be opened now is opened (and its error told) by the call that names it
-        crate::soft::done(
+        annall::done(
             front.search.project(&front, &root).await,
             "search: reopen a project",
         );
@@ -107,18 +120,52 @@ pub struct Hub {
     projects: Projects,
     /// Each open project's watch state, for `status.watch` (a closed project's entry dies with its watcher).
     watches: Mutex<Vec<(PathBuf, Weak<Mutex<hrafn::WatchState>>)>>,
-    download: Arc<Mutex<Download>>,
+    download: Downloads,
     /// The entity embedder's chain and its driver (`crate::server`'s tick steps it; Task 192).
     pub embed: Arc<crate::embed::Shared>,
-    /// What each server proved at its last probe, and when ([`Hub::probed`]); a server that did not answer is `None`.
-    probes: Mutex<HashMap<String, (tokio::time::Instant, Option<Identity>)>>,
+    /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`None` inside: it did not answer).
+    probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
     serve: tokio::sync::Mutex<Option<crate::embed_serve::Running>>,
+    /// Why the local engine is no source now, while the `embed` chain names it ([`Hub::engine`] sets it): a project's
+    /// pause and a query's notice say it.
+    engine_wait: Mutex<Option<String>>,
 }
 
-/// How long a call that only needs a server's fingerprint (a query, a project's signature) reuses a probe, so that
-/// none of them costs a request to the server. Tier 2 probes before every batch on its own.
-const PROBE_TTL: Duration = Duration::from_secs(10);
+/// The end of MODEL's install: done at SHA with ASSETS, or failed with FAILED's words.
+fn install_end(sha: &str, assets: Vec<String>, failed: Option<String>) -> Event {
+    match failed {
+        None => Event::Done {
+            sha: sha.to_owned(),
+            assets,
+        },
+        Some(detail) => Event::Fail { detail },
+    }
+}
+
+/// The refusal of an install while another of the same model runs.
+fn install_refused(model: &str, r: Refused) -> Error {
+    error(
+        ErrorCode::NotAllowed,
+        format!("{model}: {r}: one install of a model at a time"),
+        Some("model"),
+    )
+}
+
+/// The servers' probes in flight, by server.
+type Probes = Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<Option<Option<Identity>>>>>>;
+
+/// A probe in flight: its entry goes when it ends, answered or dropped.
+struct Flight<'a> {
+    probes: &'a Probes,
+    key: String,
+}
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        saman::lock(self.probes).remove(&self.key);
+    }
+}
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
     Error {
@@ -202,7 +249,31 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         notice: a.notice.clone(),
         lag_line: format!("{note}{}", a.lag_line()),
         view,
+        epoch: 0,
+        complete: false,
+        exact: Vec::new(),
+        moved: Vec::new(),
     }
+}
+
+/// EX, the exact group, put into OUT: its hits, its epoch, and whether it is complete (never while OF's worktree is
+/// seeding: the base answered).
+fn put_exact(out: &mut w::QueryAnswer, ex: hrafn::exact::ExactAnswer, of: &ViewOf) {
+    let seeding = of.state.is_some_and(|s| s.seeding());
+    out.epoch = ex.epoch;
+    out.complete = ex.complete && !seeding;
+    out.exact = ex
+        .hits
+        .into_iter()
+        .map(|h| w::ExactHit {
+            path: h.path,
+            line: h.line,
+            start: h.range.start as u64,
+            end: h.range.end as u64,
+            text: h.text,
+        })
+        .collect();
+    out.moved = ex.moved;
 }
 
 /// A path or glob an agent names: relative to the root and inside it (no leading `/`, no `..` part), 1 to 500
@@ -221,6 +292,50 @@ fn check_rel(p: &str, field: &str) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+/// The most names one `search/symbols` or `search/usages` call takes.
+pub const NAMES_MAX: usize = 20;
+
+/// The names a call asks about, and whether it named one (NAME) rather than a list (NAMES): one of them, each 1 to 200
+/// characters, NAMES 1 to [`NAMES_MAX`] long.
+fn names_of(
+    name: Option<String>,
+    names: Option<Vec<String>>,
+) -> Result<(Vec<String>, bool), Error> {
+    let bad = |n: &str| n.trim().is_empty() || n.chars().count() > 200;
+    match (name, names) {
+        (Some(_), Some(_)) => Err(error(
+            ErrorCode::InvalidParams,
+            "name or names, not both",
+            Some("names"),
+        )),
+        (Some(n), None) if !bad(&n) => Ok((vec![n], true)),
+        (_, None) => Err(error(
+            ErrorCode::InvalidParams,
+            "a name of 1 to 200 characters",
+            Some("name"),
+        )),
+        (None, Some(list))
+            if !list.is_empty() && list.len() <= NAMES_MAX && !list.iter().any(|n| bad(n)) =>
+        {
+            Ok((list, false))
+        }
+        (None, Some(_)) => Err(error(
+            ErrorCode::InvalidParams,
+            "1 to 20 names of 1 to 200 characters",
+            Some("names"),
+        )),
+    }
+}
+
+fn wire_hunk(h: super::history::HunkHit) -> w::CommitHunk {
+    w::CommitHunk {
+        path: h.path,
+        line_start: h.line_start,
+        line_end: h.line_end,
+        text: h.text,
+    }
 }
 
 fn wire_hit(h: hrafn::symbols::SymbolHit) -> w::SymbolHit {
@@ -279,7 +394,7 @@ pub fn config_file(root: &Path) -> villa::Result<hrafn::rules::RuleSet> {
 impl Hub {
     /// The front, once it is in its `Arc` (the MCP tool reaches the hub through it).
     pub fn bind(&self, front: &Arc<Front>) {
-        crate::soft::done(self.front.set(Arc::downgrade(front)), "methods");
+        annall::done(self.front.set(Arc::downgrade(front)), "methods");
     }
 
     /// The front the hub was bound to, while it lives.
@@ -289,34 +404,58 @@ impl Hub {
 
     /// Where things are, once the server knows: ENV for the state and cache folders, HOME and CONFIG for the deny-list,
     /// RUNTIME for the model consent.
-    pub fn configure(&self, env: &Env, home: PathBuf, config: PathBuf, runtime: urdr::Handle) {
-        crate::soft::done(self.search.set(Search::new(env)), "methods");
-        crate::soft::done(
+    pub fn configure(
+        &self,
+        env: &Env,
+        home: PathBuf,
+        config: PathBuf,
+        runtime: urdr::Handle,
+        parsers: Arc<hrafn::chunk::Parsers>,
+    ) {
+        annall::done(
+            self.search
+                .set(Search::new(env, runtime.clone(), parsers.clone())),
+            "methods",
+        );
+        // the installs' restart story: one an earlier hub run left running has failed (the row's, never the files');
+        // one this run began meanwhile goes on, so its order with an early download does not matter
+        if let Some(search) = self.search.get() {
+            let installs = search.installs().clone();
+            clock::spawn("search:install-rows", async move {
+                installs
+                    .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
+                    .await;
+            });
+        }
+        annall::done(
             self.saved.set(Arc::new(Saved::new(
                 paths::state_dir(env).join("hub").join("search"),
             ))),
             "methods",
         );
-        crate::soft::done(
+        annall::done(
             self.dirs.set(Dirs {
+                caches: super::caches::Caches::new(&paths::state_dir(env)),
                 env: env.clone(),
                 home,
                 config,
                 runtime,
+                parsers,
             }),
             "methods",
         );
     }
 
-    /// The built-in model's worker, once the model is `Ready` in the cache.
-    pub fn builtin(&self) -> Option<Arc<WorkerEmbedder>> {
-        self.search.get()?.builtin()
+    /// The built-in model's worker, once its install row says it is installed.
+    pub async fn builtin(&self) -> Option<Arc<WorkerEmbedder>> {
+        self.search.get()?.builtin().await
     }
 
     /// The local engine and the provider id its step goes by, when the `embed` role names a provider of kind `llama`
     /// and the engine may run: its download was consented and its files are in the cache. None otherwise, so a chain
     /// that names it falls through.
     pub async fn engine(&self, front: &Front) -> Option<(String, Arc<EnginePool>)> {
+        *saman::lock(&self.engine_wait) = None;
         let id = {
             let current = front.settings.current();
             let values = &current.loaded.values;
@@ -353,6 +492,7 @@ impl Hub {
             }
             Err(why) => {
                 tracing::debug!("search: no local engine: {}", why.0);
+                *saman::lock(&self.engine_wait) = Some(why.0);
                 None
             }
         }
@@ -429,7 +569,7 @@ impl Hub {
             }
         }
         WatchStatus {
-            max_user_watches: crate::fsio::read_to_string(MAX_USER_WATCHES)
+            max_user_watches: eitri::fs::read_to_string(MAX_USER_WATCHES)
                 .ok()
                 .and_then(|t| t.trim().parse().ok()),
             projects,
@@ -443,9 +583,9 @@ impl Hub {
         let Some(s) = self.saved.get() else { return };
         if s.offer(root, view, spec, crate::clock::now()) {
             let (s, root) = (Arc::clone(s), root.to_path_buf());
-            crate::soft::done(
+            annall::done(
                 saman::spawn_thread("search-recent", move || {
-                    crate::soft::done(s.flush(&root), "methods");
+                    annall::done(s.flush(&root), "methods");
                 }),
                 "search-recent",
             );
@@ -457,6 +597,43 @@ impl Hub {
             .get()
             .map(Arc::as_ref)
             .ok_or_else(|| internal("search is not set up in this hub (no folders yet)"))
+    }
+
+    /// `search/symbol-at`.
+    pub(crate) async fn symbol_at(&self, a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
+        symbol_at(&self.parsers().current(), a).await
+    }
+
+    /// `search/recent`: ROOT's recent searches, newest first.
+    pub(crate) fn recent(&self, r: &w::RootParams) -> Result<w::RecentAnswer, Error> {
+        Ok(w::RecentAnswer {
+            recent: self
+                .saved()?
+                .recent(Path::new(r.root.as_str()), crate::clock::now()),
+        })
+    }
+
+    /// `search/saved/list`: ROOT's saved searches, then the project's.
+    pub(crate) fn saved_list(&self, r: &w::RootParams) -> Result<w::SavedList, Error> {
+        let (saved, problems) = self.saved()?.list(Path::new(r.root.as_str()));
+        Ok(w::SavedList { saved, problems })
+    }
+
+    /// `search/scope-bases`: the Branch scope's menu of ROOT.
+    pub(crate) async fn scope_bases(&self, r: &w::RootParams) -> Result<w::ScopeBases, Error> {
+        let root = PathBuf::from(r.root.as_str());
+        crate::clock::blocking(move || scope::bases(&root))
+            .await
+            .map_err(internal)?
+            .map_err(|e| error(ErrorCode::InvalidParams, e.to_string(), Some("root")))
+    }
+
+    /// The hub's parser set holder; a text-only one while search is not set up (nothing then parses).
+    pub fn parsers(&self) -> Arc<hrafn::chunk::Parsers> {
+        match self.dirs.get() {
+            Some(d) => d.parsers.clone(),
+            None => Arc::new(hrafn::chunk::Parsers::text_only()),
+        }
     }
 
     fn dirs(&self) -> Result<&Dirs, Error> {
@@ -476,34 +653,45 @@ impl Hub {
         front.gate.embedders(&chain).unwrap_or_default()
     }
 
-    /// What server S proves of its model now, from a probe of the last [`PROBE_TTL`] when there is one (which S then
-    /// takes as its own), else from a new probe. None: it does not answer.
+    /// What server S proves of its model now: a probe of it, read at need. Calls that ask while one is in flight take
+    /// its answer (which S then takes as its own), so concurrent queries cost the server one probe; nothing is kept
+    /// after it answers. None: it does not answer.
     async fn probed(&self, s: &ProviderEmbedder) -> Option<Identity> {
         let key = s.cache_key();
-        let now = crate::clock::now();
-        let cached = {
-            let p = saman::lock(&self.probes);
-            {
-                p.get(&key)
-                    .filter(|(at, _)| now.saturating_duration_since(*at) < PROBE_TTL)
-                    .map(|(_, got)| got.clone())
+        let (mut rx, mine) = {
+            let mut p = saman::lock(&self.probes);
+            match p.get(&key) {
+                Some(tx) => (tx.subscribe(), None),
+                None => {
+                    let tx = Arc::new(tokio::sync::watch::channel(None).0);
+                    p.insert(key.clone(), tx.clone());
+                    (tx.subscribe(), Some(tx))
+                }
             }
         };
-        match cached {
-            Some(got) => {
+        if let Some(tx) = mine {
+            // the entry goes with this call, answered or dropped: a waiter of a dropped probe probes itself
+            let flight = Flight {
+                probes: &self.probes,
+                key,
+            };
+            let got = DocEmbedder::probe(s).await.ok();
+            drop(flight);
+            tx.send_replace(Some(got.clone()));
+            return got;
+        }
+        // the answer taken out of the watch's guard before any await
+        let answered = crate::clock::real(rx.wait_for(Option::is_some))
+            .await
+            .map(|v| v.clone().flatten());
+        match answered {
+            Ok(got) => {
                 if let Some(i) = &got {
                     s.seed(i.clone());
                 }
                 got
             }
-            None => {
-                let got = DocEmbedder::probe(s).await.ok();
-                {
-                    let mut p = saman::lock(&self.probes);
-                    p.insert(key, (now, got.clone()));
-                }
-                got
-            }
+            Err(_) => DocEmbedder::probe(s).await.ok(),
         }
     }
 
@@ -512,38 +700,34 @@ impl Hub {
     }
 
     /// The names the editor's per-project settings of ROOT's project are under (its id and slug).
-    async fn project_names(root: &Path) -> Result<Vec<String>, String> {
+    async fn project_names(front: &Front, root: &Path) -> Result<Vec<String>, String> {
         // git runs (up to 3 s): not on a runtime worker; a git that cannot answer is an error, never the global
         // settings in the project's place
-        let project = crate::graph::project_of(root).await?;
-        Ok(project
-            .iter()
-            .flat_map(|p| [p.id.clone(), p.slug.clone()])
-            .collect())
+        front.project_names(root).await.map_err(|e| e.to_string())
     }
 
-    /// The checkout `drgnx-search-base` names for ROOT's project, when it does; `Err` (naming git) when the project
+    /// The checkout `search.base` names for ROOT's project, when it does; `Err` (naming git) when the project
     /// cannot be read.
     async fn base_for(front: &Front, root: &Path) -> Result<Option<PathBuf>, String> {
-        let names = Self::project_names(root).await?;
+        let names = Self::project_names(front, root).await?;
         Ok(names
             .iter()
             .find_map(|p| {
                 front
                     .settings
-                    .effective("drgnx-search-base", Some(p))
+                    .effective("search.base", Some(p))
                     .filter(|(_, seen)| *seen)
                     .map(|(v, _)| v)
             })
             .and_then(|v| v.as_str().map(PathBuf::from)))
     }
 
-    /// The project's user layer (`drgnx-search-rules`) and `drgnx-search-off`, as the editor sent them for the project;
+    /// The project's user layer (`search.rules`) and `search.off`, as the editor sent them for the project;
     /// `Err` (naming git) when the project cannot be read: never the global settings in its place. The repo's layer
     /// (`.drgnx/search.toml`, in the base checkout) is not read here: tier 1 reads it at every listing.
     async fn config_for(&self, front: &Front, root: &Path) -> Result<Config, String> {
         let mut cfg = Config::default();
-        let names = Self::project_names(root).await?;
+        let names = Self::project_names(front, root).await?;
         let get = |name: &str| -> Option<Value> {
             names.iter().find_map(|p| {
                 front
@@ -553,16 +737,49 @@ impl Hub {
                     .map(|(v, _)| v)
             })
         };
-        cfg.user = get("drgnx-search-rules")
+        cfg.user = get("search.rules")
             .and_then(|v| {
                 serde_json::from_value::<std::collections::BTreeMap<String, Vec<String>>>(v).ok()
             })
             .and_then(|m| crate::settings::search_rules(m.into_iter().collect()).ok())
             .unwrap_or_default();
-        if get("drgnx-search-off").and_then(|v| v.as_bool()) == Some(true) {
+        if get("search.off").and_then(|v| v.as_bool()) == Some(true) {
             cfg.off = true;
         }
         Ok(cfg)
+    }
+
+    /// Tier 2's sources: the EMBEDDERS, then the `vectors` providers REMOTES (another machine's `embed serve`).
+    fn sources_of(
+        &self,
+        front: &Front,
+        embedders: Vec<Arc<dyn DocEmbedder>>,
+        remotes: Vec<(String, String, Option<String>, bool)>,
+    ) -> Vec<Arc<dyn super::sources::Source>> {
+        let db = front.gate.runtime_db();
+        let docs = embedders.into_iter().map(|e| {
+            Arc::new(super::sources::DocSource::new(e)) as Arc<dyn super::sources::Source>
+        });
+        let remote = remotes.into_iter().map(|(id, url, token, trusted)| {
+            let pins: Arc<dyn super::remote::Pins> = match &db {
+                Some(db) => Arc::new(super::remote::KvPins {
+                    db: db.clone(),
+                    key: super::remote::pin_key(&id),
+                }),
+                None => Arc::new(super::remote::MemPins::default()),
+            };
+            Arc::new(super::remote::RemoteVectors::new(
+                super::remote::RemoteSpec {
+                    id,
+                    url,
+                    token,
+                    trusted,
+                    pins,
+                    ledger: Some(front.gate.ledger()),
+                },
+            )) as Arc<dyn super::sources::Source>
+        });
+        docs.chain(remote).collect()
     }
 
     /// The open project whose id is ID, without opening one (a reader of its watcher, `search/files`). None when it is
@@ -574,28 +791,27 @@ impl Hub {
     /// The project of ROOT, opened if it is not (and opened again when its embedders changed).
     pub async fn project(&self, front: &Front, root: &Path) -> Result<Arc<Project>, Error> {
         let dirs = self.dirs()?;
-        // `drgnx-search-cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
+        // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
         // so a project opened below shares these caches
-        let caches = super::caches::Caches::shared(&paths::state_dir(&dirs.env));
+        let caches = dirs.caches.clone();
         caches.set_cap(front.settings.current().loaded.values.search_cache_cap);
-        let given = root.to_path_buf();
-        let (real, id) = crate::clock::blocking(move || project_id(&given))
-            .await
-            .map_err(internal)?
-            .map_err(|e| {
-                error(
-                    ErrorCode::InvalidParams,
-                    format!("{}: {e}", root.display()),
-                    Some("root"),
-                )
-            })?;
+        let (real, id) = project_id(&front.door(), root).await.map_err(|e| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("{}: {e}", root.display()),
+                Some("root"),
+            )
+        })?;
         let mut embedders: Vec<Arc<dyn DocEmbedder>> = Vec::new();
         // what each embedder proves now: the project is another one when a fingerprint changes (a server swapped for
         // another model), and a server that does not answer has none
         let mut fingerprints: Vec<String> = Vec::new();
         // the local engine first, when the role names it and it may run (it knows its fingerprint without a start)
+        // and its tokenizer, which Hrafn fits the chunks to (none without the engine)
+        let mut tokens: Option<Arc<dyn hrafn::TokenCount>> = None;
         if let Some((_, e)) = self.engine(front).await {
-            fingerprints.push(format!("engine:{}", e.identity().fp.hex()));
+            fingerprints.push(e.identity().fp.hex());
+            tokens = Some(Arc::new(super::engine_pool::PoolTokens(e.clone())));
             embedders.push(e);
         }
         for (i, s) in self.servers(front).into_iter().enumerate() {
@@ -607,7 +823,7 @@ impl Hub {
             embedders.push(Arc::new(s));
         }
         if Self::builtin_on(front)
-            && let Some(b) = self.builtin()
+            && let Some(b) = self.builtin().await
         {
             fingerprints
                 .push(DocEmbedder::identity(b.as_ref()).map_or_else(String::new, |id| id.fp.hex()));
@@ -622,19 +838,32 @@ impl Hub {
         // with the global settings or off; nothing is opened, the next call asks git again
         let unread = |e: String| internal(format!("search: {e}"));
         let base = Self::base_for(front, &real).await.map_err(unread)?;
-        // another base is another project too: it is opened again (and its base rebuilt)
-        let sig = fingerprints
-            .into_iter()
-            .chain(base.iter().map(|b| format!("base={}", b.display())))
+        // another base is another project: it is opened again (and its base rebuilt). Other sources are the same
+        // project's: one transition, tier 2 kept
+        let sig = base
+            .iter()
+            .map(|b| format!("base={}", b.display()))
             .collect::<Vec<_>>()
             .join(",");
+        let wait = saman::lock(&self.engine_wait).clone();
+        let sources_sig = format!(
+            "{}|{}",
+            fingerprints.join(","),
+            wait.as_deref().unwrap_or_default()
+        );
         let mut open = self.projects.lock().await;
-        // `drgnx-search-battery-engine` as it is now: a change counts from the next pass of tier 2
+        // `search.battery-engine` as it is now: a change counts from the next pass of tier 2
         let battery_engine = front.settings.current().loaded.values.search_battery_engine;
-        if let Some(o) = open.get(&id)
+        if let Some(o) = open.get_mut(&id)
             && o.sig == sig
         {
             o.project.set_battery_engine(battery_engine);
+            o.project.set_token_count(tokens);
+            if o.sources != sources_sig {
+                o.project
+                    .set_sources(self.sources_of(front, embedders, remotes), wait);
+                o.sources = sources_sig;
+            }
             return Ok(o.project.clone());
         }
         let config = self
@@ -645,10 +874,14 @@ impl Hub {
             Project::open(ProjectSpec {
                 root: real.clone(),
                 state: paths::state_dir(&dirs.env),
+                caches: dirs.caches.clone(),
                 home: dirs.home.clone(),
                 config_dir: dirs.config.clone(),
+                parsers: dirs.parsers.clone(),
+                door: front.door(),
                 config,
-                embedders,
+                // its sources come with the transition below, as every change of them does
+                embedders: Vec::new(),
                 power_root: power::root(),
                 base,
                 #[cfg(feature = "test-hooks")]
@@ -657,31 +890,15 @@ impl Hub {
             .await
             .map_err(project_error)?,
         );
-        let db = front.gate.runtime_db();
-        project.add_sources(
-            remotes
-                .into_iter()
-                .map(|(id, url, token, trusted)| {
-                    let pins: Arc<dyn super::remote::Pins> = match &db {
-                        Some(db) => Arc::new(super::remote::KvPins {
-                            db: db.clone(),
-                            key: super::remote::pin_key(&id),
-                        }),
-                        None => Arc::new(super::remote::MemPins::default()),
-                    };
-                    Arc::new(super::remote::RemoteVectors::new(
-                        super::remote::RemoteSpec {
-                            id,
-                            url,
-                            token,
-                            trusted,
-                            pins,
-                            ledger: Some(front.gate.ledger()),
-                        },
-                    )) as Arc<dyn super::sources::Source>
-                })
-                .collect(),
-        );
+        // the index's snapshots are changes on the hub's bus from now on
+        if let Err(e) = project.publish_to(front.bus.bus().clone()).await {
+            tracing::warn!(
+                "search: {} is not published on the bus: {e}",
+                real.display()
+            );
+        }
+        project.set_token_count(tokens);
+        project.set_sources(self.sources_of(front, embedders, remotes), wait);
         let common = real.join(".git");
         let watch = Arc::new(hrafn::ProjectWatch::new(move || {
             hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
@@ -723,14 +940,31 @@ impl Hub {
         project.set_battery_engine(battery_engine);
         project.start_tier2();
         let weak = Arc::downgrade(&project);
+        let mut arrivals = project.arrivals();
         clock::spawn("search:driver", async move {
+            // tier 1 takes what the file watch noted when the watcher says so (an event), and when the quiet period
+            // of a save or a git change that was taken is over (a deadline each new event moves), never by looking again
             loop {
                 let Some(p) = weak.upgrade() else { return };
                 if let Err(e) = p.tick().await {
                     tracing::warn!("search: tier 1 of {}: {e}", p.root().display());
                 }
+                let wait = p.tick_in().await.ok().flatten();
                 drop(p);
-                clock::sleep(DRIVER_TICK).await;
+                tokio::select! {
+                    changed = arrivals.changed() => {
+                        // the project is gone
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    () = async {
+                        match wait {
+                            Some(d) => clock::sleep(d).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {}
+                }
             }
         });
         open.insert(
@@ -738,6 +972,7 @@ impl Hub {
             Open {
                 project: project.clone(),
                 sig,
+                sources: sources_sig,
                 _watch: watch,
                 _watch_state: state,
             },
@@ -745,39 +980,181 @@ impl Hub {
         Ok(project)
     }
 
-    fn builtin_reason(&self, front: &Front) -> String {
+    async fn builtin_reason(&self, front: &Front) -> String {
         if !Self::builtin_on(front) {
-            return "the built-in model is off (drgnx-search-builtin)".into();
+            return "the built-in model is off (search.builtin)".into();
         }
-        let Ok(dirs) = self.dirs() else {
+        let Some(search) = self.search.get() else {
             return "the built-in model is not set up".into();
         };
-        let spec = default_model();
-        let dir = model_dir(&super::models_root(&dirs.env), spec);
-        match state(spec, &dir) {
-            ModelState::Missing => "built-in model not downloaded".into(),
-            ModelState::Partial { .. } => "built-in model download is partial".into(),
-            ModelState::Corrupt { file } => {
-                format!("built-in model is corrupt ({file}): download it again")
-            }
-            ModelState::Ready => "the built-in model did not answer".into(),
+        if search.builtin_ready().await.is_some() {
+            return "the built-in model did not answer".into();
+        }
+        match search.installs().row(default_model().id).await {
+            None => "built-in model not downloaded".into(),
+            Some(row) => format!("the built-in model: {}", row.text()),
         }
     }
 
-    /// The answer to a question about ROOT's code (the MCP tool's and `search/query`'s), from ROOT's view (a linked
-    /// worktree's rows over the base), or from the base with BASE.
-    pub async fn query(
+    /// The answer to Q about its root's code (the MCP tool's and `search/query`'s), from the root's view (a linked
+    /// worktree's rows over the base), or from the base with `base`. The planner (one-engine design §3): `text`,
+    /// `regex` and `pattern` are the exact group alone, complete over one snapshot; `auto` and `name` put the exact
+    /// group (the text as it is; as a whole word for `name`) before the ranked hits; `meaning` is the ranked hits
+    /// alone. Every answer carries the epoch it was read at, and is complete only when its exact group is the view's
+    /// whole answer (a seeding worktree's is not).
+    pub async fn query(&self, front: &Front, q: &w::QueryParams) -> Result<w::QueryAnswer, Error> {
+        let mode = q.mode.unwrap_or_default();
+        let narrow = Arc::new(narrow_of(q).await?);
+        let (p, of) = self
+            .view_of(front, Path::new(q.root.as_str()), q.base == Some(true))
+            .await?;
+        if matches!(
+            mode,
+            w::QueryMode::Text | w::QueryMode::Regex | w::QueryMode::Pattern
+        ) {
+            let ex = self.exact_group(front, &p, &of, q, mode, &narrow).await?;
+            let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
+            let a = hrafn::Answer {
+                hits: Vec::new(),
+                lag,
+                model: None,
+                notice: None,
+            };
+            let mut out = wire_answer(&a, wire_view(&of, &a));
+            put_exact(&mut out, ex, &of);
+            return Ok(out);
+        }
+        let mut out = if !narrow.is_empty() {
+            // the top 100 of the fused list, then the files in scope, then the k asked for
+            let mut wide = q.clone();
+            wide.k = Some(100);
+            let mut o = self.ranked(front, &wide, &p, &of).await?;
+            o.hits.retain(|h| narrow.allows(&h.path));
+            o.hits.truncate(q.k.unwrap_or(10).clamp(1, 100) as usize);
+            o
+        } else {
+            self.ranked(front, q, &p, &of).await?
+        };
+        if mode == w::QueryMode::Meaning {
+            out.epoch = p.store().epoch().await.map_err(internal)?;
+        } else {
+            let ex = self.exact_group(front, &p, &of, q, mode, &narrow).await?;
+            put_exact(&mut out, ex, &of);
+        }
+        Ok(out)
+    }
+
+    /// Q's exact group in MODE over the snapshot of OF's view, read under OF's root: the text as it is (`auto`,
+    /// `text`), as a whole word (`name`), a regular expression (`regex`, across lines when it has a `\n`) or a
+    /// structural pattern in `lang` (`pattern`). The wire's caller is an agent's admission: a secret-looking name is
+    /// never answered, `include_ignored` or not (`hrafn::files::visible_name`).
+    async fn exact_group(
         &self,
         front: &Front,
-        root: &Path,
-        text: &str,
-        scope: Scope,
-        k: u32,
-        base: bool,
+        p: &Arc<Project>,
+        of: &ViewOf,
+        q: &w::QueryParams,
+        mode: w::QueryMode,
+        cut: &Arc<hrafn::files::PathGlobs>,
+    ) -> Result<hrafn::exact::ExactAnswer, Error> {
+        use hrafn::exact::{Case, ExactError, ExactQuery};
+        let text = q.text.as_str().to_string();
+        let eq = ExactQuery {
+            regex: mode == w::QueryMode::Regex,
+            case: match q.case {
+                None | Some(w::QueryCase::Smart) => Case::Smart,
+                Some(w::QueryCase::Sensitive) => Case::Sensitive,
+                Some(w::QueryCase::Insensitive) => Case::Insensitive,
+            },
+            word: q.word == Some(true) || mode == w::QueryMode::Name,
+            multiline: mode == w::QueryMode::Regex && text.contains("\\n"),
+            include_ignored: q.include_ignored == Some(true),
+            caller: hrafn::files::Caller::Agent,
+            paths: (!cut.is_empty()).then(|| Arc::clone(cut)),
+            pattern: text.clone(),
+            ..ExactQuery::default()
+        };
+        let pattern = if mode == w::QueryMode::Pattern {
+            let name = q.lang.as_deref().unwrap_or("");
+            let lang = hrafn::Lang::parse(name);
+            if lang == hrafn::Lang::Text {
+                return Err(error(
+                    ErrorCode::InvalidParams,
+                    format!("a pattern names its language (rust, python, …); not {name:?}"),
+                    Some("lang"),
+                ));
+            }
+            Some(
+                hrafn::structural::Pattern::new(&self.parsers().current(), lang, &text, None)
+                    .map_err(|e| error(ErrorCode::InvalidParams, e, Some("text")))?,
+            )
+        } else {
+            None
+        };
+        // plain git never runs where a sandboxed agent worked: such a tree gets the gix door
+        let touched = of.worktree.is_some()
+            && front
+                .core
+                .runs
+                .git()
+                .is_touched(Path::new(q.root.as_str()))
+                .await
+                .unwrap_or(true);
+        // the index narrows which files are read, never what they answer (a file it does not hold is read anyway)
+        let need = match &pattern {
+            Some(pat) => hrafn::ngram::need_of_pattern(pat.literals()),
+            None => hrafn::exact::need(&eq),
+        };
+        let (snap, narrow) = p
+            .store()
+            .snapshot_narrowed(of.view, need)
+            .await
+            .map_err(internal)?;
+        let root = of.root.clone();
+        let project = Arc::clone(p);
+        let found = crate::clock::blocking(move || {
+            let door = hrafn::door::door(hrafn::DoorKind::for_tree(touched));
+            // the deny-list holds for the ignored files too (one-engine design §3a rule 2)
+            let allow = |rel: &str| project.allowed_under(&root, rel);
+            match &pattern {
+                Some(pat) => hrafn::exact::scan_pattern(
+                    &snap,
+                    &root,
+                    door.as_ref(),
+                    &allow,
+                    pat,
+                    &eq,
+                    narrow.as_ref(),
+                ),
+                None => hrafn::exact::scan_with(
+                    &snap,
+                    &root,
+                    door.as_ref(),
+                    &allow,
+                    &eq,
+                    narrow.as_ref(),
+                ),
+            }
+        })
+        .await
+        .map_err(internal)?;
+        found.map_err(|e| match e {
+            ExactError::Pattern(e) => error(ErrorCode::InvalidParams, e, Some("text")),
+            e => internal(e),
+        })
+    }
+
+    /// The ranked hits of Q over OF's view of P (names, keywords, paths and vectors fused).
+    async fn ranked(
+        &self,
+        front: &Front,
+        q: &w::QueryParams,
+        p: &Arc<Project>,
+        of: &ViewOf,
     ) -> Result<w::QueryAnswer, Error> {
-        let (p, of) = self.view_of(front, root, base).await?;
+        let (text, scope, k) = (q.text.as_str(), scope_of(q.scope), q.k.unwrap_or(10));
         let builtin = if Self::builtin_on(front) {
-            self.builtin()
+            self.builtin().await
         } else {
             None
         };
@@ -880,11 +1257,13 @@ impl Hub {
                 None => None,
             },
             None => {
-                let mut why = self.builtin_reason(front);
-                if !down.is_empty() {
-                    why = format!("{why}; servers that did not answer: {}", down.join("; "));
-                }
-                notice = Some(why);
+                let engine_wait = saman::lock(&self.engine_wait).clone();
+                let builtin_why = self.builtin_reason(front).await;
+                notice = Some(no_vectors_reason(
+                    engine_wait.as_deref(),
+                    || builtin_why,
+                    &down,
+                ));
                 None
             }
         };
@@ -903,21 +1282,81 @@ impl Hub {
             },
             None => None,
         };
+        // the dirty set (an edit's chunks) embedded before the vector list, within `search.fresh-ms` (Hrafn Task 34);
+        // what does not fit is named in the lag line
+        let mut newer = 0;
+        if let Some((cache, _)) = &qvec {
+            let within = front
+                .settings
+                .current()
+                .loaded
+                .values
+                .search_fresh_ms
+                .map_or(super::project::FRESH_MS, Duration::from_millis);
+            if !within.is_zero() {
+                newer = p
+                    .embed_dirty(cache, within)
+                    .await
+                    .map_err(project_error)?
+                    .left;
+            }
+        }
+        // `search.rerank`: the local reranker (the engine's GPU lane) reorders the top 30; without it installed or its
+        // GPU the answer is the fused one, with a notice
+        let mut rerank_notice = None;
+        let reranker = if front.settings.current().loaded.values.search_rerank {
+            match self
+                .engine(front)
+                .await
+                .and_then(|(_, pool)| pool.reranker())
+            {
+                Some(r) => Some(r),
+                None => {
+                    rerank_notice = Some(
+                        "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)"
+                            .to_string(),
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let (pr, at) = (p.clone(), of.root.clone());
-        let mut a = hrafn::search(
+        let mut a = hrafn::rerank::search_reranked(
             p.store(),
             &q,
             of.view,
             qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())),
             &move |rel: &str| pr.read_now_in(&at, rel),
+            reranker
+                .as_deref()
+                .map(|r| r as &dyn hrafn::rerank::Reranker),
         )
         .await
         .map_err(internal)?;
+        if let Some(n) = rerank_notice {
+            a.notice = Some(match a.notice.take() {
+                Some(old) => format!("{old}; {n}"),
+                None => n,
+            });
+        }
         if a.model.is_none() {
             a.notice = notice.or(a.notice);
         }
-        let view = wire_view(&of, &a);
+        let view = wire_view(of, &a);
         let mut out = wire_answer(&a, view);
+        if newer > 0 {
+            out.lag_line
+                .push_str(&format!("; pending: {newer} chunks newer than the vectors"));
+        }
+        // a saved file's chunks, symbols and references come with the next pass: the exact modes see it, these not yet
+        let owed = p.store().owed_paths().await.map_err(internal)?.len();
+        if owed > 0 {
+            out.lag_line.push_str(&format!(
+                "; pending: {owed} saved files not parsed yet (their symbols and chunks come with the next pass)"
+            ));
+        }
         // clients print the label, not the 64 hex characters
         if let Some(hex) = &a.model
             && let Some(label) = Fingerprint::parse(hex).and_then(|fp| labels.get(&fp))
@@ -926,21 +1365,6 @@ impl Hub {
             out.label = Some(label.clone());
         }
         Ok(out)
-    }
-
-    /// ROOT's files by their rank in Hrafn's map (the path relative to the project, its unpersonalised rank; a file
-    /// the map does not hold has none): the Search view's sort by rank.
-    pub(crate) async fn file_ranks(
-        &self,
-        front: &Front,
-        root: &Path,
-    ) -> Result<HashMap<String, f64>, Error> {
-        let (p, of) = self.view_of(front, root, false).await?;
-        let ask = hrafn::graph::RankAsk::default();
-        let (ranks, _) = hrafn::graph::file_ranks(p.store(), of.view, &ask)
-            .await
-            .map_err(internal)?;
-        Ok(ranks.into_iter().collect())
     }
 
     /// ROOT's project, with tier 1 current, and the view its questions answer from: the base when BASE, else the
@@ -985,20 +1409,13 @@ impl Hub {
         })
     }
 
-    /// `search/symbols`.
+    /// `search/symbols`: NAME, or each of NAMES on its own (Task 29: one call for several names, `exact` by default).
     pub async fn symbols(
         &self,
         front: &Front,
         a: w::SymbolsParams,
     ) -> Result<w::SymbolsAnswer, Error> {
-        let n = a.name.chars().count();
-        if a.name.trim().is_empty() || n > 200 {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "a name of 1 to 200 characters",
-                Some("name"),
-            ));
-        }
+        let (asked, one) = names_of(a.name.clone(), a.names.clone())?;
         if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
             return Err(error(ErrorCode::InvalidParams, "1 to 100", Some("k")));
         }
@@ -1015,33 +1432,57 @@ impl Hub {
         let (p, of) = self
             .view_of(front, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let f = hrafn::symbols::Find {
-            name: a.name,
-            mode: match a.mode {
-                Some(w::NameMatch::Exact) => hrafn::symbols::Match::Exact,
-                Some(w::NameMatch::Prefix) => hrafn::symbols::Match::Prefix,
-                Some(w::NameMatch::Contains) => hrafn::symbols::Match::Contains,
-                Some(w::NameMatch::Regex) => hrafn::symbols::Match::Regex,
-                Some(w::NameMatch::Auto) | None => hrafn::symbols::Match::Auto,
-            },
+        let matched = |m: hrafn::symbols::Match| match m {
+            hrafn::symbols::Match::Exact => w::NameMatch::Exact,
+            hrafn::symbols::Match::Prefix => w::NameMatch::Prefix,
+            hrafn::symbols::Match::Contains => w::NameMatch::Contains,
+            hrafn::symbols::Match::Regex => w::NameMatch::Regex,
+            hrafn::symbols::Match::Auto => w::NameMatch::Auto,
+        };
+        let mode = match a.mode {
+            Some(w::NameMatch::Exact) => hrafn::symbols::Match::Exact,
+            Some(w::NameMatch::Prefix) => hrafn::symbols::Match::Prefix,
+            Some(w::NameMatch::Contains) => hrafn::symbols::Match::Contains,
+            Some(w::NameMatch::Regex) => hrafn::symbols::Match::Regex,
+            Some(w::NameMatch::Auto) => hrafn::symbols::Match::Auto,
+            None if one => hrafn::symbols::Match::Auto,
+            None => hrafn::symbols::Match::Exact,
+        };
+        let mut f = hrafn::symbols::Find {
+            name: String::new(),
+            mode,
             kinds: a.kind.unwrap_or_default(),
             glob: a.path,
             scope: a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
             k: a.k.unwrap_or(20) as usize,
         };
-        let found = hrafn::symbols::find(p.store(), of.view, &f)
-            .await
-            .map_err(symbols_error)?;
+        let mut groups = Vec::new();
+        for name in asked {
+            f.name = name.clone();
+            let found = hrafn::symbols::find(p.store(), of.view, &f)
+                .await
+                .map_err(symbols_error)?;
+            groups.push(w::SymbolsOfName {
+                name,
+                matched: matched(found.matched),
+                symbols: found.hits.into_iter().map(wire_hit).collect(),
+            });
+        }
+        let fresh = self.fresh(&p, &of).await?;
+        if one {
+            let g = groups.pop().expect("one name");
+            return Ok(w::SymbolsAnswer {
+                matched: g.matched,
+                symbols: g.symbols,
+                by_name: None,
+                fresh,
+            });
+        }
         Ok(w::SymbolsAnswer {
-            matched: match found.matched {
-                hrafn::symbols::Match::Exact => w::NameMatch::Exact,
-                hrafn::symbols::Match::Prefix => w::NameMatch::Prefix,
-                hrafn::symbols::Match::Contains => w::NameMatch::Contains,
-                hrafn::symbols::Match::Regex => w::NameMatch::Regex,
-                hrafn::symbols::Match::Auto => w::NameMatch::Auto,
-            },
-            symbols: found.hits.into_iter().map(wire_hit).collect(),
-            fresh: self.fresh(&p, &of).await?,
+            matched: matched(mode),
+            symbols: groups.iter().flat_map(|g| g.symbols.clone()).collect(),
+            by_name: Some(groups),
+            fresh,
         })
     }
 
@@ -1080,16 +1521,13 @@ impl Hub {
         check_rel(&a.path, "path")?;
         let dirs = self.dirs()?;
         let given = PathBuf::from(a.root.as_str());
-        let (real, _) = crate::clock::blocking(move || project_id(&given))
-            .await
-            .map_err(internal)?
-            .map_err(|e| {
-                error(
-                    ErrorCode::InvalidParams,
-                    format!("not a project folder: {e}"),
-                    Some("root"),
-                )
-            })?;
+        let (real, _) = project_id(&front.door(), &given).await.map_err(|e| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("not a project folder: {e}"),
+                Some("root"),
+            )
+        })?;
         let unread = |e: String| internal(format!("search: {e}"));
         let base = Self::base_for(front, &real).await.map_err(unread)?;
         let base = base.unwrap_or(real);
@@ -1193,43 +1631,297 @@ impl Hub {
         front: &Front,
         a: w::UsagesParams,
     ) -> Result<w::UsagesAnswer, Error> {
-        if a.name.trim().is_empty() || a.name.chars().count() > 200 {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "a name of 1 to 200 characters",
-                Some("name"),
-            ));
-        }
+        let (asked, one) = names_of(a.name.clone(), a.names.clone())?;
         if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
             return Err(error(ErrorCode::InvalidParams, "1 to 100", Some("k")));
         }
         let (p, of) = self
             .view_of(front, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let u = hrafn::map::usages(
-            p.store(),
-            of.view,
-            &a.name,
-            a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
-            a.k.unwrap_or(20) as usize,
-        )
-        .await
-        .map_err(symbols_error)?;
+        // a page goes on where the one before it ended, at the epoch that one was read at: `<epoch>:<offset>`
+        let epoch = p.store().epoch().await.map_err(internal)?;
+        let bad_cursor = |why: &str| error(ErrorCode::InvalidParams, why, Some("cursor"));
+        let from = match &a.cursor {
+            None => 0,
+            Some(_) if !one => return Err(bad_cursor("a cursor pages one name")),
+            Some(c) => match c
+                .split_once(':')
+                .map(|(e, o)| (e.parse::<u64>(), o.parse::<usize>()))
+            {
+                Some((Ok(e), Ok(o))) if e == epoch => o,
+                Some((Ok(_), Ok(_))) => {
+                    return Err(bad_cursor(
+                        "the index moved since this cursor's page: ask again from the first page",
+                    ));
+                }
+                _ => return Err(bad_cursor("not a cursor this method gave")),
+            },
+        };
+        let page = a.k.unwrap_or(20) as usize;
+        let globs = path_globs(a.include.as_deref(), a.exclude.as_deref())?;
+        // a glob cuts the list after it is read: the places are read in full (the most the index answers), then paged
+        let read = if globs.is_empty() {
+            from + page + 1
+        } else {
+            USAGES_READ_ALL
+        };
+        let mut next = None;
+        let mut groups = Vec::new();
+        for name in asked {
+            let mut u = hrafn::map::usages(
+                p.store(),
+                of.view,
+                &name,
+                a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
+                read,
+            )
+            .await
+            .map_err(symbols_error)?;
+            u.usages.retain(|x| globs.allows(&x.path));
+            if one {
+                let rest: Vec<_> = u.usages.drain(..).skip(from).collect();
+                if rest.len() > page {
+                    next = Some(format!("{epoch}:{}", from + page));
+                }
+                u.usages = rest.into_iter().take(page).collect();
+            } else {
+                u.usages.truncate(page);
+            }
+            groups.push(w::UsagesOfName {
+                name,
+                defined: u.defined.into_iter().map(wire_hit).collect(),
+                usages: u
+                    .usages
+                    .into_iter()
+                    .map(|x| w::Usage {
+                        path: x.path,
+                        line: x.line,
+                        lines: x.lines,
+                        n: x.n,
+                        enclosing: x.enclosing,
+                        rank: x.rank,
+                    })
+                    .collect(),
+            });
+        }
+        let fresh = self.fresh(&p, &of).await?;
+        if one {
+            let g = groups.pop().expect("one name");
+            return Ok(w::UsagesAnswer {
+                defined: g.defined,
+                usages: g.usages,
+                by_name: None,
+                fresh,
+                next,
+            });
+        }
         Ok(w::UsagesAnswer {
-            defined: u.defined.into_iter().map(wire_hit).collect(),
-            usages: u
-                .usages
+            defined: groups.iter().flat_map(|g| g.defined.clone()).collect(),
+            usages: groups.iter().flat_map(|g| g.usages.clone()).collect(),
+            by_name: Some(groups),
+            fresh,
+            next: None,
+        })
+    }
+
+    /// ROOT's project with its history read up to the refs as they are now (§11B): what `search/commits` and
+    /// `search/commit` answer from.
+    async fn history_of(
+        &self,
+        front: &Front,
+        root: &Path,
+    ) -> Result<(Arc<Project>, Arc<super::history::History>), Error> {
+        let p = self.project(front, root).await?;
+        p.history_sync().await.map_err(project_error)?;
+        let h = p.history().await.map_err(project_error)?;
+        Ok((p, h))
+    }
+
+    /// A query vector for history's vector route, from the first model that answers (the local engine, a server, the
+    /// built-in model when it is on), with its cache; none: the keyword and path routes answer alone.
+    async fn history_qvec(
+        &self,
+        front: &Front,
+        p: &Project,
+        text: &str,
+    ) -> Option<(Arc<VectorCache>, Vec<f32>)> {
+        if let Some((_, e)) = self.engine(front).await
+            && let Ok(v) = e.embed_query(text, None).await
+        {
+            return Some((p.cache(&e.identity()).await.ok()?, v));
+        }
+        for s in self.servers(front) {
+            if let Some(id) = self.probed(&s).await
+                && let Ok(v) = s.embed_query(text, None).await
+            {
+                return Some((p.cache(&id).await.ok()?, v));
+            }
+        }
+        if Self::builtin_on(front)
+            && let Some(b) = self.builtin().await
+            && let Some(id) = DocEmbedder::identity(b.as_ref())
+            && let Ok(v) = b.embed_query(text, None).await
+        {
+            return Some((p.cache(&id).await.ok()?, v));
+        }
+        None
+    }
+
+    /// The work graph's task, plan and session of SHAS (none when work.db has no graph or the read fails: a hit
+    /// stands without them).
+    async fn commit_links(
+        front: &Front,
+        shas: Vec<String>,
+    ) -> HashMap<String, super::history::graph::CommitLinks> {
+        front
+            .work_db
+            .read(move |c| match c {
+                Some(c) => super::history::graph::links(c, &shas),
+                None => Ok(HashMap::new()),
+            })
+            .await
+            .unwrap_or_default()
+    }
+
+    /// `search/commits`.
+    pub async fn commits(
+        &self,
+        front: &Front,
+        a: w::CommitsParams,
+    ) -> Result<w::CommitsAnswer, Error> {
+        if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
+            return Err(error(ErrorCode::InvalidParams, "1 to 100", Some("k")));
+        }
+        if let Some(path) = &a.path {
+            check_rel(path, "path")?;
+        }
+        let exact = a.exact == Some(true);
+        if exact && a.symbol.is_none() {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                "exact needs a symbol",
+                Some("exact"),
+            ));
+        }
+        let root = Path::new(a.root.as_str());
+        let (p, h) = self.history_of(front, root).await?;
+        let unread = |e: villa::Error| internal(format!("search: {e}"));
+        let mut only: Option<std::collections::HashSet<String>> = match &a.git_ref {
+            Some(r) => Some(h.reachable_from(r).await.map_err(unread)?),
+            None => None,
+        };
+        let (mut path, mut symbol) = (a.path.clone(), a.symbol.clone());
+        if exact {
+            // git's line history of the definition, in the file named or the one it last was in
+            let name = symbol.take().unwrap_or_default();
+            let file = match path.take() {
+                Some(f) => Some(f),
+                None => h.symbol_file(&name).await.map_err(unread)?,
+            };
+            let shas: std::collections::HashSet<String> = match file {
+                Some(f) => h
+                    .exact_symbol(&name, &f)
+                    .await
+                    .map_err(unread)?
+                    .into_iter()
+                    .collect(),
+                None => Default::default(),
+            };
+            only = Some(match only {
+                Some(o) => o.intersection(&shas).cloned().collect(),
+                None => shas,
+            });
+        }
+        let q = super::history::CommitsQuery {
+            query: a.query.clone().filter(|q| !q.trim().is_empty()),
+            path,
+            symbol,
+            author: a.author.clone(),
+            since: a.since,
+            until: a.until,
+            only,
+            k: a.k.unwrap_or(10) as usize,
+        };
+        let qvec = match &q.query {
+            Some(text) => self.history_qvec(front, &p, text).await,
+            None => None,
+        };
+        let hits = h
+            .commits(&q, qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())))
+            .await
+            .map_err(|e| internal(format!("search: {e}")))?;
+        let mut links =
+            Self::commit_links(front, hits.iter().map(|c| c.sha.clone()).collect()).await;
+        let st = p.history_status().await.map_err(project_error)?;
+        Ok(w::CommitsAnswer {
+            commits: hits
                 .into_iter()
-                .map(|x| w::Usage {
-                    path: x.path,
-                    line: x.line,
-                    lines: x.lines,
-                    n: x.n,
-                    enclosing: x.enclosing,
-                    rank: x.rank,
+                .map(|c| {
+                    let l = links.remove(&c.sha).unwrap_or_default();
+                    w::CommitHitWire {
+                        sha: c.sha,
+                        subject: c.subject,
+                        time: c.time,
+                        author: c.author,
+                        score: c.score,
+                        routes: c.routes.into_iter().map(str::to_owned).collect(),
+                        hunk: c.hunk.map(wire_hunk),
+                        change: c.change,
+                        path: c.path,
+                        task: l.task,
+                        plan: l.plan,
+                        session: l.session,
+                    }
                 })
                 .collect(),
-            fresh: self.fresh(&p, &of).await?,
+            history: w::HistoryState {
+                commits: st.commits,
+                missing: st.missing,
+                waiting: st.waiting,
+            },
+        })
+    }
+
+    /// `search/commit`.
+    pub async fn commit(
+        &self,
+        front: &Front,
+        a: w::CommitParams,
+    ) -> Result<w::CommitAnswer, Error> {
+        let (_, h) = self.history_of(front, Path::new(a.root.as_str())).await?;
+        let Some(c) = h
+            .commit(&a.sha, a.query.as_deref())
+            .await
+            .map_err(|e| internal(format!("search: {e}")))?
+        else {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                format!(
+                    "the history has no commit {}: give a sha (or a prefix of four or more characters that names one commit) of a branch or tag",
+                    a.sha
+                ),
+                Some("sha"),
+            ));
+        };
+        Ok(w::CommitAnswer {
+            sha: c.sha,
+            subject: c.subject,
+            body: c.body,
+            author: c.author,
+            time: c.time,
+            merge: c.merge,
+            cut: c.cut,
+            files: c
+                .files
+                .into_iter()
+                .map(|f| w::CommitFile {
+                    path: f.path,
+                    old_path: f.old_path,
+                    status: f.status,
+                    treat: f.treat.as_str().to_owned(),
+                })
+                .collect(),
+            hunks: c.hunks.into_iter().map(wire_hunk).collect(),
         })
     }
 
@@ -1245,8 +1937,8 @@ impl Hub {
             .read(|c| {
                 let mut st = c.prepare(
                     "select f.class, count(*), coalesce(sum(n.n), 0) from file f
-                     left join (select path, blob, count(*) as n from chunk group by path, blob) n
-                       on n.path = f.path and n.blob = f.blob
+                     left join (select parse, count(*) as n from chunk group by parse) n
+                       on n.parse = f.parse
                      where f.tree = 0 group by f.class order by f.class",
                 )?;
                 let classes = st
@@ -1288,7 +1980,7 @@ impl Hub {
             }
         }
         models.sort_by(|a, b| a.model.cmp(&b.model));
-        let builtin = self.builtin();
+        let builtin = self.builtin().await;
         let builtin_id = builtin
             .as_ref()
             .and_then(|b| DocEmbedder::identity(b.as_ref()));
@@ -1331,7 +2023,7 @@ impl Hub {
             .find(|(r, _)| r == p.root())
             .and_then(|(_, w)| w.upgrade())
             .map_or(0, |s| saman::lock(&s).watched as u64);
-        let limit: Option<u64> = crate::fsio::read_to_string(MAX_USER_WATCHES)
+        let limit: Option<u64> = eitri::fs::read_to_string(MAX_USER_WATCHES)
             .ok()
             .and_then(|t| t.trim().parse().ok());
         let watch = w::SearchWatch {
@@ -1373,304 +2065,6 @@ impl Hub {
         })
     }
 
-    async fn embedders(&self, front: &Front) -> Result<w::EmbeddersAnswer, Error> {
-        let dirs = self.dirs()?;
-        let spec = default_model();
-        let dir = model_dir(&super::models_root(&dirs.env), spec);
-        let (mut st, mut held) = match state(spec, &dir) {
-            ModelState::Missing => ("missing", 0),
-            ModelState::Partial { have, .. } => ("partial", have),
-            ModelState::Ready => ("ready", download_bytes(spec)),
-            ModelState::Corrupt { .. } => ("corrupt", 0),
-        };
-        let failed = {
-            let d = saman::lock(&self.download);
-            if d.running {
-                (st, held) = ("downloading", d.have.min(d.total));
-            }
-            d.failed.clone()
-        };
-        let builtin = self.builtin();
-        let mut servers = Vec::new();
-        let mut preferred = None;
-        for s in self.servers(front) {
-            let url = front.gate.base_of(s.provider()).unwrap_or_default();
-            let family = crate::embed::answered_family(&url).await;
-            let id = if family.is_some() {
-                self.probed(&s).await
-            } else {
-                None
-            };
-            if let Some(i) = &id
-                && preferred.is_none()
-            {
-                preferred = Some(i.fp.hex());
-            }
-            servers.push(w::ServerInfo {
-                kind: s.kind().to_string(),
-                url,
-                fingerprint: id.as_ref().map(|i| i.fp.hex()),
-                label: id
-                    .as_ref()
-                    .map_or_else(|| s.provider().to_owned(), |i| i.label.clone()),
-                answering: family.is_some(),
-                family: family.map(str::to_string),
-            });
-        }
-        let builtin_id = super::builtin_identity(spec);
-        if preferred.is_none() && Self::builtin_on(front) && builtin.is_some() {
-            preferred = Some(builtin_id.fp.hex());
-        }
-        let facts = worker_status(builtin.as_deref());
-        Ok(w::EmbeddersAnswer {
-            builtin: w::BuiltinInfo {
-                model: spec.id.to_string(),
-                fingerprint: builtin_id.fp.hex(),
-                label: builtin_id.label,
-                state: st.to_string(),
-                bytes: download_bytes(spec),
-                downloaded: held,
-                error: failed,
-                device: facts.device,
-            },
-            servers,
-            prefer: preferred,
-            chain: self.chain_entries(),
-        })
-    }
-
-    /// The entity embedder's chain as its last step left it, each entry's state; a wait as wall-clock seconds.
-    fn chain_entries(&self) -> Vec<w::ChainEntry> {
-        let (now, wall) = (crate::clock::now(), crate::clock::wall());
-        let view = saman::lock(&self.embed.view);
-        view.iter()
-            .map(|(l, h)| {
-                let (state, until, why) = match h {
-                    crate::embed::Health::Answering => ("answering", None, None),
-                    crate::embed::Health::Down { until, why, .. } => (
-                        "backing-off",
-                        (wall + until.saturating_duration_since(now))
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .ok()
-                            .map(|d| d.as_secs()),
-                        Some(why.clone()),
-                    ),
-                };
-                w::ChainEntry {
-                    model: l.model.clone(),
-                    label: l.label.clone(),
-                    state: state.to_owned(),
-                    until,
-                    why,
-                }
-            })
-            .collect()
-    }
-
-    async fn model_download(
-        &self,
-        front: &Front,
-        p: w::DownloadParams,
-    ) -> Result<w::Started, Error> {
-        let dirs = self.dirs()?;
-        if p.model.as_str() == hrafn_embed::default_gguf().id {
-            return self.engine_download(front, p).await;
-        }
-        let spec = super::model(p.model.as_str()).ok_or_else(|| {
-            error(
-                ErrorCode::InvalidParams,
-                format!("no model {}", p.model.as_str()),
-                Some("model"),
-            )
-        })?;
-        let consent = super::Consent {
-            model: spec.id.to_string(),
-            bytes: p.consent.bytes,
-            at: clock::wall_secs(),
-        };
-        if p.consent.bytes != download_bytes(spec) {
-            let items: Vec<(String, u64)> = spec
-                .files
-                .iter()
-                .map(|f| (f.name.to_string(), f.bytes))
-                .collect();
-            let (_, text) = super::engine_setup::consent_text(spec.id, p.consent.bytes, &items);
-            return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
-        }
-        let base = super::model_base(
-            front
-                .settings
-                .current()
-                .loaded
-                .values
-                .search_model_mirror
-                .as_deref(),
-        )
-        .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
-        {
-            let mut d = saman::lock(&self.download);
-            if d.running {
-                return Ok(w::Started { started: false });
-            }
-            *d = Download {
-                running: true,
-                have: 0,
-                total: download_bytes(spec),
-                failed: None,
-            };
-        }
-        super::store_consent(&dirs.runtime, &consent).await;
-        let (progress_state, projects) = (self.download.clone(), self.projects.clone());
-        let front_weak = self.front.get().cloned();
-        let root = super::models_root(&dirs.env);
-        clock::spawn("search:download", async move {
-            let progress = {
-                let state = progress_state.clone();
-                move |have: u64, total: u64| {
-                    let mut d = saman::lock(&state);
-                    (d.have, d.total) = (have, total);
-                }
-            };
-            let result = download(spec, &root, &base, &consent, &progress).await;
-            {
-                let mut d = saman::lock(&progress_state);
-                d.running = false;
-                d.failed = result.as_ref().err().map(|e| format!("{e:?}"));
-            }
-            if result.is_ok() {
-                reopen(&projects, front_weak).await;
-            }
-        });
-        Ok(w::Started { started: true })
-    }
-
-    /// `search/model-download` of the engine's GGUF: the GGUF and this machine's engine asset under one consent, whose
-    /// bytes are their sum. The consent is stored first (the engine runs only with it), then both are fetched, the
-    /// GGUF from the model host (or the mirror), the asset from its pinned URL.
-    async fn engine_download(
-        &self,
-        front: &Front,
-        p: w::DownloadParams,
-    ) -> Result<w::Started, Error> {
-        let dirs = self.dirs()?;
-        let gguf = hrafn_embed::default_gguf();
-        // the assets the settings and this machine's GPUs name: the vendor's build per GPU (CUDA, ROCm, Metal, else Vulkan)
-        let settings = super::engine_setup::EngineSettings::from_values(
-            &front.settings.current().loaded.values,
-        );
-        let machine = self
-            .search
-            .get()
-            .ok_or_else(|| internal("search"))?
-            .machine();
-        let cache = paths::cache_dir(&dirs.env);
-        let resolved = {
-            let (cache, st) = (cache.clone(), settings.clone());
-            clock::blocking(move || {
-                super::engine_setup::resolve(
-                    &cache,
-                    &machine,
-                    &super::engine_pick::Visible::from_env(),
-                    &st,
-                    false,
-                )
-            })
-            .await
-            .map_err(internal)?
-        };
-        let assets: Vec<&'static hrafn_embed::EngineAsset> =
-            resolved.assets.iter().map(|s| s.asset).collect();
-        if assets.is_empty() {
-            return Err(error(
-                ErrorCode::NotAllowed,
-                format!(
-                    "no GPU engine to download for this machine (no usable GPU, or no build pinned for it). Options:\n  {}",
-                    super::engine_pick::no_gpu_options().join("\n  ")
-                ),
-                Some("model"),
-            ));
-        }
-        let mut items: Vec<(String, u64)> = vec![(gguf.id.to_string(), gguf.bytes)];
-        for a in &assets {
-            items.push((a.id(), a.bytes));
-            if let Some(rt) = a.runtime {
-                items.push((rt.dir_name().to_string(), rt.bytes));
-            }
-        }
-        let (total, text) = super::engine_setup::consent_text(gguf.id, p.consent.bytes, &items);
-        if p.consent.bytes != total {
-            return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
-        }
-        let base = super::model_base(
-            front
-                .settings
-                .current()
-                .loaded
-                .values
-                .search_model_mirror
-                .as_deref(),
-        )
-        .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
-        {
-            let mut d = saman::lock(&self.download);
-            if d.running {
-                return Ok(w::Started { started: false });
-            }
-            *d = Download {
-                running: true,
-                have: 0,
-                total,
-                failed: None,
-            };
-        }
-        let consent = super::Consent {
-            model: gguf.id.to_string(),
-            bytes: total,
-            at: clock::wall_secs(),
-        };
-        super::store_engine_consent(&dirs.runtime, &consent).await;
-        let (state, projects) = (self.download.clone(), self.projects.clone());
-        let front_weak = self.front.get().cloned();
-        let models = super::models_root(&dirs.env);
-        let engine_dirs: Vec<PathBuf> = assets
-            .iter()
-            .map(|a| super::engine_install::dir_for(&cache, a))
-            .collect();
-        clock::spawn("search:download", async move {
-            let held = |have: u64| {
-                let mut d = saman::lock(&state);
-                d.have = have;
-            };
-            let mut result = super::download_gguf(gguf, &models, &base, &held).await;
-            let mut before = gguf.bytes;
-            for (asset, dir) in assets.iter().zip(&engine_dirs) {
-                if result.is_err() {
-                    break;
-                }
-                let asset_consent = super::Consent {
-                    model: asset.id(),
-                    bytes: asset.total_bytes(),
-                    at: consent.at,
-                };
-                result = super::engine_install::install_with(asset, &asset_consent, dir, &|have| {
-                    held(before + have)
-                })
-                .await
-                .map(|_| ());
-                before += asset.total_bytes();
-            }
-            {
-                let mut d = saman::lock(&state);
-                d.running = false;
-                d.failed = result.as_ref().err().map(|e| format!("{e:?}"));
-            }
-            if result.is_ok() {
-                reopen(&projects, front_weak).await;
-            }
-        });
-        Ok(w::Started { started: true })
-    }
-
     async fn typing(&self) {
         for o in self.projects.lock().await.values() {
             o.project.note_typing();
@@ -1700,130 +2094,10 @@ impl Hub {
         ))
     }
 
-    /// `search/export`: the vectors of ROOT's tree (or BRANCH's, or every tree's) as a vector pack.
-    async fn export(&self, front: &Front, p: w::ExportParams) -> Result<w::ExportAnswer, Error> {
-        let all = p.all_trees == Some(true);
-        if all && p.branch.is_some() {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "a branch or all trees, not both",
-                Some("branch"),
-            ));
-        }
-        let root = PathBuf::from(p.root.as_str());
-        let (project, of) = self.view_of(front, &root, false).await?;
-        let scope = if all {
-            hrafn::ExportScope::AllTrees
-        } else if let Some(b) = &p.branch {
-            hrafn::ExportScope::View(Self::branch_view(&project, b).await?)
-        } else {
-            hrafn::ExportScope::View(of.view)
-        };
-        // without `out` the pack goes into the repo's own `.drgnx/packs/`, under a temporary name until its sha is known
-        let given = p.out.as_ref().map(|o| PathBuf::from(o.as_str()));
-        let write_to = match &given {
-            Some(o) => o.clone(),
-            None => {
-                let dir = project.base_root().join(".drgnx/packs");
-                let d = dir.clone();
-                clock::blocking(move || std::fs::create_dir_all(d))
-                    .await
-                    .map_err(internal)?
-                    .map_err(internal)?;
-                dir.join(format!("pending-{}.vpack", std::process::id()))
-            }
-        };
-        let created = clock::wall_secs() as i64;
-        let done = super::packs::export(
-            project.caches(),
-            project.store(),
-            scope,
-            &write_to,
-            created,
-            (None, None),
-        )
-        .await
-        .map_err(pack_error)?;
-        let mut path = done.path.clone();
-        if given.is_none() {
-            let to = write_to.with_file_name(format!("{}.vpack", &done.sha256[..16]));
-            let (from, dest) = (write_to.clone(), to.clone());
-            clock::blocking(move || crate::fsio::rename(from, dest))
-                .await
-                .map_err(internal)?
-                .map_err(internal)?;
-            path = to;
-        }
-        Ok(w::ExportAnswer {
-            path: runstav::types::AbsPath::new(path.to_string_lossy().into_owned())
-                .map_err(internal)?,
-            sha256: done.sha256,
-            keys: done.keys,
-            warning: super::packs::WARNING.to_string(),
-        })
-    }
-
-    /// `search/import`: FILE's vectors merged into the caches, for the keys a repo store of this machine references.
-    async fn import(&self, front: &Front, p: w::ImportParams) -> Result<w::ImportAnswer, Error> {
-        let dirs = self.dirs()?;
-        let caches = super::caches::Caches::shared(&paths::state_dir(&dirs.env));
-        if let Some(root) = &p.root {
-            let project = self.project(front, Path::new(root.as_str())).await?;
-            project.fresh_for_query().await.map_err(project_error)?;
-        }
-        // what this machine can make query vectors for: the servers that answer, and the built-in model
-        let mut known: Vec<Fingerprint> = Vec::new();
-        for s in self.servers(front) {
-            if let Some(id) = self.probed(&s).await {
-                known.push(id.fp);
-            }
-        }
-        if Self::builtin_on(front) {
-            known.push(super::builtin_identity(default_model()).fp);
-        }
-        // the local engine (Wave 7), when the embed role names it and it may run: its vectors are this machine's too
-        if let Some((_, engine)) = self.engine(front).await {
-            known.push(engine.identity().fp);
-        }
-        let projects: Vec<Arc<Project>> = self
-            .projects
-            .lock()
-            .await
-            .values()
-            .map(|o| o.project.clone())
-            .collect();
-        let open: Vec<super::packs::HeldStore<'_>> = projects
-            .iter()
-            .map(|p| super::packs::HeldStore {
-                store: p.store(),
-                root: p.base_root(),
-            })
-            .collect();
-        let now_ms = (clock::wall_secs() * 1000.0) as i64;
-        let got = super::packs::import(
-            &caches,
-            Path::new(p.file.as_str()),
-            &open,
-            &known,
-            p.keep_all == Some(true),
-            now_ms,
-        )
-        .await
-        .map_err(pack_error)?;
-        Ok(w::ImportAnswer {
-            fingerprint: got.fingerprint,
-            label: got.label,
-            keys_in_pack: got.keys_in_pack,
-            kept: got.kept,
-            skipped_unreferenced: got.skipped_unreferenced,
-            already_had: got.already_had,
-        })
-    }
-
     async fn index(&self, front: &Front, i: w::IndexParams) -> Result<w::Started, Error> {
         let p = self.project(front, Path::new(i.root.as_str())).await?;
         if i.now == Some(true) {
-            p.index_now();
+            p.index_now().await.map_err(project_error)?;
         }
         if i.rebuild == Some(true) {
             p.rebuild().await.map_err(project_error)?;
@@ -1842,7 +2116,7 @@ impl Hub {
     pub(crate) async fn list(&self) -> Result<w::ListAnswer, Error> {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
-        let ids = super::caches::Caches::shared(&state).stores();
+        let ids = dirs.caches.stores();
         let mut roots = Vec::new();
         for id in ids {
             if let Some(r) = self.root_info(&state, &id).await {
@@ -1854,7 +2128,7 @@ impl Hub {
 
     /// Store ID's row: its counts read-only, its state from the open project or from what the user set.
     async fn root_info(&self, state: &Path, id: &str) -> Option<w::RootInfo> {
-        let path = super::project::store_path(state, id);
+        let path = hrafn::CodeStore::path_of(state, id);
         let bytes: u64 = super::manage::store_files(state, id)
             .iter()
             .filter_map(|f| std::fs::metadata(f).ok())
@@ -1879,7 +2153,7 @@ impl Hub {
         let open = self.opened(id);
         let st = match &open {
             Some(p) => p.state(),
-            None => match super::manage::UserState::parse(user.as_deref()) {
+            None => match super::manage::UserSet::parse(user.as_deref()).state {
                 super::manage::UserState::Paused => RootState::Paused(PauseWhy::User),
                 super::manage::UserState::Stopped => RootState::Stopped,
                 super::manage::UserState::On => RootState::Idle,
@@ -1922,7 +2196,7 @@ impl Hub {
                     .id()
                     .to_owned(),
             ],
-            None => super::caches::Caches::shared(&state).stores(),
+            None => dirs.caches.stores(),
         };
         let user = match verb {
             "pause" => super::manage::UserState::Paused,
@@ -1939,10 +2213,19 @@ impl Hub {
                 }
                 .map_err(project_error)?,
                 None => {
-                    let store = hrafn::CodeStore::open(&super::project::store_path(&state, &id))
+                    let store = hrafn::CodeStore::open_project(&state, &id, dirs.parsers.clone())
                         .map_err(internal)?;
+                    // the user's state written, `index now` kept
+                    let was = store
+                        .meta_get(super::manage::META_STATE)
+                        .await
+                        .map_err(internal)?;
+                    let set = super::manage::UserSet {
+                        state: user,
+                        ..super::manage::UserSet::parse(was.as_deref())
+                    };
                     store
-                        .meta_set(super::manage::META_STATE, user.as_str())
+                        .meta_set(super::manage::META_STATE, &set.as_string())
                         .await
                         .map_err(internal)?;
                 }
@@ -1967,17 +2250,14 @@ impl Hub {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
         let given = PathBuf::from(p.root.as_str());
-        let (real, id) = crate::clock::blocking(move || project_id(&given))
-            .await
-            .map_err(internal)?
-            .map_err(|e| {
-                error(
-                    ErrorCode::InvalidParams,
-                    format!("{}: {e}", p.root.as_str()),
-                    Some("root"),
-                )
-            })?;
-        if !super::project::store_path(&state, &id).exists() {
+        let (real, id) = project_id(&front.door(), &given).await.map_err(|e| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("{}: {e}", p.root.as_str()),
+                Some("root"),
+            )
+        })?;
+        if !hrafn::CodeStore::path_of(&state, &id).exists() {
             return Err(error(
                 ErrorCode::InvalidParams,
                 "no index of this root",
@@ -1993,7 +2273,7 @@ impl Hub {
             }
             None => real.clone(),
         };
-        let caches = super::caches::Caches::shared(&state);
+        let caches = self.dirs()?.caches.clone();
         let gone = super::manage::delete_root(&caches, &id, Some(&base))
             .await
             .map_err(internal)?;
@@ -2013,6 +2293,24 @@ impl Hub {
         })
     }
 
+    /// `search/packs-reload`: the lock, `active.eld` and the grammar libraries read again, and the hub's parser set
+    /// replaced by what they name now (the only way a running hub takes new packs: nothing watches them). Whether the
+    /// set parses differently: each store's language stamp then differs, so its next pass parses its files again.
+    async fn packs_reload(&self) -> Result<bool, Error> {
+        let dirs = self.dirs()?;
+        let env = dirs.env.clone();
+        let next = crate::clock::blocking(move || crate::parse_worker::load(&env))
+            .await
+            .map_err(internal)?;
+        let replaced = dirs.parsers.replace(next);
+        tracing::info!(
+            before = %replaced.before,
+            after = %replaced.after,
+            "search: the parser set was reloaded"
+        );
+        Ok(replaced.moved())
+    }
+
     /// `search/forget-pin`: the provider's pinned certificate forgotten (the next answer pins anew).
     async fn forget_pin(&self, front: &Front, p: w::ForgetPinParams) -> Result<bool, Error> {
         let db = front
@@ -2021,103 +2319,44 @@ impl Hub {
             .ok_or_else(|| internal("runtime.db is not open"))?;
         Ok(crate::gateway::kv_del(&db, &super::remote::pin_key(&p.provider)).await)
     }
+}
 
-    /// `embed/serve-start`: this machine's caches and its local embedders (the engine, the built-in model) served.
-    async fn serve_start(
-        &self,
-        front: &Front,
-        p: w::ServeStartParams,
-    ) -> Result<w::ServeAnswer, Error> {
-        let listen: std::net::SocketAddr = p.listen.parse().map_err(|e| {
-            error(
-                ErrorCode::InvalidParams,
-                format!("ADDR:PORT: {e}"),
-                Some("listen"),
-            )
-        })?;
-        let mut serving = self.serve.lock().await;
-        if let Some(r) = serving.take() {
-            r.stop();
-        }
-        let dirs = self.dirs()?;
-        let state = paths::state_dir(&dirs.env);
-        let mut embedders: Vec<Arc<dyn DocEmbedder>> = Vec::new();
-        if let Some((_, e)) = self.engine(front).await {
-            embedders.push(e);
-        }
-        if Self::builtin_on(front)
-            && let Some(b) = self.builtin()
-        {
-            embedders.push(b);
-        }
-        let serve = Arc::new(
-            crate::embed_serve::CacheServe::new(super::caches::Caches::shared(&state), embedders)
-                .with_ledger(front.gate.ledger()),
-        );
-        let (running, token) = crate::embed_serve::start(
-            crate::embed_serve::ServeSpec {
-                listen,
-                plain: p.plain == Some(true),
-                no_embed: p.no_embed == Some(true),
-                dir: state.join("embed-serve"),
-            },
-            serve,
-        )
-        .await
-        .map_err(|e| error(ErrorCode::InvalidParams, e, Some("listen")))?;
-        let answer = w::ServeAnswer {
-            url: running.url().to_owned(),
-            cert_sha256: running.cert_sha256().map(str::to_owned),
-            token,
-        };
-        *serving = Some(running);
-        Ok(answer)
+/// What a query's `vectors: not used` notice says: the engine's own wait when the chain names it (it is the source
+/// that would have answered), else the built-in model's state; then the servers that did not answer.
+pub fn no_vectors_reason(
+    engine_wait: Option<&str>,
+    builtin: impl FnOnce() -> String,
+    down: &[String],
+) -> String {
+    let mut why = match engine_wait {
+        Some(w) => format!("the engine waits: {w}"),
+        None => builtin(),
+    };
+    if !down.is_empty() {
+        why = format!("{why}; servers that did not answer: {}", down.join("; "));
     }
-
-    async fn serve_stop(&self) -> bool {
-        match self.serve.lock().await.take() {
-            Some(r) => {
-                r.stop();
-                true
-            }
-            None => false,
-        }
-    }
-
-    async fn serve_token(&self) -> Result<w::ServeToken, Error> {
-        let serving = self.serve.lock().await;
-        let r = serving.as_ref().ok_or_else(|| {
-            error(
-                ErrorCode::InvalidParams,
-                "no vector server runs: embed serve --listen first",
-                None,
-            )
-        })?;
-        Ok(w::ServeToken {
-            token: hulda::Secret::new(r.new_token().map_err(internal)?),
-        })
-    }
+    why
 }
 
 /// Why a root waits, as the wire has it.
 fn wire_why(st: RootState) -> Option<w::PauseReason> {
     st.why().map(|why| w::PauseReason {
         name: why.name().to_owned(),
-        text: why.text().to_owned(),
+        text: why.text(),
     })
 }
 
 fn tier2_name(t: &Tier2) -> &'static str {
     match t {
-        Tier2::Stopped => "stopped",
         Tier2::Idle => "idle",
         Tier2::Running => "running",
-        Tier2::Typing => "typing",
-        Tier2::Battery => "battery",
-        Tier2::Load => "load",
-        Tier2::DiskFloor => "disk-floor",
-        Tier2::Paused => "paused",
-        Tier2::Failed(_) => "failed",
+        Tier2::Waiting(Wait::User) => "paused",
+        Tier2::Waiting(Wait::Typing) => "typing",
+        Tier2::Waiting(Wait::Battery) => "battery",
+        Tier2::Waiting(Wait::Load) => "load",
+        Tier2::Waiting(Wait::DiskFloor) => "disk-floor",
+        Tier2::Waiting(Wait::NoSource(_)) => "no-source",
+        Tier2::Failed { .. } => "failed",
     }
 }
 
@@ -2144,7 +2383,10 @@ const SYMBOL_AT_MAX: u64 = 2_000_000;
 
 /// `search/symbol-at`: FILE read and outlined off the runtime's threads; a file that is missing, too large or outside
 /// ROOT names nothing.
-async fn symbol_at(a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
+async fn symbol_at(
+    set: &Arc<hrafn::chunk::ParserSet>,
+    a: w::SymbolAtParams,
+) -> Result<w::SymbolAt, Error> {
     let rel = Path::new(&a.file);
     if a.file.is_empty()
         || rel.is_absolute()
@@ -2159,6 +2401,7 @@ async fn symbol_at(a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
         });
     }
     let path = Path::new(a.root.as_str()).join(rel);
+    let set = set.clone();
     let name = crate::clock::blocking(move || {
         let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
         let bytes = if small {
@@ -2166,11 +2409,82 @@ async fn symbol_at(a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
         } else {
             return None;
         };
-        hrafn::chunk::symbol_at_line(&a.file, &String::from_utf8_lossy(&bytes), a.line)
+        hrafn::chunk::symbol_at_line(&set, &a.file, &String::from_utf8_lossy(&bytes), a.line)
     })
     .await
     .unwrap_or(None);
     Ok(w::SymbolAt { name })
+}
+
+/// How many places `search/usages` reads of a name when a glob cuts the list.
+const USAGES_READ_ALL: usize = 5_000;
+
+/// The globs of a question (`include` and `exclude`): at most 20 each, 1 to 200 characters, no NUL.
+fn path_globs(
+    include: Option<&[String]>,
+    exclude: Option<&[String]>,
+) -> Result<hrafn::files::PathGlobs, Error> {
+    for (name, list) in [("include", include), ("exclude", exclude)] {
+        let list = list.unwrap_or_default();
+        if list.len() > 20
+            || list
+                .iter()
+                .any(|g| g.trim().is_empty() || g.chars().count() > 200 || g.contains('\0'))
+        {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                "at most 20 globs of 1 to 200 characters",
+                Some(name),
+            ));
+        }
+    }
+    Ok(hrafn::files::PathGlobs::new(
+        include.unwrap_or_default(),
+        exclude.unwrap_or_default(),
+    ))
+}
+
+/// What narrows a query's files: its globs, and the files of its git scope (relative to the root). The exact group
+/// reads only the files that stay (`ExactQuery::paths`), and the ranked hits are cut to them.
+async fn narrow_of(q: &w::QueryParams) -> Result<hrafn::files::PathGlobs, Error> {
+    let globs = path_globs(q.include.as_deref(), q.exclude.as_deref())?;
+    if q.git_base.is_some() && q.git_scope != Some(w::GitScopeKind::Branch) {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "a base goes with `git_scope: branch`",
+            Some("git_base"),
+        ));
+    }
+    let Some(kind) = q.git_scope else {
+        return Ok(globs);
+    };
+    let root = PathBuf::from(q.root.as_str());
+    let scope_kind = match kind {
+        w::GitScopeKind::Changed => w::ScopeKind::Changed,
+        w::GitScopeKind::Staged => w::ScopeKind::Staged,
+        w::GitScopeKind::Branch => w::ScopeKind::Branch,
+    };
+    let (at, base) = (root.clone(), q.git_base.clone());
+    let list = crate::clock::blocking(move || scope::files(&at, scope_kind, base.as_deref()))
+        .await
+        .map_err(internal)?
+        .map_err(|e| {
+            let path = match &e {
+                scope::ScopeError::NeedsBase(_) => "git_base",
+                _ if kind == w::GitScopeKind::Branch && q.git_base.is_some() => "git_base",
+                _ => "git_scope",
+            };
+            error(ErrorCode::InvalidParams, e.to_string(), Some(path))
+        })?;
+    // git names files under its canonical top level
+    let real = root.canonicalize().unwrap_or(root);
+    Ok(globs.only(
+        list.files
+            .iter()
+            .filter_map(|f| f.strip_prefix(&real).ok())
+            .map(|r| r.to_string_lossy().into_owned())
+            .collect(),
+    ))
 }
 
 /// A saved search's name: 1 to 200 characters, one line.
@@ -2194,21 +2508,7 @@ pub async fn serve(
 ) -> Result<Result<Value, Error>, Box<Params>> {
     let hub = &front.search;
     Ok(match p {
-        Params::SearchQuery(q) => {
-            let scope = scope_of(q.scope);
-            let k = q.k.unwrap_or(10);
-            let base = q.base == Some(true);
-            hub.query(
-                front,
-                Path::new(q.root.as_str()),
-                q.text.as_str(),
-                scope,
-                k,
-                base,
-            )
-            .await
-            .map(|a| json!(a))
-        }
+        Params::SearchQuery(q) => hub.query(front, &q).await.map(|a| json!(a)),
         Params::SearchStatus(r) => hub
             .status(front, Path::new(r.root.as_str()))
             .await
@@ -2222,21 +2522,17 @@ pub async fn serve(
             Ok(json!(true))
         }
         Params::SearchModelDownload(d) => hub.model_download(front, d).await.map(|s| json!(s)),
-        Params::SearchSymbolAt(a) => symbol_at(a).await.map(|s| json!(s)),
+        Params::SearchModelImport(i) => hub.model_import(front, i).await.map(|s| json!(s)),
+        Params::SearchSymbolAt(a) => hub.symbol_at(a).await.map(|s| json!(s)),
         Params::SearchSymbols(a) => hub.symbols(front, a).await.map(|s| json!(s)),
         Params::SearchOutline(a) => hub.outline(front, a).await.map(|o| json!(o)),
         Params::SearchWhy(a) => hub.why(front, a).await.map(|o| json!(o)),
         Params::SearchMap(a) => hub.map(front, a).await.map(|m| json!(m)),
         Params::SearchUsages(a) => hub.usages(front, a).await.map(|u| json!(u)),
-        Params::SearchRecent(r) => hub.saved().map(|s| {
-            json!(w::RecentAnswer {
-                recent: s.recent(Path::new(r.root.as_str()), crate::clock::now()),
-            })
-        }),
-        Params::SearchSavedList(r) => hub.saved().map(|s| {
-            let (saved, problems) = s.list(Path::new(r.root.as_str()));
-            json!(w::SavedList { saved, problems })
-        }),
+        Params::SearchCommits(a) => hub.commits(front, a).await.map(|c| json!(c)),
+        Params::SearchCommit(a) => hub.commit(front, a).await.map(|c| json!(c)),
+        Params::SearchRecent(r) => hub.recent(&r).map(|a| json!(a)),
+        Params::SearchSavedList(r) => hub.saved_list(&r).map(|a| json!(a)),
         Params::SearchSavedPut(p) => saved_name(&p.name).and_then(|()| {
             hub.saved()?
                 .put(
@@ -2264,16 +2560,7 @@ pub async fn serve(
                 Err(e) => Err(e),
             }
         }
-        Params::SearchScopeBases(r) => {
-            let root = PathBuf::from(r.root.as_str());
-            crate::clock::blocking(move || scope::bases(&root))
-                .await
-                .map_err(internal)
-                .and_then(|b| {
-                    b.map(|b| json!(b))
-                        .map_err(|e| error(ErrorCode::InvalidParams, e.to_string(), Some("root")))
-                })
-        }
+        Params::SearchScopeBases(r) => hub.scope_bases(&r).await.map(|b| json!(b)),
         Params::SearchExport(p) => hub.export(front, p).await.map(|a| json!(a)),
         Params::SearchImport(p) => hub.import(front, p).await.map(|a| json!(a)),
         Params::SearchTyping(_) => {
@@ -2287,6 +2574,7 @@ pub async fn serve(
         Params::SearchStop(p) => hub.manage(front, "stop", p).await.map(|a| json!(a)),
         Params::SearchDelete(p) => hub.delete(front, p).await.map(|a| json!(a)),
         Params::SearchForgetPin(p) => hub.forget_pin(front, p).await.map(|a| json!(a)),
+        Params::SearchPacksReload(_) => hub.packs_reload().await.map(|a| json!(a)),
         Params::EmbedServeStart(p) => hub.serve_start(front, p).await.map(|a| json!(a)),
         Params::EmbedServeStop(_) => Ok(json!(hub.serve_stop().await)),
         Params::EmbedServeToken(_) => hub.serve_token().await.map(|a| json!(a)),

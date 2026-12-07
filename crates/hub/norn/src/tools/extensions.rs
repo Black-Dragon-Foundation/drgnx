@@ -15,9 +15,10 @@ use urdr::graph::{Class, TxMeta};
 
 use super::tracker::{Answer, RichTool, err, rich};
 use super::{Coord, Ctx, Identity};
+use crate::lifecycle::card::WithdrawWhy;
 use crate::store::CoordError;
 use crate::tracker::opt;
-use crate::write::cards::{CardSet, NewCard, card_create, card_set, card_withdraw};
+use crate::write::cards::{CardSet, NewCard, card_create, card_set, card_withdraw_for};
 
 /// The most of an agent's `why` a card keeps, in characters.
 pub const WHY_MAX: usize = 280;
@@ -140,7 +141,7 @@ pub async fn session_ended(coord: &Coord, sid: &str) {
                 }
                 let t = title(&data);
                 if data["why"].as_array().is_none_or(Vec::is_empty) {
-                    card_withdraw(tx, id, now)?;
+                    card_withdraw_for(tx, id, WithdrawWhy::AskerGone, now)?;
                     events.push(event(id, "withdrawn", &t, &data));
                 } else {
                     card_set(
@@ -149,7 +150,6 @@ pub async fn session_ended(coord: &Coord, sid: &str) {
                         CardSet {
                             title: Some(t.clone()),
                             data: Some(data.clone()),
-                            state: None,
                         },
                         now,
                     )?;
@@ -237,7 +237,6 @@ async fn suggest(coord: &Coord, who: &Identity, a: SuggestArgs) -> Result<Answer
                         CardSet {
                             title: Some(t.clone()),
                             data: Some(data.clone()),
-                            state: None,
                         },
                         now,
                     )?;

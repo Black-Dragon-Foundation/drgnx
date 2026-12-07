@@ -59,9 +59,9 @@ fn repo(root: &Path) -> (PathBuf, String) {
 
 fn plan(root: &Path, repo: &Path, commit: &str, tree: &str, query: &str) -> PathBuf {
     let q = root.join("tags.scm");
-    ratatoskr::fsio::write(&q, query).unwrap();
+    eitri::fs::write(&q, query).unwrap();
     let p = root.join("plan.eld");
-    ratatoskr::fsio::write(
+    eitri::fs::write(
         &p,
         format!(
             "(:version 1 :staging \"{}\" :min-abi 14\n :units ((:name \"json\" :repo \"{}\" :commit \"{commit}\" :tree-sha256 \"{tree}\"))\n :queries ((:grammar \"json\" :file \"queries/tags.scm\" :path \"{}\")))",
@@ -85,7 +85,7 @@ fn sync(plan: &Path) -> (i32, String) {
         .unwrap();
     (
         status.code().unwrap(),
-        ratatoskr::fsio::read_to_string(out).unwrap(),
+        eitri::fs::read_to_string(out).unwrap(),
     )
 }
 
@@ -155,7 +155,7 @@ fn a_wrong_hash_or_query_answers_not_ok_and_stages_nothing() {
 fn a_bad_plan_is_an_error_answer() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("plan.eld");
-    ratatoskr::fsio::write(&p, "(:version 1 :staging \"/x\" :bogus 1)").unwrap();
+    eitri::fs::write(&p, "(:version 1 :staging \"/x\" :bogus 1)").unwrap();
     let (code, answer) = sync(&p);
     assert_eq!(code, 1);
     assert!(answer.contains("bogus"), "{answer}");
@@ -188,7 +188,7 @@ fn load_check_answers_one_line_and_a_crash_is_the_childs() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "abi 14 15");
     // a file that is no library is a load answer, not a crash
     let junk = d.path().join("junk.so");
-    ratatoskr::fsio::write(&junk, "not a library").unwrap();
+    eitri::fs::write(&junk, "not a library").unwrap();
     let out = ratatoskr::proc::Command::new(bin())
         .args(["packs", "load-check"])
         .arg(&junk)

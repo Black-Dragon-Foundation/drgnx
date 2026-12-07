@@ -143,14 +143,14 @@ pub fn run(args: &[String]) -> ! {
     let term = block_sigterm();
     let (tx, rx) = std::sync::mpsc::channel();
     let on_term = tx.clone();
-    std::thread::spawn(move || {
+    crate::go(move || {
         let mut sig = 0;
         // SAFETY: TERM is an initialised signal set, SIG a valid out-pointer
         if unsafe { libc::sigwait(&term, &mut sig) } == 0 {
-            let _ = on_term.send(None);
+            annall::done(on_term.send(None), "the end by SIGTERM");
         }
     });
-    std::thread::spawn(move || {
+    crate::go(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if let Ok(v) = serde_json::from_str::<Value>(&line)
@@ -159,7 +159,7 @@ pub fn run(args: &[String]) -> ! {
                 return;
             }
         }
-        let _ = tx.send(None);
+        annall::done(tx.send(None), "the end of stdin");
     });
     loop {
         r.act();
@@ -183,7 +183,7 @@ fn block_sigterm() -> libc::sigset_t {
 }
 
 fn read_jsonl(path: &Path) -> Vec<Value> {
-    std::fs::read_to_string(path)
+    eitri::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -424,13 +424,15 @@ impl Replay {
 
     /// Take the lowest connection still possible whose claim file this process can make.
     fn claim(&mut self, m: &Value) {
-        let _ = std::fs::create_dir_all(&self.claims);
+        annall::done(
+            std::fs::create_dir_all(&self.claims),
+            "make the claims folder",
+        );
         let pick = self.conns.iter().position(|c| {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(self.claims.join(c.n.to_string()))
-                .is_ok()
+            std::path::absolute(self.claims.join(c.n.to_string()))
+                .ok()
+                .and_then(|p| eitri::create_new(&p, 0o644).ok())
+                .unwrap_or(false)
         });
         match pick {
             Some(i) => {
@@ -455,7 +457,7 @@ impl Replay {
             let line = self.conns[0].lines[j].clone();
             let gap = line.t_ms.saturating_sub(self.conns[0].last_t);
             if self.speed > 0.0 && gap > 0 {
-                std::thread::sleep(Duration::from_secs_f64(gap as f64 * self.speed / 1000.0));
+                stund::sleep_blocking(Duration::from_secs_f64(gap as f64 * self.speed / 1000.0));
             }
             for c in &mut self.conns {
                 if let Some(k) = next_action(c) {
@@ -516,13 +518,14 @@ impl Replay {
             "mcp" => {
                 let tool = line.msg["tool"].as_str().unwrap_or_default();
                 let args = self.to_live(&line.msg["args"]).to_string();
-                let _ = super::mcp_call(self.mcp.as_ref(), tool, &args);
+                // the recorded call's text is not compared: only that the server was called
+                drop(super::mcp_call(self.mcp.as_ref(), tool, &args));
             }
             "effect" => self.effect(line),
             "llm" => self.resend(line),
             "exit" => {
                 if let Some(s) = line.msg["stderr"].as_str() {
-                    eprint!("{s}");
+                    annall::err_line(s.trim_end_matches('\n'));
                 }
                 match line.msg["code"].as_i64() {
                     Some(c) if c != 0 => std::process::exit(c as i32),
@@ -549,33 +552,37 @@ impl Replay {
                 } else if let Ok(rel) = p.strip_prefix(&files) {
                     let to = wt.join(rel);
                     if let Some(parent) = to.parent() {
-                        let _ = std::fs::create_dir_all(parent);
+                        annall::done(std::fs::create_dir_all(parent), "make a folder");
                     }
                     if let Err(e) = std::fs::copy(&p, &to) {
-                        eprintln!("ratatoskr-mock: cannot write {}: {e}", to.display());
+                        annall::err_line(&format!(
+                            "ratatoskr-mock: cannot write {}: {e}",
+                            to.display()
+                        ));
                     }
                 }
             }
         }
-        for gone in std::fs::read_to_string(from.join("deleted.txt"))
+        for gone in eitri::fs::read_to_string(from.join("deleted.txt"))
             .unwrap_or_default()
             .lines()
             .filter(|l| !l.is_empty())
         {
-            let _ = std::fs::remove_file(wt.join(gone));
+            // already gone is as deleted
+            annall::done(
+                std::fs::remove_file(wt.join(gone)),
+                "delete a recorded file",
+            );
         }
         let Some(head) = line.msg["head"].as_str() else {
             return;
         };
         let bundle = from.join("commits.bundle");
         let git = |args: &[&str]| {
-            std::process::Command::new("git")
+            stofn::proc::Command::new("git")
                 .arg("-C")
                 .arg(&wt)
                 .args(args)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
                 .status()
                 .is_ok_and(|s| s.success())
         };
@@ -633,10 +640,15 @@ impl Replay {
         }
         head.push_str("\r\n");
         let Ok(mut s) = std::net::TcpStream::connect(hostport) else {
-            eprintln!("ratatoskr-mock: cannot reach the gateway at {hostport}");
+            annall::err_line(&format!(
+                "ratatoskr-mock: cannot reach the gateway at {hostport}"
+            ));
             return;
         };
-        let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+        annall::done(
+            s.set_read_timeout(Some(Duration::from_secs(60))),
+            "set a read timeout",
+        );
         if s.write_all(head.as_bytes())
             .and_then(|()| s.write_all(&body))
             .is_err()
@@ -645,7 +657,7 @@ impl Replay {
         }
         // read it to its end, as the agent did: the turn goes on once the model has answered
         let mut sink = Vec::new();
-        let _ = s.read_to_end(&mut sink);
+        annall::done(s.read_to_end(&mut sink), "the model's answer");
     }
 
     /// A line in the misses file, the request (if M is one) answered -32099, and the end (exit 3).
@@ -660,22 +672,18 @@ impl Replay {
         let line = json!({"connection": n, "code": MISS, "why": why, "path": path,
             "expected": expected, "received": Scrub::default().value(m)});
         if let Some(parent) = self.misses.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            annall::done(std::fs::create_dir_all(parent), "make the misses folder");
         }
-        match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.misses)
-        {
+        match crate::append_to(&self.misses.to_string_lossy()) {
             Ok(mut f) => {
-                let _ = f.write_all(format!("{line}\n").as_bytes());
+                annall::done(f.write_all(format!("{line}\n").as_bytes()), "a miss line");
             }
-            Err(e) => eprintln!(
+            Err(e) => annall::err_line(&format!(
                 "ratatoskr-mock: cannot write {}: {e}",
                 self.misses.display()
-            ),
+            )),
         }
-        eprintln!("ratatoskr-mock: replay miss: {why}");
+        annall::err_line(&format!("ratatoskr-mock: replay miss: {why}"));
         if m.get("method").is_some()
             && let Some(id) = m.get("id")
         {

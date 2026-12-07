@@ -1,0 +1,740 @@
+//! A session's permission requests: held until the user (or the matrix) answers, the Always grants, the read
+//! and wait classification of a command.
+
+use super::*;
+
+impl Session {
+    /// Permission request P answered with ANSWER (none: cancelled), and its pending presence settled: refused, the call
+    /// will not run and its entry goes; allowed, the call's own updates carry it on (an id the agent has not reported
+    /// is the request's own: its entry goes, the call left open).
+    pub(super) fn settle(&self, p: Pending, answer: Option<String>) {
+        let allowed = answer.as_deref().is_some_and(|a| {
+            p.options
+                .iter()
+                .any(|(id, k)| id == a && k.starts_with("allow"))
+        });
+        let call = p
+            .public
+            .tool
+            .as_ref()
+            .and_then(|t| t.get("toolCallId"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        // refused (or cancelled), the call is finished: its step ends before the answer goes; the caller drains it
+        if !allowed && let Some(id) = &call {
+            lock(&self.state).call_refused(id);
+        }
+        reply(p.resp, answer);
+        let Some(call) = call else { return };
+        if !allowed {
+            self.presence.close_live(&self.id, &call, None);
+        } else if !lock(&self.state).tools.contains_key(&call) {
+            self.presence.withdraw_live(&self.id, &call);
+        }
+    }
+
+    /// The agent's permission request, received during TURN.
+    /// The hub refuses the request for TOOL with OPTION (its reject, or none: cancelled).  A refused call is finished:
+    /// the step its `tool_call` opened ends before the answer goes, as a failed call's does, so the timeline holds it
+    /// when the agent hears the refusal (not only at the agent's next update).
+    pub(super) fn refuse_call(
+        self: &Arc<Self>,
+        resp: hermod::Responder<RequestPermissionResponse>,
+        option: Option<String>,
+        tool: Option<&Value>,
+    ) {
+        self.refused_step_ends(tool);
+        reply(resp, option);
+    }
+
+    /// TOOL's call was refused by the hub (at the seam, or at the adapter's `_drgnx/before_tool`): the step its
+    /// `tool_call` opened ends now.
+    /// The hub's advice denied TOOL: its command counts toward no `repeat` ([`State::call_advised`]).
+    pub fn call_advised(&self, tool: &Value) {
+        lock(&self.state).call_advised(tool);
+    }
+
+    pub fn refused_step_ends(self: &Arc<Self>, tool: Option<&Value>) {
+        let id = tool
+            .and_then(|t| t.get("toolCallId"))
+            .and_then(Value::as_str);
+        if id.is_some_and(|id| lock(&self.state).call_refused(id)) {
+            self.changed();
+        }
+    }
+
+    pub(super) fn permission_request(
+        self: &Arc<Self>,
+        req: Value,
+        resp: hermod::Responder<RequestPermissionResponse>,
+        turn: u64,
+    ) {
+        let options: Vec<(String, String)> = req
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|o| {
+                        Some((
+                            o.get("optionId")?.as_str()?.to_string(),
+                            o.get("kind")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The matrix decides, after the before-tool hooks where any subscribe: allowed answers at once, never refuses
+        // at once, an ask waits for the user.
+        let s = self.clone();
+        crate::clock::spawn("session:permission", async move {
+            if s.has_jobs() && is_wait_loop(req.get("toolCall")) {
+                let n = s.refuse_wait();
+                {
+                    let mut st = lock(&s.state);
+                    let mut rest = Map::new();
+                    rest.insert("text".into(), json!(WAIT_REFUSED));
+                    st.push(EntryType::Error, rest);
+                }
+                s.changed();
+                tracing::debug!(session = s.id, refusals = n, "a wait loop refused");
+                s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
+                return;
+            }
+            if super::super::deliver::gate(&s, req.get("toolCall")).await {
+                s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
+                return;
+            }
+            // Codex's read-only mode asks before an apply_patch; in a project chat an approved patch would run
+            // outside its sandbox, so the edit is refused and the chat is pointed to the drgnx edit tools
+            if s.project_chat()
+                && s.locked_as == Some(crate::settings::profiles::Provider::Codex)
+                && req.pointer("/toolCall/kind").and_then(Value::as_str) == Some("edit")
+            {
+                {
+                    let mut st = lock(&s.state);
+                    let mut rest = Map::new();
+                    rest.insert("text".into(), json!(plock::PAIR_NATIVE_EDIT_HINT));
+                    st.push(EntryType::Error, rest);
+                }
+                s.changed();
+                s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
+                return;
+            }
+            let (action, facts) = classify(req.get("toolCall"), s.cwd_trusted());
+            // the push gate: a job's push waits for one full run on each commit it sends (the matrix still decides
+            // after)
+            if matches!(action, Action::PushCi | Action::PushMain)
+                && let Some(job) = s.job_id()
+                && let Some(front) = s.hub.get()
+                && let Some(why) = crate::orch::push::refusal(
+                    &front,
+                    job,
+                    &s.cwd,
+                    // the command as sent (the facts' copy is bounded); a push without one is not read as none
+                    req.get("toolCall")
+                        .and_then(|t| t.pointer("/rawInput/command").or_else(|| t.get("title")))
+                        .and_then(Value::as_str)
+                        .unwrap_or("git push --all"),
+                )
+                .await
+            {
+                s.refused(req.get("toolCall"), &why);
+                s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
+                return;
+            }
+            match s
+                .seam_hooks(req.get("toolCall"), action, &facts, &options, turn)
+                .await
+            {
+                SeamHooks::Answer(option) if option.is_some() && option == pick_allow(&options) => {
+                    reply(resp, option);
+                    return;
+                }
+                // a deny (or a turn no longer asking): the call is refused
+                SeamHooks::Answer(option) => {
+                    s.refuse_call(resp, option, req.get("toolCall"));
+                    return;
+                }
+                SeamHooks::Today | SeamHooks::Decide => {}
+            }
+            let ctx = ActionCtx {
+                facts,
+                ..ActionCtx::of_session(&s.scopes, &s.id)
+            };
+            let gate = s
+                .gate
+                .decide(&s.settings, &s.writer, s.who(), action, ctx)
+                .await;
+            match gate {
+                // a chat's change of a file its preset never allows: a card that pairs the chat, so the change can
+                // be made again through the pair door (never directly); any other never is refused where the user
+                // sees it, with why
+                Gate::Never(_) if s.pair_offered(req.get("toolCall"), action).await => {
+                    s.hold_permission(&req, options, resp, None, turn, true)
+                }
+                Gate::Never(why) => {
+                    s.refused(req.get("toolCall"), &why);
+                    s.refuse_call(resp, pick_reject(&options), req.get("toolCall"))
+                }
+                // a revoked Always makes the hub ask again, whatever the matrix says
+                Gate::Allow
+                    if pick_allow(&options).is_some()
+                        && !s.grants.revoked_covers(req.get("toolCall")) =>
+                {
+                    reply(resp, pick_allow(&options))
+                }
+                gate => {
+                    // held for the user: an edit it asks for is pending meanwhile
+                    s.feed_pending(&req).await;
+                    let card = match gate {
+                        Gate::Ask(card) if card > 0 => Some(card),
+                        _ => None,
+                    };
+                    s.hold_permission(&req, options, resp, card, turn, false)
+                }
+            }
+        });
+    }
+
+    /// The user gave this session an Always on a request for TOOL: the ledger and the hub's record of it.
+    pub(super) async fn record_always(&self, tool: Option<Value>, card: Option<i64>) {
+        let g = self.grants.record(&self.id, tool.as_ref(), card, now());
+        self.save_grant(&g).await;
+    }
+
+    /// Grant G as a record `always:<session>:<key>`, written as the hub.
+    pub(super) async fn save_grant(&self, g: &runstav::methods::agents::Grant) {
+        let Ok(data) = serde_json::to_value(g) else {
+            return;
+        };
+        let name = g.id.strip_prefix("always:").unwrap_or(&g.id).to_owned();
+        let meta = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "agents/grants");
+        annall::done(
+            self.writer
+                .db
+                .write(meta, move |tx| {
+                    norn::write::always::put(tx, &name, data).map(|_| ())
+                })
+                .await,
+            "session",
+        );
+    }
+
+    /// The Always grants of this session, revoked ones too.
+    pub fn grants(&self) -> Vec<runstav::methods::agents::Grant> {
+        self.grants.list()
+    }
+
+    /// Take grant ID back (`agents/grants/revoke`): the hub asks again for a matching request from now on.
+    pub async fn revoke_grant(&self, id: &str) -> Result<runstav::methods::agents::Revoked, Error> {
+        let live = life::process(&self.cell.life()).is_some();
+        let (g, out) = self
+            .grants
+            .revoke(id, live)
+            .map_err(|e| invalid("grant", &e))?;
+        self.save_grant(&g).await;
+        Ok(out)
+    }
+
+    /// A request the user answers: it waits in the snapshot, under CARD's id when the matrix asked through one.  When
+    /// TURN, the turn it came in, was cancelled or is over by now, nobody would answer it: it is answered cancelled.
+    pub(super) fn hold_permission(
+        self: &Arc<Self>,
+        req: &Value,
+        options: Vec<(String, String)>,
+        resp: hermod::Responder<RequestPermissionResponse>,
+        card: Option<i64>,
+        turn: u64,
+        pair: bool,
+    ) {
+        // an editor never gets a tool call's raw input (a Write carries the file)
+        let tool = req.get("toolCall").cloned().map(|mut t| {
+            if let Some(o) = t.as_object_mut() {
+                o.remove("rawInput");
+            }
+            t
+        });
+        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+        let public = Permission {
+            id: Some(match card {
+                Some(c) => RpcId::Int(c),
+                None => RpcId::Str(format!("r{request}")),
+            }),
+            title: tool
+                .as_ref()
+                .and_then(|t| t.get("title"))
+                .and_then(Value::as_str)
+                .map(|t| {
+                    if pair {
+                        format!("{PAIR_CARD} {t}")
+                    } else {
+                        t.to_string()
+                    }
+                }),
+            tool,
+            options: req
+                .get("options")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        };
+        let pending = Pending {
+            request,
+            card,
+            public,
+            options,
+            resp,
+            pair,
+        };
+        // the request is this process's doing: the row takes it only while it runs this process; held, it is in the
+        // snapshot under the same lock as the core's step
+        let (stepped, refused) = {
+            let mut l = self.locked();
+            l.policy = self.policy();
+            let stepped = l.proc_step(TurnEvent::PermissionAsked {
+                request,
+                turn,
+                card,
+            });
+            if stepped.fx.contains(&TurnEffect::Hold { request }) {
+                l.permissions.push(pending);
+                l.wait_begin();
+                (stepped, None)
+            } else {
+                (stepped, Some(pending))
+            }
+        };
+        if let Some(pending) = refused {
+            // nobody answers its card either: the step withdrew it
+            self.perform(stepped);
+            self.settle(pending, None);
+            return;
+        }
+        self.perform(stepped);
+        self.life_changed();
+        self.changed();
+    }
+
+    /// The user's answer to a request: OPTION (one the agent offered), or none to reject.  A request the matrix asked
+    /// through a card is answered through that card: it is settled, the matrix is checked again (a cell that has
+    /// become Never refuses whatever the answer), and every request waiting on it goes on.
+    pub async fn answer_permission(
+        self: &Arc<Self>,
+        request: &RequestId,
+        option: Option<&str>,
+    ) -> Result<bool, Error> {
+        // an Always the user gives is written down: the agent keeps the rule, the hub keeps the ledger
+        let always = {
+            let st = lock(&self.state);
+            // a pairing card's yes pairs the chat: no rule for the refused request itself
+            st.permissions
+                .iter()
+                .find(|p| p.is(request) && !p.pair)
+                .and_then(|p| {
+                    option
+                        .filter(|o| {
+                            p.options
+                                .iter()
+                                .any(|(id, k)| id == o && k == "allow_always")
+                        })
+                        .map(|_| (p.public.tool.clone(), p.card))
+                })
+        };
+        if let Some((tool, card)) = always {
+            self.record_always(tool, card).await;
+        }
+        let (card, allow) = {
+            let mut st = self.locked();
+            let at = st
+                .permissions
+                .iter()
+                .position(|p| p.is(request))
+                .ok_or_else(|| {
+                    invalid("request", "no such permission request (answered already?)")
+                })?;
+            let p = &st.permissions[at];
+            if let Some(o) = option
+                && !p.options.iter().any(|(id, _)| id == o)
+            {
+                return Err(invalid(
+                    "option",
+                    "not one of the options the agent offered",
+                ));
+            }
+            let allow = option.is_some_and(|o| {
+                p.options
+                    .iter()
+                    .any(|(id, k)| id == o && k.starts_with("allow"))
+            });
+            match p.card {
+                Some(c) => (c, allow),
+                None => {
+                    // no card to answer (the store made none): the answer goes as it is
+                    let request = p.request;
+                    let mut stepped = st.turn_step(TurnEvent::PermissionAnswered { request });
+                    drop(st);
+                    let mut pair = false;
+                    for p in std::mem::take(&mut stepped.answered) {
+                        // a pairing card: the request is refused whatever the answer; a yes pairs the chat
+                        pair |= p.pair && allow;
+                        let answer = p.option(allow, option);
+                        self.settle(p, answer);
+                    }
+                    self.perform(stepped);
+                    if pair {
+                        // after the lock: pairing reads the matrix
+                        let me = self.clone();
+                        crate::clock::spawn("session:pair-card", async move {
+                            me.pair_from_card().await
+                        });
+                    }
+                    self.changed();
+                    return Ok(true);
+                }
+            }
+        };
+        let (choice, at) = (if allow { "allow" } else { "deny" }, now());
+        let settled = self
+            .writer
+            .write(&crate::runner::user(), "cards/settle", move |tx| {
+                norn::write::cards::card_settle(tx, card, choice, at)
+            })
+            .await;
+        if let Err(e) = settled {
+            tracing::warn!(session = %self.id, card, "matrix card not settled: {e:?}");
+        }
+        self.release_card(card, option).await;
+        Ok(true)
+    }
+
+    /// Matrix card CARD was settled (here, or in the cockpit): each request waiting on it goes on as the matrix says
+    /// now ([`MatrixGate::recheck`]): the user's yes where it still holds, else refused.  CHOSEN is the option the
+    /// user picked here.
+    pub async fn release_card(self: &Arc<Self>, card: i64, chosen: Option<&str>) {
+        let waiting: Vec<Pending> = {
+            let mut st = self.locked();
+            let mine: Vec<u64> = st
+                .permissions
+                .iter()
+                .filter(|p| p.card == Some(card))
+                .map(|p| p.request)
+                .collect();
+            if mine.is_empty() {
+                return;
+            }
+            let mut taken = Vec::new();
+            for request in mine {
+                taken.extend(
+                    st.turn_step(TurnEvent::PermissionAnswered { request })
+                        .answered,
+                );
+            }
+            taken
+        };
+        self.gate.refresh_from(&self.settings);
+        let (g, at) = (self.gate.clone(), now());
+        let gate = self
+            .writer
+            .db
+            .read(move |c| Ok(g.recheck(c, card, at)))
+            .await
+            .unwrap_or_else(|e| Gate::Never(format!("the store did not answer: {e:?}")));
+        let allow = gate == Gate::Allow;
+        for p in waiting {
+            let answer = p.option(allow, chosen);
+            self.settle(p, answer);
+        }
+        self.changed();
+    }
+}
+
+/// What an agent is told when it waits on a job it started.
+pub const WAIT_REFUSED: &str =
+    "your job runs: end your turn, you are woken with its result (no waiting, polling or sleeping)";
+
+/// A shell command that waits or polls (`sleep`, `pgrep`, `watch`, `until`, `tail -f`), as an `execute` tool call.
+pub(super) fn is_wait_loop(tool: Option<&Value>) -> bool {
+    let Some(t) = tool else { return false };
+    if t.get("kind").and_then(Value::as_str) != Some("execute") {
+        return false;
+    }
+    let command = t
+        .pointer("/rawInput/command")
+        .or_else(|| t.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let words: Vec<&str> = command
+        .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .iter()
+        .any(|w| matches!(*w, "sleep" | "pgrep" | "watch" | "until"))
+        || words
+            .windows(2)
+            .any(|p| p[0] == "tail" && matches!(p[1], "-f" | "-F" | "--follow"))
+}
+
+/// What the `before-tool` hooks at the seam left to do ([`Session::seam_hooks`]).
+pub(super) enum SeamHooks {
+    /// Nothing subscribed: the seam as it was before hooks (`decide`).
+    Today,
+    /// The hooks ran and none denied, and the matrix asks: `decide` makes the card (or a grant allows).
+    Decide,
+    /// The answer is decided: the option, or none ("cancelled").
+    Answer(Option<String>),
+}
+
+/// The start of a pairing card's title (the tool call's title follows): a yes pairs the chat, the change itself is
+/// made again through the pair door.
+pub(super) const PAIR_CARD: &str =
+    "Pair this chat so it can make this change? It stays paired (Pair off in the panel ends it):";
+
+/// The reject option of OPTIONS (once preferred), else none (the answer is "cancelled").
+pub(super) fn pick_reject(options: &[(String, String)]) -> Option<String> {
+    options
+        .iter()
+        .find(|(_, k)| k == "reject_once")
+        .or_else(|| options.iter().find(|(_, k)| k.starts_with("reject")))
+        .map(|(id, _)| id.clone())
+}
+
+/// The option that allows once (else any allowing one); none when the agent offered no way to say yes.
+pub(super) fn pick_allow(options: &[(String, String)]) -> Option<String> {
+    options
+        .iter()
+        .find(|(_, k)| k == "allow_once")
+        .or_else(|| options.iter().find(|(_, k)| k.starts_with("allow")))
+        .map(|(id, _)| id.clone())
+}
+
+/// Whether COMMAND is one plain read: a single command from a short list (`ls`, `cat`, `head`, `tail`, `wc`, `rg`,
+/// `grep`), with no shell syntax that could chain, redirect or substitute (`; | & ` $ ( ) < >`, a backslash or a line
+/// break) and no option that runs something (`--exec…`; rg's `--pre…`, `--search-zip` and `-z`).  Anything else is an
+/// edit.  Git too, unless GIT_OK (the session's folder is one the user trusted, [`fylgja::trust`]) and it is one of
+/// `status`, `log`, `diff`, `show` or `blame` straight after `git` (no global option such as `-c` or `--exec-path`) and
+/// with no option that writes or runs something (`-c`, `--output…`, `--ext-diff`, `--textconv`): git runs what the
+/// repository's own config names (`core.fsmonitor` on `git status`, `diff.external`, textconv drivers, the pager).
+pub(super) fn is_plain_read(command: &str, git_ok: bool) -> bool {
+    const SHELL: &[char] = &[
+        ';', '|', '&', '`', '$', '(', ')', '<', '>', '\\', '\n', '\r',
+    ];
+    if command.contains(SHELL) {
+        return false;
+    }
+    let mut words = command.split_whitespace();
+    let Some(program) = words.next() else {
+        return false;
+    };
+    let args: Vec<&str> = words.collect();
+    // a cluster of short options (`-iz`) that holds C
+    let short = |a: &str, c: char| a.starts_with('-') && !a.starts_with("--") && a.contains(c);
+    if args.iter().any(|a| a.starts_with("--exec")) {
+        return false;
+    }
+    match program {
+        "ls" | "cat" | "head" | "tail" | "wc" | "grep" => true,
+        "rg" => !args
+            .iter()
+            .any(|a| a.starts_with("--pre") || a.starts_with("--search-zip") || short(a, 'z')),
+        "git" => {
+            git_ok
+                && args
+                    .first()
+                    .is_some_and(|s| matches!(*s, "status" | "log" | "diff" | "show" | "blame"))
+                && !args.iter().any(|a| {
+                    short(a, 'c')
+                        || a.starts_with("--output")
+                        || a.starts_with("--ext-diff")
+                        || a.starts_with("--textconv")
+                        || a.starts_with("--open-files-in-pager")
+                })
+        }
+        _ => false,
+    }
+}
+
+/// What a tool call is in the matrix's words, and the facts a card shows (the hub's own reading of it).
+pub(super) fn classify(
+    tool: Option<&Value>,
+    git_ok: bool,
+) -> (Action, runstav::methods::matrix::Facts) {
+    let kind = tool
+        .and_then(|t| t.get("kind"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let command = tool
+        .and_then(|t| t.pointer("/rawInput/command").or_else(|| t.get("title")))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let paths: Vec<&str> = tool
+        .and_then(|t| t.get("locations"))
+        .and_then(Value::as_array)
+        .map(|l| {
+            l.iter()
+                .filter_map(|p| p.get("path").and_then(Value::as_str))
+                .filter(|p| p.starts_with('/'))
+                .collect()
+        })
+        .unwrap_or_default();
+    let action = match kind {
+        "read" | "search" | "think" | "switch_mode" => Action::CodeRead,
+        "fetch" => Action::Network,
+        "execute" => {
+            let c = command.as_deref().unwrap_or("");
+            // every spelling of a push (`git -C . push`, a list of commands, one the gate can't read)
+            if crate::orch::push::parse(c) != crate::orch::push::Parsed::NotPush {
+                if c.contains("main") || c.contains("master") {
+                    Action::PushMain
+                } else {
+                    Action::PushCi
+                }
+            } else if c.contains("git commit") {
+                Action::Commit
+            } else if is_plain_read(c, git_ok) {
+                Action::CodeRead
+            } else {
+                Action::CodeEdit
+            }
+        }
+        _ => Action::CodeEdit,
+    };
+    let facts =
+        serde_json::from_value(json!({"command": command, "paths": paths})).unwrap_or_default();
+    (action, facts)
+}
+
+pub(super) fn reply(resp: hermod::Responder<RequestPermissionResponse>, option: Option<String>) {
+    let outcome = match option {
+        Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
+        None => json!({"outcome": {"outcome": "cancelled"}}),
+    };
+    if let Ok(r) = serde_json::from_value::<RequestPermissionResponse>(outcome) {
+        annall::done(resp.respond(r), "session");
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+
+    fn exec(command: &str) -> Value {
+        json!({"kind": "execute", "title": command, "rawInput": {"command": command}})
+    }
+
+    #[test]
+    fn waits_and_polls_are_wait_loops_other_commands_are_not() {
+        for c in [
+            "sleep 30; pgrep -f x",
+            "until test -f done; do :; done",
+            "tail -f build.log",
+            "watch -n1 ls",
+            "cargo test && sleep 5",
+        ] {
+            assert!(is_wait_loop(Some(&exec(c))), "{c}");
+        }
+        for c in [
+            "cargo test",
+            "git status",
+            "tail -n 5 build.log",
+            "echo sleepy",
+        ] {
+            assert!(!is_wait_loop(Some(&exec(c))), "{c}");
+        }
+        let read = json!({"kind": "read", "title": "sleep.txt"});
+        assert!(!is_wait_loop(Some(&read)) && !is_wait_loop(None));
+    }
+
+    #[test]
+    fn only_a_plain_read_command_is_a_read() {
+        for c in [
+            "ls -la src",
+            "cat README.md",
+            "head -n 20 a.rs",
+            "tail -n 5 build.log",
+            "wc -l a.rs",
+            "rg -n foo src",
+            "grep -rn foo src",
+        ] {
+            assert_eq!(classify(Some(&exec(c)), false).0, Action::CodeRead, "{c}");
+        }
+        // every way around the list stays an edit: chained, piped, substituted or redirected commands, rg's
+        // preprocessor and decompression, anything not on the list; git always (a repository's core.fsmonitor runs on
+        // `git status`, its diff.external on `git diff`)
+        for c in [
+            "git status",
+            "git log --oneline -5",
+            "git diff HEAD~1",
+            "git show abc123",
+            "git blame a.rs",
+            "ls; rm x",
+            "ls && rm x",
+            "cat a | sh",
+            "cat a > b",
+            "cat < a",
+            "ls $(rm x)",
+            "ls `rm x`",
+            "ls\nrm x",
+            "git -c core.pager=sh log",
+            "git log -c",
+            "git --exec-path=/tmp log",
+            "git diff --output=x",
+            "git diff --ext-diff",
+            "git log --textconv",
+            "git commit -m x",
+            "git push",
+            "git checkout .",
+            "rg --pre sh foo",
+            "rg --pre=sh foo",
+            "rg -z foo",
+            "rg -iz foo",
+            "rg --search-zip foo",
+            "find . -exec rm {} +",
+            "ls --exec x",
+            "rm x",
+            "/bin/ls",
+            "FOO=1 ls",
+            "",
+        ] {
+            assert_ne!(classify(Some(&exec(c)), false).0, Action::CodeRead, "{c:?}");
+        }
+    }
+
+    /// In a folder the user trusted a chat's git status, log, diff, show and blame are reads; every other git
+    /// command, a global option and an option that writes or runs something stay edits, and so does every git
+    /// command elsewhere.
+    #[test]
+    fn git_reads_count_only_in_a_trusted_folder() {
+        for c in [
+            "git status",
+            "git log --oneline -5",
+            "git diff HEAD~1",
+            "git show abc123",
+            "git blame a.rs",
+        ] {
+            assert_eq!(classify(Some(&exec(c)), true).0, Action::CodeRead, "{c}");
+            assert_ne!(classify(Some(&exec(c)), false).0, Action::CodeRead, "{c}");
+        }
+        for c in [
+            "git -c core.pager=sh log",
+            "git --exec-path=/tmp log",
+            "git -C /x status",
+            "git log -c",
+            "git log -ic",
+            "git diff --output=x",
+            "git diff --ext-diff",
+            "git log --textconv",
+            "git show --open-files-in-pager",
+            "git commit -m x",
+            "git checkout .",
+            "git status; rm x",
+            "git log | sh",
+            "git",
+        ] {
+            assert_ne!(classify(Some(&exec(c)), true).0, Action::CodeRead, "{c:?}");
+        }
+    }
+}

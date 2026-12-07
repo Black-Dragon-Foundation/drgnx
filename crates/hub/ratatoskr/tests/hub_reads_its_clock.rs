@@ -93,22 +93,42 @@ fn sites_of(text: &str, patterns: &[&str]) -> Vec<(usize, String)> {
     found
 }
 
-/// The crate's non-test sources, as (path under `src/`, text), in path order.
+/// The non-test sources of this crate, of `eykt` (where the clock, the watchdog and the snapshots live), of `dromi`
+/// (the sandbox, which spawns the helper's stdout pump) and of the crates split out of the hub that run its tasks
+/// (`skyggna`, the debugger; `leidangr`, the jobs and runners; `muninn`, the search index; `stjorn`, the control layer; `starf`, the work facts; `fylgja`, what goes with a session; `einherjar`, the sessions),
+/// as (path under the crate's `src/`, text), in path order.
 fn hub_sources() -> Vec<(String, String)> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    sources(&src, &mut files);
-    files
-        .into_iter()
-        .filter_map(|f| {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    for (prefix, src) in [
+        ("", manifest.join("src")),
+        ("eykt/", manifest.join("../eykt/src")),
+        ("dromi/", manifest.join("../dromi/src")),
+        ("skyggna/", manifest.join("../skyggna/src")),
+        ("leidangr/", manifest.join("../leidangr/src")),
+        ("muninn/", manifest.join("../muninn/src")),
+        ("stjorn/", manifest.join("../stjorn/src")),
+        ("starf/", manifest.join("../starf/src")),
+        ("fylgja/", manifest.join("../fylgja/src")),
+        ("einherjar/", manifest.join("../einherjar/src")),
+    ] {
+        let mut files = Vec::new();
+        sources(&src, &mut files);
+        out.extend(files.into_iter().filter_map(|f| {
             let rel = f
                 .strip_prefix(&src)
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
-            (!exempt(&rel)).then(|| (rel, ratatoskr::fsio::read_to_string(&f).unwrap()))
-        })
-        .collect()
+            (!exempt(&rel)).then(|| {
+                (
+                    format!("{prefix}{rel}"),
+                    eitri::fs::read_to_string(&f).unwrap(),
+                )
+            })
+        }));
+    }
+    out
 }
 
 #[test]
@@ -135,14 +155,14 @@ const RAW_SPAWN: &[&str] = &["tokio::spawn(", "tokio::task::spawn(", "spawn_untr
 /// the sequencer a write from a task without an origin is counted as unnamed, and a gated test fails on it.
 const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     // never write to a client
-    ("budget.rs", 1, "saves the budgets"),
+    ("stjorn/budget.rs", 1, "saves the budgets"),
     (
         "exec/hostgrants.rs",
         1,
         "drains the proxy's asks of a job no session started",
     ),
     (
-        "exec/net.rs",
+        "leidangr/exec/net.rs",
         3,
         "the relay sidecar's channel, its log and its reports",
     ),
@@ -151,7 +171,7 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
         2,
         "the gateway's listeners: their events reach clients through gateway::run_events",
     ),
-    ("sandbox.rs", 1, "the sandbox binary's stdout"),
+    ("dromi/lib.rs", 1, "the sandbox binary's stdout"),
     (
         "sequencer.rs",
         1,
@@ -163,13 +183,23 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
         "the accept loop: a connection's writes are serving steps (its spawn is stall.rs's)",
     ),
     (
-        "stall.rs",
+        "eykt/stall.rs",
         3,
         "the watchdog's heartbeat, and stall::spawn: the connections and a session's run and turns, named for it",
     ),
-    ("agents/mod.rs", 1, "the hub's shutdown"),
+    ("einherjar/lib.rs", 1, "the hub's shutdown"),
     (
-        "work/trace/shell.rs",
+        "muninn/search/engine.rs",
+        1,
+        "a local engine's owner: it answers its callers through their channels, never a client",
+    ),
+    (
+        "muninn/search/engine_hold.rs",
+        1,
+        "a device's one free-memory read: its answer goes to the readers' watch, never a client",
+    ),
+    (
+        "starf/work/trace/shell.rs",
         1,
         "a session's trace socket: the accept loop; what a step opened goes out from its blocking thread",
     ),
@@ -222,7 +252,7 @@ const RAW_BLOCKINGS: &[(&str, usize, &str)] = &[
         "the stores' stop at the hub's end, bounded by real time",
     ),
     (
-        "work/trace/shell.rs",
+        "starf/work/trace/shell.rs",
         1,
         "a trace socket's offer, answered on its own thread: no task awaits it",
     ),

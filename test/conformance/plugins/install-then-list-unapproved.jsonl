@@ -1,6 +1,6 @@
 {"scenario": "plugins/install-then-list-unapproved", "requires": ["v1"], "doc": "[B] ratatoskr plugins install copies a folder into the data folder and tells a running hub: plugins/list shows the plugin unapproved with the hash the install printed, and one `plugin` card waits for the user. A name already installed is refused without --replace."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "write_file", "path": "$ROOT/src/plugin.json", "json": {"name": "alpha", "version": "1.0.0", "hosts": ["api.example.com"]}}
 {"do": "write_file", "path": "$ROOT/src/plugin.wasm", "text": "wasm-one"}
 {"do": "start", "hub": "h"}

@@ -21,7 +21,7 @@ use std::os::fd::{FromRawFd, RawFd};
 use std::path::Path;
 use std::sync::Arc;
 
-use gleipnir::net::host::Target;
+use gleipnir::net::host::AllowEntry;
 use gleipnir::net::proxy::{self, Listener, ProxyEvent, SystemResolver};
 
 /// The hub's allow-list for the job, in its attempt folder.
@@ -83,7 +83,7 @@ pub fn take(fd: RawFd, v6: Option<RawFd>, port: u16, dir: &Path) -> villa::Resul
         .transpose()
         .map_err(villa::Error::refused)?;
     let f = dir.join(ALLOW);
-    let text = crate::fsio::read_to_string(&f)
+    let text = eitri::read_string(std::path::Path::new(&f), eitri::SMALL_FILE)
         .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())).with_source(e))?;
     let mut p = serve(l, crate::net::allow_list(&text)?)?;
     p._v6 = v6;
@@ -107,7 +107,7 @@ fn adopt(fd: RawFd, addr: IpAddr, port: u16) -> Result<TcpListener, String> {
 }
 
 /// Serves the proxy for ALLOW on L, on a thread of its own; refusals are said on stderr (job-exec's log).
-pub fn serve(l: TcpListener, allow: Vec<Target>) -> villa::Result<Proxy> {
+pub fn serve(l: TcpListener, allow: Vec<AllowEntry>) -> villa::Result<Proxy> {
     l.set_nonblocking(true)?;
     let runtime = saman::Executor::tuned(1, |b| {
         b.thread_name("job-proxy");
@@ -123,7 +123,7 @@ pub fn serve(l: TcpListener, allow: Vec<Target>) -> villa::Result<Proxy> {
         h.listen(Listener::Tcp(l), 0);
         saman::spawn("job-proxy-events", async move {
             while let Some(e) = rx.recv().await {
-                crate::eline!("sleipnir job-exec: the proxy refused {e:?}");
+                annall::eline!("sleipnir job-exec: the proxy refused {e:?}");
             }
         })
         .detach("it ends with the proxy's event channel");
@@ -195,7 +195,11 @@ mod tests {
     #[test]
     fn job_exec_takes_only_its_loopback_socket() {
         let d = tempfile::tempdir().unwrap();
-        crate::fsio::write(d.path().join(ALLOW), "example.com:443\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.path().join(ALLOW)),
+            "example.com:443\n".as_bytes(),
+        )
+        .unwrap();
         let (fd, v6, port) = inherited(bind().unwrap());
         let p = take(fd, v6, port, d.path()).unwrap();
         assert!(cloexec(fd));
@@ -236,11 +240,15 @@ mod tests {
             Err(e) => Some(e.kind() == io::ErrorKind::AddrInUse),
         };
         let d = tempfile::tempdir().unwrap();
-        crate::fsio::write(d.path().join(ALLOW), "example.com:443\n").unwrap();
+        eitri::replace_file(
+            std::path::Path::new(&d.path().join(ALLOW)),
+            "example.com:443\n".as_bytes(),
+        )
+        .unwrap();
         let b = bind().unwrap();
         let port = b.port;
         if taken(port).is_none() {
-            crate::eline!("no IPv6 loopback here: nothing on ::1 to hold");
+            annall::eline!("no IPv6 loopback here: nothing on ::1 to hold");
         }
         assert_ne!(taken(port), Some(false), "[::1]:{port} let go after bind");
         // SAFETY: the child only pauses (async-signal-safe) until it is killed
@@ -274,7 +282,7 @@ mod tests {
         // a port taken on ::1 and free on 127.0.0.1
         let (_other, busy) = loop {
             let Ok(o) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) else {
-                crate::eline!("no IPv6 loopback here: no port to skip");
+                annall::eline!("no IPv6 loopback here: no port to skip");
                 return;
             };
             let port = o.local_addr().unwrap().port();

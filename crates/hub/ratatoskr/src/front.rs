@@ -28,7 +28,7 @@ use runstav::methods::mcp::AttachAnswer;
 use runstav::proof::Cap;
 use runstav::registry;
 use runstav::registry::{Class, Method};
-use runstav::wire::{Answer, Error, ErrorAnswer, ErrorCode, Event, Id};
+use runstav::wire::{Answer, Error, ErrorAnswer, ErrorCode, Id};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,6 +37,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::Notify;
 use urdr::graph::OpenOutcome;
+
+mod hosts;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.
@@ -73,11 +75,13 @@ pub struct Front {
     pub tool_hub: Arc<ToolHub>,
     /// The coordination tools (`norn::tools::tools`).
     pub tool_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]>,
+    /// The repositories whose refs the merge queue's watcher follows ([`stjorn::refs`]).
+    pub ref_watches: stjorn::refs::RefWatches,
     /// The tools on the sessions' sockets and for outside bridges ([`crate::sessions`]).
     pub mcp: Sessions,
     /// The gateway ([`crate::gateway`]).
     pub gate: Gate,
-    /// What the hub read of `settings.el` and the shipped defaults ([`crate::settings`]).
+    /// What the hub read of the settings files and the shipped defaults ([`crate::settings`]).
     pub settings: Arc<crate::settings::Settings>,
     /// The subscribers: the editors the agents' settings tools ask ([`crate::settings::agents`]).
     pub editors: Arc<crate::settings::agents::Editors>,
@@ -107,23 +111,32 @@ pub struct Front {
     pub shell_env: crate::shell_env::ShellEnv,
     /// The agent core's state ([`crate::agent_core`]): sessions, jobs, plan runs, the matrix, …
     pub core: crate::agent_core::Core,
+    /// The change bus and the connections' subscriptions to it ([`crate::bus`]).
+    pub bus: crate::bus::Hub,
     /// What every browser session's web proxy treats as the host itself: the host's addresses and the hub's own
     /// loopback ports ([`crate::browser::nevers`]), kept live once the hub starts its watches.
     pub browser_nevers: crate::browser::nevers::Nevers,
     refusals: Mutex<Refusals>,
     /// work.db's `meta.schema` at the last look (0: none).
     schema: AtomicU32,
-    /// work.db's schema while it is newer than this hub's, else 0.
-    read_only: AtomicU32,
-    /// From work.db's `migrate-7` report: when the move from schema 6 committed, and the copies that still hold what
-    /// its deny-list kept out.
-    migration: Mutex<(Option<f64>, Vec<String>)>,
+    /// work.db's `kv.instance` and `kv.reset` at the last look (`status.store`).
+    store_marks: Mutex<(Option<String>, Option<String>)>,
     stop: Notify,
     /// The stop asked for is a restart.
     restart: AtomicBool,
     next_conn: AtomicU64,
     /// Every connection served now, on any socket: what [`Front::end_connections`] closes.
     conns: Mutex<HashMap<u64, Arc<Outbox>>>,
+}
+
+/// The records views' port: a synced file's paragraph comments find their paragraphs again.
+fn reanchor<'a>(
+    db: &'a norn::store::CoordDb,
+    path: &'a std::path::Path,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<usize, norn::store::CoordError>> + Send + 'a>,
+> {
+    Box::pin(crate::work::comments::reanchor(db, path))
 }
 
 impl Front {
@@ -135,30 +148,42 @@ impl Front {
         work_db: WorkDb,
         coord_db: norn::store::CoordDb,
     ) -> Front {
-        Front::with_graph(cap, socket, work_db, coord_db, None)
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        Front::with_graph(cap, socket, work_db, coord_db, None, bus)
     }
 
     /// [`Front::new`] with the graph store GRAPH the coordination tools read and write through (the hub's, on the
-    /// graph writer that made or migrated work.db).
+    /// graph writer that made or migrated work.db), and the hub's change BUS (the store owners publish on it; work.db's
+    /// writer was given it before the front exists).
     pub fn with_graph(
         cap: Cap,
         socket: PathBuf,
         work_db: WorkDb,
         coord_db: norn::store::CoordDb,
         graph: Option<norn::tools::GraphStore>,
+        bus: straumr::Bus,
     ) -> Front {
         let signals = Arc::new(Signals::default());
         let settings = Arc::new(crate::settings::Settings::new());
+        // the levels are keyed by the id norn's table mints: the settings ask its door which project a folder is in
+        settings.bind_projects(norn::project::Door::new(coord_db.clone()));
         let editors = Arc::new(crate::settings::agents::Editors::default());
         let hub = Arc::new(ToolHub {
             signals: signals.clone(),
             editors: editors.clone(),
             settings: settings.clone(),
             front: std::sync::OnceLock::new(),
+            cell: Arc::default(),
         });
         let tool_hub = hub.clone();
         let uid = rustix::process::geteuid().as_raw();
-        let coord = norn::tools::Coord::new(coord_db.clone(), hub);
+        // the tools ask the hub's settings, by the task's project folder, whether only the user closes tasks
+        let for_tasks = settings.clone();
+        let coord = norn::tools::Coord::new(coord_db.clone(), hub).with_closes(
+            norn::tracker::CloseRule::from_settings(move |folder| {
+                for_tasks.only_user_closes_for(folder)
+            }),
+        );
         let tools = Arc::new(match graph {
             Some(g) => coord.with_graph(g),
             None => coord,
@@ -167,28 +192,50 @@ impl Front {
         let budgets = crate::budget::Budgets::default();
         gate.attach_budgets(budgets.clone());
         let tool_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> = norn::tools::tools().into();
-        // a bound outside agent's: every tool and the plan and record tools (MP-3)
-        let mut outside = norn::tools::tools();
-        outside.extend(norn::tools::records::outside_tools());
-        let outside_list: Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> = outside.into();
+        // a bound outside agent's, one list per bridge tier (`mcp-bridge --tier`): `core`, `process`, `full`, and `full`
+        // with the debugger's tools (where its project has something to debug)
+        let outside_lists = [
+            (norn::tools::ToolTier::Core, false),
+            (norn::tools::ToolTier::Process, false),
+            (norn::tools::ToolTier::Full, false),
+            (norn::tools::ToolTier::Full, true),
+        ]
+        .map(
+            |(t, debug)| -> Arc<[Box<dyn mimir::Tool<norn::tools::Ctx>>]> {
+                norn::tools::outside_tools_at(t, debug).into()
+            },
+        );
+        // the one change bus: the store owners publish on it, the connections subscribe to it
+        settings.publish_to(bus.clone());
+        // what may change an answer is followed on it (`Signals::follow_answers`)
+        if signals.bus.set(bus.clone()).is_err() {
+            tracing::warn!("the signals follow a bus already");
+        }
+        let bus = crate::bus::Hub::over(bus);
         let matrix = crate::matrix_gate::MatrixGate::default();
+        matrix.publish_to(bus.bus(), urdr::new_instance());
         matrix.announce_to(editors.clone());
         // one presence model: the door's writes show in it beside the sessions' own tool calls
         let presence = Arc::<crate::work::presence::Live>::default();
+        // its file keys name the project norn's table says a checkout is in
+        presence.bind_projects(norn::project::Door::new(coord_db.clone()));
         let pair = crate::pair::door::Door::new(editors.clone(), presence.clone());
         let follows = crate::editor::follow::Follows::new(editors.clone());
+        let records = crate::records::Mirrors::default();
+        records.set_reanchor(Arc::new(reanchor));
+        records.bind_settings(settings.clone());
         Front {
             cap,
             pid: std::process::id(),
             uid,
             socket,
-            started: crate::log::rfc3339(now()),
+            started: stund::rfc3339(now()),
             work_db,
             writer: Writer {
                 db: coord_db,
                 signals,
             },
-            mcp: Sessions::new(uid, tools.clone(), tool_list.clone(), outside_list),
+            mcp: Sessions::new(uid, tools.clone(), tool_list.clone(), outside_lists),
             gate,
             settings,
             editors,
@@ -208,16 +255,31 @@ impl Front {
                 budgets,
                 matrix,
                 presence,
+                records,
+                // the job store publishes on the hub's bus
+                exec: crate::exec::Runner::with_bus(bus.bus().clone()),
+                plugins: {
+                    let plugins = crate::plugins::Plugins::default();
+                    plugins.publish_to(bus.bus(), urdr::new_instance());
+                    plugins
+                },
+                machines: {
+                    let machines = crate::work::machines::Machines::default();
+                    machines.publish_to(bus.bus(), urdr::new_instance());
+                    machines
+                },
+                history: Arc::new(crate::history::wire::Hubs::with_bus(bus.bus().clone())),
                 ..Default::default()
             },
+            bus,
             browser_nevers: crate::browser::nevers::Nevers::default(),
             tools,
             tool_hub,
             tool_list,
+            ref_watches: stjorn::refs::RefWatches::default(),
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
-            read_only: AtomicU32::new(0),
-            migration: Mutex::new((None, Vec::new())),
+            store_marks: Mutex::new((None, None)),
             stop: Notify::new(),
             restart: AtomicBool::new(false),
             next_conn: AtomicU64::new(1),
@@ -227,6 +289,23 @@ impl Front {
 
     pub fn next_conn(&self) -> u64 {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The door to the project table (norn's): which project a folder is in. Everything that keys by project asks here.
+    pub fn door(&self) -> norn::project::Door {
+        norn::project::Door::new(self.writer.db.clone())
+    }
+
+    /// The names a project's settings are under for the folder AT: its minted id and its folder's name. A git that
+    /// cannot answer, or a folder that matches two projects, is an error: the global settings are never used in the
+    /// project's place.
+    pub async fn project_names(&self, at: &std::path::Path) -> villa::Result<Vec<String>> {
+        let who = self.door().identify(at).await?;
+        let slug = who
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        Ok(std::iter::once(who.id).chain(slug).collect())
     }
 
     /// Connection CONN is served, its lines going out through OUT (until [`Front::gone`]).
@@ -255,52 +334,22 @@ impl Front {
         self.mcp.end_outside();
     }
 
-    /// work.db's schema is SCHEMA now (0: no file): read-only while it is newer than this hub's.  Logged when that
-    /// changes.
+    /// work.db's schema is SCHEMA now (0: no file), as `status.schema` says it.  A file of another schema than this hub's
+    /// is deleted and made again at the next start.
     pub fn set_schema(&self, schema: u32) {
-        self.schema.store(schema, Ordering::Relaxed);
-        let ro = if schema > registry::SCHEMA { schema } else { 0 };
-        let was = self.read_only.swap(ro, Ordering::Relaxed);
-        if was != ro {
-            if ro > 0 {
-                tracing::warn!(
-                    schema,
-                    "work.db is schema {schema}, newer than this hub's {}: read-only (methods that write are refused)",
-                    registry::SCHEMA
-                );
-            } else {
-                tracing::info!(
-                    schema,
-                    "work.db is of this hub's schema again: writes allowed"
-                );
-            }
+        let was = self.schema.swap(schema, Ordering::Relaxed);
+        if was != schema && schema != 0 && schema != registry::SCHEMA {
+            tracing::warn!(
+                schema,
+                "work.db is schema {schema}, not this hub's {}: it is deleted and made again at the next start",
+                registry::SCHEMA
+            );
         }
     }
 
-    /// work.db's `migrate-7` report REPORT (its JSON text; none for a file made at schema 7): `status.store`'s
-    /// `migrated_at` and `denied_in`.
-    pub fn note_migration(&self, report: Option<&str>) {
-        let v: Value = report
-            .and_then(|r| serde_json::from_str(r).ok())
-            .unwrap_or(Value::Null);
-        let at = v["at"].as_f64().filter(|a| *a > 0.0);
-        let copies: Vec<String> = v["denied_in"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        *saman::lock(&self.migration) = (at, copies);
-    }
-
-    pub fn read_only(&self) -> Option<u32> {
-        match self.read_only.load(Ordering::Relaxed) {
-            0 => None,
-            n => Some(n),
-        }
+    /// work.db's `kv.instance` and `kv.rebuilt` (none: the file has none yet): `status.store`'s `instance` and `rebuilt`.
+    pub fn note_store_marks(&self, instance: Option<String>, rebuilt: Option<String>) {
+        *saman::lock(&self.store_marks) = (instance, rebuilt);
     }
 
     /// Wait until `shutdown` or `restart` (or restart-when-idle) asks the hub to stop: how it should end.
@@ -323,12 +372,10 @@ impl Front {
     pub fn gone(&self, conn: u64) {
         lock_conns(&self.conns).remove(&conn);
         self.editors.gone(conn);
+        self.bus.gone(conn);
         self.pair.editor_gone(conn);
         self.follows.gone(conn);
         self.core.presence.gone(conn);
-        self.core.map.gone(conn);
-        self.core.trails.gone(conn);
-        self.core.views.gone(conn);
         self.core.buffers.gone(conn);
         self.core.terms.gone(conn);
         self.extensions.gone(conn);
@@ -338,10 +385,6 @@ impl Front {
     /// EVENT with DATA to every subscribed connection: queued for each before any is written (a queue never waits),
     /// so a newer event never reaches one subscriber before an older one.
     pub fn broadcast(&self, event: &str, data: Value) {
-        // a revert or a fork changed which steps are undone: the agent panels' rows mark them
-        if event == "history/applied" {
-            self.core.views.panels.history_applied();
-        }
         self.editors.broadcast(event, data);
     }
 
@@ -371,7 +414,6 @@ impl Front {
             records: Some(u64::from(registry::RECORDS)),
             drgnx_version: Some(COMMIT.into()),
             schema: Some(u64::from(schema)),
-            read_only: self.read_only().map(u64::from),
             store: Some(self.store_status(schema)),
             mcp: Some(self.mcp.status()),
             runtime: Some(Runtime {
@@ -384,15 +426,18 @@ impl Front {
             gateway_port: None,
             registrations: None,
             settings: Some(self.settings.current().status()),
+            busy: self.core.agents.busy_ids(),
             recording: crate::recording::status(),
             watch: Some(self.search.watch_status()),
         }
     }
 
-    /// `settings.el` read again when its stamp changed (at start, and when a session starts); the problems the last
+    /// The settings files read again when a stamp changed (at start, and when a session starts); the problems the last
     /// read did not have go to the subscribers as notices.
     pub async fn refresh_settings(&self) {
-        let before = self.settings.current();
+        for n in self.settings.expire(eykt::clock::now()) {
+            self.broadcast("notice", n);
+        }
         for n in self.settings.refresh().await {
             self.broadcast("notice", n);
         }
@@ -400,10 +445,8 @@ impl Front {
         if self.settings.is_open() {
             self.apply_settings();
         }
-        // the matrix or the deny list may have changed: the browser sessions' web proxies read them again at once
-        if self.settings.current().loaded != before.loaded {
-            self.writer.signals.answers_changed();
-        }
+        // the matrix or the deny list may have changed: that is a change of `settings` on the bus (the settings publish
+        // it when what is in effect moved), which the browser sessions' web proxies follow and read again at once
     }
 
     /// The variables that hold a provider's key, for the providers in effect: `env/set`, a user's job and
@@ -419,7 +462,7 @@ impl Front {
         .collect()
     }
 
-    /// The provider table in effect (`settings.el` and the global overrides) is the gateway's.
+    /// The provider table in effect (the settings files and the global overrides) is the gateway's.
     pub fn apply_settings(&self) {
         if let Err(e) = self.gate.apply(&self.settings.current().loaded.providers) {
             tracing::warn!("the settings' provider table does not apply: {}", e.message);
@@ -442,36 +485,155 @@ impl Front {
             })
             .collect();
         let project = p.project.map(|p| p.into_inner());
-        let applied = self
+        for n in self.settings.expire(eykt::clock::now()) {
+            self.broadcast("notice", n);
+        }
+        // a trust key's override is held for the user, never applied by this call
+        let out = self
             .settings
-            .set_overrides(project.as_deref(), list)
+            .ask_overrides(project.as_deref(), list)
             .await?;
+        self.settings_moved();
+        Ok(runstav::methods::config::SettingsApplied {
+            applied: out.applied,
+            pending: out
+                .pending
+                .into_iter()
+                .map(|p| runstav::methods::config::SettingPending {
+                    id: p.id,
+                    key: p.key,
+                    old: p.old.map(runstav::methods::config::SettingValue),
+                    old_from: p.old_from,
+                    new: runstav::methods::config::SettingValue(p.new),
+                    origin: p.origin,
+                    project: p.project,
+                })
+                .collect(),
+        })
+    }
+
+    /// `settings/get`: a setting's value in effect, its source, and every level that sets it.
+    pub(crate) async fn settings_get(
+        &self,
+        p: runstav::methods::settings::GetParams,
+    ) -> Result<runstav::methods::settings::Got, Error> {
+        let settings = self.settings.clone();
+        let key = p.key.into_inner();
+        let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
+        let k = key.clone();
+        let e = crate::clock::blocking(move || settings.explain(&k, folder.as_deref()))
+            .await
+            .map_err(settings_internal)?
+            .map_err(settings_refused)?;
+        Ok(runstav::methods::settings::Got {
+            key,
+            value: e.value,
+            from: e.from,
+            layers: e
+                .layers
+                .into_iter()
+                .map(|l| runstav::methods::settings::Layer {
+                    level: l.level.to_owned(),
+                    value: l.value,
+                    file: l.file.map(|f| f.display().to_string()),
+                })
+                .collect(),
+        })
+    }
+
+    /// `config/style`: the writing style in effect for the project: the setting `ai.writing-style`, resolved to its name
+    /// and text (none when it is empty).
+    pub(crate) async fn config_style(
+        &self,
+        p: runstav::methods::config::StyleParams,
+    ) -> Result<runstav::methods::config::StyleAnswer, Error> {
+        let settings = self.settings.clone();
+        let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
+        let name =
+            crate::clock::blocking(move || settings.explain("ai.writing-style", folder.as_deref()))
+                .await
+                .map_err(settings_internal)?
+                .map_err(settings_refused)?
+                .value
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+        let style = crate::clock::blocking(move || hattr::styles::of_setting(&name))
+            .await
+            .map_err(settings_internal)?
+            .map_err(settings_refused)?;
+        Ok(runstav::methods::config::StyleAnswer {
+            name: style.as_ref().map(|s| s.name.clone()),
+            text: style.map(|s| s.text),
+        })
+    }
+
+    /// `settings/set`: a value into one level's file, then the hub reads its files again.
+    pub(crate) async fn settings_set(
+        &self,
+        p: runstav::methods::settings::SetParams,
+    ) -> Result<runstav::methods::settings::SetDone, Error> {
+        let settings = self.settings.clone();
+        let key = p.key.into_inner();
+        let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
+        let (k, v, level) = (key.clone(), p.value.0, p.level.clone());
+        let file =
+            crate::clock::blocking(move || settings.set_level(&k, v, &level, folder.as_deref()))
+                .await
+                .map_err(settings_internal)?
+                .map_err(settings_refused)?;
+        self.refresh_settings().await;
+        Ok(runstav::methods::settings::SetDone {
+            key,
+            level: p.level,
+            file: file.display().to_string(),
+        })
+    }
+
+    /// `config/settings-confirm`: the user's answer to a held override.
+    pub(crate) async fn config_settings_confirm(
+        &self,
+        p: runstav::methods::config::SettingsConfirmParams,
+    ) -> Result<runstav::methods::config::SettingsConfirmed, Error> {
+        let done = self.settings.confirm(p.id.as_str(), p.allow).await?;
+        for n in done.notices {
+            self.broadcast("notice", n);
+        }
+        if done.applied {
+            self.settings_moved();
+        }
+        Ok(runstav::methods::config::SettingsConfirmed {
+            applied: done.applied,
+        })
+    }
+
+    /// What follows a change of the overrides: the gateway's table, the plugin list, the answers.
+    fn settings_moved(&self) {
         self.apply_settings();
         // the plugin list is a setting: a running session's snapshot says when the set it started with has moved
         self.mcp.plugins_refresh();
-        self.writer.signals.answers_changed();
-        Ok(runstav::methods::config::SettingsApplied { applied })
+        // an override of a project may move what is in effect for it with the values for no project as they were: one
+        // change of `settings`, which the browser sessions' web proxies follow
+        self.settings.moved();
     }
 
-    /// `status.store`: with the hub's graph writer, its opening rule's last answer (a failed migration's reason in
-    /// `failed`) and the WAL's size; without one (the tests' fronts), from the schema at the last tick.
+    /// `status.store`: with the hub's graph writer, its opening rule's last answer (why the file could not be made, in
+    /// `failed`) and the WAL's size. Whether it is ready is the writer's own answer, never the schema read at the tick.
     fn store_status(&self, schema: u32) -> StoreStatus {
-        let (migrated_at, denied_in) = saman::lock(&self.migration).clone();
+        let (instance, rebuilt) = saman::lock(&self.store_marks).clone();
         let mut st = StoreStatus {
             schema: u64::from(schema),
-            writer: match schema {
-                s if s == norn::store::SCHEMA => WriterState::Ready,
-                s if s > norn::store::SCHEMA => WriterState::ReadOnly,
-                _ => WriterState::NotReady,
-            },
+            writer: WriterState::NotReady,
             writes: self.writer.signals.writes(),
-            migrated_at,
+            instance,
+            rebuilt,
+            not_ready: None,
+            stores: crate::doctor::store_outcomes(),
             failed: None,
             wal_bytes: None,
             last_backup: None,
             backup_ok: None,
             history_backup: crate::backup_timer::last_history().map(|(_, ok)| ok),
-            denied_in,
             batches: None,
             replays: None,
             readers: None,
@@ -479,7 +641,7 @@ impl Front {
         if let Some(g) = self.tools.graph() {
             st.readers = Some(g.pool.in_use() as u64);
             if let Some((at, ok)) = crate::backup_timer::last().attempt {
-                st.last_backup = Some(crate::log::rfc3339(at));
+                st.last_backup = Some(stund::rfc3339(at));
                 st.backup_ok = Some(ok);
             }
         }
@@ -490,11 +652,12 @@ impl Front {
             let open = ws.last_open;
             st.writer = match &open {
                 Some(OpenOutcome::Ready { .. }) => WriterState::Ready,
-                Some(OpenOutcome::ReadOnly { .. }) => WriterState::ReadOnly,
                 _ => WriterState::NotReady,
             };
-            if let Some(OpenOutcome::Failed(why)) = open {
-                st.failed = Some(why);
+            match open {
+                Some(OpenOutcome::Failed(why)) => st.failed = Some(why),
+                Some(OpenOutcome::NotReady(why)) => st.not_ready = Some(why),
+                _ => {}
             }
             let mut wal = w.path().as_os_str().to_owned();
             wal.push("-wal");
@@ -505,14 +668,14 @@ impl Front {
 
     /// Count and log a refusal on connection CONN of CLASS.
     fn refused(&self, conn: u64, class: Class, method: Option<&str>, error: &Error) {
-        saman::lock(&self.refusals).note(crate::log::rfc3339(now()), conn, class, method, error);
+        saman::lock(&self.refusals).note(stund::rfc3339(now()), conn, class, method, error);
     }
 
     /// One line of the connection S, whose answers go to OUT: the dispatcher's checks, then the handler (a failure
     /// is `internal`; a refusal of its own, such as a wrong proof, is counted like the dispatcher's).  A
     /// notification is dispatched and never answered.
     pub async fn line(&self, s: &mut Session, out: &Arc<Outbox>, text: &str) {
-        let call = match dispatch::prelude(s.class, s.proto, self.read_only(), text) {
+        let call = match dispatch::prelude(s.class, s.proto, text) {
             Ok(c) => c,
             Err(ErrorAnswerOrDrop::Drop(why)) => {
                 tracing::info!(conn = s.conn, "dropped {why}");
@@ -567,6 +730,13 @@ impl Front {
                 settings_notices = self.settings.current().notices();
                 Ok(json!(true))
             }
+            // the change bus: the connection's cursors, its pump of changes and resyncs, the stores' heads
+            Params::BusSubscribe(p) => Ok(json!(self.bus.subscribe(s.conn, out, p.cursors))),
+            Params::BusUnsubscribe(_) => {
+                self.bus.unsubscribe(s.conn);
+                Ok(json!(true))
+            }
+            Params::BusHeads(_) => Ok(json!(self.bus.heads())),
             Params::Shutdown(_) => {
                 stop = !self.ignore_shutdown.load(Ordering::Relaxed);
                 Ok(json!(true))
@@ -595,20 +765,26 @@ impl Front {
             // a session starts on the settings as the file says now
             Params::McpSession(p) => {
                 let t = crate::clock::real_now();
-                self.refresh_settings().await;
-                if t.elapsed() > sessions::SLOW_OPEN {
-                    let ms = t.elapsed().as_millis() as u64;
-                    tracing::warn!(ms, "mcp/session: the settings took {ms} ms to refresh");
-                }
-                self.mcp.open(p).await.map(|a| json!(a))
+                arm!({
+                    self.refresh_settings().await;
+                    if t.elapsed() > sessions::SLOW_OPEN {
+                        let ms = t.elapsed().as_millis() as u64;
+                        tracing::warn!(ms, "mcp/session: the settings took {ms} ms to refresh");
+                    }
+                    self.mcp.open(p).await.map(|a| json!(a))
+                })
             }
-            Params::McpSessionClose(p) => self.mcp.close(p.sid.as_str()).await.map(|b| json!(b)),
+            Params::McpSessionClose(p) => {
+                arm!(self.mcp.close(p.sid.as_str()).await.map(|b| json!(b)))
+            }
             // the answer goes out first; the connection loop then hands the connection to MCP
             // with the role the user bound for its kind in its folder's project (none: unbound)
             Params::McpAttach(p) => match sessions::outside(s, p.kind.as_str()) {
                 Ok(who) => {
                     // `outside` refused a connection with no peer pid
-                    let a = crate::outside::attach(self, who, s.peer_pid.unwrap_or(0)).await;
+                    let a = crate::outside::attach(self, who, s.peer_pid.unwrap_or(0))
+                        .await
+                        .at(p.tier);
                     let identity = a.who.id().unwrap_or_default().to_owned();
                     s.attach = Some(a);
                     Ok(json!(AttachAnswer { identity }))
@@ -616,15 +792,21 @@ impl Front {
                 Err(e) => Err(e),
             },
             // the gateway's
-            Params::Spend(p) => self.gate.spend(&caller, p).await.map(|r| json!(r)),
+            Params::Spend(p) => arm!(self.gate.spend(&caller, p).await.map(|r| json!(r))),
             Params::GatewayRegister(p) => {
                 let before = self.gate.keys_held();
-                let r = self.gate.register(p, s.peer_pid, &self.mcp).await;
+                let peer = s.peer_pid;
+                let r = arm!(
+                    self.gate
+                        .register(p, peer, &self.mcp)
+                        .await
+                        .map(|r| json!(r))
+                );
                 self.keys_changed(&before);
-                r.map(|r| json!(r))
+                r
             }
             Params::GatewayUnregister(p) => {
-                self.gate.unregister(&p.token.0).await.map(|b| json!(b))
+                arm!(self.gate.unregister(&p.token.0).await.map(|b| json!(b)))
             }
             Params::GatewayKeys(p) => self.gate.protects_keys().map(|()| {
                 let before = self.gate.keys_held();
@@ -639,15 +821,22 @@ impl Front {
                 Ok(json!(had))
             }
             Params::GatewayEditorToken(_) => {
-                self.gate.editor_token(s.peer_pid).await.map(|r| json!(r))
+                let peer = s.peer_pid;
+                arm!(self.gate.editor_token(peer).await.map(|r| json!(r)))
             }
             Params::GatewayKeysHeld(_) => Ok(json!(self.gate.keys_held())),
-            Params::GatewaySetBudget(p) => self.gate.set_budget(p).await.map(|b| json!(b)),
-            Params::ConfigSettings(p) => self.config_settings(p).await.map(|r| json!(r)),
-            Params::ConfigChanged(_) => {
+            Params::GatewaySetBudget(p) => arm!(self.gate.set_budget(p).await.map(|b| json!(b))),
+            Params::ConfigSettings(p) => arm!(self.config_settings(p).await.map(|r| json!(r))),
+            Params::ConfigSettingsConfirm(p) => {
+                arm!(self.config_settings_confirm(p).await.map(|r| json!(r)))
+            }
+            Params::ConfigStyle(p) => arm!(self.config_style(p).await.map(|r| json!(r))),
+            Params::SettingsGet(p) => arm!(self.settings_get(p).await.map(|r| json!(r))),
+            Params::SettingsSet(p) => arm!(self.settings_set(p).await.map(|r| json!(r))),
+            Params::ConfigChanged(_) => arm!({
                 self.refresh_settings().await;
                 Ok(json!(true))
-            }
+            }),
             Params::EnvSet(p) => {
                 let vars = p
                     .env
@@ -662,7 +851,7 @@ impl Front {
             Params::SettingsConfirm(p) => {
                 let (tx, ok) = (i64::try_from(p.tx).unwrap_or(i64::MAX), p.ok);
                 let error = p.error.as_ref().map(|e| e.to_string());
-                let r = crate::graph::settings_confirm(&self.writer, &caller, p).await;
+                let r = arm!(crate::graph::settings_confirm(&self.writer, &caller, p).await);
                 if r.is_ok() {
                     self.editors.confirmed(tx, ok, error);
                 }
@@ -731,7 +920,8 @@ impl Front {
             | Params::TermList(_)
             | Params::TermSessionEnd(_)
             | Params::TermAttach(_)) => {
-                crate::term::methods::serve(&self.core.terms, s.conn, p).await
+                let conn = s.conn;
+                arm!(crate::term::methods::serve(&self.core.terms, conn, p).await)
             }
             Params::OrchEvidence(p) => {
                 arm!(
@@ -740,41 +930,10 @@ impl Front {
                         .map(|b| json!(b))
                 )
             }
-            Params::ViewEnv(p) => crate::view::env(self, &caller, p).map(|b| json!(b)),
-            Params::ViewResync(p) => crate::view::resync(self, &caller, p).map(|b| json!(b)),
-            Params::ViewAck(p) => crate::view::ack(self, &caller, p).map(|b| json!(b)),
-            Params::ViewGlyphs(p) => crate::view::glyphs(self, &caller, p).map(|b| json!(b)),
-            Params::ViewMeasured(p) => crate::view::measured(self, &caller, p).map(|b| json!(b)),
-            Params::ViewClose(p) => crate::view::close(self, &caller, p).map(|b| json!(b)),
-            Params::ViewWindow(p) => {
-                arm!(
-                    crate::view::window(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::BuffersSet(p) => crate::view::buffers::set(self, &caller, p).map(|b| json!(b)),
-            Params::OutlineSet(p) => {
-                arm!(
-                    crate::view::outline::set(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::MinimapWatch(p) => {
-                arm!(
-                    crate::view::minimap::watch(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::MinimapBucket(p) => {
-                arm!(
-                    crate::view::minimap::bucket(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
+            // hub-built rows are switched off: only a terminal has a view now
+            Params::ViewEnv(p) => Err(not_a_view(&p.view)),
+            Params::ViewResync(p) => Err(not_a_view(&p.view)),
+            Params::ViewAck(p) => Err(not_a_view(&p.view)),
             Params::FoldsSave(p) => {
                 arm!(
                     crate::editor::anchors::save(self, &caller, p)
@@ -789,218 +948,21 @@ impl Front {
                         .map(|r| json!(r))
                 )
             }
-            Params::OutlineScopes(p) => {
-                arm!(
-                    crate::view::outline::scopes(self, p)
-                        .await
-                        .map(|r| json!(r))
-                )
-            }
-            Params::AgentsPanelLook(p) => {
-                crate::view::panel::look(self, &caller, p).map(|b| json!(b))
-            }
-            Params::GitLetters(p) => crate::view::git::letters(self, &caller, p).map(|b| json!(b)),
-            // the Budgets page: the meters and the scope tree (view::budgets)
-            Params::BudgetsPageSubscribe(p) => {
-                arm!(
-                    crate::view::budgets::subscribe(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::BudgetsPageSet(p) => {
-                arm!(
-                    crate::view::budgets::set(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::BudgetsPageClose(p) => {
-                crate::view::budgets::close(self, &caller, p).map(|b| json!(b))
-            }
-            // the Agents side: a card per session (view::agents_side)
-            Params::AgentsSideSubscribe(p) => {
-                crate::view::agents_side::subscribe(self, &caller, p).map(|b| json!(b))
-            }
-            Params::AgentsSideSet(p) => {
-                crate::view::agents_side::set(self, &caller, p).map(|b| json!(b))
-            }
-            Params::AgentsSideClose(p) => {
-                crate::view::agents_side::close(self, &caller, p).map(|b| json!(b))
-            }
-            // the Changes view: what the agents changed, by task (view::changes)
-            Params::ChangesSubscribe(p) => {
-                arm!(
-                    crate::view::changes::subscribe(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::ChangesSet(p) => {
-                arm!(
-                    crate::view::changes::set(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::ChangesClose(p) => {
-                crate::view::changes::close(self, &caller, p).map(|b| json!(b))
-            }
-            // the comment threads of a record (view::doc_comments)
-            Params::DocCommentsSubscribe(p) => {
-                arm!(
-                    crate::view::doc_comments::subscribe(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::DocCommentsSet(p) => {
-                arm!(
-                    crate::view::doc_comments::set(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::DocCommentsClose(p) => {
-                crate::view::doc_comments::close(self, &caller, p).map(|b| json!(b))
-            }
-            // the review screen: one change, its effects and reasons (view::review_screen)
-            Params::ReviewScreenSubscribe(p) => {
-                arm!(
-                    crate::view::review_screen::subscribe(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::ReviewScreenSet(p) => {
-                arm!(
-                    crate::view::review_screen::set(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::ReviewScreenClose(p) => {
-                crate::view::review_screen::close(self, &caller, p).map(|b| json!(b))
-            }
-            // the Source Control view and the git commands it runs (view::scm)
-            Params::ScmSubscribe(p) => {
-                crate::view::scm::subscribe(self, &caller, p).map(|b| json!(b))
-            }
-            Params::ScmSet(p) => crate::view::scm::set(self, &caller, p).map(|b| json!(b)),
-            Params::ScmClose(p) => crate::view::scm::close(self, &caller, p).map(|b| json!(b)),
-            Params::GitStage(p) => arm!(crate::view::scm::stage(self, p).await.map(|b| json!(b))),
-            Params::GitUnstage(p) => {
-                arm!(crate::view::scm::unstage(self, p).await.map(|b| json!(b)))
-            }
-            Params::GitDiscard(p) => {
-                arm!(crate::view::scm::discard(self, p).await.map(|b| json!(b)))
-            }
-            Params::GitCommit(p) => arm!(crate::view::scm::commit(self, p).await.map(|r| json!(r))),
+            // the git commands of source control (git_actions)
+            Params::GitStage(p) => arm!(crate::git_actions::stage(p).await.map(|b| json!(b))),
+            Params::GitUnstage(p) => arm!(crate::git_actions::unstage(p).await.map(|b| json!(b))),
+            Params::GitDiscard(p) => arm!(crate::git_actions::discard(p).await.map(|b| json!(b))),
+            Params::GitCommit(p) => arm!(crate::git_actions::commit(p).await.map(|r| json!(r))),
             Params::GitUndoCommit(p) => {
-                arm!(
-                    crate::view::scm::undo_commit(self, p)
-                        .await
-                        .map(|b| json!(b))
-                )
+                arm!(crate::git_actions::undo_commit(p).await.map(|b| json!(b)))
             }
-            Params::GitRemote(p) => crate::view::scm::remote(self, &caller, p).map(|r| json!(r)),
-            Params::GitRemoteStop(p) => crate::view::scm::remote_stop(self, p).map(|b| json!(b)),
-            Params::GitBranches(p) => {
-                arm!(crate::view::scm::branches(p).await.map(|r| json!(r)))
-            }
-            Params::GitCheckout(p) => {
-                arm!(crate::view::scm::checkout(self, p).await.map(|b| json!(b)))
-            }
-            Params::GitStash(p) => arm!(crate::view::scm::stash(self, p).await.map(|b| json!(b))),
+            Params::GitRemote(p) => crate::git_actions::remote(self, &caller, p).map(|r| json!(r)),
+            Params::GitRemoteStop(p) => crate::git_actions::remote_stop(self, p).map(|b| json!(b)),
+            Params::GitBranches(p) => arm!(crate::git_actions::branches(p).await.map(|r| json!(r))),
+            Params::GitCheckout(p) => arm!(crate::git_actions::checkout(p).await.map(|b| json!(b))),
+            Params::GitStash(p) => arm!(crate::git_actions::stash(p).await.map(|b| json!(b))),
             Params::GitDeleteBranch(p) => {
-                arm!(
-                    crate::view::scm::delete_branch(self, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            // the Search view's search streaming rows to it (`search/run`, `search/grep-*`)
-            Params::SearchRun(p) => crate::view::search::run(self, &caller, p).map(|r| json!(r)),
-            Params::SearchBuffer(p) => {
-                arm!(
-                    crate::view::search::buffer(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::SearchFiles(p) => crate::view::files::start(self, &caller, p).map(|r| json!(r)),
-            Params::SearchGrepReplace(p) => {
-                crate::view::search::replace(self, &caller, p).map(|b| json!(b))
-            }
-            Params::SearchGrepLook(p) => {
-                crate::view::search::look(self, &caller, p).map(|b| json!(b))
-            }
-            Params::SearchGroup(p) => {
-                arm!(
-                    crate::view::search::group(self, &caller, p)
-                        .await
-                        .map(|b| json!(b))
-                )
-            }
-            Params::SearchFold(p) => crate::view::search::fold(self, &caller, p).map(|b| json!(b)),
-            Params::SearchGrepSkipped(p) => {
-                crate::view::search::skipped(self, &caller, p).map(|b| json!(b))
-            }
-            // the Search view's writes: edit sets, change sets, their apply and undo
-            Params::SearchEdits(p) => {
-                arm!(
-                    crate::view::search::edits(self, &caller, p)
-                        .await
-                        .map(|r| json!(r))
-                )
-            }
-            Params::SearchEditDoc(p) => {
-                arm!(
-                    crate::view::search::edit_doc(self, &caller, p)
-                        .await
-                        .map(|r| json!(r))
-                )
-            }
-            // Ask an Agent: the brief, the session it goes to, and how far it is
-            Params::SearchHandoff(p) => {
-                arm!(
-                    crate::view::search::handoff(self, &caller, p)
-                        .await
-                        .map(|r| json!(r))
-                )
-            }
-            Params::SearchHandoffContext(p) => {
-                crate::view::search::handoff_context(self, &caller, p).map(|r| json!(r))
-            }
-            Params::SearchHandoffMark(p) => {
-                crate::view::search::handoff_mark(self, &caller, p).map(|b| json!(b))
-            }
-            Params::SearchHandoffState(p) => {
-                arm!(
-                    crate::view::search::handoff_state(self, &caller, p)
-                        .await
-                        .map(|r| json!(r))
-                )
-            }
-            Params::SearchPreview(p) => {
-                arm!(
-                    crate::view::search::preview(self, &caller, p)
-                        .await
-                        .map(|r| json!(r))
-                )
-            }
-            Params::SearchApply(p) => {
-                crate::view::search::apply_change(self, &caller, p).map(|b| json!(b))
-            }
-            Params::SearchApplied(p) => {
-                crate::view::search::applied(self, &caller, p).map(|b| json!(b))
-            }
-            Params::SearchUndo(p) => {
-                crate::view::search::undo_change(self, &caller, p).map(|b| json!(b))
-            }
-            // the Explorer's listing as a tree model and rows (`explorer/subscribe`)
-            Params::ExplorerSubscribe(p) => {
-                crate::view::explorer::subscribe(self, &caller, p).map(|r| json!(r))
+                arm!(crate::git_actions::delete_branch(p).await.map(|b| json!(b)))
             }
             // the agent core's (`agents/*`, `job/*`, `exec/*`, …)
             p @ (Params::AgentsList(_)
@@ -1081,7 +1043,6 @@ impl Front {
             | Params::SayRevise(_)
             | Params::SayEnd(_)
             | Params::RecordsImport(_)
-            | Params::PastSubscribe(_)
             | Params::PastSearch(_)
             | Params::PastOpen(_)
             | Params::PastResume(_)
@@ -1092,6 +1053,22 @@ impl Front {
             | Params::RecordsResolve(_)
             | Params::RecordsWrite(_)
             | Params::RecordsRead(_)
+            | Params::RecordsForgetRoot(_)
+            | Params::RecordsAdopt(_)
+            | Params::RecordsMirrors(_)
+            | Params::RecordsSaved(_)
+            | Params::RecordsClaim(_)
+            | Params::RecordsRelease(_)
+            | Params::RecordsEdited(_)
+            | Params::QueueList(_)
+            | Params::QueueWrite(_)
+            | Params::LanesList(_)
+            | Params::LanesBrief(_)
+            | Params::FlakesList(_)
+            | Params::FlakesWrite(_)
+            | Params::RecordsMirrorKind(_)
+            | Params::MemoryWriteOp(_)
+            | Params::MemoryReadOp(_)
             | Params::OutsideBind(_)
             | Params::OutsideUnbind(_)
             | Params::OutsideBindings(_)
@@ -1107,6 +1084,7 @@ impl Front {
             | Params::RunnersAdd(_)
             | Params::RunnersCheck(_)
             | Params::RunnersBench(_)
+            | Params::RunnersUpgrade(_)
             | Params::RunnersSet(_)
             | Params::HistoryRegister(_)
             | Params::HistoryBatch(_)
@@ -1132,6 +1110,10 @@ impl Front {
             | Params::HistoryRevertHunk(_)
             | Params::RunnersUnbench(_)
             | Params::RunnersFeature(_)
+            | Params::JobsAllow(_)
+            | Params::JobsProjectAdd(_)
+            | Params::JobsProjectList(_)
+            | Params::JobsProjectRemove(_)
             | Params::RunnersRemove(_)
             | Params::PluginsList(_)
             | Params::PluginsApprove(_)
@@ -1139,26 +1121,37 @@ impl Front {
             | Params::RunnersKeys(_)
             | Params::RunnersKeysHeld(_)
             | Params::RunnersAudit(_)
+            | Params::RunnersDisk(_)
+            | Params::RunnersReclaim(_)
+            | Params::RunnersPin(_)
+            | Params::JobsCheck(_)
+            | Params::JobsCheckState(_)
+            | Params::JobsStatus(_)
+            | Params::JobsWhy(_)
+            | Params::JobsHistory(_)
+            | Params::JobsPeaks(_)
+            | Params::JobsPin(_)
+            | Params::JobsArtifacts(_)
+            | Params::JobsRetire(_)
+            | Params::JobsGreen(_)
+            | Params::JobsRecordsPrune(_)
+            | Params::RunnersGraph(_)
+            | Params::RunnersWhy(_)
+            | Params::RunnersUses(_)
+            | Params::RunnersSwitch(_)
+            | Params::RunnersTelemetrySubscribe(_)
+            | Params::RunnersTelemetryRange(_)
             | Params::WorkConclusions(_)
             | Params::ReviewEffects(_)
             | Params::AgentsPresenceSubscribe(_)
             | Params::AgentsPresenceGet(_)
             | Params::AgentsBufferWatch(_)
             | Params::AgentsBufferUnwatch(_)
-            | Params::WorkMapSubscribe(_)
-            | Params::WorkMapSet(_)
             | Params::WorkTargetSet(_)
-            | Params::WorkMapClose(_)
-            | Params::WorkTrailSubscribe(_)
-            | Params::WorkTrailClose(_)
-            | Params::WorkBoardSubscribe(_)
-            | Params::WorkTrailSet(_)
-            | Params::WorkScheduleSubscribe(_)
-            | Params::WorkScheduleSet(_)
-            | Params::WorkFlowSubscribe(_)
             | Params::WorkFiles(_)
             | Params::WorkHunks(_)
-            | Params::WorkFileAt(_)) => arm!(
+            | Params::WorkFileAt(_)
+            | Params::AgentsResume(_)) => arm!(
                 crate::agent_core::serve(self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
@@ -1170,12 +1163,15 @@ impl Front {
             | Params::SearchEmbedders(_)
             | Params::SearchEmbedRetry(_)
             | Params::SearchModelDownload(_)
+            | Params::SearchModelImport(_)
             | Params::SearchSymbolAt(_)
             | Params::SearchSymbols(_)
             | Params::SearchOutline(_)
             | Params::SearchWhy(_)
             | Params::SearchMap(_)
             | Params::SearchUsages(_)
+            | Params::SearchCommits(_)
+            | Params::SearchCommit(_)
             | Params::SearchRecent(_)
             | Params::SearchSavedList(_)
             | Params::SearchSavedPut(_)
@@ -1191,6 +1187,7 @@ impl Front {
             | Params::SearchStop(_)
             | Params::SearchDelete(_)
             | Params::SearchForgetPin(_)
+            | Params::SearchPacksReload(_)
             | Params::EmbedServeStart(_)
             | Params::EmbedServeStop(_)
             | Params::EmbedServeToken(_)
@@ -1216,18 +1213,6 @@ impl Front {
             | Params::DebugBreakpoints(_)
             | Params::DebugRunToCursor(_)) => arm!(
                 crate::debug::wire::serve(self, &caller, p)
-                    .await
-                    .unwrap_or_else(|_| unserved(method))
-            ),
-            // the Run and Debug view (`debug/view`, `debug/expand`, `debug/watch`, `debug/set-value`, `debug/evaluate`)
-            p @ (Params::DebugView(_)
-            | Params::DebugExpand(_)
-            | Params::DebugWatch(_)
-            | Params::DebugSetValue(_)
-            | Params::DebugDataBreakpoint(_)
-            | Params::DebugEvaluate(_)
-            | Params::DebugChildren(_)) => arm!(
-                crate::view::debug::serve(self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),
@@ -1276,9 +1261,7 @@ impl Front {
             | Params::NotebookInput(_)
             | Params::NotebookTail(_)
             | Params::NotebookOutput(_)
-            | Params::NotebookView(_)
             | Params::NotebookLog(_)
-            | Params::NotebookFocus(_)
             | Params::NotebookClear(_)
             | Params::NotebookClose(_)) => arm!(
                 crate::notebook::rpc::serve(self, &caller, p)
@@ -1296,8 +1279,6 @@ impl Front {
             // the Extensions view's catalog (`extensions/*`)
             p @ (Params::ExtensionsSearch(_)
             | Params::ExtensionsDetails(_)
-            | Params::ExtensionsRows(_)
-            | Params::ExtensionsList(_)
             | Params::ExtensionsModules(_)
             | Params::ExtensionsRecommended(_)) => {
                 arm!(
@@ -1330,41 +1311,55 @@ impl Front {
             | Params::TasksReady(_)
             | Params::TasksFind(_)
             | Params::TasksWrite(_)) => {
-                arm!(
-                    crate::graph::serve(&self.writer, &self.tools, self.dirs.get(), &caller, p)
-                        .await
-                        .unwrap_or_else(|_| unserved(method))
+                // a card's answer that moves a mirror tells it (`mirror-state`), broadcast once the method answered
+                let told: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+                let emit: stjorn::records::worker::Emit = {
+                    let told = told.clone();
+                    Arc::new(move |name: &str, body| {
+                        saman::lock(&told).push((name.to_owned(), body))
+                    })
+                };
+                let answer = crate::graph::serve(
+                    &self.writer,
+                    &self.tools,
+                    stjorn::graph::Moves {
+                        emit: Some(&emit),
+                        lane: Some(self.core.records.lane()),
+                    },
+                    self.dirs.get(),
+                    &self.settings,
+                    &caller,
+                    p,
                 )
+                .await
+                .unwrap_or_else(|_| unserved(method));
+                for (name, body) in std::mem::take(&mut *saman::lock(&told)) {
+                    self.broadcast(&name, body);
+                }
+                arm!(answer)
             }
             // the coordination writes
             p @ (Params::MessagesSend(_)
             | Params::MessagesMark(_)
             | Params::EventsAdd(_)
-            | Params::ReviewMark(_)
-            | Params::CoordJobCreate(_)
-            | Params::CoordJobSet(_)
-            | Params::CoordTaskStatus(_)
-            | Params::CoordLeases(_)
-            | Params::CoordDecide(_)
-            | Params::CoordAgent(_)
-            | Params::CoordCardCreate(_)
-            | Params::CoordCardSet(_)
-            | Params::CoordHeld(_)
-            | Params::CoordPrune(_)) => arm!(
+            | Params::ReviewMark(_)) => arm!(
                 coord::serve(&self.writer, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),
         };
         if let (Some(card), Ok(_)) = (settled, &result) {
-            self.core.agents.card_settled(card).await;
-            if let Some(me) = self.tool_hub.front() {
-                self.core.huddles.card_settled(&me, card).await;
-            }
-            self.core.plugins.card_settled(card);
-            if let Some(me) = self.tool_hub.front() {
-                crate::work::machines::card_settled(&me, card).await;
-            }
+            Box::pin(async {
+                self.core.agents.card_settled(card).await;
+                if let Some(me) = self.tool_hub.front() {
+                    self.core.huddles.card_settled(&me, card).await;
+                }
+                self.core.plugins.card_settled(card);
+                if let Some(me) = self.tool_hub.front() {
+                    crate::work::machines::card_settled(&me, card).await;
+                }
+            })
+            .await;
         }
         if let Err(e) = &result
             && e.code != ErrorCode::Internal
@@ -1402,28 +1397,37 @@ fn unserved(method: &Method) -> Result<Value, Error> {
     Err(internal(format!("{} reached no handler", method.name)))
 }
 
+/// A `settings/get` or `settings/set` the settings refused (an unknown key, a value that does not decode, a key a
+/// repository may not set): the caller's, with the settings' own words.
+fn settings_refused(e: villa::Error) -> Error {
+    Error {
+        code: ErrorCode::InvalidParams,
+        message: e.message().to_owned(),
+        path: None,
+    }
+}
+
+/// The blocking call itself failed.
+fn settings_internal(e: impl std::fmt::Display) -> Error {
+    internal(e.to_string())
+}
+
+/// The refusal of a `view/*` method for VIEW that is not a terminal's: the hub builds no other rows.
+fn not_a_view(view: &str) -> Error {
+    Error {
+        code: ErrorCode::InvalidParams,
+        message: format!("no view {view}: the hub builds the rows of terminals only"),
+        path: Some("view".into()),
+    }
+}
+
 /// The file an editor names as open, resolved as the pair door resolves a write's path (a link to it is the file).
 fn opened(file: &runstav::types::AbsPath) -> PathBuf {
     std::fs::canonicalize(file.as_str()).unwrap_or_else(|_| PathBuf::from(file.as_str()))
 }
 
-/// EVENT with DATA as the line a subscriber gets; none (logged) over 16 MiB.
-pub(crate) fn event_line(event: &str, data: Value) -> Option<Arc<str>> {
-    let text = serde_json::to_string(&Event {
-        event: event.into(),
-        data,
-    })
-    .expect("an event serializes");
-    if text.len() > MAX_HUB_LINE {
-        tracing::warn!(
-            event,
-            bytes = text.len(),
-            "an event over 16 MiB was not sent"
-        );
-        return None;
-    }
-    Some(format!("{text}\n").into())
-}
+/// EVENT with DATA as the line a subscriber gets: `kall`'s.
+pub(crate) use kall::event_line;
 
 /// Seconds since the epoch, on the hub's clock.
 fn now() -> u64 {
@@ -1498,6 +1502,7 @@ mod tests {
     fn status_has_the_fronts_keys_and_fits_the_registry() {
         let dir = tempfile::tempdir().unwrap();
         let f = front(dir.path());
+        opened(&f);
         let v = serde_json::to_value(f.status()).unwrap();
         assert_eq!(v["pid"], std::process::id());
         assert_eq!(
@@ -1517,10 +1522,13 @@ mod tests {
         assert_eq!(v["runtime"]["commit"], COMMIT);
         assert_eq!(v["refusals"], json!({"count": 0, "last": []}));
         assert_eq!(v["job_agents"], JOB_AGENTS);
+        // the store's writer made the file (the schema's tables) when it opened: its WAL is there
+        let mut store = v["store"].clone();
+        assert!(store["wal_bytes"].is_u64(), "{store}");
+        store.as_object_mut().unwrap().remove("wal_bytes");
         assert_eq!(
-            v["store"],
-            // the store's writer made the file (schema 7) when it was spawned: its WAL is there, empty
-            json!({"schema": 0, "writer": "not-ready", "wal_bytes": 0, "writes": 0, "batches": 0, "replays": 0})
+            store,
+            json!({"schema": 0, "writer": "ready", "writes": 0, "batches": 0, "replays": 0})
         );
         assert_eq!(v["mcp"], json!({"sessions": 0, "outside": 0}));
         assert!(v.get("read_only").is_none(), "{v}");
@@ -1531,22 +1539,34 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_schema_is_read_only_until_it_is_not() {
+    fn a_store_that_did_not_open_is_not_ready_and_never_read_only() {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
-        f.set_schema(6);
-        assert_eq!(f.read_only(), None);
-        f.set_schema(99);
-        assert_eq!(f.read_only(), Some(99));
-        let v = serde_json::to_value(f.status()).unwrap();
-        assert_eq!(
-            (v["read_only"].clone(), v["schema"].clone()),
-            (json!(99), json!(99))
+        // work.db under a file: the writer's rule cannot make it
+        let blocker = dir.path().join("blocker");
+        eitri::replace_file(&blocker, b"").unwrap();
+        let work = blocker.join("work.db");
+        let f = Front::new(
+            Cap::generate().unwrap(),
+            dir.path().join("hub-x.sock"),
+            WorkDb::spawn(work.clone()).unwrap(),
+            norn::store::CoordDb::spawn(work),
         );
-        f.set_schema(6);
-        assert_eq!(f.read_only(), None);
-        f.set_schema(0);
-        assert_eq!(f.read_only(), None);
+        opened(&f);
+        for schema in [6, 99] {
+            f.set_schema(schema);
+            let v = serde_json::to_value(f.status()).unwrap();
+            assert_eq!(v["schema"], json!(schema));
+            assert_eq!(v["store"]["writer"], json!("not-ready"), "{v}");
+            assert!(v.get("read_only").is_none(), "{v}");
+        }
+    }
+
+    /// Waits until the front's store writer has answered its opening rule (it runs on the writer's thread).
+    fn opened(f: &Front) {
+        let w = f.writer.db.graph_writer().unwrap();
+        skuld::wait_until("the writer's opening rule has answered", 30, || {
+            w.status().last_open.map(|_| ())
+        });
     }
 
     #[test]
@@ -1609,7 +1629,7 @@ mod tests {
             let stop = f.stopped();
             tokio::pin!(stop);
             assert!(
-                tokio::time::timeout(Duration::from_millis(50), &mut stop)
+                stund::real::timeout(Duration::from_millis(50), &mut stop)
                     .await
                     .is_err(),
                 "nothing asked to stop yet"
@@ -1617,7 +1637,7 @@ mod tests {
             f.line(&mut s, &out, r#"{"id":4,"method":"shutdown"}"#)
                 .await;
             assert_eq!(answers(&out), vec![json!({"id": 4, "result": true})]);
-            tokio::time::timeout(Duration::from_secs(5), stop)
+            stund::real::timeout(Duration::from_secs(5), stop)
                 .await
                 .unwrap();
         })
@@ -1633,7 +1653,7 @@ mod tests {
             let out = Arc::new(Outbox::new(s.conn));
             f.line(&mut s, &out, r#"{"id":1,"method":"restart"}"#).await;
             assert_eq!(answers(&out), vec![json!({"id": 1, "result": true})]);
-            let how = tokio::time::timeout(Duration::from_secs(5), f.stopped())
+            let how = stund::real::timeout(Duration::from_secs(5), f.stopped())
                 .await
                 .unwrap();
             assert_eq!(how, Exit::Restart);
@@ -1642,7 +1662,7 @@ mod tests {
             g.line(&mut s, &out, r#"{"id":2,"method":"shutdown"}"#)
                 .await;
             assert_eq!(
-                tokio::time::timeout(Duration::from_secs(5), g.stopped())
+                stund::real::timeout(Duration::from_secs(5), g.stopped())
                     .await
                     .unwrap(),
                 Exit::Stopped
@@ -1668,7 +1688,7 @@ mod tests {
                 }
                 tried.push(m.name);
                 let line = json!({"id": 1, "method": m.name, "params": {}}).to_string();
-                tokio::time::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
+                stund::real::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
                     .await
                     .unwrap_or_else(|_| panic!("{} was not answered within 10 s", m.name));
                 for a in answers(&out) {
@@ -1676,8 +1696,8 @@ mod tests {
                     assert!(!message.contains("reached no handler"), "{}: {a}", m.name);
                 }
             }
-            // each part is reached: the front's own, the agent core's, the store's and the coordination writes
-            for name in ["ping", "agents/list", "graph/backup", "coord/prune"] {
+            // each part is reached: the front's own, the agent core's, the store's and the coordination notice
+            for name in ["ping", "agents/list", "graph/backup", "coord/notify"] {
                 assert!(tried.contains(&name), "{name} not tried: {tried:?}");
             }
         })
@@ -1710,13 +1730,13 @@ mod tests {
                     }
                     tried.push(m.name);
                     let line = json!({"id": 1, "method": m.name, "params": {}}).to_string();
-                    tokio::time::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
+                    stund::real::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
                         .await
                         .unwrap_or_else(|_| panic!("{} was not answered within 10 s", m.name));
                     answers(&out);
                 }
-                // the dispatchers on the way: the front's, the agent core's, the store's, the coordination writes
-                for name in ["ping", "agents/list", "graph/backup", "coord/prune"] {
+                // the dispatchers on the way: the front's, the agent core's, the store's, the coordination notice
+                for name in ["ping", "agents/list", "graph/backup", "coord/notify"] {
                     assert!(tried.contains(&name), "{name} not tried: {tried:?}");
                 }
             });
@@ -1849,13 +1869,15 @@ mod tests {
             let served = {
                 let f = f.clone();
                 crate::clock::spawn_untracked(module_path!(), async move {
-                    f.mcp.serve_outside(who, None, r, w).await
+                    f.mcp
+                        .serve_outside(who, None, norn::tools::ToolTier::default(), r, w)
+                        .await
                 })
             };
             f.end_connections().await;
             // the bridge reads its end of file at the hub's end, not at the process's exit (the bound is only the failure)
             let mut buf = [0u8; 64];
-            let n = tokio::time::timeout(Duration::from_secs(10), bridge.read(&mut buf))
+            let n = stund::real::timeout(Duration::from_secs(10), bridge.read(&mut buf))
                 .await
                 .expect("the hub's end closes the bridge's connection")
                 .unwrap();
@@ -1913,13 +1935,16 @@ mod tests {
             .expect("front.rs has its tests");
         let handlers = [
             ("crate::agent_core::serve(", include_str!("agent_core.rs")),
-            ("crate::graph::serve(", include_str!("graph.rs")),
+            (
+                "crate::graph::serve(",
+                include_str!("../../stjorn/src/graph.rs"),
+            ),
             ("coord::serve(&self.writer", include_str!("coord.rs")),
         ];
         let mut all = Vec::new();
         for (call, src) in handlers {
             let routed = routed(front, call);
-            assert!(routed.len() > 10, "{call}: {routed:?}");
+            assert!(routed.len() > 3, "{call}: {routed:?}");
             assert_eq!(unarmed(&routed, src), Vec::<&str>::new(), "{call}");
             all.extend(routed);
         }

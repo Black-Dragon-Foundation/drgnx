@@ -40,7 +40,7 @@ pub use excise::Target;
 pub use log::{FlushReason, Settler};
 pub use revert::{FilePreview, Mode, Overlap, OverlapChoice, RevertPreview};
 pub use revert_hunk::{HunkConflict, HunkPlan, HunkState, OpHunk};
-pub use store::{BranchKind, Cause, DocUpdate, History, Kind, OpRecord, Record};
+pub use store::{BranchKind, Cause, Cmd, DocUpdate, Done, History, Kind, OpRecord, Record, STORE};
 pub use text::{Coding, NotText};
 pub use vacuum::vacuum_file;
 
@@ -54,7 +54,10 @@ use std::fmt;
 use std::path::Path;
 
 /// The schema `history.db` is at once opened.
-pub const SCHEMA_VERSION: u32 = schema::MIGRATIONS[schema::MIGRATIONS.len() - 1].0;
+pub const SCHEMA_VERSION: u32 = schema::SCHEMA_CHAIN.target();
+
+/// The edit history's schema chain (urdr's registry holds it too).
+pub use schema::SCHEMA_CHAIN;
 
 /// A tracked file's document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -165,7 +168,7 @@ pub(crate) fn loro(e: impl fmt::Display) -> Error {
 /// Seconds since the epoch, for the rows' own stamps (a document's creation, a preview's).  Records and the settle
 /// rule take the caller's time instead.
 pub(crate) fn wall_secs() -> f64 {
-    std::time::SystemTime::now()
+    stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
 }

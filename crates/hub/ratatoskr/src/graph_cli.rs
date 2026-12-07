@@ -8,8 +8,9 @@
 //!
 //! `excise` is permanent: on a terminal it asks first, and without one it needs `--yes`.
 
+use spurn::terminal::{Confirm, ask, confirm};
 use std::ffi::OsString;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -42,12 +43,13 @@ pub const USAGE: &str = "usage: ratatoskr graph export [--project P --out DIR] [
     \x20      ratatoskr graph grants [list [--who W] | grant WHO WHAT [--access read|edit-user-tasks] [--expires T] | revoke ID] [--json]\n\
     \x20      ratatoskr graph grants grant --who WHO --where PROJECT|plan:ID|task:ID --what OP... [--until T] [--json]\n\
     \x20      ratatoskr graph grants edit ID [--what OP...] [--until T|none] [--json]   show WHO [--json]\n\
-    \x20      ratatoskr graph settings [only-user-closes on|off] [--json]\n\
+    \x20      ratatoskr graph settings [only-user-closes on|off [--project DIR]] [--json]\n\
     \x20      ratatoskr graph sql 'SELECT …' [--json]\n\
     \x20      ratatoskr graph compact [--dry-run] [--json]\n\
     \x20      ratatoskr graph proposed accept|reject TX... [--json]\n\
     \x20      ratatoskr graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes] [--json]\n\
-    \x20      ratatoskr graph import-records --root DIR [--only specs|plans|ledgers|decisions|deferred|build-board|board] [--path FILE] [--dry-run] [--json]";
+    \x20      ratatoskr graph import-records --root DIR [--only specs|plans|ledgers|decisions|deferred|build-board|board] [--path FILE] [--dry-run] [--adopt] [--json]\n\
+    \x20      ratatoskr graph forget-root ROOT [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct GraphCommand {
@@ -87,6 +89,8 @@ pub enum Sub {
     /// The store's settings: shown, or "only I close my tasks" set.
     Settings {
         only_user_closes: Option<bool>,
+        /// The project's folder: the value is that project's own, not every project's.
+        project: Option<String>,
     },
     Sql(String),
     Compact {
@@ -101,6 +105,12 @@ pub enum Sub {
         only: Option<String>,
         path: Option<PathBuf>,
         dry_run: bool,
+        /// Adopt a root `forget-root` turned off again.
+        adopt: bool,
+    },
+    /// "Not for this project": the root's records retired, the files untouched (`records/forget-root`).
+    ForgetRoot {
+        root: PathBuf,
     },
     /// Retires what files the scan once read held, when the files are gone (moved or deleted) or named.
     Forget {
@@ -247,7 +257,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<GraphCom
             }
         }
         "import-records" => {
-            known(&["root", "only", "path", "dry-run"])
+            known(&["root", "only", "path", "dry-run", "adopt"])
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             no_words(0).map_err(|e| villa::Error::invalid(e.to_string()))?;
             let only = get("only");
@@ -266,6 +276,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<GraphCom
                 only,
                 path: get("path").map(PathBuf::from),
                 dry_run: flag("dry-run"),
+                adopt: flag("adopt"),
+            }
+        }
+        "forget-root" => {
+            known(&[])?;
+            no_words(1)?;
+            Sub::ForgetRoot {
+                root: words
+                    .first()
+                    .map(PathBuf::from)
+                    .ok_or_else(|| villa::Error::invalid("graph forget-root needs ROOT"))?,
             }
         }
         "backup" => {
@@ -439,8 +460,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<GraphCom
             Sub::Grants(g)
         }
         "settings" => {
-            known(&[])?;
+            known(&["project"])?;
             no_words(2)?;
+            let project = get("project");
             let only_user_closes = match words.as_slice() {
                 [] => None,
                 [k, v] if k == "only-user-closes" => Some(match v.as_str() {
@@ -458,7 +480,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<GraphCom
                     ));
                 }
             };
-            Sub::Settings { only_user_closes }
+            if project.is_some() && only_user_closes.is_none() {
+                return Err(villa::Error::invalid(
+                    "graph settings --project goes with only-user-closes on|off",
+                ));
+            }
+            Sub::Settings {
+                only_user_closes,
+                project,
+            }
         }
         "forget" => {
             known(&["root", "missing", "path", "dry-run", "yes"])?;
@@ -551,19 +581,8 @@ fn expires_at(text: &str, now: f64) -> villa::Result<f64> {
     if let Ok(secs) = text.parse::<f64>() {
         return Ok(secs);
     }
-    let (n, unit) = text.split_at(text.len().saturating_sub(1));
-    let n: f64 = n
-        .parse()
-        .map_err(|_| bad())
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let unit = match unit {
-        "s" => 1.0,
-        "m" => 60.0,
-        "h" => 3600.0,
-        "d" => 86400.0,
-        _ => return Err(bad()),
-    };
-    Ok(now + n * unit)
+    let span = stund::parse_duration(text).ok_or_else(bad)?;
+    Ok(now + span.as_secs_f64())
 }
 
 fn absolute(p: &Path, cwd: &Path) -> String {
@@ -606,8 +625,12 @@ impl GraphCommand {
                 only,
                 path,
                 dry_run,
+                adopt,
             } => {
                 let mut p = json!({"root": absolute(root, cwd)});
+                if *adopt {
+                    p["adopt"] = json!(true);
+                }
                 if let Some(o) = only {
                     p["only"] = json!(o);
                 }
@@ -618,6 +641,9 @@ impl GraphCommand {
                     p["dry_run"] = json!(true);
                 }
                 ("records/import", p)
+            }
+            Sub::ForgetRoot { root } => {
+                ("records/forget-root", json!({"root": absolute(root, cwd)}))
             }
             // the first of its calls: the sources the store holds under ROOT (the second is [`forget_call`])
             Sub::Forget { root, .. } => ("graph/sql", forget_listing(&absolute(root, cwd))),
@@ -718,10 +744,19 @@ impl GraphCommand {
                 ("graph/grants", json!({"list": l}))
             }
             Sub::Grants(GrantsSub::Revoke(id)) => ("graph/grants", json!({"revoke": id})),
-            Sub::Settings { only_user_closes } => (
+            Sub::Settings {
+                only_user_closes,
+                project,
+            } => (
                 "graph/settings",
                 match only_user_closes {
-                    Some(on) => json!({"set": {"only_user_closes": on}}),
+                    Some(on) => {
+                        let mut set = json!({"only_user_closes": on});
+                        if let Some(p) = project {
+                            set["project"] = json!(p);
+                        }
+                        json!({"set": set})
+                    }
                     None => json!({"get": {}}),
                 },
             ),
@@ -802,7 +837,7 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     let (_, listing) = match cmd.request(&cwd, 0.0) {
         Ok(r) => r,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("ratatoskr graph: {e}"));
             return 2;
         }
     };
@@ -813,14 +848,14 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     let mut client = match Client::user(env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("ratatoskr graph: {e}"));
             return 1;
         }
     };
     let rows = match client.call("graph/sql", listing, LONG) {
         Ok(a) => a,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("ratatoskr graph: {e}"));
             return 1;
         }
     };
@@ -833,20 +868,18 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     let named: Vec<String> = paths.iter().map(|p| absolute(p, &cwd)).collect();
     let (picked, unknown) = forget_pick(&known, &named, *missing, &|p| Path::new(p).exists());
     for u in &unknown {
-        crate::soft::err_line(&format!("not in the store: {u}"));
+        annall::err_line(&format!("not in the store: {u}"));
     }
     if cmd.json && *dry_run {
-        crate::soft::out_line(
-            &json!({"dry_run": true, "gone": picked, "unknown": unknown}).to_string(),
-        );
+        annall::out_line(&json!({"dry_run": true, "gone": picked, "unknown": unknown}).to_string());
         return 0;
     }
     if picked.is_empty() {
-        crate::soft::out_line("nothing to forget");
+        annall::out_line("nothing to forget");
         return 0;
     }
     for p in &picked {
-        crate::soft::out_line(&format!(
+        annall::out_line(&format!(
             "{} {p}",
             if *dry_run { "would forget" } else { "forget" }
         ));
@@ -858,7 +891,7 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     match confirm(*yes, stdin.is_terminal()) {
         Confirm::Go => {}
         Confirm::Refuse => {
-            crate::soft::err_line(
+            annall::err_line(
                 "ratatoskr graph forget: it retires what these files held; run it in a terminal to confirm, or pass --yes",
             );
             return 2;
@@ -869,7 +902,7 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
                 picked.len()
             );
             if !ask(&q, &mut stdin.lock(), &mut annall::raw_err()) {
-                crate::soft::err_line("nothing changed");
+                annall::err_line("nothing changed");
                 return 1;
             }
         }
@@ -877,47 +910,19 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
     let mut code = 0;
     for call in forget_call(&picked) {
         match client.call("graph/put-parsed", call, LONG) {
-            Ok(a) if cmd.json => crate::soft::out_line(&a.to_string()),
+            Ok(a) if cmd.json => annall::out_line(&a.to_string()),
             Ok(a) => {
                 let (text, ok) = render(&cmd.sub, &a);
-                crate::soft::out_text(&text);
+                annall::out_text(&text);
                 code |= i32::from(!ok);
             }
             Err(e) => {
-                crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+                annall::err_line(&format!("ratatoskr graph: {e}"));
                 return 1;
             }
         }
     }
     code
-}
-
-/// What an excise does before it asks the hub.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Confirm {
-    Go,
-    Ask,
-    Refuse,
-}
-
-/// `--yes` goes ahead; a terminal asks; anything else (a script, a pipe) refuses, because an excise cannot be undone.
-pub fn confirm(yes: bool, terminal: bool) -> Confirm {
-    match (yes, terminal) {
-        (true, _) => Confirm::Go,
-        (false, true) => Confirm::Ask,
-        (false, false) => Confirm::Refuse,
-    }
-}
-
-/// Ask QUESTION on OUT and read one line from INPUT: only `y` or `yes` goes ahead.
-pub fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write) -> bool {
-    crate::soft::done(write!(out, "{question} [y/N] "), "write");
-    crate::soft::done(out.flush(), "graph_cli");
-    let mut line = String::new();
-    if input.read_line(&mut line).is_err() {
-        return false;
-    }
-    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 fn n(v: &Value) -> u64 {
@@ -984,6 +989,14 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
             if let Some(b) = a["backup"].as_str() {
                 out.push_str(&format!("backup {b}\n"));
             }
+        }
+        Sub::ForgetRoot { .. } => {
+            out.push_str(&format!(
+                "not for this project: {} records of {} files retired; the files are untouched \
+                 (import-records --adopt takes them again)\n",
+                n(&a["pieces"]),
+                n(&a["files"])
+            ));
         }
         Sub::Forget { .. } => {
             out.push_str(&format!(
@@ -1097,7 +1110,7 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
                     g["status"].as_str().unwrap_or("?"),
                     g["expires"].as_f64().map_or(String::new(), |t| format!(
                         " until {}",
-                        crate::log::rfc3339(t as u64)
+                        stund::rfc3339(t as u64)
                     ))
                 ));
             }
@@ -1173,7 +1186,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: no working directory: {e}"));
+            annall::err_line(&format!("ratatoskr graph: no working directory: {e}"));
             return 1;
         }
     };
@@ -1184,7 +1197,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
     let (method, params) = match cmd.request(&cwd, now) {
         Ok(r) => r,
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("ratatoskr graph: {e}"));
             return 2;
         }
     };
@@ -1199,7 +1212,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
         match confirm(*yes, stdin.is_terminal()) {
             Confirm::Go => {}
             Confirm::Refuse => {
-                crate::soft::err_line(
+                annall::err_line(
                     "ratatoskr graph excise: it cannot be undone; run it in a terminal to confirm, or pass --yes",
                 );
                 return 2;
@@ -1209,7 +1222,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
                     "Excise {target} for good (reason: {reason}); the text is blanked in every version and copy?"
                 );
                 if !ask(&q, &mut stdin.lock(), &mut annall::raw_err()) {
-                    crate::soft::err_line("nothing changed");
+                    annall::err_line("nothing changed");
                     return 1;
                 }
             }
@@ -1224,15 +1237,15 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
     match answer {
         Ok(a) => {
             if cmd.json {
-                crate::soft::out_line(&a.to_string());
+                annall::out_line(&a.to_string());
                 return 0;
             }
             let (text, ok) = render(&cmd.sub, &a);
-            crate::soft::out_text(&text);
+            annall::out_text(&text);
             i32::from(!ok)
         }
         Err(e) => {
-            crate::soft::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("ratatoskr graph: {e}"));
             1
         }
     }
@@ -1328,6 +1341,17 @@ mod tests {
             m(&["settings", "only-user-closes", "off"]).1,
             json!({"set": {"only_user_closes": false}})
         );
+        assert_eq!(
+            m(&[
+                "settings",
+                "only-user-closes",
+                "off",
+                "--project",
+                "/w/demo"
+            ])
+            .1,
+            json!({"set": {"only_user_closes": false, "project": "/w/demo"}})
+        );
         for bad in [
             &["grants", "grant", "--who", "any-outside", "--what", "note"][..],
             &[
@@ -1336,6 +1360,7 @@ mod tests {
             &["grants", "edit", "grant:x"],
             &["grants", "show"],
             &["settings", "only-user-closes"],
+            &["settings", "--project", "/w/demo"],
             &["settings", "only-user-closes", "maybe"],
             &["settings", "nonsense", "on"],
         ] {
@@ -1363,6 +1388,7 @@ mod tests {
         let (t, _) = render(
             &Sub::Settings {
                 only_user_closes: None,
+                project: None,
             },
             &json!({"only_user_closes": true}),
         );
@@ -1419,17 +1445,24 @@ mod tests {
     }
 
     #[test]
-    fn excise_asks_on_a_terminal() {
-        assert_eq!(confirm(false, true), Confirm::Ask);
-        assert_eq!(confirm(false, false), Confirm::Refuse);
-        assert_eq!(confirm(true, false), Confirm::Go);
-        assert_eq!(confirm(true, true), Confirm::Go);
-        let mut said = Vec::new();
-        assert!(ask("sure?", &mut "yes\n".as_bytes(), &mut said));
-        assert!(!ask("sure?", &mut "\n".as_bytes(), &mut said));
-        assert!(!ask("sure?", &mut "no\n".as_bytes(), &mut said));
-        assert!(!ask("sure?", &mut "".as_bytes(), &mut said));
-        assert!(String::from_utf8(said).unwrap().contains("sure? [y/N]"));
+    fn graph_cli_parses_forget_root() {
+        let c = p(&["forget-root", "proj", "--json"]).unwrap();
+        assert!(c.json);
+        assert_eq!(
+            c.request(Path::new("/w"), 0.0).unwrap(),
+            ("records/forget-root", json!({"root": "/w/proj"}))
+        );
+        assert!(p(&["forget-root"]).is_err(), "ROOT is needed");
+        assert!(p(&["forget-root", "/a", "/b"]).is_err());
+        let (text, ok) = render(&c.sub, &json!({"pieces": 12, "files": 3}));
+        assert!(ok);
+        assert!(text.contains("12 records of 3 files retired"), "{text}");
+        // and back on: an import that adopts the root again
+        let again = p(&["import-records", "--root", "/r", "--adopt"]).unwrap();
+        assert_eq!(
+            again.request(Path::new("/w"), 0.0).unwrap().1,
+            json!({"root": "/r", "adopt": true})
+        );
     }
 
     #[test]
@@ -1576,7 +1609,8 @@ mod tests {
         );
     }
 
-    /// A plan whose file moved is retired with its tasks and steps (history kept); one whose file is there is not.
+    /// A scanned file that moved is retired with its pieces (history kept); one whose file is there is not.  (A plan
+    /// file's own head and tasks are the records importer's: the scan puts none.)
     #[test]
     fn forgetting_a_moved_plan_retires_it_and_leaves_a_present_one() {
         use norn::parsed::{self, PutParsed};
@@ -1590,7 +1624,7 @@ mod tests {
             format!("{root}/docs/plans/kept.md"),
         );
         std::fs::create_dir_all(dir.path().join("docs/plans")).unwrap();
-        crate::fsio::write(&kept, "# K\n").unwrap();
+        eitri::fs::write(&kept, "# K\n").unwrap();
         let mut c = urdr::Connection::open_in_memory().unwrap();
         c.execute_batch(GRAPH_DDL).unwrap();
         c.execute_batch(
@@ -1617,9 +1651,9 @@ mod tests {
         let deny = norn::deny::DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
         let source = |p: &str| {
             json!({"source": {"kind": "file", "path": p}, "mtime": 1.0, "entities": [
-                {"id": format!("plan:{p}"), "kind": "plan", "title": "P", "status": "open", "data": {"path": p}},
-                {"id": format!("task:{p}#1"), "kind": "task", "title": "one", "status": "open",
-                 "data": {"path": p, "parent": format!("plan:{p}"), "ord": 1}}]})
+                {"id": format!("file:{p}"), "kind": "file", "title": "P", "data": {"path": p}},
+                {"id": format!("todo:{p}#1"), "kind": "todo", "title": "one",
+                 "data": {"path": p, "ord": 1}}]})
         };
         put(
             &mut c,

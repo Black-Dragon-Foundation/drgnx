@@ -1,0 +1,421 @@
+//! The engine pool (the user, 2026-11-23: one engine per GPU in v1; study §A10). Each member is one `llama-server` on
+//! one device (`--device X --split-mode none`); the pool hands each whole batches, split by the members' measured
+//! rates, and moves a dead member's batch to the others. A pool of one is the single engine.
+//!
+//! A member's rate is vectors per second, measured on the batches it embeds (a moving average) and kept with the pin
+//! ([`super::engine_pick::Pin`]): the next start begins from it.
+
+use super::engine::ENGINE_BATCH;
+use super::sources::SourceKind;
+use hrafn_embed::fingerprint::Identity;
+use std::sync::{Arc, Mutex};
+use urdr::graph::search::{BoxFuture, EmbedError};
+
+/// One engine of the pool.
+pub trait Lane: Send + Sync + 'static {
+    fn embed<'a>(&'a self, texts: &'a [String])
+    -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>>;
+    fn query<'a>(
+        &'a self,
+        q: &'a str,
+        instruction: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<f32>, EmbedError>>;
+    /// Why it waits now (another program uses its GPU); none while it works.
+    fn holding(&self) -> Option<String> {
+        None
+    }
+    /// TEXT's tokens as its model's tokenizer counts them.
+    fn count<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, Result<usize, EmbedError>> {
+        Box::pin(async { Err(EmbedError("this engine has no tokenizer to ask".into())) })
+    }
+}
+
+/// How much of a new measurement the rate takes.
+const NEW_WEIGHT: f64 = 0.5;
+/// The fewest texts a measurement needs (a batch of one says little).
+const MEASURE_MIN: usize = 4;
+
+struct Member {
+    id: String,
+    lane: Arc<dyn Lane>,
+    /// Its texts a second as measured since it was last live; none: no sample yet (new without a pin, or back from
+    /// down), and it is weighed as the measured members' mean.
+    rate: Mutex<Option<f64>>,
+    /// Its state, written by [`Member::fail`] and [`Member::live_now`] alone.
+    state: Mutex<MemberState>,
+}
+
+impl Member {
+    /// Whether it is given batches now: live, or down with its wait over (it is live again from here, its old samples
+    /// dropped: a rate measured before the failure would starve it of the batches that measure it again).
+    fn live_now(&self) -> bool {
+        let mut st = saman::lock(&self.state);
+        match &*st {
+            MemberState::Live => true,
+            MemberState::Down { until, .. } if until.passed(crate::clock::now()) => {
+                tracing::info!("search: the engine {} is given batches again", self.id);
+                *st = MemberState::Live;
+                *saman::lock(&self.rate) = None;
+                true
+            }
+            MemberState::Down { .. } => false,
+        }
+    }
+
+    /// It failed (WHY): left out for [`DOWN_FOR`].
+    fn fail(&self, why: &str) {
+        *saman::lock(&self.state) = MemberState::Down {
+            reason: why.to_owned(),
+            until: stund::Deadline::after(crate::clock::now(), DOWN_FOR),
+        };
+    }
+}
+
+/// MEMBERS' weights: each one's measured rate, or the mean of the measured ones (1 when none is measured).
+fn weights(members: &[Arc<Member>]) -> Vec<f64> {
+    let rates: Vec<Option<f64>> = members.iter().map(|m| *saman::lock(&m.rate)).collect();
+    let measured: Vec<f64> = rates.iter().flatten().copied().collect();
+    let mean = if measured.is_empty() {
+        1.0
+    } else {
+        measured.iter().sum::<f64>() / measured.len() as f64
+    };
+    rates.into_iter().map(|r| r.unwrap_or(mean)).collect()
+}
+
+/// How long a member that failed is left out before it is given batches again.
+pub const DOWN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A member's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberState {
+    /// It is given batches.
+    Live,
+    /// It failed (the reason), and is left out until UNTIL (the hub's clock).
+    Down {
+        reason: String,
+        until: stund::Deadline,
+    },
+}
+
+/// What the pool tells whoever keeps the rates.
+pub type OnRate = Box<dyn Fn(&str, f64) + Send + Sync>;
+
+pub struct EnginePool {
+    members: Vec<Arc<Member>>,
+    identity: Identity,
+    on_rate: Option<OnRate>,
+    /// The reranking lane on the first member's GPU, when the reranker's GGUF is installed (one-engine design §3 L3.4).
+    reranker: Option<Arc<super::engine::RerankEngine>>,
+}
+
+/// N texts split over WEIGHTS: each gets its share, the rounding going to the largest remainders; the shares sum to N.
+pub fn split_weighted(n: usize, weights: &[f64]) -> Vec<usize> {
+    let total: f64 = weights.iter().map(|w| w.max(0.0)).sum();
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    if total <= 0.0 {
+        let mut out = vec![n / weights.len(); weights.len()];
+        out[0] += n - out.iter().sum::<usize>();
+        return out;
+    }
+    let exact: Vec<f64> = weights
+        .iter()
+        .map(|w| n as f64 * w.max(0.0) / total)
+        .collect();
+    let mut out: Vec<usize> = exact.iter().map(|e| *e as usize).collect();
+    let mut left = n - out.iter().sum::<usize>();
+    let mut order: Vec<usize> = (0..weights.len()).collect();
+    order.sort_by(|&a, &b| {
+        (exact[b] - exact[b].floor())
+            .total_cmp(&(exact[a] - exact[a].floor()))
+            .then(a.cmp(&b))
+    });
+    for i in order {
+        if left == 0 {
+            break;
+        }
+        out[i] += 1;
+        left -= 1;
+    }
+    out
+}
+
+impl EnginePool {
+    /// LANES: id, engine and its starting rate (the pin's, or 1 when none was measured).
+    pub fn new(
+        lanes: Vec<(String, Arc<dyn Lane>, f64)>,
+        identity: Identity,
+        on_rate: Option<OnRate>,
+    ) -> EnginePool {
+        EnginePool {
+            members: lanes
+                .into_iter()
+                .map(|(id, lane, rate)| {
+                    Arc::new(Member {
+                        id,
+                        lane,
+                        rate: Mutex::new((rate > 0.0).then_some(rate)),
+                        state: Mutex::new(MemberState::Live),
+                    })
+                })
+                .collect(),
+            identity,
+            on_rate,
+            reranker: None,
+        }
+    }
+
+    /// The pool with its reranking lane.
+    pub fn with_reranker(
+        mut self,
+        reranker: Option<Arc<super::engine::RerankEngine>>,
+    ) -> EnginePool {
+        self.reranker = reranker;
+        self
+    }
+
+    /// The reranking lane, when the reranker is installed.
+    pub fn reranker(&self) -> Option<Arc<super::engine::RerankEngine>> {
+        self.reranker.clone()
+    }
+
+    pub fn identity(&self) -> Identity {
+        self.identity.clone()
+    }
+
+    /// The members' ids and weights now (the measured rate, or the measured members' mean).
+    pub fn rates(&self) -> Vec<(String, f64)> {
+        let weights = weights(&self.members);
+        self.members
+            .iter()
+            .zip(weights)
+            .map(|(m, w)| (m.id.clone(), w))
+            .collect()
+    }
+
+    /// The members' ids and states now.
+    pub fn members(&self) -> Vec<(String, MemberState)> {
+        self.members
+            .iter()
+            .map(|m| (m.id.clone(), saman::lock(&m.state).clone()))
+            .collect()
+    }
+
+    /// The members given batches now (a down member whose wait is over comes back).
+    fn alive(&self) -> Vec<Arc<Member>> {
+        self.members
+            .iter()
+            .filter(|m| m.live_now())
+            .cloned()
+            .collect()
+    }
+
+    /// Vectors for TEXTS in their order: one share per live member by its rate, all at once; a member that fails is
+    /// left out for [`DOWN_FOR`] (when another is left) and its share goes to the others. A text over the model's tokens
+    /// is the text's fault, no member's: the pool answers with that error and every member stays live.
+    pub async fn embed_docs(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out: Vec<Option<Vec<f32>>> = vec![None; texts.len()];
+        let mut todo: Vec<usize> = (0..texts.len()).collect();
+        while !todo.is_empty() {
+            let alive = self.alive();
+            if alive.is_empty() {
+                return Err(EmbedError("every engine of the pool failed".into()));
+            }
+            let weights = weights(&alive);
+            let shares = split_weighted(todo.len(), &weights);
+            let mut jobs = Vec::new();
+            let mut at = 0;
+            for (m, n) in alive.iter().zip(shares) {
+                if n == 0 {
+                    continue;
+                }
+                let ids: Vec<usize> = todo[at..at + n].to_vec();
+                at += n;
+                let batch: Vec<String> = ids.iter().map(|&i| texts[i].clone()).collect();
+                let m = m.clone();
+                jobs.push((
+                    ids,
+                    crate::clock::spawn("search:engine-pool", async move {
+                        let begun = crate::clock::real_now();
+                        let got = m.lane.embed(&batch).await;
+                        (m, batch.len(), begun.elapsed(), got)
+                    }),
+                ));
+            }
+            let mut retry = Vec::new();
+            let mut last_error = None;
+            for (ids, job) in jobs {
+                let (m, n, took, got) = job
+                    .await
+                    .map_err(|e| EmbedError(format!("an engine task ended: {e}")))?;
+                match got {
+                    Ok(vectors) if vectors.len() == ids.len() => {
+                        self.measured(&m, n, took);
+                        for (i, v) in ids.into_iter().zip(vectors) {
+                            out[i] = Some(v);
+                        }
+                    }
+                    other => {
+                        let why = match other {
+                            Ok(v) => EmbedError(format!(
+                                "the engine {} answered {} vectors for {} texts",
+                                m.id,
+                                v.len(),
+                                ids.len()
+                            )),
+                            Err(e) => e,
+                        };
+                        if alive.len() == 1 || super::engine::too_long(&why) {
+                            return Err(why);
+                        }
+                        tracing::warn!(
+                            "search: the engine {} failed; its batch moves: {}",
+                            m.id,
+                            why.0
+                        );
+                        m.fail(&why.0);
+                        last_error = Some(why);
+                        retry.extend(ids);
+                    }
+                }
+            }
+            if self.alive().is_empty() {
+                return Err(last_error.unwrap_or_else(|| EmbedError("every engine failed".into())));
+            }
+            retry.sort_unstable();
+            todo = retry;
+        }
+        Ok(out.into_iter().map(Option::unwrap_or_default).collect())
+    }
+
+    fn measured(&self, m: &Member, n: usize, took: std::time::Duration) {
+        if n < MEASURE_MIN || took.is_zero() {
+            return;
+        }
+        let new = n as f64 / took.as_secs_f64();
+        let rate = {
+            let mut r = saman::lock(&m.rate);
+            let rate = r.map_or(new, |old| old * (1.0 - NEW_WEIGHT) + new * NEW_WEIGHT);
+            *r = Some(rate);
+            rate
+        };
+        if let Some(f) = &self.on_rate {
+            f(&m.id, rate);
+        }
+    }
+
+    /// The vector of query Q, from the fastest live member.
+    pub async fn embed_query(
+        &self,
+        q: &str,
+        instruction: Option<&str>,
+    ) -> Result<Vec<f32>, EmbedError> {
+        let alive = self.alive();
+        let best = alive
+            .iter()
+            .zip(weights(&alive))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(m, _)| m)
+            .ok_or_else(|| EmbedError("every engine of the pool failed".into()))?;
+        best.lane.query(q, instruction).await
+    }
+
+    /// TEXT's tokens, counted by a live member (every member runs the same model, so the first one that answers is
+    /// the count).
+    pub async fn count_tokens(&self, text: &str) -> Result<usize, EmbedError> {
+        let mut last = EmbedError("every engine of the pool failed".into());
+        for m in self.alive() {
+            match m.lane.count(text).await {
+                Ok(n) => return Ok(n),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    pub fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+}
+
+impl super::DocEmbedder for EnginePool {
+    fn identity(&self) -> Option<Identity> {
+        Some(self.identity.clone())
+    }
+
+    fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
+        Box::pin(async move { Ok(self.identity.clone()) })
+    }
+
+    fn source_id(&self) -> String {
+        "llama".into()
+    }
+
+    /// The members that wait, with their devices: `CUDA0: <why>; ROCm1: <why>`.
+    fn holding(&self) -> Option<String> {
+        let held: Vec<String> = self
+            .alive()
+            .iter()
+            .filter_map(|m| m.lane.holding().map(|w| format!("{}: {w}", m.id)))
+            .collect();
+        (!held.is_empty()).then(|| held.join("; "))
+    }
+
+    fn source_kind(&self) -> SourceKind {
+        SourceKind::LocalEngine
+    }
+
+    /// One engine's batch per live member, so each stays as busy as alone.
+    fn max_batch(&self) -> usize {
+        ENGINE_BATCH * self.alive().len().max(1)
+    }
+
+    fn embed_docs<'a>(
+        &'a self,
+        texts: &'a [String],
+        _overriding: bool,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(EnginePool::embed_docs(self, texts))
+    }
+}
+
+/// The pool's tokenizer as Hrafn's chunker asks for it: the model's own limit, the engine's own count.
+pub struct PoolTokens(pub Arc<EnginePool>);
+
+impl hrafn::TokenCount for PoolTokens {
+    fn limit(&self) -> usize {
+        self.0.identity.record.max_tokens as usize
+    }
+
+    fn count<'a>(&'a self, text: &'a str) -> BoxFuture<'a, std::io::Result<usize>> {
+        Box::pin(async move {
+            self.0
+                .count_tokens(text)
+                .await
+                .map_err(|e| std::io::Error::other(e.0))
+        })
+    }
+}
+
+impl urdr::graph::search::Embedder for EnginePool {
+    fn embed<'a>(
+        &'a self,
+        texts: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(EnginePool::embed_docs(self, texts))
+    }
+
+    /// The fingerprint's hex: the key of the entity vectors it makes.
+    fn model(&self) -> String {
+        self.identity.fp.hex()
+    }
+}

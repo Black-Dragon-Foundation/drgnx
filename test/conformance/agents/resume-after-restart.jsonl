@@ -1,8 +1,8 @@
-{"scenario": "agents/resume-after-restart", "requires": ["v1", "test-hooks"], "doc": "Task 8b: a hub restart (TERM, then a start on the same root) keeps the session: it is listed again on the same profile and directory, resumed with session/resume, its transcript read back (earlier turns still there) and the prompt that was queued when the hub went down is delivered as the next turn."}
+{"scenario": "agents/resume-after-restart", "requires": ["v1", "test-hooks"], "doc": "Task 8b: a hub restart (TERM, then a start on the same root) keeps the session: it is listed again on the same profile and directory, resumed with session/resume, its transcript read back (earlier turns still there, and the turn the restart cut off ended by an Interrupted stop entry, why hub-restarted) and the prompt that was queued when the hub went down is delivered as the next turn."}
 {"do": "root"}
-{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db-6.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.el", "mode": "600", "text": "(drgnx-settings :version 1 (drgnx-agents-profiles ((\"mock-agent\" :command (\"$MOCK\" \"acp\" \"--as\" \"claude\")))))\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agent = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}
@@ -30,4 +30,4 @@
 {"do": "poll", "conn": "e2", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}, "expect": {"id": 901, "result": {"seq": "$number"}}, "within_ms": 20000}
 {"do": "expect", "conn": "e2", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "stop"}]]}}}, "within_ms": 20000}
 {"do": "send", "conn": "c2", "json": {"id": 2, "method": "agents/get", "params": {"id": "$sid"}}}
-{"do": "expect", "conn": "c2", "json": {"id": 2, "result": {"session": {"id": "$sid", "profile": "mock-agent", "cwd": "$ROOT/work"}, "seq": "$number", "entries": {"$contains": [{"type": "user", "text": "hello"}, {"type": "user", "text": "silent 30"}, {"type": "user", "text": "silent 2"}]}}}}
+{"do": "expect", "conn": "c2", "json": {"id": 2, "result": {"session": {"id": "$sid", "profile": "mock-agent", "cwd": "$ROOT/work"}, "seq": "$number", "entries": {"$contains": [{"type": "user", "text": "hello"}, {"type": "user", "text": "silent 30"}, {"type": "user", "text": "silent 2"}, {"type": "stop", "stop": "Interrupted", "why": "hub-restarted"}]}}}}

@@ -1,0 +1,23 @@
+{"scenario": "adapters/agy-rebase", "requires": ["v1", "test-hooks"], "doc": "[C] The check of Antigravity CLI's ACP surface (`agy acp` is a native server: there is no fork to rebase, so this pins the shape drgnx relies on) against the personality that mirrors it: it initializes as `Antigravity ACP Server` with its five auth methods, opens a session with modes, models and the model and thinking-level options, takes its model and thinking level through `session/set_config_option`, and its lock allows `default` only. A field or a method that drops out of the surface, or a switch the lock should refuse and does not, fails here by name."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { agy = { command = [\"$MOCK\", \"acp\", \"--as\", \"agy\", \"--log\", \"$ROOT/acp.log\"], provider = \"agy\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "agy", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/get", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"session": {"id": "$sid", "capabilities": {"loadSession": true, "sessionCapabilities": {"list": "$any", "resume": "$any", "close": "$any"}}, "agent": {"name": "Antigravity ACP Server", "authMethods": {"$contains": [{"id": "oauth-personal"}, {"id": "oauth-business"}, {"id": "gemini-api-key"}, {"id": "agent-platform"}, {"id": "terminal-login"}]}}, "setup": {"modes": {"currentModeId": "default"}, "configOptions": {"$contains": [{"id": "model"}, {"id": "thought_level", "currentValue": "Medium"}]}}}, "seq": "$number"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/config", "params": {"id": "$sid", "option": "model", "value": "gemini-3-flash"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/config", "params": {"id": "$sid", "option": "thought_level", "value": "High"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}, "within_ms": 15000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "{\"config_option\":{\"configId\":\"model\",\"value\":\"gemini-3-flash\"}}", "within_ms": 10000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "{\"config_option\":{\"configId\":\"thought_level\",\"value\":\"High\"}}", "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 5, "result": {"session": {"model": "gemini-3-flash", "setup": {"configOptions": {"$contains": [{"id": "thought_level", "currentValue": "High"}]}}}, "seq": "$number"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/config", "params": {"id": "$sid", "option": "mode", "value": "auto"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "not-allowed", "message": "mode `auto` is outside agy's lock (allowed: default): its lock is not proven, and its other modes (`accept-edits`, `plan`, `auto`) may run tools without the hub's answer"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/config", "params": {"id": "$sid", "option": "mode", "value": "default"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": true}, "within_ms": 15000}
+{"do": "file_grep", "paths": ["$ROOT/acp.log"], "absent": "\"value\":\"auto\""}

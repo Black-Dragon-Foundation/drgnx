@@ -36,8 +36,6 @@ pub const TEXT_MAX: usize = 8000;
 pub const TITLE_MAX: usize = 200;
 /// The longest label, in characters (one line).
 pub const LABEL_MAX: usize = 64;
-/// The store setting of "only I close my tasks" (call 17): `1`, `true`, `on` or `t` turns it on.
-pub const ONLY_USER_CLOSES: &str = "setting:only-user-closes";
 /// The statuses an `Update` may set: `claimed` comes from `Claim`, and `ready` is computed, never stored.
 pub const STATUSES: &[&str] = &[
     "open",
@@ -87,6 +85,26 @@ pub fn board_column(status: &str) -> Column {
         "in-review" => Column::Review,
         "done" | "dropped" | "accepted" | "parked" | "superseded" => Column::Done,
         _ => Column::Queued,
+    }
+}
+
+/// What a wait point waits for (a `blocks` link's `data`: `{wait: "status", status}` or `{wait: "landed"}`; a
+/// `blocks` link without it waits for its blocker to close).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// The blocker reaches this status (or closes).
+    Status(String),
+    /// A merge carrying the blocker lands (`write::merges`); its status alone never clears it.
+    Landed,
+}
+
+impl Wait {
+    /// The link's `data`.
+    pub fn data(&self) -> serde_json::Value {
+        match self {
+            Wait::Status(s) => json!({"wait": "status", "status": s}),
+            Wait::Landed => json!({"wait": "landed"}),
+        }
     }
 }
 
@@ -151,6 +169,12 @@ pub enum TaskOp {
         kind: LinkName,
         dst: String,
     },
+    /// A wait point: SRC `blocks` DST until WAIT (in or across plans; `task_write op=link kind=blocks wait=…`).
+    Wait {
+        src: String,
+        dst: String,
+        wait: Wait,
+    },
     Note {
         id: String,
         text: String,
@@ -185,7 +209,7 @@ impl TaskOp {
             TaskOp::Reassign { .. } => "reassign",
             TaskOp::Split { .. } => "split",
             TaskOp::Complete { .. } => "complete",
-            TaskOp::Link { .. } => "link",
+            TaskOp::Link { .. } | TaskOp::Wait { .. } => "link",
             TaskOp::Unlink { .. } => "unlink",
             TaskOp::Label { .. } => "label",
             TaskOp::Note { .. } => "note",
@@ -197,7 +221,9 @@ impl TaskOp {
     fn subject(&self) -> Option<&str> {
         match self {
             TaskOp::Create { .. } => None,
-            TaskOp::Link { src, .. } | TaskOp::Unlink { src, .. } => Some(src),
+            TaskOp::Link { src, .. } | TaskOp::Unlink { src, .. } | TaskOp::Wait { src, .. } => {
+                Some(src)
+            }
             TaskOp::Update { id, .. }
             | TaskOp::Claim { id }
             | TaskOp::Heartbeat { id, .. }
@@ -255,7 +281,12 @@ pub enum TaskAnswer {
 /// Run OP for CALLER in TX: one tx and one `event`, plus the notices it raises. A conflict or a lost lease writes
 /// nothing (no event; a request rolls it back with [`op_or_roll_back`]); a refusal is an error, so the caller's
 /// request rolls back. The hub's `notify()` is the caller's, after `COMMIT`.
-pub fn op(tx: &mut Tx<'_>, caller: &Caller, op: TaskOp) -> Result<TaskAnswer, WriteError> {
+pub fn op(
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    closes: &CloseRule,
+    op: TaskOp,
+) -> Result<TaskAnswer, WriteError> {
     let name = op.name();
     let subject = op.subject().map(str::to_owned);
     let answer = match op {
@@ -289,6 +320,7 @@ pub fn op(tx: &mut Tx<'_>, caller: &Caller, op: TaskOp) -> Result<TaskAnswer, Wr
         } => ops::update(
             tx,
             caller,
+            closes,
             &id,
             ver,
             ops::Fields {
@@ -318,9 +350,10 @@ pub fn op(tx: &mut Tx<'_>, caller: &Caller, op: TaskOp) -> Result<TaskAnswer, Wr
             mode,
         } => ops::split(tx, caller, &id, ver, &parts, mode.as_deref())?,
         TaskOp::Complete { id, lease, note } => {
-            ops::complete(tx, caller, &id, lease, note.as_deref())?
+            ops::complete(tx, caller, closes, &id, lease, note.as_deref())?
         }
         TaskOp::Link { src, kind, dst } => ops::link(tx, caller, &src, &kind, &dst)?,
+        TaskOp::Wait { src, dst, wait } => ops::wait_link(tx, caller, &src, &dst, &wait)?,
         TaskOp::Unlink { src, kind, dst } => ops::unlink(tx, caller, &src, &kind, &dst)?,
         TaskOp::Label { id, add, remove } => ops::label(tx, caller, &id, &add, &remove)?,
         TaskOp::Note { id, text } => ops::note(tx, caller, &id, &text)?,
@@ -391,10 +424,11 @@ impl TaskAnswer {
 pub fn op_or_roll_back(
     tx: &mut Tx<'_>,
     caller: &Caller,
+    closes: &CloseRule,
     op: TaskOp,
     kept: &std::sync::Mutex<Option<TaskAnswer>>,
 ) -> Result<TaskAnswer, WriteError> {
-    let answer = self::op(tx, caller, op)?;
+    let answer = self::op(tx, caller, closes, op)?;
     if answer.wrote() {
         return Ok(answer);
     }
@@ -425,7 +459,7 @@ pub fn accept_close(
 
 /// The op's `event` (kind `task`; `event.task` is the entity id, so excise blanks it with the task), through the one
 /// event writer.
-fn task_event(
+pub(crate) fn task_event(
     tx: &mut Tx<'_>,
     caller: &Caller,
     summary: &str,
@@ -452,9 +486,10 @@ fn task_event(
     Ok(())
 }
 
-/// The ready tasks in SCOPE with all of LABELS (computed over `link_in`, never stored): open tracker tasks (or claimed
-/// ones whose lease ran out) with no open `blocks` into them, no open `parent_of` child and no live lease, by
-/// priority then age, at most LIMIT.
+/// The ready tasks in SCOPE with all of LABELS (computed over `link_in`, never stored): open tracker tasks and tasks of
+/// an adopted mirror (`data.records.mirror`: the records are the source, the file their mirror), or held ones whose
+/// lease ran out, with no open `blocks` into them, no open `parent_of` child and no live lease
+/// ([`crate::lifecycle::task::ready`]), by priority then age, at most LIMIT.
 pub fn ready(
     conn: &Connection,
     scope: &StoreScope,
@@ -469,21 +504,13 @@ pub fn ready(
             ps.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")
         ),
     };
-    let sql = format!(
-        "select e.n from entity e where e.kind = 'task' and e.retired_tx is null and e.origin = 'recorded' \
-         and json_extract(e.data, '$.job') is null{within} and {} \
-         and not exists (select 1 from json_each(?2) w \
-                         where w.value not in (select value from json_each(e.data, '$.labels'))) \
-         order by coalesce(e.priority, 1000000), e.n limit ?3",
-        ready_sql()
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let ns: Vec<i64> = stmt
-        .query_map(
-            (now_secs(), json!(labels).to_string(), i64::from(limit)),
-            |r| r.get(0),
-        )?
-        .collect::<Result<_, _>>()?;
+    let ns = crate::lifecycle::task::ready_ns(
+        conn,
+        &within,
+        now_secs(),
+        &json!(labels).to_string(),
+        limit,
+    )?;
     let mut out = Vec::with_capacity(ns.len());
     for n in ns {
         out.extend(entity::by_n(conn, n)?);
@@ -491,30 +518,9 @@ pub fn ready(
     Ok(out)
 }
 
-/// The readiness condition on the entity `e` at the time `?1`.
-fn ready_sql() -> String {
-    format!(
-        "(e.status = 'open' or (e.status = 'claimed' and e.lease_until <= ?1)) \
-         and (e.lease_holder is null or e.lease_until is null or e.lease_until <= ?1) \
-         and not exists (select 1 from link l join entity b on b.n = l.src \
-                         where l.dst = e.n and l.kind = 'blocks' and l.tx_to = {SENTINEL} \
-                         and b.retired_tx is null and coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded')) \
-         and not exists (select 1 from link l join entity c on c.n = l.dst \
-                         where l.src = e.n and l.kind = 'parent_of' and l.tx_to = {SENTINEL} \
-                         and c.retired_tx is null and coalesce(c.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded'))"
-    )
-}
-
-/// Whether entity N is ready at NOW.
+/// Whether entity N is ready at NOW ([`crate::lifecycle::task::ready`], the one readiness fn).
 pub(crate) fn is_ready(conn: &Connection, n: i64, now: f64) -> Result<bool, urdr::SqliteError> {
-    conn.query_row(
-        &format!(
-            "select exists (select 1 from entity e where e.n = ?2 and {})",
-            ready_sql()
-        ),
-        (now, n),
-        |r| r.get(0),
-    )
+    crate::lifecycle::task::ready(conn, n, now)
 }
 
 fn now_secs() -> f64 {
@@ -583,19 +589,58 @@ pub(crate) fn creator(tx: &Tx<'_>, e: &Ent) -> Result<Option<String>, WriteError
     ))?)
 }
 
-/// Whether "only I close my tasks" is on.
-pub(crate) fn only_user_closes(conn: &Connection) -> Result<bool, urdr::SqliteError> {
-    let v: Option<String> = opt(conn.query_row(
-        "select value from kv where key = ?1",
-        [ONLY_USER_CLOSES],
-        |r| r.get(0),
-    ))?;
-    Ok(v.is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "on" | "t"
-        )
-    }))
+type OnlyUserCloses = std::sync::Arc<dyn Fn(Option<&std::path::Path>) -> bool + Send + Sync>;
+
+/// Whether only the user closes the tasks of a project: the hub's `work.only-user-closes` setting, asked by the
+/// project's folder (none: the user's own value).  The tools' state ([`crate::tools::Coord`]) owns it, set once by the
+/// hub at start; the tracker's functions take it.  Unset (the default), the answer is yes: an unknown setting fails
+/// closed, so an agent's done is a proposal to the user, never a close.
+#[derive(Clone, Default)]
+pub struct CloseRule(Option<OnlyUserCloses>);
+
+impl CloseRule {
+    /// The rule asking SOURCE (the hub's settings).
+    pub fn from_settings(
+        source: impl Fn(Option<&std::path::Path>) -> bool + Send + Sync + 'static,
+    ) -> CloseRule {
+        CloseRule(Some(std::sync::Arc::new(source)))
+    }
+
+    /// A rule with one answer for every project (tests).
+    pub fn fixed(on: bool) -> CloseRule {
+        CloseRule::from_settings(move |_| on)
+    }
+
+    /// Whether "only I close my tasks" is on for PROJECT (an entity `n`; none: the user's own value).
+    pub(crate) fn only_user_closes(
+        &self,
+        conn: &Connection,
+        project: Option<i64>,
+    ) -> Result<bool, urdr::SqliteError> {
+        let Some(source) = &self.0 else {
+            return Ok(true);
+        };
+        let folder = match project {
+            Some(n) => entity::by_n(conn, n)?.and_then(|p| {
+                p.data
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(std::path::PathBuf::from)
+            }),
+            None => None,
+        };
+        Ok(source(folder.as_deref()))
+    }
+}
+
+impl std::fmt::Debug for CloseRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "CloseRule(settings)"
+        } else {
+            "CloseRule(unset)"
+        })
+    }
 }
 
 /// Whether E's lease is held and not run out at NOW.
@@ -660,10 +705,22 @@ pub(crate) fn writable_task(
     jobs: bool,
     ops: &[&str],
 ) -> Result<Ent, WriteError> {
+    writable_task_with(tx, caller, &CloseRule::default(), id, jobs, ops)
+}
+
+/// [`writable_task`] for OPS that may name `status.done`, whose grants are inert while CLOSES says only the user closes.
+pub(crate) fn writable_task_with(
+    tx: &Tx<'_>,
+    caller: &Caller,
+    closes: &CloseRule,
+    id: &str,
+    jobs: bool,
+    ops: &[&str],
+) -> Result<Ent, WriteError> {
     let granted = |e: &Ent| -> Result<bool, WriteError> {
         Ok(!ops.is_empty()
             && e.kind == "task"
-            && crate::grants::may_write_task(tx.sql(), caller, e.n, ops, tx.at())?)
+            && crate::grants::may_write_task(tx.sql(), caller, closes, e.n, ops, tx.at())?)
     };
     let (e, full) = match visible(tx, caller, id, "task") {
         Ok(seen) => seen,
@@ -672,6 +729,9 @@ pub(crate) fn writable_task(
             _ => return Err(err),
         },
     };
+    if let Some(r) = crate::lifecycle::task::imported_not_adopted(&e) {
+        return Err(r.into());
+    }
     if is_parsed(&e) {
         return Err(from_a_file(&e, full));
     }
@@ -784,4 +844,4 @@ pub(crate) fn labels_of(e: &Ent) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

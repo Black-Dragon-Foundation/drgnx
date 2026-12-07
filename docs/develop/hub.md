@@ -2,24 +2,49 @@
 
 User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-the-gateway).
 
+## Crates of the hub
+
+`ratatoskr` is split into the crates below (plan: the ratatoskr split). A crate depends only on the crates above it
+in this table, and `standards.toml` (`[[layer]]`) fails a back-edge, a dev-dependency back-edge too. `ratatoskr`
+re-exports each moved module under its old path (`ratatoskr::fsio`, `crate::soft`), so callers did not change. What
+stays in `ratatoskr` is the server, the front and the method handlers that take it, the command lines, the gateway,
+the sessions' MCP sockets, the edit history (until B1a Task 15b) and the tests that build a front; its `lib.rs` lists
+them. The crates below `ratatoskr` reach the front through the `Host` traits of `stjorn`, `starf` and `einherjar` and
+their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
+
+| Crate | What | Depends on |
+|---|---|---|
+| `stofn` | the standards shims (`fsio`, `proc`), `shell_env`, the wire error helpers, `Origin` and `HoldSource`, `Caller` and `peer_allowed`, a socket peer's process (`peer`), a socket only its owner may connect to (`socket`), a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`), what a caller may see and ask by class (`shape`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
+| `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`) and `project::project_of` | `eitri`, `gleipnir`, `norn`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
+| `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`, `parse_rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`), and the writer of work.db (`coord`: `Writer`, what a write wakes, `Signals`, the `tx` row of a write, `tx_meta`, and a writer's error as a method answers it, `fail`, and `SCHEMA_TICK`, the pace work.db's schema is read at; the hub reaches it as `coord`, whose broadcaster and housekeeping stay in `ratatoskr`) | `eitri`, `eykt`, `mimir`, `norn`, `runstav`, `saman`, `stofn`, `tokio`, `urdr`, `villa` |
+| `hattr` | the settings the hub reads itself (`settings.el` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps, an agent profile by name and its gateway chain) | `eitri`, `eykt`, `hrafn`, `huginn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `urdr`, `villa`, `vitni` |
+| `kall` | the hub's call to the editors: a client's outbox (`conn::Outbox` and its pure core), the editors the agents' settings tools ask (`settings::agents::Editors`), where an event goes (`debug::{Sink, Delivery}`), `event_line`, and what the agents' entries look like on the wire to an editor (`agents::{wire, markdown, tool_output, attention}`) | `eykt`, `norn`, `runstav`, `saman`, `stofn`, `villa` |
+| `safn` | the Extensions view's catalog: the sources, the cache, the ranking, the language packs and the installed plugins as rows (`extensions` less its methods) | `huginn`, `runstav`, `skald`, `villa` |
+| `spegill` | recording a run and replaying one (`DRGNX_RECORD`, `DRGNX_REPLAY`: the gateway's tap, the agents' line taps, the MCP calls, the worktree's changes; the replayer and the provider substitution); the hub passes in its build's commit; `recording_cli` stays in `ratatoskr` | `bifrost`, `draugr`, `eykt`, `hattr`, `hermod`, `mimir`, `runstav`, `saman`, `stofn`, `stund`, `villa`, `vitni` |
+| `las` | the provider locks (`LaunchPlan`, `Enforced`, the files each agent CLI reads, the paths a session may not change, the hooked kinds); the hub reaches it as `agents::lock` | `gleipnir`, `hattr`, `hermod`, `norn`, `runstav`, `stig`, `stofn` |
+| `kanna` | the agent's browser: where to find one (`resolve`), `browser install | list` (`install`), the host in the sandbox (`host`), the CDP broker (`broker`, which acts on the gate's decision, `stofn::gate::Gate`), what no grant opens (`nevers`); `browser::check` stays in `ratatoskr`, `browser::web` is `einherjar`'s | `bifrost`, `eitri`, `eykt`, `gleipnir`, `hattr`, `heimdall`, `hlaup`, `mimir`, `runstav`, `saman`, `stig`, `stofn`, `stund`, `villa` |
+| `dromi` | Gleipnir as the hub uses it (`sandbox`: the closed paths, the helper, the spawn, the tier check `detect`, a session's jail and the browser's layer, `sandbox check` and `sandbox run`), the settings files a job's sandbox pins (`sandbox_settings`), the Network cell (`NetCell`), a resumed session's grant (`Grant`, `checked_file`), a session's scratch dir and the launch of an agent CLI or a job in its jail (`launch`, was `agents::launch`; the hub reaches it under that path) | `annall`, `draugr`, `eitri`, `eykt`, `gleipnir`, `hattr`, `huginn`, `kanna`, `las`, `minni`, `norn`, `runstav`, `saman`, `spegill`, `stig`, `stofn`, `villa` |
+| `bok` | the Jupyter notebooks: the open notebooks and their events (`hub`, `book`), a kernel's process, sockets and connection file (`kernel`, `session`, `spec`, `wire`), the outputs, the tails and the kernel log; the hub reaches it as `notebook`, and the `notebook/*` methods (`notebook::rpc`) stay in `ratatoskr` | `draugr`, `eitri`, `eykt`, `hrafn`, `kall`, `las`, `saman`, `stig`, `stofn`, `villa`, `vitni` |
+| `muninn` | the hub's memory: Hrafn in the hub (`search`: where models live, the consents and the download, the engine and the embed worker, the vector caches, each project's index with its tiers, sources and gates, the battery rule), the entity embedder and its chain (`embed`, `chain`, `embed_direct`), the vector server (`embed_serve`), `search eval` (`eval_cli`) and the parse worker (`parse_worker`); the hub reaches it under those paths. The index reads the edit history's versions through one port, `search::project::FileVersion`. The method handlers (`search::{methods, mcp}`, the hub's `search::Hub`), `search_cli` and `embed serve`'s call to the running hub (`embed_serve::run`) stay in `ratatoskr`, as do the embedder's rows through the gateway (`embed::gate_tests`) | `annall`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hrafn`, `hrafn-embed`, `huginn`, `norn`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `urdr`, `verdandi`, `villa`, `vitni` |
+| `skyggna` | the debugger: the debug sessions over DAP (`session`, the hub's `Debug`), the adapters, launch.json and how an adapter is reached (`adapters`, `launch`, `launchers`), breakpoints, recorded runs, forks, bisects, heap graphs, inline values, the run files' keys, and the editor's marks (`marks`, was `editor::marks`); the hub reaches it as `debug`, and the method handlers (`debug::{wire, agent, bisect_wire, fork_wire, heap_wire, origin_wire, runs_wire}`) stay in `ratatoskr` | `draugr`, `dromi`, `eitri`, `eykt`, `gleipnir`, `hrafn`, `huginn`, `kall`, `kanna`, `las`, `rodd`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `stund`, `villa`, `vor` |
+| `straumr` | the change bus (data-flow design §3, §8): a `Change` per commit `(store, instance_id, version, cause, delta)`, a bounded ring per store (by count and bytes, deltas joined per entity before any is dropped), a `Subscription` of cursors that resumes from them or gets one typed `Resync` (`behind`, `instance_changed`) naming the snapshot to pull, the cause rule (a change waits until its cause is applied, and resyncs on overflow), and lag and resync metrics. An owner publishes from its `transition`, after its commit, and never waits for a subscriber. The stores' versions, kept outcomes of `(actor, req)` commands and outbox are urdr's (`urdr::version`, `urdr::req`, `urdr::outbox`), in runtime.db and history.db | `saman`, `serde`, `tokio` |
+| `leidangr` | the jobs and the runners: the execution layer (`exec`: a job's unit, container, network, keys, packages, progress, log, summary and its end, `ends`: the wake text and the evidence of a job), the queue over every machine, the runners' link, sync, the returned changes, keys, the clouds (`runners`); the hub reaches it as `exec` and `runners`. Two ports keep it below the hub: `Hooks.cards` (a job's proxy asks, answered by the hub's cards) and `Hooks.history` (`ReturnedHistory`: a runner's returned changes as one version of the edit history). The method handlers (`exec`'s `start`, `get`, `list`, `stop`, `bump`, `log`, `check`, `hostgrants`; `runners::{jobs, methods}`) stay in `ratatoskr` | `aws-sigv4`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `ferja`, `forseti`, `gleipnir`, `hattr`, `hlaup`, `kall`, `kanna`, `las`, `mimir`, `norn`, `openssh`, `runstav`, `saman`, `sleipnir`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vordr` |
+| `stjorn` | the control layer: plan runs (`runner`: jobs, their git and merge gate, clashes, reviews, huddles, predictions, fallbacks), orchestration (`orch`), the records importer and their views (`records`), the graph's stores and backups (`graph`, `store`, `backup_timer`, `history_backup`: the edit histories' nightly copies), forecasts, budgets and the subscriptions' pace (`forecast`, `budget`, `budget_detail`), planning with the user (`say`), briefs (`brief`), the manager role (`manager`), the supervisor (`supervisor`), the permissions matrix (`matrix_gate`), outside agents (`outside`), the hook points, plugins and abilities (`hook_points`, `plugins`, `abilities`), worktree bases (`bases`), the checkout a file is in (`checkout`) and the proxy's pinned names (`pins`); the hub reaches each under its old path. Its code takes a `host::Host` (the hub's parts at or below it) and reaches what is above it through ports: `Agents` and `AgentSession` (the sessions), `Timeline`, `History` (a merge's record, the base commits predictions read), and the closure `records::Views::set_reanchor` (the comments' re-anchoring); `ratatoskr::Front` implements them (`front/hosts.rs`). The tests that build a front stay in `ratatoskr` beside the re-exports (`runner`, `runner::{effects, huddle, predict}`, `records::{disk, write}`, `forecast`, `budget`, `say`, `brief`, `matrix_gate`, `outside`, `abilities`); feature `test-support` gives them `records::fixture` | `brokkr`, `dromi`, `eitri`, `eykt`, `forseti`, `gleipnir`, `hattr`, `hrafn`, `huginn`, `kall`, `kanna`, `las`, `leidangr`, `mimir`, `norn`, `runstav`, `saga`, `saman`, `sleipnir`, `spegill`, `stig`, `stofn`, `urdr`, `verdandi`, `villa`, `vitni`, `vordr` |
+| `starf` | the work facts: the asks behind each step (`work::asks`), paragraph comments (`work::comments`), the conclusions' steps (`work::conclusions`), a step's detail and the lines an edit names (`work::detail`, `work::edit_lines`), the machines (`work::machines`), presence (`work::presence`), the files a shell command names and those its processes opened (`work::shell_read`, `work::trace`), specs and subagents (`work::specs`, `work::subagents`), the effects of a change on the tasks (`work::task_effects`), and the timeline of every session's steps with what a revert cannot undo (`timeline`, `timeline::effects`); the hub reaches each under its old path. Its code takes a `host::Host` (stjorn's, plus `timelines`, `machines`, `asks`, `stamps`, `presence`, `traces` and `me`), and reaches the sessions and the edit history through stjorn's ports (`AgentSession::{is_free, steps_written, open_shell_command, conclusion_recorded}`, `Agents::recorded`, `History::{newest_write, edited_files}`); `ratatoskr::Front` implements them. What reads the edit history stays in `ratatoskr` (`work::{changes, edits, target}`, `timeline::snapshot`), with the tests that build a front (`timeline::effects`, `work::comments`); feature `test-support` gives them `timeline::Snap::for_test` | `eykt`, `gleipnir`, `hattr`, `kall`, `leidangr`, `norn`, `runstav`, `saga`, `saman`, `stig`, `stjorn`, `stofn`, `urdr`, `vegvisir`, `verdandi`, `villa`, `vitni` |
+| `fylgja` | what goes with every agent session and outlives it: other CLIs' past sessions, found, read read-only and indexed (`past`), who an agent is on screen (`identity`), the folders the user trusted (`trust`), the mode and model switches inside the lock and the facts behind the panel's chips (`config`, `explain`), a session's Always ledger (`grants`), its prompt queue (`queue`) and its transcript on disk (`transcript`); the hub reaches each under `agents::`. It takes no front: the `agents/history/*` methods stay in `ratatoskr` (`agents/past.rs`, with the resume rows that build a front; feature `test-support` gives them `past::fixture`) | `eykt`, `hattr`, `huginn`, `las`, `minni`, `runstav`, `saman`, `stjorn`, `stofn`, `urdr`, `villa` |
+| `einherjar` | the agent sessions: the hub's session table (`Hub`), each session's ACP connection, launch, turns and their pure core, steps, wheel, rows and panel (`session`, `wheel`), the rewind and the fork (`rewind`), the hand-off summary (`handoff`), the delivery of messages and the wake at a job's end (`deliver`, `wake`), the provider proxy (`net`), the probe (`probe`), the `before_tool` tool (`before_tool_tool`), the pair door (`pair`), the follow feed (`follow`, was `editor::follow`) and each browser session's web proxy (`web`, was `browser::web`); the hub reaches each under its old path. Its code takes a `host::Host` (starf's, plus `agent_hub`, `mcp`, `pair`, `follows`, `shell_env`, `provider_key_envs`, the hub cell the hooks reach the hub through, the gateway's registrations, the history's watch and pending reverts) and reaches what stays above it through ports: `host::Mcp` (the sessions' MCP sockets, `sessions::Sessions`) and `history::{EditHistory, TreeHistory}` (a step's claim, its anchor, a hold's boundary and changes, an agent's write recorded; `history::wire::Histories`). A session is stjorn's `AgentSession` here (`port`). The tests that build a front stay in `ratatoskr` beside the re-exports (`agents::{session, handoff, rewind, wake}`, `browser::web`); feature `test-support` gives them the unsandboxed test launch | `dromi`, `draugr`, `eitri`, `eykt`, `fylgja`, `gleipnir`, `hattr`, `hermod`, `kall`, `kanna`, `las`, `leidangr`, `mimir`, `norn`, `rodd`, `runstav`, `saman`, `spegill`, `starf`, `stig`, `stjorn`, `stofn`, `urdr`, `verdandi`, `villa`, `vitni` |
+
 ## Processes
 
-- **The client** (`core/drgnx-hub-client.el`, feature `drgnx-hub-client`): everything an editor, the CLI or the
-  sandbox needs to talk to a hub, and nothing of the hub's runtime — the socket path and its trust check, the line
-  protocol, `drgnx-hub-call` / `-call-sync`, the event subscription, `drgnx-hub-ensure` (which starts Ratatoskr),
-  `drgnx-hub-restart-now` and the write queue (`drgnx hub start|stop|status` is `bin/drgnx` calling the binary: no Emacs).
-  It requires `cl-lib`, `subr-x`, `seq`, `drgnx-paths`, `drgnx-guard`, `drgnx-timer`, `drgnx-file`, `drgnx-notice`,
-  `drgnx-agents-matrix` and `drgnx-work-db` (the AI provider list comes from `drgnx-ai`, which the caller has loaded).
-  There is no server half in Emacs: the hub is the Rust binary. A `declare-function` of a client function names
-  `"drgnx-hub-client"`. The editor's jobs go through `core/drgnx-exec.el`, a cache fed by `exec/list` and the hub's
-  `exec-done` events ([Jobs](#jobs-exec)).
+- **The clients** (the editor, the `ratatoskr` CLI, the MCP bridge): everything they need to talk to a hub is the
+  wire's types and proofs in `runstav` ([The client](#the-client)). The hub is the Rust binary; nothing runs in Emacs.
 - **The hub's environment.** One hub runs per drgnx data directory, started as
   [below](#starting-stopping-and-restarting-ratatoskr) (a user unit, a launchd job or a self-detached process), and
   it outlives the Emacs that started it. It gets the starting Emacs's drgnx and XDG directories as its environment
   and never a provider key (`drgnx-hub-ensure` unsets every provider's `:key-env` for the start). Keys come over the
   socket instead (`gateway/keys`, below). Its `PATH` is the starting Emacs's, until an Emacs that read the user's
   login shell (`core/drgnx-shell-env.el`, at start and Shell: Reload Environment) finds `PATH`
-  changed and sends `env/set`. The front serves `env/set` itself (`ratatoskr/src/shell_env.rs`): the variables
+  changed and sends `env/set`. The front serves `env/set` itself (`stofn/src/shell_env.rs`): the variables
   are an overlay in the hub's memory (`ShellEnv`), and every process the hub starts next (agent sessions, jobs, podman,
   git for plan runs) takes its environment from the process's with the overlay applied, so `PATH` is the login
   shell's directories, then the hub's own that the shell's do not name. The hub's own environment is never changed.
@@ -51,9 +76,11 @@ User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-t
      rename), and the socket is bound and made 0600.
   5. `<state>/hub/runtime.db` is opened through urdr (0600, WAL, `synchronous=FULL`; schema 2: the `proc` table the
      orphan reaper fills, and `msession`, the session sockets of
-     [Sessions and their sockets](#sessions-and-their-sockets)). A newer schema (after `update --back`) is moved aside
-     with its `-wal` and `-shm` as `runtime.db.newer-N-UNIXTIME` and a new file is made: the sessions it kept are lost
-     (their bridges fail and their editors open them again), which is accepted because installs are disposable.
+     [Sessions and their sockets](#sessions-and-their-sockets)). The schema manager (`urdr::schema`, one door for every
+     store file) opens it: runtime.db is a live store, so a file of another schema, older than the base or newer
+     (after `update --back`), is backed up under `<data>/backup/pre-<commit>/` and made again (`doctor` names it and the
+     hub says `store-rebuilt`). The sessions it kept are lost (their bridges fail and their editors open them again).
+     The job store's queue and history start empty with it. See [stores](../guide/stores.md).
   6. The process groups `runtime.db` recorded are reaped ([The reaper](#the-reaper): a crashed run's, or the Emacs
      child an older hub ran).
   7. The session sockets whose owners still run are bound again. No child Emacs is
@@ -64,9 +91,10 @@ User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-t
   lock is still held. It then closes every connection, after what is queued for each is written (at most 1 s for all
   of them), and the outside bridges' connections `mcp/attach` handed to MCP, so its clients see the end before the hub
   waits on anything that can hang. Last, it stops its store
-  threads (runtime.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped,
-  and that wait has no limit. Every 5 s while a thread is still stopping, the log names it as an error, with how many
-  requests it still has queued. A second SIGTERM or SIGINT during that wait ends the hub at once, and the log says
+  threads (runtime.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped
+  unless the user ends the wait (a second signal, below), and the wait has no time limit. Every 5 s while a thread is still stopping, the log names it as an error, with how many
+  requests it still has queued, and for runtime.db's the request it runs now (where it was asked from, how long it has
+  run). A second SIGTERM or SIGINT during that wait ends the hub at once, and the log says
   which thread's queued writes were abandoned at the user's request; one that came before the wait began (while the
   hub ended its sessions or closed its connections) does not. Then the hub exits 0. The log is tracing JSON, one object per line, in `<state>/hub/log/hub-YYYY-MM-DD.jsonl` (UTC days, 0600,
   the newest 7 kept, written by tracing-appender's non-blocking worker). Warnings and errors also go to stderr, behind
@@ -85,10 +113,11 @@ User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-t
   logged), a resume reads the session's meta, transcript, queue and wheel there, a folder an agent works in is looked
   at there, an MCP session's owner is looked up in `/proc` and its sockets and directory removed there, and stderr's warnings go through a queue of their own that drops lines when full and says how many. The
   tests make the file a FIFO nobody reads (`attach_tests.rs`, `log_tests.rs`). The
-  cargo feature `test-hooks` (off in the binary install.sh builds) holds the test-only surfaces: the `__test_flood`
+  cargo feature `test-hooks` (off in the binary `xtask/runner-bundle.sh --install` builds) holds the test-only surfaces: the `__test_flood`
   method, `__test_matrix_ask {action, who, session?, plan?, facts?}` (the matrix gate asked as the hub's own callers
   ask it, answered `{gate, card?, why?}`: the browser card rows raise their cards with it), `--idle-tick-ms N` (the
-  restart-when-idle tick), `--test-clock`, `__test_advance`, `--test-sequencer` and
+  restart-when-idle tick), `--embed-idle-ms N` (the entity embedder's quiet time before a round, 60 s otherwise: a
+  scenario that waits for a round sets it short), `--test-clock`, `__test_advance`, `--test-sequencer` and
   `__test_barrier` ([Test hooks](#test-hooks)), `--test-hold-store` (at the hub's end runtime.db's thread is held by a
   job until the hub gets SIGUSR1, with one write queued behind it, so a test sees the end close its connections first
   and then write that queue, or a second SIGTERM abandon it; only SIGUSR1 releases the job, never the runtime's end),
@@ -108,14 +137,15 @@ User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-t
 `ratatoskr ensure [--timeout SECS]` (default 5) pings; when nothing answers it starts a hub and waits up to the timeout
 for `ping`. A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
 first, within the same timeout: no second hub opens that store until the first has ended, and one that was killed
-meanwhile released its lock with its death, so the start goes on at once. It prints the socket path and exits **0**;
+meanwhile released its lock with its death, so the start goes on at once. Ended means its process is gone, not only its
+lock: a hub lets go of the lock before its process exits, and a start in between met its systemd unit still there. It prints the socket path and exits **0**;
 **1** when it could not start one (the reason, from the hub's log when the wait timed out, and the log's directory; `a
 hub is ending here (pid N)` when the stopping hub was still writing at the timeout); **3** when a Lisp hub from before Ratatoskr holds the lock
 (checked first, before the ping: such a hub answers one, and `ensure` still says it as `serve` does). How the hub is started:
 
 | Where | How | Restarted |
 |---|---|---|
-| Linux with a user systemd (the manager's `systemd` directory in `XDG_RUNTIME_DIR`) | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure -p RestartForceExitStatus=75 -p "RestartPreventExitStatus=1 2 3" -p KillMode=mixed --setenv=NAME… ratatoskr serve`; "unit already exists" counts as success (two `ensure`s racing both then ping) | on a crash and on 75; never on 1, 2, 3 (`Restart=on-failure` alone restarts every non-zero exit until the start limit) |
+| Linux with a user systemd (the manager's `systemd` directory in `XDG_RUNTIME_DIR`) | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure -p RestartForceExitStatus=75 -p "RestartPreventExitStatus=1 2 3" -p KillMode=mixed --setenv=NAME… ratatoskr serve`; "unit already exists" counts as success only when a hub answers a ping (two `ensure`s racing both then ping). Any other unit that exists is the last hub's, still ending, whatever its `ActiveState` says: `stop` answers when the old hub lets go of its lock, but its process and unit (and the `ssh` master of a runner link in it) end later, and the unit reads `active` until then. `ensure` waits for the unit to go and runs `systemd-run` again, within its timeout. When the unit stays, the error names what `systemd-run` said and the unit's state | on a crash and on 75; never on 1, 2, 3 (`Restart=on-failure` alone restarts every non-zero exit until the start limit) |
 | macOS with a `gui/UID` domain | `<state>/hub/launchd.plist` (0600; label `org.blackdragonfoundation.ratatoskr.HASH`; `KeepAlive {SuccessfulExit: false}`, `ProcessType Background`; `serve --supervisor launchd`), then `launchctl bootstrap gui/UID <plist>`, or `kickstart` when `launchctl print gui/UID/LABEL` finds it loaded (a second `bootstrap` fails); a loaded label whose plist text changed (a new `DRGNX_EMACS`, a new `SSH_AUTH_SOCK`) gets `bootout`, then `bootstrap`, since `kickstart` would keep the old arguments and environment until logout. No domain (an SSH session): the self-detach row, with a line on stderr saying why | on a crash and on 75; `serve --supervisor launchd` maps exits 1, 2 and 3 to 0 after logging the real code, because launchd restarts on every non-zero exit |
 | none (`RATATOSKR_SUPERVISOR=none`, containers, no user manager) | the binary starts itself: `serve --supervisor self` in a session of its own (`setsid`), stdio on `/dev/null`; every descriptor from 3 up is close-on-exec in the child, whatever the caller left inheritable | no: a `restart` re-executes the binary instead |
 
@@ -212,10 +242,44 @@ ran, which it does again whenever a source file of the crate changes, so a rebui
 no `build_id` is from before it and counts as another build too), and a missing, half-written or failing file is logged
 and looked at again at the next tick (the same commit and build id under a new stamp, a touch or a re-install of the same
 build, becomes the baseline). Once another build is confirmed, the `notice` event
-`{source: "hub", severity: "warn", id: "restart-when-idle", life: "condition", text: "drgnx was updated; the hub
+`{source: "hub", level: "warning", key: "restart-when-idle", life: "condition", text: "drgnx was updated; the hub
 restarts when its N running turns finish", command: "hub-restart-now"}` is sent (again when N changes), and the hub
 exits 75 the first time nothing is busy: **idle** is none of the hub's own sessions running a turn (an idle chat does
-not count), so a busy hub is never restarted.
+not count) and none with a closed step still to be written (`Session::steps_pending`: handed to the step writer, its
+row not yet in the `step` table), so a busy hub is never restarted and a restart never loses a turn's last anchors. A
+shutdown the user starts is unchanged: it does not wait.
+
+### Debug: the hub's own state (`ratatoskr debug stacks`)
+
+A hub that has stopped answering cannot say why through its socket, so it can write its state on request.
+`ratatoskr debug stacks` finds the hub's pid (the lock holder), checks its start time, and sends it `SIGUSR2` (a pidfd
+on Linux, so the pid cannot be another process by then). The hub handles the signal on a thread of its own (`hub-stacks`,
+`ratatoskr::stacks`) that reads a self-pipe, so the dump never waits for the socket, the accept loop or the runtime. The
+dump is one text file, `stacks-<time>.txt` in the hub's log folder, written atomically through `eitri`; the command
+waits 15 s for a new file and prints its path. Each part runs on a thread of its own with a shared 2 s limit: a part
+that does not answer is named ("no answer within N ms"), and the other parts are written. Parts:
+- every thread of the process (`/proc/self/task`: name, state, kernel wait channel);
+- the accept loops: the time of the last accept and the connections being served (both the main socket's loop and the
+  agent sockets' loops count each connection through `stacks::counted`, from its accept until its serving ends);
+- the runners queue's lock: whether it is free, which thread holds it and for how long (a 500 ms probe);
+- the last 64 frames the queue handled (the runner and the frame; a key's value is never in the ring);
+- the runtime workers: each thread that is inside a task's poll now, with the task's name and the time in that poll
+  (`saman::stall::holders`), the longest first. A worker stuck in a poll shows here; the task dump cannot show it,
+  because a dump waits for every worker;
+- the tokio tasks (`Handle::dump`), each with its trace. tokio records a frame only where a task's poll reaches one of
+  its own waits (its timers, sockets, channels and locks). A task with no frame is written as `task N: no frames (…)`,
+  never as an empty entry: it waits on a future tokio cannot see, or its poll recorded none.
+
+No secret is in the dump: frames are named by their `loggable` form, `Key` frames are "key (not shown)" and the hub's
+keys never reach a part (tested: `ratatoskr::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).
+
+**The tokio task dump needs an unstable cfg.** tokio's `Handle::dump` is behind `--cfg tokio_unstable` (and its
+`taskdump` feature, which `saman` turns on for Linux). `.cargo/config.toml` sets `--cfg tokio_unstable` for every Linux
+target, so each Linux build carries it; macOS builds are unchanged and the dump says `task dump: not built in`. `saman`
+is the only crate that calls the dump API (`Handle::task_dump`); no other unstable tokio API is used, and none may be
+added without a note here. A `RUSTFLAGS` in the environment replaces the config's flags, and the build then has no task
+dump (the other parts still work). The tokio version in use (1.54) names only `tokio_unstable` for the dump; an older
+`tokio_taskdump` cfg is gone.
 
 ### Ratatoskr's children (`draugr`)
 
@@ -224,8 +288,8 @@ not count), so a busy hub is never restarted.
 - **Environment:** `env::build(allow, allow_prefixes, set)` copies only the allowed names (and names starting with
   an allowed prefix) from the runtime's environment, then applies `set`. The child starts from an empty environment
   plus that list, so a provider key the runtime holds never reaches it unless a caller names it.
-- **Spawning:** every child leads its own process group, gets SIGPIPE back to ignored before `exec` (std resets it
-  to the default; a write to a pipe whose reader left must be an error), has stdin
+- **Spawning:** every child leads its own process group, gets SIGPIPE, SIGINT and SIGQUIT at their defaults before `exec` (as std does; a
+  user's `yes | head` must end by the signal, not print "Broken pipe"), has stdin
   `/dev/null` unless the caller wants a pipe, and stdout and stderr piped. The last 8000 characters of stderr are
   kept (`Child::stderr_tail`; `Child::stderr` is a `StderrTail` handle to the same text that outlives a move of the
   child, so a caller can read it from another thread while a task waits for the exit). `Child::wait` reports the exit
@@ -259,6 +323,35 @@ not count), so a busy hub is never restarted.
   own group (pgid = that pid) and exited while members of its group lived on, all between the crash and the next
   start. Rule 6 would then kill that unrelated group. It needs a pid reuse plus a leader that exits before its
   children within that interval; a start-time check cannot catch it, because the group's leader is gone.
+
+## Installing and updating
+
+User page: `docs/guide/update.md`. Code: `crates/hub/ratatoskr/src/update/`.
+
+- **Layout** (`update::swap::Layout`, under the data folder): `versions/<commit>-<build_id>/{bin/, bundle/<arch>/,
+  manifest.json}`, the links `current` and `previous`, `bin/ratatoskr -> ../current/bin/ratatoskr`, `backup/pre-<commit>/`
+  and `update.lock`. A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
+  an install.
+- **Manifest** (`update::manifest::Manifest`): the commit, build id, hub and runner protocol, record count, each store's
+  schema number, and a sha256 per file. `ratatoskr version --manifest DIR` writes it; `xtask/runner-bundle.sh --install`
+  builds a whole install folder and calls it. `Manifest::verify` fails on one changed byte.
+- **The bundle is the hub's own.** `runners::methods::bundles()` follows the `current` link to the version's `bundle/`.
+  When that manifest names another commit or runner protocol than the running hub (`own_bundle_reason`),
+  `Cfg.bundle_foreign` is set: the registry logs an error once, copies nothing, and the stale row says to run
+  `ratatoskr update`. A runner whose `hello-ok` names another runner protocol is `RunnerState::OldProtocol`
+  (`WaitReason::OldProtocol`): it stays linked, gets no job and no health check.
+- **The engine** (`update::run`) takes a `Host` (every effect: the green record, the build, the new binary's `store plan`
+  and `store apply`, the hub's status and lock, stop and start, the check, the runners, the terminal, time). The real one
+  is `update::host::RealHost`; the tests play it with real temp files. Steps: Lock, Choose, Build, Stage, Plan, Warn,
+  WaitIdle, Stop, Backup, Swap, Start, Check, (RollBack), Runners, Clean, Report. Every step before Stop leaves the
+  install unchanged. Exit codes: 2 refused, 3 another update runs, 4 not idle in time, 5 space or backup problem, 6
+  rolled back.
+- **`store apply`** is run by the new binary after the backup and before the swap, so the migration is the new build's
+  own code. `HubStatus.busy` lists the sessions in a turn, for the idle wait.
+- **The idle watch** (`idle::watch_path`) watches the stable path when it resolves to the running executable, so a swap
+  of `current` is seen as a change of the binary.
+- **Clean** (`update::clean`): keeps `current`, `previous` and 3 more versions, 3 backup sets, and drops the oldest set
+  while the sets use more than 5 GiB; a one-time debris sweep is marked by `.debris-cleaned`.
 
 ## Test hooks
 
@@ -303,8 +396,12 @@ ended. A task is parked between polls with no wake pending: every wake it was gi
 (a channel, a socket), seen by a poll that began after it. What it then waits on does not matter, so a loop that sleeps
 and then waits for its next signal on a channel is parked once its poll ends. A wake tokio holds back (a `yield_now`'s,
 a spent budget's: deferred until the worker runs out of work) is not seen on the task, so the advance also waits until
-no clock task runs and every runtime worker is parked (`clock::worker_parks`, the runtime's park hook): a worker parks
-only once it holds no deferred wake. Before moving the clock it waits until
+no clock task runs and no runtime worker has polled a clock task since it last parked (the runtime's park hook): a
+worker parks only once it holds no deferred wake, and only the worker that polled a task can hold that task's deferred
+wake. A worker that runs or blocks in a task outside the clock holds none and does not hold an advance. Parks and unparks
+themselves do not count: the worker that runs a settle parks between its looks, and its wakes unpark the others (that
+held a barrier for 12 s in a full run). A thread that blocks in place (`saman::block_in_place`) may give its core to a
+new thread and never be a worker again, so it leaves the count first (`saman::wait::set_leave`). Before moving the clock it waits until
 every task spawned since has run once, so a timer it started is in the queue. It then answers:
 
 - `woken`: the sleepers it woke.
@@ -359,7 +456,7 @@ lowest pending line:
 
 1. Every connection's socket is read to `WouldBlock` or EOF, and every line read is served.
 2. The hub settles, up to 5 s of real time: every task started by `clock::spawn` is parked (no wake pending, not in a
-   poll, the workers parked as for an advance) and outside any **real wait**, and nothing outside the tasks is in
+   poll, the workers quiet as for an advance) and outside any **real wait**, and nothing outside the tasks is in
    flight. Tasks whose origin `waiting_ok`
    lists are not waited for. So a task another task wakes through a channel (a job's end waking its session, an event
    bifrost put on `gateway:events`) has run before the barrier goes on. A real wait is a wait on something outside the
@@ -369,6 +466,11 @@ lowest pending line:
      ones against a list).
    - a store thread's answer (runtime.db, work.db's writer and read pools): urdr marks the waiting task itself
      (`urdr::wait`, with its `test-hooks`).
+   - a blocking thread's answer: `saman::spawn_blocking` marks the task that calls it until it has the result
+     (`saman::wait`, the same hook, which the virtual clock installs). `clock::blocking` uses it, and so do the crates
+     below eykt that cannot call `clock` (norn's project door runs git on one). Without this mark, a barrier ended while
+     the conflict predictor's project lookup still ran git, and a loaded machine made a clash card come after the row
+     read the cards.
    - `clock::real_long(f)`: a job's watcher (`exec:watch`), from the child's start to its recorded end.
    - outside the tasks, `gateway:requests`: the gateway's requests from their send until their `request` (and
      `budget`) event is on the channel, so a client that read its whole answer sees the event before the marker.
@@ -376,7 +478,13 @@ lowest pending line:
    the barrier waits for them with no limit of its own (`clock::settle_barrier`), and the 5 s count again from the
    end of the last one. One that never ends is a hang: the barrier does not answer, and the asker's own deadline
    fails the test (the gate's `drgnx-test-gate-block-secs`, "the hub did not answer the gate"). The 5 s stay for a
-   job's watcher, `gateway:requests` and tasks still running. `__test_real_wait {ms?}` (test-hooks) starts a task
+   job's watcher, `gateway:requests` and tasks still running. The limit is checked after every look, however the wait
+   before it ended, so wakes that never stop (the settle's own worker parks between its looks) never hold a settle or
+   an advance past it. When it passes with no task of the clock to name while a runtime worker that polled a clock task
+   never parked (it went on into a blocking call or a task outside the clock), `busy` names
+   `runtime workers that do not park` (`clock::WORKERS_BUSY`). A settle that still runs after 500 ms says in the
+   hub's log (debug), every 500 ms, which condition holds it: what is in flight outside, the unrun, unsettled and
+   running tasks, the real waits, and the workers. `__test_real_wait {ms?}` (test-hooks) starts a task
    `test:real-wait` inside a blocking wait of MS ms, or one that never ends without MS: the gate's tests use it.
 3. The tasks spawned since then are run once (an advance of 0 ms), and the held writes are released.
 4. `{"event": "__test_marker", "data": {"marker": M}}` is written on every live connection. M counts from 1 per hub.
@@ -454,8 +562,7 @@ Snapshots and transcript entries travel as **JSON objects** ("Records 2" below).
 (agent, from, to, why), `budget` (job, spent, budget); from jobs `card` (id, job, task, kind, title), `job` (id: its status, tasks or open cards changed) and `fallback` (job, task,
 agent, from, to, why); from sessions `agent` (id, seq, session — the snapshot) and
 `agent-entries` (id, seq, entries: [[index, Entry]…], the entries new or changed since the last time — entries change
-in place: chunks appended, tool calls updated), at most one of each per session per 50 ms; `lease-released` (task,
-agent, job); `events` (below).
+in place: chunks appended, tool calls updated), at most one of each per session per 50 ms; `events` (below).
 
 **Who gets what.** `agent` goes to every subscribed connection, and carries no tool call's `rawInput` (a permission
 request's tool call included). A connection gets a session's snapshots at once (at most one per 50 ms) only while it
@@ -543,9 +650,9 @@ lines and limits, with these differences:
 
 ### One connection
 
-The queue and the choice between reading and stopping are a pure core, `conn/pure.rs` (`ConnCore`). It has no I/O,
-clock or threads. The shell (`conn.rs`: `Outbox`, the writer task, the reader, the sequencer's path) does the I/O and
-feeds every event through `ConnCore::step`:
+The queue and the choice between reading and stopping are a pure core, `crates/hub/kall/src/pure.rs` (`ConnCore`). It has no I/O,
+clock or threads. The shell (`kall`'s `Outbox`, and in `conn.rs` the writer task, the reader, the sequencer's path)
+does the I/O and feeds every event through `ConnCore::step`:
 
 - `Push {len}`, `Close`, `ClientEof`, `ReadError`, `LineRead`, `Written {len}`, `WriteRefused`, `WriteStuck`,
   `Attach`.
@@ -558,7 +665,7 @@ feeds every event through `ConnCore::step`:
 A refused write (the client left) drops the queue, but reading goes on to the client's end of file. A close, a read
 error, a malformed line, a stuck write or a queue over 16 MiB stops both.
 
-`conn/pure/tests.rs` runs the core in every order of the hub `[Push×3, Close]`, the writer `[Written×2,
+`kall/src/pure/tests.rs` runs the core in every order of the hub `[Push×3, Close]`, the writer `[Written×2,
 WriteRefused]` and a client `[LineRead×3, ClientEof]` (skuld, exhaustive: 5,280 orders). The third push leaves a line
 for the refused write to be writing. It also runs the over-limit close in every order, and 500 random orders of four
 sources of six. The edges those orders take as given are the shell's, each
@@ -590,7 +697,7 @@ worth nothing on another connection, because each connection's challenge differs
    - no proof leaves the class as it is (`service` on the main socket).
 4. The reply is `{proto: 1, proto_min: 1, drgnx_version, schema, records: 2, class, methods, runtime: {version,
    commit}, proof?}`. `drgnx_version` is the build commit, `schema` is work.db's `meta.schema` (Ratatoskr makes
-   or migrates the file before it serves, so 7 unless the file is newer, or older and its migration failed), and `methods` names every method of the registry. `proof` is the hub's own, `HMAC-SHA256(cap,
+   the file, or makes it again when it has another schema, before it serves: always 20), and `methods` names every method of the registry. `proof` is the hub's own, `HMAC-SHA256(cap,
    "drgnx-hub hub " + nonce + " " + HUB_NONCE)`. It is sent only after a valid client proof.
 
 A connection answers one `hello`: a second one is `proto` "hello was already answered on this connection", whatever
@@ -607,22 +714,19 @@ is given `s/SID` alone. The per-session sockets of later phases (`mcp.sock`, `se
 the same directory.
 
 **The store at start.** Before it serves anything the hub opens `<data>/work.db` with the graph writer and
-`norn::migrate7`'s opening rule ([store.md](store.md#migration-from-schema-6-task-11)), and waits for its answer: a
-missing file is made at schema 16, a schema-6 one is copied to `<data>/backup/work-pre7-<unix>.db`, checked, and
-migrated in one transaction, so the first request sees schema 16. A newer file (above 16) makes the hub read-only; a
-file below 6, or a migration that failed, leaves the writer not ready (writes answer its text) and the hub serves
-the rest. A failed migration is not tried again until the hub restarts. The coordination writer
+`norn::schema::open_rule` ([store.md](store.md#one-schema-no-migrations-before-launch)), and waits for its answer: a
+missing file is made at the one schema (`norn::schema::SCHEMA`, 20), and a file of any other schema is deleted and made
+again (no copy; a new `instance` and a `reset` note in `kv`, which `status.store` and the doctor say), so the first
+request sees the current schema. The records are imported again from the docs. The coordination writer
 (`norn::store::CoordDb`) and the coordination tools' graph store run on the same file.
 
-**`work.db` read-only.** The front reads work.db through `urdr::open_readonly` on a thread of its own (`store.rs`).
-It reads `meta.schema` (schema 7's `meta` view over `kv`) at the start and every 2 s. While it is above this hub's 12,
-the hub is read-only: a method that writes is `schema`, and `status.read_only` is the schema.
+**`work.db` reads.** The front reads work.db through `urdr::open_readonly` on a thread of its own (`store.rs`), at the
+start and on each 2 s tick, and the hub knows no read-only mode: the file has the schema, or the schema manager has
+refused it (a source store that a rebuild would empty, at hub start: `status.store.not_ready` and `doctor` say so and name
+`ratatoskr store reset work.db`), or it has made it again after a backup (`status.store.rebuilt`).
 
-**Rolling back.** The way back from schema 7 is `drgnx hub stop`, then `ratatoskr store restore-pre7 --yes`: the
-newest pre-migration copy that checks is put back as `work.db`, and the schema-7 file is kept aside with its `-wal`
-and `-shm` as `work.db.schema7-<unix>`. Then install the drgnx from before the move to schema 7: its hub opens
-schema 6. `ratatoskr store migrate-check --db FILE --scratch DIR [--json]` migrates a copy and prints only counts
-(the dry run before a rollout).
+**No way back.** There is no pre-migration copy and no `store restore-pre7` or `store migrate-check`: before launch a
+store is disposable, and `graph/backup` (the daily copies) is the only copy.
 
 **`ratatoskr methods --json|--markdown`** prints the registry: `crates/hub/protocol/methods.json`'s content, or the table
 in [The registry](#the-registry-protocol-v1).
@@ -656,7 +760,8 @@ last, events: [{id, at, agent, job, task, kind, summary, data?}]}`, after `since
 1000), `data` the parsed JSON object. `last` is the newest id answered, or `since` when there is none. `status` also
 says `gateway: {port?, registrations, requests,
 errors, fallbacks, bytes_in, bytes_out, providers, keys_held, keys_refused?, warnings}`, the front's own gateway
-([Registrations](#registrations)): `providers` is how many the table has, `keys_held` the providers whose key the hub
+([Registrations](#registrations)): `registrations` counts the agents' and editors' (the token the hub's own embedders
+use is not one), `providers` is how many the table has, `keys_held` the providers whose key the hub
 holds (never a key), `keys_refused` why it takes none (only when it could not be hardened), `errors` the requests answered with no status or one of 400 and up. The front also serves the
 gateway's methods, `gateway/{register,unregister,keys,set-budget}` and `spend`, the settings' (`config/settings`,
 `config/changed`) and `env/set`; the rest, next section.
@@ -687,16 +792,16 @@ is no claim of zeroisation.
 
 **The front's writes.** The front writes work.db's coordination and job tables itself, through norn's writer
 (`crates/hub/ratatoskr/src/coord.rs`; [coordination.md](coordination.md#who-writes-what)): the editor's
-`cards/settle`, `messages/send`, `messages/mark`, `events/add` and `review/mark`, and the `coord/*` methods. Each is
-decoded by the registry, written in one transaction and answered typed. A work.db that is not ready (below schema 6, or a migration that failed) is `internal` with the
-opening rule's text (the writer looks at the file once more first); a newer one is `schema`; a busy one `internal` "work.db is busy; retry" (a
-`best_effort` event and `coord/agent`'s `seen` answer `{}`); a writer's refusal (a `seen` from the future, a review
-state) `invalid-params` with its text. `coord/prune` never fails (`{pruned: false}`). `coord/notify`, from any
-class, wakes the `events` broadcast. `status` says `store: {schema, writer: ready | not-ready |
-read-only, writes, migrated_at?, failed?, wal_bytes?, last_backup?, backup_ok?, history_backup?, denied_in?}`: the
-writer's state from its opening rule's last answer, the transactions the front's methods committed since start, when the
-move from schema 6 committed, why a migration failed, the WAL's size, and the copies that still hold what the deny-list
-kept out of the migration (`last_backup` and `backup_ok` come with the daily backups; `history_backup` says whether the
+`cards/settle`, `messages/send`, `messages/mark`, `events/add` and `review/mark`. Each is
+decoded by the registry, written in one transaction and answered typed. A work.db that is not ready (the opening rule failed) is `internal` with the
+opening rule's text (the writer looks at the file once more first); a busy one `internal` "work.db is busy; retry" (a
+`best_effort` event answers `{}`); a writer's refusal (a `seen` from the future, a review
+state) `invalid-params` with its text. `coord/notify`, from any
+class, wakes the `events` broadcast. `status` says `store: {schema, writer: ready | not-ready,
+writes, instance?, reset?, failed?, wal_bytes?, last_backup?, backup_ok?, history_backup?}`: the
+writer's state from its opening rule's last answer, the transactions the front's methods committed since start, the
+file's instance, the note of the last reset ("schema A to B"), why the opening rule failed, the WAL's size
+(`last_backup` and `backup_ok` come with the daily backups; `history_backup` says whether the
 last night's copies of the edit histories were all good). `graph/backup` and the nightly timer also copy each
 project's `history.db` to `<data>/backup/history-<project>.db` (one copy each, replaced, never rotated) and answer
 `history: [{project, path, ok, bytes}]`; a failed one never fails the `work.db` copy.
@@ -709,13 +814,17 @@ its connection's, and the hub is work.db's one writer (coordination.md, "Who wri
 What the editor did and an outside agent may never do has a terminal door each, in `crates/hub/ratatoskr/src/door_cli.rs`
 (and `graph forget` in `graph_cli.rs`): a user client of the running hub that calls the method itself, never a second
 implementation. `card list|settle` (`graph/sql` over the `card` table; `cards/settle`), `message send|reply`
-(`messages/send`; a reply reads the question's sender from `message` and sends with `answers`), `task status ID STATUS`
+(`messages/send`; a reply reads the question's sender from `message` and sends with `answers`), `task list|ready|show`
+(the readers: `tasks/find`, `tasks/ready`, `graph/entity` with its links and notes), `task status ID STATUS`
 (`graph/entity` for the version, then `tasks/write update`) and `plan status PLAN TASK STATUS` (`plans/get`, then
 `plans/write` with `base_version`; `done` sends every step ticked so the file and the graph agree). The CLI checks only
 the shape of a status word; the tracker's `STATUSES` is the one set and the hub names it when it refuses a word. A task
 of an imported or scanned plan file is read-only to `tasks/write` (`norn::tracker::is_parsed`: the file's view owns its
-status, "this comes from FILE"); `plans/write` is its only door. The outside bridge serves `plans/get|write` and
-`records/read|write` only (`OUTSIDE_METHODS`); the test `outside::tests` pins that `cards/settle`, `messages/send`,
+status, "this comes from FILE"). `plans/write` writes an adopted plan's tasks through the task lifecycle
+(`norn::tracker::ops::write_plan_task`: the status as its event, `blocked` as the plan's `blocked — REASON`), its
+`blocks` through the tracker's link writer (`ops::write_plan_blocks`: kept links stay, a cycle is refused, the notices
+go out), and refuses a plan or task of a file only imported until it is adopted. The outside bridge serves `plans/get|write` and
+`records/read|write` only (`outside::outside_methods()`); the test `outside::tests` pins that `cards/settle`, `messages/send`,
 `tasks/write`, `graph/put-parsed|grants|settings|excise|revert` and `job/approve` are refused to it.
 
 ### The reaper
@@ -730,137 +839,39 @@ pid went to another process's group before the next start.
 
 ## The client
 
-`core/drgnx-hub-client.el` is what the editor and the CLI load to talk to the hub; it speaks protocol v1 to Ratatoskr
-([hello and versions](#hello-and-versions)) and protocol 0 to a Lisp hub that outlived an update (`legacy`).
-
-**`(drgnx-hub-call METHOD PARAMS CALLBACK &key DEADLINE FULL)`** returns the call's id. CALLBACK gets `(RESULT
-ERROR)` **exactly once**: the answer, or `(nil "…")` when DEADLINE passes (`drgnx-hub-call-deadline`, 30 s; a layer
-timer `(hub-call . ID)`) or the connection goes first. ERROR is the hub's message; with FULL it is the error object
-`(:code :message :path)`. A call answered after its deadline, or one failed by a closed connection, is never called
-back again. `drgnx-hub-call-sync` (commands and the CLI only) waits for the same callback, its TIMEOUT the deadline.
+The clients are Rust: the editor, the `ratatoskr` CLI and the MCP bridge. They share the wire's types and the proofs
+(`runstav::proof`, `runstav::methods::hub`). The Elisp client (`core/drgnx-hub-client.el`) and the Lisp hub that spoke
+protocol 0 are gone with the Emacs framework; nothing in drgnx runs in Emacs, and there is no `legacy` hub.
 
 **A new connection** proves itself before any call goes:
-1. It **waits for the hub's challenge**, at most 2 s (a layer timer `(hub-challenge . CONNECTION)`), and
-   sends a `ping` at once. Ratatoskr's challenge is always its first line, so a ping answered first means a hub of
-   before protocol 1: that one is `legacy` at once, without the 2 s wait. Only that makes a hub `legacy`. When the
-   2 s pass, what already arrived is read first (an Emacs busy past the wait runs the timer before it reads a
-   challenge waiting in the socket); still no line, and the connection is closed and its calls fail (the next call
-   connects again). A challenge that comes on a connection taken for `legacy` closes it the same way.
-2. On the challenge it sends **`hello`**: `proto` 1, a fresh `nonce`, `drgnx_version` (the commit of the binary on
-   disk, `drgnx-hub-client-binary-version`, when it is known), `schema` (`drgnx-work-db-schema-version`), `records` 2,
-   `client` (`"cli"` in a batch Emacs, else `"editor"`) and `proof`: `HMAC-SHA256(cap, "drgnx-hub client " +
-   HUB_NONCE + " " + nonce)`, the cap read from `hub-HASH.cap` beside the socket with `drgnx-file-read-bounded` (256
-   bytes). Calls made meanwhile wait in the connection's queue, in order.
-3. **The answer:** the hub's `proof` must be `HMAC-SHA256(cap, "drgnx-hub hub " + nonce + " " + HUB_NONCE)`
-   (compared as SHA-256 digests). Then the connection is **proven** and the queued calls go out. A missing or wrong
-   proof closes the connection, fails the queued calls once with "the hub at SOCKET did not prove it read CAP-FILE",
-   and tells the user (a `fail` notice of source `hub`, id `unproven`). A refused hello, or a cap this Emacs cannot
-   read, closes it the same way (without the notice). A hello answered `no method hello` is `legacy`.
+1. The hub sends its challenge (a nonce, `challenge` event) as the first line on accept.
+2. The client sends **`hello`** (`HelloParams`): `proto`, a fresh `nonce`, `drgnx_version` (the commit of its binary,
+   when known), `schema` (the work.db schema its code knows), `records`, `client` (`editor`, `cli`, `mcp-bridge`, …) and
+   `proof`: `HMAC-SHA256(cap, "drgnx-hub client " + HUB_NONCE + " " + nonce)`, the cap read from `hub-HASH.cap` beside
+   the socket (`Cap::read`: at most 256 bytes, exactly 64 lowercase hex). A client without the proof stays `service`
+   class. Calls made meanwhile wait in the client's queue, in order.
+3. **The answer** (`HelloReply`): the hub's `proof` is `HMAC-SHA256(cap, "drgnx-hub hub " + nonce + " " + HUB_NONCE)`,
+   given only after a valid client proof. The client compares it in constant time; a missing or wrong proof closes the
+   connection, and no key is ever sent over it.
 
-**The subscription is redialled (HUB-RESUBSCRIBE-1).** When the subscribed connection closes and the editor did not
-ask for it, the sentinel forgets the editor token (`drgnx-hub--editor` nil) and the held keys (`drgnx-hub--keys-held`
-`:unknown`), says so to `drgnx-hub-disconnect-functions`, and `drgnx-hub--resubscribe-schedule` arms the layer timer
-`hub-resubscribe`: `drgnx-hub-connect` after 1 s, then 2, 4 … up to 30 s between tries (a dial that fails at once, a
-socket that is gone, arms the next one). The hand-over (settings, keys, token) runs on the new subscription as on
-any other. An answer to the hand-over's `gateway/editor-token` or `gateway/keys-held` read after the subscription it
-was asked under ended is dropped (`drgnx-hub-core--answered-under`): Ratatoskr ends its connections in any order, so the call
-connection's answers can come after the subscription's end, and they would undo the forget. After `drgnx-hub-resubscribe-give-up` (600 s) from the first loss it stops and posts one notice (id
-`resubscribe-gave-up`) naming Hub: Restart Now. It **never runs `ensure`**: a hub the user stopped stays stopped.
-Asked ends do not redial: `drgnx-hub-disconnect` and a `shutdown` call this editor sent set
-`drgnx-hub--asked-disconnect` (cleared by the next `drgnx-hub-connect`) and cancel the timer.
+**Keys go only to a hub that proved itself**: on a connection whose hub did not prove itself, `gateway/keys` is never
+written and `gateway/register` goes without its `keys`.
 
-**Keys go only to a hub that proved itself**: on any other connection, a `legacy` one or a
-service one, `gateway/keys` is never written (its callback gets "keys go only to a hub that proved itself") and
-`gateway/register` goes without its `keys`. A legacy hub otherwise gets every call as before.
+**Skew.** The reply carries `proto`, `proto_min`, `drgnx_version`, `schema`, `records` and the method list. A client
+whose `proto` is below the hub's `proto_min`, or above the hub's `proto`, is incompatible (the connection is closed and
+the user is told). A different `drgnx_version`, `records` or an older work.db `schema` is a skew the hub's caller
+answers with `restart-when-idle` ("Starting the hub, and Hub: Restart Now" below); a client restarts nothing by itself.
 
-**`drgnx-hub-client-proves`** (default t): nil sends the hello without a proof and never reads the cap, so the
-connection stays `service`: a client that must never become `user` class by reading the cap file binds it to nil.
-The coordination tools no longer run in Emacs, so nothing in drgnx does.
-
-**Skew.** `drgnx-hub--last-hello` keeps the last answer (a plist, or `:legacy`); `(drgnx-hub-has-method-p NAME)`
-reads its `methods`. `(drgnx-hub-skew REPLY)` is:
-
-| Reply | Skew |
-|---|---|
-| `:legacy` (no challenge, or `no method hello`) | `restart-when-idle` |
-| `proto` missing or below `drgnx-hub-proto-min`, or `proto_min` above `drgnx-hub-proto` | `incompatible`: the connection is closed, its calls fail, an editor tells the user |
-| `records` other than 2; `drgnx_version` other than the binary on disk's commit (when that is known); `schema` below `drgnx-work-db-schema-version` or above `drgnx-hub-schema-readable-max` (10: schemas 8 to 10 keep schema 7's compatibility views; 0, no work.db yet, counts as readable) | `restart-when-idle` |
-| anything else | `ok` |
-
-`drgnx-hub-skew-functions` gets `(SKEW REPLY)` after each hello, inside the guard. The agents mirror pauses while
-`records` differs (`drgnx-agents-mirror--paused`): it reads no session or entry it could misread. What an editor does
-about `restart-when-idle` is in "Starting the hub, and Hub: Restart Now" below; the client restarts nothing by itself.
-
-**`(drgnx-hub-client-binary)`**: `DRGNX_RATATOSKR_BIN` when it is an absolute name of an executable file, else
-`<data>/bin/ratatoskr` when it is one, else nil. **`(drgnx-hub-client-binary-version &optional CACHED-ONLY)`**: its
-`version --json` `commit`, read by an asynchronous process bounded at 2 s and cached by the file's name and
-modification time. CACHED-ONLY (the skew runs in a filter: a daemon path) never waits: the cached value,
-or nil while a read started then runs. The hello does not send without it: on the challenge the connection is in
-state `version` (queueing calls) until the read ends (`drgnx-hub--with-binary-version`; a timer ends a read at 2 s and
-the hello goes without a version), so the first hello of an Emacs carries `drgnx_version` too.
-
-### The client's core
-
-Every ordering decision above is made by a pure core, `core/drgnx-hub-core.el`: which connection a call waits on and
-when it goes, the challenge, the probe, the hello and its proof, deadlines, the one subscription, its end, its redial,
-and which answers still count. `(drgnx-hub-core-step STATE EVENT)` returns `(STATE . EFFECTS)` and calls no process,
-timer, file or hook. `test/unit/hub-core-test.el` runs it in every order of its inputs (`drgnx-test-every-order`,
-[harness.md](harness.md#every-order)).
-
-**The shell** (`core/drgnx-hub-client.el`) is the rest. `drgnx-hub--step` snapshots the globals
-(`drgnx-hub--client`, `--events`, `--subscribing`, `--pending`, `--next-id`, `--editor`, `--keys-held`,
-`--asked-disconnect`, `--resubscribe-since`, `--resubscribe-delay`, `--last-hello`) and the connections' properties
-(`:drgnx-state`, `-queue`, `-proven`, `-asked`, `-events`, `:since`, and whether each is live) into a state. It calls
-the core, writes the new state back, and only then runs the effects, so an effect that comes back (a sentinel
-`delete-process` runs at once, a callback that calls the hub) steps from the new state. The globals stay the truth
-between steps: a test may let-bind them or set a connection's property. An event line is the exception
-(`drgnx-hub--step-event`): it changes nothing in the client, so the core gets only the connection's subscription mark,
-no snapshot, and its step hands back the same state with the one effect that runs `drgnx-hub-event-functions`.
-Its two I/O points stay `drgnx-hub--open` (returns the process) and `drgnx-hub--send-line`.
-
-**Events** (`drgnx-hub-core-event-kinds`), each fed by one shell entry point:
-
-| Kind | Fed by |
-|---|---|
-| `open` | `drgnx-hub--open`, once it connected: the challenge timer and the probe |
-| `connect` | `drgnx-hub-connect`; its dial (`:opened`); a redial that failed at once (`drgnx-hub--resubscribe-schedule`, `:redial-failed`) |
-| `call` | `drgnx-hub--call-on` (`drgnx-hub-call`, the hello, the subscribe, the hand-over's questions) |
-| `challenge`, `answer`, `event` | the filter, one line at a time (`drgnx-hub--client-line`); `drgnx-hub--settle` is an `answer` |
-| `closed` | the sentinel, once per connection |
-| `timer` | the layer timers `(hub-call . ID)`, `(hub-challenge . CONN)` (and its read of what had arrived), `hub-resubscribe` |
-| `disconnect` | `drgnx-hub-disconnect` |
-| `version-known` | the binary's version read ending, which the hello waits for |
-
-**Effects** (`drgnx-hub-core-effect-kinds`): `send`, `delete`, `timer-start`, `timer-cancel`, `callback` (a caller's
-callback, inside the guard), `notify` and `hook`. A hook is what only the shell does: read the version, compute the
-hello (the cap is read there; the core gets the proof the hub must give back, never the cap), read what arrived
-before giving up on a challenge, run the event, skew, disconnect and connected hooks, the hand-over, presence, the
-jobs' cache, and dial.
-
-**Who splits the lines.** Nidhogg's reader, for every connection (G1 of the Lisp offload: there is no filter that reads
-a line, and no switch). `drgnx-hub--open` hands the connection to the reader (`drgnx-hub--frame`: `lines` framing,
-parsed there, no line limit, as the client has none), and the main thread gets batches (`drgnx-hub--client-batch`) of
-parsed messages; a line that is not JSON, or is `null`, is dropped, and a last line with no newline before the end of the
-stream is a message. The connection is `(binary . utf-8-unix)`: bytes in, which framing needs, UTF-8 out. A framing the
-reader refuses is an error: a connection nothing reads is of no use. The probe (`drgnx-hub--ping-socket`) is no client
-connection: it sends one `ping` and a filter of its own parses the two lines it reads. `test/unit/hub-client-frame-test.el` checks the batch over Nidhogg's own framer.
-
-**Probes.** `drgnx-hub--ping-socket` (`drgnx-hub-running-p`) sends a raw `ping` and reads lines until one is not an
-event, so Ratatoskr's challenge is skipped. It sends no hello: a probe is `service` class, which `ping` allows.
-
-**Tests:** `test/unit/hub-client-test.el` (prefix `drgnx-hub-client/`). Fake hubs that lie (a wrong proof, no proof,
-protocol 0, a held hello) are in `test/fixtures/fake-hub.el`. The tests marked "binary" run against Ratatoskr:
-`DRGNX_RATATOSKR_BIN` names it (`bin/drgnx test --container` passes it into the container), they skip without it,
-and `test/no-skip.eld` makes CI fail when they skip. Among them, `editor-traffic-over-ratatoskr` replays what the
-agents mirror and `drgnx job` send, with the params their own code builds, over a populated
-store, and fails on any `invalid-params` or `internal`.
+**Probes.** A probe sends a raw `ping` and reads lines until one is not an event, so the challenge is skipped. It sends
+no hello: a probe is `service` class, which `ping` allows. The conformance harness (`crates/hub/conformance`) plays
+both sides of this handshake, including a hub that lies (a wrong proof, no proof).
 
 ## Events
 
 The hub turns what happens into rows of the store's event log ([coordination.md](coordination.md), `event`), written
 in the same transaction as the change they record:
 
-- **Sessions** (`agents/session.rs`): `start` when the hub starts one (`started NAME`, in the `agents/start`
+- **Sessions** (`einherjar/src/session.rs`): `start` when the hub starts one (`started NAME`, in the `agents/start`
   transaction); the agent's own reports through the coordination tools (`start`, `edit` with its paths, `test` with
   counts: `norn::tools::report`); a permission it asks (`question`) and its answer (`answer`, by `user` or, when the
   turn was cancelled or the agent ended, by `drgnx`).
@@ -877,11 +888,12 @@ in the same transaction as the change they record:
   settles the card with choice `raise` and `data.raised` in one write (a second raise is refused), then
   `Budgets::raise` merges the new limits over the scope's other units and keeps a joint scope joint. What still holds
   a session is `Budgets::holder_of_session`: the nearest scope on its chain whose own limit its spend has reached. A
-  free session of the card is sent the wheel's no-change give ("Continue.", key `wheel:resumed`) through
-  `Agents::resume_paused`, which does nothing to a session the user's wheel holds (a pause cancels the turn, so a
-  queue delivery alone would leave it idle); a job's card then resumes the job through `fallback::resume`, unless a
-  scope above its run still holds it. `fallback::resume` skips every session a holder still holds.
-- **Retention:** the hub's housekeeping runs the daily prune (`coord/prune`, `norn::write::prune`): by age once a
+  free session of the card has the budget's pause of its running turn dropped (`Agents::drop_pending`) and the
+  budget's hold on its queue lifted by its owner (`Agents::lift_budget`); with `resume` the wheel's no-change give
+  ("Continue.", key `wheel:resumed`) goes first (a pause cancels the turn, so a lift alone would leave it idle), and
+  another source's hold (the user's wheel, a Stop) still holds it; a job's card then resumes the job through
+  `fallback::resume`, unless a scope above its run still holds it. `fallback::resume` skips every session a holder still holds.
+- **Retention:** the hub's housekeeping runs the daily prune (`norn::write::prune`): by age once a
   day, and on every call the row cap.
 
 Subscribers get them as `events` (`:since ID :last ID :events [{id, at, agent, job, task, kind, summary, data}…]`,
@@ -896,7 +908,7 @@ the status bar.
 
 ## Session start: lock, sandbox and matrix
 
-A session starts in this order (`agents/session.rs`): the matrix's cells for the session's columns, `lock::plan` (Claude's
+A session starts in this order (`einherjar/src/session.rs`): the matrix's cells for the session's columns, `lock::plan` (Claude's
 managed settings plus the deny/ask rules of the user's and the worktree's settings, Codex's `CODEX_CONFIG` and
 `INITIAL_AGENT_MODE=read-only`, Gemini's `--approval-mode default`, Kimi Code's and DeepSeek Harness's hub-owned homes), then
 the lock's parts that depend on the session's subscribed `before-tool` kinds and folder (`with_hook_asks`: Claude's
@@ -929,7 +941,7 @@ folder: `sandbox::context` opens exactly those two inside it (`open_inside_close
 the lock's files in a home are the read-only copies bound over empty files there. A gateway plan's `gateway_url_env` names the
 variables that get the relay's URL beside `ANTHROPIC_BASE_URL` (Kimi Code's, DeepSeek Harness's).
 
-**The `before_tool` tool** (`agents/before_tool_tool.rs`): a Codex session whose hooks subscribe to a kind other than
+**The `before_tool` tool** (`einherjar/src/before_tool_tool.rs`): a Codex session whose hooks subscribe to a kind other than
 `drgnx` is marked before its MCP session opens (`Sessions::mark_before_tool`), and its socket serves `before_tool
 {tool_name, tool_input, tool_use_id}` beside the coordination tools, outside the hook wrapper they share. Codex's
 managed PreToolUse hook (an `mcp_tool` handler in the lock's `/etc/codex/config.toml`) calls it before each tool: it
@@ -942,14 +954,85 @@ fails the hook open on a timeout, so the snapshot lists those kinds under `hooke
 ## Sessions across a restart
 
 The hub keeps each live session as a row of `runtime.db`'s `asession` table ([Sessions](#sessions)). A hub that
-starts, once it serves, resumes each (`Hub::resume_all`: ACP `session/resume`, else `session/load`) under its own id
-and name (messages and spend follow them): the agent replays the history into the transcript and the session is idle;
-an editor that reconnects fetches it again (`agents/get`). The hub serves while they come back, one after the other: a
-client that lists at once sees the ones that are back so far, and each other one follows as an `agent` event (a
-test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` puts each back in the table N ms after its agent
-resumed or loaded it). A session whose agent cannot resume or load it is restarted as described below, or ends and
-says why. What was in flight is gone: a turn that was running, a pending permission or
-edit.
+starts, once it serves, makes each row that has not ended a cell again (`Hub::resume_all`, `session::SessionCell`): the
+row through the restart rules (`life::restart`) and written, the cell in the hub's table. A session whose process ran
+(starting, live, waiting on a job, resuming) is launched again (ACP `session/resume`, else `session/load`) under its
+own id and name (messages and spend follow them): the agent replays the history into the transcript and the session
+is idle; an editor that reconnects fetches it again (`agents/get`). A closed or exited one stays down: its cell has no
+process, `agents/list` shows it from its record and row, and a door brings it back (a send, a wake of a closed one,
+`agents/resume`: one launch, however many ask at once; a stop or kill ends it). The hub serves while they come back,
+one after the other: a client that lists at once sees each as its row says, and each launch that lands follows as an
+`agent` event (a test-hooks hub started with `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS=N` installs each process N ms
+after its agent resumed or loaded it). A launch that fails is retried on its cell at its backoff (1 s, 4 s, 16 s); after
+the last try, or at once when its profile is gone, the session is `LaunchFailed`: its cell stays, its snapshot is
+`exited` with the reason in `stderr`, and the user's send or `agents/resume` launches it again (a stop ends it). What
+was in flight is gone: a turn that was running, a pending permission or edit.
+
+A session's live state has one owner, its row in `asession`; the cell in the hub's table is made from it by one
+function (`session::load_cell`), at the start and whenever a door finds no cell for a session whose row has not ended
+(`Hub::cell`), and the process serving it is the cell's field. Every prompt, from every caller (`agents/send`,
+`Hub::send` and `Hub::prompt`, a peer's, a manager's, the hub's own), goes through the cell's one door
+(`SessionCell::prompt`, as `life::Event::Prompt`): a process that runs takes it; with none, the row keeps it and the
+session is resumed for it (the user's prompt from closed, exited or `LaunchFailed`; any other only from closed, and to
+an exited session it is refused).
+
+**A process's events carry its epoch** (`life::Event::Proc {epoch, ev}`: its answer to a prompt, a tool call's end, its
+prompt on its way; its exit is checked the same way). The row takes one only while it runs that epoch (`Live`); any other is dropped before it changes the row or its version. So the cut-off turn's late `cancelled` answer
+after a rewind, which arrives with the row `Detached` (it keeps the old epoch), changes nothing and holds no queue, and
+the core keeps no list of abandoned turns.
+
+**What a session waits on is derived, never stored** (`life::waiting_on`; there is no `Waiting` state in the row and no
+`Waiting` status in the core). In this order: a hold on the queue is the user's (`Held`); else a job the session
+started that runs now (read from the exec registry, `Session::has_jobs`) is waited on (`Job`: the snapshot's status
+`waiting`, with the job ids in `waiting_on`); else the next message. A turn that ends with a job running arms the close
+(`Timer::CloseIdle {turn}`, `agents.close-idle-after`); when it is due the process closes if no turn has run since and a
+job still runs. A session waiting on a job is not free for a delivery.
+
+**One derivation, one publisher.** The snapshot's status, its `waiting_on`, the process's `status` and the processless
+cell's all come from `life::waiting_on` and `life::status_of` over the row, the core and the running jobs. A hold only a
+job's result lifts (the hub's own Stop of a turn that waited on it, `Hold::lifted_by_wake`) waits on the job while one
+runs; any other hold is the user's. What editors are told is the cell's job, not a transition: the cell's publisher looks
+again at every change of the session's life or of what its snapshot shows, sends the pair at most once per 50 ms (the first change of a burst
+arms one publish, which tells the rest), never moves the row's version, and works with a process (`Session::emit`) or without one (the cell's snapshot), so a close, an
+exit or a job's end is told too. A first start that fails releases the session's MCP socket (`open_with`'s error path). A job's start or end reaches the
+cell from the job store's publish point: every commit sends the store's version (`Store::publish_to`, `Live::changes`), and
+`wake::watch` tells the cells of the sessions whose running jobs it moved (the change bus replaces this one door); the
+session keeps no job-wait state of its own.
+
+**One turn core per session, across launches** (the cell owns it, `SessionCell::core`; each process's `State` shares
+it). The queue, the holds and the turn live there and only there. With no process (closed, exited, detached, a launch
+under way) the same core takes what reaches it and starts nothing (`TurnCore::no_process`); a launch resets only its
+per-process fields (`TurnCore::launched`). The stored row's `turn`, `holds` and `queue` are a write-through copy:
+`life::transition` ends with `Row::keep(core)`, and the commit seals the row from the core the same way
+(`SessionCell::sealed`). So there is no core made from the row at a launch, no parked core, and no step that asks to
+copy the core into the row (the old `Persist` event is gone). Lock order: the hub's table, the cell's row, the
+process slot, the process's `State`, the core.
+
+**The process slot follows the transition.** `Install {epoch}` puts the launched process in the cell's slot and
+`ProcessGone` takes it out (`Session::clean_up`; a newer process in the slot stays), so a session that is closed,
+exited or detached has no process to find: a door acts on the cell's row and core, and `agents/*` answers from the row.
+
+**One end path.** A session ends through the cell: `SessionCell::end_by` applies the Stop, Kill or lock-broken event
+(through the process when one serves it), writes the row, and `SessionEnd` runs one list (`SessionCell::end_bound`:
+identity, delegation, budget scope, pair hold, the session's rows, the MCP socket, the cell leaving the table). A
+process's own list (`ProcessGone`) runs before it when there is one; there is no second copy of the end list on the
+process.
+
+**One launch path.** Every `life::Effect::Launch` (a door's, a restart's, a retry's, an exit's relaunch, a swap's) is run
+by `SessionCell::run_launch(epoch)`; its callers only apply an event. How the launch gets its conversation, `life::How`
+(`Resume` the recorded one, `Fresh(first)` a new one told `first`, `Fork` a rewind's), is kept in `Life::Resuming`, so a
+retry keeps it (a restart resumes the recorded conversation: it is not stored). A resume whose conversation cannot be
+restored is not a second launch inside the first: the attempt fails with `LaunchFail::Unrestorable`, a `LaunchFailed`
+step turns the row's `how` into `Fresh(notice)` under a new epoch, and the next attempt launches at once. An attempt
+touches only what it made; the MCP socket is the session's. The user sees the same: a failed resume keeps the socket and
+the queued messages, and starts a new conversation told what happened.
+
+**The core changes only through the step.** A process reads the core (`State::core()` has no write access) and changes
+it only by an event through `life::transition`: its own doings stamped with its epoch (`Event::Proc`: answers, tool
+calls, permission requests, the emit timer, a Stop's deadline), the user's by `Event::Turn` and `Event::Wheel` (take,
+give, the held wheel's base). So a late answer of an old process, a stale Stop deadline or a stale permission request
+changes nothing, and a hold set by the user stays across a rewind while a revert's or a move's goes with the
+conversation it was about (`Reattach`).
 
 **Everything kept across a restart (Task 24).** The hub starts in this order: the jobs a hub before this one left running
 are watched again (`exec::ensure_open`; a session's wake would otherwise wait for its first `exec/*` call), the plan
@@ -966,23 +1049,25 @@ resume, the tick goes on from the store with the same workers, and the wakes sti
   session told its digest and open decisions, its conversation not restored. What it is told goes at the front of the
   queue kept on disk (`TurnCore::resume`), which stays as it was, so the agent reads it first and then the prompts
   that waited (a rotated manager's brief included). Its cost, `usd-est`, counts from zero in the new conversation.
-- **A job's end wakes once.** `runtime.db` table `wake` (migration 7): a row `pending` when the end is announced,
-  `sending` while it is delivered, `done` once the session has the prompt (the mark; pruned with the job). After the
-  sessions are back (`agents::wake::recover`) a `pending` row is delivered, a `sending` one only when the session's
-  queue and transcript do not hold the `[job ID finished` prompt, one of a job that is gone is dropped, and a finished
-  job of a live session with no row and no such prompt (the hub died between its result and the row) is woken.
+- **A job's end wakes once.** `runtime.db` table `wake` (migration 7; its `state` column gone at 21): a row when the
+  end is announced, delivered to the session's cell (`Hub::wake`: the `Wake` event, keyed `wake:JOB`), and deleted in
+  the transaction that writes the session's row holding the prompt (`session::store::write`). A session that holds
+  the key already (its row's queue, its process's queue or transcript) does not take it twice. After the sessions'
+  cells are back (`agents::wake::recover`) every row still on file is delivered, one of a job that is gone is dropped,
+  and a finished job of a session with no row and no such prompt (the hub died between its result and the row; a
+  session with no process is looked up in its transcript on disk) is woken.
 - **A message is `sending` before its prompt is queued**; at the next start (`deliver::recover`) a `sending` one whose
   prompt the session holds is marked `read`, else it is `queued` again: delivered once across a crash. The delivery
   marks it `delivered` and `read` only while it is still `sending`; a message whose prompt was queued behind a turn
   and discarded by the user's kill (`agents/kill`, or `agents/stop` with no turn running) goes back to `queued`
   (`deliver::put_back`), so its recipient's next session gets it.
 - **A queued message stays in the store** and is delivered after the sessions are back
-  ([coordination.md](coordination.md#delivery-the-hub)); a prompt queued in a session is read back from its
-  `<sid>.queue.json`.
+  ([coordination.md](coordination.md#delivery-the-hub)); a prompt queued in a session is read back from its row
+  (`asession` in runtime.db, "Sessions across a restart").
 
 ## Rewind and fork
 
-A step of an agent is a point its conversation can go back to (`agents/rewind.rs`). How much of the conversation comes
+A step of an agent is a point its conversation can go back to (`einherjar/src/rewind.rs`). How much of the conversation comes
 back is its **restore level** (`runstav::methods::history::RestoreLevel`, `message` / `turn` / `summary`):
 `rewind::expected_level` gives Claude with `sessionCapabilities.fork` `message`, Codex with it `turn`, and anything
 else (Gemini, an agent without the capability) `summary`.
@@ -1010,7 +1095,7 @@ else (Gemini, an agent without the capability) `summary`.
   runs at start-up too; a session with no row (a finished one) is `session-gone`. It forks the conversation the
   step ran in (`step.acp`), so a second rewind to a point before the first forks the older conversation. A live
   session gets the turn core's `Detach` (below), then is closed as a rotation closes it (`close_for_swap`: transcript
-  and queue kept on disk); `relaunch` launches it again with `Attach::Fork` and writes the row's `acp` only once that
+  and queue kept on disk); the row's `how` is a fork (`life::Event::Launching`) and `SessionCell::run_launch` launches it with `Attach::Fork` and writes the row's `acp` only once that
   launch has landed, so a failed launch leaves the row resumable. The new conversation then gets `Reattach` with what
   it is told first. Steps go on with the session's `seq` and name their conversation; the budget counts the new
   conversation's spend from its first reading (`spend_total_in` names `self.acp`).
@@ -1027,8 +1112,8 @@ else (Gemini, an agent without the capability) `summary`.
   conversation told the labelled summary. A finished source is read from its `session:<sid>` entity (profile, cwd).
   The new session is linked `forked_from` its source with `{seq, level}`, and the user's message is its first prompt.
 - **The turn core across the swap** (`TurnEvent::Detach`, `TurnEvent::Reattach { told }`): `Detach` cancels a
-  running turn (`CancelTurn`) and cuts it off, so its later `PromptDone`/`PromptFailed` (which name their turn)
-  changes nothing; a prompt whose `Sending` had not answered `Prompt` goes back to the queue's front; no turn starts
+  running turn (`CancelTurn`) and cuts it off, so its later `PromptDone`/`PromptFailed` change nothing (they are the
+  old process's events: the row is `Detached` and drops them, see "A process's events carry its epoch"); a prompt whose `Sending` had not answered `Prompt` goes back to the queue's front; no turn starts
   while detached, a `Send` queues and a Stop holds the queue. `Reattach` puts `told` ahead of the queue, as
   `TurnCore::resume` does, then starts the next prompt unless the queue is held. The core decides; the rewind only
   sends the two events.
@@ -1079,8 +1164,9 @@ A revert takes an agent's work back to one of its steps: the files, the decision
   `acted` on, its decisions after the step that another decision depends on (`decisions/effects`' computed
   dependents), the tasks it filed and the settings it changed (txs of the session; a setting through
   `mcp:settings_change`), its commits already merged into its job's `job/<job>` branch, what the steps after it spent
-  (cost by unit and tokens), and its jobs that run or wait: the hub's own (`exec::Live`), then the runners queue's
-  queued rows and remote attempts (`runtime.db`'s `rq_job` and `rq_attempt`), each named with where it runs.
+  (cost by unit and tokens), and its jobs that run or wait, each once, from the job layer's view of the job store
+  (`exec::Live::places`; no reading of its own): `ID (queued)` while the store holds it unplaced, `ID (on RUNNER)`, or
+  `ID (here)`.
 - **When it must become a fork** (`timeline::effects::blocked(front, dependents, sid)` → `[Blocked {decision, commit,
   session, branch}]`): a dependent commit of another session that the integration branch already holds (`git
   merge-base --is-ancestor` in the commit's trusted store; the branch is the session's `job/<job>`, or for a session
@@ -1203,7 +1289,7 @@ as the peer `agent:<session>` on the user's branch). Both user only; `history/hu
 
 ## The store
 
-The front serves the store (`work.db`, schema 16) itself: `graph/*` (reads and walks, history, revert, excise, grants,
+The front serves the store (`work.db`, at `norn::store::SCHEMA`) itself: `graph/*` (reads and walks, history, revert, excise, grants,
 proposed txs, read-only SQL, export, import, backup, settings, the personal-notes opt-ins) and `tasks/*` (the tracker
 for the editor), all class `user`. `cards/settle` of an `access` card makes a grant (or refuses) and of a `close`
 card closes the task (or rejects), in the settle's tx. `mcp/session` takes the session's `profile` and its tool sets (`tools: {tracker}`), and
@@ -1213,7 +1299,7 @@ on). Each method's shape: [store.md](store.md#the-stores-methods-task-15b).
 ## Settings history
 
 The front also records the history of your settings (unified settings design §12; the code is
-`crates/hub/norn/src/write/options.rs`, served from `ratatoskr/src/graph.rs`). The settings files stay the
+`crates/hub/norn/src/write/options.rs`, served from `stjorn/src/graph.rs`). The settings files stay the
 truth: the hub never writes one, and nothing it records applies a value.
 
 - **`settings/record {changes: [{id, value, file, line?}], tool, req, reverts?}` → `{tx}`** (user class). The editor sends it after each write of a settings file, and after it reads
@@ -1242,13 +1328,14 @@ truth: the hub never writes one, and nothing it records applies a value.
 
 The tools `settings_get` and `settings_change` (`crates/hub/norn/src/tools/settings.rs`; design §13) are every
 agent's. The hub never writes a settings file: it asks the editor, through two events to the subscribers (every
-subscriber is a user's connection; none is no editor; `ratatoskr/src/settings/agents.rs`), and the editor
+subscriber is a user's connection; none is no editor; `crates/hub/kall/src/editors.rs`), and the editor
 answers with two methods.
 
 - **`settings_change {scope, name, value, reason}`**: `scope` is `global`, `private` or `shared`; the id is
   `option:global:<name>` or the session's project's `option:private/<project>:<name>` / `option:shared/…`
-  (`norn::options::option_id`: a plain variable, never a dir or mode section). The checks, in order: `value` read by
-  `huginn` as one datum of data (a refusal names `value`), a secret in the value or the reason refused, the tool's own
+  (`norn::options::option_id`: a plain variable, never a dir or mode section). The checks, in order: `value` read as
+  one JSON value (data, never evaluated; a refusal names `value`), and, for one of the hub's own settings, decoded by
+  that setting's decoder (`Hub::check_value`: the refusal says where in the value), a secret in the value or the reason refused, the tool's own
   deny-list check (`norn::options::deny`), then the store's rule for kind `option` (`norn::options::may_write`:
   outside agents never; an active `options` grant of the scope whose `names` match; the deny-list again). Under a
   grant the change is a **proposed** tx of the agent's (tool `mcp:settings_change`, the reason as its `note`), the
@@ -1260,7 +1347,7 @@ answers with two methods.
   or no answer in time). Without a grant: an `access` card whose `data.setting` holds the request and whose choices
   are `once`, `session` and `refuse` (an open card of the same session and change is the same card); the tool answers
   `{card: N}`.
-- **The card** (`cards/settle`, `ratatoskr/src/graph.rs`): `once` and `session` (the user's only: the backend's
+- **The card** (`cards/settle`, `stjorn/src/graph.rs`): `once` and `session` (the user's only: the backend's
   connection only refuses) check the request again and make, in the settle's tx, an `options` grant of the card's one
   setting for its session (`session`: a day; `once`: 60 s, revoked as soon as the change is proposed, and bound to the
   card: it covers only the tx whose request key is `settings-card:CARD`, the hub's proposal of the card's value, so
@@ -1277,13 +1364,13 @@ answers with two methods.
 
 ## Records 2
 
-What crosses the socket is JSON shaped by the record schemas of `core/drgnx-records.el` (docs/develop/core.md,
-"Records"); the Lisp side never prints Lisp to a peer and never calls `read` on what a peer sent.
+What crosses the socket is JSON shaped by the record schemas of `core/drgnx-records.el`; the Lisp side never prints Lisp to a peer and never calls `read` on what a peer sent.
 
 - A `Snapshot` is `drgnx-records-session` (`status`, `via`, `mode` are strings of closed lists), an `Entry` is
   `drgnx-records-entry` (its `text` joined by the hub, `drgnx-agents-join-text`).
 - `agents/list` answers `{sessions: [Snapshot]}`, `agents/get` `{session, entries, seq}`; the events `agent`
-  `{id, seq, session}` and `agent-entries` `{id, seq, entries: [[index, Entry]]}`.
+  `{id, seq, session}` (a session's last one carries `ended: {reason, why?}`: `user-stop`, `user-kill`, `lock-broken`,
+  `agent-exit`, `resume-failed`, `profile-gone` or `unreadable`) and `agent-entries` `{id, seq, entries: [[index, Entry]]}`.
 - `events` and `events/since` rows carry `data` as an object (the store's column, parsed), or no `data`.
 - The editor's mirror (`drgnx-agents-mirror`) decodes with `drgnx-records-from-json`: status and entry types become
   symbols, and a record that does not decode (an unknown type, a wrong shape) is skipped with one message.
@@ -1336,26 +1423,22 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `agents/history/resume` | user | `{id: string, profile?: string, provider: "claude" \| "gemini" \| "codex", route: "copy" \| "original"}` | `{route: "copy" \| "original", session: string}` | yes |
 | `agents/history/search` | user | `{query: string}` | `{hits?: [PastHit]}` | no |
 | `agents/history/status` | user | `{}` | `{drift?: [PastDrift], on: boolean, sessions: natnum}` | no |
-| `agents/history/subscribe` | user | `{limit?: natnum, query?: string, view: string, workspace?: AbsPath}` | `boolean` | no |
 | `agents/huddle/get` | user | `{id: Id}` | `Huddle` | no |
 | `agents/huddle/start` | user | `{clash?: string, sessions?: [Id]}` | `Huddle` | yes |
 | `agents/kill` | user | `{id: Id}` | `boolean` | yes |
 | `agents/list` | user, agent, service | `{}` | `{sessions?: [Snapshot]}` | no |
 | `agents/move` | user | `{id: Id, profile: string}` | `{id: string, name: string}` | yes |
 | `agents/pair` | user | `{id: Id, on: boolean}` | `boolean` | no |
-| `agents/panel/look` | user | `{bg_selected?: string, dear_cost?: number, ledger_open?: boolean, lens?: [string], lens_on?: natnum, older?: boolean, open?: [string], pins?: [string], rows?: [[natnum, boolean]], slow_secs?: number, view: string}` | `boolean` | no |
 | `agents/pause` | user | `{id: Id}` | `boolean` | yes |
 | `agents/permission` | user | `{id: Id, option?: string, request: RequestId}` | `boolean` | yes |
 | `agents/presence/get` | user | `{file: string}` | `{entries?: [PresenceEntry], file: string, rel?: string, repo?: string}` | no |
 | `agents/presence/subscribe` | user | `{file?: string, view?: string, workspace?: {id: string, roots?: [string]}}` | `{files?: [FilePresence]}` | no |
 | `agents/probe` | user | `{profile: string, wait_s?: natnum}` | `{agent?: AgentInfo, ok: boolean, stderr_tail?: string, why?: string}` | no |
+| `agents/resume` | user | `{id: Id}` | `boolean` | yes |
 | `agents/role` | user | `{id: Id, role: "manager" \| "worker" \| "chat"}` | `boolean` | yes |
 | `agents/send` | user | `{id: Id, if_free?: boolean, intent?: "steer" \| "ask", text: Prompt}` | `boolean` | yes |
-| `agents/side/close` | user | `{view: string}` | `boolean` | no |
-| `agents/side/set` | user | `{refresh?: boolean, view: string}` | `boolean` | no |
-| `agents/side/subscribe` | user | `{view: string}` | `boolean` | no |
 | `agents/slice` | user | `{from_step: natnum, id: Id, n?: natnum}` | `{entries?: [[natnum, Entry]], id: string, next?: natnum, steps?: [Step]}` | no |
-| `agents/start` | user | `{about?: string, cwd?: AbsPath, document?: AbsPath, env?: [{name: EnvName, value: string}], job?: Id, profile: string, role?: "manager" \| "worker" \| "chat", task?: TaskRef}` | `{id: string, name: string}` | yes |
+| `agents/start` | user | `{about?: string, cwd?: AbsPath, document?: AbsPath, env?: [{name: EnvName, value: string}], job?: Id, profile: string, role?: "manager" \| "worker" \| "chat", style?: string, task?: TaskRef}` | `{id: string, name: string}` | yes |
 | `agents/stop` | user | `{id: Id}` | `boolean` | yes |
 | `agents/tool-input` | user | `{session: Id, tool_call: string}` | `{raw_input: any, truncated: boolean}` | no |
 | `agents/tool-output` | user | `{from: natnum, id: Id, to: natnum, tool_call: string}` | `{text: string, total_bytes: natnum, truncated: boolean}` | no |
@@ -1370,46 +1453,30 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `budget/raise` | user | `{card: natnum, limits?: [{amount: number, unit: "tokens" \| "count" \| "usd" \| "usd-est" \| "limit-share"}], resume?: boolean}` | `{held?: [BudgetHeld], resumed?: [string], view: BudgetView}` | yes |
 | `budget/set` | user | `{limits?: [{amount: number, unit: "tokens" \| "count" \| "usd" \| "usd-est" \| "limit-share"}], scope: {project: string} \| {spec: string} \| {plan: string} \| {run: Id} \| {task: string} \| {manager: Id} \| {worker: Id}}` | `{limits?: [Limit], remaining?: [Limit], scope: {project: string} \| {spec: string} \| {plan: string} \| {run: Id} \| {task: string} \| {manager: Id} \| {worker: Id}, spent?: [Limit]}` | yes |
 | `budget/tree` | user | `{after?: string, depth?: natnum, root?: {project: string} \| {spec: string} \| {plan: string} \| {run: Id} \| {task: string} \| {manager: Id} \| {worker: Id}}` | `{next?: string, nodes?: [BudgetNode]}` | no |
-| `budgets/page/close` | user | `{view: string}` | `boolean` | no |
-| `budgets/page/set` | user | `{refresh?: boolean, view: string}` | `boolean` | no |
-| `budgets/page/subscribe` | user | `{view: string}` | `boolean` | no |
-| `buffers/set` | user | `{ops: [{op: "reset"} \| {file?: string, id: string, modified?: boolean, name: string, op: "put"} \| {id: string, modified: boolean, op: "modified"} \| {id: string, op: "remove"} \| {ids?: [string], op: "scope"} \| {op: "filter", text?: string}], view: string}` | `boolean` | no |
+| `bus/heads` | user | `{}` | `{heads: [Cursor]}` | no |
+| `bus/subscribe` | user | `{cursors: [{instance_id: string, store: StoreId, version: natnum}]}` | `{cursors: [Cursor]}` | no |
+| `bus/unsubscribe` | user | `{}` | `boolean` | no |
 | `cards/settle` | user | `{card: natnum, choice: Text}` | `{settled: boolean}` | yes |
-| `changes/close` | user | `{view: string}` | `boolean` | no |
-| `changes/set` | user | `{filter?: {agent?: string, task?: string}, refresh?: boolean, view: string}` | `boolean` | no |
-| `changes/subscribe` | user | `{view: string}` | `boolean` | no |
 | `comments/add` | user | `{anchor: {heading?: [string], key?: string, quote?: string, state?: string}, record: string, text: string}` | `{anchor: Anchor, comment: string, sent_to?: string}` | yes |
 | `comments/list` | user | `{record: string}` | `{threads: [Thread]}` | no |
 | `comments/reply` | user | `{comment: string, text: string}` | `{at: number, author: string, id: string, text: string}` | yes |
 | `comments/resolve` | user | `{comment: string}` | `boolean` | yes |
 | `config/changed` | user | `{}` | `boolean` | no |
-| `config/settings` | user | `{overrides: [{name: string, source: string, value: SettingValue}], project?: string}` | `{applied: natnum}` | no |
-| `coord/agent` | user | `{register?: {base?: string, branch?: string, clear?: ["kind" \| "name" \| "cwd" \| "worktree" \| "branch" \| "base" \| "plan" \| "task" \| "pid"], cwd?: string, id: AgentName, kind?: string, name?: string, pid?: natnum, plan?: string, task?: TaskRef, worktree?: string}, seen?: AgentName}` | `{id?: string, seen?: number}` | yes |
-| `coord/card-create` | user | `{data?: JsonObject, job?: Id, kind?: string, task?: TaskRef, title?: Text}` | `{id: natnum}` | yes |
-| `coord/card-set` | user | `{data?: JsonObject, id: natnum, state?: Status, title?: Text}` | `boolean` | yes |
-| `coord/decide` | user | `{author: AgentName, job?: Id, kind: string, paths?: Text, reason?: Text, replaces?: natnum, seen?: natnum, subject: Text, task?: TaskRef}` | `Decided` | yes |
-| `coord/held` | user | `{agent: AgentName, held: boolean}` | `boolean` | yes |
-| `coord/job-create` | user | `{data?: JsonObject, id: Id, plan?: string, repo?: string, tasks?: [{deps?: [natnum], n: natnum, role?: string, title: Text}], title: Text}` | `{id: string}` | yes |
-| `coord/job-set` | user | `{data?: JsonObject, id: Id, status?: Status}` | `boolean` | yes |
-| `coord/leases` | user | `{release_stale?: boolean, renew?: [AgentName]}` | `{released?: [Released]}` | yes |
+| `config/settings` | user | `{overrides: [{name: string, source: string, value: SettingValue}], project?: string}` | `{applied: natnum, pending?: [SettingPending]}` | no |
+| `config/settings-confirm` | user | `{allow: boolean, id: string}` | `{applied: boolean}` | no |
+| `config/style` | user | `{project?: string}` | `{name?: string, text?: string}` | no |
 | `coord/notify` | user, agent, service | `{}` | `boolean` | no |
-| `coord/prune` | user | `{}` | `{pruned: boolean}` | yes |
-| `coord/task-status` | user | `{agent?: AgentName, status: Status, task: TaskRef}` | `boolean` | yes |
 | `debug/bisect` | user | `{good: {id: string, kind: string}, parallel?: natnum, predicate: {argv?: [string], at?: string, build?: [string], code?: integer, condition?: string, kind: string, run?: string, timebox_s?: natnum}, root: string}` | `{bisect: string, estimate: any, states: [any]}` | no |
 | `debug/bisect/cancel` | user | `{bisect: string}` | `boolean` | no |
 | `debug/bisect/narrow` | user | `{bisect: string}` | `boolean` | no |
 | `debug/bisect/states` | user | `{good?: {id: string, kind: string}, root: string}` | `{states: [any]}` | no |
 | `debug/breakpoint-locations` | user | `{line: natnum, path: string, session: string}` | `{locations: [BreakpointLocation]}` | no |
 | `debug/breakpoints` | user | `{kind?: string, op?: {adapter?: string, column?: natnum, condition?: string, enabled?: boolean, hit?: string, id?: natnum, instruction?: string, line?: natnum, log?: string, name?: string, offset?: integer, op: string, path?: string, triggered_by?: natnum}, path?: string, root: string, session?: string}` | `DebugBreakpointsView` | no |
-| `debug/children` | user | `{epoch?: natnum, reference: integer, session: string}` | `{variables: [DebugChild]}` | no |
 | `debug/compare` | user | `{fork: string, run: string}` | `DebugForkView` | no |
 | `debug/completions` | user | `{column: natnum, frame?: integer, session: string, text: string}` | `{targets: [CompletionTarget]}` | no |
 | `debug/configs` | user | `{adapters?: [JsonObject], file?: string, language?: string, root: string, user?: [JsonObject]}` | `{configs: [DebugConfig], error?: DebugFileError, last?: string}` | no |
 | `debug/control` | user | `{granularity?: string, op: string, session: string, thread?: integer}` | `boolean` | no |
-| `debug/data-breakpoint` | user | `{access_type?: string, data_id?: string, name?: string, node?: string, op: string, reference?: integer, session?: string, view?: string}` | `{breakpoints: [any], session: string}` | no |
 | `debug/disassemble` | user | `{count: natnum, instruction_offset?: integer, offset?: integer, reference: string, session: string}` | `{instructions: [DisassembledInstruction]}` | no |
-| `debug/evaluate` | user | `{context: string, expr: string, frame?: integer, session: string}` | `{epoch?: natnum, reference?: integer, result: string, type?: string}` | no |
-| `debug/expand` | user | `{node: string, open: boolean, view: string}` | `boolean` | no |
 | `debug/fork` | user | `{anyway?: boolean, at: {hit?: natnum, line?: natnum, path?: string, stop?: natnum}, change?: {code?: boolean, value?: {path: [string], text: string}}, confirm?: boolean, inputs?: [{id: string, value: string}], run: string, until?: DebugForkUntil}` | `{ask?: string, fork?: string, needs?: any}` | no |
 | `debug/fork/drop` | user | `{fork: string}` | `boolean` | no |
 | `debug/fork/run` | user | `{fork: string}` | `boolean` | no |
@@ -1428,17 +1495,11 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `debug/run/stop` | user | `{file?: string, run: string, stop: natnum}` | `{capture: any, run: string, snapshot?: string, source: any, stop: any}` | no |
 | `debug/runs/list` | user | `{root: string}` | `{runs: [any]}` | no |
 | `debug/select` | user | `{frame: integer, session: string, thread?: integer}` | `boolean` | no |
-| `debug/set-value` | user | `{node: string, value: string, view: string}` | `{value: string}` | no |
 | `debug/source` | user | `{ref: integer, session: string}` | `{mime?: string, text: string}` | no |
 | `debug/start` | user | `{adapters?: [JsonObject], col?: natnum, config: string, file?: string, inputs?: [{id: string, value: string}], language?: string, line?: natnum, no_debug?: boolean, root: string, selection?: string, terminal?: boolean, unsaved?: [string], user?: [JsonObject]}` | `{needs?: any, session?: string, sessions?: [string]}` | no |
 | `debug/trust` | user | `{root: string, trusted: boolean}` | `boolean` | no |
-| `debug/view` | user | `{filter?: string, indent?: natnum, root: string, session?: string, view: string}` | `boolean` | no |
-| `debug/watch` | user | `{expr?: string, index?: natnum, op: string, root: string, to?: natnum}` | `[string]` | no |
 | `debug/write-memory` | user | `{allow_partial?: boolean, data: string, offset?: integer, reference: string, session: string}` | `{offset?: integer, written?: natnum}` | no |
 | `decisions/effects` | user | `{decision: string}` | `{commits?: [string], decision: string, label: string, later_hunks?: [Hunk]}` | no |
-| `doc-comments/close` | user | `{view: string}` | `boolean` | no |
-| `doc-comments/set` | user | `{refresh?: boolean, view: string}` | `boolean` | no |
-| `doc-comments/subscribe` | user | `{record: string, view: string}` | `boolean` | no |
 | `embed/serve-start` | user | `{listen: string, no_embed?: boolean, plain?: boolean}` | `{cert_sha256?: string, token?: string, url: string}` | yes |
 | `embed/serve-stop` | user | `{}` | `boolean` | yes |
 | `embed/serve-token` | user | `{}` | `{token: string}` | yes |
@@ -1449,15 +1510,14 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `exec/get` | user | `{id: Id}` | `ExecRow` | no |
 | `exec/list` | user | `{running?: boolean, session?: Id}` | `{jobs?: [ExecRow]}` | no |
 | `exec/log` | user | `{from?: natnum, id: Id, n?: natnum, tail_bytes?: natnum}` | `{from?: natnum, id: string, lines?: [string], next?: natnum, running: boolean}` | no |
-| `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
+| `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], features?: [string], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, mem_mib?: natnum, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {dialect?: string, listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
 | `exec/stop` | user | `{id: Id}` | `ExecRow` | yes |
-| `explorer/subscribe` | user | `{around?: AbsPath, compact?: boolean, exclude?: [string], expanded?: [AbsPath], indent?: natnum, only?: [AbsPath], roots: [AbsPath], view: string, window?: natnum}` | `{listing: natnum}` | no |
 | `extensions/details` | user, agent | `{id: string}` | `DetailsResult` | no |
-| `extensions/list` | user | `{dense?: boolean, generations?: [{copies?: string, current?: boolean, differs?: [string], in_use?: boolean, n: natnum, note?: string, size?: string, time?: string}], glyphs?: [{gui: string, kind: string, tty: string}], restart?: [string], sections: [{collapsed?: boolean, minus_updates?: boolean, name: string, search: {filters?: {archive?: string, bundled?: boolean, disabled?: boolean, enabled?: boolean, ids?: [string], installed?: boolean, keyword?: string, kind?: "package" \| "plugin" \| "module" \| "pack", packs?: boolean, plugins?: boolean, recommended?: natnum, unsigned?: boolean, updates?: boolean}, limit?: natnum, offset?: natnum, query?: string, sort?: "name" \| "downloads" \| "installed" \| "relevance" \| "updated"}, title: string}], view: string}` | `{sections: [ListTotal]}` | no |
 | `extensions/modules` | user | `{modules: [{doc?: string, flags?: [string], name: string, packages?: [string], state: "on" \| "off" \| "needs-package" \| "failed", summaries?: [[string]]}]}` | `{}` | no |
 | `extensions/recommended` | user | `{ids: [string], version: natnum}` | `{}` | no |
-| `extensions/rows` | user | `{ids: [string]}` | `{rows: [Row]}` | no |
 | `extensions/search` | user, agent | `{filters?: {archive?: string, bundled?: boolean, disabled?: boolean, enabled?: boolean, ids?: [string], installed?: boolean, keyword?: string, kind?: "package" \| "plugin" \| "module" \| "pack", packs?: boolean, plugins?: boolean, recommended?: natnum, unsigned?: boolean, updates?: boolean}, limit?: natnum, offset?: natnum, query?: string, sort?: "name" \| "downloads" \| "installed" \| "relevance" \| "updated"}` | `{rows: [Row], total: natnum}` | no |
+| `flakes/list` | user | `{}` | `{flakes?: [FlakeRow]}` | no |
+| `flakes/write` | user | `{op: "own", owner: string, test: string} \| {commit: string, op: "fixed", test: string} \| {op: "wontfix", reason: string, test: string}` | `{id: string}` | yes |
 | `folds/load` | user | `{path: string, worktree: string}` | `{anchors: [Anchor]}` | no |
 | `folds/save` | user | `{anchors?: [{end: natnum, fold_kind?: string, hash: string, kind: "fold" \| "pin", name?: string, open?: boolean, start: natnum}], path: string, worktree: string}` | `boolean` | yes |
 | `forecast/accuracy` | user | `{profile?: Text, role?: Text}` | `{rows?: [AccuracyRow]}` | no |
@@ -1479,7 +1539,6 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `git/commit` | user | `{all?: boolean, amend?: boolean, message: string, root: AbsPath}` | `{sha: string}` | yes |
 | `git/delete-branch` | user | `{branch: string, force?: boolean, root: AbsPath}` | `boolean` | yes |
 | `git/discard` | user | `{paths: [string], root: AbsPath}` | `boolean` | yes |
-| `git/letters` | user | `{root: AbsPath, shown?: [string], view: string}` | `boolean` | no |
 | `git/remote` | user | `{op: "push" \| "pull" \| "fetch" \| "sync" \| "publish", root: AbsPath}` | `{id: natnum}` | yes |
 | `git/remote-stop` | user | `{id: natnum}` | `boolean` | yes |
 | `git/stage` | user | `{paths: [string], root: AbsPath}` | `boolean` | yes |
@@ -1503,7 +1562,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `graph/record` | user | `{collected?: string, commits: [{date: number, seq?: integer, sha: string, subject: Text}], repo: AbsPath, task: string}` | `{ids?: [string]}` | yes |
 | `graph/revert` | user | `{cascade?: boolean, entity?: string, tx?: natnum, ver?: natnum}` | `{blocked?: [integer], listed?: boolean, reverted?: Reverted}` | yes |
 | `graph/scrub` | user | `{}` | `{blocked_by?: string, vacuumed: boolean, wal_truncated: boolean}` | yes |
-| `graph/settings` | user | `{get?: Empty, set?: {only_user_closes?: boolean}}` | `{only_user_closes: boolean}` | yes |
+| `graph/settings` | user | `{get?: Empty, set?: {only_user_closes?: boolean, project?: string}}` | `{only_user_closes: boolean}` | yes |
 | `graph/sql` | user | `{deadline_ms?: natnum, params?: [SqlParam], rows?: natnum, sql: string}` | `{columns?: [string], rows?: [[any]], truncated: boolean}` | no |
 | `hello` | user, agent, service | `{client?: string, cwd?: AbsPath, drgnx_version?: string, nonce: Nonce, proof?: Hex64, proto: natnum, records?: natnum, schema?: natnum, session?: string}` | `HelloReply` | no |
 | `history/batch` | user | `{buffer_id: string, changes: [{inserted: string, old_len: natnum, origin?: string, start: natnum}], region_hash?: string, version: natnum}` | `{ok?: boolean, resync?: boolean}` | yes |
@@ -1538,23 +1597,39 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `job/status` | user | `{decisions?: boolean, id?: Id}` | `JobSummary \| {jobs?: [JobSummary]}` | no |
 | `job/stop` | user | `{id: Id}` | `JobSummary` | yes |
 | `job/unblock` | user | `{task: TaskRef}` | `JobSummary` | yes |
+| `jobs/allow` | user | `{class: string, on?: boolean, project: string, value?: string}` | `{class: string, project: string, values?: [string]}` | yes |
+| `jobs/artifacts` | user, agent | `{kind?: string}` | `{artifacts?: [ArtifactLine]}` | no |
+| `jobs/check` | user, agent | `{fresh?: boolean, image?: string, role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
+| `jobs/check-state` | user, agent | `{check: string}` | `{check: string, done: boolean, ended?: CheckEnded, stages?: [StageState]}` | no |
+| `jobs/green` | user, agent | `{commit?: string, role?: "author" \| "gate", run?: boolean, tag?: string, worktree?: AbsPath}` | `{missing?: [GreenMissing], ran?: [string]}` | no |
+| `jobs/history` | user, agent | `{job: string}` | `{lines?: [HistoryLine]}` | no |
+| `jobs/peaks` | user, agent | `{job?: string, over_mib?: natnum, top?: natnum}` | `{lines?: [PeakLine]}` | no |
+| `jobs/pin` | user, agent | `{id?: string, on?: boolean}` | `{pins?: [string]}` | no |
+| `jobs/project-add` | user | `{name?: string, path: AbsPath}` | `{id: string, name: string, origin: string, roots?: [string]}` | yes |
+| `jobs/project-list` | user | `{}` | `{projects?: [Project]}` | no |
+| `jobs/project-remove` | user | `{id: string}` | `boolean` | yes |
+| `jobs/records-prune` | user | `{}` | `{pruned: natnum}` | no |
+| `jobs/retire` | user | `{paths: [AbsPath]}` | `{released: natnum}` | no |
+| `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine], waiters?: [WaiterLine]}` | no |
+| `jobs/why` | user, agent | `{id: Id}` | `{steps?: [WhyStep]}` | no |
+| `lanes/brief` | user | `{lane: string}` | `{brief: string}` | no |
+| `lanes/list` | user | `{plan?: string}` | `{lanes?: [LaneRow]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
 | `machines/move` | user | `{machine: string, target: string}` | `{card?: string, moved: boolean, said: string}` | yes |
-| `machines/report` | user | `{machine: string, slots?: [{holder?: string, id: string, kind: string}], ttl: number}` | `{local: boolean, machine: string, slots?: [Slot]}` | no |
-| `matrix/check` | user | `{action: "agents.start" \| "agents.model" \| "agents.control" \| "graph.change" \| "task.done" \| "spend" \| "spend.over" \| "code.read" \| "code.edit" \| "commit" \| "merge.integration" \| "push.ci" \| "push.main" \| "code.ci-config" \| "machines" \| "job.container" \| "job.keys" \| "network" \| "browser" \| "browser.web" \| "browser.private" \| "unsandboxed" \| "settings.change" \| "user.private" \| "chat.project-read" \| "plugin.abilities" \| "chat.project-edit" \| "huddles" \| "debug.read" \| "debug.probe" \| "debug.fork" \| "debug.live-eval" \| "debug.drive", amount?: number, plan?: string, project?: string, who: {agent?: string, provider?: string, role?: "manager" \| "worker" \| "chat"}}` | `{verdict: "allow" \| "ask" \| "never", why?: string}` | no |
+| `machines/report` | user | `{machine: string, slots?: [{holder?: string, id: string, kind: string}], ttl: number}` | `{lease_until?: number, local: boolean, machine: string, slots?: [Slot]}` | no |
+| `matrix/check` | user | `{action: "agents.start" \| "agents.model" \| "agents.control" \| "graph.change" \| "task.done" \| "spend" \| "spend.over" \| "code.read" \| "code.edit" \| "commit" \| "merge.integration" \| "push.ci" \| "push.main" \| "code.ci-config" \| "machines" \| "job.container" \| "job.keys" \| "network" \| "browser" \| "browser.web" \| "browser.private" \| "unsandboxed" \| "settings.change" \| "user.private" \| "chat.project-read" \| "plugin.abilities" \| "chat.project-edit" \| "huddles" \| "debug.read" \| "debug.probe" \| "debug.fork" \| "debug.live-eval" \| "debug.drive" \| "stream.accept" \| "accept-level.change", amount?: number, plan?: string, project?: string, who: {agent?: string, provider?: string, role?: "manager" \| "worker" \| "chat"}}` | `{verdict: "allow" \| "ask" \| "never", why?: string}` | no |
 | `matrix/get` | user | `{plan?: string, project?: string, who?: {agent?: string, provider?: string, role?: "manager" \| "worker" \| "chat"}}` | `MatrixView` | no |
-| `mcp/attach` | service | `{kind: AgentKind}` | `{identity: string}` | no |
+| `mcp/attach` | service | `{kind: AgentKind, tier?: "core" \| "process" \| "full"}` | `{identity: string}` | no |
 | `mcp/session` | user | `{agent: AgentName, cwd?: AbsPath, job?: Id, owner: natnum, profile?: Id, sid?: SessionId, task?: TaskRef, tools?: {tracker: boolean}}` | `{sid: string, socket: string}` | no |
 | `mcp/session-close` | user | `{sid: SessionId}` | `boolean` | no |
+| `memory/read` | user | `{candidates?: boolean, op: "list"} \| {id: string, op: "show"} \| {op: "check", recall?: string} \| {first_message?: string, home: string, op: "brief", task?: string} \| {home: string, k?: natnum, op: "recall", query: string, task?: string, tier?: string} \| {grade?: string, home: string, k?: natnum, op: "research-recall", query: string, since?: number} \| {id: string, op: "why"}` | `{recall_at_5?: number, rows?: [any], text?: string}` | no |
+| `memory/write` | user | `{id: string, op: "forget", reason: string} \| {id: string, op: "confirm"} \| {agent?: string, content?: string, new?: string, old?: string, op: "hook-write", path: string, replace_all?: boolean} \| {entry: natnum, op: "boundary", session: string, task?: string}` | `{id?: string, saved?: string, state?: string}` | yes |
 | `messages/mark` | user | `{id: natnum, state: "delivered" \| "read" \| "acted"}` | `{changed: boolean}` | yes |
 | `messages/retract` | user | `{id: natnum}` | `{retracted: boolean, status: string}` | yes |
 | `messages/send` | user | `{answers?: natnum, job?: Id, question?: boolean, recipient: AgentName, seen?: natnum, sender?: AgentName, text: Text}` | `SendResult` | yes |
-| `minimap/bucket` | user | `{bucket: natnum, file: string, lines: natnum}` | `{buckets: natnum, start: natnum, text: string}` | no |
-| `minimap/watch` | user | `{coverage?: [string], density?: {error: string, warning: string}, file: string, heat?: string, on: boolean, profile?: string}` | `boolean` | no |
 | `notebook/clear` | user | `{cell?: string, id: string}` | `boolean` | no |
 | `notebook/close` | user | `{id: string}` | `boolean` | no |
 | `notebook/execute` | user | `{cells: [{id: string, source: string, type: string}], id: string}` | `boolean` | no |
-| `notebook/focus` | user | `{cell?: string, id: string}` | `boolean` | no |
 | `notebook/input` | user | `{id: string, request: string, value: string}` | `boolean` | no |
 | `notebook/interrupt` | user | `{id: string}` | `boolean` | no |
 | `notebook/kernels` | user | `{}` | `{kernels: [NotebookKernel], skipped: [NotebookSkipped]}` | no |
@@ -1567,10 +1642,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `notebook/start` | user | `{id: string, kernel?: string}` | `{kernel: string}` | no |
 | `notebook/sync` | user | `{cells: [{id: string, source: string, type: string}], id: string}` | `boolean` | no |
 | `notebook/tail` | user | `{cell: string, id: string}` | `NotebookTail` | no |
-| `notebook/view` | user | `{cell?: string, id: string, kind: "outline" \| "output" \| "log"}` | `{view: string}` | no |
 | `orch/evidence` | user | `{task: TaskRef}` | `{evidence: [any]}` | no |
-| `outline/scopes` | user | `{file?: string, line: natnum, path?: string, worktree_root?: string}` | `{scopes: [OutlineScope]}` | no |
-| `outline/set` | user | `{file?: string, folded?: [natnum], view: string}` | `boolean` | no |
 | `outside/bind` | user | `{kind: AgentKind, role: "manager" \| "worker" \| "chat", root: AbsPath}` | `{at: number, id: string, kind: string, role: "manager" \| "worker" \| "chat", root: string}` | yes |
 | `outside/bindings` | user | `{}` | `{bindings: [BindingRow]}` | no |
 | `outside/unbind` | user | `{id: Id}` | `boolean` | yes |
@@ -1582,75 +1654,76 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `pair/read-answer` | user | `{error?: Text, req: natnum, text?: string, version?: natnum}` | `boolean` | no |
 | `ping` | user, agent, service | `{}` | `{pid: natnum}` | no |
 | `plans/get` | user | `{plan: string}` | `PlanView` | no |
-| `plans/write` | user | `{base_version?: natnum, path?: string, plan?: string, project?: string, tasks?: [{blocks?: [string], body?: Text, interfaces?: Text, model?: string, number: string, profile?: string, reason?: string, role?: string, status?: Status, steps?: [{done: boolean, text: string}], title?: string}], title?: string}` | `{plan: string, tasks?: [TaskId], tx: natnum}` | yes |
+| `plans/write` | user | `{base_version?: natnum, path?: string, plan?: string, project?: string, spec?: string, tasks?: [{blocks?: [string], body?: Text, interfaces?: Text, model?: string, number: string, profile?: string, reason?: string, role?: string, status?: Status, steps?: [{done: boolean, text: string}], title?: string}], title?: string}` | `{plan: string, tasks?: [TaskId], tx: natnum}` | yes |
 | `plugins/approve` | user | `{hash: Hex64, name: string}` | `PluginRow` | yes |
 | `plugins/disable` | user | `{name: string}` | `PluginRow` | yes |
 | `plugins/list` | user | `{}` | `{plugins?: [PluginRow]}` | no |
 | `presence/set` | user | `{away: boolean}` | `boolean` | no |
+| `queue/list` | user | `{}` | `{merges?: [MergeRow]}` | no |
+| `queue/write` | user | `{branch: string, head: string, op: "add", repo: string, target: string, tasks?: [string], waits_for?: [string]} \| {id: string, op: "order", position: natnum} \| {id: string, op: "gating", run: string} \| {id: string, op: "ready", run: string} \| {id: string, op: "refuse", reason: string}` | `{id: string}` | yes |
+| `records/adopt` | user | `{dry_run?: boolean, ledgers?: boolean, paths: [AbsPath], root: AbsPath}` | `{adopted?: [AdoptedFile], dry_run: boolean, problems?: [AdoptProblem]}` | yes |
+| `records/claim` | user | `{agent?: string, paths?: [AbsPath]}` | `{mirrors: natnum}` | yes |
 | `records/conflict` | user | `{id: Id}` | `{at: number, file: string, graph: string, id: string, path: string}` | no |
-| `records/import` | user | `{dry_run?: boolean, only?: "specs" \| "plans" \| "ledgers" \| "deferred" \| "build-board" \| "board" \| "decisions", path?: AbsPath, root: AbsPath}` | `{backup?: string, dry_run: boolean, files?: [ImportedFile], warnings?: [string]}` | yes |
+| `records/edited` | user | `{agent?: string, note?: Text, paths: [AbsPath], tool: "edit" \| "write" \| "shell" \| "script" \| "formatter" \| "generator"}` | `{noted?: string, touched: natnum}` | yes |
+| `records/forget-root` | user | `{root: AbsPath}` | `{files: natnum, pieces: natnum}` | yes |
+| `records/import` | user | `{adopt?: boolean, dry_run?: boolean, only?: "specs" \| "plans" \| "ledgers" \| "deferred" \| "build-board" \| "board" \| "decisions", path?: AbsPath, root: AbsPath}` | `{backup?: string, dry_run: boolean, files?: [ImportedFile], warnings?: [string]}` | yes |
+| `records/mirror-kind` | user | `{path: string}` | `{kind?: string}` | no |
+| `records/mirrors` | user | `{}` | `{mirrors?: [MirrorRow]}` | no |
 | `records/read` | user | `{record: string}` | `RecordView` | no |
+| `records/release` | user | `{agent?: string, paths?: [AbsPath]}` | `{mirrors: natnum}` | yes |
 | `records/resolve` | user | `{id: Id, keep: "file" \| "graph"}` | `{id: string, keep: "file" \| "graph", path: string}` | yes |
-| `records/status` | user | `{path?: AbsPath}` | `{views?: [ViewStatus]}` | no |
+| `records/saved` | user | `{paths: [AbsPath]}` | `{mirrors?: [MirrorRow]}` | yes |
+| `records/status` | user | `{path?: AbsPath}` | `{skipped?: [Skipped], views?: [ViewStatus]}` | no |
 | `records/write` | user | `{base_version: natnum, kind: "spec" \| "decision", path?: string, project?: string, record?: string, remove?: [string], sections?: [{after?: string, body: Text, heading: string, key?: string}], status?: Status, title?: string}` | `{path: string, record: string, sections?: [SectionId], tx: natnum, version: natnum}` | yes |
 | `reports/get` | user | `{id?: string, task?: string}` | `{reports?: [Report]}` | no |
 | `restart` | user | `{}` | `boolean` | no |
-| `review-screen/close` | user | `{view: string}` | `boolean` | no |
-| `review-screen/set` | user | `{refresh?: boolean, view: string}` | `boolean` | no |
-| `review-screen/subscribe` | user | `{doc?: string, from?: string, session?: string, view: string}` | `boolean` | no |
 | `review/effects` | user | `{change: ChangeRef}` | `[TaskEffect]` | no |
 | `review/mark` | user | `{agent: AgentName, event?: {data?: JsonObject, job?: Id, kind: "start" \| "stop" \| "claim" \| "release" \| "status" \| "decision" \| "edit" \| "test" \| "question" \| "answer" \| "review" \| "message" \| "card" \| "accept" \| "revert" \| "comment" \| "job", summary?: Text}, hash: string, path: string, state: "accepted" \| "pending"}` | `boolean` | yes |
-| `runners/add` | user | `{accept?: "all" \| "heavy", allow_admin?: boolean, allow_own_account?: boolean, host: string, name?: Id, prefix?: string, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, root?: AbsPath, trust: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/add` | user | `{accept?: "all" \| "heavy", allow_admin?: boolean, allow_own_account?: boolean, host: string, io_pct?: natnum, name?: Id, prefix?: string, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, root?: AbsPath, trust: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
 | `runners/audit` | user | `{job?: Id, key?: KeyName}` | `{rows?: [AuditRow]}` | no |
 | `runners/bench` | user | `{name: Id}` | `Runner` | yes |
 | `runners/check` | user | `{name: Id}` | `Runner` | yes |
+| `runners/disk` | user, agent | `{name?: Id}` | `{machines?: [MachineDisk]}` | no |
 | `runners/feature` | user | `{feature: string, name: Id, on: boolean, project: string}` | `Runner` | yes |
+| `runners/graph` | user, agent | `{around?: string, at?: natnum, depth?: natnum}` | `{edges?: [GraphEdge], nodes?: [GraphNode]}` | no |
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
 | `runners/keys-held` | user | `{}` | `{names?: [KeyName]}` | no |
 | `runners/list` | user | `{}` | `{runners?: [Runner]}` | no |
+| `runners/pin` | user | `{id: string, name: Id, on: boolean}` | `boolean` | no |
 | `runners/probe-host` | user | `{host: string}` | `{effective: Effective, facts?: HostFacts, missing?: [Missing]}` | no |
+| `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |
 | `runners/remove` | user | `{confirm: boolean, name: Id}` | `{name: string}` | yes |
-| `runners/set` | user | `{accept?: "all" \| "heavy", island?: string, name: Id, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, trust?: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/set` | user | `{accept?: "all" \| "heavy", io_pct?: natnum, island?: string, name: Id, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, trust?: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
+| `runners/switch` | user | `{battery_ok?: boolean, heavy_for_min?: natnum, max_job_mib?: natnum}` | `{battery_ok: boolean, heavy_until?: natnum, max_job_mib?: natnum}` | no |
+| `runners/telemetry/range` | user | `{from: natnum, ids?: [string], level: string, runner: Id, step_ms?: natnum, to: natnum}` | `{markers?: [TelemetryMarker], series?: [TelemetrySeries]}` | no |
+| `runners/telemetry/subscribe` | user | `{every_ms?: natnum, ids?: [string], level: string, runner: Id}` | `{every_ms: natnum, level: string, runner: Id, watch: natnum}` | no |
 | `runners/unbench` | user | `{name: Id}` | `Runner` | yes |
+| `runners/upgrade` | user | `{name: Id}` | `Runner` | yes |
+| `runners/uses` | user, agent | `{item: string}` | `{holders?: [string]}` | no |
+| `runners/why` | user, agent | `{at?: natnum, job: string}` | `{lines?: [string]}` | no |
 | `say/end` | user | `{id: Id}` | `boolean` | yes |
 | `say/revise` | user | `{id: Id, text: Text}` | `boolean` | yes |
 | `say/start` | user | `{profile?: string, project?: Id, repo: AbsPath, text: Text}` | `{id: string}` | yes |
-| `scm/close` | user | `{view: string}` | `boolean` | no |
-| `scm/set` | user | `{active?: AbsPath, more?: AbsPath, refresh?: boolean, select?: {on: boolean, root: AbsPath}, toggle?: string, view: string, view_as?: "list" \| "tree"}` | `boolean` | no |
-| `scm/subscribe` | user | `{active?: AbsPath, roots: [AbsPath], view: string, view_as?: "list" \| "tree"}` | `boolean` | no |
-| `search/applied` | user | `{applied?: [string], change: natnum, inverse?: [{byte_end?: natnum, byte_start?: natnum, col: natnum, end_col: natnum, end_line: natnum, id: string, line: natnum, new: string, old: string}], not_open?: boolean, path: string, saved?: boolean, skipped?: [{id: string, why: string}], tick?: natnum}` | `boolean` | no |
-| `search/apply` | user | `{change: natnum, open?: [string], view: string}` | `boolean` | yes |
-| `search/buffer` | user | `{large?: boolean, mirror?: boolean, path: AbsPath, text?: string, tick?: natnum, version?: natnum, view: string}` | `boolean` | no |
+| `search/commit` | user | `{query?: string, root: AbsPath, sha: string}` | `CommitAnswer` | no |
+| `search/commits` | user | `{author?: string, exact?: boolean, k?: natnum, path?: string, query?: string, ref?: string, root: AbsPath, since?: integer, symbol?: string, until?: integer}` | `{commits: [CommitHitWire], history: HistoryState}` | no |
 | `search/delete` | user | `{confirm: boolean, root: AbsPath}` | `{bytes: natnum, packs: natnum, root: string, vectors: natnum}` | yes |
-| `search/edit-doc` | user | `{context?: natnum, max?: natnum, view: string}` | `{lines: [EditLine], over?: boolean, skipped?: [EditSkip], total: natnum}` | no |
-| `search/edits` | user | `{edits?: [{col: natnum, end_col: natnum, end_line?: natnum, line: natnum, new: string, old: string, path: AbsPath}], ids?: [string], lines?: [{eol?: boolean, line: natnum, line_id: string, new?: [string], old: string, path: AbsPath}], off?: [string], replace?: string, root?: AbsPath, view: string}` | `{change: natnum, files: [FileEdits], skipped: [EditSkip]}` | no |
 | `search/embed-retry` | user | `{}` | `boolean` | no |
 | `search/embedders` | user | `{}` | `{builtin: BuiltinInfo, chain?: [ChainEntry], prefer?: string, servers: [ServerInfo]}` | no |
-| `search/export` | user | `{all_trees?: boolean, branch?: string, out?: AbsPath, root: AbsPath}` | `{keys: natnum, path: AbsPath, sha256: string, warning: string}` | yes |
+| `search/export` | user | `{all_trees?: boolean, branch?: string, history?: boolean, out?: AbsPath, root: AbsPath}` | `{keys: natnum, path: AbsPath, sha256: string, warning: string}` | yes |
 | `search/extra-gpus` | user | `{answer: "use" \| "dismiss"}` | `{changed: boolean, gpus: [string]}` | yes |
-| `search/files` | user | `{exclude?: [string], ignore?: "index" \| "real", n?: natnum, name?: boolean, query: string, root: AbsPath, view: string}` | `{query: natnum}` | no |
-| `search/fold` | user | `{node: string, open: boolean, view: string}` | `boolean` | no |
 | `search/forget-pin` | user | `{provider: string}` | `boolean` | yes |
-| `search/grep-look` | user | `{fill?: boolean, more?: boolean, upto?: string, view: string}` | `boolean` | no |
-| `search/grep-replace` | user | `{replace: string, view: string}` | `boolean` | no |
-| `search/grep-skipped` | user | `{skipped: [{id: string, why: string}], view: string}` | `boolean` | no |
-| `search/group` | user | `{group: "file" \| "tree" \| "symbol", sort?: "path" \| "count" \| "rank", view: string}` | `boolean` | no |
-| `search/handoff` | user | `{hidden?: boolean, ids?: [string], instruction: Prompt, mark?: {face: string, glyph: string, name: string}, off?: [string], to: {new: {profile: string}} \| {pair: {profile: string}} \| {session: {id: Id}}, view: string}` | `HandoffAnswer` | yes |
-| `search/handoff-context` | user | `{hidden?: boolean, ids?: [string], off?: [string], view: string}` | `{hidden?: [string], rows: [HandoffContextRow], tokens: natnum, total: natnum}` | no |
-| `search/handoff-mark` | user | `{handoff: string, mark: {face: string, glyph: string, name: string}}` | `boolean` | no |
-| `search/handoff-state` | user | `{handoff: string}` | `HandoffState` | no |
 | `search/import` | user | `{file: AbsPath, keep_all?: boolean, root?: AbsPath}` | `ImportAnswer` | yes |
 | `search/index` | user | `{now?: boolean, rebuild?: boolean, root: AbsPath}` | `{started: boolean}` | yes |
 | `search/list` | user | `{}` | `{roots: [RootInfo]}` | no |
 | `search/map` | user | `{base?: boolean, budget?: natnum, focus?: [string], names?: [string], root: AbsPath, scope?: "code" \| "all"}` | `{files: [MapFile], files_total: natnum, fresh: Fresh, text: string, tokens: natnum}` | no |
 | `search/model-download` | user | `{consent: {bytes: natnum}, model: Id}` | `{started: boolean}` | yes |
+| `search/model-import` | user | `{from: AbsPath, model: Id}` | `{assets: [string], model: string, sha: string}` | yes |
 | `search/outline` | user | `{base?: boolean, docs?: boolean, path: string, root: AbsPath}` | `{entries: [OutlineEntry], fresh: Fresh, lang: string, path: string}` | no |
+| `search/packs-reload` | user | `{}` | `boolean` | yes |
 | `search/pause` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
-| `search/preview` | user | `{off?: [string], path: AbsPath, replace?: string, view: string}` | `PreviewAnswer` | no |
-| `search/query` | user | `{base?: boolean, k?: natnum, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt}` | `QueryAnswer` | no |
+| `search/query` | user | `{base?: boolean, case?: "sensitive" \| "smart" \| "insensitive", exclude?: [string], git_base?: string, git_scope?: "changed" \| "staged" \| "branch", include?: [string], include_ignored?: boolean, k?: natnum, lang?: string, mode?: "auto" \| "text" \| "regex" \| "name" \| "pattern" \| "meaning", root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code", text: Prompt, word?: boolean}` | `QueryAnswer` | no |
 | `search/recent` | user | `{root: AbsPath}` | `{recent: [SearchSpec]}` | no |
 | `search/resume` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
-| `search/run` | user | `{context?: boolean, count?: boolean, group?: "file" \| "tree" \| "symbol", ignore?: "index" \| "real", off?: [string], root: AbsPath, search: {exclude?: [string], include?: [string], query: {case?: boolean, mode: "text", regexp?: boolean, text: string, word?: boolean} \| {case?: boolean, kinds?: [string], mode: "symbol", name: string} \| {mode: "meaning", question: string} \| {lang?: string, mode: "pattern", pattern: string}, replace?: string, scope?: {base?: string, changed_lines?: boolean, files?: [AbsPath], kind: "project" \| "file" \| "open" \| "changed" \| "staged" \| "branch"}}, sort?: "path" \| "count" \| "rank", view: string}` | `{run: natnum}` | no |
 | `search/saved/delete` | user | `{name: string, root: AbsPath}` | `boolean` | yes |
 | `search/saved/list` | user | `{root: AbsPath}` | `{problems?: [string], saved: [SavedSearch]}` | no |
 | `search/saved/put` | user | `{name: string, pinned?: boolean, root: AbsPath, search: {exclude?: [string], include?: [string], query: {case?: boolean, mode: "text", regexp?: boolean, text: string, word?: boolean} \| {case?: boolean, kinds?: [string], mode: "symbol", name: string} \| {mode: "meaning", question: string} \| {lang?: string, mode: "pattern", pattern: string}, replace?: string, scope?: {base?: string, changed_lines?: boolean, files?: [AbsPath], kind: "project" \| "file" \| "open" \| "changed" \| "staged" \| "branch"}}}` | `boolean` | yes |
@@ -1659,14 +1732,15 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `search/status` | user | `{root: AbsPath}` | `StatusAnswer` | no |
 | `search/stop` | user | `{all?: boolean, root?: AbsPath}` | `{roots: [RootInfo]}` | yes |
 | `search/symbol-at` | user | `{file: string, line: natnum, root: AbsPath}` | `{name?: string}` | no |
-| `search/symbols` | user | `{base?: boolean, k?: natnum, kind?: [string], match?: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", name: string, path?: string, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{fresh: Fresh, matched: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", symbols: [SymbolHit]}` | no |
+| `search/symbols` | user | `{base?: boolean, k?: natnum, kind?: [string], match?: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", name?: string, names?: [string], path?: string, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{by_name?: [SymbolsOfName], fresh: Fresh, matched: "auto" \| "exact" \| "prefix" \| "contains" \| "regex", symbols: [SymbolHit]}` | no |
 | `search/typing` | user | `{}` | `{}` | no |
-| `search/undo` | user | `{change: natnum, open?: [string], view: string}` | `boolean` | yes |
-| `search/usages` | user | `{base?: boolean, k?: natnum, name: string, root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{defined: [SymbolHit], fresh: Fresh, usages: [Usage]}` | no |
+| `search/usages` | user | `{base?: boolean, cursor?: string, exclude?: [string], include?: [string], k?: natnum, name?: string, names?: [string], root: AbsPath, scope?: "tests" \| "docs" \| "all" \| "code"}` | `{by_name?: [UsagesOfName], defined: [SymbolHit], fresh: Fresh, next?: string, usages: [Usage]}` | no |
 | `search/why` | user | `{path: string, root: AbsPath}` | `{layer: "builtin" \| "repo" \| "user", list: "include" \| "ignore" \| "no-embed" \| "default", rule?: string, verdict: "index" \| "no-embed" \| "ignored"}` | no |
 | `settings/confirm` | user | `{error?: string, ok: boolean, tx: natnum}` | `{state: "accepted" \| "reverted" \| "blocked"}` | yes |
 | `settings/explained` | user | `{req: natnum, settings: [JsonObject]}` | `boolean` | no |
+| `settings/get` | user | `{key: string, project?: string}` | `{from: string, key: string, layers: [Layer], value: any}` | no |
 | `settings/record` | user | `{changes: [{file: string, id: string, line?: natnum, value?: Text}], req: string, reverts?: natnum, tool: string}` | `{tx: integer}` | yes |
+| `settings/set` | user | `{key: string, level: string, project?: string, value: SettingValue}` | `{file: string, key: string, level: string}` | no |
 | `shutdown` | user | `{}` | `boolean` | no |
 | `spend` | user, agent, service | `{agent?: AgentName, job?: Id, task?: TaskRef}` | `{cost: number, input: natnum, output: natnum, requests: natnum}` | no |
 | `status` | user, agent, service | `{}` | `HubStatus` | no |
@@ -1694,27 +1768,13 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `term/visible` | user | `{id: string, visible: boolean}` | `boolean` | no |
 | `timeline/get` | user | `{before?: natnum, id: string, limit?: natnum, rollup?: boolean, scope: "session" \| "task" \| "plan" \| "project", since?: natnum}` | `{next?: natnum, rollup?: Rollup, steps?: [Step]}` | no |
 | `view/ack` | user | `{class: string, version: natnum, view: string}` | `boolean` | no |
-| `view/close` | user | `{view: string}` | `boolean` | no |
 | `view/env` | user | `{ascii?: boolean, attach?: boolean, badge?: [[natnum, natnum], [natnum, natnum], natnum], cell: [natnum, natnum], class: string, density?: "compact" \| "comfortable" \| "roomy", display: "gui" \| "tty", epoch: natnum, fonts?: [[string, string \| null, natnum, number, number, number, number, number]], glyphs?: [[string, string]], hc?: boolean, headless?: boolean, palette?: [[string, string]], reduced_motion?: boolean, rows_in_sja?: boolean, scale: number, tail?: [natnum, natnum], tty_widths?: [[natnum, natnum, natnum]], tz?: string, view: string, width_px: natnum}` | `boolean` | no |
-| `view/glyphs` | user | `{class: string, faces?: [{avg?: number, face: string, file?: string, index?: natnum, pad?: number, px?: number, role: string, wght?: number}], glyphs: [[string, string, number]], view: string}` | `boolean` | no |
-| `view/measured` | user | `{class: string, measured: [[string, string, number]], view: string}` | `boolean` | no |
 | `view/resync` | user | `{class?: string, model?: boolean, version?: natnum, view: string}` | `boolean` | no |
-| `view/window` | user | `{from: natnum, list: string, view: string}` | `boolean` | no |
-| `work/board/subscribe` | user | `{map: string, plans?: [string], view: string}` | `{hub: natnum}` | no |
 | `work/conclusions` | user | `{session: string}` | `{conclusions?: [Conclusion]}` | no |
 | `work/file-at` | user | `{path: string, seq: natnum, session: Id}` | `{bytes: string, seq: natnum}` | no |
 | `work/files` | user | `{session: Id}` | `{files: [EditedFile]}` | no |
-| `work/flow/subscribe` | user | `{detail?: string, job?: string, map: string, rules?: boolean, view: string}` | `{hub: natnum}` | no |
 | `work/hunks` | user | `{path: string, session: Id}` | `{diff: string}` | no |
-| `work/map/close` | user | `{view: string}` | `boolean` | no |
-| `work/map/set` | user | `{clear?: boolean, collapsed?: [natnum], density?: "compact" \| "comfortable" \| "roomy", filters?: {focus?: string, overlaps?: boolean, recent_days?: natnum, show?: "active" \| "completed" \| "all"}, mode?: "list" \| "graph", outline?: string, selected?: string, shown?: boolean, view: string, width_units?: natnum}` | `{version: natnum}` | no |
-| `work/map/subscribe` | user | `{collapsed?: [natnum], density?: "compact" \| "comfortable" \| "roomy", filters?: {focus?: string, overlaps?: boolean, recent_days?: natnum, show?: "active" \| "completed" \| "all"}, mode?: "list" \| "graph", outline?: string, selected?: string, view: string, width_units: natnum, workspace: {id: string, roots?: [string]}}` | `{hub: natnum, version: natnum}` | no |
-| `work/schedule/set` | user | `{group?: "plan" \| "machine", view: string, window?: {from: number, to: number}}` | `boolean` | no |
-| `work/schedule/subscribe` | user | `{group?: "plan" \| "machine", view: string, window: {from: number, to: number}}` | `{hub: natnum}` | no |
 | `work/target/set` | user | `{item: string, target_at?: number}` | `boolean` | yes |
-| `work/trail/close` | user | `{view: string}` | `boolean` | no |
-| `work/trail/set` | user | `{filter?: "all" \| "edits" \| "waits", follow?: boolean, view: string, window?: {from: number, to: number}}` | `boolean` | no |
-| `work/trail/subscribe` | user | `{filter?: "all" \| "edits" \| "waits", follow?: boolean, lanes?: [{label: string, session: string}], session?: string, view: string, window?: {from: number, to: number}}` | `{hub: natnum}` | no |
 <!-- hub-methods:end -->
 
 The Changes view's rows are the kit's (`view/changes.rs`, built per display class): a task is a section header with its file count, the agent's mark and name and a running status dot with its word; a file is a tree row (`+N −M`) that opens it; a hunk is a diff block (`c:hunk:T:F:H/0` head with Open, Comment and Revert, `/h0` the `@@` row, `/h0/0` the reason in the agent's words or "no reason recorded"), every row carrying `drgnx-hunk`.
@@ -1734,7 +1794,7 @@ method from every class).
 | Classes | Methods |
 |---|---|
 | user, agent, service | `hello`, `ping`, `status`, `coord/notify` (users too: SB-T12-4), `agents/list`, `spend` |
-| user | `browser/check`, `restart`, `shutdown`, `subscribe`, `events/since`, `env/set`, `config/settings`, `config/changed`, `gateway/register`, `gateway/unregister`, `gateway/keys`, `gateway/set-budget`, `gateway/editor-token`, `gateway/keys-held`, `agents/{start,get,send,stop,kill,permission,do}`, `job/{propose,start-task,reassign,block,unblock,order,approve,stop,resume,card,reply,dismiss,status}`, the editor's writes `cards/settle`, `messages/{send,mark}`, `events/add`, `review/mark`, the seam's `coord/{job-create,job-set,task-status,leases,decide,agent,card-create,card-set,held,prune}`, and `mcp/{session,session-close}` |
+| user | `browser/check`, `restart`, `shutdown`, `subscribe`, `events/since`, `env/set`, `config/settings`, `config/settings-confirm`, `config/style`, `config/changed`, `gateway/register`, `gateway/unregister`, `gateway/keys`, `gateway/set-budget`, `gateway/editor-token`, `gateway/keys-held`, `agents/{start,get,send,stop,kill,permission,do}`, `job/{propose,start-task,reassign,block,unblock,order,approve,stop,resume,card,reply,dismiss,status}`, the editor's writes `cards/settle`, `messages/{send,mark}`, `events/add`, `review/mark`, the seam's `coord/{job-create,job-set,task-status,leases,decide,agent,card-create,card-set,held,prune}`, and `mcp/{session,session-close}` |
 | service | `mcp/attach` (an outside agent's bridge: [Sessions and their sockets](#sessions-and-their-sockets)) |
 
 Everything that answers, approves, starts, stops, configures or reads a transcript is `user` only. What the other
@@ -1790,30 +1850,27 @@ result is (`event(NAME).check`):
 | `agent-entries` | sessions | `{id, seq, entries: [[index, Entry]]}` |
 | `agents-attention` | sessions (derived from their snapshots: `agents::attention`) | `{at_work, items: [{kind: "permission", session, id, text, job}]}`: how many sessions run a turn or wait on a permission, and one item per pending permission with the text the editor shows; sent to every subscriber when either changes (not per chunk), and to a connection that subscribes while one is non-empty |
 | `events` | the event log (the front's writer: [Events](#events)) | `{since, last, events: [{id, at, agent, job, task, kind, summary, data?}]}` |
-| `lease-released` | the hub's housekeeping | `{task, agent, job}` |
+| `lease-released` | no one now (in the registry for clients that read it) | `{task, agent, job}` |
 | `fallback` | the gateway (the front), jobs (the backend) | `{agent, from, to, why}`, from a job with `job` and `task` too |
 | `card` | jobs | `{id, job, task, kind, title}` |
-| `job` | jobs | `{id}`: its status, tasks or open cards changed |
+| `job` | jobs | `{id, status}`: its status, tasks or open cards changed; `status` is the job's status then |
 | `budget` | the gateway | `{job, spent, budget}` |
 | `request` | the gateway | `{job, task, agent, provider, model, status, input, output, cost}` |
 | `gateway/need-keys` | the gateway | `{providers: [Id]}`: a request needed these providers' keys, which the hub does not hold (at most once a minute each; a subscriber that connects later gets the pending ones after its `subscribe` answer) |
 | `gateway/keys-changed` | the gateway | `{providers: [Id]}`: the ids whose key the hub holds, sent when that set changes (`gateway/keys`, a registration's `keys`); never a key ([The editor's token](#the-editors-token)) |
 | `challenge` | the front, on accept | `{nonce}` |
-| `notice` | the front | `{source, severity, id, life, text, command?}` |
+| `notice` | the front | tidindi's `Notice`: `{source, level, key?, life, title?, text, command?, actions?: [{id, label?}], clear?}` |
 | `settings/proposed` | the front (`settings_change`) | `{tx, scope, name, value, root?, agent, reason}`: the editor checks it, writes the file, answers `settings/confirm` ([Agents change settings](#agents-change-settings)) |
 | `settings/explain` | the front (`settings_get`) | `{req, scope, names?, root?}`: the editor answers `settings/explained` with the same `req` |
 | `agent-step` | sessions (the front) | `{session, step: Step}`: a step opened or closed, with its class, the hub's stamps and its anchors; a tool step names its tool call (`call`, the transcript tool entry's `id`), which the editor files the step's hook rows under |
 | `exec-done` | jobs (the front) | `{id, session?, status, exit?, summary: {exit?, failing, lines, log}}` |
 | `exec-progress` | jobs (the front) | `{id, file, plan}` or `{id, file, step}`: a `--progress` job's plan or step file changed ([Jobs](#jobs-exec), "Progress") |
-| `plugin` | plugins (the front) | `{name, state}`: a plugin's state changed (`unapproved`, `approved`, `changed`, `disabled`, `broken`, or `removed` when its folder is gone) |
-| `machines-changed` | machines (the front) | `{machines: [{machine, slots: [{id, holder?, kind}], local}]}`: the whole list, sent when a report, an expiry or the local slots changed it |
 | `agent-presence` | the presence model (to the connections that asked) | `{file, rel?, repo?, entries: [{session, file, mode, line?, line_end?, col?, source, step, at, live?, tool_call?}]}`: who is in the file now (running tool calls included), at most once per file per 100 ms ("The presence model") |
 | `agent-buffer` | the buffer views (to the view's connection only) | `{view, version, base, doc_version?, approximate?, agents: [{session, ordinal?, handle?, mode, line?, line_end?, col?, source, live?, projected?, step_title?, plan_entry?}], gutter: [{session, kind, start, end, projected?, help}]}`: a watched buffer's frame, at most once per view per 50 ms ("The buffer view") |
 | `agent-follow` | the follow feed (to the view's connection only) | `{view, session, file?, worktree, line?, col?, mode: listed \| read \| pending \| write \| edit, step_title?, plan_entry?, why_source: plan_entry \| step_title, changed?}`: where the followed session is now, at most once per 200 ms ("The follow feed") |
 | `supervisor` | the supervisor | `{rule, session?, exec?, task?, card?, text}` |
-| `view-written` | records | `{path, kind, hash}`: a record file written (never committed) |
+| `mirror-state` | records (the mirrors' worker, `records/resolve`, `records/release`, `records/saved`) | `{path, state: rendering \| clean \| applying \| held \| detached, reason?}`: a mirror moved, one per move; `reason` says why a held one waits (`agent-wrote`, `parse`, `piece-conflict`, `looks-like-checkout`, `needs-confirm`, `read-only`, `blocked`); the file is never committed |
 | `records-notice` | records | `{root, files, backup?}`: a project's record files were adopted (once per file); none is rewritten before |
-| `records-conflict` | records | `{path, ids}`: records both their file and the graph changed, newly flagged (Records: Resolve Conflict) |
 | `agent-wheel` | sessions | `{id, state: held \| free}`: the user's hold on a session's wheel; `held` once the turn the take stopped has ended and its step snapshot is taken (coordination.md, "Take the wheel") |
 | `wheel-save` | sessions (a give) | `{req, id, worktree}`: the editor saves its buffers in the session's worktree and answers `agents/wheel/saved {req, unsaved}` |
 | `pair-apply` | the pair door (to the editor that has the file) | `{write, session, ordinal, file, version?, floor?, edits: [{kind: replace, old, new} \| {kind: lines, line, delete, text}], ttl_ms}`: applied whole or refused whole, answered by `pair/answer` ([Pair mode](#pair-mode)) |
@@ -1821,12 +1878,12 @@ result is (`event(NAME).check`):
 | `pair-reconcile` | the pair door | `{write, file}`: no answer in `ttl_ms` plus a margin; the editor answers `pair/answer` from what it applied |
 | `pair-drop` | the pair door (to each editor holding the session's writes) | `{session, reason: pair-off \| held \| never}`: drop the session's queued writes, each answered `dropped` with the reason |
 
-The hub sends every event it lists; `card` and `lease-released` are in the registry for the clients that read them,
-and nothing sends them now (`runstav/src/events.rs`).
+The hub sends every event it lists but one: `lease-released` is in the registry for the clients that read it, and
+nothing sends it now (`runstav/src/events.rs`). `card` is sent (`ratatoskr/src/coord.rs`, `stjorn/src/matrix_gate.rs`).
 
 ## Pair mode
 
-A chat in a project edits your checkout only through the hub's door (`src/pair/`; user guide:
+A chat in a project edits your checkout only through the hub's door (`einherjar/src/pair/`; user guide:
 [pair-mode.md](../guide/pair-mode.md); per agent: [pair-routing.md](pair-routing.md)). The sandbox still binds the
 checkout read-only for it.
 
@@ -1873,7 +1930,7 @@ checkout read-only for it.
   `Door::hold` closes the door the same way while the user holds the wheel ("the user holds the wheel"), and
   `Door::recheck` when the matrix makes the session's `chat.project-edit` never (a preset or a cell changed, reason
   `never`): the task `pair::door::follow_matrix` decides every paired session again at each change that may change an
-  answer (`coord::Signals::answers_changed`), so the writes queued in the editor are dropped then, not at the next
+  answer (`coord::Signals::follow_answers`, the bus), so the writes queued in the editor are dropped then, not at the next
   write.
 - **Presence**: the door shares the hub's presence model (`work::presence::Live`). A write it sends is the session's
   live entry `pair:WRITE` in `pending` mode on the lines it will change (`edit_lines::of_diff` over the session's served
@@ -1940,7 +1997,7 @@ and name. The session is recorded in `runtime.db` (`asession`, migration 5) and 
   setting `drgnx-agents-start-env-names` and must not be `refused_env_name` (a name with KEY, TOKEN, SECRET, PASSWORD,
   PASSPHRASE or CREDENTIAL in it) nor a provider's `key_env` (as `env/set`), else `invalid-params` at `env[i].name`; the values are added to the launch plan's
   environment last, so they win over the profile's and the lock's. The hub keeps them in the session's notes
-  (`meta.json`, 0600 in its own folder): a session it restarts or resumes gets them again, checked against the settings
+  (the `meta` column of its `asession` row in runtime.db, 0600): a session it restarts or resumes gets them again, checked against the settings
   as they are then (a name taken off the list since, or now a provider's `key_env`, is left out and logged). The mirror (`drgnx-agents-mirror-start`) fills `env` from the hook and
   drops, with one notice, the names the hub would refuse. The mirror also runs `drgnx-agents-task-functions` for hub
   sessions that have a task: `start` when a session is first seen, `turn-start` when a turn begins and `turn-end` when
@@ -1977,7 +2034,8 @@ and name. The session is recorded in `runtime.db` (`asession`, migration 5) and 
 ### Prompts, queue and steer (Task 8b)
 
 `Hub::prompt(sid, text, Origin::{User, Peer(name), Hub})` (`Hub::send` is the user's). Idle, the prompt goes behind
-whatever a Stop held back and the queue is delivered; during a turn it is queued, and nothing but Stop cancels:
+whatever a Stop held back; the user's own prompt then delivers the queue, a peer's or the hub's waits behind the hold
+([A session's turn](#a-sessions-turn)); during a turn it is queued, and nothing but Stop cancels:
 `:mode interrupt` is `queue`, and `:mode steer` puts the prompt ahead of the ordinary queued ones (a steer into the
 running turn needs an adapter request `hermod` does not send yet). A peer's prompt is quoted under a header naming the
 peer; its entry carries `origin: "peer:NAME"`. `agents/do`: `deliver-queue` releases the hold and sends the next
@@ -1991,7 +2049,7 @@ A turn ending as cancelled holds the queue, an error does too; an end-of-turn st
 
 An agent that speaks ACP v2 ([hermod](runtime.md#hermod-the-acp-client)) reports what runs independently of its turn:
 terminals, tool calls that outlive their turn (a watcher, a workflow) and child sessions. The hub keeps it per session
-(`agents/session/background.rs`) and shows it as `Snapshot.background`:
+(`einherjar/src/session/background.rs`) and shows it as `Snapshot.background`:
 
 - `background` is the agent's list, **replaced whole** by each snapshot (v2's rule; a resumed session's first snapshot
   replaces the stale one). **None is "the agent does not report it"** (a v1 agent never does; the panel says
@@ -2018,8 +2076,8 @@ terminals, tool calls that outlive their turn (a watcher, a workflow) and child 
 
 ### A session's turn
 
-The choices about a session's turn are a pure core, `agents/session/turn_core.rs` (`TurnCore`). It has no I/O, clock
-or threads, and lives in the session's state under the same lock. The shell (`agents/session.rs`) feeds it every
+The choices about a session's turn are a pure core, `einherjar/src/session/turn_core.rs` (`TurnCore`). It has no I/O, clock
+or threads, and lives in the session's state under the same lock. The shell (`einherjar/src/session.rs`) feeds it every
 event and performs what it answers; the entries, steps and transcript stay with `State::apply` and the shell.
 
 - Events: `Send` (a prompt, with the profile's steer mode and `if_free`), `PromptDone` (cancelled or not),
@@ -2041,6 +2099,22 @@ What the core keeps:
 
 - A turn starts only when none runs, with the queue's next prompt, and only when the queue is not held, no kill is
   under way and the hub is not ending.
+- The holds are one set, each a source's: a source that stops the turn running (a Stop at once, a pause after the
+  tool call, a wheel being taken) is `Pausing` until that turn ends, however it ends (an answer, a cancel, a swap, an
+  exit, a restart), and then `Held`; one that asks with no turn running is `Held` at once. `DropPending` (the budget's
+  raise) drops a source's `Pausing` only: the turn runs on past its tool call. A `Held` is lifted by its owner only
+  (`Lift`, refused to anyone else): the budget's by its raise (`budget/raise`), the wheel's by the give, the hub's own
+  Stop (`Pausing{hub}`, the cancel of a turn that waited on its running job past `agents.wait-refusals`) by a job's
+  result (its wake), every other (a Stop, an error, `agents/pause`, the supervisor's, a manager's, a revert's, a
+  move's) by the user's delivery or own new prompt. A user's hold is lifted only by the user. A peer's prompt and a
+  job's result lift no user's hold: they queue behind it. A raise without
+  resume lifts the budget's hold with no "Continue." (a turn starts only for what is queued). A delivery between a
+  Stop and its turn's end lifts nothing: the
+  end holds the queue, and the delivery's prompt waits behind it. **Holds across a swap** (a rewind, a rotation, a
+  move): the holds bound to the old conversation, a revert's and a move's (`Pausing` or `Held`), are lifted by the
+  swap's `Reattach`, because that conversation is gone; a hold the user set (a Stop, `agents/pause`, an error) stays
+  until they lift it. `paused()` is any `Held`, or a `Pausing` whose
+  cancel is under way.
 - A prompt sent while the process is being ended for good (`agents/kill`, `agents/stop` with no turn running, a
   Stop's deadline) is refused as exited, and the session is not free then: the sender keeps it (a peer's message goes
   back to `queued`, a wake stays pending). A prompt sent while the hub ends waits on disk for the next start.
@@ -2075,7 +2149,7 @@ What the core keeps:
 The shell acts on a turn's end as the step decided it: whether the hub is ending is read under the step's lock, never
 again after it.
 
-`agents/session/turn_core/tests.rs` runs the core in every order (skuld, exhaustive) of:
+`einherjar/src/session/turn_core/tests.rs` runs the core in every order (skuld, exhaustive) of:
 
 - a user who sends, stops and delivers, a second Stop (the refused waits), an agent that answers what it works on, and
   the stops' deadlines (a deadline's kill leaves the process alive until the agent's next answer);
@@ -2114,15 +2188,20 @@ exists for. The edges those orders take as given are the shell's:
 ### Transcripts
 
 `<state>/hub/transcripts/<sid>.jsonl` (0600; the folder 0700): one line `{"n": INDEX, "entry": ENTRY}` per entry,
-written when a turn starts and ends and when the agent exits; a later line for an index replaces the earlier one.
+written when a turn starts and ends and when the agent exits; a later line for an index replaces the earlier one. An
+entry that changes after it was written (a tool call that ends later, a refusal by a hook, a replaced message) is
+appended again as its revision at the next write (`State::touch`, `take_flush`). A tool call's state is typed
+(`session::tool::ToolState`: pending, in progress, paused, completed, failed, cancelled, orphaned); one still pending or
+running when its process is gone is `orphaned`, with `orphaned: agent-exited` at the agent's exit or
+`hub-restarted` when a restart reads the transcript back, so it never reads as running forever. Each batch after
+the first starts on a line of its own, so a line a hub left torn when it died is skipped and never swallows the next.
 Every string goes through `runstav::secrets::looks_like_secret` first: a private key replaces the whole text, any
-other hit the word (or the line) with `[redacted: KIND]`. Beside it: `<sid>.queue.json` (the held queue and the
-pause, unredacted because the prompts are still to be sent; removed when empty) and `<sid>.meta.json` (a brainstorm's
-topic note and design document, so that a resumed brainstorm keeps its write fence).
+other hit the word (or the line) with `[redacted: KIND]`. The queue, holds and notes are the session's `asession`
+row's (the old `<sid>.queue.json`, `.wheel.json` and `.meta.json` are removed at the start).
 
 ### Past sessions (`history.db`)
 
-`agents/past.rs` reads the other agent CLIs' session files (Claude Code, Gemini CLI, Codex; formats in the `minni`
+`fylgja/src/past.rs` (the methods: `agents/past.rs`) reads the other agent CLIs' session files (Claude Code, Gemini CLI, Codex; formats in the `minni`
 crate, [runtime.md](runtime.md#minni-other-clis-session-files)) and indexes them in `<state>/hub/history.db` (0600,
 opened `O_NOFOLLOW`): a `session` table (key `PROVIDER:ID`, path, cwd, title, branch, dates, turns, and the file's
 size, mtime and the offset read to) and an FTS5 table `turn` of each entry's text, redacted like transcripts.
@@ -2130,14 +2209,19 @@ size, mtime and the offset read to) and an FTS5 table `turn` of each entry's tex
 - **Roots** (`Roots::of`): `$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`, `$GEMINI_CLI_HOME/.gemini`
   or `~/.gemini`, narrowed by `drgnx-agents-history-providers`; the walk never follows a link. The same folders are
   on norn's deny list (`cli_session_dirs`), hard tier.
-- **Scan**: `follow` scans every 2 s on a blocking thread. The walk is stat-only and hot/cold: a leaf folder (a Claude project folder, a Codex day, a Gemini `chats`) none of whose files changed within the hour is read again only when its own mtime moved or on every 30th walk (an append to an old file is seen within about a minute), a folder with a recent file every walk (`Roots::walk`, `Walk`). The known files (path, size, mtime,
+- **Scan**: `follow` watches the CLIs' session folders (`notify`: Claude's `projects`, Gemini's `tmp`, Codex's
+  `sessions` and `archived_sessions`; a folder not made yet is covered by its nearest one that exists) and scans on a
+  blocking thread: everything at the start, when the settings change, and when the OS lost events (`Seen::Lost`: an
+  overflow or a watch error); else, after the quiet of a burst of writes, only the leaf folders (a Claude project folder,
+  a Codex day, a Gemini `chats`) of the files the OS named (`History::scan_touched`, `Roots::walk`, `Walk::touch`), the
+  others taken as they were. The walk is stat-only. The known files (path, size, mtime,
   offset) are kept in memory, loaded from the index once, and a scan compares the walk with them. When nothing is new,
   changed or gone it opens no file, starts no transaction, reads no list and builds no view (`scan_changed` answers
   `changed: false`; `History::reads` counts the files opened, for the test). Files whose mtime is older than
   `drgnx-agents-history-days` (180; 0 = no cap) are not read and leave the index. A file whose size and mtime are
   unchanged is skipped, a grown one is read on from its offset with the kept `minni::Reader` (32 kept), a shrunk or unknown one is read whole,
-  a gone one dropped. Polling, not a watch: Hrafn's inotify watch reports no in-place modify, and Codex appends to a
-  file it keeps open. A scan writes nothing in the roots (a test holds bytes, mtimes and modes equal).
+  a gone one dropped. The hub's own `notify` watch is used, not Hrafn's (whose inotify mask has no in-place modify:
+  Codex appends to a file it keeps open). A scan writes nothing in the roots (a test holds bytes, mtimes and modes equal).
 - **Views**: `agents/history/subscribe {view, workspace?, query?}` makes VIEW the list (rows keyed `h:PROVIDER:ID`
   with a `drgnx-past` prop `{provider, id}`; the workspace's sessions under "This workspace" first); every scan builds
   the shown lists again. With `limit` the rows are a section of another list: a "Past sessions" header (`h:past`), at
@@ -2230,9 +2314,10 @@ and badges build on it). This is its contract.
 - **Methods** (user connections): `agents/presence/subscribe {workspace: {id, roots}} | {file}` makes the connection
   get `agent-presence` for the files under the roots (or that file) from then on, and answers `{files: [{file, rel?,
   repo?, entries}]}`, who is in them now; `agents/presence/get {file} -> {file, rel?, repo?, entries}`. `rel` is the
-  file's path from the top of its git checkout and `repo` the checkout's project id (16 hex digits of the main
-  checkout's real path, as the code index's), so a badge lands on the user's tree whatever worktree the agent is in;
-  both are read from the `.git` entries, with no git run. The names keep clear of `presence/set`, the user's away
+  file's path from the top of its git checkout and `repo` the checkout's project id (the one norn's project table
+  minted, `norn::project::Door`: the same for every worktree and clone of the project, and kept when a checkout
+  moves), so a badge lands on the user's tree whatever worktree the agent is in; the top is read from the `.git`
+  entries and the id from the table (git runs once for a checkout the table has not seen). The names keep clear of `presence/set`, the user's away
   state. A connection's subscriptions end with it.
 - **The event** `agent-presence {file, entries}` goes only to the connections that asked (`Front::send_to`), at most
   once per file per 100 ms of the hub's clock: a change arms one flush 100 ms later (task `presence:flush`), and every
@@ -2364,7 +2449,7 @@ overlays from it):
 
 ### The effect on tasks
 
-`review/effects {change}` (`work/task_effects.rs`, user, read-only) says what a change under review would do to the
+`review/effects {change}` (`starf/src/work/task_effects.rs`, user, read-only) says what a change under review would do to the
 tasks under way: a run's task that is claimed or running (`running`), `needs-input`, `in-review`, or ready or pending in
 a run that goes on (`queued`). Tasks not started (a proposed run) or done are left out. The answer is one `TaskEffect
 {task, task_title, plan?, agent?, state, effect, why}` per task reached, in task order; `agent` is the name of the
@@ -2386,7 +2471,7 @@ session the task's `works_on` link comes from.
 
 ### Paragraph comments
 
-A comment on one paragraph of a spec, plan, decision or task (`work/comments.rs`; the user's guide is
+A comment on one paragraph of a spec, plan, decision or task (`starf/src/work/comments.rs`; the user's guide is
 [Writing documents with agents](../guide/documents.md)). Methods: `comments/add {record, anchor, text}` → `{comment,
 sent_to?, anchor}`, `comments/reply {comment, text}` → the reply, `comments/list {record}` → `{threads}`, and
 `comments/resolve {comment}`. All are user-class; the three that write are the hub's writes (`("hub", System)`, through
@@ -2412,6 +2497,8 @@ sent_to?, anchor}`, `comments/reply {comment, text}` → the reply, `comments/li
   sent to you"), and nothing is written.
 
 ### The Work map
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Work space's map (`work::map`): the hub feeds the pure map core `vegvisir` from its sources, lays each map view
 out, and sends the connection that shows it the view's model and rows.
@@ -2460,6 +2547,8 @@ out, and sends the connection that shows it the view's model and rows.
   new hub's sessions and store, under the new hub's id.
 
 ### The trail and the Timeline
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Work space's trail (one session's steps, its conclusions among them) and Timeline (a lane per agent session) as
 rows built in the hub (`work::trail`, pure part `vegvisir::trail`), per display class like the map's ("Rows" below).
@@ -2566,10 +2655,14 @@ view's connection only.
 ### After a restart
 
 `Hub::shutdown` (server end) ends every session's process group and leaves the rows, transcripts and queues.
-`Hub::resume_all` (a background task after the settings are read) reads `asession`, starts each profile's agent and
-brings the session back: `session/resume` when the agent advertises it, else `session/load` (the agent replays its
-history, and the transcript is not used), else the row stays for the next start. The transcript and the queue are
-read back, and the first queued prompt is delivered. `restart-when-idle` counts the hub's busy sessions: a running
+`Hub::resume_all` (a background task after the settings are read) reads `asession`, makes each session's cell from
+its row (`life::restart`: a live or waiting session resumes, a closed or exited one stays down until a door calls)
+and launches the ones that resume: `session/resume` when the agent advertises it, else `session/load` (the agent
+replays its history, and the transcript is not used). A launch that fails is retried at its backoff and, after its
+tries or at once when its profile is gone, leaves the session `LaunchFailed` (its cell kept, a send or `agents/resume`
+launches it again); a first start that fails ends it (`ended: {reason: resume-failed}`, or `profile-gone`). The
+transcript (its running tool calls marked `orphaned: hub-restarted`), the queue and the Always
+grants (from their `always:<sid>:*` records, revoked ones too) are read back, and the first queued prompt is delivered. `restart-when-idle` counts the hub's busy sessions: a running
 turn delays the restart, an idle session does not.
 
 ## Rows
@@ -2599,8 +2692,7 @@ it builds for Android too).
   1e-9)` device px per part; on a terminal, characters, and glyphs in the env's form (else Unicode, `kit::GLYPHS`; a tab's icon from the whole table, `kit::ALL_GLYPHS`, in ASCII when the env says `ascii`);
   the runs are the component's kit face and the state's under it (above it for a component with colours of its own,
   a button, chip or card: `RowBuilder::face_over`); an `Action` puts `drgnx-action` = `[kind, args…]`
-  and `mouse-face` over the component, which the editor maps to the kind's one keymap (`docs/develop/core.md`,
-  "Actions and focus-visible"). Besides rows the kit has `{"c": "agent-mark", "slot": 1-12, "handle": "Q"}` (the
+  and `mouse-face` over the component, which the editor maps to the kind's one keymap. Besides rows the kit has `{"c": "agent-mark", "slot": 1-12, "handle": "Q"}` (the
   handle on its agent's colour) and `{"c": "progress", "kind": "bar"|"ring", "value": 0-1, "width": LOGICAL-PX}` (a bar
   of `kit::BAR_PX`-high spaces, the fill then the track, which the editor draws as images, or a ring glyph) and
   `{"c": "meter", "spent", "limit", "unit", "forecast": [P50, P90], "state", "size", "width", "text"}` (a budget against
@@ -2627,6 +2719,8 @@ it builds for Android too).
   scalar index) comes on a patch that changes them. Both are left out when empty, so other views see no change.
 
 ### The wire: envs, patches, resyncs (`view`)
+
+> Switched off in the ratatoskr split (Wave 0b): only the terminals' `view/env`, `view/resync` and `view/ack` are served; the rest of the view wire is reference code, see `crates/hub/ratatoskr/src/view/REPLACED.md`.
 
 The hub keeps, per (connection, view, display class), the env the editor sent, the version and rows it last sent,
 and the images that editor holds (`view::Store`, pure, tested in every order of envs, rows, resyncs and restarts).
@@ -2711,6 +2805,8 @@ All of it is in memory only.
 
 ### The native view model (`view-model`)
 
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+
 A view whose keys move a selection (the Work map first) also sends its **model**: what the editor's replica (Sjá, in
 Nidhogg) needs to answer every key in-process, never from the hub. The hub keeps, per (connection, view), the model
 and version it last sent (`view::Store`'s models, `view::model`), and sends what changed as the event `view-model
@@ -2735,7 +2831,7 @@ and version it last sent (`view::Store`'s models, `view::model`), and sends what
   and the list is spliced in place (a 2,000-entry step of a 20,000 window: 5–6 ms, was 11–12). Its answer is false for a view no such builder
   holds. A view's from goes when its model starts again (a subscribe), when it closes and with its connection; the
   editor moves the window a step past the key that stopped at its edge (half the window, at most 2,000), or centres
-  it on a `walk-to`'s entry (core.md, "Keys through the model").
+  it on a `walk-to`'s entry.
 - **The model goes first.** A builder writes the model before the rows built from it (`work::map`'s `publish`), and
   each `view-patch` carries `model: N`, the version its rows were built from; the editor applies its queued models up
   to N at the draw. A change only the model sees (a field the rows don't show) sends a model and no patch.
@@ -2865,6 +2961,8 @@ gives `builtin.fingerprint` and `builtin.label`, each server's `fingerprint` (no
 and `prefer`, a fingerprint. The MCP and CLI clients print the label where they printed the model.
 
 ### Text search as rows (`search/run`)
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Search view's results are a row stream under the rules above (`crates/hub/ratatoskr/src/view/search/`:
 `mod.rs` the runs, `rows.rs` the rows and the model, `run.rs` the match ids, the carried unticks and the files'
@@ -3022,6 +3120,8 @@ snapshots; the search itself is `hrafn::grep`).
 
 ### Search writes (`search/edits`, `search/apply`, `search/undo`)
 
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+
 The Search view's one write path (`crates/hub/ratatoskr/src/view/search/edits.rs`, `apply.rs`): Replace All,
 Replace This, Undo Replace and Symbol mode's rename go through it, so a write never lands behind an open buffer.
 
@@ -3047,7 +3147,7 @@ Replace This, Undo Replace and Symbol mode's rename go through it, so a write ne
   in a worktree of its own from the project's HEAD (registered as a worker, so the Work space's review lists it), or a
   live session, which edits where it is. The brief is the instruction, the search and the replacement, then the
   matches by file as `path:line:col  in <definition>  <line>`, at most 300 lines or 32,000 characters (~8k tokens),
-  then "N more: call the `search_results` tool with handoff id h:N", the files changed since the search, and the rule
+  then (while the Search view was compiled; its `search_results` MCP tool is gone with it) "N more", the files changed since the search, and the rule
   to edit only those places and say which were skipped. Paths the index never reads (dot paths, secret-looking names)
   are left out unless `hidden` and named in the answer, `{handoff, session, worktree?, ids, sent, more, hidden?}`.
   `search_results {handoff, page?}` is the drgnx-search MCP server's tool: 100 rows a page, to the session the
@@ -3065,12 +3165,12 @@ Replace This, Undo Replace and Symbol mode's rename go through it, so a write ne
   the unticked matches inside it), and what is skipped, with why. It reads the file and keeps nothing.
 - `search/apply {view, change, open}` writes it (false when the change set is unknown or written already) and answers at
   once; the writes run in the background, a file at a time, each in its turn of the pair door's queue for that file
-  (`pair/door.rs`, a user turn: an agent's write to the same file waits, and the search waits for one in flight). A
+  (`einherjar/src/pair/door.rs`, a user turn: an agent's write to the same file waits, and the search waits for one in flight). A
   file open in an editor (the pair open set, or a path in `open`, the asking editor's visited files) goes to that
   editor as the event `search-apply {view, change, path, edits, ttl_ms, tick?}`; it answers `search/applied {change,
   path, applied, skipped, inverse, tick?, saved, not_open}` within `ttl_ms` (else every edit is skipped, "the editor
   did not answer"; a late answer is still recorded for Undo). `not_open` (no buffer visits the file any more) sends the
-  file to the disk writer. Any other file is written on disk (`pair/disk.rs`'s `replace`: a temporary file in the same
+  file to the disk writer. Any other file is written on disk (`einherjar/src/pair/disk.rs`'s `replace`: a temporary file in the same
   folder, owner, mode and xattrs kept, fsynced, renamed over the file), and only when the file's bytes still hash to
   what the edit set read ("changed on disk since the preview") and nothing replaced it between the read and the rename.
   `search-change {view, change, origin: replace-all|edit-results|undo, undoes?, written, files, skipped, left}` ends it.
@@ -3081,7 +3181,7 @@ Replace This, Undo Replace and Symbol mode's rename go through it, so a write ne
 
 ### Recent and saved searches (`search/recent`, `search/saved/*`)
 
-The Search view's history, per project root (`crates/hub/ratatoskr/src/search/saved.rs`). A search is a
+The Search view's history, per project root (`crates/hub/muninn/src/search/saved.rs`). A search is a
 `SearchSpec`: `query` (`{mode: "text", text, case?, word?, regexp?}`, `{mode: "symbol", name, case?}` or `{mode:
 "meaning", question}`), `replace?`, `scope?` (`{kind, base?, changed_lines?}`; the open files of File and Open are
 never kept), `include?`, `exclude?`.
@@ -3175,8 +3275,11 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
 
 - `search/list {}` → `{roots: [{root, id, state, why?, open, files, chunks, bytes}]}`: every store under the state's
   `code/`, open or not. `state` is `idle`, `running`, `paused` or `stopped`; `why` (`{name, text}`) says what a paused
-  root waits for: `user`, `battery`, `load`, `disk-floor` or `no-embedder` (no source, none that answers its probe,
-  such as a built-in model not downloaded, or one that failed). The user's pause comes first: an automatic
+  root waits for: `user`, `battery`, `load`, `disk-floor`, `engine` or `no-embedder` (no source, none that answers its probe,
+  such as a built-in model not downloaded, or one that failed). `engine` is the case where the `embed` chain names the
+  local engine and it waits (on battery with `drgnx-search-battery-gpu` at `pause`, no usable GPU, not installed): its
+  `text` is "waits for the engine: <its reason>". A query's `vectors: not used` notice says the same reason in that
+  case, and lists a `tei` or Ollama server as "did not answer" only when the chain names it (`Gateway::embedders`). The user's pause comes first: an automatic
   reason that clears never lifts it. `search/status` has the same `state` and `why`, and `tier2` says `load` or
   `disk-floor` while one holds.
 - **The automatic pauses** (`search/host.rs`, read before every pass of tier 2, then every `POWER_POLL` while one
@@ -3192,8 +3295,8 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   cancelled now (a request in flight is dropped) and what it wrote stays; the watcher stays on, and the next change
   (tier 1 with files changed) or `search/index` goes on. A root that is not open gets the state written to its store.
 - `search/extra-gpus {answer: "use"|"dismiss"}` → `{gpus, changed}`: the answer to the one-time **extra-GPU notice**. When the engine
-  is resolved and usable GPUs exist beyond the fastest, the hub sends one `notice` event (`id: "search-extra-gpus"`, `life: "condition"`,
-  `severity: "info"`, `command: "search-use-extra-gpus"`, `actions: ["search-dismiss-extra-gpus"]`, the text naming the GPUs) once per run per set of
+  is resolved and usable GPUs exist beyond the fastest, the hub sends one `notice` event (`key: "search-extra-gpus"`, `life: "condition"`,
+  `level: "info"`, `command: "search-use-extra-gpus"`, `actions: [{"id": "search-dismiss-extra-gpus"}]`, the text naming the GPUs) once per run per set of
   GPUs, unless `drgnx-search-gpus-noticed` already holds that set's key. The two editor commands call this method. Either answer writes
   `drgnx-search-gpus-noticed` (the set's key) into the global overrides, "use" also writes `drgnx-search-gpus` `"all"`, and the notice is cleared (`clear: true`).
   A different set of GPUs shows it once more. It is a notice, never a prompt: nothing waits on it. With no extra GPUs known the answer is `{gpus: [], changed: false}` and nothing is written.
@@ -3220,6 +3323,10 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
   next request.
 - `search/forget-pin {provider}` → whether a pin was kept: the `vectors` provider's pinned certificate is forgotten
   (its `kv` row deleted: `gateway::kv_del`).
+- `search/packs-reload {}` → whether the parser set changed: the lock, `active.eld` and the grammar libraries are read
+  again and the hub's `Parsers` holder takes the new set (each store reads it at its next pass, and its language stamp
+  makes that pass parse again). Nothing watches the packs: `ratatoskr packs install` calls this itself, and a hub not
+  running reads them at start.
 - **Spend.** Embeds are spend and lookups are free (MP-9): each `/v1/embed` this hub serves is a `spend` row with
   provider and agent `embed-serve`, and each request of texts to a trusted remote one under the remote's provider id
   (agent `hrafn`). Both through the gateway's ledger (`Gate::ledger`, `WorkLedger`), with the model's id; the protocol
@@ -3229,6 +3336,8 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
   signature, so a change opens it again.
 
 ### Ranked file names as rows (`search/files`)
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 Quick Open's and Find's candidates are a row stream too (`crates/hub/ratatoskr/src/view/files.rs`; the list
 and the ranking are `hrafn::rank`).
@@ -3258,6 +3367,8 @@ and the ranking are `hrafn::rank`).
   typed in one Quick Open rank one listing and the next Quick Open sees the files as they are.
 
 ### The Explorer's listing as a tree (`explorer/subscribe`)
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Explorer's folders, listed by the hub as a model and rows (`crates/hub/ratatoskr/src/view/explorer.rs`).
 
@@ -3325,6 +3436,8 @@ The Explorer's folders, listed by the hub as a model and rows (`crates/hub/ratat
 
 ### The Buffers panel's rows (`buffers/set`)
 
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+
 The Open list's rows, built by the hub from what the editor says is open (`crates/hub/ratatoskr/src/view/buffers.rs`;
 the editor's side is `wb/drgnx-buffers.el`).
 
@@ -3346,6 +3459,8 @@ the editor's side is `wb/drgnx-buffers.el`).
   again. The editor draws the right edge (the letter, ● or ×, the hover) for the rows drawn near what a window shows.
 
 ### The Source Control view (`scm/*`, `git/*`)
+
+> Switched off in the ratatoskr split (Wave 0b): the `scm/*` rows are reference code (`crates/hub/ratatoskr/src/view/REPLACED.md`); the `git/*` actions stay, in `git_actions.rs`.
 
 The side bar's Source Control rows: the repositories of the workspace, each one's changes and its commit graph, built
 by the hub (`crates/hub/ratatoskr/src/view/scm.rs` and `view/scm/`; the methods are
@@ -3384,9 +3499,11 @@ by the hub (`crates/hub/ratatoskr/src/view/scm.rs` and `view/scm/`; the methods 
   stopped. `git/remote-stop {id}` kills it.
 
 Rows: `test/conformance/scm/`. They wait on the view's own patches (an `insert` carrying the row a change makes),
-never a fixed time; the GUI scenario is `drgnx-scenario/scm-stage-and-commit-by-hand` (`docs/develop/scenarios.md`).
+never a fixed time.
 
 ### The Outline panel's rows (`outline/set`)
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Outline section's rows: the definitions of the file in the editor, built by the hub with Hrafn's parse
 (`hrafn::symbols::outline_text`; `crates/hub/ratatoskr/src/view/outline.rs`; the editor's side is
@@ -3419,6 +3536,8 @@ The Outline section's rows: the definitions of the file in the editor, built by 
   `PARSED_FILES` (8) parses are kept by file and a hash of their text, so a scroll or a moved point parses nothing again.
 
 ### The minimap's labels and folds (`minimap/watch`)
+
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
 
 `minimap/watch {file, on}` says the editor shows FILE (absolute, its true name) in a minimap, or no longer. While a
 connection watches it, the hub sends it the file's definitions as the minimap's `labels` layer (`view/minimap.rs`):
@@ -3488,6 +3607,8 @@ its hash (module `editor/fold`, `drgnx-fold-remember`; [the guide](../guide/edit
 
 ### The agent panel's rows
 
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+
 **Two views.** A panel is two hub views of one session (`view/panel.rs`): `agent-panel-top/SID` (`view_of_top`), the
 header, the chips and the strip, which the editor shows in the panel's header window; and `agent-panel/SID`
 (`view_of`), the cards, the transcript and the review cards, which it shows in the transcript window. `session_of`
@@ -3512,7 +3633,7 @@ in force, from 1, 0 none). A clickable part has the `drgnx-agent-panel-action` p
 profiles) reads them from the buffer text under the click and runs the part's command.
 
 **Three windows.** The editor shows the two views and the composer in three windows of the right area, its area
-companions ([core.md](core.md), "Area companions"): the header window (the top view), the transcript window (the
+companions: the header window (the top view), the transcript window (the
 transcript view, the panel's main buffer) and the composer window under it. The header and composer are fitted to their
 lines and never scroll; the transcript scrolls between them as any Emacs buffer does: it is a Sjá view
 (`drgnx-view-patch-attach` with `:sja t`, the generic twin `drgnx-view-env-twin`), its buffer sets
@@ -3526,8 +3647,7 @@ scrolled out at the top) leaves space under the end, so the same flag gives the 
 its point at the end and room for one more screen line above the end's row gets the end's row on its last line (at
 open, when the header's rows come and the header is fitted; a frame that grows; the composer shrinking after a send;
 the header's strip unwrapping; a new start redisplay chose). It is memoized on the window's start and point, the end
-and the window's size. A window scrolled back (its point off the end) is never moved. A tab switch away and back with point at the end comes back at the new end (the area remembers `end`,
-[core.md](core.md), "Area companions"). No panel code follows the tail, copies rows or handles the wheel. Scrolling the transcript to its top loads the page
+and the window's size. A window scrolled back (its point off the end) is never moved. A tab switch away and back with point at the end comes back at the new end (the area remembers `end`). No panel code follows the tail, copies rows or handles the wheel. Scrolling the transcript to its top loads the page
 before (the `--scrolled` hook). Until the first patch of the transcript view, a panel shows a waiting line (an overlay,
 "Waiting for the hub to send the agent's steps…"); with the hub down it stays, and the panel draws no rows of its own.
 The header window shows a buffer of its own (`modules/tools/drgnx-agent-panel-header.el`; the panel's buffer name and
@@ -3538,8 +3658,7 @@ reads the transcript view's). It works on the panel's state as a companion (`drg
 transcript buffer's `drgnx-agent-panel-` locals are copied in before each command and the changed ones back after it),
 so a click on the lens, the pin or a pill runs `drgnx-agent-panel-act` on the session's state. After each draw of its
 rows (`drgnx-view-sja-drawn-functions`) the windows showing it are fitted again (`drgnx-wb-area-fit-companions`).
-Killing the panel's buffer kills its header. The look scenes check the three windows ([harness.md](harness.md)).
-
+Killing the panel's buffer kills its header.
 The chips beyond the snapshot's usage and mode come from state the hub holds: the model (`Snapshot.model`: the one the
 agent reported in its `session/new` (or load, resume, fork) answer, `models.currentModelId`, which hermod keeps per
 session (`Conn::reported_model`) and each accepted `session/set_model` or `model` config option changes), `sandboxed` or
@@ -3576,7 +3695,7 @@ A note queued for the agent is a row there too (`c:q:N`, "queued N  text   (e ed
 buffer of its own in the window under the transcript.
 
 The transcript of an agent session, as rows the panel only inserts (`crates/hub/ratatoskr/src/view/panel.rs`;
-the rows themselves are `agents/session/rows.rs`, pure).
+the rows themselves are `einherjar/src/session/rows.rs`, pure).
 
 - **The view.** An editor that shows session SID's panel sends `view/env` for the view `agent-panel/SID`; the hub sends
   every class of it the rows of the session's last 200 entries, a reset first, then each change of the transcript as
@@ -3626,7 +3745,7 @@ the rows themselves are `agents/session/rows.rs`, pure).
 
 ### Conversation blocks
 
-`agents/session/blocks.rs` folds a session's transcript into the blocks the conversation view shows, and reads the
+`einherjar/src/session/blocks.rs` folds a session's transcript into the blocks the conversation view shows, and reads the
 plan strip. It is pure (no lock, no I/O, no clock).
 
 The agent panel (`view/panel.rs`) draws three kinds from it: `You`, `Explored` and `Finding`
@@ -3704,8 +3823,8 @@ an identity from the agent: not from a tool's arguments, and never from `DRGNX_A
   `__test_owner_gone {owner}` (test hooks) closes an owner's sessions at once and answers `{closed: N}`.
 - **Across a restart.** At the stop the sockets are unbound and their connections end; rows and directories stay. At
   the next start, after the reaper, each row whose owner runs with its recorded start time is bound again at the same
-  path (a bridge redials it); the others are deleted with their directories. A newer-schema `runtime.db` that is moved
-  aside loses them (step 5 of the start order).
+  path (a bridge redials it); the others are deleted with their directories. A `runtime.db` of another schema is
+  deleted and loses them (step 5 of the start order).
 - **An outside agent's bridge (`mcp/attach`, service).** The bridge of an agent drgnx did not start connects to the
   main socket, says `hello` without a proof but with its `cwd` (it stays `service`), then
   `mcp/attach {kind}` (`AgentKind`, e.g. `claude`). The hub reads the connection's peer (`SO_PEERCRED`;
@@ -3720,13 +3839,33 @@ an identity from the agent: not from a tool's arguments, and never from `DRGNX_A
 
 Rows: `test/conformance/mcp/`.
 
+### The session's keychain bus (`secrets.sock`)
+
+A CLI that keeps its login in the OS keychain (the Secret Service, on the D-Bus session bus) gets a bus of its own:
+the lock sets `LaunchPlan::secrets_bus` (Antigravity CLI only). On a sandboxed Linux launch:
+
+- **The spec** (`dromi::session_spec`) lists `secrets.sock` in the session directory
+  (`runstav::paths::SESSION_SECRETS_SOCKET`) among the sockets the program may connect to, and sets
+  `DBUS_SESSION_BUS_ADDRESS=unix:path=<that socket>`. A profile's own value of that variable is dropped.
+- **The proxy** (`einherjar::net::SecretsBus`) is `xdg-dbus-proxy --fd=3 UPSTREAM SOCKET --filter
+  --talk=org.freedesktop.secrets`, started by `launch()` before the spawn. UPSTREAM is the session bus of the hub's
+  shell environment (`DBUS_SESSION_BUS_ADDRESS`, else `$XDG_RUNTIME_DIR/bus`). The hub reads one ready byte on the pipe
+  of `--fd` (at most 10 s) and holds the pipe's read end.
+- **Its life** is the session network's: `SessionNet` owns it. When the read end closes (the session's end, or a hub that
+  dies), the proxy exits by itself, and the drop removes the socket. There is no other state.
+- **Refusals:** no session bus, or no `xdg-dbus-proxy` on the shell's `PATH`, refuses the session with the reason. macOS
+  has no session bus: there the plan's flag does nothing.
+
+Rows: `einherjar` `net::tests::the_keychain_bus_is_ready_at_start_and_ends_with_its_holder` (with `ratatoskr-mock
+dbus-proxy` in place of the real proxy), `dromi` `tests::the_keychain_bus_is_the_sessions_secrets_socket`.
+
 ### The session's provider proxy (`proxy.sock`)
 
 A sandboxed session whose network cell is provider-only or provider-and-packages (every session `agents/start`
 makes: the hub never grants `Open`) has no network but its sandbox's relay port, 3128, whose other end is
 `proxy.sock` in its session directory (`runstav::paths::SESSION_PROXY_SOCKET`; the spec sets
 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` to it, [gleipnir.md](gleipnir.md)). The hub serves that socket
-(`crates/hub/ratatoskr/src/agents/net.rs`):
+(`crates/hub/einherjar/src/net.rs`):
 
 - **One proxy per session**, Gleipnir's CONNECT-only allowlist proxy (`gleipnir::net::proxy`, as a container job's),
   held in `agents::net::SessionNet`. `launch()` binds it after the session's MCP bridge and the prepared sandbox spec
@@ -3738,7 +3877,9 @@ makes: the hub never grants `Open`) has no network but its sandbox's relay port,
   - the hosts of the CLI it starts (`net::CLI_HOSTS`): claude → `api.anthropic.com:443`, `platform.claude.com:443`
     (the OAuth token refresh); codex → `api.openai.com:443`, `chatgpt.com:443`, `auth.openai.com:443` (the ChatGPT
     login's token refresh); gemini → `generativelanguage.googleapis.com:443`, `oauth2.googleapis.com:443`,
-    `cloudcode-pa.googleapis.com:443` (the Code Assist API of a Google login);
+    `cloudcode-pa.googleapis.com:443` (the Code Assist API of a Google login); agy →
+    `generativelanguage.googleapis.com:443`, `oauth2.googleapis.com:443`, `daily-cloudcode-pa.googleapis.com:443` (the
+    Antigravity model service, seen in a live `agy` 1.5.20 prompt; its optional hosts are denied);
   - the `agents-net-hosts` tier of the cell (`provider-only`, or `packages` for provider-and-packages).
 - **A denied host is an event, never a card.** The proxy says each denied `host:port` once per session; the hub writes
   it to work.db's `event` table: kind `status`, the session as `agent`, data
@@ -3765,7 +3906,7 @@ Rows: `test/conformance/sandbox-net/`. The real launch: `tests/launch_sandboxed.
 
 A session with the agent browser reaches the web only through its web relay port, 3130, whose other end is `web.sock`
 in its session directory (`runstav::paths::SESSION_WEB_SOCKET`). The hub serves it with **a web proxy of its own per
-session** (`crates/hub/ratatoskr/src/browser/web.rs`): a `gleipnir::net::proxy` under the web policy
+session** (`crates/hub/einherjar/src/web.rs`): a `gleipnir::net::proxy` under the web policy
 (`Policy::Web`, [gleipnir.md](gleipnir.md), "The web policy"), separate from the session's provider proxy, with its own
 connection cap (64), so one session's flood never takes another's places. `browser::web::start_web(sid, dir, ctx, who,
 front)` binds it (a stale file replaced, 0600), reads the state below, and only then listens; the
@@ -3806,9 +3947,9 @@ own.
   - **`Refused`** (a hard never, a port, a rebinding, a malformed request) is logged only; **`Reached`** is a store
     event, once per host per session: kind `status`, the session as `agent`, data
     `{"browser-host": true, "session": SID, "host": HOST}`.
-- **Changes reach it at once.** `coord::Signals::answers_changed` is called for every write of the user's (a settled
+- **Changes reach it at once.** `coord::Signals::follow_answers` follows the bus: every write to the records (a settled
   card, `graph/grants`, a plan's or a project's matrix override), every `config/settings`, every settings refresh that
-  changed what is in effect, and `presence/set`. Every web proxy then reads its cells, grants and cards again, so a
+  changed what is in effect (the store `settings`), and `presence/set` (the store `presence`). Every web proxy then reads its cells, grants and cards again, so a
   narrowed `browser.web` cell refuses the very next request. The proxy also reads again when the earliest grant in
   force expires and, while the matrix setting has time presets, at each minute's turn.
   - When what the session's browser may reach changed (the start included, when it is not nothing), a store event
@@ -3818,7 +3959,8 @@ own.
   - When the state changed or a card it asked settled, the proxy may ask its questions anew
     (`ProxyHandle::forget_questions`), so the target refused while another card was open asks on its retry.
 - **What no grant opens** (`browser/nevers.rs`, shared by every session's proxy, started with the hub):
-  - `HostAddrsWatch`: every interface address of the host (`getifaddrs`, every 5 s), which the policy treats as
+  - `HostAddrsWatch`: every interface address of the host (`getifaddrs`, at the start and at each address change the
+    kernel announces on a netlink route socket; every 5 s only where it announces none), which the policy treats as
     loopback;
   - `NeverSetWatch`: the hub's own TCP ports on the host's loopback: the gateway's (registered once it listens), every
     listener the hub registers (`hold`, `release`), and an Emacs TCP server's port, read every 30 s from the first line
@@ -3837,7 +3979,7 @@ Rows: `test/conformance/browser/web-*.jsonl`, `browser/private-*.jsonl`.
 
 ### A session with the browser
 
-At `prepare`, the session's `browser` cell decides (`agents/session.rs`, `sandbox::browser_for`):
+At `prepare`, the session's `browser` cell decides (`einherjar/src/session.rs`, `sandbox::browser_for`):
 
 - **Never:** today's spec, no browser.
 - **Allow or Ask:** the browser, when the sandbox is bubblewrap's full tier, the kernel's Landlock ABI is at least 9
@@ -3857,8 +3999,9 @@ At `prepare`, the session's `browser` cell decides (`agents/session.rs`, `sandbo
 - **Before the spawn** `agents::net::start_browser` starts the web proxy (above) and the CDP broker on `cdp.sock`
   (0600): its gate is the `browser` cell, its limits `agents-browser-max-message` and `agents-browser-idle`.
 - **The memory watch** (a scope only): it reads the scope's cgroup once (`systemctl --user show -P ControlGroup`),
-  then `memory.current` every second, and stops the browser (`stop("memory")`) each time it rises above
-  `agents-browser-memory-high` percent of `agents-session-memory`.
+  sets the scope's `MemoryHigh` to `agents-browser-memory-high` percent of `agents-session-memory`
+  (`systemctl --user set-property`), and stops the browser (`stop("memory")`) each time the cgroup's `memory.events`
+  `high` count rises (the kernel announces the change of that file; nothing reads the use on a timer).
 - **At the end** of the agent's process the broker, the web proxy, the provider proxy and the socketpair close (the
   browser host stops Chromium and exits), their sockets go, and the scope ends with its process. A resumed session
   is launched again, with a fresh browser.
@@ -3913,8 +4056,9 @@ and served until the session closes) instead, for an agent in a sandbox without 
 
 A session `agents/start` makes on a gateway profile is registered by the hub itself (`Gate::register_session`). Its
 launch is sandboxed, so the token is registered with the session's `sid`, on its `gateway.sock`: the hub opens the
-session's MCP session (which `gateway.sock` needs) before it prepares the launch, and closes it again when the launch
-is refused before the spawn. The spec relays a second port, 3129 on the full tier (`sandbox::GATEWAY_PORT`; any free
+session's MCP session (which `gateway.sock` needs) before it prepares the launch. The socket is the session's, not the
+launch attempt's: a refused or failed attempt, the Resume-to-New fallback, an idle close and a restart leave it open (a
+client's call in flight is not lost), and only the session's end (`SessionEnd`) closes it. The spec relays a second port, 3129 on the full tier (`sandbox::GATEWAY_PORT`; any free
 one on the reduced tier), to that socket and sets `ANTHROPIC_BASE_URL=http://127.0.0.1:PORT` and
 `NO_PROXY=127.0.0.1,localhost` (and `no_proxy`), so the agent's requests go to the gateway straight, never through
 its provider proxy; the Claude options carry no base URL, so the process's is the one Claude uses. A session on any
@@ -3980,6 +4124,15 @@ held one or marks its provider held (the editor never sends one either). `status
 needs one fails over or answers "no key", and the `gateway/need-keys {providers}` event (also sent to each new
 subscriber for the providers kept registrations need) tells the editor to hand them over. The hub is not dumpable
 ([Stopping a hub](#stopping-a-hub)), so another process of the user's cannot read them from its memory.
+
+One terminal command hands keys over, and only one the user starts: `ratatoskr agents run --keys-fd N` (recordings,
+`docs/develop/recordings.md`). It reads `PROVIDER=KEY` lines from descriptor N into `hulda::Secret` values, refuses a
+descriptor that is a terminal or a regular file (a key comes only through a pipe, never argv, the environment or a
+file), sends them once with `gateway/keys` and drops them. No other terminal command hands keys, the login shell's
+variables (`env/set`) or settings overrides (`config/settings`) over:
+the hub's CLI clients send none of them, and a hub the CLI starts (`ratatoskr ensure`, a job command) holds no key,
+has the supervisor's `PATH` and reads only the settings files. Agents on a subscription need no key. These three are
+marked "Emacs-era, re-decide at B1" in the registry; the native UI is their client.
 
 The registrations, the port and the keys of the Lisp runtime's gateway (`registrations.eld`, `port`) are read by nothing.
 
@@ -4062,12 +4215,23 @@ set. It only asks a connection that proved itself and starts nothing.
 
 ## Settings
 
-Ratatoskr reads `<config>/settings.el` itself, and the shipped `settings/runtime-defaults.el`, which it embeds at build
-time (`include_str!`): the hub and the editor are built from one checkout, so with no editor connected the hub still
-has every preset and built-in profile (unified settings design §11.1; amends runtime design §5.9). Both are read as
-data with `huginn` ([settings.md](settings.md#the-data-subset)): never loaded, never written. The code is
-`crates/hub/ratatoskr/src/settings/` (`mod.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
-reading and fallbacks; `profiles.rs`, `providers.rs`: the types).
+Ratatoskr reads its settings through `skipan` ([settings.md](settings.md#how-the-hub-reads-its-settings-hattr-over-skipan)):
+`<config>/settings.toml` (user), `<config>/machine.toml`, each served project's `.drgnx/settings.toml` (the team's,
+restricted by `hattr::trust`) and `<config>/projects/<id>/settings.toml` (the user's own, project-local), over the
+shipped `settings/defaults.toml`, which it embeds at build time (`include_str!`): with no editor connected the hub still
+has every preset and built-in profile. The user's guide is [guide/settings.md](../guide/settings.md); the user's door
+is `ratatoskr settings get|set` (`settings/get`, `settings/set`: a setting's value and every level that sets it, and a
+value in one level's file, both user class). The hub's own readers of the store's old `setting:` kv rows are gone: the
+`work.only-user-closes` and `records.adopt` settings are files, and `settings::move_old_rows` and
+`hattr::migrate::move_user_file` (the old `settings.el`) are the start's install migration. An edit of a file while
+the hub runs applies when the OS says the file changed (`settings::watch`: the task waits on the OS watch of the files'
+folders, with no timer; on an event it checks the stamps, then `refresh_settings`; a file that does not parse keeps the
+last good values). A repository's `.drgnx/settings.toml` also comes in as parsed
+`option:shared/…` entities through `graph/put-parsed` (`norn::parsed`). The code is
+the `hattr` crate, `crates/hub/hattr/src/` (`lib.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
+reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub re-exports as `settings`. The bullets
+below were written for the first (Lisp) reader; where they name `settings.el`, `huginn` or a `drgnx-…` key, read the
+TOML file and the `<area>.<rest>` key.
 
 - **Only the runtime settings.** `settings::RUNTIME` lists them with their Rust type and fallback: the
   `drgnx-agents-{profiles,default,mcp,routes,openrouter,allow-unsandboxed}` (`strict`) and `drgnx-ai-{providers,roles}`
@@ -4107,7 +4271,25 @@ reading and fallbacks; `profiles.rs`, `providers.rs`: the types).
   again at start, so a hub with no editor connected still has them. In effect, for a setting and a project
   (`Settings::effective(name, project) -> (value, seen)`): the project's override, else the global one, else
   `settings.el`, else the shipped default; `seen` is false when the project never sent a set. The global overrides are
-  also what `Settings::current()` (and so the gateway) reads. `config/changed {}` checks `settings.el`'s stamp now.
+  also what `Settings::current()` (and so the gateway) reads. `config/changed {}` checks the settings files' stamps now.
+- **A trust key asks the user.** An override of a setting that changes trust (`hattr::trust`: every key a repository's
+  `.drgnx/settings.toml` may not set, such as `agents.profiles`, `agents.matrix`, `ai.providers`, `runners.*`) is not
+  applied by `config/settings`; the hub never prompts. The answer holds it:
+  `{applied: N, pending: [{id, key, old, old_from, new, origin, project}]}`, and the key keeps its value (the set's
+  other keys apply at once, and a set that repeats a value already in force asks nothing). The client shows a `spurn`
+  permission card naming the key, the old value with where it comes from, the new value, the origin (the
+  override's `source`: the user, an extension, an agent session) and the project or "all projects", and answers with
+  `config/settings-confirm {id, allow}` (user class: an agent or extension connection is `not-allowed`). `allow: true`
+  applies it as an `override` entry; `allow: false`, or no answer in `PENDING_WAIT` (two minutes, read when the next
+  `config/settings` or `config/changed` arrives, or a confirm), drops it with one `notice` (`id`
+  `settings-override-<key>`). A held value is never written to `kv`: a restart drops it, and a confirm for an id
+  nothing waits on is `invalid-params` at `id`. An origin of an agent or an extension is asked too, never approved.
+- **The project levels.** The hub serves a project with `Settings::serve(root)`: the `project` level reads
+  `<root>/.drgnx/settings.toml` (the worktree served last), the `project-local` level
+  `<config>/projects/<id>/settings.toml`, `<id>` being the search project id (`hattr::project::project_id`, shared by
+  every worktree of one repository). A project key a caller passes as the worktree's or the main checkout's path is
+  taken as its id. The repository's file may not set a trust key, nor a path outside the project: one `notice` per
+  skipped key naming the file and line.
 - **When.** At start, before anything is served, again when the file's stamp (device, inode, size, mtime, mode, owner)
   changed when a session starts (`mcp/session`, and `agents/start` before it looks up the profile), and on
   `config/changed`.
@@ -4127,7 +4309,7 @@ reading and fallbacks; `profiles.rs`, `providers.rs`: the types).
 
 ## Jobs (`exec/*`)
 
-`ratatoskr/src/exec/` (Task 11): `Runner::{start, get, list, stop, log_slice, log_tail}` (`exec/log`'s slice
+`leidangr/src/exec/` (Task 11; its method handlers in `ratatoskr/src/exec.rs`): `Runner::{start, get, list, stop, log_slice, log_tail}` (`exec/log`'s slice
 reads lines only up to the last it answers; its `tail_bytes` form seeks to the file's end; both replace bytes that are
 not UTF-8). A job's folder
 `<state>/hub/exec/<id>/` holds `meta.json`, `log`, `exit` (written by the wrapper shell through a rename), `why`
@@ -4178,7 +4360,7 @@ every provider's `key_env` (`user_env`; `Hooks::key_envs` reads the providers fr
 session's job run unsandboxed (the conformance lane) keeps a short list (`agent_plain_env`), and a sandboxed one the
 tool paths (`tool_env`). `unit::wrap` hands the spec's environment to `systemd-run --scope` (the scope's command gets
 the caller's environment) or to the plain shell (macOS, no user systemd). They travel in `ExecSpec.user` (`UserJob`, also in a queued job's
-`Pending`, kept in `rq_job`); the name is in `meta.json` and on the `ExecRow`. The unit takes `memory_max` as its `MemoryMax=`;
+`Pending`, kept in the job store's `job` row); the name is in `meta.json` and on the `ExecRow`. The unit takes `memory_max` as its `MemoryMax=`;
 `nice` is `nice -n N` in front of the command inside the logging shell (a scope takes no `Nice=`), the same line with
 and without a unit, and the form BSD's `nice` (macOS) takes too.
 
@@ -4205,7 +4387,7 @@ in `wait_text`'s words, or just its estimate): "r1: about 4 min, warm cache; loc
 use". The text is `Row.placed_why`, the `ExecRow`'s `placed_why` (absent while the job waits; a requeue clears it), and
 the map's `JobFact.why`; the Detail of a job's agent says "Runs on r1 · why: …".
 
-`machines/move {target, machine}` (user class only; `work/machines.rs`, `move_to`) answers `{moved, card?, said}`:
+`machines/move {target, machine}` (user class only; `starf/src/work/machines.rs`, `move_to`) answers `{moved, card?, said}`:
 
 - `session:ID`: the session's next jobs that name no machine are pinned to `machine` (`Queue::prefer`; a job that
   machine can't take is placed as before). The choice is kept in `runtime.db` on the session's `asession` row
@@ -4224,7 +4406,7 @@ the map's `JobFact.why`; the Detail of a job's agent says "Runs on r1 · why: �
 
 ## Runners: the transport
 
-`ratatoskr/src/runners/` reaches the user's other machines (runners) over the user's own OpenSSH
+`leidangr/src/runners/` reaches the user's other machines (runners) over the user's own OpenSSH
 (`docs/guide/runners.md`, "How drgnx reaches your machines"). A runner is a `RunnerCfg {name, host, linger, cloud,
 remote}`: the registry's name (letters, digits, `_`, `-`, at most 32 bytes), the host as the user's ssh knows it, a
 cloud machine's agent, certificate and pinned host key (`CloudSsh`), and the argv of its three sessions (`Remote`).
@@ -4255,7 +4437,9 @@ Transport`):
   0700 and refused when a link or another user's, `ssh_config::control_dir`), then `true` on it, so a dead link
   or a login banner shows before any session of ours starts, then three sessions: control, bulk in, bulk out. Each
   `Channel` has `tx`, `rx` and `err`; `Channel::new(tx, rx)` makes one over any pipe, for a link's tests. At most
-  `SESSIONS` (3) per runner, kept by a semaphore: a second `open` while they are open is refused.
+  `SESSIONS` (3) per runner, kept by a semaphore: a second `open` while they are open is refused. A link's
+  `Session::close` returns only once its tasks are gone (`clock::Spawned::stop`), so a reconnect right after it
+  (`runners/set`, `runners/feature`, a bench) finds the sessions free.
 - `round_trip(r) -> Duration`, within `ROUND_TRIP_DEADLINE` (60 s, the keep-alive's 15 s × 4): `true` while a session
   is free, else the next bytes on the control channel (both ends ping every 10 s), so the check never needs a fourth
   session. `-O check` only asks the master's local socket, which still answers after its link died: it is
@@ -4274,7 +4458,10 @@ the runner's folder. `LinkError {Lost, NeedsLogin(Login), HostKeyChanged, Refuse
 never opened), a passphrase, a host key not known yet (`Login`), a changed host key (`HostKeyChanged`, never
 accepted); `link_error` makes the machine down or out of reach `Lost` and the rest `Refused` in ssh's words.
 `for_runner` makes a cloud machine's unknown host key `HostKeyChanged` and any login it asks for a refusal: its keys
-are pinned and there is nothing to log in to. `Redial::delay(n)` is 5, 15, 45, then 120 s. `effective(config, host)` runs `ssh -G -F <generated> host` and reads
+are pinned and there is nothing to log in to. `Redial::delay(n)` is 5, 15, 45, then 120 s. A dial of a new master that
+has not ended is checked every 250 ms for a login in the master's own log (`ssh -E`): an ssh that prints Tailscale's
+check (or a passphrase prompt) and then waits ends the dial as `NeedsLogin` with the text, at once and without a retry
+or a local fallback; a dial still running after 45 s is `Lost`. `effective(config, host)` runs `ssh -G -F <generated> host` and reads
 `forwardagent`, the forwards and the proxy (`Effective`), for the onboarding probe and the runner list.
 
 Tests: unit rows `runners::` [D]; the fleet rows `tests/fleet_link.rs` [C] (`#[ignore = "fleet"]`) run in a fleet's
@@ -4282,7 +4469,8 @@ harness against real sshd (its header has the commands). The target builds only 
 escape lane's `--ignored` run never picks it up. They need sshd set two ways, through
 `DRGNX_FLEET_RUNNER_OPTS` mounting `test/runners/link/*.conf` as `05-link.conf` (read before the image's
 `10-fleet.conf`): agent forwarding allowed with `--max-sessions 3`, and a `ForceCommand` that prints Tailscale's
-banner. Each row first shows the user's own ssh doing what the hub must not (forwarding the agent, running the user's
+banner. One row (`an_ssh_login_prompt_reads_as_needs_login`) needs no sshd: its fake `ssh` prints the check and waits.
+Each row first shows the user's own ssh doing what the hub must not (forwarding the agent, running the user's
 `RemoteCommand` on a terminal and their `LocalCommand`, opening their `LocalForward`). The dead-link row stops the
 runner's sshd for the master's connection (`kill -STOP` over a second connection), which a network cut would do too.
 
@@ -4355,7 +4543,7 @@ runner's `preempting` frame (its watchdog's notice, `docs/develop/sleipnir.md`, 
 `infra: preempted` and requeues them at once (`attempts`, `Event::Preempting`).
 
 **Endpoints**: the providers' own, `https://` only. A `test-hooks` build reads `DRGNX_TEST_CLOUD_ENDPOINT_AWS` /
-`_GCP` and accepts `http://`, for `ratatoskr-mock cloud` (`docs/develop/scenarios.md`, "The cloud mock").
+`_GCP` and accepts `http://`, for `ratatoskr-mock cloud` ([testing.md](testing.md), "The cloud mock").
 
 Tests: `runners::cloud::` [D] (the SigV4 test suite's `get-vanilla`, the `RunInstances` parameters, the error
 classes, the policy's statements, a prompting credential command, the market's fallback and restartability), and [B]
@@ -4519,13 +4707,97 @@ exhaustively, then 2000 drawn orders with a cancel); `tests/fleet_runners.rs` [C
 has the commands; like `fleet_link` it builds only with `--features fleet`, out of the escape lane's `--ignored`): a
 job's log cut mid-stream and reattached equals the runner's file byte for byte.
 
+## Runners: the job store
+
+A job's state lives in one place: the `job` table of `runtime.db` (migration 20), written only by
+`runners::job::Store` (`runners/job/`). Nothing keeps a job's state in memory beside it: every read is a query on the
+store's own connection (no cache; a measurement would have to ask for a write-through one).
+
+- **The state** (`job/phase.rs`): `Phase` is the only state a job has, and its reason is data, never text:
+  `Held(Needs(ids) | StatePath {path, holder})`, `Ready {why, since, deadline}` with `Why = New(requeue) | Behind(p) |
+  Drain(m) | Card(reason) | Machines(each machine's Refusal)`, `Offered {runner, attempt}`, `Running {site, attempt}`,
+  `Detached {runner, attempt, grace_until}`, `Stopping {stop, site, attempt, since}` and `Ended(End {verdict, at,
+  how})`. A `Refusal` is one machine's: its `WaitReason`, its class (`Transient`, `NeedsUser(command)`, `Never`) and
+  when it was last heard from. The words are rendered from these (`job/render.rs`), never stored.
+- **The one rule** (`job/transition.rs`): `transition(job, event, ctx) -> (Phase, Vec<Effect>)` is pure. A wait on
+  machines that only the user can end (every refusal `NeedsUser` or `Never`) ends the job at once as infra, naming
+  every machine with its command; a wait that may never be met (a gap, a priority ahead, a machine that never comes, a
+  refusal no card answers) ends at its deadline (`since + min(timeout_s, jobs.wait-limit)`, kept from the first such
+  wait; the setting is read at each transition through `Queue::read_wait_limit`, so a change applies to the next wait), naming each machine with when it was last heard from. A wait the jobs ahead bound has no deadline
+  (`Why::bounded_by_others`: a drain, or a machine refusing only for its room, the head's reservation, its island,
+  threads, disk bandwidth or an output folder): each job ahead has its own time box, and its end frees the wait. A
+  card waits for the user with no deadline. A stop works from every phase that has not ended: one with no attempt ends
+  cancelled, one on a runner is `Stopping` (its cancel sent) until its end or the stop wait, one here is `Stopping`
+  (its kill asked) until its process exits, whatever the clock. A restart detaches what ran on runners, ends what ran
+  here when its unit is gone, keeps a stop, and changes nothing the second time.
+- **This machine's room** (`Job::room`): the placing here writes the job's grant (memory, cores), its expected time,
+  its start and its priority on the job in the `Placed` transition. The room in use is the store's jobs running or
+  stopping here with their rooms (`St::local_running`, read at every look and lifted to each job's effective
+  priority); a job's room goes only in the transition that sees its process exit (its verdict, or a restart that finds
+  its unit gone), never at a kill, a time box or a requeue (an attempt here never goes back to the queue). What each
+  job's slice uses is an observation of the tick, keyed by the store's jobs here, never a list of what runs. A restart
+  reads the room back from the store alone; an adopted job keeps its placing's room. The admission's `Slot` passes to
+  the process once it runs (`Slot::to_process`): the job layer releases it at the exit, so a hub that stops while the
+  job runs (its tasks dropped) leaves the job running in the store for the next hub to adopt. The reservation file
+  each job here gets under the admission lock is what other schedulers on the machine read of it (written at admission,
+  removed when its slot is released); the hub never reads its own back.
+- **The one writer** (`job/store.rs`): `Store::apply(id, event)` reads the job, runs the transition and writes the job,
+  its `job_event` row (the phase history) and what an end causes to the jobs held for it (a need that ended without
+  passing ends its consumer as infra) in one transaction; an event the phase can't take is refused and nothing is
+  written. Every commit of the store ends in one place, `publish::commit` (`job/publish.rs`): the store's durable
+  version goes up by one, the commit's own version-carrying rows (a command's kept outcome) are written in the same
+  transaction, and after the commit the new version is sent on the store's one door (`Store::publish_to`, a watch: a
+  slow reader sees the latest version, nothing is queued); no other site bumps the version or publishes a change. A runner's health is its own row
+  (`runner_health`), never a `kv` key. `submit` refuses a need the store doesn't hold (never read as met). An ended job stays in the table
+  (`prune` drops those older than `jobs.ended-days`), so a consumer submitted later reads its end.
+- **Durability** (data-flow design §8.1: an outward effect never runs before its commit is durable): the store's own
+  connection is WAL with `synchronous = NORMAL`, so the file is whole after any crash and a power loss may drop only
+  the last commits. The one commit an outward, at-most-once effect follows, a `Placed` (the launch here, the offer sent
+  to a runner, a server's start), is made at `synchronous = FULL` (`Durable`), and its fsync carries the commits before
+  it. So a runner never reports a job that a hub back from a power loss doesn't hold, and what a power loss may drop
+  (an entry, why a job was placed, an acceptance) was followed by nothing outward: the restart story holds. One fsync a
+  start, where every commit at FULL made three (29 ms a start against 5). Test:
+  `only_a_placing_commits_durably_and_before_its_effect` [D].
+- **Artifacts** (`job_artifact`): each project, key and role's row names its build job, its pins and last use. Where an
+  artifact is comes from the runners' presence (`job_presence`, keyed by machine, project, key and role: each runner's
+  `inventory` at hello, then its `committed` frames and evictions) and its builder's phase: present where a runner holds
+  it, building while its builder lives, else absent. One project's artifact never serves another project's job, whatever
+  its key. A job runs only where every artifact it uses is (`Store::hosts_of`, the intersection;
+  the queue's placement reads the same rule).
+- **Checks** read the store too: a job of a stage's identity in flight is a live job of the store's with that pack
+  identity and role (the oldest is joined), and a stage's row (verdict, machine, start, end, tests) is built from its
+  job's end and phase history when its check is told (`St::stage_end`); the checks keep only their records and the
+  stages a reused pass answered.
+- **Inputs and attempts** (migration 21): `job_input` holds a job's frozen inputs whole, written in the transaction that
+  enters it; `attempt` holds each attempt on a runner as the attempt protocol (`runners/attempts.rs`) has it, written
+  through after every step of the protocol, so a restart gives the protocol back exactly what it had. `job_units`
+  (migration 23) holds a unit-keyed stage's frozen file listing (`(path, blob)`, what its units' keys are of), written
+  in the same entering transaction and read when the runner lists the units (`Store::unit_files`): it is too big for
+  the job's row, which every look decodes.
+- **The queue over it** (`runners/queue.rs`): placement reads the store at every tick and writes only through events
+  (`Waits`, `Placed`, `Accepted`, `Requeued`, `Verdict`, `LinkLost`, `Reattached`, `GraceEnded`, `Stop`, `Clock`); what
+  an end causes reaches the job layer as an `Outcome` at the tick (an end outside a tick waits in the queue's outbox).
+  The ended jobs older than a week leave the store once a day.
+
+Tests: `runners::job::tests` (one case per finding of the queue's review, and
+`a_job_behind_a_long_one_waits_past_the_limit_and_runs`) and `runners::job::props` (proptest: the seven invariants
+over random event sequences with restarts, twice, and at the end of each sequence the eighth: with the clock past
+every bound and the jobs ahead ended, every job has ended or waits only on the user) [D].
+
 ## Runners: the queue
 
 One queue holds every job but the user's servers (`runners/queue.rs`), for this machine and the runners alike. The
 job layer (`exec/`) records a job's folder and meta as before, then `Queue::submit`s it: its forseti `JobSpec`, its
 `Placement {machine (auto | local | runner), heavy, keys, local_only, background, writes, priority, send, machines_cell,
-image, weight, visibility, shared_overlay, origin_key, suite, net_hosts, os, features}`, its frozen inputs (below) and what to start it
-from (`Pending`). `os` is the start's `os` (`macos`: a Mac runner's host job, counted heavy, refused for a container
+image, weight, visibility, shared_overlay, origin_key, suite, net_hosts, os, features, unregistered}`, its frozen inputs (below)
+and what to start it from (`Pending`). Before that, the job's tree is resolved in the project registry
+(`runners/projects.rs`, a thin adapter over norn's project table, see "One project identity" below): its tree maps to
+the project id norn minted for its history (the root commits over the heads, remotes and tags, read without replace
+objects, and the origin: a fork with another origin is another project); the project is registered when it has a
+name; no match, two, or a shallow clone leave `JobSpec.project` empty and `unregistered` holding why. Such a job is no
+runner's candidate and, while it waits, its row shows that text (`WaitReason::NotRegistered`). `runtime.db` holds no
+project table; `jobs/project-add` names a project, `jobs/project-remove` takes the name off (the id, the settings
+and the index stay), and `jobs/project-list` lists the named ones; all three are the user's. `os` is the start's `os` (`macos`: a Mac runner's host job, counted heavy, refused for a container
 or `local_only` job); a Mac job's `features` are `xcode-clt` and a `brew:NAME` for each of the project's
 `drgnx-runners-mac-tools`, which the Mac's probe offers by name and at major.minor (`brew:cmake`, `brew:cmake@3.31`),
 and a `tool:PIN` for each of its `drgnx-runners-mac-toolchains` (`tool:rust@1.95`). The registry installs every
@@ -4553,12 +4825,22 @@ runner (trust, pin, features, state, the project's send mode, the `machines` cel
 runner's admission: admitted, the job starts (`Ticked.starts`; the job layer holds a `Slot` until it ends, and dropping
 it frees the room); refused, the pick is made again without this machine, so the job may still go to a runner.
 `Pick::Runner` offers it there (a new attempt, a random nonce, `Placed` into the attempt state machine, an `offer`
-frame); `Pick::Wait` writes the reason's words (`wait_text`) on the job's row. A runner's last `ready` is its budget
+frame); `Pick::Wait` is the job's `Waits(Why::Machines(…))` in the job store: every machine with its refusal, its
+class (`Transient`, `NeedsUser(command)`, `Never`) and when it was last heard from. A runner's last `ready` is its budget
 (free memory and CPU, less what the hub offered it since) and the slots and images it holds: a runner whose budget has
 no room for a job's need is passed by (`no room`), so the hub offers only what fits (§6.8.1); one that sent no `ready`
 yet is offered as before. A runner's `admit` is answered with `start`; a `refuse` puts the job back with the runner's
-reason; `started` is written to `rq_attempt` at once (`running`, so a restart never reads `offered` for a job that
-ran); `finished`, a lost link, a `hello` and a preemption go
+reason. A `refuse` for the gap between starts (`WaitReason::Gap { secs }`) is a timed wait on that runner: the queue
+keeps `gap_until` (now + secs) on it, and until then it is a machine kept off before placement (`Gap`, `Transient`), so
+the job is offered nothing there at every tick, waits saying when the next start is, and is offered again when the gap
+ends. The `gap_until` hold is in memory only, by design: a hub restart forgets it, and the runner then says the gap
+once more (one extra `refuse`, no more). A `refuse` for full probe slots (`WaitReason::Probe`) is held per job and
+runner (`Remote::probe_held`): the job is a machine kept off for that runner (`Probe`, `Transient`) until the runner's
+probe count can change, which is a `finished` frame from that runner, its `hello-ok` or the loss of its link. Nothing
+else clears it: no timer and no tick. The queue ticks on every link event, so without the hold each `refuse` made a
+new tick that offered the same job again (one store write per offer). The frames of one link arrive in order, so a
+probe that ended before the `refuse` was read can't be missed: its `finished` is read after it, and clears the hold. `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
+reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
 through the attempt state machine, whose verdicts, losses and late results become `Outcome`s: the job layer writes the
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
 frames to `<id>/log` for the current attempt and `<id>/log.<n>` for a late one; a requeue moves the log aside as
@@ -4572,24 +4854,101 @@ leaves that state as it is, and nothing is placed there until the runner's next 
 its attempts detached for the grace, redialed like an unreachable one (`a_mac_on_battery_that_goes_quiet_is_sleeping`,
 `a_mac_on_mains_that_goes_quiet_is_unreachable`).
 
-**The local runner** (`runners/local.rs`, Calls 6 and 7): `Admission::Live` on Linux, `forseti::admit` over
+**This machine as a runner** (`runners/here.rs`): the hub's own machine is a runner like any other, named `local`: a
+`sleipnir::serve::run_on` thread of the hub's process on one end of a socket pair, and the queue's session (`Session::
+start(LOCAL)`) on the other, added with `add_runner`. It is the last row of the registry's list (the same record
+type as any runner, `local_record()`); its `hello` carries the hub's own `boot_id`, so its candidate is `local: true`.
+A supervisor restarts the thread when `run_on` returns (after `Redial::delay(n)`, through `crate::clock`) and the new
+`hello` reattaches what ran. The bundle `serve` runs from is installed from `Hooks.bundles`; its platform comes from
+`Hooks.platform` (the machine's own, `platform::native`; a test's, `exec::fake_platform(&[features])`). Its probe
+`features` are what this machine has: whether it has podman is read from them (`Queue::local_podman`, none until the
+probe is `Ready`, then a wait as `Transient`), never from a probe of the hub's own. The switches (`battery_ok`,
+`heavy_until`, `max_job_mib`) are sent as a `rules` frame at its `hello` and on each change.
+
+**Which jobs may be placed where** (`queue/place.rs`): a job of an in-place kind (a session's, a sealed one, a keyed
+one, a progress-watched one, a user's server; `ExecSpec::in_place()` sets `JobSpec.local_only`) has the `Site::Local`
+candidate only, and is launched by the job layer here; every other job, stages and builds among them, has runner
+candidates only, `local` among them, so a stage never runs as `Site::Local` and an in-place job is never offered to a
+runner. A job in no registered project stays on `local`. The two never share a candidate list. A job layer submits its
+start as a typed `Ask` (`exec/ask.rs`): placement, keys, machine and lane are fields of it, never a JSON round trip.
+
+**The old in-place admission** (`runners/local.rs`, Calls 6 and 7): `Admission::Live` on Linux, `forseti::admit` over
 `sleipnir::linux::probe` under the `workstation` profile, with a reservation per admitted job in the reservation
 protocol (scheduler `drgnx-hub`, under the admission lock, removed when it ends); `Admission::Fixed(n)` admits by count,
 a macOS hub's `Limits::fixed_slots(4)`, and what a probe that can't read the machine falls back to (one warning). The
 user's servers (`no_timebox`) bypass the queue and count in the memory the probe reads. Tests and `test-hooks` builds
 admit by count (4; `DRGNX_TEST_JOB_SLOTS=N`), so no row depends on the machine it runs on.
 
-**`runtime.db`** (migration 9): `rq_job` (the spec column holds the forseti spec, the placement, the session and the
-`Pending`), `rq_attempt`, `rq_offer`, `rq_admission`, `rq_detached` (an attempt's grace while it is detached),
-`rq_input`, `rq_history` and `rq_rows` (§7.4's columns; `rq_input.commit_sha` is §7.4's `commit`). The queue writes
-them in order on a task of its own (`Queue::flush` waits for what is queued); a restart reads them back
-(`queue::stored`, `Queue::restore`): queued jobs wait again, jobs on runners keep their attempts, detached until the
-runner's `hello` lists them, and jobs running here are adopted by the job layer, holding their room. A queued
-`pending.json` an older hub left is read into `rq_job` once, and the file removed.
+**`runtime.db`**: the jobs are the job store's (below, "Runners: the job store": `job`, `job_input`, `attempt`,
+`job_artifact`, `job_event`, migrations 20 and 21, which dropped the old `rq_job`, `rq_attempt`, `rq_offer`,
+`rq_admission`, `rq_detached` and `rq_input`); the queue keeps `rq_history` and `rq_rows` (§7.4's columns, migration
+9), written in order on a task of its own (`Queue::flush` waits for what is queued). The queue holds no job of its own:
+every look reads the store. A restart is the store's restart story (`Queue::restart`): the attempt protocol gets the
+attempts back from `attempt`, queued jobs wait again, jobs on runners keep their attempts, detached until the runner's
+`hello` lists them, and jobs running here go on only when the job layer adopted their unit (the rest end `hub
+restarted`).
 
-Tests: `runners::queue::`, `runners::local::`, `runtime_db::`, `exec::tests::a_queued_pending_json_is_read_once` [D];
+**The job layer on the store** (`exec`): a job's folder keeps what it is, written once (`meta.json`: argv, folder,
+kind, session, image, name, time box, unit, pid and start time, relay, keyed), its log, outputs and reports, and its
+recorded end (`result.json`: exit, summary, rows). Whether it waits, where it runs, its priority and a stop are the
+store's: a row (`exec/list`, `exec/get`) reads them there, the sessions' running jobs (`exec::Live`) are a view of the
+rows, a stop is `Queue::stop` (a queued job ends cancelled, one here is killed, one on a runner cancelled there), and
+the end's status is the store's end (a stop's, a runner's verdict, a wait that ended it; a run here, its process's).
+The restart reads the store: a job queued or on a runner is the store's restart's; one here is adopted while its
+process lives; one the store ended has its end recorded. The user's servers (no time box) enter the store as
+`Kind::Server`, running here at once (`Store::serve`): never placed and taking no room, their running a wait on the
+user ("the user stops it"), stopped and ended by the same transition as any job; a restart keeps one whose process
+lives and ends the rest `hub restarted: the server … was gone`.
+
+**The attempt number only goes up.** A job id is made from its content, so the same job submitted again is the same id.
+`Store::enter` (and `submit_ended`) keep the attempt the job had, and a placement is the next number (`Store::serve`
+and the canary place with the prior number plus one). A runner keeps the folder of each attempt it ran, and refuses an
+offer for a (job, attempt) it holds from another placement (`this runner already holds that job's attempt from another
+placement`); with a reset number, a resubmitted job was refused there for good. Test:
+`runners::job::tests::a_job_submitted_again_never_reuses_an_attempt_number`.
+
+**Git that does not answer is not "no project".** `Projects::resolve` gives `Resolved::GitUnanswered` when `norn`'s
+door could not read the tree's git (its 3 s bound over, git not started, not trusted). `Inner::start` refuses the start
+with the words "ask again when the machine is less busy"; the job is never stored with the reason
+`WaitReason::NotRegistered` (class `Never`), which a job that may not leave the machine would wait on for good. A tree
+that is really not in a clone still resolves `NotRegistered`. Tests: `runners::projects::tests::a_git_that_does_not_answer_is_never_read_as_a_tree_in_no_project`
+(norn's `test-hooks` feature gives the door a fake git).
+
+Tests: `runners::queue::`, `runners::local::`, `runtime_db::`, `exec::tests::` [D] (`a_queued_job_can_be_stopped_and_survives_a_restart`,
+`the_users_servers_leave_the_agents_slots_free`), `runners::job::props` (invariant 9: servers);
 `test/conformance/runners/*.jsonl` [B]; `tests/fleet_runners.rs` `queue::` [C] (a heavy job goes to the runner under
 `send heavy` while the light one waits here).
+
+## Runners: the operator's view and the resource graph
+
+**Waits** (`leidangr::runners::waits`). A job's waits are its phase history in the job store (`job_event`): the store
+writes a row when the phase changes or the reason in it changes *kind* (`job::render::kind`: the text without its
+digits, so moving numbers are one wait), and `waits::rows` reads the queued steps back, one wait per kind; `jobs why`
+appends them to the job's text. `Queue::wait_notices` keeps only what it said last of each waiting job
+(`waits::Said`: the kind and when): a wait not said yet is said, one of another kind is said again, and one that goes
+on is said every 5 minutes (`REPEAT_S`); a job that stops waiting leaves it. (`rq_wait`, migration 18, was dropped in
+22.) `jobs check --wait` repeats a wait the same way
+(`jobs_cli::follow_check`). `place_line` and `places` give the `jobs --once` place lines (`JobsStatus.waiters`);
+`MachineLine.notes` holds a machine's btrfs line and its alarm. A stuck report is `waits::write_report`
+(`<state>/reports/<time>-<job>.txt`, one notice naming it).
+
+**Switches** (`LocalRunner`, `runners/switch`): `battery_ok`, `heavy_until` (the laptop-only mode; `Limits::light_only_at`)
+and `max_job_mib` (`admit::size_capped`) are atomics read at every admission try (`LocalRunner::limits`), so a change
+reaches jobs already waiting. The method is the user's connection only, except reading.
+
+**The graph** (`leidangr::runners::graph`, migration 19 `graph_event`). `graph::build(Facts)` is pure: `Queue::graph_facts`
+reads the queue (running jobs and their slots and reservations, waiting jobs and what each waits on, images, disk items),
+and `Queue::graph_tick` (after every `tick`) turns each appearing or vanishing edge into an `Event`, kept in memory, in
+`graph_event` and (after a restart) read back in `Kept::graph`. `graph::at(events, t)` replays the events to a past
+time; `prune` drops events older than 14 days and writes the edges true at the cut back one second before it, so a replay
+stays right. `why` follows `waits_for` edges (through the job that holds a reservation or lease) to the root; `uses`
+lists holders. Wire: `runners/graph`, `runners/why`, `runners/uses`. Gaps: the lease and cache nodes appear only as far as
+the queue knows them (a lease from a wait's text), and `evicts` edges are not filled yet.
+
+Tests: `runners::waits::`, `runners::graph::`, `runners::local::a_setting_change_reaches_jobs_already_waiting`,
+`forseti::admit::{battery_ok_…, heavy_until_expires, a_grant_over_the_ceiling_is_clamped}`,
+`forseti::place::why_names_the_missing_device_per_runner`, `jobs_cli::tests` (golden frames) [D];
+`test/conformance/runners/graph-why-names-the-blocker.jsonl`, `runners/switch-is-user-only.jsonl` [B].
 
 ## Runners: partial rows and learned placement
 
@@ -4616,8 +4975,9 @@ verdict stands. When the rows came from more than one attempt the result carries
 words ("rows 1–212 on desktop (attempt 1), 213–240 on laptop (attempt 2)"), which the job layer puts first in the
 summary (the job folder's `split` file).
 
-`exec/start` takes the suite as `rows: {parser, listed}` (`StartParams.rows`, at most 20000 rows): the job's
-`Placement.suite`. A run on this machine runs once, whole: `{rows}` becomes the selector of every listed row.
+`exec/start` takes the suite as `rows: {parser, dialect?, listed}` (`StartParams.rows`, at most 20000 rows): the job's
+`Placement.suite`. A run on this machine runs once, whole: the argv item `{rows}` becomes the dialect's selector of every
+listed row.
 
 **Learned placement** (`forseti::learn`). A runner's `Pass` or `Red`, undisturbed and not a run of only some rows, is a
 history row (`rq_history`: key `forseti::history_key`, machine, wall, CPU, peak memory, verdict, time, and `warm` when
@@ -4627,7 +4987,7 @@ between machines from each new row (`Learned::observe_run`). A bundle the runner
 over the time from its sending to the runner's next `sync-need` (`Learned::observe_transfer`), and a candidate's
 transfer counts its overlay's bytes unless an attempt there synced the same inputs (the queue remembers the last 64
 input keys per runner). A start is warm on a runner whose last `ready` lists the job's slot
-(`sleipnir::sync::slot::SlotKey::of(spec)`) and holds its image; `serve` lists the slot folders under its root and the
+(`sleipnir::sync::slot::SlotFamily::of(spec)`) and holds its image; `serve` lists the slot folders under its root and the
 images its attempts ran in. Every candidate's estimate reads the job's history on every machine, and the pick is
 `forseti::pick_with` with what was learned and each candidate's warmth. After a restart `queue::kept` reads `rq_rows`
 and `rq_history` (oldest first) and `Queue::restore_kept` puts the rows back and learns again in the same order, so
@@ -4653,17 +5013,23 @@ Tests: `runners::attempts::tests::union_with_latest_attempt_winning`,
 ## Runners: sync and job trust
 
 `runners/sync.rs` (design §6.2, §6.6). **Inputs are frozen at submit**: when the queue knows a runner and the job may
-leave this machine (`Placement::may_leave`), `submit_of` calls `sync::freeze(tree, extras, visibility, shared_overlay,
-store)`: sleipnir's `capture` (the commit, its tree, the overlay against it, the input key), the origin's URL and the
+leave this machine (`Placement::may_leave`), `Inner::freeze_inputs` calls `sync::freeze(tree, extras, visibility,
+shared_overlay, store)`. The freeze walks the tree, runs git and copies bytes, so it is blocking work: it runs through
+`clock::blocking`, never on a runtime thread, before the job takes any queue lock (`start_gap`). A stage of a check
+reuses the check's own freeze (`Inner::frozen`, made once by `jobs/check`); any other job freezes alone, one at a time
+(`Inner::freezing`), so a burst of jobs makes one walk, not one per job. The same holds for the git reads of
+`jobs/check` and `jobs/green` (the base commit, its project file, its presets and its tree listing): one blocking call.
+The freeze is sleipnir's `capture` (the commit, its tree, the overlay against it, the input key), the origin's URL and the
 commits its `refs/remotes/origin/*` reach, how many commits of the job's are on none of them (`not_on`), and each
 overlay file's bytes copied into the hub's blob store (`<state>/runner-store/blobs/<sha256>`, sleipnir's `Store`). A file
 that changes while it is read refuses the freeze; a worktree that can't be frozen (not git, a submodule's change)
-makes the job `local_only`, logged. The frozen inputs (`Frozen`) go in the `rq_job` spec as `inputs`, and `rq_input`
-gets the manifest by input key (`rq_job.input_key`). No new migration: both came with runtime.db 9.
+makes the job `local_only`, logged. The frozen inputs (`Frozen`) go whole in the job store's `job_input` (migration 21),
+in the transaction that enters the job, and the job's row names them by input key.
 
 **Job trust** (`job_trust(visibility, not_on_origin, keys)`): `private+keys` when the job names keys, `public` when
 `drgnx-runners-project-visibility` is `public` and every commit is on the origin, `private` otherwise. Placement gets
-`commits_not_on_origin` for a public project, so `forseti::why_here` says "runs here: N commits not on origin".
+`commits_not_on_origin` for a public project, and the wait's refusal for each shared runner names them: "r1: N commits
+not on origin; runner r1 is shared" (`forseti::filter`'s AHEAD), never "project … is private".
 
 **The overlay** (`overlay_for(job, runner trust)`): the lock's protected files (`agents::lock::PROTECTED_RO`) are left
 out for every runner: worktrees carry stub `.envrc` and `mise.toml` routinely, and the runner gets their committed
@@ -4815,21 +5181,50 @@ verdict, ctx)` (a job that ran ends a run of strikes, a non-strike infra end doe
 or two within 3600 s (`BENCH_WINDOW_S`) bench it; `clear` (a pass, the user's `unbench`), `text` for the runner list
 (`benched: REASON (HH:MM, HH:MM)`, UTC).
 
-The queue counts a strike at each runner verdict (`Queue::strike_of`) and at a link lost with attempts open, and holds a
+The queue counts a strike at each runner verdict (`Queue::strike_of`) and at a link lost with attempts open (a health
+check's canary is not one: a link lost during the check drops the check unjudged and makes a fresh one due on the next
+link, `Queue::link_lost`), and holds a
 benched runner as `RunnerState::Benched`, which `forseti`'s filter keeps every job off; its `hello` doesn't put it back.
 **The check** runs every 300 s per runner (`CHECK_EVERY_S`; `Queue::check_now` makes it due), on a ready or benched one:
 a `probe` frame (its `probe-result`: the contract's missing items, `check_limits`, the free disk), a canary attempt
 offered straight to the runner (job `health<runner><at>`, letters and digits as a runner takes a job id, `true` in
 `RemoteRunner.image`, priority 1, no grace;
-offered again 2 s after a refusal; its verdict never reaches the job layer), and the runner's clock from its last `ping`
-(`LinkEvent::Clock`, the runner's `at` against the hub's time). `judge(Facts)` passes only when all hold: the probe
+offered again 2 s after a refusal; its verdict never reaches the job layer), and the runner's clock from its last `pong`
+(`LinkEvent::Clock`). The clock is read NTP-style, in ms: the hub's `ping` carries its send time `ms` (t0), the
+runner's `pong` echoes it and adds its own `now_ms`, and the session stamps t1 as it reads the pong (never at a tick
+or when the queue handles the event). The skew is `now_ms - (t0 + t1) / 2`, sure to within `(t1 - t0) / 2`
+(`health::skew_of`), so a slow link is never read as a skew. `judge(Facts)` passes only when all hold: the probe
 answered with nothing missing and no `check_limits` failure, 20 GB free (and 10 % where the size is known), the canary
-`Pass`, the clock within 2 s (`CLOCK_SKEW_S`); else it names every part that failed. It judges once every answer is in,
+`Pass`, the clock within 2 s (`CLOCK_SKEW_S`) once the uncertainty is taken off; else it names every part that failed.
+A reading less sure than 5 s (`CLOCK_JUDGE_MAX_MS`) judges nothing: the check logs that it can't judge the clock
+(`health::clock_note`) and never benches for it. It judges once every answer is in,
 or after 120 s (`CHECK_WAIT_S`) with what it has. A pass clears the strikes and returns a benched runner to rotation; a
 failure is a strike (`health check: …`). `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
 `Queue::unbench(name)` is the user's override (the `runners/unbench` method is the registry's).
 
-Tests: `runners::health::` [D] (the strike table, two in an hour, the check's parts); `tests/fleet_runners.rs` `health::`
+**A new bundle is unproven.** A runner's `health::Health` (`Unproven`, `Healthy {at}`, `Failed(why)`) is a fact of the
+job store (`Store::health`, `set_health`: `runtime.db`'s `kv` row `runner-health/<name>`, read at every look, no copy
+in memory; no row is `Unproven`). `runner add` (`Queue::set_unproven`, before its link) and every bundle copy
+(`Registry::upgrade_bundle`) make it `Unproven`; its link's `hello-ok` then puts it in `RunnerState::Unproven {failed}`
+(forseti's filter keeps every job off it: `WaitReason::Unproven`, "its runner's health check has not passed yet") and
+makes its check due at once. A pass writes `Healthy {at}` and puts it in rotation; a failure of an unproven runner writes
+`Failed(why)` (no strike: it was in no rotation; the row says `unproven: its health check failed: …`, a wait on it needs
+`runner check`), and the next check, every 300 s or `runner check`, may prove it. A proven runner's failure is a strike
+as above and leaves its health alone. A restart keeps the store's word: an unproven runner stays out and checks again at
+its next link. The list's `checked` is the `Healthy` time; `runner remove` drops the row (`Queue::forget_health`).
+
+**`runner upgrade` drains first.** `Registry::upgrade` asks `Queue::upgrade_drain(name)`: the runner is offered no job
+(placement reads it as `Draining`; its row says `draining: its bundle is upgraded once its jobs end`), and each tick
+(`Queue::drain_for_upgrade`) answers once its attempts (a canary aside) have ended, or, `DRAIN_ABANDON_S` (1800 s, the
+whole-machine drain's limit) after the drain's first tick, with the attempts still running: the upgrade is refused
+naming them (`attempts still running: x1.1; its bundle is kept`), and the runner takes jobs again on its old bundle,
+never half swapped. Drained, it copies and links as `connect` does and the new bundle is unproven. The drain ends with
+the call however it ends (`UpgradeEnds`), so a stopped upgrade puts the runner back in rotation.
+
+Tests: `runners::health::` [D] (the strike table, two in an hour, the check's parts); `runners::queue::tests::`
+`an_added_runner_gets_no_job_before_its_canary_passes`, `an_unproven_runner_that_fails_its_check_stays_out_across_a_restart`,
+`an_upgrade_drain_waits_for_the_running_attempt`, `an_upgrade_drain_past_its_limit_names_the_attempts_and_ends` [D];
+`tests/fleet_runners.rs` `health::`
 [C]: two jobs a runner can't start bench it and the next job runs here; a passing check returns a benched runner with no
 strikes; a hub clock 5 s off the runner's fails the check, saying so.
 
@@ -4863,12 +5258,22 @@ home or a top-level folder. `remove` refuses while a job is on the runner (`Queu
 
 `check` links a runner whose link is gone again (`Registry::connect`: the old session ended with `Session::close`, so the
 transport's three sessions are free) and makes its health check due; `set` changes trust and accept at once, a new
-profile starts `serve` again; `unbench` is `Queue::unbench`; `bench` ends the link, runs the bench, links again. At the
-hub's start every record is linked in the background (`runners::methods::start`); one that can't be reached stays
-recorded and shows `not connected`. **Nothing redials a lost link by itself yet**: `runners/check` does it.
+profile starts `serve` again; `unbench` is `Queue::unbench`; `bench` ends the link, runs the bench, links again.
+`connect` returns once the new link has settled (`Queue::settled`: its `hello-ok` came or the link ended, at most 30 s,
+`HELLO_SETTLE`: a runner under load answered past 5 s), so the list an `add`, `set` or `check` answers with shows the
+link's state, not the `unreachable` of a dial not yet answered. **The bundle follows the hub.** Before it starts
+`serve`, `connect` compares the record's bundle with the hub's own for that runner (`<arch>/sleipnir`, or the Mac
+bundle, hashed as `add` names it) and, when they differ, copies the hub's (`Registry::copy_bundle`, the same checked
+copy as `add`'s), records it, and starts `serve` from it (`Registry::upgrade_bundle`; trust, profile, features, island
+and IO limit are the record's and stay). A failed copy is kept by name (`Registry::stale`), shown as the row's
+`stale_bundle`, and the runner is linked from the bundle it has; `runners/upgrade` (`runner upgrade NAME`) links it
+again, which tries the copy again, and answers the copy's failure as its error. The old bundle goes at the runner's
+next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
+reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
+The list's `checked` is the last passing health check, as the job store keeps the runner's health ("Runners: health").
 
-`runners/list` and the others are the user's alone (`runstav::methods::runners`); each change sends `runners-changed`
-with the whole list and gives the runner names to the machine registry (`work::machines::set_runners`), which lists them
+`runners/list` and the others are the user's alone (`runstav::methods::runners`); each change is a `bus/change` of the store `runners`
+(naming the runners; read `runners/list` for the rest) and gives the runner names to the machine registry (`work::machines::set_runners`), which lists them
 after `local`. The CLI (`ratatoskr runner …`, `drgnx runner …`) prints the list in plain text of at most 60 columns:
 per runner, its state dot, name, trust, profile and accept; its cores, memory, jobs, free disk and last check; and, out
 of rotation, its reason on a line of its own. `runner remove` without `--yes` only says what it would do.
@@ -4877,9 +5282,78 @@ Tests: `norn::write::runners::` [D]; `runners::registry::` and `runner_cli::` [D
 `runners/methods-are-user-only` [B]; `tests/fleet_registry.rs` [C]: add (probe, copy, pull, bench, link), the contract's
 refusal with its list, the hub's own machine, a removal that leaves nothing of ours.
 
+## Runners: resource telemetry
+
+`runners/telemetry.rs` (the relay), `runners/queue.rs`, `runners/methods.rs`, `runner_cli.rs` (Task 38; the runner's
+half is docs/develop/sleipnir.md, "Resource telemetry"). The hub holds no samples: a runner keeps its own history.
+
+- **`runners/telemetry/subscribe {runner, level, ids, every_ms}`** (user): the queue asks the runner to stream
+  (`telemetry-watch`) and the answer is the stream's id. Each batch the runner sends reaches the caller's connection
+  as the event `runners-telemetry` (`{watch, runner, every_ms, samples, markers}`); a connection that has gone is
+  unwatched at its next batch, and the runner told. A lost link ends its runner's streams.
+- **`runners/telemetry/range {runner, level, ids, from, to, step_ms}`** (user): asked of the runner
+  (`telemetry-range`, answered within 30 s); at most 366 days.
+- **CLI.** `runner top` subscribes to the runner, slot and job levels on one connection and redraws `format_top`;
+  `runner telemetry` calls the range and prints JSON (`--json`) or one line a series.
+- **Settings.** The rates are the runner's own (`runner.conf` `[telemetry]`), not hub settings: they differ per
+  machine and apply on the machine without the hub.
+
+Tests: `runners::telemetry::` and `runner_cli::` [D]; `runstav` `telemetry_tests` [D]; conformance
+`runners/telemetry-is-user-only` [B]; `tests/fleet_sync.rs` `telemetry_rows::` [C] (a synced job, so it holds a slot).
+
+## Runners: the disk
+
+`runners/disk.rs`, `runners/queue.rs`, `runners/local.rs` (editing-model design §4.8; the runner's half is
+docs/develop/sleipnir.md, "The disk guard in serve"). The queue holds a `DiskRegister`: per machine its last `disk`
+report, its items, the pins it was sent and the user's pins.
+
+- **Reports.** A runner sends `disk` after `hello-ok` (every item) and after each guard pass (what changed, what is
+  gone). `report` keeps them and writes `disk_items` in `runtime.db` (migration 12: machine, id, kind, owner, bytes,
+  last used, state, who pinned it).
+- **Pins.** After `hello-ok` and after each report the runner hears `pins`: active, what its open attempts use (their
+  folders `jobs/<job>.<attempt>`, and `slot:`/`build:` of their slot family, `sleipnir::sync::slot::SlotFamily::of(spec).id()`; a pin on a family covers its instances `<family>-<n>`); pinned, the
+  slots queued jobs will check out, and the user's pins (`pins_for`).
+- **Orders.** After a report, below the evict floor or over the owner's quota (`forseti::disk::owners_quota`: the
+  smaller of the runner's `runner.conf` quota and the hub's), `order` plans from the register and the runner hears
+  `evict` with a number; `runner reclaim` orders every item past its age and not pinned or in use. The runner re-checks
+  each item and answers `evicted`; `evicted` records each outcome in `disk_evictions` (machine, id, kind, owner, bytes,
+  why, when, the refusal) and drops the removed items. An `unknown` item (a folder the runner's register doesn't hold)
+  is reported and never ordered. **A refused item is not ordered again** (`MachineDisk::refused`): the same order
+  answered the same way frees nothing, and a hub that sent it at every tick put the orders and the answers under the
+  queue's lock all the time. The item keeps its refusal text until the runner reports it changed or gone (a new
+  `hello-ok` reports every item again); `runners/disk` shows its state as `refused: REASON`. `runner reclaim` is the
+  user's own act and tries again.
+- **A tree of another uid.** A rootless podman container writes files as a uid of the user's subordinate range (a
+  folder of mode 000 there): the runner's user can't open or change it, and the guard's removal got `EACCES`. The guard
+  then removes the tree with `podman unshare rm -rf --one-file-system -- PATH` (`sync::guard::remove_beneath`), which
+  runs in the user's namespace where those uids are the user's own.
+- **Sources.** A hub-side producer (streams, backups, recordings) reports its bytes through `DiskSource`
+  (`Queue::add_disk_source`, one line in `server.rs`: `records::disk::add_sources`). Two exist: `records` (the records
+  backups and the nightly copies of `work.db`: `store.md`) and `recordings` (the folder of the setting
+  `drgnx-recordings-root`: `recordings.md`). Every ten minutes the queue plans the hub's
+  own disk (the exec folder's file system) over them as machine `hub`: each item is asked `live` first and removed only
+  through the source's `remove`, never by path.
+- **The laptop** (`local`). `local_limits`: the workstation profile with light jobs only (`light_only`: a heavy job
+  waits with `Mode`), 2 GiB kept for its user and the app gate. Every tick its ladder (`LocalRunner::ladder`,
+  `forseti::ladder_level` and `ladder_actions`) may stop our newest job in danger; the job is requeued through
+  `Ticked::evict`, as the user's own load (never `infra: killed`). Every ten minutes `LocalRunner::disk_pass` runs the
+  runner's guard in process over the exec folder (the same `Register`, `plan` and `apply`) and its report goes into
+  the register as machine `local`. Only a machine admitted live does either.
+
+Methods (`runstav::methods::runners`): `runners/disk {name?}` reads (the user and agents); `runners/reclaim {name,
+dry_run}` and `runners/pin {name, id, on}` are the user's alone. A pin on an `unknown` item or a source's item is
+refused; one on an item the hub hasn't heard of is not found. The CLI: `runner disk [NAME] [--json]` (per machine its
+free space, what drgnx keeps, the quota and btrfs's unallocated space; per kind its size and what may go; every item
+with its size and state), `runner reclaim NAME [--dry-run]`, `runner pin NAME ID on|off`.
+
+Tests: `runners::disk::` [D] (reports and orders, pins, every eviction recorded, a source item removed only through
+its source after `live`, a report-only item never ordered); `runners::local::` [D] (light jobs only, the 2 GiB and the
+app gate, the ladder, the local pass never removing what is in use); `runner_cli::runner_disk_prints_classes_sizes_and_states`
+[D]; conformance `runners/disk-user-only` [B]; `fleet_drills::drill::fleet_guard_evicts_an_idle_build_dir_on_order` [C].
+
 ## Extensions
 
-`extensions/*` (`ratatoskr/src/extensions/`) serve the Extensions view's list from memory. The hub never installs
+`extensions/*` (the catalog in `crates/hub/safn/src/`, the methods in `ratatoskr/src/extensions/methods.rs`) serve the Extensions view's list from memory. The hub never installs
 and never reaches the network here: the refresh job (`drgnx extensions refresh`) writes
 `<cache>/extensions/catalog.json` (docs/develop/extensions.md), `drgnx sync` writes the lock, and the hub reads them.
 
@@ -4955,13 +5429,37 @@ global value and the project's own set from `config/settings` (`Settings::projec
 decisions a plugin's imports need (the store's quota, `judge_http`); `docs/develop/plugins.md` ("Plugins in the hub")
 has the whole account.
 
+## Antigravity CLI (`agy acp`) and what an agent sends
+
+`Provider::Agy` (`hattr`) is found by a command named `agy` or `antigravity`. `las` allows only the mode `default`
+(`AGY_LOCK_PROVEN` is false: no source says how to make each tool ask the client), so its lock is `Enforced::No` and a
+worker or manager is refused. It removes `--dangerously-skip-permissions`. The user guide is `docs/guide/antigravity.md`.
+
+Every field an agent sends has a place, and none is dropped without a trace:
+
+- **Snapshot** (`agents/*`, `runstav` `Snapshot`): `agent` (name, version, `authMethods`, protocol version, `_meta` of
+  `initialize`), `setup` (`hermod::Conn::reported_setup`: modes with `currentModeId`, models, `configOptions`; the
+  `Conn` owns them and `current_mode_update` and `config_option_update` change them there), `info` (`session_info_update`
+  fields; `null` removes a field), `commands`, `usage`.
+- **Entries**: a tool call keeps `rawInput`, `rawOutput` (cut for the stored entry through `capped_tool_input`; the
+  event drops one above `kall::wire::RAW_OUTPUT_EVENT_CAP` and sets `rawOutputBytes`) and the agent's own `_meta` as
+  `meta`.
+- **Unknown input**: a `session/update` kind, a notification, an `_ext` call or a request the hub does not know is
+  `hermod::Event::Unrecognised {method, params}`. `einherjar` shows it as a Notice entry with `text` and `method`
+  (the JSON cut at 4000 bytes). An unknown request is also answered "method not found". For `agy`, an extension
+  event with no meter is a notice too.
+- **Mock**: `conformance` runs `--as agy` (`mock_acp/agy.rs`): the modes, models, `thought_level` option and a word per
+  update kind (`agy:think|plan|tool|hang|usage|title|commands|mode|option|unknown|ext|elicit|ask`). The shapes are those
+  of ACP v1 (`agent-client-protocol-schema`); `agy`'s docs state none, so they are not confirmed against a real `agy`.
+  Rows: `agents/agy-*`, `adapters/agy-rebase`.
+
 ## The _drgnx/panel extension
 
 An ACP extension between the hub and an agent's adapter, for what standard ACP does not give: the context breakdown,
 dropping and pinning what is in it, a compaction preview, and the `before-tool` hooks on steps the agent allows itself.
 The org's adapter forks (Claude, Gemini, Kimi Code, DeepSeek Harness) speak it; any other agent simply does not
 advertise it, and the panel then shows none of it (hidden, never faked). Codex runs the stock `codex-acp`, which does
-not: its steps reach the hooks through its lock's managed hook instead ("The `before_tool` tool", above). The hub's side is `agents/session/panel.rs`.
+not: its steps reach the hooks through its lock's managed hook instead ("The `before_tool` tool", above). The hub's side is `einherjar/src/session/panel.rs`.
 
 - **Handshake.** `initialize` sends `clientCapabilities._meta["_drgnx/panel"] = {"version": 1}`. The agent answers
   in `agentCapabilities._meta["_drgnx/panel"] = {version, features}`, features among `context`, `drop`, `pin`,
@@ -4978,9 +5476,9 @@ not: its steps reach the hooks through its lock's managed hook instead ("The `be
   session whose agent does not offer the feature gets `invalid-params` "this agent does not offer it" (the editor hides
   the action instead). An agent's error is `not-allowed` with its message quoted; no answer in time, or an answer that
   does not fit its schema, is `internal`.
-- **Mode and model: `agents/config {id, option, value}`** (user class, writes). `option` is `mode` or `model`; any
-  other is `not-allowed`. A mode is switched only to one on the provider's lock allow-list
-  (`agents::lock::allowed_modes`: Claude `default` and `plan`, Gemini `default`, Kimi Code `default` without plan, Codex
+- **Mode and model: `agents/config {id, option, value}`** (user class, writes). `option` is `mode`, `model` or
+  `thought_level` (the agent's own option, `agy`); any other is `not-allowed`. A mode is switched only to one on the provider's lock allow-list
+  (`agents::lock::allowed_modes`: Claude `default` and `plan`, Gemini `default`, Antigravity (`agy`) `default`, Kimi Code `default` without plan, Codex
   and DeepSeek none); any other is `not-allowed` with the mode, the allowed list and why (Claude's other modes run tools
   without asking, which skips the matrix; Codex's lock pins `read-only`). A session with no lock cannot switch its mode.
   A model is free within the profile (the agent refuses one it does not have). The agent is asked by
@@ -5024,7 +5522,7 @@ not: its steps reach the hooks through its lock's managed hook instead ("The `be
 ## The timeline
 
 Every step of an agent's work is a row of the `step` table (`norn::write::steps`), written when it closes by the
-session's step writer (`agents/session.rs`) and announced as `agent-step`. The classifier sees the updates as they
+session's step writer (`einherjar/src/session.rs`) and announced as `agent-step`. The classifier sees the updates as they
 arrive: text between tool calls is `think`; a tool call is `tool` from `in_progress` to `completed`; a permission
 request is `user-wait` (the hub answers it, so it is the user's time, not the tool's); a paused session is `paused`.
 A refused call is finished: when the hub refuses it (a seam deny, the matrix's Never, a gate, a fork's
@@ -5306,7 +5804,7 @@ tail), and the last 16 KiB are kept in `D/stderr.tail` across starts.
 There is no async runtime: the main thread reads the hub, and each start has a writer, a reader, a stderr reader and a
 waiter thread. The main thread is the one that forks, so Chromium's death signal fires when the host ends.
 
-Tests: `browser::host` unit tests run the host on a thread against `tests/data/fake-chromium.sh`, a stand-in that
+Tests: `browser::host` unit tests run the host on a thread against `ratatoskr/tests/data/fake-chromium.sh`, a stand-in that
 speaks the pipe and echoes every command as its reply. It records its argv, its environment and every call in its
 dir, and answers `Target.attachToBrowserTarget` and `Target.detachFromTarget` as Chromium would. On `Fake.attach` it
 sends a paused child target, on `Fake.crash` it dies by SIGKILL, on `Fake.stubborn` it ignores SIGTERM and the
@@ -5395,7 +5893,7 @@ profile. `prices_as_of` is the oldest date of a row. The cost unit is `usd` for 
 subscription's, which is an estimate.
 
 `ttl_of` is the prompt cache time to live of a profile in a role: 3600 s for a Claude subscription in any role and for a
-gateway Claude worker or manager (the lock asks for `LONG_CACHE_TTL`, `agents/lock.rs`), 300 s for everything else. The
+gateway Claude worker or manager (the lock asks for `LONG_CACHE_TTL`, `crates/hub/las`), 300 s for everything else. The
 sweep passes it to `gather`, so a sample's cold wakes use the TTL its session had.
 
 `for_tasks` reads the newest 5000 samples, forms each task's class, simulates on `runner::agent_slots` slots (the number
@@ -5465,7 +5963,7 @@ first prompt (origin `hub`) is the fixed instructions with the one block form, a
 name (those a job may run on), each role's route, the roles and the project's id (`say::digest`: settings only), and
 the user's words.
 
-The session's turn ends at the shell's `PromptDone` handling (`agents/session.rs`, where the last message is already
+The session's turn ends at the shell's `PromptDone` handling (`einherjar/src/session.rs`, where the last message is already
 read for `drgnx-report`): when its id is a planning session's (one set lookup), `(sid, message)` goes to `say::run`.
 A message with no `drgnx-proposal` block is a question: `say-message {id, text}` carries it to the editor. A block
 ends at the first line that is only "```" (a JSON string holds no raw line break, so a fenced command inside a task's
@@ -5532,3 +6030,136 @@ planning stopped: say it again", and a proposal it made stays a job with its car
 | `say/end` | user | true, or false for a session that is not a planning session |
 
 Events: `say-proposal {id, job, started}`, `say-message {id, text}` (agent-written), `say-failed {id, why}`.
+
+## The artifact index (`runners::artifacts`) and the job pack (`runners::jobpack`)
+
+The artifacts are the job store's (`job_artifact`: one row per `(project, key, role)` with the kind (`image` or
+`command`), use, size, the job that builds it, pins and last use). The key is a pure content hash (also CI's image tag),
+so the project is part of the identity, as on the runner (`<project>@<role>@<kind>@<key>`): a consumer finds, waits for
+or builds only its own project's artifact. Where one is comes from the runners' presence and its builder's phase
+(`Store::artifact`): present where a runner holds it, building while its builder lives, else absent. `artifacts::want` runs under the queue's lock, so the lookup and the claim are one step: a consumer submitted
+with an artifact use gets `Present` (affinity: the runner that holds it lacks no bytes; its last use is now),
+`Building` (it needs that job: its builder lives, or was claimed and is entering the store) or `Create` (the row is
+claimed for the build job, which the queue makes from the use's `build` spec, and the consumer needs it). Two submits of
+one key make one job.
+
+- **Roles**: a gate consumer takes only a gate's build; an author consumer either, the gate's first (`job::serving`). An
+  artifact job takes its consumer's role and its consumer's project, always (the runner files the artifact under the
+  build's project).
+- **A build that fails or is cancelled** is absent at once and fails its consumers through `needs` as
+  `infra: artifact KIND KEY12 failed (job J)`. A build the hub lost at a restart ends with it (the store's restart
+  story), and a claim whose job never reached the store is claimed again by the next consumer. An artifact job's id is
+  fixed per `(project, key, role)` (`art<key12><role><project>`): entering it again clears its old end, so the
+  rebuild's end is the one that counts.
+- **Where a container job runs** is placement's decision alone (`Queue::no_podman_here`): a job whose
+  `derived.container` is set (exec sets it from the request's container) never takes this machine without podman
+  (`set_local_podman`, from exec's hooks at open); it goes to a runner (a proven one ran its canary in podman), or, when
+  none can take it, ends with `drgnx doctor` as the user's step. A user's server, never placed, is refused by the same
+  rule. Exec reads its podman path without a decision of its own. A stage's `machine` (`PackJob::pinned`) is its
+  placement's machine.
+- **Where a build runs.** A `command` artifact is built on a runner only. An `image` one is built on this machine too
+  (`exec`'s `build_image`, through `sleipnir::artifact::image::job_argv`, the builder `sleipnir serve` uses) when podman
+  is here and, for a build from the tree, the project has `build-net` here (`runner feature local build-net on
+  --project P`, kept in `kv` as `local-feature/<project>`); otherwise the build waits naming that, or goes to a runner.
+  The build job carries its consumer's tree and project. Its dnf cache and image ID are in `<state>/hub/artifacts/<key>/`.
+- **An artifact stays where it was made** (none moves between machines): a stage that uses one made on a runner never
+  runs here, and one made here never leaves. A stage bound so goes to that runner whatever its class (a light stage
+  too: `Queue::bound_to`, `send` Heavy taken as All), and ends at once as infra when that runner is gone (`nowhere`).
+  Here, a stage whose toolchain is an image artifact runs in that image (`ContainerJob::artifact`: by ID, only with the
+  key's label; a pulled one by its digest), with the worktree as its only mount, under its own layer ("Runners: the tree
+  a stage writes").
+- **A restart** brings back an artifact build the queue made though it has no job folder (`exec::restorable`: no end,
+  and a folder or a `derived.build`); without it the build's row and its stages' rows stayed queued for ever.
+- **Only the user can place it**: refused here (`local_refusal`) and by every runner for a reason only the user ends
+  (`lasting`: trust, the OS, a feature, a bench, a login, the send mode, the matrix), or with no runner, a job ends at
+  once (`nowhere`), naming each machine with the command that ends its refusal (`runners_say`: a bench with `runner
+  unbench NAME`). An image not on the project's allow-list is the exception: it waits with its card, and answering the
+  card places it. A runner unreachable or never heard from (no features known yet) keeps it waiting, and
+  the wait names every machine (`runner_refusals`), never only this one.
+- **`exec/stop` of a job the queue made** (an artifact's build, no folder yet) takes it out of the queue
+  (`Queue::remove`) and answers a `stopped` row; the stages waiting on it end at the next tick.
+- **Images** (`runners::images`): the registry is asked for this tree's tag only, once per tag (`TagDigests`); a digest
+  means a pull by digest, none means the runner builds. The older image under another tag is never offered.
+- **Allow-lists** (`runners::allow`, `jobs/allow`): per project and class (`image`, `tool`, `host`, `fetch`), in
+  `runtime.db`'s `kv` as `allow/<project>/<class>`. An `image` entry is an index or a platform digest (an index allows
+  the platforms it lists). A job that pulls a digest its project has not allowed waits `NotAllowed` with the command that
+  allows it. Only the user's connection may call `jobs/allow`; an agent is refused, `host` included. `ptrace` is a runner
+  feature like `sandbox`: `runners/feature` refuses it on a `shared` or `my-cloud` runner, and the queue offers it only
+  on a `mine` one that has it enabled for the job's project.
+- **The pack** (`jobpack::discover`): an author's run reads `.drgnx/jobs.toml` from the frozen tree, a gate from the
+  base commit; then the overlay. A job from the overlay (`Placement::pack_overlay`) is held off every runner that is not
+  `mine`: "its overlay stays on your own runners". `jobpack::key_inputs` assembles an entry's key inputs.
+
+## Runners: the tree a stage writes (`sleipnir::linux::overlay`)
+
+A stage's tree is the frozen tree, shared read-only by the stages of one slot key, and real projects write all over it:
+cargo makes `Cargo.lock`, pytest and gotestsum write `junit.xml` at the top, pnpm links `node_modules` into every
+workspace package, a lint runs `cmake -B build-lint`. So every container stage attempt gets a private writable layer
+over its tree: podman's overlay volume, `-v SLOT:/work:O,upperdir=U,workdir=W`, the slot as the lower layer and U, W in
+the attempt's folder on the runner's disk (`tree.upper`, `tree.work`; here, in the job's folder). A local container
+stage gets the same over the worktree, so a run never changes the tree whose key it ran on.
+
+- **Writes stay in the attempt.** They never reach the frozen tree, another stage or the cache keys: a job's identity
+  is still the tree's hash and the command. The layer is removed when the attempt is judged (job-exec on a runner,
+  `exec::finish` here); `writes_tree` (a private copy written in place, its changes returned) is unchanged.
+- **Declared outputs** (the preset's `[outputs.*]`: `target`, `node_modules`, `build`) ride in `Derived::outputs`
+  (`check::plan_stage`, from the stage's preset; `outputs-pool = false` sets `unpooled`). A runner lends each one a
+  folder of its output pool and mounts it inside the layer at its path under the stage's folder
+  (`/work/DIR/target`, `overlay::output_inside`), where the tool writes it by default whatever its point; `{out:NAME}`
+  names the same place. So the build stage's `build/` is the next stage's.
+- **The report** (the preset's `[results] report`, `Derived::report`) is read where the stage wrote it: the upper
+  folder, or the output folder it is under. A report the preset names that the stage did not write is said in the log,
+  naming the file, and makes its pass red when the stage must show rows (`Expect::min_ran`); every stage of a preset
+  carries the report, and a build or a lint never writes it, so otherwise the exit decides.
+- **Disk.** The layer is under the attempt folder, so the disk watch counts it; past the job's `disk_gib` the job stops
+  as `infra: disk` whatever the free space.
+
+## Runners: checks (`runners::check`, `checks`, `frozen`; `exec::check`; `jobs_cli`)
+
+`jobs/check` turns a project file's stages into jobs of the queue. It is the one door for what `drgnx-check.sh` did by
+hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner jobs).
+
+- **One freeze per tree.** The handler freezes the worktree once (`sync::freeze`, plus the pack overlay's files,
+  `sync::freeze_pack_overlay`) and keeps it in `Inner.frozen` under the check's id; `submit_of` hands that freeze to every
+  job of the check instead of freezing again, and the `runners/check-ended` callback drops it. The project file, the
+  artifact inputs and the key listing are read from the freeze (`runners::frozen::FrozenFiles`: the commit's files with
+  the overlay's laid over them, the overlay's bytes from the blob store), so an edit made after the submit reaches
+  neither the graph nor the job a runner syncs (`an_edit_after_submit_never_reaches_the_job`).
+- **The graph** (`check::graph`, pure): `expand` turns the words (`STAGE`, `STAGE=ROWS`, a pipeline) into stages, each
+  after its `needs`, once each; every stage becomes a `Planned` job with its argv (`{rows}` kept as one item only when
+  rows are selected, through the stage's dialect), its toolchain's identity, the artifacts it uses (key and build spec)
+  and the fields its entry declares (`check::apply` puts them into the scheduler's `JobSpec`). `JobSpec.role` is `Gate`
+  only for a gate submission (`--role gate`, refused to an agent's session); a `--fresh` run and a timing run have no
+  identity.
+- **Identity** (`check::identity`): the stage, selector, cell, the frozen tree's key, the artifact keys, the environment
+  stamp (`exec::env_stamp` and the platform: the toolchain identity), the toolchain and the contention flags. A job
+  whose identity (and role) is one in flight **joins** it (`Checks::join`; the answer says `joined job J (started by WHO
+  at T UTC)`); an author's job whose identity passed in the last day **reuses** that pass (`Checks::reuse`, the
+  `cachekey` rules: never a gate's, a fresh or a timing job, a red, or a pass the job's `expect` no longer accepts).
+  Passes are in memory; the records that survive a restart are the gate's (Task 28).
+- **Ends.** `St::ended` is the one hook: it records an author's pass or red under the job's identity and gives every open
+  check the job's end. A check ends once, when every stage has an end; `Queue::take_check_ends` tells the callbacks
+  (`Queue::on_check_ended`; the event `runners/check-ended` to the editors) at the next tick or `jobs/check-state`.
+  The check's verdict is the worst stage (infra over fail over stopped over pass).
+- **The views.** `jobs/status` (the live jobs and each machine: free memory, reservations, pressure, the island's
+  holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue), `jobs/history`
+  (the runs of a stage by machine), `jobs/artifacts`, `jobs/pin` (the user's pin on an artifact key, kept through the
+  disk guard; an agent may only list), `jobs/retire` (a worktree's pins go). `jobs/check`, `check-state`, `status`,
+  `why`, `history`, `artifacts` and `pin` are for the user's and an agent's connections (an agent sees only its own jobs
+  in `status`); `jobs/retire` is the user's.
+- **`summary.txt`** (`jobs check --wait`): one `STAGE rc=N` line per stage, `rc=no-result` for a stage that never
+  reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result.
+- **The setting `drgnx-runners-jobs-overlay`** names the folder whose `jobs.toml` is added to the project file and whose
+  files are frozen beside the overlay (a job that reads them runs only on `mine` runners).
+
+## Runners: net identity and fetch trees (pack fetch)
+
+- A pack entry with `hosts` has a `net_hash` (`jobpack::net_hash`: the entry hash of the resolved entry). `Derived`
+  holds `hosts`, `net_hash`, `net_base` and `fetch`. A gate's `net_base` is its own hash. An author's is the hash of
+  the gate found by `discover(Role::Gate, ..)` (`Found.base_net`). The queue waits on `NAME@HASH` only when
+  `net_hash` is set and differs from `net_base` (`queue::net_wait`).
+- A fetch build gets inputs from `Frozen::for_fetch` and its own `net_hosts`. `sync::fetch_manifest` builds the
+  manifest. `keep_fetches` stores the empty blobs and input keys.
+- `TreeFacts` carries `base_listing` and `now`. The refresh period is `forseti::period_index(r, now)`.
+- `exec::net::hosts_for` gives the proxy hosts of a submit. `Frame::Start.net` carries the project's net entries
+  to the runner.

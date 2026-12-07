@@ -85,13 +85,17 @@ pub struct SymbolHit {
     pub container: Option<String>,
     /// `code`, `test` or `docs`.
     pub class: String,
+    /// The blob of the file version it was read from (an edit set's base).
+    pub blob: String,
 }
 
-/// A find's answer: which match answered (never `Auto`), and the definitions.
+/// A find's answer: which match answered (never `Auto`), and the definitions, all read at one epoch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub matched: Match,
     pub hits: Vec<SymbolHit>,
+    /// The store's epoch the answer was read at ([`crate::snapshot`]).
+    pub epoch: u64,
 }
 
 /// One row of an outline; `depth` counts the definitions around it.
@@ -112,6 +116,10 @@ pub struct Outline {
     pub path: String,
     pub lang: String,
     pub entries: Vec<OutlineEntry>,
+    /// The blob of the file version the entries are of.
+    pub blob: String,
+    /// The store's epoch the outline was read at.
+    pub epoch: u64,
 }
 
 #[derive(Debug)]
@@ -150,9 +158,13 @@ impl From<urdr::Error> for SymbolsError {
 }
 
 /// The columns every statement reads (`s` the symbol, `f` its file row in the view).
-const COLS: &str = "s.id, s.name, s.kind, s.path, s.blob, s.start, s.end, s.line_start, s.line_end, s.sig, s.doc1, f.class";
+macro_rules! cols {
+    () => {
+        "s.id, s.name, s.kind, f.path, f.blob, s.start, s.end, s.line_start, s.line_end, s.sig, s.doc1, f.class, s.parse"
+    };
+}
 
-/// A row read by [`COLS`].
+/// A row read by `cols!`.
 struct Row {
     id: i64,
     name: String,
@@ -166,6 +178,7 @@ struct Row {
     sig: String,
     doc1: Option<String>,
     class: String,
+    parse: String,
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
@@ -182,16 +195,25 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         sig: r.get(9)?,
         doc1: r.get(10)?,
         class: r.get(11)?,
+        parse: r.get(12)?,
     })
 }
 
-const FROM: &str = concat!("from symbol s cross join ", seen_through!("s", "?2"));
-const FROM_TRIGRAM: &str = concat!(
-    "from symbol_fts join symbol s on s.id = symbol_fts.rowid cross join ",
-    seen_through!("s", "?2")
-);
+macro_rules! from {
+    () => {
+        concat!("from symbol s cross join ", seen_through!("s", "?2"))
+    };
+}
+macro_rules! from_trigram {
+    () => {
+        concat!(
+            "from symbol_fts join symbol s on s.id = symbol_fts.rowid cross join ",
+            seen_through!("s", "?2")
+        )
+    };
+}
 
-fn rows(c: &Connection, sql: &str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<Row>> {
+fn rows(c: &Connection, sql: &'static str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<Row>> {
     c.prepare(sql)?.query_map(p, row)?.collect()
 }
 
@@ -204,7 +226,13 @@ fn like_escape(s: &str) -> String {
 fn exact(c: &Connection, name: &str, v: i64) -> rusqlite::Result<Vec<Row>> {
     rows(
         c,
-        &format!("select {COLS} {FROM} where s.name = ?1 and f.blob = s.blob limit ?3"),
+        concat!(
+            "select ",
+            cols!(),
+            " ",
+            from!(),
+            " where s.name = ?1 limit ?3"
+        ),
         params![name, v, FETCH],
     )
 }
@@ -212,8 +240,12 @@ fn exact(c: &Connection, name: &str, v: i64) -> rusqlite::Result<Vec<Row>> {
 fn prefix(c: &Connection, name: &str, v: i64) -> rusqlite::Result<Vec<Row>> {
     rows(
         c,
-        &format!(
-            "select {COLS} {FROM} where s.name like ?1 escape '\\' and f.blob = s.blob order by length(s.name) limit ?3"
+        concat!(
+            "select ",
+            cols!(),
+            " ",
+            from!(),
+            " where s.name like ?1 escape '\\' order by length(s.name) limit ?3"
         ),
         params![format!("{}%", like_escape(name)), v, FETCH],
     )
@@ -223,16 +255,24 @@ fn contains(c: &Connection, name: &str, v: i64) -> rusqlite::Result<Vec<Row>> {
     if name.chars().count() >= 3 {
         rows(
             c,
-            &format!(
-                "select {COLS} {FROM_TRIGRAM} where symbol_fts match ?1 and f.blob = s.blob limit ?3"
+            concat!(
+                "select ",
+                cols!(),
+                " ",
+                from_trigram!(),
+                " where symbol_fts match ?1 limit ?3"
             ),
             params![quoted(name), v, FETCH],
         )
     } else {
         rows(
             c,
-            &format!(
-                "select {COLS} {FROM} where s.name like ?1 escape '\\' and f.blob = s.blob limit ?3"
+            concat!(
+                "select ",
+                cols!(),
+                " ",
+                from!(),
+                " where s.name like ?1 escape '\\' limit ?3"
             ),
             params![format!("%{}%", like_escape(name)), v, FETCH],
         )
@@ -267,10 +307,10 @@ fn by_regex(c: &Connection, re: &regex::Regex, v: i64) -> rusqlite::Result<Vec<R
 /// The innermost other definition of the same file whose span holds R's and is longer.
 fn container(c: &Connection, r: &Row) -> rusqlite::Result<Option<String>> {
     let mut q = c.prepare(
-        "select name from symbol where path = ?1 and blob = ?2 and start <= ?3 and end >= ?4 and id != ?5
-           and end - start > ?4 - ?3 order by end - start limit 1",
+        "select name from symbol where parse = ?1 and start <= ?2 and end >= ?3 and id != ?4
+           and end - start > ?3 - ?2 order by end - start limit 1",
     )?;
-    let mut it = q.query(params![r.path, r.blob, r.start, r.end, r.id])?;
+    let mut it = q.query(params![r.parse, r.start, r.end, r.id])?;
     Ok(match it.next()? {
         Some(x) => Some(x.get(0)?),
         None => None,
@@ -358,9 +398,14 @@ pub async fn find(store: &CodeStore, view: View, f: &Find) -> Result<Found, Symb
                     doc1: r.doc1,
                     container,
                     class: r.class,
+                    blob: r.blob,
                 });
             }
-            Ok(Found { matched, hits })
+            Ok(Found {
+                matched,
+                hits,
+                epoch: crate::snapshot::read_epoch(c)?,
+            })
         })
         .await?;
     Ok(found)
@@ -369,18 +414,14 @@ pub async fn find(store: &CodeStore, view: View, f: &Find) -> Result<Found, Symb
 /// `(name, kind, start, end, line_start, line_end, sig, doc1)` of one symbol of an outline.
 type OutlineRow = (String, String, i64, i64, u32, u32, String, Option<String>);
 
-/// The definitions of the pair `(path, blob)`, in file order, each with the number of definitions around it.
-pub(crate) fn entries(
-    c: &Connection,
-    path: &str,
-    blob: &str,
-) -> rusqlite::Result<Vec<OutlineEntry>> {
+/// The definitions of the parse key PARSE, in file order, each with the number of definitions around it.
+pub(crate) fn entries(c: &Connection, parse: &str) -> rusqlite::Result<Vec<OutlineEntry>> {
     let mut q = c.prepare(
         "select name, kind, start, end, line_start, line_end, sig, doc1 from symbol
-         where path = ?1 and blob = ?2 order by start, end desc, id",
+         where parse = ?1 order by start, end desc, id",
     )?;
     let all: Vec<OutlineRow> = q
-        .query_map(params![path, blob], |r| {
+        .query_map([parse], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -425,12 +466,17 @@ fn nest(all: Vec<OutlineRow>) -> Vec<OutlineEntry> {
 /// PATH's definitions as TEXT has them (an editor's unsaved buffer, a file the index does not hold), as [`outline`]
 /// gives an indexed file's: the same parse, in file order, each with the number of definitions around it, and the
 /// language it was parsed as.  None for a language with no definitions to find (plain text).
-pub fn outline_text(path: &str, text: &str) -> Option<(crate::Lang, Vec<OutlineEntry>)> {
+pub fn outline_text(
+    set: &crate::chunk::ParserSet,
+    path: &str,
+    text: &str,
+) -> Option<(crate::Lang, Vec<OutlineEntry>)> {
     let (lang, _) = crate::files::classify(path, text.as_bytes());
     if lang == crate::Lang::Text {
         return None;
     }
-    let (_, mut symbols) = crate::chunk::chunk_file(path, lang, false, text, crate::chunk::BUDGET);
+    let (_, mut symbols) =
+        crate::chunk::chunk_file(set, path, lang, false, text, crate::chunk::BUDGET);
     // the index's order: by start, the longer first, else as found
     symbols.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let all = symbols
@@ -452,31 +498,35 @@ pub fn outline_text(path: &str, text: &str) -> Option<(crate::Lang, Vec<OutlineE
     Some((lang, nest(all)))
 }
 
-/// PATH's definitions in VIEW, in file order, each with the number of definitions around it.
+/// PATH's definitions in VIEW, in file order, each with the number of definitions around it. A file listed unparsed
+/// (a dot path, a secret name, a big or marked-generated file) is not indexed here.
 pub async fn outline(store: &CodeStore, view: View, path: &str) -> Result<Outline, SymbolsError> {
     let path = path.to_string();
     let v = view.tree();
     let out = store
         .handle()
         .read(move |c| {
-            let file: Option<(String, String)> = {
+            let file: Option<(String, String, String)> = {
                 let mut q = c.prepare(
-                    "select f.lang, f.blob from file f where f.path = ?1 and f.blob is not null
+                    "select f.lang, f.blob, f.parse from file f
+                     where f.path = ?1 and f.parse is not null and f.parsed = 1
                        and f.tree = (select max(o.tree) from file o where o.tree in (0, ?2) and o.path = ?1)",
                 )?;
                 let mut it = q.query(params![path, v])?;
                 match it.next()? {
-                    Some(r) => Some((r.get(0)?, r.get(1)?)),
+                    Some(r) => Some((r.get(0)?, r.get(1)?, r.get(2)?)),
                     None => None,
                 }
             };
-            let Some((lang, blob)) = file else {
+            let Some((lang, blob, parse)) = file else {
                 return Ok(None);
             };
             Ok(Some(Outline {
-                entries: entries(c, &path, &blob)?,
+                entries: entries(c, &parse)?,
                 path: path.clone(),
                 lang,
+                epoch: crate::snapshot::read_epoch(c)?,
+                blob,
             }))
         })
         .await?;

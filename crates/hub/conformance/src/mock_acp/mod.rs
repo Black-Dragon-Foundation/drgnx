@@ -1,4 +1,4 @@
-//! `ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh [--script FILE] [--log FILE] [--llm URL]`: a scripted ACP agent
+//! `ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL]`: a scripted ACP agent
 //! (JSON-RPC 2.0, one object per line on stdin/stdout) that stands in for the outside agents' CLIs.  Std only.
 //! The wire is `agent-client-protocol-schema =1.19.0`'s (camelCase fields, `session/*` methods).  A client that asks for
 //! `protocolVersion: 2` gets it from the Claude and Codex personalities (`v2.rs`: the turn ends at `state_update idle`,
@@ -31,9 +31,12 @@
 //! | `commit MSG` | `git add -A && git commit -m MSG` in the cwd |
 //! | `sleep-loop` | asks permission (execute) to run `sleep 30; pgrep -f ratatoskr-mock-sleep-loop`, runs it when allowed |
 //! | `silent N` | N seconds with no output (a `session/cancel` ends the turn, `cancelled`) |
+//! | `linger FILE` | like `hold`, but a `session/cancel` is answered (`cancelled`) only once FILE exists: a late answer placed by the scenario |
+//! | `hold FILE` | no output until FILE exists (the scenario's handshake: it writes the file when it has seen what it waits for; a `session/cancel` ends the turn, `cancelled`) |
 //! | `crash [TEXT]` | exits 3, "mock crashed[: TEXT]" on stderr (a provider at its limit: `crash 429 rate limit`) |
 //! | `say TEXT` | says TEXT and a line break (a reviewer's `VERDICT: pass` is its last line) |
 //! | `mode MODE` (Kimi Code) | a `current_mode_update` to MODE, as Kimi Code sends for a switch |
+//! | `agy:WORD ARGS` (Antigravity CLI) | one update kind each, with every field ACP v1 has: thinking, plan, a tool call with raw input and output, usage with cost, title, commands, mode, options, an update kind of the future, an own extension, an elicitation request; the list is in `agy.rs`. `--no-resume`: loads a session (replaying its history) and does not resume it |
 //! | `error CODE TEXT` | the turn ends with the JSON-RPC error CODE, TEXT (a provider at its limit: `error 429 rate limit`) |
 //! | anything else | "You said: ..." in two chunks |
 //!
@@ -69,6 +72,7 @@
 //! fork's `_meta.jetbrains.air.fork.messageId` cuts the history: Claude after that message, Codex after its turn.
 //! The terminal capability is never used (commands run in the agent's own process).
 
+mod agy;
 mod claude;
 mod codex;
 mod dsh;
@@ -76,6 +80,7 @@ mod gemini;
 mod kimi;
 mod panel;
 mod replay;
+mod style;
 mod v2;
 
 use serde_json::{Value, json};
@@ -83,9 +88,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use stofn::proc::{Command, Io};
+use stund::Instant;
 
 /// Whether Claude Code's conversation SID is where it reads it for the session's `cwd`: `$CLAUDE_CONFIG_DIR` (else
 /// `$HOME/.claude`) `/projects/<cwd, every character that is not an ASCII letter or digit as `-`>/<SID>.jsonl`.
@@ -96,7 +102,7 @@ fn claude_conversation_exists(sid: &str, params: &Value) -> bool {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")));
+        .or_else(|| std::env::var_os(stig::HOME_VAR).map(|h| PathBuf::from(h).join(".claude")));
     let Some(dir) = dir else { return false };
     let mut folder = String::new();
     for c in cwd.chars() {
@@ -119,6 +125,7 @@ enum Kind {
     Gemini,
     Kimi,
     Dsh,
+    Agy,
 }
 
 /// How a permission request carries its tool call: whole; without its `kind`, after a pending `tool_call` of its
@@ -151,6 +158,8 @@ struct Agent {
     sessions: HashMap<String, Session>,
     next_session: u64,
     next_out_id: u64,
+    /// What the next compaction preview answers, when a turn set it (`panel:preview`).
+    next_preview: Option<serde_json::Value>,
     log: Option<File>,
     llm: Option<String>,
     script: Vec<String>,
@@ -161,6 +170,8 @@ struct Agent {
     state: Option<PathBuf>,
     /// The client asked for ACP v2 and this personality speaks it (Claude, Codex): see `v2.rs`.
     v2: bool,
+    /// Antigravity CLI's session options as the client set them (`id` → value; unset: [`agy`]'s start values).
+    agy: HashMap<String, String>,
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -181,8 +192,9 @@ pub fn run(args: &[String]) -> ! {
         Some("gemini") => Kind::Gemini,
         Some("kimi") => Kind::Kimi,
         Some("dsh") => Kind::Dsh,
+        Some("agy") => Kind::Agy,
         _ => crate::die(
-            "usage: ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]",
+            "usage: ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]",
         ),
     };
     // DeepSeek Harness refuses an overlay that is not a patch list at boot, before it speaks ACP
@@ -193,7 +205,7 @@ pub fn run(args: &[String]) -> ! {
     }
     let script = flag(args, "--script")
         .map(|p| {
-            std::fs::read_to_string(&p)
+            eitri::fs::read_to_string(&p)
                 .unwrap_or_else(|e| crate::die(&format!("cannot read the script {p}: {e}")))
                 .lines()
                 .map(str::trim)
@@ -203,14 +215,11 @@ pub fn run(args: &[String]) -> ! {
         })
         .unwrap_or_default();
     let log = flag(args, "--log").map(|p| {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&p)
+        crate::append_to(&p)
             .unwrap_or_else(|e| crate::die(&format!("cannot open the log {p}: {e}")))
     });
     let (tx, rx) = channel();
-    std::thread::spawn(move || {
+    crate::go(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if let Ok(v) = serde_json::from_str::<Value>(&line)
@@ -229,6 +238,7 @@ pub fn run(args: &[String]) -> ! {
         sessions: HashMap::new(),
         next_session: 1,
         next_out_id: 1000,
+        next_preview: None,
         log,
         llm: flag(args, "--llm"),
         script,
@@ -236,15 +246,20 @@ pub fn run(args: &[String]) -> ! {
         fail: None,
         state: flag(args, "--state").map(PathBuf::from),
         v2: false,
+        agy: HashMap::new(),
     };
     a.serve();
     std::process::exit(0)
 }
 
 fn send(v: &Value) {
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(format!("{v}\n").as_bytes());
-    let _ = out.flush();
+    let mut out = annall::raw_out();
+    // a client that is gone ends the agent at its next read
+    annall::done(
+        out.write_all(format!("{v}\n").as_bytes())
+            .and_then(|()| out.flush()),
+        "a message to the client",
+    );
 }
 
 fn rpc_error(id: &Value, code: i64, message: &str) {
@@ -311,7 +326,10 @@ fn text_of(prompt: &Value) -> String {
 impl Agent {
     fn log(&mut self, key: &str, v: Value) {
         if let Some(f) = &mut self.log {
-            let _ = f.write_all(format!("{}\n", json!({ key: v })).as_bytes());
+            annall::done(
+                f.write_all(format!("{}\n", json!({ key: v })).as_bytes()),
+                "a log line",
+            );
         }
     }
 
@@ -390,6 +408,7 @@ impl Agent {
             Kind::Gemini => gemini::session_caps(),
             Kind::Kimi => kimi::session_caps(),
             Kind::Dsh => dsh::session_caps(),
+            Kind::Agy => agy::session_caps(&self.argv),
         }
     }
 
@@ -410,18 +429,20 @@ impl Agent {
         let body = json!({"cwd": s.cwd, "turns": s.turns, "history": s.history, "bg": bg});
         // the state folder is made with the first session kept in it
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            annall::done(std::fs::create_dir_all(dir), "make the state folder");
         }
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, body.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        if let Ok(path) = std::path::absolute(&path) {
+            annall::done(
+                eitri::replace_file(&path, body.to_string().as_bytes()),
+                "a session's state",
+            );
         }
     }
 
     /// Session SID as its state file kept it (with `--state`), with the tools PARAMS give it now.
     fn load(&self, sid: &str, params: &Value) -> Option<Session> {
         let v: Value =
-            serde_json::from_str(&std::fs::read_to_string(self.state_file(sid)?).ok()?).ok()?;
+            serde_json::from_str(&eitri::fs::read_to_string(self.state_file(sid)?).ok()?).ok()?;
         let history = v["history"]
             .as_array()?
             .iter()
@@ -475,7 +496,43 @@ impl Agent {
         sid
     }
 
+    /// The standing instruction the session got, in whatever way its CLI takes one: the ACP `systemPrompt`, the Claude
+    /// adapter's `_meta.systemPrompt`, its subagents' flag, Kimi's `AGENTS.md`, DeepSeek Harness's persona suffix,
+    /// Antigravity's rule file.  Null when it got none.
+    fn style_seen(&self, params: &Value) -> Value {
+        let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
+        let blocks = params
+            .pointer("/systemPrompt/content")
+            .and_then(Value::as_array)
+            .map(|b| {
+                b.iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        let seen = json!({
+            "systemPrompt": blocks,
+            "mode": params.pointer("/systemPrompt/mode"),
+            "meta": text(params.pointer("/_meta/systemPrompt/append")),
+            "subagents": text(params.pointer(
+                "/_meta/claudeCode/options/extraArgs/append-subagent-system-prompt")),
+            "file": style::file_text(&self.kind, &self.argv),
+        });
+        if seen
+            .as_object()
+            .is_some_and(|o| o.values().all(Value::is_null))
+        {
+            Value::Null
+        } else {
+            seen
+        }
+    }
+
     fn personality_log(&mut self, params: &Value) {
+        let seen = self.style_seen(params);
+        if !seen.is_null() {
+            self.log("style", seen);
+        }
         match self.kind {
             Kind::Claude => self.log("claude_options", claude::options(params)),
             Kind::Codex => {
@@ -493,6 +550,10 @@ impl Agent {
             Kind::Dsh => {
                 let n = dsh::note(&self.argv);
                 self.log("dsh", n);
+            }
+            Kind::Agy => {
+                let n = agy::note(&self.argv);
+                self.log("agy", n);
             }
         }
     }
@@ -521,16 +582,12 @@ impl Agent {
             // `--exit-on-init FILE`: exits at every initialize, one `{"attempt":N}` line in FILE per start
             "initialize" if self.argv.iter().any(|a| a == "--exit-on-init") => {
                 if let Some(path) = flag(&self.argv, "--exit-on-init") {
-                    let n = std::fs::read_to_string(&path).map_or(0, |t| t.lines().count()) + 1;
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&path)
-                    {
-                        let _ = writeln!(f, "{{\"attempt\":{n}}}");
+                    let n = eitri::fs::read_to_string(&path).map_or(0, |t| t.lines().count()) + 1;
+                    if let Ok(mut f) = crate::append_to(&path) {
+                        annall::done(writeln!(f, "{{\"attempt\":{n}}}"), "an attempt line");
                     }
                 }
-                eprintln!("mock: exiting at initialize");
+                annall::err_line("mock: exiting at initialize");
                 std::process::exit(3)
             }
             // `--v2-init-error`: the ask for v2 is refused with an error, a v1 ask is answered
@@ -545,7 +602,7 @@ impl Agent {
                 if params["protocolVersion"] == json!(2)
                     && self.argv.iter().any(|a| a == "--v2-init-exit") =>
             {
-                eprintln!("mock: exiting at the v2 initialize");
+                annall::err_line("mock: exiting at the v2 initialize");
                 std::process::exit(3)
             }
             "initialize"
@@ -559,10 +616,18 @@ impl Agent {
             "initialize" => {
                 let mut answer = json!({"protocolVersion": 1, "authMethods": [],
                     "agentInfo": {"name": format!("ratatoskr-mock-{}", self.kind_name()), "version": "0.1.0"},
-                    "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Gemini | Kind::Kimi),
+                    "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Gemini | Kind::Kimi | Kind::Agy),
                         "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
                         "mcpCapabilities": {"http": false, "sse": false},
                         "sessionCapabilities": self.session_caps()}});
+                if self.kind == Kind::Agy {
+                    agy::tune_init(&mut answer);
+                }
+                // `--system-prompt`: the adapter advertises `sessionCapabilities.systemPrompt` (ACP's standing text)
+                if self.argv.iter().any(|a| a == "--system-prompt") {
+                    answer["agentCapabilities"]["sessionCapabilities"]["systemPrompt"] =
+                        json!({"mode": {"override": {}}});
+                }
                 if let Some(meta) = panel::caps_meta(&self.argv) {
                     answer["agentCapabilities"]["_meta"] = meta;
                 }
@@ -595,6 +660,24 @@ impl Agent {
                 }
                 reply(self.with_modes(json!({"sessionId": sid})));
             }
+            // Antigravity CLI: the session as its state file kept it, its history replayed as updates before the answer
+            "session/load" if self.kind == Kind::Agy => {
+                let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
+                self.log(
+                    "session/load",
+                    json!({"sessionId": sid, "mcpServers": params["mcpServers"]}),
+                );
+                let kept = self.load(&sid, &params).unwrap_or_else(|| {
+                    let s = self.open(&params);
+                    self.sessions.remove(&s).unwrap()
+                });
+                let history = kept.history.clone();
+                self.sessions.insert(sid.clone(), kept);
+                for u in agy::replay(&history) {
+                    self.update(&sid, u);
+                }
+                reply(self.with_modes(json!({})));
+            }
             "session/load" if matches!(self.kind, Kind::Gemini | Kind::Kimi) => {
                 let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
                 self.log(
@@ -616,7 +699,11 @@ impl Agent {
                     .collect();
                 reply(json!({"sessions": list}));
             }
-            "session/resume" if self.kind != Kind::Gemini => {
+            "session/resume"
+                if self.kind != Kind::Gemini
+                    && !(self.kind == Kind::Agy
+                        && self.argv.iter().any(|a| a == "--no-resume")) =>
+            {
                 let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
                 self.log(
                     "session/resume",
@@ -666,12 +753,22 @@ impl Agent {
             }
             "session/prompt" => self.prompt(&id, &params),
             "session/set_config_option"
-                if self.v2 || self.argv.iter().any(|a| a == "--config-options") =>
+                if self.v2
+                    || self.kind == Kind::Agy
+                    || self.argv.iter().any(|a| a == "--config-options") =>
             {
                 self.log(
                     "config_option",
                     json!({"configId": params["configId"], "value": params["value"]}),
                 );
+                if self.kind == Kind::Agy {
+                    let (id, value) = (
+                        params["configId"].as_str().unwrap_or_default(),
+                        params["value"].as_str().unwrap_or_default(),
+                    );
+                    agy::set_option(self, id, value);
+                    return reply(json!({"configOptions": agy::config_options(self)}));
+                }
                 reply(json!({"configOptions": []}));
             }
             "session/set_model" => {
@@ -689,12 +786,17 @@ impl Agent {
                 if refused.is_some_and(|r| r == mode)
                     || (self.kind == Kind::Codex && !codex::known_mode(mode))
                     || (self.kind == Kind::Kimi && !kimi::known_mode(mode))
+                    || (self.kind == Kind::Agy && !agy::known_mode(mode))
                 {
                     rpc_error(&id, -32602, &format!("mode {mode:?} refused"));
                 } else {
                     if self.kind == Kind::Kimi {
                         let sid = params["sessionId"].as_str().unwrap_or_default();
                         self.update(sid, kimi::mode_update(mode));
+                    }
+                    if self.kind == Kind::Agy {
+                        let sid = params["sessionId"].as_str().unwrap_or_default();
+                        self.update(sid, agy::mode_update(mode));
                     }
                     reply(json!({}));
                 }
@@ -710,6 +812,7 @@ impl Agent {
             Kind::Gemini => "gemini",
             Kind::Kimi => "kimi",
             Kind::Dsh => "dsh",
+            Kind::Agy => "agy",
         }
     }
 
@@ -731,12 +834,11 @@ impl Agent {
             .pointer("/_meta/jetbrains/air/fork/messageId")
             .and_then(Value::as_str);
         let mut history = src.history.clone();
-        let (level, turns) = if self.kind == Kind::Claude {
-            ("message", 0)
+        let level = if self.kind == Kind::Claude {
+            "message"
         } else {
-            ("turn", 0)
+            "turn"
         };
-        let _ = turns;
         if let Some(at) = at {
             match history.iter().position(|(_, m)| m == at) {
                 Some(p) if level == "message" => history.truncate(p + 1),
@@ -779,6 +881,11 @@ impl Agent {
         match self.kind {
             Kind::Codex => result["modes"] = codex::modes(),
             Kind::Kimi => result["modes"] = kimi::modes(&self.argv),
+            Kind::Agy => {
+                result["modes"] = agy::modes();
+                result["models"] = agy::models(&agy::model(self));
+                result["configOptions"] = agy::config_options(self);
+            }
             _ => {}
         }
         result
@@ -850,7 +957,9 @@ impl Agent {
         let extras = match self.kind {
             Kind::Claude => claude::after_turn(&sid, turn, text.len()),
             Kind::Codex => codex::after_turn(&sid, turn, text.len()),
-            Kind::Gemini | Kind::Kimi | Kind::Dsh => gemini::after_turn(&sid, turn, text.len()),
+            Kind::Gemini | Kind::Kimi | Kind::Dsh | Kind::Agy => {
+                gemini::after_turn(&sid, turn, text.len())
+            }
         };
         for (method, p) in extras {
             send(&json!({"jsonrpc": "2.0", "method": method, "params": p}));
@@ -875,8 +984,8 @@ impl Agent {
         match head {
             "tool:read" => {
                 let path = cwd.join(rest);
-                let body =
-                    std::fs::read_to_string(&path).unwrap_or_else(|e| format!("cannot read: {e}"));
+                let body = eitri::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| format!("cannot read: {e}"));
                 self.tool(
                     sid,
                     turn,
@@ -911,10 +1020,7 @@ impl Agent {
             }
             "tool:edit" => {
                 let path = cwd.join(rest);
-                let r = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
+                let r = crate::append_to(&path.to_string_lossy())
                     .and_then(|mut f| f.write_all(b"edited by ratatoskr-mock\n"));
                 let out = match r {
                     Ok(()) => "edited".to_string(),
@@ -954,7 +1060,6 @@ impl Agent {
                     Some(prefix) => Command::new(prefix)
                         .arg(rest)
                         .current_dir(&cwd)
-                        .stdin(Stdio::null())
                         .output()
                         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                         .unwrap_or_else(|e| format!("cannot run: {e}")),
@@ -967,6 +1072,10 @@ impl Agent {
                 );
             }
             _ if head.starts_with("panel:") => panel::word(self, sid, turn, &head[6..], rest),
+            // Antigravity CLI's words: one update kind each
+            _ if head.starts_with("agy:") && self.kind == Kind::Agy => {
+                return agy::word(self, sid, turn, &head[4..], rest);
+            }
             // Kimi Code switches its mode mid-turn, as its `mode` config option does (`session.ts:1138-1156`)
             "mode" if self.kind == Kind::Kimi => self.update(sid, kimi::mode_update(rest)),
             // an edit as Claude streams it: the path, then the input field by field, then the completion
@@ -1057,7 +1166,7 @@ impl Agent {
                 let old = self
                     .response(rid)
                     .and_then(|r| r["result"]["content"].as_str().map(String::from))
-                    .or_else(|| std::fs::read_to_string(cwd.join(&path)).ok())
+                    .or_else(|| eitri::fs::read_to_string(cwd.join(&path)).ok())
                     .unwrap_or_default();
                 let new = format!("{old}edited by ratatoskr-mock\n");
                 let tid = self.tool_id(turn);
@@ -1218,10 +1327,7 @@ impl Agent {
                         .arg("-c")
                         .arg(cmd)
                         .current_dir(&cwd)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
+                        .spawn(Io::Null, Io::Null, Io::Null)
                         .ok();
                     let mut cancelled = false;
                     while let Some(c) = child.as_mut() {
@@ -1229,8 +1335,8 @@ impl Agent {
                             break;
                         }
                         if self.sleep(sid, Duration::from_millis(100)) {
-                            let _ = c.kill();
-                            let _ = c.wait();
+                            annall::done(c.kill(), "end the sleep loop");
+                            annall::done(c.wait(), "reap the sleep loop");
                             cancelled = true;
                             break;
                         }
@@ -1285,16 +1391,33 @@ impl Agent {
                 let n: f64 = rest.parse().unwrap_or(1.0);
                 return self.sleep(sid, Duration::from_secs_f64(n));
             }
+            "hold" => {
+                // a handshake with the scenario, not a time: the turn goes on once the file is there
+                while !std::path::Path::new(rest).exists() {
+                    if self.sleep(sid, Duration::from_millis(50)) {
+                        return true;
+                    }
+                }
+            }
+            // like `hold`, but a `session/cancel` does not end it: the turn ends `cancelled` only once the file is
+            // there, so the scenario places the late answer after what it does meanwhile
+            "linger" => {
+                let mut cancelled = false;
+                while !std::path::Path::new(rest).exists() {
+                    cancelled |= self.sleep(sid, Duration::from_millis(50));
+                }
+                return cancelled;
+            }
             "say" => self.say(sid, turn, &format!("{rest}\n")),
             "error" => {
                 let (code, message) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                 self.fail = Some((code.parse().unwrap_or(-32000), message.trim().to_owned()));
             }
             "crash" => {
-                eprintln!(
+                annall::err_line(&format!(
                     "mock crashed{}{rest}",
                     if rest.is_empty() { "" } else { ": " }
-                );
+                ));
                 std::process::exit(3);
             }
             _ if head.starts_with("call:") => {
@@ -1350,7 +1473,7 @@ impl Agent {
             Kind::Claude => claude::tool_shape(what, arg),
             Kind::Codex => codex::tool_shape(what, arg),
             Kind::Gemini => gemini::tool_shape(what, arg),
-            Kind::Kimi | Kind::Dsh => None,
+            Kind::Kimi | Kind::Dsh | Kind::Agy => None,
         };
         let Some(Value::Object(mut fields)) = shape else {
             self.say(sid, turn, &format!("no provider tool {what}\n"));
@@ -1385,6 +1508,7 @@ impl Agent {
             Kind::Gemini => gemini::edit_shape(path),
             Kind::Kimi => own(kimi::tool("write", path)),
             Kind::Dsh => own(dsh::tool(&self.argv, "write", path)),
+            Kind::Agy => agy::edit_shape(path),
         }
     }
 
@@ -1563,45 +1687,34 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
             cmd.env(n, v);
         }
     }
-    let Ok(mut child) = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
+    let Ok(mut child) = cmd.spawn(Io::Pipe, Io::Pipe, Io::Null) else {
         return "cannot start the MCP server".into();
     };
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = channel();
-    std::thread::spawn(move || {
+    crate::go(move || {
         for l in std::io::BufReader::new(stdout)
             .lines()
             .map_while(Result::ok)
         {
             if let Ok(v) = serde_json::from_str::<Value>(&l) {
-                let _ = tx.send(v);
+                annall::done(tx.send(v), "a line of the MCP server");
             }
         }
     });
     let args: Value = serde_json::from_str(args).unwrap_or(json!({}));
-    let _ = stdin.write_all(format!("{}\n", json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ratatoskr-mock", "version": "0.1.0"}}})).as_bytes());
-    let _ = stdin.write_all(
-        format!(
-            "{}\n",
-            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        )
-        .as_bytes(),
-    );
-    let _ = stdin.write_all(
-        format!(
-            "{}\n",
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": tool, "arguments": args}})
-        )
-        .as_bytes(),
-    );
+    // a server that did not read its requests answers nothing, which the wait below reports
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ratatoskr-mock", "version": "0.1.0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}}),
+    ];
+    for r in requests {
+        annall::done(stdin.write_all(format!("{r}\n").as_bytes()), "a request");
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut out = "no answer".to_string();
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -1623,8 +1736,9 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
         }
     }
     drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
+    // the server may have ended with its stdin
+    annall::done(child.kill(), "end the MCP server");
+    annall::done(child.wait(), "reap the MCP server");
     out
 }
 
@@ -1633,7 +1747,6 @@ fn sh(cwd: &PathBuf, cmd: &str) -> String {
         .arg("-c")
         .arg(cmd)
         .current_dir(cwd)
-        .stdin(Stdio::null())
         .output()
     {
         Ok(o) => format!(
@@ -1671,7 +1784,10 @@ fn llm_call(url: &str, prompt: &str) -> u16 {
     let Ok(mut s) = std::net::TcpStream::connect(hostport) else {
         return 0;
     };
-    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    annall::done(
+        s.set_read_timeout(Some(Duration::from_secs(10))),
+        "set a read timeout",
+    );
     let req = format!(
         "POST {path} HTTP/1.1\r\nHost: {hostport}\r\nContent-Type: application/json\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -1680,7 +1796,8 @@ fn llm_call(url: &str, prompt: &str) -> u16 {
         return 0;
     }
     let mut resp = String::new();
-    let _ = s.read_to_string(&mut resp);
+    // the status line is all that is read: a body cut short is no concern
+    annall::done(s.read_to_string(&mut resp), "an LLM answer");
     resp.split_whitespace()
         .nth(1)
         .and_then(|c| c.parse().ok())

@@ -197,6 +197,8 @@ pub struct FileDiff {
     pub path: String,
     pub added: Vec<(usize, String)>,
     pub removed: Vec<String>,
+    /// The file is deleted (a `deleted file mode` header).
+    pub deleted: bool,
 }
 
 /// TEXT, a `git diff -U0 --no-color --no-renames`, by file.
@@ -206,7 +208,11 @@ pub fn parse_diff(text: &str) -> Vec<FileDiff> {
     // between a `diff --git` line and its first hunk: the header (`---`/`+++` there are names, not lines)
     let mut header = false;
     for l in text.lines() {
-        if let Some(rest) = l.strip_prefix("diff --git ") {
+        if l.starts_with("deleted file mode") {
+            if let Some(f) = out.last_mut() {
+                f.deleted = true;
+            }
+        } else if let Some(rest) = l.strip_prefix("diff --git ") {
             let path = rest.rsplit_once(" b/").map(|(_, p)| p).unwrap_or(rest);
             out.push(FileDiff {
                 path: path.to_string(),
