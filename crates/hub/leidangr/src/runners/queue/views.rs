@@ -547,9 +547,12 @@ impl Queue {
     }
 
     /// The job store's place on the change bus ([`Queue::jobs_cursor`]).
-    pub(super) fn jobs_cursor_in(&self, _st: &mut Core) -> straumr::Cursor {
-        // stub: the real place comes with the code
-        straumr::Cursor::start(straumr::StoreId::from(jb::STORE))
+    pub(super) fn jobs_cursor_in(&self, st: &mut Core) -> straumr::Cursor {
+        straumr::Cursor {
+            store: straumr::StoreId::from(jb::STORE),
+            instance_id: st.store.instance_id(),
+            version: st.store.version(),
+        }
     }
 
     /// `jobs/status`'s machine block: each machine's memory, reservations, pressure, island and disk.
