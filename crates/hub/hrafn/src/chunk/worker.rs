@@ -724,12 +724,15 @@ pub enum DeadWhy {
     Launcher(String),
     /// [`MAX_FAILURES`] runs failed with no answer between; the last one.
     CrashLoop { last: Failure },
+    /// The supervisor ([`saman::supervise`]) put the worker down: it crashed again after its restarts in the window,
+    /// answers between them or not. The text is the supervisor's.
+    Down(String),
 }
 
 impl std::fmt::Display for DeadWhy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DeadWhy::Launcher(e) => write!(f, "{e}"),
+            DeadWhy::Launcher(e) | DeadWhy::Down(e) => write!(f, "{e}"),
             DeadWhy::CrashLoop { last } => {
                 write!(
                     f,
@@ -770,6 +773,8 @@ enum Event {
     Answered,
     /// Ends the process, for good.
     Stop(StopWhy),
+    /// A process is about to be started (the supervisor's child starts).
+    Launching,
 }
 
 /// What a transition tells its caller.
@@ -788,6 +793,9 @@ pub struct Worker {
     init: Init,
     launch: Arc<dyn Launch>,
     state: WorkerState,
+    /// The process under the supervisor (transient). Written by [`Worker::transition`] alone, in the same step that moves
+    /// `state`: the strikes in a row stay the worker's own, and the supervisor adds the restarts inside its window.
+    sup: saman::supervise::Supervised,
     next_id: u64,
     pub request_deadline: Duration,
     pub start_deadline: Duration,
@@ -799,6 +807,10 @@ impl Worker {
             spec,
             init,
             launch,
+            sup: saman::supervise::Supervised::new(
+                "hrafn-parse",
+                saman::supervise::Policy::Transient,
+            ),
             state: WorkerState::Idle {
                 strikes: 0,
                 why: IdleWhy::NotStarted,
@@ -835,7 +847,7 @@ impl Worker {
 
     /// The worker's place under the supervisor (`saman::supervise`).
     pub fn child_state(&self) -> saman::supervise::ChildState {
-        saman::supervise::ChildState::Starting
+        self.sup.state()
     }
 
     /// Why the worker was stopped, once it was.
@@ -861,6 +873,24 @@ impl Worker {
     ///
     /// Plain: nothing here waits, reads or writes a pipe.
     fn transition(&mut self, ev: Event) -> Step {
+        let ended = matches!(
+            self.state,
+            WorkerState::Dead { .. } | WorkerState::Stopped { .. }
+        );
+        // the supervisor's child: a start begins a run; a failed run is a crash, counted; the end on purpose is not
+        match &ev {
+            Event::Launching => {
+                if !ended {
+                    self.sup.started();
+                }
+                return Step::Moved;
+            }
+            Event::Stop(_) | Event::Refused(_) => self.sup.stop(),
+            Event::Failed(_) if !ended => {
+                self.sup.ended(false);
+            }
+            _ => {}
+        }
         let was = std::mem::replace(
             &mut self.state,
             WorkerState::Idle {
@@ -902,6 +932,17 @@ impl Worker {
             }
             // an event the state cannot take (a `Ready` while live, an answer while idle) changes nothing
             (other, _) => (other, Step::Moved),
+        };
+        // a worker the supervisor put down (a crash past its restarts in the window) is dead for its set, whatever its
+        // strikes in a row say: the pack reads as text
+        let (next, step) = match self.sup.refusal() {
+            Some(why) if matches!(next, WorkerState::Idle { .. }) => (
+                WorkerState::Dead {
+                    why: DeadWhy::Down(why.clone()),
+                },
+                Step::Error(WorkerError::Dead(why)),
+            ),
+            _ => (next, step),
         };
         self.state = next;
         step
@@ -958,6 +999,7 @@ impl Worker {
         if self.running() {
             return Ok(());
         }
+        self.transition(Event::Launching);
         let started = match self.launch.start(&self.spec) {
             Ok(s) => s,
             // a launcher that cannot start (the reduced tier, no sandbox) is final: nothing here runs unconfined
