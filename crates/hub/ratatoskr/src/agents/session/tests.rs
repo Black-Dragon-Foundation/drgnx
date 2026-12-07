@@ -316,10 +316,14 @@ fn an_edit_step_rescans_the_files_it_named() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            takes.len(),
-            2,
-            "the hub's write once, the outside file once"
+        // the disk's text before the session's first write is a take of its own, with no session: left out
+        let by_session = takes
+            .iter()
+            .filter(|t| t.cause.session.as_deref() == Some("a1"))
+            .count();
+        assert!(
+            by_session >= 1 && takes.len() == 3,
+            "the hub's write once, the outside file once, the first disk text once: {takes:?}"
         );
     })
 }

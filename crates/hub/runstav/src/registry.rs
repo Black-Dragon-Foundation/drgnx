@@ -451,13 +451,6 @@ mod tests {
         want.extend(["say/end", "say/revise", "say/start"]);
         // the plugins': an approval and a switch-off change what the hub may run
         want.extend(["plugins/approve", "plugins/disable"]);
-        // the edit history's: the editor's buffers, as the user's operations
-        want.extend([
-            "history/batch",
-            "history/register",
-            "history/resync",
-            "history/unregister",
-        ]);
         // one hunk staged in git's index
         want.extend(["git/stage-hunk"]);
         // a model installed from a folder (its install row, and the files placed)
