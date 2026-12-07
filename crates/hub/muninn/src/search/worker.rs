@@ -617,7 +617,7 @@ pub struct WorkerEmbedder {
     /// The worker's process under the supervisor (transient: an idle exit is no crash). Each crash is one restart; the
     /// retry of a request once stays as it is. Its state is written by [`WorkerEmbedder::spawned`] and
     /// [`WorkerEmbedder::ended`] only.
-    sup: Mutex<saman::supervise::Supervised>,
+    sup: Arc<Mutex<saman::supervise::Supervised>>,
 }
 
 impl WorkerEmbedder {
@@ -627,10 +627,10 @@ impl WorkerEmbedder {
             live: tokio::sync::Mutex::new(None),
             facts: Arc::new(Mutex::new(WorkerFacts::default())),
             next: AtomicU64::new(1),
-            sup: Mutex::new(saman::supervise::Supervised::new(
+            sup: Arc::new(Mutex::new(saman::supervise::Supervised::new(
                 "embed-worker",
                 saman::supervise::Policy::Transient,
-            )),
+            ))),
         }
     }
 
@@ -639,18 +639,9 @@ impl WorkerEmbedder {
         saman::lock(&self.sup).started();
     }
 
-    /// The supervisor is told how the worker of PENDING ended, once: on purpose when it said it is leaving, or when it
-    /// still lives and is replaced or closed; else a crash.
+    /// The supervisor is told how the worker of PENDING ended: [`tell_end`].
     fn ended(&self, pending: &Mutex<Pending>) {
-        let normal = {
-            let mut p = saman::lock(pending);
-            if p.told {
-                return;
-            }
-            p.told = true;
-            p.left || !p.dead
-        };
-        saman::lock(&self.sup).ended(normal);
+        tell_end(&self.sup, pending);
     }
 
     pub fn model(&self) -> &str {
@@ -715,7 +706,7 @@ impl WorkerEmbedder {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("piped");
         let pending = Arc::new(Mutex::new(Pending::default()));
-        let (theirs, facts) = (pending.clone(), self.facts.clone());
+        let (theirs, facts, sup) = (pending.clone(), self.facts.clone(), self.sup.clone());
         // A thread, not a task: it waits on the child's pipe, outside the hub's clock, and ends with the child.
         annall::done(
             saman::spawn_thread("ratatoskr:worker", move || {
@@ -726,14 +717,23 @@ impl WorkerEmbedder {
                     };
                     answer(&theirs, &facts, v);
                 }
+                // its pipe is closed: it is going or gone. Its status says how: 0 is its own end (the idle time), anything
+                // else (a signal, a code) a crash. The supervisor is told before any waiting request hears of it.
+                let status = child.wait();
+                let clean = status.as_ref().is_ok_and(|s| s.success());
+                annall::done(status, "worker");
                 {
                     let mut p = saman::lock(&theirs);
                     p.dead = true;
+                    p.left |= clean;
+                }
+                tell_end(&sup, &theirs);
+                {
+                    let mut p = saman::lock(&theirs);
                     for (_, w) in p.waiting.drain() {
                         annall::done(w.send(Reply::Crashed), "w send");
                     }
                 }
-                annall::done(child.wait(), "worker");
             }),
             "thread",
         );
@@ -855,6 +855,20 @@ impl WorkerEmbedder {
         }
         *live = None;
     }
+}
+
+/// The supervisor is told how the worker of PENDING ended, once: on purpose when it said it is leaving or left with
+/// status 0 (its idle time), or when it still lives and is replaced or closed; else a crash.
+fn tell_end(sup: &Mutex<saman::supervise::Supervised>, pending: &Mutex<Pending>) {
+    let normal = {
+        let mut p = saman::lock(pending);
+        if p.told {
+            return;
+        }
+        p.told = true;
+        p.left || !p.dead
+    };
+    saman::lock(sup).ended(normal);
 }
 
 fn answer(pending: &Mutex<Pending>, facts: &Mutex<WorkerFacts>, v: Value) {
