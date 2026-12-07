@@ -1219,6 +1219,68 @@ mod tests {
         assert_eq!(t[".cargo/config.toml"], "blob:c-branch");
     }
 
+    /// A use of the artifact KEY, built by a job that keeps KEEP (none: no fetch) and uses INNER.
+    fn built(
+        key: char,
+        keep: Option<forseti::FetchKeep>,
+        inner: Vec<forseti::ArtifactUse>,
+    ) -> forseti::ArtifactUse {
+        let mut spec = super::queue::blank_spec("deps");
+        spec.derived.fetch = keep;
+        spec.artifacts = inner;
+        forseti::ArtifactUse {
+            name: format!("a-{key}"),
+            kind: "command".into(),
+            use_: "ro".into(),
+            at: None,
+            key: forseti::ArtifactKey(key.to_string().repeat(64)),
+            route: None,
+            build: Some(Box::new(spec)),
+        }
+    }
+
+    // [D] pure (a temp blob store): the inputs of every fetch artifact among a job's uses are kept, one under another
+    // artifact too, and a use that is no fetch keeps nothing; a fetch finds its own inputs, any other all of them
+    #[test]
+    fn the_inputs_of_every_fetch_among_the_uses_are_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let listing = project();
+        let (fetch, other) = ('b'.to_string().repeat(64), 'a'.to_string().repeat(64));
+        let uses = [
+            built('a', None, vec![built('b', Some(keep()), vec![])]),
+            built('c', None, vec![]),
+        ];
+        for base in [None, Some(project())] {
+            let mut fz = frozen(Visibility::Private, 0);
+            fz.blobs = t.path().join("blobs");
+            let config = |p: &str| -> villa::Result<ManifestEntry> { Ok(file(p, 9)) };
+            let b = base.as_deref().map(|listing| Base {
+                listing,
+                config: &config,
+            });
+            fz.keep_fetches(&uses, &listing, b).unwrap();
+            let keys: Vec<&str> = fz.fetched.iter().map(|f| f.key.as_str()).collect();
+            assert_eq!(keys, [fetch.as_str()], "only the fetch is kept");
+            let kept = fz.for_fetch(&fetch);
+            let paths: Vec<String> = applied(&listing, &kept.manifest).into_keys().collect();
+            assert_eq!(
+                paths,
+                [
+                    ".cargo/config.toml",
+                    "Cargo.lock",
+                    "Cargo.toml",
+                    "src/lib.rs"
+                ],
+                "a fetch is given the files it names, never the whole tree"
+            );
+            assert!(kept.extras.is_empty());
+            assert!(
+                fz.for_fetch(&other).manifest == fz.manifest,
+                "a build that is no fetch is given every input"
+            );
+        }
+    }
+
     // [D] pure (temp repos, real git): public needs both the project's word and the origin's refs
     #[test]
     fn public_needs_visibility_and_reachability() {
