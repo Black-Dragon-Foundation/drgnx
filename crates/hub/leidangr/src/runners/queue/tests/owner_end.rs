@@ -493,7 +493,8 @@ impl Run {
     }
 
     fn stop(&mut self, id: &str) {
-        if self.q.job(id).is_none() {
+        // a job that is not here, or has ended, is refused by the queue and not stopped again
+        if self.q.job(id).is_none_or(|j| j.phase.ended().is_some()) {
             return;
         }
         let phase = self.q.stop(id, "t", self.now);
