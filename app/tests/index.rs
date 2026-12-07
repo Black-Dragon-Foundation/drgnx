@@ -157,7 +157,10 @@ async fn the_project_id_comes_from_the_hub() {
     loop {
         let r = stub.next().await;
         methods.push(r["method"].as_str().unwrap_or_default().to_owned());
-        if r["method"] == "bus/subscribe" {
+        // the settings follow subscribes first; the index's store is the one named `hrafn-state/<id>`
+        if r["method"] == "bus/subscribe"
+            && r["params"]["cursors"][0]["store"] != "settings"
+        {
             assert_eq!(r["params"]["cursors"][0]["store"], "hrafn-state/main7");
             break;
         }

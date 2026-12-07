@@ -73,6 +73,48 @@ async fn queued_calls_go_in_order_after_hello_keys_only_when_proven() {
     assert_eq!(order, ["one", "two", "three"]);
 }
 
+async fn with_no_hub_the_link_wakes_on_a_capped_timer_and_then_on_nothing() {
+    // the idle editor on a machine whose hub is stopped: every wake is a redial's timer, the delays double to the cap of
+    // 30 s, and when 600 s were waited the link gives up and waits on no timer at all (virtual time, no real wait)
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::open_at(dir.path().join("hub.sock"), opts(), &saman::Handle::current().unwrap());
+    let mut waits = Vec::new();
+    let mut seen: Option<State> = None;
+    loop {
+        until(&hub, "a new backoff or the end", |s| {
+            matches!(s, State::Backoff { .. } | State::GaveUp { .. }) && Some(s) != seen.as_ref()
+        })
+        .await;
+        let now = hub.state();
+        match &now {
+            State::Backoff { retry_at, .. } => {
+                waits.push(*retry_at - stund::Instant::now());
+                skuld::wait_until_async("the backoff timer", 30, || async {
+                    (clock.sleepers() >= 1).then_some(())
+                })
+                .await;
+                clock.advance(*retry_at - stund::Instant::now());
+            }
+            State::GaveUp { why } => {
+                assert_eq!(*why, DialFailure::NoSocket);
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+        seen = Some(now);
+    }
+    let secs: Vec<u64> = waits.iter().map(Duration::as_secs).collect();
+    assert_eq!(&secs[..6], [1, 2, 4, 8, 16, 30], "{secs:?}");
+    assert!(secs.iter().all(|s| *s <= 30), "no wait over the cap: {secs:?}");
+    assert!(secs.len() <= 25, "{} wakes for 600 s of waiting", secs.len());
+    skuld::wait_until_async("no timer once the link gave up", 30, || async {
+        (clock.sleepers() == 0).then_some(())
+    })
+    .await;
+}
+
 async fn a_wrong_hub_proof_gets_no_keys() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();

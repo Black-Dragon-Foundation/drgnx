@@ -94,7 +94,10 @@ pub fn install_entries(env: &Env, layout: &Layout) -> villa::Result<Vec<PathBuf>
     if put(&entry, desktop_entry(&bin).as_bytes())? {
         written.push(entry);
     }
-    let sizes = layout.current().join("share").join("icons").join("hicolor");
+    // eitri follows no link: the icons are read from the folder `current` names
+    let version = std::fs::canonicalize(layout.current())
+        .map_err(|e| villa::Error::io(format!("{}: {e}", layout.current().display())))?;
+    let sizes = version.join("share").join("icons").join("hicolor");
     let mut names: Vec<_> = std::fs::read_dir(&sizes)
         .map(|d| d.flatten().map(|e| e.file_name()).collect())
         .unwrap_or_default();
