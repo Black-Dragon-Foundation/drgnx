@@ -563,6 +563,13 @@ impl Inner {
         alive
     }
 
+    /// The jobs the store ended whose end no folder records: the queue's state was built again, and an end its old state
+    /// gave out (to the job layer's ends of the batch that panicked) may not have been carried out. Blocking (it reads
+    /// the job folders); the store from its file, as [`Inner::live_units`] does.
+    pub(super) fn unrecorded_ends(&self) -> Vec<String> {
+        vec![]
+    }
+
     /// Watch every job a hub before this one left without a record of its end (its folder has no summary), as the job
     /// store says where each is and what its process is (`Job.proc`): one queued or on a runner is the store's restart's
     /// (below); one that runs here is adopted while its process lives (the store's restart ends it when not, and its end

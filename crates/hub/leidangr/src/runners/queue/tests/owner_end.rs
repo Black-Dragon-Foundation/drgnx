@@ -139,8 +139,9 @@ fn a_panic_rebuilds_the_queue_and_no_running_job_ends() {
     );
 }
 
-// the stop of the owner answers every ask that waits behind it with `Cancelled`, and a submit that waited for its tick
-// in the same batch too (never "it waits"); an ask after the owner ended gets `Cancelled` at once. Green with the stop (B5a).
+// the stop of the owner answers every ask that waits behind it with `Cancelled`; a submit that entered the store before
+// the stop is answered "it waits" (the store holds it, so the reply agrees); an ask after the owner ended gets
+// `Cancelled` at once.
 #[test]
 fn cancel_answers_waiting_asks() {
     let rt = saman::Executor::new(2).unwrap();
@@ -190,12 +191,20 @@ fn cancel_answers_waiting_asks() {
         }
         kinds
     });
+    // the submit had entered the store before the stop: its answer says so (it waits), so the asker and the store agree;
+    // never `Cancelled` for a job the store holds
     assert_eq!(
         kinds,
-        vec!["cancelled"; 4],
-        "each waiting ask is cancelled, the submit included"
+        vec!["answered", "cancelled", "cancelled", "cancelled"],
+        "each waiting ask is cancelled; the submit, which the store holds, is answered"
     );
     q.shutdown();
+    assert!(
+        q.read_jobs()
+            .iter()
+            .any(|j| j.id == "x1" && j.phase.ended().is_none()),
+        "the store holds the job the submit entered"
+    );
     let late = rt.block_on(q.ask_owner(|_, _| ()));
     assert_eq!(
         late.map_err(|e| e.kind()),
@@ -237,6 +246,12 @@ fn no_owner_thread_leaks() {
             }),
             "the owner waits for a message"
         );
+        // the owner holds a handle for each batch: only when it let go is the test's the last, and its drop joins
+        assert!(
+            reached("the test holds the only handle", || Arc::strong_count(q)
+                == 1),
+            "the owner let go of its handle"
+        );
     }
     drop(restored);
     assert_eq!(owner_threads(), 1, "the restored queue's thread was joined");
@@ -265,6 +280,11 @@ fn a_release_from_an_old_core_is_ignored() {
     let restored = rt.block_on(q.restore_owned(Kept::default(), alive));
     assert!(restored.is_ok(), "the restart story ran: {restored:?}");
     drop(old);
+    // the drop's message (if it sent one) is behind this barrier
+    assert!(
+        rt.block_on(q.ask_owner(|_, _| ())).is_ok(),
+        "the owner is up"
+    );
     assert!(
         runs_here(&q, "xbusy"),
         "the old state's release ended nothing: {:?}",
@@ -274,8 +294,212 @@ fn a_release_from_an_old_core_is_ignored() {
     let fresh = q.slot("xbusy");
     drop(fresh);
     assert!(
+        rt.block_on(q.ask_owner(|_, _| ())).is_ok(),
+        "the owner is up"
+    );
+    assert!(
         !runs_here(&q, "xbusy"),
         "a release of the new state ends the job"
+    );
+}
+
+/// The rebuild and its restart story, as the job layer runs them: the owner says it rebuilt, then the restore (the jobs
+/// ALIVE still run here) lets it go on.
+fn rebuilt_and_restored(
+    rt: &saman::Executor,
+    q: &Arc<Queue>,
+    out: &mut Option<mpsc::UnboundedReceiver<Out>>,
+    alive: &[&str],
+) {
+    assert!(reached("the owner says it rebuilt", || rebuilt_told(out)));
+    let alive: std::collections::HashSet<String> = alive.iter().map(|s| s.to_string()).collect();
+    let restored = rt.block_on(q.restore_owned(Kept::default(), alive));
+    assert!(restored.is_ok(), "the restart story ran: {restored:?}");
+}
+
+// an end the store gave outside a tick (a release, a stop) waits in the state's outbox for the next tick: a rebuild keeps
+// it, so the job layer still hears it
+#[test]
+fn a_rebuild_keeps_the_ends_that_wait_for_the_next_tick() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, mut out) = busy_queue(&rt, dir.path());
+    q.core(|st| st.outbox.push(Outcome::Lost { id: "gone".into() }));
+    assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+    rebuilt_and_restored(&rt, &q, &mut out, &["xbusy"]);
+    let t = q.tick(200);
+    assert!(
+        t.outcomes.contains(&Outcome::Lost { id: "gone".into() }),
+        "the end that waited is given at the next tick: {:?}",
+        t.outcomes
+    );
+}
+
+// a slot is a launch in flight until its process runs or it is dropped; the restart story after a rebuild waits for the
+// launches in flight, so the process a launch is starting is found alive
+#[test]
+fn a_launch_in_flight_is_counted_and_awaited() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = owned(&rt, dir.path(), false);
+    let slot = match rt.block_on(q.submit_owned(here_job("x1", Priority::P3, 64))) {
+        Ok(Ok(Some(slot))) => slot,
+        _ => panic!("the job takes the machine's one slot"),
+    };
+    assert_eq!(q.launching(), 1, "the slot is a launch in flight");
+    let mut settled = Box::pin(q.launches_settled());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        settled.as_mut().poll(&mut cx).is_pending(),
+        "a launch is in flight: the wait goes on"
+    );
+    slot.to_process();
+    assert_eq!(q.launching(), 0, "the process runs: the launch is over");
+    rt.block_on(settled);
+    // a slot dropped (the launch failed) ends its launch too
+    let failed = q.slot("zz");
+    assert_eq!(q.launching(), 1);
+    drop(failed);
+    assert_eq!(q.launching(), 0);
+}
+
+// a job that was given its slot and never launched when the panic hit: its unit does not live, so the restart story ends
+// it and the room is free again; its old slot's drop changes nothing
+#[test]
+fn a_job_not_yet_launched_when_the_panic_hits_ends_with_the_restart() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, mut out) = owned(&rt, dir.path(), false);
+    let slot = match rt.block_on(q.submit_owned(here_job("x1", Priority::P3, 64))) {
+        Ok(Ok(Some(slot))) => slot,
+        _ => panic!("the job takes the machine's one slot"),
+    };
+    assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+    rebuilt_and_restored(&rt, &q, &mut out, &[]);
+    assert!(
+        q.job_on_owner("x1")
+            .is_some_and(|j| j.phase.ended().is_some()),
+        "no process: the job ended with the restart: {:?}",
+        q.job_on_owner("x1").map(|j| j.phase)
+    );
+    assert_eq!(q.local_slots_on_owner(), (1, 1), "its room is free");
+    drop(slot);
+    assert!(
+        rt.block_on(q.ask_owner(|_, _| ())).is_ok(),
+        "the owner is up"
+    );
+    assert_eq!(
+        q.local_slots_on_owner(),
+        (1, 1),
+        "the old slot's drop changes nothing"
+    );
+}
+
+// what the hub's start gave the queue and no store holds (the disk register's sources, the telemetry watchers) and the
+// runners' upgrade drains carry over a rebuild
+#[test]
+fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
+    struct NoItems;
+    impl crate::runners::disk::DiskSource for NoItems {
+        fn name(&self) -> &'static str {
+            "streams"
+        }
+        fn items(&self, _: u64) -> villa::Result<Vec<forseti::disk::DiskItem>> {
+            Ok(vec![])
+        }
+        fn live(&self, _: &str) -> bool {
+            false
+        }
+        fn remove(&self, _: &str) -> villa::Result<u64> {
+            Ok(0)
+        }
+    }
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, mut out) = busy_queue(&rt, dir.path());
+    add(&q, "r1", 600);
+    q.add_disk_source(Arc::new(NoItems));
+    let _drain = q.upgrade_drain_on_owner("r1");
+    q.core(|st| st.telemetry.watch("r1", Box::new(|_| true)));
+    let seen = |q: &Queue| {
+        q.core(|st| {
+            (
+                st.disk.source_count(),
+                st.telemetry.counts().0,
+                st.runners["r1"].upgrade.is_some(),
+            )
+        })
+    };
+    assert_eq!(seen(&q), (1, 1, true), "set before the panic");
+    assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+    rebuilt_and_restored(&rt, &q, &mut out, &["xbusy"]);
+    assert_eq!(seen(&q), (1, 1, true), "kept by the rebuild");
+}
+
+// the rebuild's own panic is caught: the owner stays up with its old state
+#[test]
+fn a_panic_in_the_rebuild_keeps_the_owner_up() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = busy_queue(&rt, dir.path());
+    q.rebuild_panics_once();
+    let generation = q.generation();
+    assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+    let barrier = rt.block_on(q.ask_owner(|_, _| ()));
+    assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
+    assert_eq!(q.generation(), generation, "no new state was made");
+    assert!(runs_here(&q, "xbusy"), "the old state stays");
+}
+
+// a rebuild drops the routes of jobs that hold no attempt: the table is one for every state, and a row of a job the
+// restart story does not know would answer a runner's old log frames
+#[test]
+fn a_rebuild_drops_the_routes_of_jobs_without_an_attempt() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, mut out) = busy_queue(&rt, dir.path());
+    q.core(|st| {
+        st.routes
+            .add_row("r1", "ghost", 1, sleipnir::proto::Nonce([0; 16]))
+    });
+    assert_eq!(q.core(|st| st.routes.len()), 1);
+    assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+    rebuilt_and_restored(&rt, &q, &mut out, &["xbusy"]);
+    assert_eq!(
+        q.core(|st| st.routes.len()),
+        0,
+        "no attempt holds the ghost's row"
+    );
+}
+
+// a panic again and again does not loop: the fourth rebuild in a minute (on the hub's clock) stops the owner, and the
+// count starts again with the next minute
+#[test]
+fn rebuilds_are_limited_to_three_in_a_minute() {
+    let clock = stund::Manual::default();
+    let _on = clock.on_this_thread();
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, mut out) = busy_queue(&rt, dir.path());
+    let first = q.generation();
+    let mut rebuild = |n: u64| {
+        assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+        rebuilt_and_restored(&rt, &q, &mut out, &["xbusy"]);
+        assert_eq!(q.generation(), first + n, "rebuild {n}");
+    };
+    for n in 1..=3 {
+        rebuild(n);
+    }
+    clock.advance(Duration::from_secs(61));
+    for n in 4..=6 {
+        rebuild(n);
+    }
+    assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+    let late = rt.block_on(q.ask_owner(|_, _| ()));
+    assert_eq!(
+        late.map_err(|e| e.kind()),
+        Err(villa::Kind::Cancelled),
+        "the fourth rebuild in the minute stopped the owner"
     );
 }
 
@@ -432,17 +656,20 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-struct Run {
+struct Run<'a> {
     q: Arc<Queue>,
     _dir: tempfile::TempDir,
     _rx: mpsc::UnboundedReceiver<LinkEvent>,
     now: u64,
     submitted: BTreeSet<String>,
     ends: BTreeMap<String, String>,
+    /// The hub's clock: a minute passes between two panics, so the limit on rebuilds is not this property's concern.
+    clock: &'a stund::Manual,
+    panics: u32,
 }
 
-impl Run {
-    fn new() -> Run {
+impl<'a> Run<'a> {
+    fn new(clock: &'a stund::Manual) -> Run<'a> {
         let dir = tempfile::tempdir().unwrap();
         let (q, rx) = test_queue(dir.path(), None, false);
         Run {
@@ -452,6 +679,8 @@ impl Run {
             now: 100,
             submitted: BTreeSet::new(),
             ends: BTreeMap::new(),
+            clock,
+            panics: 0,
         }
     }
 
@@ -467,8 +696,8 @@ impl Run {
         self.q.core(|st| st.store.jobs())
     }
 
-    /// A tick, and the job layer's acknowledgement of each start (the launch carried out).
-    fn tick(&mut self) {
+    /// A tick, and the job layer's acknowledgement of each start (the launch carried out); what it ended.
+    fn tick(&mut self) -> Vec<Outcome> {
         let before = self.q.core(|st| st.store.reads().live_all);
         let t = self.q.tick(self.now);
         let after = self.q.core(|st| st.store.reads().live_all);
@@ -482,6 +711,7 @@ impl Run {
             self.q
                 .core(move |st| Queue::started_ack(st, &id, &jb::Site::Local));
         }
+        t.outcomes
     }
 
     /// The job here ends with its process's exit.
@@ -520,7 +750,9 @@ impl Run {
                         .submit_on_owner(here_job(id, Priority::P3, 64), self.now);
                 }
             }
-            Op::Tick => self.tick(),
+            Op::Tick => {
+                self.tick();
+            }
             Op::Step(i) => self.exit(IDS[*i]),
             Op::Stop(i) => self.stop(IDS[*i]),
             Op::Clock(dt) => self.now += dt,
@@ -541,20 +773,33 @@ impl Run {
             Op::Panic => {
                 let here = self.here();
                 let generation = self.q.generation();
-                assert!(
-                    self.q.hand(|q, st| q.rebuild(st)),
-                    "the job store opens again"
-                );
-                assert_eq!(self.q.generation(), generation + 1, "a new generation");
+                self.panics += 1;
+                let lost = format!("lost{}", self.panics);
+                self.clock.advance(Duration::from_secs(61));
+                // a panic inside a message, on a half changed state: a view open, an end given outside a tick
+                let end = lost.clone();
+                let asked = saman::block_on_current(self.q.ask_owner(move |_, st| {
+                    st.store.begin_view();
+                    st.outbox.push(Outcome::Lost { id: end });
+                    panic!("a panic inside a message, on a half changed state");
+                }));
+                assert!(asked.is_err(), "the asker of the panic gets an error");
+                // the owner builds the state again before it takes the next message
                 self.q.restore_kept_on_owner(Kept::default());
                 self.q
                     .restart_on_owner(here.iter().cloned().collect(), self.now);
+                assert_eq!(self.q.generation(), generation + 1, "a new generation");
                 for id in &here {
                     assert!(
                         runs_here(&self.q, id),
                         "a rebuild ended {id}, whose unit lives"
                     );
                 }
+                let outcomes = self.tick();
+                assert!(
+                    outcomes.contains(&Outcome::Lost { id: lost }),
+                    "the end given before the panic reaches the job layer: {outcomes:?}"
+                );
             }
         }
     }
@@ -612,7 +857,9 @@ proptest! {
     // [D] property (a temp runtime.db per case): the rules hold after every step
     #[test]
     fn core_holds_the_four_rules(ops in proptest::collection::vec(op(), 1..30)) {
-        let mut run = Run::new();
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let mut run = Run::new(&clock);
         for op in &ops {
             run.step(op);
             run.check();

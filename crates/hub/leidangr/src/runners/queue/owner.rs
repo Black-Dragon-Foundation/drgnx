@@ -401,6 +401,10 @@ impl Queue {
     /// before it are of an older generation: their release is ignored. The keyed logs' redactors go, as at a hub
     /// restart. False when the store does not open: the old state stays.
     pub(super) fn rebuild(&self, st: &mut Core) -> bool {
+        #[cfg(test)]
+        if self.fail_rebuild.swap(false, Ordering::SeqCst) {
+            panic!("a test panic in the rebuild");
+        }
         let mut store = match jb::Store::open(&self.store_file) {
             Ok(s) => s,
             Err(e) => {
@@ -464,6 +468,20 @@ impl Queue {
         if thread.join().is_err() {
             tracing::error!("runners: the queue's owner thread ended in a panic");
         }
+    }
+
+    /// A message that panics on the owner thread: the tests of the rebuild (and of the job layer's restart story after
+    /// it) start one with it. The asker gets an error.
+    #[cfg(test)]
+    pub(crate) async fn owner_panics(&self) -> villa::Result<()> {
+        self.ask_owner(|_, _| panic!("a test panic in a message of the owner thread"))
+            .await
+    }
+
+    /// The next rebuild panics (the tests of the rebuild's own failure).
+    #[cfg(test)]
+    pub(super) fn rebuild_panics_once(&self) {
+        self.fail_rebuild.store(true, Ordering::SeqCst);
     }
 
     /// Which state the slots belong to now: it grows with each rebuild.

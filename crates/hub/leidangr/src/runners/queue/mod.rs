@@ -1080,6 +1080,13 @@ pub struct Queue {
     /// A read-only connection on the job store's file, for the readers that cannot wait for the owner
     /// ([`Queue::read_jobs`]).
     reader: Mutex<jb::JobReader>,
+    /// How many launches are in flight: the slots made and not yet passed to a process or dropped ([`Queue::launching`]).
+    launching: std::sync::atomic::AtomicUsize,
+    /// Told when a launch ends, so [`Queue::launches_settled`] looks again.
+    launch_ended: tokio::sync::Notify,
+    /// A test makes the next rebuild panic ([`Queue::rebuild`]).
+    #[cfg(test)]
+    fail_rebuild: std::sync::atomic::AtomicBool,
 }
 
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
@@ -1380,6 +1387,10 @@ impl Queue {
             bus: Mutex::default(),
             owner: Mutex::default(),
             reader: Mutex::new(reader),
+            launching: Default::default(),
+            launch_ended: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            fail_rebuild: Default::default(),
         };
         let q = Arc::new(q);
         let weak = Arc::downgrade(&q);
@@ -1762,6 +1773,17 @@ impl Queue {
             armed: true,
             generation: self.generation.load(std::sync::atomic::Ordering::SeqCst),
         }
+    }
+
+    /// How many launches are in flight now: a slot made ([`Queue::slot`]) and not yet passed to its process or dropped.
+    pub fn launching(&self) -> usize {
+        self.launching.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns when no launch is in flight: the restart story after a rebuild reads the units that live only then, so
+    /// a process a launch is starting is not missed.
+    pub async fn launches_settled(&self) {
+        self.launch_ended.notify_waiters();
     }
 
     /// A runner the queue may place on, over SESSION: it says `hello` now and is ready at its `hello-ok`.

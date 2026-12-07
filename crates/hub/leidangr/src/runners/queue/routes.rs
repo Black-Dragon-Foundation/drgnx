@@ -45,6 +45,25 @@ impl Routes {
         }
     }
 
+    /// How many rows the table holds.
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        saman::lock(&self.by).len()
+    }
+
+    /// A row for JOB's attempt N on RUNNER, as a stale one a test leaves.
+    #[cfg(test)]
+    pub(super) fn add_row(&self, runner: &str, job: &str, n: u32, nonce: Nonce) {
+        saman::lock(&self.by).insert(
+            (runner.to_string(), job.to_string(), n),
+            Entry {
+                nonce,
+                late: false,
+                keyed: false,
+            },
+        );
+    }
+
     /// The route of R's frames from RUNNER: none when the hub never gave RUNNER that attempt with that nonce.
     pub(super) fn find(&self, runner: &str, r: &JobRef) -> Option<Entry> {
         let by = saman::lock(&self.by);

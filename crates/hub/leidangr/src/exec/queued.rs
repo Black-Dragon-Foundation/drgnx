@@ -548,6 +548,19 @@ impl Inner {
                     tracing::error!("runners: the queue is not restored after its rebuild: {e}")
                 }
             }
+            // the ends the store settled before the panic and that no folder records: carried out now
+            let me2 = me.clone();
+            match crate::clock::blocking(move || me2.unrecorded_ends()).await {
+                Ok(ids) => {
+                    for id in ids {
+                        let me = me.clone();
+                        crate::clock::spawn("exec:end-recorded", async move {
+                            me.finish(&id).await;
+                        });
+                    }
+                }
+                Err(e) => tracing::error!("runners: the ends after the rebuild are not read: {e}"),
+            }
         });
     }
 

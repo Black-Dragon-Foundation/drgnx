@@ -44,6 +44,11 @@ impl Relay {
         self.next
     }
 
+    /// How many streams are watched and how many ranges wait for an answer.
+    pub fn counts(&self) -> (usize, usize) {
+        (self.watches.len(), self.waiting.len())
+    }
+
     /// The viewer under ID is done; the runner it watched, to tell it.
     pub fn unwatch(&mut self, id: u64) -> Option<String> {
         self.watches.remove(&id).map(|w| w.runner)
