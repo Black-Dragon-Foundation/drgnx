@@ -2,7 +2,7 @@
 
 `skra` is the record of every edit: the event format, the framing, the append-only segment log, the editor's
 per-document journal, checkpoints and the open path. It depends on no SQLite and no hub crate, so the UI side may use
-it. (The streams service itself, `spor`, comes later and builds on it.)
+it. (The streams service itself, `spor`, builds on it; its merge engine is the last section.)
 
 ## Format
 
@@ -61,3 +61,34 @@ for a huge document that was saved, the saved file itself (`File`, with its modi
 of checkpoints belongs to the stream store; the open path asks it through `IndexSource`. `open_document` reads the
 checkpoint and replays at most 127 events after it. A `File` checkpoint whose file changed since the save opens as
 `Kind::Conflict`: the git bridge ingests the change.
+
+## The merge engine (`spor::egwalker`)
+
+Two writers can edit one text at the same time, from different versions of it. The engine moves the ops of one version
+to the positions they have in another. It is our own implementation of the Eg-walker (Gentle and Kleppmann, "Collaborative
+Text Editing with Eg-walker", EuroSys 2025); no code of another engine is in it.
+
+- **The graph** (`Graph`) holds, for each event, its id, its parents, and the op as a position and a length. It holds no
+  text: the text of an insert, and the text a delete removed, are in the `skra` log. A version is a `Frontier` (the last
+  local version, `Lv`, of each event of its frontier). An event of n chars covers n consecutive `Lv`s; a delete of n chars
+  deletes n times at its position.
+- **`transform(from, to)`** returns the ops of `to` that `from` lacks, at the positions they have in the text of `from`.
+  A history with no concurrency is returned as it is, with no state. Otherwise the merge starts at the most recent
+  version that splits the events of both versions (not the common ancestor: that one is not always such a version), with
+  the text there as one run. It applies the events both versions share, then those of `from` only, and gives no output;
+  then it applies those of `to` only, and returns each op. To apply an event the merge moves its prepare version to the
+  event's parents: it retreats the events the version has and the parents lack (newest first), and advances the other way
+  (oldest first), over all ancestors.
+- **Placement.** Chars typed at one place at the same time are ordered by the paper's YjsMod rule: two concurrent words at
+  one place never interleave. The tie-break is the 16-byte writer key, then the event's seq; never a local version or an
+  interned index, which differ on each replica.
+- **The state** is a sum tree of runs of chars, with a prepare flag and an effect flag on each, and an index from a char's
+  id to its run through dense order keys. It is a local value of one call: nothing is kept between merges except the
+  graph, so nothing can be stale.
+- **`locate(ids, at)`** says where chars are at a version: `At(pos)`, `Deleted(pos)` (where the char would stand) or
+  `Absent`. Undo reads the log for the text and this for the positions.
+- **Limits.** More than 2^32 - 2 char ops in one graph, a char deleted by 65,536 events at once, and a position beyond the
+  text where the merge knows the text, are `villa` errors, not wraps or panics.
+
+The trace tests replay the concurrent traces `friendsforever` and `clownschool` of `github.com/josephg/editing-traces`
+(CC BY 4.0, attribution in `crates/hub/spor/tests/traces/SOURCE.md`).

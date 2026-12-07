@@ -7722,6 +7722,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "spor"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "proptest",
+ "serde_json",
+ "sha2 0.11.1",
+ "skra",
+ "stund",
+ "vefr",
+ "villa",
+]
+
+[[package]]
 name = "spurn"
 version = "0.1.0"
 dependencies = [

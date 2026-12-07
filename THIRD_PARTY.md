@@ -75,6 +75,15 @@ Crates locked for the cursor theme (`Cargo.lock`; fetched from crates.io, vendor
 - Files: `crates/core/vefr/src/sum_tree/mod.rs` and `crates/core/vefr/src/sum_tree/cursor.rs` (the sum tree under vefr's
   rope: the subset vefr uses, with no `TreeMap`, no tests and no tracing attributes; the rest is as upstream)
 
+## https://github.com/josephg/editing-traces concurrent/friendsforever.json.gz and concurrent/clownschool.json.gz
+
+- URL: https://github.com/josephg/editing-traces (the `concurrent` folder, master)
+- Author: Joseph Gentle
+- Licence: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), as the repository's README states for each of
+  these two sets; the files are unchanged data
+- Files: `crates/hub/spor/tests/traces/friendsforever.json.gz` and `crates/hub/spor/tests/traces/clownschool.json.gz`
+  (test data for the merge engine of `spor`, with `SOURCE.md` beside them as the attribution; not built into any binary)
+
 Crates locked for SVG on macOS (the shell's feature `svg`; `Cargo.lock`;
 fetched from crates.io, vendored unmodified in the release's vendor tarball; each under a licence `deny.toml` accepts,
 which `cargo deny` checks): `resvg` 0.45.1 and `usvg` 0.45.1, with `arrayref` 0.3.9, `arrayvec`
