@@ -238,7 +238,13 @@ fn no_owner_thread_leaks() {
     assert_eq!(owner_threads(), 0, "none before");
     let (restored, _out) = owned(&rt, a.path(), false);
     let (never, _rx) = rt.block_on(async { test_queue_unrestored(b.path(), None, false) });
-    assert_eq!(owner_threads(), 2, "one for each queue");
+    // a new thread carries its name from its first moment on, not from the spawn's return: the count is awaited
+    assert!(
+        reached("both owner threads carry their name", || owner_threads()
+            == 2),
+        "one thread for each queue: {}",
+        owner_threads()
+    );
     for q in [&restored, &never] {
         assert!(
             reached("the owner is idle", || {
@@ -327,12 +333,26 @@ fn a_rebuild_keeps_the_ends_that_wait_for_the_next_tick() {
     q.core(|st| st.outbox.push(Outcome::Lost { id: "gone".into() }));
     assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
     rebuilt_and_restored(&rt, &q, &mut out, &["xbusy"]);
-    let t = q.tick(200);
+    // the restore's own tick gives it to the job layer, through the owner's output
+    let mut given = vec![];
     assert!(
-        t.outcomes.contains(&Outcome::Lost { id: "gone".into() }),
-        "the end that waited is given at the next tick: {:?}",
-        t.outcomes
+        reached("the end is given to the job layer", || {
+            given.extend(outcomes_given(&mut out));
+            given.contains(&Outcome::Lost { id: "gone".into() })
+        }),
+        "the end that waited is given at the next tick: {given:?}"
     );
+}
+
+/// The outcomes the owner gave the job layer since the last call.
+fn outcomes_given(out: &mut Option<mpsc::UnboundedReceiver<Out>>) -> Vec<Outcome> {
+    let mut all = vec![];
+    if let Some(rx) = out.as_mut() {
+        while let Ok(o) = rx.try_recv() {
+            all.extend(o.fx.outcomes);
+        }
+    }
+    all
 }
 
 // a slot is a launch in flight until its process runs or it is dropped; the restart story after a rebuild waits for the
@@ -683,6 +703,8 @@ struct Run {
     submitted: BTreeSet<String>,
     ends: BTreeMap<String, String>,
     panics: u32,
+    /// What the owner gives the job layer.
+    out: Option<mpsc::UnboundedReceiver<Out>>,
 }
 
 impl Run {
@@ -691,8 +713,10 @@ impl Run {
         let (q, rx) = test_queue(dir.path(), None, false);
         // the limit on rebuilds is not this property's concern
         q.rebuilds_up_to(1000);
+        let out = q.take_out();
         Run {
             q,
+            out,
             _dir: dir,
             _rx: rx,
             now: 100,
@@ -818,7 +842,9 @@ impl Run {
                         "a rebuild ended {id}, whose unit lives"
                     );
                 }
-                let outcomes = self.tick();
+                // the restore's tick gives the end that waited in the outbox to the job layer, through the output
+                let mut outcomes = outcomes_given(&mut self.out);
+                outcomes.extend(self.tick());
                 assert!(
                     outcomes.contains(&Outcome::Lost { id: lost }),
                     "the end given before the panic reaches the job layer: {outcomes:?}"
