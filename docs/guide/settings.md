@@ -97,6 +97,8 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `work.only-user-closes` | no | decides who may close your tasks |
 | `work.integration-branches` | yes | a team's choice of the branches its merges land in |
 | `work.flake-proof-runs` | yes | how many green runs prove a flake fixed |
+| `merge.coarse-above` | yes | a team's choice of the size above which a merge is judged by lines |
+| `streams.retention-days` | no | how long the hub keeps the logs of merged and closed streams |
 | `sandbox.proxy-pinned-addresses` | no | what the sandbox's proxies reach |
 | `search.model-mirror` | no | where models are downloaded from |
 | `search.builtin` | yes | whether the built-in model embeds the project |
@@ -158,6 +160,12 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 
 - **`work.flake-proof-runs`** (default `3`): how many green runs after `ratatoskr flake fixed TEST COMMIT` prove a
   flake fixed. A failure before then opens it again.
+
+- **`merge.coarse-above`** (default `8388608`, 8 MiB): the size in bytes above which two streams' merge of a file is
+  judged by whole lines, not by chars. The merge then tells you so in its notice. A stream may set its own value.
+
+- **`streams.retention-days`** (default `90`): how many days the log of a merged or closed stream is kept before the
+  hub compacts it.
 
 - **`records.adopt`** (default `true`): whether a folder's record files (plans, specs, notes) are adopted. It is turned
   off for a folder by `records/forget-root`, which writes it to that folder's project-local file; it comes back on with

@@ -52,6 +52,11 @@ pub enum Delta {
     Presence { keys: BTreeSet<String> },
     /// The machines the Work space lists (reports, expiries, the local slots): machines added, removed or changed.
     Machines { names: BTreeSet<String> },
+    /// streams.db (spor): streams whose state or events changed, and the documents (by id) that got events.
+    Streams {
+        streams: BTreeSet<String>,
+        docs: BTreeSet<String>,
+    },
     /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
     Snapshot,
 }
@@ -59,7 +64,12 @@ pub enum Delta {
 impl Delta {
     /// The entities this delta names.
     pub fn entities(&self) -> impl Iterator<Item = &str> {
+        let extra = match self {
+            Delta::Streams { docs, .. } => Some(docs),
+            _ => None,
+        };
         let set = match self {
+            Delta::Streams { streams, .. } => Some(streams),
             Delta::Records { ids } | Delta::Jobs { ids } | Delta::Sessions { ids } => Some(ids),
             Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
             Delta::History { docs } => Some(docs),
@@ -70,7 +80,7 @@ impl Delta {
             }
             Delta::Snapshot => None,
         };
-        set.into_iter().flatten().map(String::as_str)
+        set.into_iter().chain(extra).flatten().map(String::as_str)
     }
 
     /// Whether OTHER is of the same kind (so [`Delta::join`] takes it).
@@ -94,6 +104,20 @@ impl Delta {
             | (Delta::Runners { names: a }, Delta::Runners { names: b })
             | (Delta::Machines { names: a }, Delta::Machines { names: b }) => {
                 a.extend(b.iter().cloned());
+                true
+            }
+            (
+                Delta::Streams {
+                    streams: sa,
+                    docs: da,
+                },
+                Delta::Streams {
+                    streams: sb,
+                    docs: db,
+                },
+            ) => {
+                sa.extend(sb.iter().cloned());
+                da.extend(db.iter().cloned());
                 true
             }
             (Delta::Snapshot, Delta::Snapshot) => true,

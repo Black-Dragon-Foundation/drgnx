@@ -1,0 +1,266 @@
+//! A segment: one file of framed records, opened by `eitri::open_append` (a link at its path is refused).
+//!
+//! `append` hands the frame to the process's syncer thread and returns the record's offset at once; it never waits on
+//! the disk. Offsets are handed out and the frames queued under one lock, so the file's order is the offsets' order.
+//! `open` drops and cuts a torn tail. A reader sees what the syncer has written; `sync` waits until everything queued
+//! so far is on disk (shutdown and tests; an editor path never calls it).
+
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+
+use crate::event::{Record, decode, encode};
+use crate::frame::{FRAME, frame, unframe};
+use crate::syncer::{self, Job};
+
+/// The largest payload a reader accepts (a longer length is a torn or corrupt frame).
+const MAX_PAYLOAD: usize = 1 << 30;
+
+/// What the syncer thread and the appenders share.
+pub(crate) struct Inner {
+    path: PathBuf,
+    /// The append handle: only the syncer thread writes through it.
+    pub(crate) file: File,
+    /// The next offset to hand out. Held while a frame is queued, so queue order is offset order.
+    next: Mutex<u64>,
+    flushed: AtomicU64,
+    failed: AtomicBool,
+    why: Mutex<String>,
+}
+
+impl Inner {
+    pub(crate) fn is_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn advance_flushed(&self, n: u64) {
+        self.flushed.fetch_add(n, Ordering::AcqRel);
+    }
+
+    pub(crate) fn fail(&self, why: &str) {
+        *saman::lock(&self.why) = why.to_string();
+        self.failed.store(true, Ordering::Release);
+    }
+
+    fn check(&self) -> villa::Result<()> {
+        if self.is_failed() {
+            let why = saman::lock(&self.why).clone();
+            return Err(villa::Error::io(format!(
+                "the log cannot be written: {why}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct Segment {
+    inner: Arc<Inner>,
+}
+
+impl Segment {
+    /// Opens (or makes) the segment `name` in `dir`. A torn tail (a frame cut short, or one whose lengths or CRC
+    /// disagree) and everything after it is cut off.
+    pub fn open(dir: &Path, name: &str) -> villa::Result<Segment> {
+        let path = dir.join(name);
+        let valid = match eitri::open_read(&path) {
+            Ok(f) => scan(f)?,
+            Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e.into()),
+        };
+        let file = eitri::open_append(&path, Some(0o600))?;
+        if file.metadata()?.len() > valid {
+            file.set_len(valid)?;
+            file.sync_data()?;
+        }
+        Ok(Segment {
+            inner: Arc::new(Inner {
+                path,
+                file,
+                next: Mutex::new(valid),
+                flushed: AtomicU64::new(valid),
+                failed: AtomicBool::new(false),
+                why: Mutex::new(String::new()),
+            }),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.inner.path
+    }
+
+    /// Queues `r` and returns its offset. Never waits on the disk. `Io` when an earlier write failed.
+    pub fn append(&self, r: &Record) -> villa::Result<u64> {
+        self.inner.check()?;
+        let mut payload = Vec::with_capacity(64);
+        encode(r, &mut payload);
+        let mut bytes = Vec::with_capacity(payload.len() + FRAME);
+        frame(&payload, &mut bytes);
+        let q = syncer::queue()?;
+        let n = bytes.len() as u64;
+        let mut next = saman::lock(&self.inner.next);
+        let off = *next;
+        q.send(Job::Write {
+            seg: self.inner.clone(),
+            bytes,
+        })
+        .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
+        *next += n;
+        Ok(off)
+    }
+
+    /// Waits until everything queued so far is on disk. `Io` when a write failed.
+    pub fn sync(&self) -> villa::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        syncer::queue()?
+            .send(Job::Flush { reply: tx })
+            .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
+        rx.recv()
+            .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
+        self.inner.check()
+    }
+
+    /// The offset up to which the segment is on disk.
+    pub fn flushed(&self) -> u64 {
+        self.inner.flushed.load(Ordering::Acquire)
+    }
+
+    /// The offset the next record gets: the bytes handed out so far, written or not.
+    pub fn next_offset(&self) -> u64 {
+        *saman::lock(&self.inner.next)
+    }
+
+    /// The file's size on disk now.
+    pub fn bytes_on_disk(&self) -> u64 {
+        self.inner.file.metadata().map_or(0, |m| m.len())
+    }
+
+    /// The records on disk from the offset `off` (a record's start), each with its offset. The first torn or corrupt
+    /// frame ends the iteration; a record that frames but does not decode is an `Invalid` item, and the last.
+    pub fn records_from(&self, off: u64) -> Records {
+        Records::open(&self.inner.path, off)
+    }
+
+    /// A reader of the segment `name` in `dir` from `off`, with no writer: for a process that only reads it.
+    pub fn reader(dir: &Path, name: &str, off: u64) -> Records {
+        Records::open(&dir.join(name), off)
+    }
+}
+
+/// The valid length of a segment's file: whole frames from the start.
+fn scan(f: File) -> villa::Result<u64> {
+    let mut r = BufReader::with_capacity(1 << 16, f);
+    let mut valid = 0u64;
+    let mut buf = Vec::new();
+    while let Some(n) = next_frame(&mut r, &mut buf)? {
+        valid += n as u64;
+    }
+    Ok(valid)
+}
+
+/// Reads the next whole frame into `buf`: its length, or `None` at the end or at a torn one.
+fn next_frame(r: &mut BufReader<File>, buf: &mut Vec<u8>) -> villa::Result<Option<usize>> {
+    let mut head = [0u8; 8];
+    if !read_full(r, &mut head)? {
+        return Ok(None);
+    }
+    let len = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+    if len > MAX_PAYLOAD {
+        return Ok(None);
+    }
+    buf.clear();
+    buf.extend_from_slice(&head);
+    buf.resize(8 + len + 4, 0);
+    if !read_full(r, &mut buf[8..])? {
+        return Ok(None);
+    }
+    Ok(unframe(buf).map(|(_, n)| n))
+}
+
+/// Fills `out`; `false` when the file ends first.
+fn read_full(r: &mut impl Read, out: &mut [u8]) -> villa::Result<bool> {
+    let mut got = 0;
+    while got < out.len() {
+        let n = r.read(&mut out[got..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        got += n;
+    }
+    Ok(true)
+}
+
+/// The records of a segment from an offset, as [`Segment::records_from`] gives them.
+pub struct Records {
+    reader: Option<BufReader<File>>,
+    off: u64,
+    buf: Vec<u8>,
+    first_error: Option<villa::Error>,
+}
+
+impl Records {
+    fn open(path: &Path, off: u64) -> Records {
+        let opened = eitri::open_read(path)
+            .map_err(villa::Error::from)
+            .and_then(|mut f| {
+                f.seek(SeekFrom::Start(off))?;
+                Ok(f)
+            });
+        match opened {
+            Ok(f) => Records {
+                reader: Some(BufReader::with_capacity(1 << 16, f)),
+                off,
+                buf: Vec::new(),
+                first_error: None,
+            },
+            Err(e) => Records {
+                reader: None,
+                off,
+                buf: Vec::new(),
+                first_error: Some(e),
+            },
+        }
+    }
+
+    /// The offset after the last record given (the start offset before the first).
+    pub fn next_offset(&self) -> u64 {
+        self.off
+    }
+}
+
+impl Iterator for Records {
+    type Item = villa::Result<(u64, Record)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(e) = self.first_error.take() {
+            return Some(Err(e));
+        }
+        let reader = self.reader.as_mut()?;
+        let n = match next_frame(reader, &mut self.buf) {
+            Ok(Some(n)) => n,
+            Ok(None) => {
+                self.reader = None;
+                return None;
+            }
+            Err(e) => {
+                self.reader = None;
+                return Some(Err(e));
+            }
+        };
+        let at = self.off;
+        let payload = &self.buf[8..n - 4];
+        match decode(payload) {
+            Ok(r) => {
+                self.off += n as u64;
+                Some(Ok((at, r)))
+            }
+            Err(e) => {
+                self.reader = None;
+                Some(Err(e))
+            }
+        }
+    }
+}

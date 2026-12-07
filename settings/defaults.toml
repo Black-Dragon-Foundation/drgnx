@@ -352,6 +352,14 @@ only-user-closes = false
 integration-branches = ["rel/0.1.0", "main"]
 flake-proof-runs = 3
 
+[merge]
+# bytes (8 MiB): a file above this is judged by lines when two streams merge
+coarse-above = 8388608
+
+[streams]
+# days a merged or closed stream is kept before its log is compacted
+retention-days = 90
+
 [sandbox]
 proxy-pinned-addresses = {}
 

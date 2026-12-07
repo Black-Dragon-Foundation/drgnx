@@ -431,6 +431,33 @@ fn next_waits_for_the_bus_and_wakes_on_a_publish() {
     });
 }
 
+// [D] pure
+#[test]
+fn streams_deltas_join_by_stream() {
+    let mut a = Delta::Streams {
+        streams: ids(&["1"]),
+        docs: ids(&["d1"]),
+    };
+    let b = Delta::Streams {
+        streams: ids(&["2"]),
+        docs: ids(&["d2"]),
+    };
+    assert!(a.same_kind(&b));
+    assert!(a.join(&b), "two stream deltas join");
+    assert_eq!(
+        a,
+        Delta::Streams {
+            streams: ids(&["1", "2"]),
+            docs: ids(&["d1", "d2"]),
+        },
+        "the union of both sets"
+    );
+    assert_eq!(a.entities().count(), 4, "streams and documents are named");
+    let mut jobs = Delta::Jobs { ids: ids(&["j"]) };
+    assert!(!jobs.join(&b), "another kind never joins");
+    assert!(!a.join(&Delta::Snapshot));
+}
+
 /// Polls F once without a waker that does anything: Some when it is ready.
 fn futures_poll<F: std::future::Future + Unpin>(f: &mut F) -> Option<F::Output> {
     let waker = std::task::Waker::noop();

@@ -1,0 +1,156 @@
+//! The editor's per-document journal: `<root>/<doc as 16 hex digits>/NNNN.seg`, a run of segments.
+//!
+//! **One writer:** only the editor writes, rotates and removes its journal. The hub only reads it (`read_from`) and
+//! records the position it took in its own store. A segment is removed only when the hub has taken all of it **and** its
+//! document is saved or closed, so a restart restores unsaved text from the journal alone.
+//!
+//! `append` never waits on the disk or on a reader (it hands the frame to the syncer thread); a reader that holds the
+//! file open and reads nothing costs the writer nothing.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::event::{DocId, Event, Record};
+use crate::segment::Segment;
+
+/// A segment is full at this many bytes; the next record starts the next segment.
+pub const SEGMENT_BYTES: u64 = 8 << 20;
+
+/// A position in a journal: a segment number and a byte offset in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct JournalPos {
+    pub segment: u32,
+    pub offset: u64,
+}
+
+struct Cur {
+    num: u32,
+    seg: Segment,
+}
+
+pub struct Journal {
+    dir: PathBuf,
+    cur: Mutex<Cur>,
+}
+
+fn doc_dir(root: &Path, doc: DocId) -> PathBuf {
+    root.join(format!("{:016x}", doc.0))
+}
+
+fn seg_name(n: u32) -> String {
+    format!("{n:04}.seg")
+}
+
+/// The numbers of the segments in `dir`, ascending (a missing folder has none).
+fn segments_in(dir: &Path) -> villa::Result<Vec<u32>> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut nums = Vec::new();
+    for entry in rd {
+        let name = entry?.file_name();
+        let Some(n) = name
+            .to_str()
+            .and_then(|s| s.strip_suffix(".seg"))
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        nums.push(n);
+    }
+    nums.sort_unstable();
+    Ok(nums)
+}
+
+impl Journal {
+    /// Opens the journal of `doc` under `root`: its last segment (a torn tail cut), or a first one.
+    pub fn open(root: &Path, doc: DocId) -> villa::Result<Journal> {
+        let dir = doc_dir(root, doc);
+        std::fs::create_dir_all(&dir)?;
+        let num = segments_in(&dir)?.last().copied().unwrap_or(0);
+        let seg = Segment::open(&dir, &seg_name(num))?;
+        Ok(Journal {
+            dir,
+            cur: Mutex::new(Cur { num, seg }),
+        })
+    }
+
+    /// Queues `ev`. Never waits on the disk.
+    pub fn append(&self, ev: &Event) -> villa::Result<()> {
+        let mut cur = saman::lock(&self.cur);
+        if cur.seg.next_offset() >= SEGMENT_BYTES {
+            let num = cur.num + 1;
+            cur.seg = Segment::open(&self.dir, &seg_name(num))?;
+            cur.num = num;
+        }
+        cur.seg.append(&Record::Event(ev.clone()))?;
+        Ok(())
+    }
+
+    /// Waits until everything appended so far is on disk (shutdown; a save).
+    pub fn sync(&self) -> villa::Result<()> {
+        let seg = saman::lock(&self.cur).seg.clone();
+        seg.sync()
+    }
+
+    /// Where the next event goes: the writer's position.
+    pub fn pos(&self) -> JournalPos {
+        let cur = saman::lock(&self.cur);
+        JournalPos {
+            segment: cur.num,
+            offset: cur.seg.next_offset(),
+        }
+    }
+
+    /// The events on disk from `from`, and the position after the last one: a reader's call (the hub's). A torn tail
+    /// that the writer has not finished is not an event yet.
+    pub fn read_from(
+        root: &Path,
+        doc: DocId,
+        from: JournalPos,
+    ) -> villa::Result<(Vec<Event>, JournalPos)> {
+        let dir = doc_dir(root, doc);
+        let mut events = Vec::new();
+        let mut pos = from;
+        for num in segments_in(&dir)?
+            .into_iter()
+            .filter(|n| *n >= from.segment)
+        {
+            let start = if num == from.segment { from.offset } else { 0 };
+            let mut it = Segment::reader(&dir, &seg_name(num), start);
+            for item in it.by_ref() {
+                if let (_, Record::Event(ev)) = item? {
+                    events.push(ev);
+                }
+            }
+            pos = JournalPos {
+                segment: num,
+                offset: it.next_offset(),
+            };
+        }
+        Ok((events, pos))
+    }
+
+    /// Removes the whole segments before `taken.segment`, when `saved` (the document is saved or closed). The segment
+    /// being written is never removed. Returns how many were removed. The editor is the journal's one remover.
+    pub fn retire_upto(&self, taken: JournalPos, saved: bool) -> villa::Result<u32> {
+        if !saved {
+            return Ok(0);
+        }
+        let current = saman::lock(&self.cur).num;
+        let dir = eitri::open_path(&self.dir, eitri::Kind::Dir)?;
+        let mut removed = 0;
+        for num in segments_in(&self.dir)? {
+            if num < taken.segment && num < current {
+                eitri::remove_beneath(
+                    std::os::fd::AsFd::as_fd(&dir.fd),
+                    Path::new(&seg_name(num)),
+                )?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}
