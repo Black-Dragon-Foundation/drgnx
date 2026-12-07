@@ -67,10 +67,14 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
                                     eitri::fs::write_pipe(&go, "go\n"),
                                     "the job reads the pipe",
                                 );
-                                // the last dot ends the job: its end is what the last reading waits for
+                                // the last dot ends the job: its end is what the last reading waits for. The guard is
+                                // dropped at that end and the test's folder goes soon after, so the folder going ends
+                                // the wait too: nothing is left behind to wait for a file that will never come.
                                 skuld::wait_until("the job's next output", 60, || {
-                                    ((n + 1 < DOTS && len(&log) > at) || exit.exists())
-                                        .then_some(())
+                                    ((n + 1 < DOTS && len(&log) > at)
+                                        || exit.exists()
+                                        || !log.exists())
+                                    .then_some(())
                                 })
                             })
                             .await,
@@ -86,8 +90,13 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
             "echo deadline=$DRGNX_JOB_DEADLINE; i=0; while [ $i -lt {DOTS} ]; do read x < {}; echo .; i=$((i+1)); done",
             go.display()
         );
+        let began = crate::clock::real_now();
         let id = r.start(guarded_spec(d.path(), &script)).await.unwrap();
         let row = ended(&r, &id).await;
+        // every reading's wait ends on the job's output or its end, so the job ends in seconds, not at a wait's bound
+        let took = crate::clock::real_now() - began;
+        assert!(took < Duration::from_secs(20), "the job took {took:?}");
+        assert!(exec.join(&id).join("exit").exists(), "its exit file");
         assert_eq!(row.status, ExecStatus::Done, "{row:?}");
         assert_eq!(row.summary.unwrap().exit, Some(0));
         // its end is the job store's, through the one end

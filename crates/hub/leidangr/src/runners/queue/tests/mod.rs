@@ -2305,14 +2305,11 @@ fn a_sessions_machine_comes_back_after_a_restart() {
         let (q, _rx) = test_queue(dir.path(), Some(db.clone()), true);
         two_runners(&q, 100);
         // the hub keeps the word with the session's row (the sessions' store); the test is that store here
-        let told: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
-        let sink = told.clone();
-        q.keep_machines_with(Arc::new(move |sid, machine| {
-            saman::lock(&sink).push((sid.to_owned(), machine.to_owned()));
-        }));
-        q.prefer_on_owner("s1", Machine::Runner("r2".into()))
+        // (the callback that keeps it runs in the caller of `prefer`, after the ask: this test is that caller)
+        let machine = q
+            .prefer_on_owner("s1", Machine::Runner("r2".into()))
             .unwrap();
-        let word = saman::lock(&told).clone();
+        let word = vec![("s1".to_owned(), machine)];
         for (sid, machine) in word {
             db.write(move |c| {
                 Ok(c.execute(
@@ -2653,7 +2650,7 @@ fn a_unit_is_not_recorded_from_rows_another_machine_gave() {
 fn a_stop_writes_a_report_and_one_notice() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
-    q.guard_stop(
+    q.guard_stop_on_owner(
         "x1",
         "stuck (stall)",
         std::path::Path::new("/state/reports/100-x1.txt"),
@@ -2712,7 +2709,7 @@ fn the_machine_block_shows_the_guard_view_of_a_local_job() {
         let (q, _rx) = test_queue(dir.path(), None, true);
         let line = super::super::waits::guard_line("x1", 180, 25, 3600);
         assert_eq!(line, "guard x1: silent 3 min, cpu 25%, 60 min left");
-        q.set_guard_line("x1", Some(line.clone()));
+        q.set_guard_line_on_owner("x1", Some(line.clone()));
         let notes = |q: &Queue| {
             q.machine_block_on_owner(100)
                 .into_iter()
@@ -2721,7 +2718,7 @@ fn the_machine_block_shows_the_guard_view_of_a_local_job() {
                 .notes
         };
         assert!(notes(&q).contains(&line), "{:?}", notes(&q));
-        q.set_guard_line("x1", None);
+        q.set_guard_line_on_owner("x1", None);
         assert!(!notes(&q).contains(&line));
     })
 }
