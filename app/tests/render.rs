@@ -1,17 +1,15 @@
-//! The render plan's cost model on this machine: calibrated once, within its budget, and kept in the state folder.
-//! test-pattern: temp state folder; the calibration's own time is measured.
+//! The render plan's cost model on this machine: calibrated once and kept in the state folder. Its time bound (5 ms)
+//! is a measured gate (`crates/ui/glitnir/benches/plan_calibrate.rs`), never a test under load.
+//! test-pattern: temp state folder.
 
-use drgnx::render::{BUDGET, MODEL_FILE, cost_model};
+use drgnx::render::{MODEL_FILE, cost_model};
 use glitnir::plan::CostModel;
 
 #[test]
-fn calibration_takes_under_5ms_and_is_stored() {
+fn calibration_is_stored_and_read_back() {
     let state = tempfile::tempdir().unwrap();
     let pool = saman::Executor::new(1).unwrap();
-    let t0 = stund::Instant::now();
     let m = cost_model(state.path(), &pool);
-    let took = t0.elapsed();
-    assert!(took < BUDGET, "the calibration took {took:?}");
     assert!(
         m.a > 0.0 && m.b > 0.0 && m.c > 0.0,
         "a term was not measured: {m:?}"
