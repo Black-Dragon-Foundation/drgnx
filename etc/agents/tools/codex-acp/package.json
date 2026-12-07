@@ -1,0 +1,8 @@
+{
+  "name": "drgnx-agents-codex-acp",
+  "private": true,
+  "description": "The pinned codex-acp the hub runs (etc/agents/tools/codex-acp; docs/develop/agent-tools.md)",
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.13.0"
+  }
+}
