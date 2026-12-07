@@ -262,6 +262,66 @@ fn the_rust_image_recipe_downloads_no_nidhogg() {
     );
 }
 
+const RUST_PACKAGES: &str = include_str!("../../../../test/container/rust-packages.sh");
+const MISE_TOOLS: &str = include_str!("../../../../test/container/mise-tools.sh");
+
+/// [D] pure: the image's package step uses the runner's package cache (the folder the build mounts at
+/// `/var/cache/drgnx-build`, kept between builds) for dnf, keeps the downloaded packages there, downloads many at once (each
+/// request waits 1 to 2 s for the first byte on the desktop's link), and does not clean the cache out.
+#[test]
+fn the_rust_image_packages_use_the_runners_cache_and_download_in_parallel() {
+    let code: Vec<&str> = RUST_PACKAGES
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    let text = code.join("\n");
+    for want in [
+        "cachedir=/var/cache/drgnx-build/dnf",
+        "keepcache=1",
+        "max_parallel_downloads=20",
+        "fastestmirror=1",
+    ] {
+        assert!(
+            text.contains(want),
+            "rust-packages.sh lacks {want}:\n{text}"
+        );
+    }
+    // `dnf clean all` would empty the cache: it runs only where there is none
+    let guard = text.find("[ ! -d /var/cache/drgnx-build ]");
+    let clean = text.find("dnf clean all");
+    assert!(
+        guard.is_some() && clean.is_some() && guard < clean,
+        "`dnf clean all` is not guarded:\n{text}"
+    );
+}
+
+/// [D] pure: mise's downloads (Zig, the tools) go to the runner's package cache too (a link at its `downloads` folder),
+/// and the image's build step holds the cache's lock while it uses it, so two builds on one cache wait for each other
+/// (one lock of ours, whatever locks dnf and mise take inside their own containers).
+#[test]
+fn the_rust_image_keeps_mise_downloads_in_the_cache_and_locks_it() {
+    let tools: String = MISE_TOOLS
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        tools.contains("/var/cache/drgnx-build/mise") && tools.contains("ln -s"),
+        "{tools}"
+    );
+    let recipe: String = RUST_IMAGE
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        recipe.contains("flock /var/cache/drgnx-build/lock"),
+        "the recipe takes no lock:\n{recipe}"
+    );
+    // a build with no cache folder (CI's own image build) runs the same steps unlocked
+    assert!(recipe.contains("[ -d /var/cache/drgnx-build ]"), "{recipe}");
+}
+
 /// [D] pure: every `curl` of the scripts the pack runs (the image's `mise.sh`, the `ghostty-vt-tarballs` fetch) has a connect
 /// timeout and a total time limit, so a stalled link fails with a reason instead of hanging a job (the image build of the
 /// switch proof of 2026-12-07 sat 14 minutes in one download).

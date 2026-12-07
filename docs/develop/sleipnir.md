@@ -821,6 +821,13 @@ cache fail. A cache's budget is its `budget_gib` (`CacheSpec::budget_bytes`; the
 in the job, and its `readonly_env` ones only for an author, pointing at the gate's partition. `register(reg, job, suite_caches, mounts, now)` puts each cache in the disk register with
 its budget (`cache:<path under the runner folder>`).
 
+An **image build** (`podman build` of a recipe) gets one more cache, `image-build`: a `shared` folder of the project's
+trust and role, mounted at `/var/cache/drgnx-build` (`BUILD_CACHE_INSIDE`) and registered like the others, with no budget
+of its own (its age and the floor decide). The recipe's scripts keep dnf's and mise's downloads there, so a package is
+downloaded once per runner, not once per image key and role; the build steps hold `flock` on the folder's `lock` file, so
+two builds on it wait for each other. A package in it is named by its checksum, which dnf and mise check, and the image's
+key does not read the folder. A gate's build never reads an author's folder.
+
 ### The output pool (`sync::outputs`)
 
 A stage's declared outputs (`forseti::OutputDecl`, from its preset) are **pooled** by default: a job borrows a folder

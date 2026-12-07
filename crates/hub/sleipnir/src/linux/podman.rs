@@ -1043,14 +1043,18 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     Ok(a)
 }
 
+/// Where an image build sees the runner's package cache (the recipe's scripts read this path).
+pub const BUILD_CACHE_INSIDE: &str = "/var/cache/drgnx-build";
+
 /// An `image` artifact's build: `podman build` of CONTAINERFILE in CONTEXT, labelled with the artifact's key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildReq {
     pub key: forseti::ArtifactKey,
     pub containerfile: PathBuf,
     pub context: PathBuf,
-    /// The dnf cache of this build alone: two builds on one cache fail.
-    pub dnf_cache: PathBuf,
+    /// The runner's package cache for image builds ([`BUILD_CACHE_INSIDE`] inside the build): the downloads of dnf and
+    /// mise, kept between builds. The recipe takes a lock in it (`flock`), so two builds on it wait for each other.
+    pub cache: PathBuf,
     /// Where podman writes the built image's ID (`--iidfile`).
     pub iidfile: PathBuf,
     /// The build reaches the network (the Containerfile installs its tools). Only a runner that allows `build-net` for
@@ -1099,7 +1103,7 @@ pub fn build_argv(b: &BuildReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusa
         }
     }
     a.push("--volume".into());
-    a.push(format!("{}:/var/cache/dnf:Z", mount_source(&b.dnf_cache)?).into());
+    a.push(format!("{}:{BUILD_CACHE_INSIDE}:Z", mount_source(&b.cache)?).into());
     a.push("--iidfile".into());
     a.push(mount_source(&b.iidfile)?.into());
     a.push("-f".into());
@@ -2762,7 +2766,7 @@ mod tests {
             key: key(),
             containerfile: "/w/Containerfile".into(),
             context: "/w".into(),
-            dnf_cache: "/r/jobs/x/dnf".into(),
+            cache: "/r/jobs/x/dnf".into(),
             iidfile: "/r/jobs/x/image.id".into(),
             net,
             proxy: None,
@@ -2785,6 +2789,26 @@ mod tests {
         allowed.allowed = vec![Feature::BuildNet];
         let a = strs(build_argv(&b(true), &allowed).unwrap());
         assert!(!a.contains(&"--network=none".to_string()), "{a:?}");
+    }
+
+    /// [D] An image build sees the runner's package cache at the one path the recipe's scripts read.
+    #[test]
+    fn an_image_build_mounts_the_runners_package_cache_where_the_recipe_reads_it() {
+        let b = BuildReq {
+            key: key(),
+            containerfile: "/w/Containerfile".into(),
+            context: "/w".into(),
+            cache: "/r/cache/p/private/gate/image-build".into(),
+            iidfile: "/r/jobs/x/image.id".into(),
+            net: false,
+            proxy: None,
+        };
+        let a = strs(build_argv(&b, &RunnerArgs::runner("drgnx-run", "hub1", "s.slice")).unwrap());
+        assert!(
+            a.iter()
+                .any(|s| s == "/r/cache/p/private/gate/image-build:/var/cache/drgnx-build:Z"),
+            "{a:?}"
+        );
     }
 
     /// [D] A pull is by digest only.

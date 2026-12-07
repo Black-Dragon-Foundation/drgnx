@@ -20,6 +20,14 @@ export MISE_STATE_DIR=/tmp/mise-state
 export RUSTUP_HOME=/usr/local/rustup
 export CARGO_HOME=/usr/local/cargo
 
+# Where the runner mounts its package cache for an image build (Containerfile.rust), mise's downloads go there, so a tool
+# is downloaded once per runner (`--locked` checks each against mise.lock).  The link is removed with the other downloads
+# below; the cache keeps them.
+if [ -d /var/cache/drgnx-build ]; then
+  mkdir -p /var/cache/drgnx-build/mise "$MISE_DATA_DIR"
+  ln -s /var/cache/drgnx-build/mise "$MISE_DATA_DIR/downloads"
+fi
+
 mise install --locked
 
 rust=$(mise current rust)

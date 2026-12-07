@@ -4,5 +4,10 @@
 # CI pulls it by digest from `Test images`; without one the job runs the same scripts itself, in the same order.
 FROM registry.fedoraproject.org/fedora:45
 COPY rust-packages.sh mise.sh mise-tools.sh mise.toml mise.lock /tmp/
-RUN sh /tmp/rust-packages.sh && bash /tmp/mise.sh && bash /tmp/mise-tools.sh && rm /tmp/rust-packages.sh /tmp/mise.sh /tmp/mise-tools.sh /tmp/mise.toml /tmp/mise.lock
+# A runner's build mounts its package cache at /var/cache/drgnx-build (dnf's and mise's downloads, kept between builds); the
+# steps run under its lock, so two builds on one cache wait for each other.  Without the folder (CI's own build) they run
+# unlocked, as before.
+RUN steps='sh /tmp/rust-packages.sh && bash /tmp/mise.sh && bash /tmp/mise-tools.sh' && \
+    if [ -d /var/cache/drgnx-build ]; then flock /var/cache/drgnx-build/lock sh -c "$steps"; else sh -c "$steps"; fi && \
+    rm /tmp/rust-packages.sh /tmp/mise.sh /tmp/mise-tools.sh /tmp/mise.toml /tmp/mise.lock
 ENV RUSTUP_HOME=/usr/local/rustup
