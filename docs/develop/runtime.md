@@ -764,6 +764,9 @@ domr connect-as --socket PATH
 - Started straight under PID 1 (a container's init, `exec`ed by a shell), domr runs as its own child: the harness
   plays an outside agent's bridge, whose identity is its parent process, and the hub refuses an orphan's
   (`mcp/an-outside-bridge-is-ext-and-unverified`).
+- Every scenario hub runs on a quiet stand-in machine: `loadavg`, `statvfs` and the power files under `$ROOT/q`, and
+  a `test-machine.json` (no pressure, room on disk and in memory) in the hub's exec folder. Without the file the
+  hub's admission reads the host's `/proc/pressure`, and a loaded build machine delays a row's job start.
 
 ### The scenario format
 
