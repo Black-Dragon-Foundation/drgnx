@@ -1950,8 +1950,8 @@ fn a_chat_binding_is_refused_every_write_and_keeps_every_read() {
         let hub = GateHub::new(Ok(()));
         let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
         let chat = bound(&w, norn::matrix::Role::Chat).await;
-        let before = w.written();
         for r in TOOL_TABLE.iter().filter(|r| r.tier.is_some()) {
+            let before = w.written();
             let (error, text) = call_raw(&coord, &chat, r.name, json!({})).await;
             let refused = text.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD)
                 || text.contains(norn::tools::guard::MANAGERS_ONLY);
@@ -1963,13 +1963,18 @@ fn a_chat_binding_is_refused_every_write_and_keeps_every_read() {
                         "{}: the role is named: {text}",
                         r.name
                     );
+                    assert_eq!(
+                        w.written(),
+                        before,
+                        "{}: a refused write wrote nothing",
+                        r.name
+                    );
                 }
                 Writes::None | Writes::Any | Writes::Bound => {
                     assert!(!refused, "{} is open to a chat: {text}", r.name);
                 }
             }
         }
-        assert_eq!(w.written(), before, "a refused write wrote nothing");
         assert!(
             !hub.calls().iter().any(|c| c.starts_with("gate")),
             "the matrix is never asked for a refused call: {:?}",
@@ -2075,10 +2080,15 @@ fn only_a_manager_records_the_users_words() {
         )
         .await;
         assert!(!error, "{text}");
+        // each write reads the version the one before it answered (a stale one is held, not written)
+        let version = |text: &str| serde_json::from_str::<Value>(text).unwrap()["version"].clone();
+        let mut seen = version(&text);
         for who in [&worker, &manager] {
-            let (error, text) =
-                call_on(&coord, who, "record_decision", users_decision("from-brief")).await;
+            let mut args = users_decision("from-brief");
+            args["seen_version"] = seen.clone();
+            let (error, text) = call_on(&coord, who, "record_decision", args).await;
             assert!(!error, "{who:?}: {text}");
+            seen = version(&text);
         }
         let (error, text) = call_on(
             &coord,

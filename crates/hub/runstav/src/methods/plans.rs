@@ -132,13 +132,13 @@ pub struct WriteParams {
     /// The spec a new plan derives from: it must be approved (a draft spec is refused, naming the gate).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<ParsedId>,
-    /// The plan's mutations table (replaces it): each mutation, its task and the test row that must catch it.
+    /// The plan's mutations table (replaces it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutations: Option<Bounded<Vec<MutationWrite>, 128>>,
 }
 
-/// One row of a plan's mutations table: the mutation `m` of task `task` (`Task 3`, `3`), what it changes, and the
-/// test row that must fail on it.
+// One row of a plan's mutations table: the mutation `m` of task `task` (`Task 3`, `3`), what it changes, and the test
+// row that must fail on it. A plain comment, so the plan_write tool's schema carries no extra description.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MutationWrite {

@@ -233,6 +233,23 @@ mod tests {
                 .unwrap();
             let read_args = serde_json::json!({"id": "record:1"});
             let resolve_args = serde_json::json!({"id": "record:1", "keep": "graph"});
+            // the user binds claude agents in the folder: the guard reads the role from that binding at each call
+            let root = dir.path().to_path_buf();
+            coord
+                .db()
+                .write(
+                    urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test"),
+                    move |tx| {
+                        Ok(crate::bindings::bind(
+                            tx,
+                            "claude",
+                            &root,
+                            crate::matrix::Role::Worker,
+                        )?)
+                    },
+                )
+                .await
+                .unwrap();
             for who in [session, outside(Some(crate::matrix::Role::Worker))] {
                 for (tool, args) in [(read, &read_args), (resolve, &resolve_args)] {
                     match tool.call(&(coord.clone(), who.clone()), args.clone()).await {

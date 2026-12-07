@@ -307,6 +307,23 @@ mod tests {
                 _ => panic!("an unbound outside agent read the debugger"),
             }
             assert!(saman::lock(&hub.0).is_empty(), "the hub was not asked");
+            // the user binds claude agents in the folder: the guard reads the role from that binding at each call
+            let root = dir.path().to_path_buf();
+            coord
+                .db()
+                .write(
+                    urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test"),
+                    move |tx| {
+                        Ok(crate::bindings::bind(
+                            tx,
+                            "claude",
+                            &root,
+                            crate::matrix::Role::Worker,
+                        )?)
+                    },
+                )
+                .await
+                .unwrap();
             match read
                 .call(
                     &(coord, outside(Some(crate::matrix::Role::Worker))),

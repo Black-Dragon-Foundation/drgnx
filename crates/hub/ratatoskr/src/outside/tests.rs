@@ -447,7 +447,11 @@ fn an_unbind_applies_to_a_live_bridge_at_its_next_call() {
             .tool(&a.who, "plan_read", json!({"plan": plan}))
             .await
             .unwrap_err();
-        assert_eq!(e, NOT_BOUND);
+        // the tool's guard reads the binding first (Doc A F1) and names the bind command
+        assert!(
+            e.contains("plan_read needs the user's binding for claude agents"),
+            "{e}"
+        );
     })
 }
 
@@ -933,7 +937,11 @@ fn a_bound_chat_outside_agent_cannot_change_the_graph() {
             .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
             .await
             .unwrap_err();
-        assert_eq!(e, "graph.change is never allowed here");
+        // the guard refuses it by the tool's row, before the matrix (Doc A F1)
+        assert!(
+            e.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD),
+            "{e}"
+        );
         assert!(!w.root.join("docs/plans/org/mine.md").exists());
     })
 }

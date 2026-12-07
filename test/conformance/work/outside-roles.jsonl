@@ -18,15 +18,15 @@
 {"do": "expect", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["a chat changes no record of the project"]}}], "isError": true}}}
 {"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "plan_write", "arguments": {"title": "P", "tasks": []}}}}
 {"do": "expect", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["a chat changes no record of the project"]}}], "isError": true}}}
-{"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "records_write", "arguments": {}}}}
+{"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "records_write", "arguments": {"kind": "spec", "title": "S", "path": "docs/specs/x/s.md", "base_version": 0}}}}
 {"do": "expect", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["a chat changes no record of the project"]}}], "isError": true}}}
-{"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "memory_write", "arguments": {}}}}
+{"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"name": "m", "description": "d", "body": "b"}}}}
 {"do": "expect", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["a chat changes no record of the project"]}}], "isError": true}}}
-{"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "lane_write", "arguments": {}}}}
+{"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "lane_write", "arguments": {"plan": "plan:1", "name": "l"}}}}
 {"do": "expect", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["a chat changes no record of the project"]}}], "isError": true}}}
-{"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "dispatch", "arguments": {}}}}
+{"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "dispatch", "arguments": {"task": "task:1", "implementer": "s1", "tier": "standard"}}}}
 {"do": "expect", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["a chat changes no record of the project"]}}], "isError": true}}}
-{"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "record_conflict_resolve", "arguments": {}}}}
+{"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "record_conflict_resolve", "arguments": {"id": "record:1", "keep": "graph"}}}}
 {"do": "expect", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 8, "result": {"content": [{"type": "text", "text": {"$text": ["a chat changes no record of the project"]}}], "isError": true}}}
 {"do": "send", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "queue_read", "arguments": {}}}}
 {"do": "expect", "conn": "chat", "json": {"jsonrpc": "2.0", "id": 9, "result": {"content": [{"type": "text", "text": {"$text": ["merges"]}}], "isError": "$absent"}}}

@@ -810,8 +810,9 @@ mod core_tests {
             let args = serde_json::json!({"id": "s1"});
             stop.check(&args).unwrap();
             match stop.call(&(coord, who), args).await {
+                // with no hub, no session's role is known: the guard takes it as a worker's (Doc A F1)
                 ToolResult::Err(text) => {
-                    assert_eq!(text, "managers are the hub's: none here")
+                    assert!(text.contains(guard::MANAGERS_ONLY), "{text}")
                 }
                 _ => panic!("a hub-less tool answered"),
             }
