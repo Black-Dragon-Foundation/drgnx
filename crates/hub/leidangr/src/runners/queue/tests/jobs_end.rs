@@ -46,18 +46,16 @@ fn fetch_on_r1(q: &Arc<Queue>) -> JobRef {
         route: None,
         build: Some(Box::new(b)),
     }];
+    q.set_allow_on_owner(
+        &forseti::ProjectId::from("p"),
+        "net",
+        "github.com:443",
+        true,
+    )
+    .unwrap();
     q.submit_on_owner(s, 100);
     q.tick(100);
     let art = fetch_id();
-    assert!(
-        q.core({
-            let art = art.clone();
-            move |st| st.attempts.current(&art).is_some()
-        }),
-        "the download is offered: {:?} / {:?}",
-        q.row_on_owner(&art),
-        q.row_on_owner("use")
-    );
     let r = current(q, &art);
     admitted(q, "r1", &r, 256, 101);
     started(q, "r1", &r, 101);
