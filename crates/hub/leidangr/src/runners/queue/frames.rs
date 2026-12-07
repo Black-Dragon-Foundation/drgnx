@@ -440,9 +440,7 @@ impl Queue {
                         o.cores = grant.cores;
                     }
                     // a job with frozen inputs syncs them first; its start follows the last `sync-need`
-                    let frozen = (!is_canary(&r.job))
-                        .then(|| st.store.input(&r.job))
-                        .flatten();
+                    let frozen = (!is_canary(&r.job)).then(|| st.frozen_of(&r.job)).flatten();
                     match frozen {
                         Some(f) => Self::sync_have(st, runner, &r, &f),
                         None => self.start(st, runner, &r),
@@ -971,11 +969,7 @@ impl Queue {
         let a = st.attempts.attempt(job, attempt)?;
         Some(returned::Back {
             writes: j.place.writes.clone(),
-            worktree: j
-                .input
-                .as_ref()
-                .and_then(|_| st.store.input(job))
-                .map(|f| f.worktree),
+            worktree: st.frozen(&j).map(|f| f.worktree.clone()),
             from: JobRef {
                 job: job.into(),
                 attempt,
@@ -1334,7 +1328,7 @@ impl Queue {
         refs: &[String],
         now: u64,
     ) {
-        let Some(f) = st.store.input(&r.job) else {
+        let Some(f) = st.frozen_of(&r.job) else {
             return;
         };
         let Some(trust) = st.runners.get(runner).map(|rr| rr.r.trust) else {

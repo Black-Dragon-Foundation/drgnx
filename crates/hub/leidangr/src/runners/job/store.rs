@@ -1,7 +1,8 @@
 //! The job store: every job's one truth, the `job` table of `runtime.db`, with its artifacts' rows (`job_artifact`) and
 //! each job's phase history (`job_event`), and the one writer. [`Store::apply`] runs [`super::transition`] and keeps its
-//! result, with what it causes to the jobs that need it, in one transaction. Nothing is kept in memory: every read is a
-//! query on the store's own connection.
+//! result, with what it causes to the jobs that need it, in one transaction. Every read is a query on the store's own
+//! connection, but two: the look of one tick ([`Store::begin_view`], dropped at its end) and the set of busy jobs
+//! ([`Store::any_busy`]); both are written through by the writes themselves.
 
 use super::super::attempts::Attempt;
 use super::super::health::Health;
@@ -10,7 +11,7 @@ use super::phase::{End, Held, How, Job, Kind, Phase};
 use super::transition::{self, Ctx, Effect, Event};
 use forseti::Role;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -115,6 +116,48 @@ pub struct Store {
     /// How often each read ran ([`Store::reads`]).
     #[cfg(any(test, feature = "test-support"))]
     reads: ReadCount,
+    /// The live jobs one tick looks at ([`Store::begin_view`]): open only while the tick runs.
+    view: Option<TickView>,
+    /// Whether the view that ended last equalled the store's live jobs.
+    #[cfg(test)]
+    view_ok: Option<bool>,
+    /// The ids of the live jobs (a canary left out) that are anywhere but running here ([`Store::any_busy`]).
+    busy: BTreeSet<String>,
+}
+
+/// One tick's look at the live jobs, read once at its start ([`Store::begin_view`]) and dropped at its end: not a cache.
+/// Each write of the tick puts the jobs it wrote back ([`TickView::put`]), so it never differs from the store.
+struct TickView {
+    /// Every live job, a canary too, by id.
+    jobs: BTreeMap<String, Job>,
+}
+
+impl TickView {
+    fn of(jobs: Vec<Job>) -> TickView {
+        TickView {
+            jobs: jobs.into_iter().map(|j| (j.id.clone(), j)).collect(),
+        }
+    }
+
+    /// JOB as written: in the view while it has not ended.
+    fn put(&mut self, job: &Job) {
+        if job.phase.ended().is_none() {
+            self.jobs.insert(job.id.clone(), job.clone());
+        } else {
+            self.jobs.remove(&job.id);
+        }
+    }
+
+    /// The jobs, in the store's order (by id).
+    fn all(&self) -> Vec<Job> {
+        self.jobs.values().cloned().collect()
+    }
+
+    /// The jobs as the store keeps them (a test compares two views by it).
+    #[cfg(test)]
+    fn encoded(&self) -> Vec<String> {
+        self.jobs.values().filter_map(|j| encode(j).ok()).collect()
+    }
 }
 
 /// How many times each read of the store ran: a test reads it before and after a tick.
@@ -256,7 +299,7 @@ impl Store {
         })
         .map_err(db)?;
         let found = urdr::outbox::on_start(&c, super::publish::STORE).map_err(db)?;
-        Ok(Store {
+        let mut store = Store {
             c,
             changes: Default::default(),
             found: Some(found),
@@ -264,7 +307,16 @@ impl Store {
             writes: vec![],
             #[cfg(any(test, feature = "test-support"))]
             reads: ReadCount::default(),
-        })
+            view: None,
+            #[cfg(test)]
+            view_ok: None,
+            busy: BTreeSet::new(),
+        };
+        // the busy set starts from the file, and is written through from then on
+        for j in store.read_live() {
+            store.note(&j);
+        }
+        Ok(store)
     }
 
     /// How often the store's reads ran since it opened.
@@ -277,16 +329,60 @@ impl Store {
         }
     }
 
-    /// A tick's look at the live jobs begins (stub).
-    pub fn begin_view(&mut self) {}
+    /// A tick's look at the live jobs begins: one read of them ([`StoreReads::live_all`]), which [`Store::live`] and
+    /// [`Store::live_all`] answer from until [`Store::end_view`]. Every write puts the jobs it wrote back in it.
+    pub fn begin_view(&mut self) {
+        debug_assert!(self.view.is_none(), "a view is open already");
+        #[cfg(any(test, feature = "test-support"))]
+        self.reads.live_all.fetch_add(1, Ordering::Relaxed);
+        self.view = Some(TickView::of(self.read_live()));
+    }
 
-    /// A tick's look at the live jobs ends (stub).
-    pub fn end_view(&mut self) {}
+    /// The tick's look ends: the view is dropped, never kept for the next tick.
+    pub fn end_view(&mut self) {
+        let Some(view) = self.view.take() else {
+            return;
+        };
+        #[cfg(test)]
+        {
+            self.view_ok = Some(view.encoded() == TickView::of(self.read_live()).encoded());
+        }
+        #[cfg(not(test))]
+        drop(view);
+    }
 
-    /// Whether the view that ended last held what the store reads (stub).
+    /// Whether the view that ended last held what the store reads then (a test reads it after a tick).
     #[cfg(test)]
     pub fn view_matched(&self) -> Option<bool> {
-        None
+        self.view_ok
+    }
+
+    /// JOB was written: the view and the busy set take it as it is now (write-through, in the transaction's own
+    /// place).
+    fn note(&mut self, job: &Job) {
+        if let Some(v) = &mut self.view {
+            v.put(job);
+        }
+        let busy = job.kind != Kind::Canary
+            && job.phase.ended().is_none()
+            && !matches!(
+                job.phase,
+                Phase::Running {
+                    site: super::phase::Site::Local,
+                    ..
+                }
+            );
+        if busy {
+            self.busy.insert(job.id.clone());
+        } else {
+            self.busy.remove(&job.id);
+        }
+    }
+
+    /// Whether a live job (a canary left out) is anywhere but running here: kept as the jobs are written, so a look
+    /// decodes none.
+    pub fn any_busy(&self) -> bool {
+        !self.busy.is_empty()
     }
 
     fn query(&self, sql: &str, arg: Option<&str>) -> villa::Result<Vec<Job>> {
@@ -321,16 +417,22 @@ impl Store {
     /// The jobs that have not ended, by id, but a runner's canary: that is its health check's, never placed, counted or
     /// shown with the user's jobs ([`Store::live_all`] has it).
     pub fn live(&self) -> Vec<Job> {
-        #[cfg(any(test, feature = "test-support"))]
-        self.reads.live.fetch_add(1, Ordering::Relaxed);
-        self.read_live()
-            .into_iter()
-            .filter(|j| j.kind != Kind::Canary)
-            .collect()
+        let all = match &self.view {
+            Some(v) => v.all(),
+            None => {
+                #[cfg(any(test, feature = "test-support"))]
+                self.reads.live.fetch_add(1, Ordering::Relaxed);
+                self.read_live()
+            }
+        };
+        all.into_iter().filter(|j| j.kind != Kind::Canary).collect()
     }
 
     /// Every job that has not ended, by id: a canary too.
     pub fn live_all(&self) -> Vec<Job> {
+        if let Some(v) = &self.view {
+            return v.all();
+        }
         #[cfg(any(test, feature = "test-support"))]
         self.reads.live_all.fetch_add(1, Ordering::Relaxed);
         self.read_live()
@@ -503,6 +605,7 @@ impl Store {
             Ok(())
         })?;
         let sync = sync_of(&self.c);
+        self.note(&job);
         self.wrote(Write {
             put: vec![job],
             sync,
@@ -579,6 +682,7 @@ impl Store {
             Ok(())
         })?;
         let sync = sync_of(&self.c);
+        self.note(&job);
         self.wrote(Write {
             put: vec![job],
             sync,
@@ -632,6 +736,7 @@ impl Store {
             std::slice::from_ref(&j.id),
             |_, _| Ok(()),
         )?;
+        self.note(&j);
         self.wrote(Write {
             put: vec![j.clone()],
             sync: sync_of(&self.c),
@@ -831,6 +936,10 @@ impl Store {
         })?;
         let sync = sync_of(&self.c);
         drop(durable);
+        // every job the transaction wrote, a cascade's too
+        for j in &written {
+            self.note(j);
+        }
         if !written.is_empty() {
             self.wrote(Write { put: written, sync });
         }

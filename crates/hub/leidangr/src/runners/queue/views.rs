@@ -293,11 +293,18 @@ impl Queue {
     /// Looks at the graph now: every edge that appeared or went since the last look is one event, kept in memory and
     /// written to `graph_event` (migration 19); the events older than 14 days are dropped daily.
     pub fn graph_tick(&self, now: u64) {
-        // the disk items are read every minute, the rest on every look
-        let due = now.saturating_sub(self.lock().graph_disk_at) >= 60;
-        let disks = due.then(|| self.disk_view(None, now));
         let mut st = self.lock();
-        if let Some(disks) = disks {
+        st.store.begin_view();
+        self.graph_in(&mut st, now);
+        st.store.end_view();
+    }
+
+    /// [`Queue::graph_tick`] over ST, which holds the look at the jobs it reads: the tick's own, or one made for it.
+    pub(super) fn graph_in(&self, st: &mut Core, now: u64) {
+        // the disk items are read every minute, the rest on every look
+        let due = now.saturating_sub(st.graph_disk_at) >= 60;
+        if due {
+            let disks = st.disk.view(None, now);
             st.graph_stored = disks
                 .iter()
                 .flat_map(|d| {
@@ -308,7 +315,7 @@ impl Queue {
                 .collect();
             st.graph_disk_at = now;
         }
-        let facts = Self::graph_facts(&st);
+        let facts = Self::graph_facts(st);
         let new = super::graph::build(&facts);
         let events = super::graph::diff(&st.graph, &new, now);
         st.graph = new;
@@ -322,7 +329,6 @@ impl Queue {
             let cut = now.saturating_sub(super::graph::KEEP_S);
             st.graph_events.retain(|e| e.at >= cut);
         }
-        drop(st);
         self.persist(Box::new(move |c| {
             super::graph::save(c, &events)?;
             if prune {

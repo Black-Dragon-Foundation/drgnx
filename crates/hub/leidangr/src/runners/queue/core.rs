@@ -97,7 +97,6 @@ pub(super) struct Core {
     /// The guard's line of each local job under it (job id to line), as of its last reading.
     pub(super) guards: BTreeMap<String, String>,
     /// The frozen inputs of the live jobs, by their input key.
-    #[cfg(test)]
     pub(super) inputs: HashMap<String, Arc<Frozen>>,
 }
 
@@ -106,7 +105,14 @@ impl Core {
     /// for the job layer.
     pub(super) fn handle(&mut self, q: &Queue, msg: Msg, now: u64) -> Effects {
         match msg {
-            Msg::Tick => q.tick_in(self, now),
+            // one look at the live jobs for the whole tick, and for the graph's look after it; dropped at its end
+            Msg::Tick => {
+                self.store.begin_view();
+                let t = q.tick_in(self, now);
+                q.graph_in(self, now);
+                self.store.end_view();
+                t
+            }
             Msg::Link(ev) => Effects {
                 outcomes: q.link_in(self, *ev, now),
                 ..Effects::default()
@@ -173,7 +179,6 @@ impl Core {
             graph_disk_at: 0,
             stops: vec![],
             guards: Default::default(),
-            #[cfg(test)]
             inputs: Default::default(),
         }
     }
@@ -244,10 +249,39 @@ impl Core {
         self.local_running(&forseti::effective_priorities(&all, &[], &[]))
     }
 
-    /// The frozen inputs of job Q (stub).
-    #[cfg(test)]
-    pub(super) fn frozen(&self, _q: &QJob) -> Option<Arc<Frozen>> {
-        None
+    /// The frozen inputs of job Q: by the key it names, kept here ([`Core::sync_inputs`]); else read from the store.
+    pub(super) fn frozen(&self, q: &QJob) -> Option<Arc<Frozen>> {
+        let key = q.input.as_ref()?;
+        match self.inputs.get(key) {
+            Some(f) => Some(f.clone()),
+            None => self.store.input(&q.id).map(Arc::new),
+        }
+    }
+
+    /// [`Core::frozen`] of job ID, live or not.
+    pub(super) fn frozen_of(&self, id: &str) -> Option<Arc<Frozen>> {
+        self.frozen(&self.store.get(id)?)
+    }
+
+    /// F entered the store with its job (write-through: the one place its row is written, `Store::enter`).
+    pub(super) fn keep_inputs(&mut self, f: &Frozen) {
+        self.inputs.insert(f.input_key.clone(), Arc::new(f.clone()));
+    }
+
+    /// The start of a tick: the entry of a key that no live job uses goes (a job id submitted again may carry other
+    /// inputs, and a job past its end needs none), and a live job's inputs that are not here yet are read, once.
+    pub(super) fn sync_inputs(&mut self) {
+        let live = self.store.live_all();
+        let used: BTreeSet<&String> = live.iter().filter_map(|j| j.input.as_ref()).collect();
+        self.inputs.retain(|k, _| used.contains(k));
+        for j in &live {
+            if let Some(k) = &j.input
+                && !self.inputs.contains_key(k)
+                && let Some(f) = self.store.input(&j.id)
+            {
+                self.inputs.insert(k.clone(), Arc::new(f));
+            }
+        }
     }
 
     /// Job ID, while it is live (not ended).

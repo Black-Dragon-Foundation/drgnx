@@ -1,11 +1,9 @@
 use super::*;
 
 impl Queue {
-    /// One tick at NOW ([`Queue::tick_jobs`]), then a look at the resource graph.
+    /// One tick at NOW ([`Queue::tick_jobs`]): its look at the resource graph is part of it.
     pub fn tick(&self, now: u64) -> Ticked {
-        let t = self.tick_jobs(now);
-        self.graph_tick(now);
-        t
+        self.tick_jobs(now)
     }
 
     /// The test seam that counts this queue's ticks and holds one.
@@ -44,6 +42,7 @@ impl Queue {
         let mut t = Ticked::default();
         // what the jobs here use now, from their slices: admission's budget and eviction read it
         self.count_local_use(st);
+        st.sync_inputs();
         for (job, attempt) in st.attempts.graces_due(now) {
             let effects = st.attempts.step(
                 now,
@@ -484,7 +483,7 @@ impl Queue {
         // an artifact made on a runner keeps the job to that runner, whatever its class: the runner takes it as if
         // everything were sent and accepted there (place's `send` too), since nowhere else can run it
         let bound = Self::bound_to(st, job);
-        let inputs = q.input.as_ref().and_then(|_| st.store.input(&q.id));
+        let inputs = st.frozen(q);
         for (name, r) in &st.runners {
             // this machine's own runner is the in-place candidate's other half: one or the other, by the job's kind
             if name == LOCAL && (pinned || local_off || !runner_job) || only_local && name != LOCAL
@@ -719,11 +718,9 @@ impl Queue {
             SendMode::Heavy if Self::bound_to(st, job).is_some() => SendMode::All,
             s => s,
         };
-        let ahead = q
-            .input
-            .as_ref()
-            .and_then(|_| st.store.input(&q.id))
-            .as_ref()
+        let ahead = st
+            .frozen(q)
+            .as_deref()
             .map_or(0, Frozen::commits_not_on_origin);
         let filter = |name: &str| -> Option<WaitReason> {
             let c = cands.iter().find(|c| c.name == name)?;
@@ -856,7 +853,7 @@ impl Queue {
             SendMode::Heavy if Self::bound_to(st, job).is_some() => SendMode::All,
             s => s,
         };
-        let inputs = q.input.as_ref().and_then(|_| st.store.input(&q.id));
+        let inputs = st.frozen(&q);
         let ctx = PlaceCtx {
             eff,
             send: send.forseti(),
@@ -864,7 +861,7 @@ impl Queue {
             gates_allowed: false,
             cloud_after_s: CLOUD_AFTER_S,
             now,
-            commits_not_on_origin: inputs.as_ref().map_or(0, Frozen::commits_not_on_origin),
+            commits_not_on_origin: inputs.as_deref().map_or(0, Frozen::commits_not_on_origin),
         };
         // the pick (with what placement learned and how warm each start would be; no history: the static rule), the
         // head's reservation, then this machine's own admission: held or refused on one machine, the job may still go

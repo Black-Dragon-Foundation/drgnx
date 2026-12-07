@@ -1754,17 +1754,7 @@ impl Queue {
     /// is still to be told.
     pub fn busy(&self) -> bool {
         let st = self.lock();
-        !st.runners.is_empty()
-            || !st.outbox.is_empty()
-            || st.store.live().iter().any(|j| {
-                !matches!(
-                    j.phase,
-                    Phase::Running {
-                        site: Site::Local,
-                        ..
-                    }
-                )
-            })
+        !st.runners.is_empty() || !st.outbox.is_empty() || st.store.any_busy()
     }
 
     /// Returns once the queue may have become busy (a job entered it) since the last call.
@@ -2511,7 +2501,13 @@ impl Queue {
         st.entering.remove(&s.id);
         let mut out = vec![];
         match fx {
-            Ok(fx) => self.carry(&mut st, fx, None, now, &mut out),
+            Ok(fx) => {
+                // its inputs are in the store with it: kept by their key from now on
+                if let Some(f) = &s.inputs {
+                    st.keep_inputs(f);
+                }
+                self.carry(&mut st, fx, None, now, &mut out)
+            }
             Err(e) => tracing::warn!("runners: job {}: {}", s.id, e.message()),
         }
         st.outbox.extend(out);

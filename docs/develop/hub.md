@@ -4819,6 +4819,15 @@ everything the queue keeps beside it. A tick and a runner's link event reach it 
 `Msg::Link`) through `Core::handle`, which returns the effects for the job layer (starts, evictions, outcomes). `Core`
 and `Msg` are the seam where the queue gets its owner thread; the mutex stays until then.
 
+A tick reads the live jobs once. `Msg::Tick` opens a view of them (`Store::begin_view`: one `live_all`) and drops it
+at its end, after the look at the resource graph (`Queue::graph_in`). While it is open, `Store::live` and
+`Store::live_all` answer from it, so the tick's `live`, drains, `local_running` and graph facts read no more rows. It is
+no cache: a tick opens its own, and every write of the store (`enter`, `submit_ended`, `edit` and `apply`, the jobs a
+cascade wrote too) puts the jobs it wrote back in the same call. A job's frozen inputs are kept in `Core::inputs`,
+by their input key: written when the job enters, read from the store when a live job has none, and dropped at the start of
+a tick when no live job names the key. `Queue::busy` reads a set of ids that the store writes through (`Store::any_busy`)
+and decodes no job.
+
 **Priority** (`priority_of(starter, background, from: Origin)`, design §6.8.1): 1 for the user's request, 2 for the
 splitter's (`Origin::Splitter`), 3 for an agent's `job_start`, 4 for a plan's or gate's bulk (`Origin::Bulk`), 5 for
 `background` and the hub's upkeep (`Origin::Upkeep`); `background` only lowers.
