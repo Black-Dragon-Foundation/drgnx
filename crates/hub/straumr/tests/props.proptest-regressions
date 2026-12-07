@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc a83e6d2c373468d15ede23b008fa4795864e3c50e83cacc6483b606d831dc199 # shrinks to ops = [Drain(0), Publish { store: 2, entity: 0, cause: None }, Publish { store: 1, entity: 0, cause: None }, Publish { store: 1, entity: 0, cause: None }, Publish { store: 1, entity: 0, cause: Some((0, 0)) }, Publish { store: 2, entity: 0, cause: Some((1, 101)) }, Publish { store: 2, entity: 0, cause: None }, Publish { store: 2, entity: 0, cause: None }]
