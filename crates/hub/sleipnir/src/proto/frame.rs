@@ -514,6 +514,9 @@ pub enum Frame {
     Log {
         r: JobRef,
         offset: u64,
+        /// The runner's clock (milliseconds since the epoch) when it read this chunk; 0 from an older runner.
+        #[serde(default)]
+        at_ms: u64,
         #[serde(skip)]
         bytes: Vec<u8>,
     },

@@ -257,6 +257,17 @@ impl Queue {
     /// The link event EV of [`Msg::Link`] over ST at NOW: what it ended is the outcomes.
     pub(super) fn link_in(&self, st: &mut Core, ev: LinkEvent, now: u64) -> Vec<Outcome> {
         let mut out = vec![];
+        // any event of a link is the runner heard (a `Lost` or `Bye` too: it was heard until then)
+        let heard = match &ev {
+            LinkEvent::Frame { runner, .. }
+            | LinkEvent::Logged { runner, .. }
+            | LinkEvent::Clock { runner, .. }
+            | LinkEvent::Lost { runner, .. }
+            | LinkEvent::Bye { runner } => runner,
+        };
+        if let Some(r) = st.runners.get_mut(heard) {
+            r.heard_at = Some(now);
+        }
         match ev {
             LinkEvent::Logged { r, upto, .. } => st.attempts.logged(&r, upto),
             // read where the pong was received (the session), never against this event's handling

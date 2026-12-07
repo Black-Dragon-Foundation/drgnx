@@ -127,6 +127,7 @@ pub use stjorn::hook_points;
 pub mod idle;
 pub mod job_cli;
 pub mod jobs_cli;
+pub mod jobs_log;
 pub mod lock;
 pub use annall::daily as log;
 pub mod machines_cli;

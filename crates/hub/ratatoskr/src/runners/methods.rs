@@ -394,8 +394,21 @@ macro_rules! reg {
 
 #[cfg(all(unix, not(target_os = "android")))]
 pub async fn list(f: &Front, _: &Caller, _: Empty) -> Result<Runners, Error> {
-    let runners = reg!(f).list().await.map_err(on::map)?;
-    Ok(Runners { runners })
+    // the store's place first: a change after the rows are read comes to a client that follows from it
+    let at = f.bus.runners.cursor();
+    let mut runners = reg!(f).list().await.map_err(on::map)?;
+    // the link is the queue's fact, not the registry's
+    if let Ok(q) = crate::exec::queue(f)
+        && let Ok(links) = q.link_health().await
+    {
+        for r in &mut runners {
+            r.link = links.get(&r.name).copied();
+        }
+    }
+    Ok(Runners {
+        runners,
+        at: Some(at),
+    })
 }
 
 #[cfg(all(unix, not(target_os = "android")))]

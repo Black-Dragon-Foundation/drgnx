@@ -8,6 +8,7 @@
 //! [`attempts::Core::frame_ok`] gives, kept with whether the job keeps keys, so a keyed job's log goes through its
 //! redactor.
 
+use super::super::link::{Appended, append_timed, note_time};
 use super::*;
 
 /// What one attempt's route says.
@@ -115,14 +116,41 @@ impl Route for QRoute {
         runner: &str,
         r: &JobRef,
         offset: u64,
+        at_ms: u64,
         bytes: &[u8],
-    ) -> Option<std::io::Result<u64>> {
+    ) -> Option<std::io::Result<Appended>> {
         let q = self.0.upgrade()?;
         let route = q.routes.find(runner, r)?;
         let path = path_of(&q, r, route.late)?;
-        if !route.keyed {
-            return Some(super::super::link::append_at(&path, offset, bytes));
+        let appended = if route.keyed {
+            self.write_keyed(runner, r, &path, offset, at_ms, bytes)?
+        } else {
+            append_timed(&path, offset, at_ms, bytes)
+        };
+        // the connections that follow the job's current attempt hear what the copy gained (a late attempt's log is
+        // another file nobody follows)
+        if let Ok(a) = &appended
+            && !route.late
+            && a.to > a.from
+        {
+            q.feed.wrote(&r.job, r.attempt, &path, a.to, at_ms);
         }
+        Some(appended)
+    }
+}
+
+impl QRoute {
+    /// A keyed attempt's chunk through its redactor into the copy at PATH; its time is noted as any chunk's.
+    fn write_keyed(
+        &self,
+        runner: &str,
+        r: &JobRef,
+        path: &std::path::Path,
+        offset: u64,
+        at_ms: u64,
+        bytes: &[u8],
+    ) -> Option<std::io::Result<Appended>> {
+        let q = self.0.upgrade()?;
         let key = (r.job.clone(), r.attempt);
         let mut red = saman::lock(&q.redact);
         let Some(rd) = red.get_mut(&key) else {
@@ -143,13 +171,22 @@ impl Route for QRoute {
             )));
         }
         let skip = (rd.consumed - offset) as usize;
+        let before = std::fs::metadata(path).map_or(0, |m| m.len());
         if skip < bytes.len() {
             let out = rd.r.redact(&bytes[skip..]);
             rd.consumed += (bytes.len() - skip) as u64;
-            if let Err(e) = append_end(&path, &out) {
+            if let Err(e) = append_end(path, &out)
+                .and_then(|()| note_time(path, before + out.len() as u64, at_ms))
+            {
                 return Some(Err(e));
             }
         }
-        Some(Ok(rd.consumed))
+        // the copy's own offsets: a redacted log may be shorter or longer than the runner's
+        let after = std::fs::metadata(path).map_or(before, |m| m.len());
+        Some(Ok(Appended {
+            from: before,
+            to: after,
+            upto: rd.consumed,
+        }))
     }
 }

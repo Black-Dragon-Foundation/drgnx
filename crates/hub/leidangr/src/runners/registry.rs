@@ -1516,6 +1516,8 @@ impl Registry {
                 })
                 .flatten(),
             stale_bundle: self.stale_bundle(&r.name),
+            // the queue knows the link, not the registry: the `runners/list` handler fills it in
+            link: None,
         })
     }
 

@@ -228,6 +228,23 @@ pub struct Runner {
     /// it runs the hub's own. `runners/upgrade` tries again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_bundle: Option<String>,
+    /// How its link is now: always written, `null` until the hub heard the runner and read its clock.
+    #[serde(default)]
+    pub link: Option<LinkHealth>,
+}
+
+/// A runner's link as the hub last saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkHealth {
+    /// The round trip of its last `ping`, in milliseconds.
+    pub ping_ms: u64,
+    /// Its clock minus the hub's, in milliseconds, as its last `pong` read it.
+    pub skew_ms: i64,
+    /// How sure `skew_ms` is: it is right within this many milliseconds.
+    pub skew_within_ms: u64,
+    /// When any frame of it last came (seconds since the epoch, the hub's clock).
+    pub heard_at: u64,
 }
 
 /// `runners/list`'s answer.
@@ -236,6 +253,10 @@ pub struct Runner {
 pub struct Runners {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub runners: Vec<Runner>,
+    /// The `runners` store's place on the change bus, read before the rows: a client that follows the store from
+    /// here misses nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<straumr::Cursor>,
 }
 
 /// `runners/remove`'s answer.

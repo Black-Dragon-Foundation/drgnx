@@ -448,9 +448,16 @@ impl Inner {
         // a keyed job's output reaches its log only through the hub's redactor
         let keyed = keyed.map(|k| {
             let out = child.take_stdout().expect("the job's stdout");
+            let log = dir.join("log");
+            let (queue, job) = (self.queue.clone(), id.to_string());
+            let told = log.clone();
             let pump = crate::clock::spawn(
                 "exec:key-log",
-                keys::pump(out, dir.join("log"), k.keys.redactor()),
+                keys::pump(out, log, k.keys.redactor(), move |to| {
+                    queue
+                        .feed()
+                        .wrote(&job, 1, &told, to, crate::runners::link::wall_ms())
+                }),
             );
             Keyed {
                 _socket: k.socket,

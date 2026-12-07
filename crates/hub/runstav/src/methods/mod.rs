@@ -248,6 +248,8 @@ params! {
     ExecList(exec::ListParams),
     ExecStop(exec::ById),
     ExecLog(exec::LogParams),
+    ExecLogSubscribe(exec::LogSubscribe),
+    ExecLogUnsubscribe(exec::ById),
     ExecBump(exec::ById),
     OrchEvidence(orch::ByTask),
     MatrixGet(matrix::GetParams),

@@ -25,18 +25,30 @@ pub const LOST_AFTER: Duration = Duration::from_secs(45);
 pub trait Route: Send + Sync {
     fn log_path(&self, runner: &str, r: &JobRef) -> Option<PathBuf>;
 
-    /// Writes BYTES, which start at OFFSET of the runner's log of R, into the hub's copy: the copy's end after it, in
-    /// the runner's offsets; `None` when the frame is ignored. The queue's own redacts a keyed job's log first.
+    /// Writes BYTES, which start at OFFSET of the runner's log of R and which the runner read at AT_MS (its clock; 0:
+    /// an older runner, so the hub's clock stands), into the hub's copy: what the copy gained, in the copy's offsets;
+    /// `None` when the frame is ignored. The queue's own redacts a keyed job's log first.
     fn write_log(
         &self,
         runner: &str,
         r: &JobRef,
         offset: u64,
+        at_ms: u64,
         bytes: &[u8],
-    ) -> Option<std::io::Result<u64>> {
+    ) -> Option<std::io::Result<Appended>> {
         let path = self.log_path(runner, r)?;
-        Some(append_at(&path, offset, bytes))
+        Some(append_timed(&path, offset, at_ms, bytes))
     }
+}
+
+/// What an append gave the hub's copy of a log: its new bytes are FROM to TO of the copy (equal: nothing new), and the
+/// copy now holds the runner's log up to byte UPTO of the runner's offsets (a keyed job's copy is redacted, so its
+/// length may differ from the runner's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Appended {
+    pub from: u64,
+    pub to: u64,
+    pub upto: u64,
 }
 
 /// What a session tells the hub.
@@ -156,7 +168,7 @@ impl Session {
 }
 
 /// The hub's time of day in milliseconds since the epoch.
-fn wall_ms() -> u64 {
+pub(crate) fn wall_ms() -> u64 {
     crate::clock::wall()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -249,12 +261,17 @@ async fn read_loop(
                 annall::done(events.send(LinkEvent::Bye { runner }), "events send");
                 return;
             }
-            Frame::Log { r, offset, bytes } => {
+            Frame::Log {
+                r,
+                offset,
+                at_ms,
+                bytes,
+            } => {
                 // the append is a file thread's work: the reader gives its worker back while it waits (frames stay in order)
                 let (route, who, at) = (route.clone(), runner.clone(), r.clone());
                 let written = saman::blocking::FS
                     .run("link-log", move || {
-                        route.write_log(&who, &at, offset, &bytes)
+                        route.write_log(&who, &at, offset, at_ms, &bytes)
                     })
                     .await
                     .unwrap_or_else(|e| Some(Err(std::io::Error::other(e.to_string()))));
@@ -265,7 +282,7 @@ async fn read_loop(
                         r.attempt,
                         r.nonce
                     ),
-                    Some(Ok(upto)) => {
+                    Some(Ok(Appended { upto, .. })) => {
                         annall::done(
                             events.send(LinkEvent::Logged {
                                 runner: runner.clone(),
@@ -346,10 +363,16 @@ pub(crate) async fn read_frame(rx: &mut BufReader<Reader>) -> std::io::Result<Op
     }
 }
 
-/// Appends BYTES, which start at OFFSET of the runner's log, to the hub's copy at PATH: only what the copy lacks, so
-/// a chunk sent again after a reconnect is never doubled. A chunk past the copy's end (a gap) is refused. The copy's
-/// length after it.
-pub fn append_at(path: &Path, offset: u64, bytes: &[u8]) -> std::io::Result<u64> {
+/// Appends BYTES, which start at OFFSET of the runner's log and which the runner read at AT_MS, to the hub's copy at
+/// PATH: only what the copy lacks, so a chunk sent again after a reconnect is never doubled. A chunk past the copy's end
+/// (a gap) is refused. What the copy gained; when it gained bytes, the time of the chunk is noted beside the copy
+/// ([`note_time`]).
+pub fn append_timed(
+    path: &Path,
+    offset: u64,
+    at_ms: u64,
+    bytes: &[u8],
+) -> std::io::Result<Appended> {
     use std::io::Write;
     let mut f = eitri::fs::append(path, true)?;
     let len = f.metadata()?.len();
@@ -360,10 +383,34 @@ pub fn append_at(path: &Path, offset: u64, bytes: &[u8]) -> std::io::Result<u64>
         ));
     }
     let skip = (len - offset) as usize;
+    let to = len.max(offset + bytes.len() as u64);
     if skip < bytes.len() {
         f.write_all(&bytes[skip..])?;
+        note_time(path, to, at_ms)?;
     }
-    Ok(len.max(offset + bytes.len() as u64))
+    Ok(Appended {
+        from: len,
+        to,
+        upto: to,
+    })
+}
+
+/// The file that holds the time of each chunk of the log at PATH: `log.at` beside `log` (`log.3.at` beside `log.3`).
+pub fn times_file(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".at");
+    path.with_file_name(name)
+}
+
+/// Notes that the copy of the log at PATH grew to TO at AT_MS: one 16-byte record, `(to, at_ms)` little endian, in
+/// `log.at` ([`times_file`]). AT_MS 0 stands for the hub's clock now. This is the one writer of that file.
+pub fn note_time(path: &Path, to: u64, at_ms: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    let at_ms = if at_ms == 0 { wall_ms() } else { at_ms };
+    let mut record = [0u8; 16];
+    record[..8].copy_from_slice(&to.to_le_bytes());
+    record[8..].copy_from_slice(&at_ms.to_le_bytes());
+    eitri::fs::append(times_file(path), true)?.write_all(&record)
 }
 
 #[cfg(test)]
@@ -525,6 +572,7 @@ pub(super) mod tests {
         w.write(&Frame::Log {
             r,
             offset: 0,
+            at_ms: 0,
             bytes: b"hello".to_vec(),
         })
         .unwrap();
@@ -562,10 +610,65 @@ pub(super) mod tests {
     fn append_at_writes_only_what_the_copy_lacks() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log");
-        assert_eq!(append_at(&log, 0, b"hello ").unwrap(), 6);
-        assert_eq!(append_at(&log, 0, b"hello ").unwrap(), 6);
-        assert_eq!(append_at(&log, 3, b"lo world").unwrap(), 11);
-        assert!(append_at(&log, 20, b"gap").is_err());
+        let end = |a: Appended| a.to;
+        assert_eq!(end(append_timed(&log, 0, 5, b"hello ").unwrap()), 6);
+        assert_eq!(end(append_timed(&log, 0, 5, b"hello ").unwrap()), 6);
+        assert_eq!(end(append_timed(&log, 3, 5, b"lo world").unwrap()), 11);
+        assert!(append_timed(&log, 20, 5, b"gap").is_err());
         assert_eq!(std::fs::read(&log).unwrap(), b"hello world");
+    }
+
+    /// The `log.at` records of the log at LOG, as `(to, at_ms)`.
+    fn times_of(log: &Path) -> Vec<(u64, u64)> {
+        std::fs::read(times_file(log))
+            .unwrap_or_default()
+            .chunks(16)
+            .map(|c| {
+                (
+                    u64::from_le_bytes(c[..8].try_into().unwrap()),
+                    u64::from_le_bytes(c[8..].try_into().unwrap()),
+                )
+            })
+            .collect()
+    }
+
+    // [D] pure (a file): each append that gains bytes notes `(to, at_ms)` in `log.at`, in the same call; a chunk sent
+    // again gains nothing and notes nothing; an `at_ms` of 0 is the hub's clock
+    #[test]
+    fn the_hubs_copy_keeps_a_time_for_each_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let before = wall_ms();
+        assert_eq!(
+            append_timed(&log, 0, 1_000, b"one\n").unwrap(),
+            Appended {
+                from: 0,
+                to: 4,
+                upto: 4
+            }
+        );
+        assert_eq!(
+            append_timed(&log, 4, 2_000, b"two\n").unwrap(),
+            Appended {
+                from: 4,
+                to: 8,
+                upto: 8
+            }
+        );
+        assert_eq!(
+            append_timed(&log, 4, 2_500, b"two\n").unwrap(),
+            Appended {
+                from: 8,
+                to: 8,
+                upto: 8
+            }
+        );
+        append_timed(&log, 8, 0, b"three\n").unwrap();
+        let t = times_of(&log);
+        assert_eq!(t.len(), 3, "{t:?}");
+        assert_eq!(&t[..2], &[(4, 1_000), (8, 2_000)]);
+        assert_eq!(t[2].0, 14);
+        assert!(t[2].1 >= before && t[2].1 <= wall_ms(), "{t:?}");
+        assert_eq!(std::fs::read(&log).unwrap(), b"one\ntwo\nthree\n");
     }
 }

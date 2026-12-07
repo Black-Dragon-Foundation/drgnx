@@ -469,6 +469,21 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             crate::methods::editor::AgentFollow,
             "where the session a follow view follows is now, to that view's connection only (agents/follow): at most one move per 200 ms, a read's file switch after a 500 ms dwell, a search never switches; the line is the agent's own plan entry or step title"
         ),
+        event!(
+            "exec/log-chunk",
+            crate::methods::exec::LogChunk,
+            "bytes of a job's log the connection subscribed to (exec/log/subscribe): from, to, the time the runner read them and their text, at most 64 KiB, cut at a line end when there is one; to the subscribing connection only"
+        ),
+        event!(
+            "exec/log-resync",
+            crate::methods::exec::LogResync,
+            "the connection was too slow for a job's log: the chunks up to `end` were dropped, read them with exec/log (at, max_bytes); the next chunk starts at `end`"
+        ),
+        event!(
+            "exec/log-end",
+            crate::methods::exec::LogEnd,
+            "a job whose log the connection subscribed to ended and all its log was sent up to `end`; the subscription is over"
+        ),
     ];
     v.sort_by_key(|e| e.name);
     v
@@ -572,6 +587,10 @@ mod tests {
                     "term/clipboard-write",
                     "term/clipboard-read",
                     "term/prompt",
+                    // the pushed job log
+                    "exec/log-chunk",
+                    "exec/log-resync",
+                    "exec/log-end",
                     // the change bus
                     "bus/change",
                     "bus/resync",

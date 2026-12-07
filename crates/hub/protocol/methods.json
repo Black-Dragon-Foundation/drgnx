@@ -3272,6 +3272,151 @@
       "data": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
+        "description": "The `exec/log-chunk` event: bytes `from` to `to` of a job's log, as text, at most 64 KiB.",
+        "properties": {
+          "at_ms": {
+            "description": "When the runner read the chunk (its clock; the hub's for a job that ran here); 0: not known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "attempt": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "to": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "attempt",
+          "from",
+          "to",
+          "at_ms",
+          "text"
+        ],
+        "title": "LogChunk",
+        "type": "object"
+      },
+      "doc": "bytes of a job's log the connection subscribed to (exec/log/subscribe): from, to, the time the runner read them and their text, at most 64 KiB, cut at a line end when there is one; to the subscribing connection only",
+      "name": "exec/log-chunk"
+    },
+    {
+      "data": {
+        "$defs": {
+          "ExecStatus": {
+            "description": "Where a job is.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "In the queue (no process yet): it starts where and when a machine admits it; `waiting` says why not yet.",
+                "type": "string"
+              },
+              {
+                "const": "done",
+                "description": "Ended by itself (any exit code).",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Ended by `exec/stop` or `job_stop`.",
+                "type": "string"
+              },
+              {
+                "const": "timed-out",
+                "description": "Ended by its time box.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "Its unit or process was gone at a hub start and left no exit.",
+                "type": "string"
+              },
+              {
+                "const": "infra",
+                "description": "Ended by the hub's own infrastructure, not by the job (`infra: proxy`: a networked job's relay ended, or the hub\nstopped or restarted under it); the reason is the last line of its log.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "The `exec/log-end` event: the job ended and its log is all sent, up to `end`.",
+        "properties": {
+          "end": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/ExecStatus"
+          }
+        },
+        "required": [
+          "id",
+          "end",
+          "status"
+        ],
+        "title": "LogEnd",
+        "type": "object"
+      },
+      "doc": "a job whose log the connection subscribed to ended and all its log was sent up to `end`; the subscription is over",
+      "name": "exec/log-end"
+    },
+    {
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "The `exec/log-resync` event: the client was too slow, so the hub dropped the chunks it had queued.  Bytes up to\n`end` are not sent; read them with `exec/log` (`at`, `max_bytes`).  The next chunk starts at `end`.",
+        "properties": {
+          "end": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "end"
+        ],
+        "title": "LogResync",
+        "type": "object"
+      },
+      "doc": "the connection was too slow for a job's log: the chunks up to `end` were dropped, read them with exec/log (at, max_bytes); the next chunk starts at `end`",
+      "name": "exec/log-resync"
+    },
+    {
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
         "description": "A request or a task moved to the next provider or profile: the gateway's `{agent, from, to, why}`, a job's with\n`job` and `task` too.",
         "properties": {
           "agent": {
@@ -19680,7 +19825,7 @@
       "classes": [
         "user"
       ],
-      "doc": "lines of a job's log (at most 1000 a call), or its end (tail_bytes)",
+      "doc": "lines of a job's log (at most 1000 a call), its end (tail_bytes), or bytes of it with the time of each line (at, max_bytes)",
       "name": "exec/log",
       "params": {
         "$defs": {
@@ -19693,6 +19838,15 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "at": {
+            "description": "A read by bytes instead of lines: from this byte of the log (the answer's `next_at` is where the next read\nstarts).  Not with `from`, `n` or `tail_bytes`; `max_bytes` says how much.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "from": {
             "description": "The first line (0-based).",
             "format": "uint64",
@@ -19704,6 +19858,15 @@
           },
           "id": {
             "$ref": "#/$defs/Id"
+          },
+          "max_bytes": {
+            "description": "With `at`: at most this many bytes (1 to 1048576, default 65536), cut before a character that would be split.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "n": {
             "description": "At most 1000 lines (default 200).",
@@ -19731,10 +19894,49 @@
         "type": "object"
       },
       "result": {
+        "$defs": {
+          "LineTime": {
+            "description": "The time a line of a log began: its first byte's offset and when the runner read the chunk it came in\n(milliseconds since the epoch on the runner's clock; the hub's own for a job that ran here).",
+            "properties": {
+              "at_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "offset": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "offset",
+              "at_ms"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "description": "A slice of a job's log (bytes that are not UTF-8 replaced).",
         "properties": {
+          "at": {
+            "description": "A read by bytes (`at`): the byte it started at, the byte the next read starts at, the first byte the hub still\nholds (0 until a retention rule cuts a head), the text, and the time of each line start in it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "first": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "from": {
             "description": "The slice's first line; absent for the end of the log (`tail_bytes`).",
             "format": "uint64",
@@ -19763,8 +19965,28 @@
               "null"
             ]
           },
+          "next_at": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "running": {
             "type": "boolean"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "times": {
+            "items": {
+              "$ref": "#/$defs/LineTime"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -19773,6 +19995,107 @@
         ],
         "title": "LogSlice",
         "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the connection hears a job's log from byte `at` on: its bytes so far, then each new chunk (`exec/log-chunk`, at most 64 KiB, cut at a line end), a `exec/log-resync` when it is too slow, and `exec/log-end` when the job ends; a job that ended sends the rest and the end at once",
+      "name": "exec/log/subscribe",
+      "params": {
+        "$defs": {
+          "Id": {
+            "description": "an id: ASCII letters, digits and ._:+- (not first), at most 128",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:+-]*$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`exec/log/subscribe`: the connection hears job `id`'s log from byte `at` on, as `exec/log-chunk` events.",
+        "properties": {
+          "at": {
+            "default": 0,
+            "description": "The first byte to send (0: the whole log).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "LogSubscribe",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "The answer to `exec/log/subscribe`: the chunks start at `from`.  `pruned`: the hub no longer holds bytes below this\none, which `at` asked for.",
+        "properties": {
+          "from": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "pruned": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "from"
+        ],
+        "title": "LogSubscribed",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the connection no longer hears a job's log; refused for a job the hub does not know",
+      "name": "exec/log/unsubscribe",
+      "params": {
+        "$defs": {
+          "Id": {
+            "description": "an id: ASCII letters, digits and ._:+- (not first), at most 128",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:+-]*$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ById",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "boolean",
+        "type": "boolean"
       },
       "writes": false
     },
@@ -42139,6 +42462,42 @@
             ],
             "type": "string"
           },
+          "LinkHealth": {
+            "additionalProperties": false,
+            "description": "A runner's link as the hub last saw it.",
+            "properties": {
+              "heard_at": {
+                "description": "When any frame of it last came (seconds since the epoch, the hub's clock).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ping_ms": {
+                "description": "The round trip of its last `ping`, in milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skew_ms": {
+                "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "skew_within_ms": {
+                "description": "How sure `skew_ms` is: it is right within this many milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ping_ms",
+              "skew_ms",
+              "skew_within_ms",
+              "heard_at"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -42226,6 +42585,18 @@
           },
           "linger": {
             "type": "boolean"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LinkHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
           },
           "mem_mib": {
             "format": "uint64",
@@ -42491,6 +42862,42 @@
             ],
             "type": "string"
           },
+          "LinkHealth": {
+            "additionalProperties": false,
+            "description": "A runner's link as the hub last saw it.",
+            "properties": {
+              "heard_at": {
+                "description": "When any frame of it last came (seconds since the epoch, the hub's clock).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ping_ms": {
+                "description": "The round trip of its last `ping`, in milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skew_ms": {
+                "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "skew_within_ms": {
+                "description": "How sure `skew_ms` is: it is right within this many milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ping_ms",
+              "skew_ms",
+              "skew_within_ms",
+              "heard_at"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -42578,6 +42985,18 @@
           },
           "linger": {
             "type": "boolean"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LinkHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
           },
           "mem_mib": {
             "format": "uint64",
@@ -42710,6 +43129,42 @@
             ],
             "type": "string"
           },
+          "LinkHealth": {
+            "additionalProperties": false,
+            "description": "A runner's link as the hub last saw it.",
+            "properties": {
+              "heard_at": {
+                "description": "When any frame of it last came (seconds since the epoch, the hub's clock).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ping_ms": {
+                "description": "The round trip of its last `ping`, in milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skew_ms": {
+                "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "skew_within_ms": {
+                "description": "How sure `skew_ms` is: it is right within this many milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ping_ms",
+              "skew_ms",
+              "skew_within_ms",
+              "heard_at"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -42797,6 +43252,18 @@
           },
           "linger": {
             "type": "boolean"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LinkHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
           },
           "mem_mib": {
             "format": "uint64",
@@ -43362,6 +43829,42 @@
             ],
             "type": "string"
           },
+          "LinkHealth": {
+            "additionalProperties": false,
+            "description": "A runner's link as the hub last saw it.",
+            "properties": {
+              "heard_at": {
+                "description": "When any frame of it last came (seconds since the epoch, the hub's clock).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ping_ms": {
+                "description": "The round trip of its last `ping`, in milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skew_ms": {
+                "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "skew_within_ms": {
+                "description": "How sure `skew_ms` is: it is right within this many milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ping_ms",
+              "skew_ms",
+              "skew_within_ms",
+              "heard_at"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -43449,6 +43952,18 @@
           },
           "linger": {
             "type": "boolean"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LinkHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
           },
           "mem_mib": {
             "format": "uint64",
@@ -43762,6 +44277,65 @@
             ],
             "type": "string"
           },
+          "Cursor": {
+            "additionalProperties": false,
+            "description": "A subscriber's place in one store: every change after `version` of `instance_id` is still to come.",
+            "properties": {
+              "instance_id": {
+                "type": "string"
+              },
+              "store": {
+                "$ref": "#/$defs/StoreId"
+              },
+              "version": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "store",
+              "instance_id",
+              "version"
+            ],
+            "type": "object"
+          },
+          "LinkHealth": {
+            "additionalProperties": false,
+            "description": "A runner's link as the hub last saw it.",
+            "properties": {
+              "heard_at": {
+                "description": "When any frame of it last came (seconds since the epoch, the hub's clock).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ping_ms": {
+                "description": "The round trip of its last `ping`, in milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skew_ms": {
+                "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "skew_within_ms": {
+                "description": "How sure `skew_ms` is: it is right within this many milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ping_ms",
+              "skew_ms",
+              "skew_within_ms",
+              "heard_at"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -43828,6 +44402,18 @@
               },
               "linger": {
                 "type": "boolean"
+              },
+              "link": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/LinkHealth"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
               },
               "mem_mib": {
                 "format": "uint64",
@@ -43918,6 +44504,10 @@
             ],
             "type": "object"
           },
+          "StoreId": {
+            "description": "A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.",
+            "type": "string"
+          },
           "Trust": {
             "description": "What a runner may see of the user's work.",
             "oneOf": [
@@ -43943,6 +44533,17 @@
         "additionalProperties": false,
         "description": "`runners/list`'s answer.",
         "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `runners` store's place on the change bus, read before the rows: a client that follows the store from\nhere misses nothing."
+          },
           "runners": {
             "default": [],
             "items": {
@@ -44390,6 +44991,42 @@
             ],
             "type": "string"
           },
+          "LinkHealth": {
+            "additionalProperties": false,
+            "description": "A runner's link as the hub last saw it.",
+            "properties": {
+              "heard_at": {
+                "description": "When any frame of it last came (seconds since the epoch, the hub's clock).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ping_ms": {
+                "description": "The round trip of its last `ping`, in milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skew_ms": {
+                "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "skew_within_ms": {
+                "description": "How sure `skew_ms` is: it is right within this many milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ping_ms",
+              "skew_ms",
+              "skew_within_ms",
+              "heard_at"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -44477,6 +45114,18 @@
           },
           "linger": {
             "type": "boolean"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LinkHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
           },
           "mem_mib": {
             "format": "uint64",
@@ -44945,6 +45594,42 @@
             ],
             "type": "string"
           },
+          "LinkHealth": {
+            "additionalProperties": false,
+            "description": "A runner's link as the hub last saw it.",
+            "properties": {
+              "heard_at": {
+                "description": "When any frame of it last came (seconds since the epoch, the hub's clock).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ping_ms": {
+                "description": "The round trip of its last `ping`, in milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skew_ms": {
+                "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "skew_within_ms": {
+                "description": "How sure `skew_ms` is: it is right within this many milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ping_ms",
+              "skew_ms",
+              "skew_within_ms",
+              "heard_at"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -45032,6 +45717,18 @@
           },
           "linger": {
             "type": "boolean"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LinkHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
           },
           "mem_mib": {
             "format": "uint64",
@@ -45164,6 +45861,42 @@
             ],
             "type": "string"
           },
+          "LinkHealth": {
+            "additionalProperties": false,
+            "description": "A runner's link as the hub last saw it.",
+            "properties": {
+              "heard_at": {
+                "description": "When any frame of it last came (seconds since the epoch, the hub's clock).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ping_ms": {
+                "description": "The round trip of its last `ping`, in milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skew_ms": {
+                "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "skew_within_ms": {
+                "description": "How sure `skew_ms` is: it is right within this many milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ping_ms",
+              "skew_ms",
+              "skew_within_ms",
+              "heard_at"
+            ],
+            "type": "object"
+          },
           "Profile": {
             "description": "Whether somebody sits at the machine.",
             "enum": [
@@ -45251,6 +45984,18 @@
           },
           "linger": {
             "type": "boolean"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LinkHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How its link is now: always written, `null` until the hub heard the runner and read its clock."
           },
           "mem_mib": {
             "format": "uint64",

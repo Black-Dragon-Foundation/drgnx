@@ -1583,7 +1583,9 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `exec/bump` | user | `{id: Id}` | `ExecRow` | yes |
 | `exec/get` | user | `{id: Id}` | `ExecRow` | no |
 | `exec/list` | user | `{running?: boolean, session?: Id}` | `{jobs?: [ExecRow]}` | no |
-| `exec/log` | user | `{from?: natnum, id: Id, n?: natnum, tail_bytes?: natnum}` | `{from?: natnum, id: string, lines?: [string], next?: natnum, running: boolean}` | no |
+| `exec/log` | user | `{at?: natnum, from?: natnum, id: Id, max_bytes?: natnum, n?: natnum, tail_bytes?: natnum}` | `LogSlice` | no |
+| `exec/log/subscribe` | user | `{at?: natnum, id: Id}` | `{from: natnum, id: string, pruned?: natnum}` | no |
+| `exec/log/unsubscribe` | user | `{id: Id}` | `boolean` | no |
 | `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], features?: [string], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container" \| "input", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, mem_mib?: natnum, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {dialect?: string, listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
 | `exec/stop` | user | `{id: Id}` | `ExecRow` | yes |
 | `extensions/details` | user, agent | `{id: string}` | `DetailsResult` | no |
@@ -1762,7 +1764,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/graph` | user, agent | `{around?: string, at?: natnum, depth?: natnum}` | `{edges?: [GraphEdge], nodes?: [GraphNode]}` | no |
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
 | `runners/keys-held` | user | `{}` | `{names?: [KeyName]}` | no |
-| `runners/list` | user | `{}` | `{runners?: [Runner]}` | no |
+| `runners/list` | user | `{}` | `{at?: Cursor, runners?: [Runner]}` | no |
 | `runners/pin` | user | `{id: string, name: Id, on: boolean}` | `boolean` | no |
 | `runners/probe-host` | user | `{host: string}` | `{effective: Effective, facts?: HostFacts, missing?: [Missing]}` | no |
 | `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |
@@ -4491,6 +4493,37 @@ the map's `JobFact.why`; the Detail of a job's agent says "Runs on r1 · why: �
   the matrix cell) is refused, `invalid-params` at `machine`; an unknown session or job at `target`. A runner that is
   only benched, unreachable or draining is accepted: the job waits for it.
 
+## The log feed
+
+A client never polls a job's log. `exec/log/subscribe {id, at}` (answer `{id, from, pruned}`) makes the caller's
+connection a subscriber (`exec::feed::LogFeed`, one per hub, owned by the `Queue`): the bytes from `at` come first as
+`exec/log-chunk` events (`{id, attempt, from, to, at_ms, text}`), then every write as it is made, then `exec/log-end
+{id, end, status}`. The events go before the answer. The connection must have asked for events (`subscribe`).
+`exec/log/unsubscribe {id}` answers whether it followed the job; a job the hub does not know is refused in both.
+
+- **Chunks.** At most 64 KiB (`CHUNK`), cut after the last `\n` of the window, else at a character start; a character
+  cut by a write is whole in the next chunk. `at_ms` is the time the runner read the bytes (its clock; the hub's for a
+  job that ran here).
+- **Writers.** A runner's `log` frame (`QRoute::write_log`), a keyed local job's pump (`keys::pump`, after the
+  redactor) and the job's end (`Inner::finish` → `LogFeed::ended`) tell the feed. A plain local job's log is written by
+  its process, so the OS tells the feed: when a connection follows a running job, `Runner::follow_log` makes one
+  `notify` watch of the log's folder (`Hooks::log_watch`, `ratatoskr::exec::log_watch`; no timer), which calls
+  `LogFeed::wrote` at each change of the file and is dropped at the job's end. A late attempt's log (`log.N`) is
+  followed by no one.
+- **Slow clients.** A subscriber has a queue of at most 256 events and its events go through `send_to_lossy`. When the
+  queue is full the feed drops it for one `exec/log-resync {id, end}`: the client reads the gap with `exec/log` (`at`,
+  `max_bytes`) and the next chunk starts at `end`. An end the connection could not take is lost with the subscription;
+  the client asks the job's row when it hears nothing for 30 s.
+- **Pruned.** `log.first` beside `log` holds the first byte the hub still keeps; a subscribe below it starts there and
+  answers `pruned`. `exec/log` by bytes answers `at`, `next_at`, `first`, `text` and `times` (the time of each line
+  start, from `log.at`: one 16-byte `(to, at_ms)` record per appended chunk, written only by `link::note_time`).
+- **Close.** `Front::gone` calls `LogFeed::closed`, so no subscription outlives its connection.
+
+Tests: `exec::feed::tests::`, `exec::logbytes::tests::`, `exec::tests::log_push::`, `exec::log_watch::tests::` (`a_plain_local_jobs_chunk_arrives_before_the_job_ends`,
+`a_subscription_ends_when_its_connection_closes`), `runners::link::tests::`
+`the_hubs_copy_keeps_a_time_for_each_chunk`, `runners::queue::tests::link_health::a_runner_jobs_log_is_pushed`,
+`jobs_log::tests::`, conformance `exec/log-subscribe-*`.
+
 ## Runners: the transport
 
 `leidangr/src/runners/` reaches the user's other machines (runners) over the user's own OpenSSH
@@ -5389,6 +5422,16 @@ whole-machine drain's limit) after the drain's first tick, with the attempts sti
 naming them (`attempts still running: x1.1; its bundle is kept`), and the runner takes jobs again on its old bundle,
 never half swapped. Drained, it copies and links as `connect` does and the new bundle is unproven. The drain ends with
 the call however it ends (`UpgradeEnds`), so a stopped upgrade puts the runner back in rotation.
+
+**The link's health (`runners/list`'s `link`).** The queue keeps, per runner, the hub's time of the last event of its
+link (`Remote.heard_at`, seconds; set in `link_in` for every `LinkEvent`: a frame, a log position, a clock reading, a
+loss) beside the last clock reading (`Remote.skew`). `Core::link_health` gives `LinkHealth {ping_ms, skew_ms,
+skew_within_ms, heard_at}`: `ping_ms` is twice the reading's `within` (half the round trip), and the value is `None`
+until both a frame and a reading came. Neither is kept over a restart. `runners/list` always writes `link` (`null` for
+none) and `at`, the `runners` store's cursor on the bus (`Volatile::cursor`), read before the rows so a client that
+follows the store from it misses nothing. `runner list` prints a line `ping 24 ms · skew -0.35 s (±12 ms) · heard 5 s
+ago` (minutes after 120 s). Tests: `runners::queue::tests::link_health::` [D], `runner_cli::tests::`
+`runner_list_prints_ping_skew_and_last_heard`, conformance `runners/list-carries-link-health`.
 
 Tests: `runners::health::` [D] (the strike table, two in an hour, the check's parts); `runners::queue::tests::`
 `an_added_runner_gets_no_job_before_its_canary_passes`, `an_unproven_runner_that_fails_its_check_stays_out_across_a_restart`,

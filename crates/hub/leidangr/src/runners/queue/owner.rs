@@ -490,6 +490,7 @@ impl Queue {
             r.next_check = 0;
             r.check = None;
             r.skew = None;
+            r.heard_at = None;
             r.ready = None;
             r.gap_until = 0;
             r.probe_held.clear();

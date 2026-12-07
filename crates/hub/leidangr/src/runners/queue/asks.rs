@@ -75,6 +75,19 @@ impl Queue {
         self.ask_owner(|q, st| q.jobs_cursor_in(st)).await
     }
 
+    /// Each runner's link health ([`Core::link_health`]), by name; a runner with none is not in the map.
+    pub async fn link_health(
+        &self,
+    ) -> villa::Result<std::collections::BTreeMap<String, wire::LinkHealth>> {
+        self.ask_owner(|_, st| {
+            st.runners
+                .keys()
+                .filter_map(|n| st.link_health(n).map(|l| (n.clone(), l)))
+                .collect()
+        })
+        .await
+    }
+
     /// `jobs/status`'s machine block at NOW.
     pub async fn machine_block(&self, now: u64) -> villa::Result<Vec<wire::MachineLine>> {
         self.ask_owner(move |q, st| q.machine_block_in(st, now))

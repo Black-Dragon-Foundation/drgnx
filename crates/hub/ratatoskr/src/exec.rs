@@ -7,6 +7,7 @@ pub use leidangr::exec::*;
 
 pub mod check;
 pub(crate) mod hostgrants;
+pub(crate) mod log_watch;
 
 use crate::dispatch::Caller;
 use crate::front::Front;
@@ -133,6 +134,7 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
             }),
             // the in-process runner's `serve` is installed from the hub's built bundles
             bundles: Some(crate::runners::methods::bundles()),
+            log_watch: Some(Arc::new(log_watch::watch)),
             ..Hooks::default()
         };
         if let Some((serde_json::Value::String(m), _)) =
@@ -710,13 +712,34 @@ pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error>
     let r = runner(f)?;
     let row = visible(r, c, p.id.as_str()).await?;
     let running = matches!(row.status, ExecStatus::Running | ExecStatus::Queued);
+    let slice = LogSlice {
+        id: row.id,
+        from: None,
+        lines: vec![],
+        next: None,
+        running,
+        at: None,
+        next_at: None,
+        first: None,
+        text: None,
+        times: vec![],
+    };
+    if let Some(at) = p.at {
+        let b = r.log_bytes(p.id.as_str(), at, p.max_bytes.unwrap_or(LOG_BYTES));
+        return Ok(LogSlice {
+            lines: b.text.lines().map(str::to_owned).collect(),
+            at: Some(b.at),
+            next_at: Some(b.next_at),
+            first: Some(b.first),
+            text: Some(b.text),
+            times: b.times,
+            ..slice
+        });
+    }
     if let Some(bytes) = p.tail_bytes {
         return Ok(LogSlice {
             lines: r.log_tail(p.id.as_str(), bytes),
-            id: row.id,
-            from: None,
-            next: None,
-            running,
+            ..slice
         });
     }
     let from = p.from.unwrap_or(0);
@@ -725,12 +748,58 @@ pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error>
     let more = lines.len() > n;
     lines.truncate(n);
     Ok(LogSlice {
-        id: row.id,
         from: Some(from),
         next: more.then(|| from + n as u64),
         lines,
-        running,
+        ..slice
     })
+}
+
+/// The bytes one `exec/log` read by bytes answers when it names no `max_bytes`.
+const LOG_BYTES: u64 = 64 * 1024;
+
+/// `exec/log/subscribe`: the caller's connection hears job ID's log from byte AT on (`exec/log-chunk`, `exec/log-resync`
+/// and `exec/log-end` events), docs/develop/hub.md, "The log feed".
+pub async fn log_subscribe(
+    f: &Front,
+    c: &Caller,
+    p: runstav::methods::exec::LogSubscribe,
+) -> Result<runstav::methods::exec::LogSubscribed, Error> {
+    let r = runner(f)?;
+    let row = visible(r, c, p.id.as_str()).await?;
+    let editors = f.editors.clone();
+    let conn = c.conn_id;
+    let sink: leidangr::exec::feed::Sink = Box::new(move |e| {
+        use leidangr::exec::feed::{Delivery, FeedEvent};
+        let (name, data) = match e {
+            FeedEvent::Chunk(x) => ("exec/log-chunk", serde_json::to_value(x)),
+            FeedEvent::Resync(x) => ("exec/log-resync", serde_json::to_value(x)),
+            FeedEvent::End(x) => ("exec/log-end", serde_json::to_value(x)),
+        };
+        let Ok(data) = data else {
+            return Delivery::Sent;
+        };
+        match editors.send_to_lossy(conn, name, data) {
+            kall::Delivery::Sent => Delivery::Sent,
+            kall::Delivery::Dropped => Delivery::Backed,
+            kall::Delivery::Gone => Delivery::Gone,
+        }
+    });
+    let s = r.follow_log(conn, p.id.as_str(), p.at, sink).await?;
+    Ok(runstav::methods::exec::LogSubscribed {
+        id: row.id,
+        from: s.from,
+        pruned: s.pruned,
+    })
+}
+
+/// `exec/log/unsubscribe`: the caller's connection no longer hears job ID's log. A job the hub does not know is refused;
+/// the answer says whether the connection followed it.
+pub async fn log_unsubscribe(f: &Front, c: &Caller, p: ById) -> Result<bool, Error> {
+    let r = runner(f)?;
+    visible(r, c, p.id.as_str()).await?;
+    Ok(r.queue()
+        .is_some_and(|q| q.feed().unsubscribe(c.conn_id, p.id.as_str())))
 }
 
 #[cfg(test)]

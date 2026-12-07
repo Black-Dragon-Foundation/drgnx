@@ -39,6 +39,13 @@ decoded into the wire's type from `runstav`; an unknown key or a wrong kind is `
 queued call, with the cursors kept (`bus.rs`). The hub resumes from them, or answers with one `bus/resync`. A change of
 another instance than the cursor's, or not newer than it, is never delivered.
 
+## Pushed job logs
+
+A connection that sent `subscribe` and `exec/log/subscribe` hears three events for the job: `exec/log-chunk`, `exec/log-resync`
+and `exec/log-end` (docs/develop/hub.md, "The log feed"). They go to that connection only, and the chunks of a log
+arrive before the answer of the subscribe. A client that makes calls while it follows must keep the events that come
+while a call waits (`Client::call_keeping`); `Client::call` drops them.
+
 ## No hub
 
 When there is no socket, `ratatoskr ensure` runs once (`Opts::ensure` names the binary), in a blocking task, with a clean

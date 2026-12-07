@@ -1,0 +1,132 @@
+//! A runner's link health (jobs panel, D6) and the pushed log of a runner's job (D3): what the queue keeps of each
+//! runner's last frame and clock reading, and how a `log` frame reaches the feed.
+//!
+//! test-pattern: [D] pure: a queue fed by hand (`test_queue`), frames as a runner would send them.
+
+use super::*;
+use crate::exec::feed::{Delivery, FeedEvent};
+use runstav::methods::exec::ExecStatus;
+use runstav::methods::runners::LinkHealth;
+
+/// What runner NAME's link is now.
+fn link_of(q: &Queue, name: &str) -> Option<LinkHealth> {
+    let name = name.to_string();
+    q.core(move |st| st.link_health(&name))
+}
+
+// [D] pure: after a clock reading (a `pong`) and a frame at hub time 250, the link says the round trip (twice the
+// reading's `within`), the skew and when the runner was last heard
+#[test]
+fn runners_list_shows_ping_skew_and_last_heard() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        q.on_link(
+            LinkEvent::Clock {
+                runner: "r1".into(),
+                skew: health::Skew {
+                    ms: -350,
+                    within_ms: 12,
+                },
+            },
+            100,
+        );
+        hello(&q, "r1", true, 200);
+        ready(&q, "r1", 8000, &[], &[], 250);
+        assert_eq!(
+            link_of(&q, "r1"),
+            Some(LinkHealth {
+                ping_ms: 24,
+                skew_ms: -350,
+                skew_within_ms: 12,
+                heard_at: 250,
+            })
+        );
+        // a log position is a frame of the runner too: it was heard
+        q.on_link(
+            LinkEvent::Logged {
+                runner: "r1".into(),
+                r: JobRef {
+                    job: "x".into(),
+                    attempt: 1,
+                    nonce: Nonce([1; 16]),
+                },
+                upto: 3,
+            },
+            300,
+        );
+        assert_eq!(link_of(&q, "r1").map(|l| l.heard_at), Some(300));
+    })
+}
+
+// [D] pure: a runner that no frame came from has no link health, and one that never answered a `ping` has none either
+#[test]
+fn a_runner_never_heard_has_no_link_health() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        add(&q, "r2", 600);
+        assert_eq!(link_of(&q, "r1"), None);
+        hello(&q, "r2", true, 100);
+        assert_eq!(link_of(&q, "r2"), None, "heard, but no clock reading yet");
+        assert_eq!(link_of(&q, "nobody"), None);
+    })
+}
+
+// [D] pure (D3): a `log` frame of a placed attempt, through the route the link's read loop calls, is one
+// `exec/log-chunk` for the connection that follows the job; the end of the job gives it the end; the bytes are in the
+// hub's copy and `log.at` has the runner's time of the chunk
+#[test]
+fn a_runner_jobs_log_is_pushed() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        let mut b = job("x1", Priority::P3, 64);
+        b.place.machine = Machine::Runner("r1".into());
+        q.submit_on_owner(b, 100);
+        q.tick(100);
+        let r = current(&q, "x1");
+        admitted(&q, "r1", &r, 256, 101);
+        started(&q, "r1", &r, 101);
+        let got: Arc<Mutex<Vec<FeedEvent>>> = Arc::default();
+        let sink = {
+            let got = got.clone();
+            Box::new(move |e: &FeedEvent| {
+                saman::lock(&got).push(e.clone());
+                Delivery::Sent
+            })
+        };
+        let log = dir.path().join("x1").join("log");
+        q.feed()
+            .subscribe(7, "x1", &log, 0, None, sink)
+            .expect("a subscription");
+        let route = q.route();
+        let written = route.write_log("r1", &r, 0, 1_700_000_000_000, b"hello\n");
+        assert!(matches!(written, Some(Ok(_))), "{written:?}");
+        let events = saman::lock(&got).clone();
+        assert!(
+            matches!(&events[..], [FeedEvent::Chunk(c)]
+                if c.id == "x1" && c.text == "hello\n" && c.from == 0 && c.to == 6
+                    && c.at_ms == 1_700_000_000_000 && c.attempt == r.attempt),
+            "{events:?}"
+        );
+        assert_eq!(std::fs::read(&log).unwrap(), b"hello\n");
+        assert_eq!(
+            std::fs::read(dir.path().join("x1").join("log.at"))
+                .unwrap()
+                .len(),
+            16
+        );
+        q.feed().ended("x1", &log, 6, ExecStatus::Done);
+        let events = saman::lock(&got).clone();
+        assert!(
+            matches!(events.last(), Some(FeedEvent::End(e)) if e.end == 6),
+            "{events:?}"
+        );
+    })
+}
