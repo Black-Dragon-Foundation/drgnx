@@ -71,7 +71,17 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
         .window_mut(id)
         .ok_or_else(|| villa::Error::internal("The new window is gone."))?
         .layer(LayerKind::Root, None)?;
-    let raster = Raster::start(Scenes::new(premultiplied(fill)))?;
+    // the render plan picks the unit per change; the GPU wakes only when the plan asks for it
+    let clock: std::sync::Arc<dyn stund::Provider> = std::sync::Arc::new(crate::displays::Clock);
+    let plan = glitnir::plan::Plan::new(
+        crate::render::cost_model(stig::state(), &pool),
+        clock.clone(),
+    );
+    let gpu = logi::Gpu::new(pool.clone(), clock, app.notices().clone());
+    let raster = Raster::start(Scenes::with_units(
+        premultiplied(fill),
+        crate::raster::Units::new(plan, gpu),
+    ))?;
     let mut idle_said = false;
     loop {
         while let Some(rec) = shell.next_event() {

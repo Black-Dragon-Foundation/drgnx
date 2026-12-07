@@ -9,7 +9,7 @@ use glitnir::committed::Committed;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerId};
 use glitnir::plan::{Change, Device, Plan, Unit};
-use glitnir::prim::Prim;
+use glitnir::prim::{Prim, Target};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -33,6 +33,13 @@ pub struct Composed {
 /// may put a slow one in its place.
 pub trait Compose: Send + 'static {
     fn compose(&mut self, backings: &mut Backings, frame: &Frame, size: (i32, i32)) -> Composed;
+    /// How long until the compose has work without a frame (the GPU's drop after its idle time), else `None`: no
+    /// timer runs while nothing is due.
+    fn due(&mut self) -> Option<Duration> {
+        None
+    }
+    /// The time `due` named has come.
+    fn tick(&mut self) {}
 }
 
 /// The render plan and the transient GPU: the raster's `Unit::Gpu` arm (docs/develop/render-plan.md).
@@ -152,8 +159,25 @@ impl Compose for Scenes {
         {
             let t0 = stund::Instant::now();
             let unit = u.decide(&layers, &damage);
-            b.compose_layers(&layers, self.bg, None);
-            u.plan.observe(unit, t0.elapsed());
+            let mut drew = false;
+            if unit == Unit::Gpu {
+                // the GPU draws what it can (quads); a part it refuses, or a failure, is drawn on the CPU
+                let gpu = &mut u.gpu;
+                let mut draw = |prims: &[Prim], t: &mut Target| {
+                    let ok = gpu.raster(prims, t).is_ok();
+                    drew |= ok;
+                    ok
+                };
+                b.compose_layers(&layers, self.bg, Some(&mut draw));
+            } else {
+                b.compose_layers(&layers, self.bg, None);
+            }
+            if drew {
+                u.gpu_rasters += 1;
+            }
+            // the time counts for the unit that drew (a refused GPU change is the CPU's, which the plan does not take)
+            u.plan
+                .observe(if drew { Unit::Gpu } else { Unit::Cpu }, t0.elapsed());
         } else {
             b.compose_layers(&layers, self.bg, None);
         }
@@ -163,6 +187,16 @@ impl Compose for Scenes {
             size: b.size(),
             pixels: Arc::new(b.pixels().to_vec()),
             damage,
+        }
+    }
+
+    fn due(&mut self) -> Option<Duration> {
+        self.units.as_mut().and_then(|u| u.gpu.drop_due())
+    }
+
+    fn tick(&mut self) {
+        if let Some(u) = &mut self.units {
+            u.gpu.tick();
         }
     }
 }
@@ -239,11 +273,17 @@ impl Raster {
 
 /// A newer frame replaced OLD: what OLD would have composed is composed by NEW too.
 fn carry_damage(old: Frame, new: &mut Frame) {
-    for (o, n) in old.layers.into_iter().zip(new.layers.iter_mut()) {
-        if n.scene.is_none() {
-            n.scene = o.scene;
+    // by layer id: a frame's layers come and go (a floating card), so their places in the list differ
+    for o in old.layers {
+        match new.layers.iter_mut().find(|n| n.id == o.id) {
+            Some(n) => {
+                if n.scene.is_none() {
+                    n.scene = o.scene;
+                }
+                n.damage.extend(o.damage);
+            }
+            None => new.layers.push(o),
         }
-        n.damage.extend(o.damage);
     }
 }
 
@@ -269,7 +309,7 @@ fn run(
     let mut backings = Backings::default();
     let mut scale_gens: BTreeMap<u64, u64> = BTreeMap::new();
     loop {
-        let (frame, size) = {
+        let taken = {
             let (m, cv) = queue;
             let mut q = saman::lock(m);
             loop {
@@ -277,12 +317,30 @@ fn run(
                     return;
                 }
                 if let Some(next) = q.waiting.pop_first() {
-                    break next.1;
+                    break Some(next.1);
                 }
-                q = cv
-                    .wait(q)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // a wait bounded only while something is due (the GPU's drop): else no timer runs
+                match c.due() {
+                    Some(d) => {
+                        let (g, waited) = cv
+                            .wait_timeout(q, d)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        q = g;
+                        if waited.timed_out() && q.waiting.is_empty() && !q.stop {
+                            break None;
+                        }
+                    }
+                    None => {
+                        q = cv
+                            .wait(q)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    }
+                }
             }
+        };
+        let Some((frame, size)) = taken else {
+            c.tick();
+            continue;
         };
         let seen = scale_gens.entry(frame.window).or_default();
         if frame.is_stale(*seen) {

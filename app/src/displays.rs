@@ -32,7 +32,7 @@ pub struct ScaleChange {
 }
 
 /// The real clock, through `stund`, for the engine's clock cells (the app has none yet).
-struct Clock;
+pub(crate) struct Clock;
 
 impl stund::Provider for Clock {
     fn sleep(
