@@ -20,6 +20,7 @@ pub mod engine_setup;
 pub mod history;
 pub mod host;
 pub mod install;
+pub mod key;
 pub mod manage;
 pub mod packs;
 pub mod power;

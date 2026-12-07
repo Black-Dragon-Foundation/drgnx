@@ -262,5 +262,25 @@ pub(crate) fn newest_write(
     Ok(newest)
 }
 
+/// What an editor shows of one file: the trunk's text of it (the editor's journal is taken into the trunk, so unsaved typing
+/// is in it), the trunk's version (its list length: it grows with each take) and the lines each author wrote.
+#[allow(dead_code)]
+pub(crate) struct Buffer {
+    pub text: String,
+    pub version: u64,
+    /// Author keys (`user`, `agent:<session>`, `external:<source>`) and the lines each wrote, sorted by key.
+    pub by: crate::editor::ranges::LinesBy,
+}
+
+/// The trunk of `branch`'s `rel` as an editor's buffer; none when the trunk has no such file.
+#[allow(dead_code)]
+pub(crate) fn buffer_of(
+    _st: &mut Store,
+    _branch: &str,
+    _rel: &str,
+) -> villa::Result<Option<Buffer>> {
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests;

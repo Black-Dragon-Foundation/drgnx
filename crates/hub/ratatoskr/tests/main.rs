@@ -16,6 +16,7 @@ mod hub_reads_its_clock;
 mod idle_restart;
 mod memory_cli;
 mod memory_hook;
+mod no_old_history;
 mod packs_sync;
 mod runners_orders;
 mod sandbox_check;

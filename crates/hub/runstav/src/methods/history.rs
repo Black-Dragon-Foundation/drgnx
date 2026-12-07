@@ -967,6 +967,40 @@ mod tests {
 
     // pattern: D
     #[test]
+    fn the_editor_buffer_methods_are_gone_and_the_rest_stay() {
+        for gone in [
+            "history/register",
+            "history/batch",
+            "history/resync",
+            "history/unregister",
+        ] {
+            assert!(
+                crate::registry::find(gone).is_none(),
+                "{gone} is still a method: the editor's journal replaced it"
+            );
+        }
+        for kept in [
+            "history/revert/preview",
+            "history/revert/apply",
+            "history/fork",
+            "history/fork/drop",
+            "history/compare",
+            "history/take",
+            "history/redo",
+            "history/blame",
+            "history/hunks",
+            "history/op/hunks",
+            "history/provenance",
+            "history/revert/hunk",
+            "git/blame",
+            "git/stage-hunk",
+        ] {
+            assert!(crate::registry::find(kept).is_some(), "{kept} is gone");
+        }
+    }
+
+    // pattern: D
+    #[test]
     fn batch_params_hash_is_optional() {
         let without = serde_json::json!({"buffer_id": "b1", "changes": [], "version": 1});
         let p: BatchParams = serde_json::from_value(without.clone()).unwrap();

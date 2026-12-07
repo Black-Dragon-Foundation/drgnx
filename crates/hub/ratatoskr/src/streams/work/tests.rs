@@ -252,3 +252,56 @@ fn shared_means_text_that_is_not_the_sessions() {
         assert!(f.on(|st, _| shared(st, "main", "s2")).await);
     })
 }
+
+/// An editor's buffer of a file is the trunk's text with its version and who wrote each line: the user's typing is in the
+/// text, the agent's lines are the agent's (a line the user typed on too is the user's), and a file the trunk lacks is none.
+#[test]
+fn a_buffer_is_the_trunks_text_and_authors() {
+    use crate::editor::project::LineRange;
+    run(async {
+        let f = fx(&[("a.txt", "one\ntwo\n")]).await;
+        f.write("a.txt", "one\ntwo\nthree\n", "1");
+        let first = f
+            .on(|st, _| buffer_of(st, "main", "a.txt"))
+            .await
+            .expect("the trunk holds a.txt");
+        assert_eq!(first.text, "one\ntwo\nthree\n");
+        assert!(first.version > 0, "the trunk took the agent's write");
+        assert_eq!(
+            first.by,
+            [("agent:s1".to_string(), vec![LineRange { start: 3, end: 3 }])]
+        );
+        // the user types on line 1 (the editor's journal is taken into the trunk)
+        f.svc
+            .call(|st| -> villa::Result<()> {
+                let user = user_writer(st)?;
+                let s = st.trunk("main")?;
+                let evs = whole_text_events(
+                    st,
+                    s,
+                    user,
+                    None,
+                    Path::new("a.txt"),
+                    Some("one!\ntwo\nthree\n"),
+                )?;
+                st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                Ok(())
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let second = f
+            .on(|st, _| buffer_of(st, "main", "a.txt"))
+            .await
+            .expect("still there");
+        assert_eq!(second.text, "one!\ntwo\nthree\n");
+        assert!(second.version > first.version, "a take moves the version");
+        let keys: Vec<&str> = second.by.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["agent:s1", "user"]);
+        assert!(
+            f.on(|st, _| buffer_of(st, "main", "nothing.txt"))
+                .await
+                .is_none()
+        );
+    })
+}
