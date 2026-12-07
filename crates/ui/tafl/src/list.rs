@@ -56,6 +56,18 @@ impl AnyList {
     pub fn downcast<T: Model>(self) -> Option<List<T>> {
         (self.ty == T::TYPE).then(|| List::new(self.r))
     }
+
+    /// The collection's length now, read outside a formula (nothing records the read): the layout's look.
+    pub fn len_now(self, e: &crate::engine::Engine) -> usize {
+        e.core.lists.borrow()[self.r.aux as usize].len()
+    }
+
+    /// The row of the item with key K now, read outside a formula, when it is held (a scroll anchor's place).
+    pub fn index_now(self, e: &crate::engine::Engine, k: Key) -> Option<usize> {
+        let lists = e.core.lists.borrow();
+        let l = &lists[self.r.aux as usize];
+        l.position(k).map(|p| p + l.from)
+    }
 }
 
 /// The items of a range of a collection, as read by a formula.

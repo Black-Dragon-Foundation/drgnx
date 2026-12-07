@@ -53,6 +53,15 @@ fn at(px: &[u32], body: Rect, x: i32, y: i32) -> u32 {
     px[(y * body.w + x) as usize]
 }
 
+/// An unfocused card's edge pixel in T: the `sh-card-ring` colour (premultiplied) source-over the card's surface.
+fn ring_on_panel(t: &Theme) -> u32 {
+    let ring = t.colour(Token::ShCardRing).to_argb();
+    let a = ring >> 24;
+    let premul = |sh: u32| ((((ring >> sh) & 0xff) * a + 127) / 255) << sh;
+    let ring = (a << 24) | premul(16) | premul(8) | premul(0);
+    glitnir::prim::over(t.colour(Token::Panel).to_argb(), ring, 255)
+}
+
 #[test]
 fn cards_have_radius_10_gap_6_and_a_hairline() {
     let dark = theme("dark");
@@ -75,7 +84,7 @@ fn cards_have_radius_10_gap_6_and_a_hairline() {
         let px = render(&build(&cards, None, &dark, &s), body, argb(Token::Gap));
         let c = rects[0];
         let (cx, cy) = (c.x + c.w / 2, c.y + 40 * k);
-        // the surface is the panel colour; the hairline on its edge is the border's, one logical px wide
+        // the surface is the panel colour; the hairline on its edge is the card ring's, one logical px wide
         assert_eq!(
             at(&px, body, cx, cy),
             argb(Token::Panel),
@@ -83,10 +92,10 @@ fn cards_have_radius_10_gap_6_and_a_hairline() {
         );
         assert_eq!(
             at(&px, body, c.x, cy),
-            argb(Token::BorderSubtle),
+            ring_on_panel(&dark),
             "hairline at {output}"
         );
-        assert_eq!(at(&px, body, c.x + k - 1, cy), argb(Token::BorderSubtle));
+        assert_eq!(at(&px, body, c.x + k - 1, cy), ring_on_panel(&dark));
         assert_eq!(
             at(&px, body, c.x + k, cy),
             argb(Token::Panel),
@@ -144,10 +153,7 @@ fn the_focused_card_has_the_focus_hairline() {
     );
     let (a, b) = (cards[0].1, cards[1].1);
     let y = a.y + 40;
-    assert_eq!(
-        at(&px, body, a.x, y),
-        dark.colour(Token::BorderSubtle).to_argb()
-    );
+    assert_eq!(at(&px, body, a.x, y), ring_on_panel(&dark));
     assert_eq!(at(&px, body, b.x, y), dark.colour(Token::Focus).to_argb());
 }
 
@@ -193,14 +199,9 @@ fn an_unfocused_cards_edge_is_the_looks_card_ring_in_every_theme() {
             t.colour(Token::Gap).to_argb(),
         );
         let c = cards[0].1;
-        let ring = t.colour(Token::ShCardRing).to_argb();
-        let a = ring >> 24;
-        let premul = |sh: u32| (((ring >> sh) & 0xff) * a / 255) << sh;
-        let ring = (a << 24) | premul(16) | premul(8) | premul(0);
-        let want = glitnir::prim::over(t.colour(Token::Panel).to_argb(), ring, 255);
         assert_eq!(
             at(&px, body, c.x, c.y + 40),
-            want,
+            ring_on_panel(&t),
             "{name}: the unfocused card's edge"
         );
     }

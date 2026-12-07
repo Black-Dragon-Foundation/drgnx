@@ -5,17 +5,20 @@
 
 pub mod bar;
 mod heights;
+pub(crate) mod pass;
 pub mod text;
 
 use std::collections::HashMap;
 
 use glitnir::geom::Rect;
+use glitnir::prim::Prim;
 use kvardi::{Lp, Px, Scale};
 use tafl::{AnyObj, Key};
 
 pub use heights::Heights;
 
 use crate::block::{BlockId, BlockName};
+use crate::frame::Counters;
 
 /// A rectangle in logical px.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -33,8 +36,10 @@ impl LpRect {
 
     /// The rectangle in device px at S: each edge rounded on its own (`kvardi`'s one rule), so the parts of a track
     /// sum to the track and neighbours share their edge.
-    pub fn to_px(&self, _s: &Scale) -> Rect {
-        Rect::default()
+    pub fn to_px(&self, s: &Scale) -> Rect {
+        let (l, t) = (self.x.to_px(s).0, self.y.to_px(s).0);
+        let (r, b) = (self.right().to_px(s).0, self.bottom().to_px(s).0);
+        Rect::new(Px(l), Px(t), Px(r - l), Px(b - t))
     }
 
     pub fn contains(&self, at: (Lp, Lp)) -> bool {
@@ -76,7 +81,9 @@ pub struct Hit {
     pub ty: Option<&'static str>,
 }
 
-/// The layout's store: each block's place in the last frame, the lists' anchors and heights, and the counters.
+/// The layout's store: each block's place in the last frame, the lists' anchors and heights, each block's last layout
+/// (keyed by what it was laid out for: an entry whose input differs is a miss), the scale it was laid out at, each
+/// window's display items, and the counters.
 #[derive(Default)]
 pub(crate) struct Layout {
     pub placed: HashMap<BlockId, Placed>,
@@ -84,9 +91,10 @@ pub(crate) struct Layout {
     pub heights: HashMap<BlockId, Heights>,
     /// Layout passes per block (a test's look at what a change laid out).
     pub runs: HashMap<BlockId, u64>,
-}
-
-/// One device pixel edge: X at S, rounded.
-pub(crate) fn edge(x: Lp, s: &Scale) -> Px {
-    x.to_px(s)
+    pub cache: HashMap<BlockId, pass::Entry>,
+    /// The effective scale's bits the cache was laid out at: another scale lays everything out again.
+    pub scale: Option<u32>,
+    /// Each window's display items of its last frame, in drawing order.
+    pub drawn: HashMap<u64, Vec<Prim>>,
+    pub counters: Counters,
 }

@@ -387,14 +387,13 @@ fn the_cuttable_segment_is_cut_after_the_drop_order() {
 
 #[test]
 fn an_ellipsis_cuts_between_grapheme_clusters() {
-    let mut w = win("dark");
+    let w = win("dark");
     let s = scale(1.0);
     // twenty decomposed "é" (e and a combining acute): a cut between the e and its accent splits a cluster
     let text = "e\u{301}".repeat(20);
     let whole = stafr::advance(&w.fonts, stafr::Role::Ui, &text, None, &s);
     let room = (whole / 2.0).round() as i32;
-    let out =
-        mynd::layout::text::ellipsize(&w.fonts, &mut w.cache, stafr::Role::Ui, &text, room, &s);
+    let out = mynd::layout::text::ellipsize(&w.fonts, stafr::Role::Ui, &text, room, &s);
     assert!(
         out.ends_with(mynd::layout::text::ELLIPSIS),
         "{out:?} has no ellipsis"
