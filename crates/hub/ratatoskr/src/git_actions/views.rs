@@ -26,23 +26,195 @@ impl Checkout {
     /// answer; lines an agent wrote (AGENTS) ride along. A file git does not hold is all uncommitted.
     pub fn git_blame(
         &self,
-        _rel: &str,
-        _text: Option<&str>,
+        rel: &str,
+        text: Option<&str>,
         agents: Vec<w::AgentLines>,
     ) -> villa::Result<w::GitBlamed> {
+        use crate::history::blob;
+        let blamed =
+            match blob::blame_porcelain(&self.git_dir, &self.root, rel, text.map(str::as_bytes)) {
+                Ok(out) => parse_blame(&out).ok_or_else(|| {
+                    villa::Error::invalid("git blame gave output it could not read")
+                })?,
+                // git holds no such file (new, untracked): every line is the user's, not committed
+                Err(e)
+                    if e.message().contains("no such path")
+                        || e.message().contains("does not exist") =>
+                {
+                    let n = match text {
+                        Some(t) => t.lines().count(),
+                        None => eitri::fs::read_to_string(self.root.join(rel))
+                            .map_or(0, |t| t.lines().count()),
+                    };
+                    (
+                        vec![w::BlameCommit {
+                            sha: UNCOMMITTED.into(),
+                            author: "You".into(),
+                            time: None,
+                            summary: "Uncommitted changes".into(),
+                        }],
+                        vec![0; n],
+                    )
+                }
+                Err(e) => return Err(villa::Error::invalid(format!("git blame: {e}"))),
+            };
         Ok(w::GitBlamed {
-            head: None,
-            commits: Vec::new(),
-            lines: Vec::new(),
+            head: self.head.clone(),
+            commits: blamed.0,
+            lines: blamed.1,
             agents,
         })
     }
 
     /// Stage the hunk of TEXT (REL's open buffer) that starts at line NEW_START: the index gets its text with that hunk
     /// applied to what the index holds; the work tree is not touched. False when there is no such hunk against the index.
-    pub fn stage_hunk(&self, _rel: &str, _text: &str, _new_start: i64) -> villa::Result<bool> {
-        Ok(false)
+    pub fn stage_hunk(&self, rel: &str, text: &str, new_start: i64) -> villa::Result<bool> {
+        use crate::history::blob;
+        let (mode, index) = match blob::index_entry(&self.git_dir, &self.root, rel) {
+            Some((m, b)) => (m, String::from_utf8_lossy(&b).into_owned()),
+            None => ("100644".to_owned(), String::new()),
+        };
+        let hunks = head_hunks(&index, text);
+        let Some(h) = hunks.iter().find(|h| h.new_start == new_start) else {
+            return Ok(false);
+        };
+        let lines: Vec<&str> = index.split_inclusive('\n').collect();
+        let new: Vec<&str> = text.split_inclusive('\n').collect();
+        let from = |n: i64| usize::try_from(n).unwrap_or(0);
+        // git numbers an empty side by the line before it
+        let first_old = if h.old_count == 0 {
+            from(h.old_start)
+        } else {
+            from(h.old_start) - 1
+        };
+        let first_new = if h.new_count == 0 {
+            from(h.new_start)
+        } else {
+            from(h.new_start) - 1
+        };
+        let mut out = String::new();
+        out.extend(lines[..first_old.min(lines.len())].iter().copied());
+        out.extend(
+            new[first_new.min(new.len())..(first_new + from(h.new_count)).min(new.len())]
+                .iter()
+                .copied(),
+        );
+        out.extend(
+            lines[(first_old + from(h.old_count)).min(lines.len())..]
+                .iter()
+                .copied(),
+        );
+        blob::stage_bytes(&self.git_dir, &self.root, rel, &mode, out.as_bytes())
+            .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
+        Ok(true)
     }
+}
+
+const UNCOMMITTED: &str = "0000000000000000000000000000000000000000";
+
+/// `git blame --porcelain`'s answer as the commits it names and, per line, the index of its commit.  Lines git calls
+/// not committed yet are one commit of zeros authored by `You`, as the editor words them.
+fn parse_blame(out: &[u8]) -> Option<(Vec<w::BlameCommit>, Vec<u32>)> {
+    let text = String::from_utf8_lossy(out);
+    let mut commits: Vec<w::BlameCommit> = Vec::new();
+    let mut index: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut lines: Vec<u32> = Vec::new();
+    let mut current: Option<u32> = None;
+    for l in text.split('\n') {
+        if l.starts_with('\t') {
+            continue;
+        }
+        let mut f = l.split(' ');
+        let header = match (f.next(), f.next(), f.next()) {
+            (Some(sha), Some(_), Some(fin))
+                if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                Some((sha, fin))
+            }
+            _ => None,
+        };
+        let Some((sha, fin)) = header else {
+            // a key line of the commit just named
+            if let (Some(i), Some((k, v))) = (current, l.split_once(' ')) {
+                let c = &mut commits[i as usize];
+                match k {
+                    "author" if c.sha != UNCOMMITTED => c.author = v.to_owned(),
+                    "author-time" if c.sha != UNCOMMITTED => c.time = v.parse().ok(),
+                    "summary" if c.sha != UNCOMMITTED => c.summary = v.to_owned(),
+                    _ => {}
+                }
+            }
+            continue;
+        };
+        let fin: usize = fin.parse().ok()?;
+        let i = *index.entry(sha.to_owned()).or_insert_with(|| {
+            let none = sha == UNCOMMITTED;
+            commits.push(w::BlameCommit {
+                sha: sha.to_owned(),
+                author: if none { "You".into() } else { String::new() },
+                time: None,
+                summary: if none {
+                    "Uncommitted changes".into()
+                } else {
+                    String::new()
+                },
+            });
+            u32::try_from(commits.len() - 1).unwrap_or(u32::MAX)
+        });
+        current = Some(i);
+        if lines.len() < fin {
+            lines.resize(fin, i);
+        }
+        lines[fin - 1] = i;
+    }
+    Some((commits, lines))
+}
+
+/// OLD against NEW as hunks with OLD's replaced lines, numbered as `git diff --unified=0` numbers them (an empty side
+/// by the line before it).
+fn head_hunks(old: &str, new: &str) -> Vec<w::HeadHunk> {
+    use similar::{DiffOp, TextDiff};
+    let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
+    let lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let diff = TextDiff::from_lines(old, new);
+    let mut out = Vec::new();
+    for group in diff.grouped_ops(0) {
+        for op in group {
+            let (os, oc, ns, nc) = match op {
+                DiffOp::Equal { .. } => continue,
+                DiffOp::Delete {
+                    old_index,
+                    old_len,
+                    new_index,
+                } => (old_index + 1, old_len, new_index, 0),
+                DiffOp::Insert {
+                    old_index,
+                    new_index,
+                    new_len,
+                } => (old_index, 0, new_index + 1, new_len),
+                DiffOp::Replace {
+                    old_index,
+                    old_len,
+                    new_index,
+                    new_len,
+                } => (old_index + 1, old_len, new_index + 1, new_len),
+            };
+            let first = if oc == 0 { os } else { os - 1 };
+            out.push(w::HeadHunk {
+                old_start: n(os),
+                old_count: n(oc),
+                new_start: n(ns),
+                new_count: n(nc),
+                old_lines: lines
+                    .iter()
+                    .skip(first)
+                    .take(oc)
+                    .map(|l| (*l).to_owned())
+                    .collect(),
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
