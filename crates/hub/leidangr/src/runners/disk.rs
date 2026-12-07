@@ -543,7 +543,7 @@ impl DiskRegister {
         let pass = forseti::disk::plan::Pass {
             df,
             trash_pending: 0,
-            idle: true,
+            idle: false,
             now,
         };
         let plan = forseti::disk::plan::plan(

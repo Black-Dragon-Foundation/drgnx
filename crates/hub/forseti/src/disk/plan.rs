@@ -429,9 +429,7 @@ impl<'p> Run<'p> {
             if self.free >= target || self.full() {
                 return;
             }
-            if !self.under_reserve(c) {
-                self.take(c, 3, Why::Step(3), "disk.clean-below".into());
-            }
+            self.take(c, 3, Why::Step(3), "disk.clean-below".into());
         }
     }
 

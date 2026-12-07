@@ -767,13 +767,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     let preset_unit_mib = preset.as_ref().and_then(|p| p.unit_mib);
     // a cache the preset declares too keeps the preset's `size-env` (the tool's own size limit; the key has it in the
     // preset's canon)
-    let mut caches = caches_of(&canon);
-    for c in caches.iter_mut().filter(|c| c.size_env.is_none()) {
-        c.size_env = preset
-            .as_ref()
-            .and_then(|p| p.caches.iter().find(|d| d.name == c.name))
-            .and_then(|d| d.size_env.clone());
-    }
+    let caches = caches_of(&canon);
     let mut derived = Derived {
         outputs: preset
             .as_ref()
