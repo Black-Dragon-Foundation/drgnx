@@ -5,12 +5,13 @@
 //! user's work: a path someone changed after the agent's last step (its newest checkpoint) is the user's.  Where the
 //! user's edit and the agent's do not meet, the revert merges them (`git merge-file`: base the agent's last version,
 //! ours the user's, theirs the step's) and keeps the user's edit; where they meet, the path is an overlap the user
-//! answers (keep mine, the default; take the reverted file; or an edited text).  A text file the project's history
-//! holds as it is now takes the history's own keep mine instead (its records tell the agent's operations from the
-//! user's typing, also typing done between two agent steps, which a later checkpoint holds).  `roll-back-mine` writes
-//! every path back.  What the files held before is kept under `refs/drgnx/undone/<op>` in the shadow repository
-//! either way.  The revert's own writes are the user's operations in its record, so the history goes on holding the
-//! files as they are.
+//! answers (keep mine, the default; take the reverted file; or an edited text).  A text file the streams hold as it is now
+//! takes the streams' own keep mine instead (`streams::revert`: its takes tell the agent's events from the user's
+//! typing, also typing done between two agent steps, which a later checkpoint holds).  `roll-back-mine` writes every
+//! path back.  What the files held before is kept under `refs/drgnx/undone/<row id>` in the shadow repository either
+//! way.  The revert is one row of the streams' store: the card is planned, the user's choices are kept when it runs, and
+//! the revert's own writes are takes with the cause `revert:<row id>`, so the streams go on holding the files as they
+//! are.
 
 use super::capture::Seen;
 use super::revert_core::{Pending, RevertCore, RevertEffect, RevertEvent, RevertStep};

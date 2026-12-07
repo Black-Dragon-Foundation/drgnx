@@ -449,10 +449,25 @@ fn redo_puts_back_what_the_revert_undid() {
         assert_eq!(l.fx.read("a.txt"), edited.replace("l1", "L1"));
         assert_eq!(r.written, ["a.txt"]);
         assert!(r.commit.is_some() && crate::timeline::snapshot::head_of(&l.wt()) != head);
-        let redo = records(&l.fx, verdandi::Kind::Redo);
-        assert_eq!(redo.len(), 1);
-        assert_eq!(redo[0].parents, [verdandi::OpId(a.op)]);
-        assert_eq!(redo[0].id.0, r.op);
+        // the redo is takes of the streams with the cause `redo:<row id>`, the first at the record `r.op`
+        let key = a.undone.replace("refs/drgnx/undone/", "redo:");
+        let svc = crate::streams::service_of(&l.fx.front).unwrap();
+        let firsts = svc
+            .call(move |st| -> villa::Result<Vec<usize>> {
+                let mut v = Vec::new();
+                for s in st.streams()? {
+                    for t in st.takes(s.id)? {
+                        if t.cause.step.as_deref() == Some(key.as_str()) {
+                            v.push(t.index);
+                        }
+                    }
+                }
+                Ok(v)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(firsts.first().copied(), usize::try_from(r.op).ok());
         let acp = row_acp(&l.fx, &l.sid).await.unwrap();
         let prompts = prompted(&l.fx, "redid").await;
         assert!(
