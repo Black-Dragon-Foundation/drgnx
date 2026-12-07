@@ -251,17 +251,14 @@ pub(crate) struct Core {
     pub(crate) timing: Cell<bool>,
     pub(crate) pool: Arc<saman::Executor>,
     pub(crate) jobs: RefCell<Vec<Job>>,
-    /// Landed loads by resource cell: the load's number and its `villa::Result<T>`, until the resource's next run.
-    pub(crate) loads: RefCell<HashMap<u32, Landed>>,
+    /// Landed loads by resource cell: the load's `villa::Result<T>`, boxed, until the resource's next run.
+    pub(crate) loads: RefCell<HashMap<u32, Box<dyn Any>>>,
     /// While a reaction runs: the cell it watches (a write to it is refused) and whether one was tried.
     pub(crate) guard: Cell<Option<(u32, bool)>>,
     pub(crate) wire_ids: RefCell<HashMap<Arc<str>, CellId>>,
     pub(crate) slabs: RefCell<Slabs>,
     pub(crate) model_slab: Cell<u32>,
 }
-
-/// A landed load: its number and its `villa::Result<T>`, boxed.
-pub(crate) type Landed = (u64, Box<dyn Any>);
 
 fn panic_message(p: &(dyn Any + Send)) -> String {
     if let Some(s) = p.downcast_ref::<&str>() {

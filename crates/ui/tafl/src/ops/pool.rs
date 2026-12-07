@@ -34,8 +34,8 @@ pub(crate) enum Landing {
         out: u32,
         res: villa::Result<Vec<bool>>,
     },
-    /// A resource's load number GEN: a `villa::Result<T>`, boxed.
-    Load { generation: u64, res: Box<dyn Any> },
+    /// A resource's load: a `villa::Result<T>`, boxed.
+    Load { res: Box<dyn Any> },
 }
 
 /// Put TASK on the engine's jobs for cell OP, in place of OP's job before (dropped: cancelled).
@@ -262,8 +262,8 @@ fn deliver(e: &Engine, op: u32, landing: Landing) {
         Landing::Filter { res: Err(err), .. } => {
             tracing::warn!(%err, "a filter job failed; the operator computes again");
         }
-        Landing::Load { generation, res } if live => {
-            core.loads.borrow_mut().insert(op, (generation, res));
+        Landing::Load { res } if live => {
+            core.loads.borrow_mut().insert(op, res);
         }
         Landing::Load { .. } => {}
     }
