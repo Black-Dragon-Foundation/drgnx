@@ -131,15 +131,14 @@ fn control_socket_accepts_at_the_fd_limit() {
         let s = ask(&ctl, "status", Duration::from_secs(5)).ok()?;
         (s["fd_limit"] == json!(limit)).then_some(s)
     });
-    // more connections than the hub has descriptors for: the kernel takes them, the main socket takes what it can
-    let held: Vec<_> = (0..24)
-        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
-        .collect();
-    // the hub has no descriptor left, and the control socket still answers: its reserve is the client's
+    // the hub opens every descriptor the limit allows: no `accept` can succeed any more
+    c.send(json!({"id": 2, "method": "__test_nofile", "params": {"exhaust": true}}));
+    let (answer, _) = c.answer(2);
+    assert!(answer["result"]["exhausted"].is_u64(), "{answer}");
+    // and the control socket still answers: the reserve's descriptor is the client's
     let status = ask(&ctl, "status", Duration::from_secs(5)).unwrap();
     assert_eq!(status["fd_limit"], json!(limit), "{status}");
     assert_eq!(status["ready"], json!(true), "{status}");
-    drop(held);
 }
 
 #[test]

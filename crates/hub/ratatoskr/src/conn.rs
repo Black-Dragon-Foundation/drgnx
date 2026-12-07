@@ -690,8 +690,8 @@ mod block_workers {
     }
 }
 
-/// `__test_nofile {spare}` (test-hooks): the soft limit of open files lowered to what the hub has open now plus SPARE, so
-/// the main socket's `accept` fails after SPARE more connections; answered with the new limit.
+/// `__test_nofile {spare}` (test-hooks): the soft limit of open files lowered to what the hub has open now plus SPARE;
+/// answered with the new limit. `{exhaust: true}`: every descriptor left is opened and kept, so no `accept` can succeed.
 #[cfg(feature = "test-hooks")]
 mod nofile {
     use super::Outbox;
@@ -707,19 +707,29 @@ mod nofile {
         if req.method != "__test_nofile" {
             return false;
         }
-        let spare = req.params["spare"].as_u64().unwrap_or(8);
-        let open = std::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count()) as u64;
-        let now = getrlimit(Resource::Nofile);
-        let limit = open + spare;
-        let result = match setrlimit(
-            Resource::Nofile,
-            Rlimit {
-                current: Some(limit),
-                maximum: now.maximum,
-            },
-        ) {
-            Ok(()) => json!({"limit": limit}),
-            Err(e) => json!({"error": e.to_string()}),
+        let result = if req.params["exhaust"].as_bool() == Some(true) {
+            // every descriptor the limit allows is opened and kept: the hub has none left for a new client
+            let mut taken = 0u64;
+            while let Ok(f) = std::fs::File::open("/dev/null") {
+                std::mem::forget(f);
+                taken += 1;
+            }
+            json!({"exhausted": taken})
+        } else {
+            let spare = req.params["spare"].as_u64().unwrap_or(8);
+            let open = std::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count()) as u64;
+            let now = getrlimit(Resource::Nofile);
+            let limit = open + spare;
+            match setrlimit(
+                Resource::Nofile,
+                Rlimit {
+                    current: Some(limit),
+                    maximum: now.maximum,
+                },
+            ) {
+                Ok(()) => json!({"limit": limit}),
+                Err(e) => json!({"error": e.to_string()}),
+            }
         };
         if let Some(id) = req.id {
             let a = serde_json::to_string(&Answer {
