@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tafl::{AnyObj, Engine, List, Model, Obj, Rd, SlabId, Stage, State, StateKey, Value};
 
-use crate::block::{Axis, BlockId, InstanceId, Kind, Role, Size, Style, Tree};
+use crate::block::{Axis, BlockId, BuildArm, BuildItem, InstanceId, Kind, Role, Size, Style, Tree};
 use crate::present::{Form, Level, Table};
 use crate::value::{Icon, Val};
 
@@ -231,7 +231,7 @@ impl<'a> Ui<'a> {
         let key = self
             .e
             .formula(self.slab, Stage::Structure, move |r| u64::from(cond(r)));
-        let build: Rc<dyn Fn(&mut Ui, u64)> = Rc::new(move |ui, k| {
+        let build: BuildArm = Rc::new(move |ui, k| {
             if k != 0 {
                 f(ui);
             }
@@ -254,7 +254,7 @@ impl<'a> Ui<'a> {
         let key = self
             .e
             .formula(self.slab, Stage::Structure, move |r| hash_of(&typed.get(r)));
-        let build: Rc<dyn Fn(&mut Ui, u64)> = Rc::new(move |ui, _| {
+        let build: BuildArm = Rc::new(move |ui, _| {
             let k = ui.e.pull(typed);
             arms(ui, &k);
         });
@@ -286,7 +286,7 @@ impl<'a> Ui<'a> {
                 .map(|o| o.erase())
                 .collect::<Vec<AnyObj>>()
         });
-        let build: Rc<dyn Fn(&mut Ui, AnyObj)> = Rc::new(move |ui, o| {
+        let build: BuildItem = Rc::new(move |ui, o| {
             if let Some(it) = o.downcast::<T>() {
                 f(ui, it);
             }

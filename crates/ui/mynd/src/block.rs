@@ -79,6 +79,11 @@ pub enum Role {
     Alert,
 }
 
+/// What builds a branch's arm for its key.
+pub(crate) type BuildArm = Rc<dyn Fn(&mut Ui, u64)>;
+/// What builds one item of a list.
+pub(crate) type BuildItem = Rc<dyn Fn(&mut Ui, AnyObj)>;
+
 /// What a block is.
 pub(crate) enum Kind {
     Text {
@@ -101,14 +106,14 @@ pub(crate) enum Kind {
     /// `when` and `switch`: KEY's value picks what BUILD builds (for `when`, nothing on 0).
     Branch {
         key: Formula<u64>,
-        build: Rc<dyn Fn(&mut Ui, u64)>,
+        build: BuildArm,
         shown: Option<u64>,
         slab: Option<SlabId>,
     },
     /// `each` (every item) and `list` (windowed: the items in view and one screen of overscan).
     Each {
         list: AnyList,
-        build: Rc<dyn Fn(&mut Ui, AnyObj)>,
+        build: BuildItem,
         windowed: bool,
         /// The rows in view: written by the layout (`Documents::set_window`).
         view: State<(usize, usize)>,

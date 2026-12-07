@@ -116,5 +116,10 @@ fn each_materialises_only_visible_items() {
         "the first built row is {:?}",
         docs.text(&mut e, items[0])
     );
-    assert!(docs.blocks() < 200, "{} blocks for 1M items", docs.blocks());
+    // 120 items of two blocks each (the item and its text), the list and the root
+    assert!(
+        docs.blocks() <= 242,
+        "{} blocks for 1M items",
+        docs.blocks()
+    );
 }

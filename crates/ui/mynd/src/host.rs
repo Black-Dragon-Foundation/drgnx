@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bod::CommandId;
-use tafl::{AnyList, AnyObj, Engine, List, Model, Obj, Origin, SlabId, Wr};
+use tafl::{AnyList, AnyObj, Engine, InstanceKey, Key, List, Model, Obj, Origin, SlabId, Wr};
 
-use crate::block::{BlockId, BlockName, InstanceId, Kind, Tree};
+use crate::block::{BlockId, BlockName, BuildItem, InstanceId, Kind, Tree};
 use crate::layout::LpRect;
 use crate::present::{Commands, Form, Present};
 use crate::ui::Ui;
@@ -67,12 +67,14 @@ pub struct Placement {
 
 type DocFn = Rc<dyn Fn(&mut Ui, &Args) -> villa::Result<()>>;
 
-/// A live instance.
+/// A live instance: its document's name, its slab, its root block, where it is, and its key path (the named states'
+/// path).
 pub(crate) struct Instance {
     pub name: Arc<str>,
     pub slab: SlabId,
     pub root: BlockId,
     pub at: Placement,
+    pub path: Arc<[u32]>,
 }
 
 /// The documents and presentations, and their live instances.
@@ -157,25 +159,262 @@ impl Documents {
     /// Open document NAME on ARGS at AT: its function runs once, and its blocks are built.
     pub fn open(
         &mut self,
-        _e: &mut Engine,
+        e: &mut Engine,
         name: &str,
-        _args: Args,
-        _at: Placement,
+        args: Args,
+        at: Placement,
     ) -> villa::Result<InstanceId> {
-        if !self.docs.contains_key(name) {
-            return Err(villa::Error::not_found(format!(
-                "There is no document `{name}`."
-            )));
+        let f =
+            self.docs.get(name).cloned().ok_or_else(|| {
+                villa::Error::not_found(format!("There is no document `{name}`."))
+            })?;
+        let n = u32::try_from(self.instances.len())
+            .map_err(|_| villa::Error::invalid("Too many documents are open.".to_string()))?;
+        let inst = InstanceId(n);
+        let doc: Arc<str> = Arc::from(name);
+        let path: Arc<[u32]> = Arc::from(vec![n]);
+        let slab = e.slab(InstanceKey {
+            doc: doc.clone(),
+            path: path.clone(),
+        });
+        let root = self.tree.add(inst, None, Kind::Root);
+        let built = {
+            let mut ui = Ui {
+                e: &mut *e,
+                tree: &mut self.tree,
+                pres: &self.pres,
+                slab,
+                inst,
+                doc: doc.clone(),
+                path: path.clone(),
+                parent: root,
+            };
+            f(&mut ui, &args)
+        };
+        if let Err(err) = built {
+            self.drop_blocks(e, root);
+            e.drop_slab(slab);
+            return Err(err);
         }
-        Ok(InstanceId(0))
+        self.instances.push(Some(Instance {
+            name: doc,
+            slab,
+            root,
+            at,
+            path,
+        }));
+        Ok(inst)
     }
 
     /// Close instance I: its blocks and its cells go (its named states are kept by name).
-    pub fn close(&mut self, _e: &mut Engine, _i: InstanceId) {}
+    pub fn close(&mut self, e: &mut Engine, i: InstanceId) {
+        let Some(x) = self.instances.get_mut(i.0 as usize).and_then(Option::take) else {
+            return;
+        };
+        self.drop_blocks(e, x.root);
+        e.drop_slab(x.slab);
+    }
 
-    /// Build and drop the children of the structure blocks whose formulas changed. How many blocks were rebuilt.
-    pub fn sync(&mut self, _e: &mut Engine) -> usize {
-        0
+    /// Build and drop the children of the structure blocks whose formulas changed (in document order, so a branch
+    /// built here is synced in the same pass). How many blocks were built.
+    pub fn sync(&mut self, e: &mut Engine) -> usize {
+        let mut built = 0;
+        let mut stack: Vec<BlockId> = self
+            .instances
+            .iter()
+            .flatten()
+            .map(|x| x.root)
+            .rev()
+            .collect();
+        while let Some(b) = stack.pop() {
+            built += self.reconcile(e, b);
+            if let Some(n) = self.tree.get(b) {
+                stack.extend(n.children.iter().rev().copied());
+            }
+        }
+        built
+    }
+
+    /// Bring structure block B's children to its formula: a branch to its key's arm, a list to its rows.
+    fn reconcile(&mut self, e: &mut Engine, b: BlockId) -> usize {
+        let Some(n) = self.tree.get(b) else {
+            return 0;
+        };
+        match &n.kind {
+            Kind::Branch {
+                key, build, shown, ..
+            } => {
+                let (key, build, shown) = (*key, build.clone(), *shown);
+                let k = e.pull(key);
+                if shown == Some(k) {
+                    return 0;
+                }
+                self.drop_children(e, b);
+                if let Some(Kind::Branch { slab: Some(s), .. }) =
+                    self.tree.get_mut(b).map(|n| &mut n.kind)
+                {
+                    let s = *s;
+                    e.drop_slab(s);
+                }
+                let before = self.tree.live;
+                let path = self.path_of(b);
+                let slab = self.slab_for(e, b, path.clone());
+                self.build_under(e, b, slab, path, |ui| build(ui, k));
+                if let Some(Kind::Branch { shown, slab: s, .. }) =
+                    self.tree.get_mut(b).map(|n| &mut n.kind)
+                {
+                    *shown = Some(k);
+                    *s = Some(slab);
+                }
+                self.tree.live - before
+            }
+            Kind::Each {
+                rows, build, items, ..
+            } => {
+                let (rows, build) = (*rows, build.clone());
+                let old: HashMap<Key, BlockId> = items.iter().copied().collect();
+                let want = e.pull(rows);
+                let mut keep: HashMap<Key, BlockId> = HashMap::new();
+                let mut order = Vec::with_capacity(want.len());
+                let mut built = 0;
+                for o in &want {
+                    let k = o.key();
+                    let id = match old.get(&k) {
+                        Some(id) => *id,
+                        None => {
+                            built += 1;
+                            self.build_item(e, b, *o, &build)
+                        }
+                    };
+                    keep.insert(k, id);
+                    order.push((k, id));
+                }
+                for (k, id) in &old {
+                    if !keep.contains_key(k) {
+                        self.drop_blocks(e, *id);
+                    }
+                }
+                if let Some(n) = self.tree.get_mut(b) {
+                    n.children = order.iter().map(|(_, id)| *id).collect();
+                    if let Kind::Each { items, .. } = &mut n.kind {
+                        *items = order;
+                    }
+                }
+                built
+            }
+            _ => 0,
+        }
+    }
+
+    /// Item O of list block B, built by BUILD in a slab of its own (its key path names the object).
+    fn build_item(&mut self, e: &mut Engine, b: BlockId, o: AnyObj, build: &BuildItem) -> BlockId {
+        let k = o.key().0;
+        let mut path = self.path_of(b).to_vec();
+        path.extend([(k >> 32) as u32, k as u32]);
+        let path: Arc<[u32]> = Arc::from(path);
+        let slab = self.slab_for(e, b, path.clone());
+        let inst = self
+            .tree
+            .get(b)
+            .map(|n| n.key.instance)
+            .unwrap_or(InstanceId(0));
+        let id = self.tree.add(inst, Some(b), Kind::Item { obj: o, slab });
+        self.build_under(e, id, slab, path, |ui| build(ui, o));
+        id
+    }
+
+    /// A slab for blocks under B, at PATH.
+    fn slab_for(&self, e: &mut Engine, b: BlockId, path: Arc<[u32]>) -> SlabId {
+        e.slab(InstanceKey {
+            doc: self.doc_of(b),
+            path,
+        })
+    }
+
+    /// Build F's blocks under B, their cells in SLAB, their named states at PATH.
+    fn build_under(
+        &mut self,
+        e: &mut Engine,
+        b: BlockId,
+        slab: SlabId,
+        path: Arc<[u32]>,
+        f: impl FnOnce(&mut Ui),
+    ) {
+        let inst = self
+            .tree
+            .get(b)
+            .map(|n| n.key.instance)
+            .unwrap_or(InstanceId(0));
+        let doc = self.doc_of(b);
+        let mut ui = Ui {
+            e,
+            tree: &mut self.tree,
+            pres: &self.pres,
+            slab,
+            inst,
+            doc,
+            path,
+            parent: b,
+        };
+        f(&mut ui);
+    }
+
+    /// The document name of B's instance.
+    fn doc_of(&self, b: BlockId) -> Arc<str> {
+        self.tree
+            .get(b)
+            .and_then(|n| self.instance(n.key.instance))
+            .map(|x| x.name.clone())
+            .unwrap_or_else(|| Arc::from(""))
+    }
+
+    /// The key path of the blocks under B: its instance's, then the key of each list item above B.
+    fn path_of(&self, b: BlockId) -> Arc<[u32]> {
+        let mut keys = Vec::new();
+        let mut at = Some(b);
+        let mut inst = None;
+        while let Some(x) = at {
+            let Some(n) = self.tree.get(x) else { break };
+            if let Kind::Item { obj, .. } = n.kind {
+                let k = obj.key().0;
+                keys.push([(k >> 32) as u32, k as u32]);
+            }
+            inst = Some(n.key.instance);
+            at = n.parent;
+        }
+        let mut path = inst
+            .and_then(|i| self.instance(i))
+            .map(|x| x.path.to_vec())
+            .unwrap_or_default();
+        for k in keys.iter().rev() {
+            path.extend(k);
+        }
+        Arc::from(path)
+    }
+
+    /// Drop B's children (and everything under them, with their slabs).
+    fn drop_children(&mut self, e: &mut Engine, b: BlockId) {
+        for c in self.tree.children(b) {
+            self.drop_blocks(e, c);
+        }
+    }
+
+    /// Drop B and everything under it: their blocks go, and the slabs of their branches, items and presentations.
+    pub(crate) fn drop_blocks(&mut self, e: &mut Engine, b: BlockId) {
+        let parent = self.tree.get(b).and_then(|n| n.parent);
+        for x in self.tree.subtree(b).into_iter().rev() {
+            if let Some(n) = self.tree.remove(x) {
+                match n.kind {
+                    Kind::Branch { slab: Some(s), .. }
+                    | Kind::Item { slab: s, .. }
+                    | Kind::Show { slab: Some(s), .. } => e.drop_slab(s),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(p) = parent.and_then(|p| self.tree.get_mut(p)) {
+            p.children.retain(|c| *c != b);
+        }
     }
 
     /// Instance I's root block.
@@ -226,8 +465,26 @@ impl Documents {
 
     /// B's text projection: its text and its children's, in document order, joined by spaces (an assistive
     /// technology's name for it, an agent's reading).
-    pub fn text(&self, _e: &mut Engine, _b: BlockId) -> String {
-        String::new()
+    pub fn text(&self, e: &mut Engine, b: BlockId) -> String {
+        let mut parts = Vec::new();
+        for x in self.tree.subtree(b) {
+            if let Some(t) = self.own_text(e, x)
+                && !t.is_empty()
+            {
+                parts.push(t);
+            }
+        }
+        parts.join(" ")
+    }
+
+    /// Block B's own text (not its children's): a text's value, a button's label, a field's value.
+    pub(crate) fn own_text(&self, e: &mut Engine, b: BlockId) -> Option<String> {
+        match &self.tree.get(b)?.kind {
+            Kind::Text { v, .. } => Some(v.pull(e)),
+            Kind::Button { label, .. } => Some(label.clone()),
+            Kind::Input { state } => Some(e.peek(*state)),
+            _ => None,
+        }
     }
 
     /// The object B shows, when it is a presentation or a list item (or inside one).
@@ -244,15 +501,24 @@ impl Documents {
     }
 
     /// The command a click on B runs: its presentation type's default.
-    pub fn default_command(&self, _b: BlockId) -> Option<CommandId> {
-        None
+    pub fn default_command(&self, b: BlockId) -> Option<CommandId> {
+        let o = self.object(b)?;
+        self.pres.by_type.get(o.ty())?.default.clone()
     }
 
     /// B's menu: its presentation type's commands, the default first.
-    pub fn menu(&self, _b: BlockId) -> Vec<CommandId> {
-        Vec::new()
+    pub fn menu(&self, b: BlockId) -> Vec<CommandId> {
+        self.object(b)
+            .and_then(|o| self.pres.by_type.get(o.ty()))
+            .map(|p| p.menu.clone())
+            .unwrap_or_default()
     }
 
     /// List block B shows COUNT rows from row FIRST (the layout writes it; one screen of overscan is built around it).
-    pub fn set_window(&mut self, _e: &mut Engine, _b: BlockId, _first: usize, _count: usize) {}
+    pub fn set_window(&mut self, e: &mut Engine, b: BlockId, first: usize, count: usize) {
+        if let Some(Kind::Each { view, .. }) = self.tree.get(b).map(|n| &n.kind) {
+            let view = *view;
+            e.write(Origin::User, |w| view.set(w, (first, count)));
+        }
+    }
 }

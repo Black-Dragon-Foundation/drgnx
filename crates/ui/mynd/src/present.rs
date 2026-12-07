@@ -55,10 +55,13 @@ impl<T: Model> Commands<T> {
     }
 }
 
+/// What builds an object in one of its type's forms.
+pub(crate) type FormFn = Rc<dyn Fn(&mut Ui, AnyObj, Form)>;
+
 /// A type's presentation as the table holds it.
 #[derive(Clone)]
 pub(crate) struct Entry {
-    pub form: Rc<dyn Fn(&mut Ui, AnyObj, Form)>,
+    pub form: FormFn,
     pub menu: Vec<CommandId>,
     pub default: Option<CommandId>,
 }
