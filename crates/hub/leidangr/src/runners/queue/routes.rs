@@ -45,6 +45,11 @@ impl Routes {
         }
     }
 
+    /// Only the rows of JOBS stay: the restart story's attempts are the table's whole truth.
+    pub(super) fn keep_jobs(&self, jobs: &BTreeSet<String>) {
+        saman::lock(&self.by).retain(|(_, j, _), _| jobs.contains(j));
+    }
+
     /// How many rows the table holds.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {

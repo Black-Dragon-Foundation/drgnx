@@ -567,7 +567,17 @@ impl Inner {
     /// gave out (to the job layer's ends of the batch that panicked) may not have been carried out. Blocking (it reads
     /// the job folders); the store from its file, as [`Inner::live_units`] does.
     pub(super) fn unrecorded_ends(&self) -> Vec<String> {
-        vec![]
+        self.queue
+            .read_jobs()
+            .into_iter()
+            .filter(|j| {
+                j.phase.ended().is_some()
+                    && self.dir(&j.id).is_dir()
+                    && Self::meta_from(j).is_some()
+                    && self.end_from(j).is_none()
+            })
+            .map(|j| j.id)
+            .collect()
     }
 
     /// Watch every job a hub before this one left without a record of its end (its folder has no summary), as the job

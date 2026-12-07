@@ -1772,10 +1772,13 @@ impl Queue {
     /// The room job ID holds here until the slot is dropped (a launch that failed) or passes to its process
     /// ([`Slot::to_process`], then released at the process's exit).
     pub fn slot(self: &Arc<Self>, id: &str) -> Slot {
+        self.launching
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Slot {
             q: self.clone(),
             id: id.into(),
             armed: true,
+            counted: true,
             generation: self.generation.load(std::sync::atomic::Ordering::SeqCst),
         }
     }
@@ -1788,6 +1791,22 @@ impl Queue {
     /// Returns when no launch is in flight: the restart story after a rebuild reads the units that live only then, so
     /// a process a launch is starting is not missed.
     pub async fn launches_settled(&self) {
+        loop {
+            let ended = self.launch_ended.notified();
+            tokio::pin!(ended);
+            // registered before the look, so a launch that ends in between is not missed
+            ended.as_mut().enable();
+            if self.launching() == 0 {
+                return;
+            }
+            ended.await;
+        }
+    }
+
+    /// A launch is over: its slot passed to a process, was disarmed or was dropped.
+    fn launch_over(&self) {
+        self.launching
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         self.launch_ended.notify_waiters();
     }
 
@@ -2583,7 +2602,9 @@ pub struct Slot {
     q: Arc<Queue>,
     id: String,
     armed: bool,
-    /// The queue's generation when the slot was made: a release after the state was rebuilt is ignored.
+    /// The slot counts as a launch in flight ([`Queue::launching`]) until its process runs or it is dropped.
+    counted: bool,
+    /// The queue's generation when the slot was made: the state's release after a rebuild is ignored.
     generation: u64,
 }
 
@@ -2591,6 +2612,14 @@ impl Slot {
     /// The slot gives nothing back when dropped: its start goes to the job layer, which makes its own slot.
     fn disarm(mut self) {
         self.armed = false;
+        self.end_launch();
+    }
+
+    /// The launch this slot stands for is over (once).
+    fn end_launch(&mut self) {
+        if std::mem::take(&mut self.counted) {
+            self.q.launch_over();
+        }
     }
 
     /// The job's process runs: its room is the store's until that process exits, which the job layer tells
@@ -2598,6 +2627,7 @@ impl Slot {
     /// for the next hub's restart to adopt or end.
     pub fn to_process(mut self) {
         self.armed = false;
+        self.end_launch();
         // the launch is carried out: its start is acknowledged in the store's outbox, by the owner (no permit: this runs
         // in a launch task, and in a `Drop`)
         let id = self.id.clone();
@@ -2608,12 +2638,17 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if self.armed
-            && self.generation == self.q.generation.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            let id = self.id.clone();
-            self.q.tell_owner(move |q, st| q.release_in(st, &id));
+        if self.armed {
+            if self.generation == self.q.generation.load(std::sync::atomic::Ordering::SeqCst) {
+                let id = self.id.clone();
+                self.q.tell_owner(move |q, st| q.release_in(st, &id));
+            } else {
+                // the state it belonged to is gone and the restart story took the job as it found it: only what is
+                // not the state's goes, the reservation this machine's runner holds for the job
+                self.q.local.release(&self.id);
+            }
         }
+        self.end_launch();
     }
 }
 

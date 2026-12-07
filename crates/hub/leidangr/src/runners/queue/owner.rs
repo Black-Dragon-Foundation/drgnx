@@ -79,8 +79,13 @@ pub(super) struct RebuildLimit {
 impl RebuildLimit {
     /// Whether a rebuild at AT may go on: at most CAP rebuilds in the minute that ends at AT.
     pub(super) fn allow(&mut self, at: Duration, cap: usize) -> bool {
+        self.at
+            .retain(|t| at.saturating_sub(*t) < Duration::from_secs(60));
+        if self.at.len() >= cap {
+            return false;
+        }
         self.at.push(at);
-        cap > 0
+        true
     }
 }
 
@@ -159,7 +164,15 @@ pub(super) fn serve(
                     return;
                 }
                 q.tick_pending.store(false, Ordering::SeqCst);
-                if q.rebuild(&mut core) {
+                // a panic in the rebuild itself leaves the old state: the owner stays up
+                let built =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| q.rebuild(&mut core)));
+                if built.is_err() {
+                    tracing::error!(
+                        "runners: the queue's rebuild panicked; the queue keeps its state"
+                    );
+                }
+                if built.unwrap_or(false) {
                     restored = false;
                     held.clear();
                     held_holds.clear();
@@ -254,10 +267,13 @@ fn run(
         }
     }
     let mut ends = vec![];
-    // the owner ends: no tick, and a submit that waits for one gets `Cancelled` (its reply is dropped), never "it waits"
+    // the owner ends: no tick. A submit that entered the store is answered "it waits", as the store holds it (a restart
+    // takes it up): `Cancelled` would tell its asker the job does not exist
     if stop {
         tick = false;
-        waiting.clear();
+        for (_, reply) in waiting.drain(..) {
+            saman::delivered(reply.send(Ok(None)), "submit answer at the stop");
+        }
     }
     if tick {
         report.set_phase(Phase::Tick);
@@ -421,8 +437,9 @@ impl Queue {
     }
 
     /// The state built again from the job store, after a panic left it half changed (the owner thread's own call): its
-    /// jobs are the store's, so none ends. What is not job state carries over: the readers of settings, the store's bus
-    /// and the runners' links (each says `hello` again and is ready at its `hello-ok`, as at a new link). The slots made
+    /// jobs are the store's, so none ends. What is not job state carries over: the readers of settings, the ends that
+    /// waited for a tick, the disk register's sources, the telemetry watchers, the store's bus, the runners' upgrade
+    /// drains and links (each says `hello` again and is ready at its `hello-ok`, as at a new link). The slots made
     /// before it are of an older generation: their release is ignored. The keyed logs' redactors go, as at a hub
     /// restart. False when the store does not open: the old state stays.
     pub(super) fn rebuild(&self, st: &mut Core) -> bool {
@@ -450,6 +467,11 @@ impl Queue {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         fresh.sizing = st.sizing.take();
         fresh.wait_limit = st.wait_limit.take();
+        // what no store holds carries over: the ends given outside a tick, the disk register's sources and the
+        // telemetry watchers (the hub's start gave them, and the runners' links stay)
+        fresh.outbox = std::mem::take(&mut st.outbox);
+        fresh.disk.carry_sources(&mut st.disk);
+        fresh.telemetry = std::mem::take(&mut st.telemetry);
         for (name, mut r) in std::mem::take(&mut st.runners) {
             r.session.send(Frame::Hello {
                 version: PROTO_VERSION,
@@ -460,7 +482,6 @@ impl Queue {
             r.check = None;
             r.skew = None;
             r.ready = None;
-            r.upgrade = None;
             r.gap_until = 0;
             r.probe_held.clear();
             fresh.runners.insert(name, r);

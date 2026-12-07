@@ -388,6 +388,17 @@ impl Inner {
                 return Err(refusal(why));
             }
             Err(e) => {
+                // the owner went down with this submit in a batch: the job may be in the store all the same (a stop,
+                // or a rebuild that kept it). It is then entered: its start, if it had one, goes to the queue's output
+                let q = self.queue.clone();
+                let jid = id.clone();
+                let kept =
+                    crate::clock::blocking(move || q.read_jobs().iter().any(|j| j.id == jid))
+                        .await
+                        .unwrap_or(false);
+                if kept {
+                    return Ok(id);
+                }
                 annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
                 return Err(refusal(e.message()));
             }
@@ -541,6 +552,8 @@ impl Inner {
         crate::clock::spawn("exec:queue-rebuilt", async move {
             // the writes the old state queued reach `runtime.db` first: the restart reads rows from there
             me.queue.flush().await;
+            // a launch in flight has not stored its process yet: the units that live are read when none is
+            me.queue.launches_settled().await;
             let me2 = me.clone();
             match crate::clock::blocking(move || me2.live_units()).await {
                 Ok(alive) => me.clone().restore(alive).await,

@@ -4845,17 +4845,24 @@ to the real owner thread and waits for its answer: there is no second door to th
 
 A panic in a batch (`catch_unwind` around the batch) does not end the thread. The asker of the message that panicked gets
 an error (its reply is dropped). `Queue::rebuild` opens the job store again and makes a new `Core` over it: what is not
-job state carries over (the readers of `jobs.sizing` and `jobs.wait-limit`, the store's bus, the runners' links, each of
-which says `hello` again and is ready at its `hello-ok`, as at a new link), and the redactors of keyed logs go, as at a
-hub restart. The generation grows, so the release of a `Slot` of the old state is ignored. The owner then holds every
-message until a new `Restore` has run, and sends one `Out` with `rebuilt`: `exec:queue-out` runs the restart story again
-(`Inner::rebuilt`: it flushes the queue's database writes, then `restore` with `Inner::live_units` as `alive`, the jobs
-whose process still lives). So no running job ends. The ends of checks that the job layer was given and did not
-acknowledge are given again. If the store does not open, the old state stays and the error is logged.
+job state carries over (the readers of `jobs.sizing` and `jobs.wait-limit`, the ends that waited in the outbox for a
+tick, the disk register's sources, the telemetry watchers, the store's bus, the runners' upgrade drains and links, each
+runner saying `hello` again and ready at its `hello-ok`, as at a new link), and the redactors of keyed logs go, as at a
+hub restart. The generation grows, so the state's release of a `Slot` of the old state is ignored (the machine's
+reservation file goes all the same). The owner then holds every message until a new `Restore` has run, and sends one
+`Out` with `rebuilt`: `exec:queue-out` runs the restart story again (`Inner::rebuilt`: it flushes the queue's database
+writes, waits until no launch is in flight (`Queue::launches_settled`: a slot is a launch until its process runs), then
+`restore` with `Inner::live_units` as `alive`, the jobs whose process still lives, and records the ends the store
+settled that no folder records, `Inner::unrecorded_ends`). So no running job ends. The route rows of jobs that hold no
+attempt go with the restart. The ends of checks that the job layer was given and did not acknowledge are given again.
+If the store does not open, or the rebuild itself panics, the old state stays and the error is logged. The owner makes
+at most three rebuilds in a minute (the hub's clock): the fourth stops it with an error in the log, and every ask is
+then cancelled.
 
 The owner ends on `Stop` (`Queue::stop_soon`; `Queue::shutdown` also joins the thread, and `Drop` does that unless it
-runs on the owner thread itself). A `Stop` in a batch ends the batch's work: no tick runs, a submit that waited for its
-tick, and every ask behind the stop, gets `Cancelled`, and so does an ask made after the end. A `Stop` is taken before
+runs on the owner thread itself). A `Stop` in a batch ends the batch's work: no tick runs, a submit that had entered the
+store is answered "it waits" (the store holds it; the job layer treats a `Cancelled` submit whose job the store holds as
+entered), every ask behind the stop gets `Cancelled`, and so does an ask made after the end. A `Stop` is taken before
 the restore too, so a queue that never restored leaves no thread.
 
 A tick reads the live jobs once. `Msg::Tick` opens a view of them (`Store::begin_view`: one `live_all`) and drops it

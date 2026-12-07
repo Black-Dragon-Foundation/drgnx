@@ -168,6 +168,8 @@ impl Queue {
             .attempts()
             .map(|((j, _), _)| j.clone())
             .collect();
+        // the table is the queue's one, whichever state wrote a row: a job with no attempt now has no route
+        st.routes.keep_jobs(&jobs);
         for j in jobs {
             st.refresh_routes(&j);
             Self::put_attempts(st, &j);

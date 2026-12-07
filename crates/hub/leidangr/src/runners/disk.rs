@@ -156,6 +156,11 @@ impl DiskRegister {
         }
     }
 
+    /// FROM's hub-side producers become this register's (a rebuilt state keeps what the hub's start gave it).
+    pub fn carry_sources(&mut self, from: &mut DiskRegister) {
+        self.sources = std::mem::take(&mut from.sources);
+    }
+
     /// How many hub-side producers feed the register ([`DiskRegister::add_source`]).
     pub fn source_count(&self) -> usize {
         self.sources.len()

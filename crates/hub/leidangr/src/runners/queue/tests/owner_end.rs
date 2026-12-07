@@ -417,7 +417,8 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
     let rt = saman::Executor::new(2).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (q, mut out) = busy_queue(&rt, dir.path());
-    add(&q, "r1", 600);
+    // the runner's link starts tasks: it is made inside the runtime
+    rt.block_on(async { add(&q, "r1", 600) });
     q.add_disk_source(Arc::new(NoItems));
     let _drain = q.upgrade_drain_on_owner("r1");
     q.core(|st| st.telemetry.watch("r1", Box::new(|_| true)));
