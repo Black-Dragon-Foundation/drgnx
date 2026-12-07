@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use forseti::ArtifactKey;
 use forseti::artifact::Variant;
 
-use super::store::Store;
+use super::image;
+use super::store::{Begun, Store, content_digest};
 use crate::sync::register::Register;
 
 /// A copy coming in: where its bytes go, and what the artifact must be at the end.
@@ -55,33 +56,104 @@ impl Import {
         })
     }
 
+    /// The source's stream is TOTAL bytes (each chunk says so): the import ends there.
+    pub fn expect(&mut self, total: u64) {
+        self.total = total;
+    }
+
+    /// Whether every byte of the stream is here.
+    pub fn complete(&self) -> bool {
+        self.total > 0 && self.have() == self.total
+    }
+
+    /// The artifact's kind.
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
     /// The bytes here: the offset the next chunk must have.
     pub fn have(&self) -> u64 {
-        // stub (red run): none
-        0
+        std::fs::metadata(&self.file).map_or(0, |m| m.len())
     }
 
     /// Adds BYTES at OFFSET (refused unless OFFSET is [`Import::have`]). Returns the bytes here after.
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> villa::Result<u64> {
-        // stub (red run): nothing written
-        let _stub = (offset, bytes, &self.file, self.total);
-        Ok(0)
+        let have = self.have();
+        if offset != have {
+            return Err(villa::Error::refused(format!(
+                "a chunk at {offset}: the copy has {have} bytes"
+            )));
+        }
+        if have + bytes.len() as u64 > self.total {
+            return Err(villa::Error::invalid(format!(
+                "a chunk past the end: {} of {} bytes",
+                have + bytes.len() as u64,
+                self.total
+            )));
+        }
+        let dir = self.store.dir();
+        std::fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+        let mut f = eitri::open_append(&self.file, Some(0o600))
+            .map_err(|e| villa::Error::io(format!("{}: {e}", self.file.display())))?;
+        std::io::Write::write_all(&mut f, bytes).map_err(|e| io_err(&self.file, e))?;
+        f.sync_data().map_err(|e| io_err(&self.file, e))?;
+        Ok(self.have())
+    }
+
+    /// The whole stream is here, or an error that says how much is.
+    fn whole(&self) -> villa::Result<()> {
+        let have = self.have();
+        if have == self.total {
+            Ok(())
+        } else {
+            Err(villa::Error::invalid(format!(
+                "the copy has {have} of {} bytes",
+                self.total
+            )))
+        }
+    }
+
+    /// The stream file is removed (the copy ended, well or not).
+    fn drop_stream(&self) {
+        if let Err(e) = std::fs::remove_file(&self.file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(file = %self.file.display(), error = %e, "an import's stream stays");
+        }
     }
 
     /// Makes the stream the artifact of a folder kind: unpacked into a part, its digest checked, committed into REG at
     /// NOW. Returns its folder. A wrong digest commits nothing and removes the stream.
     pub fn finish(self, reg: &mut Register, now: u64) -> villa::Result<PathBuf> {
-        // stub (red run): the store's folder, nothing committed
-        let _stub = (
-            reg,
-            now,
-            &self.project,
-            self.variant,
-            &self.kind,
-            &self.key,
-            &self.digest,
-        );
-        Ok(self.store.dir())
+        self.whole()?;
+        let out = self.unpack_and_commit(reg, now);
+        self.drop_stream();
+        out
+    }
+
+    fn unpack_and_commit(&self, reg: &mut Register, now: u64) -> villa::Result<PathBuf> {
+        let part = match self
+            .store
+            .begin(&self.project, self.variant, &self.kind, &self.key)?
+        {
+            Begun::Present(at) => return Ok(at),
+            Begun::Part(p) => p,
+        };
+        let f = std::fs::File::open(&self.file).map_err(|e| io_err(&self.file, e))?;
+        let mut a = tar::Archive::new(f);
+        a.set_preserve_permissions(true);
+        a.set_preserve_mtime(false);
+        a.set_unpack_xattrs(false);
+        a.unpack(part.path()).map_err(|e| io_err(part.path(), e))?;
+        let got = content_digest(part.path())?;
+        if got != self.digest {
+            // the part is dropped with nothing committed
+            return Err(villa::Error::invalid(format!(
+                "the copy of {} has digest {got}, not the source's {}",
+                self.key.0, self.digest
+            )));
+        }
+        part.commit(reg, now)
     }
 
     /// Makes the stream an image artifact: LOAD loads the archive at the path it is given and answers the image id,
@@ -92,10 +164,44 @@ impl Import {
         load: &dyn Fn(&Path) -> villa::Result<String>,
         now: u64,
     ) -> villa::Result<String> {
-        // stub (red run): nothing loaded
-        let _stub = (reg, load, now);
-        Ok(String::new())
+        self.whole()?;
+        let out = self.load_and_commit(reg, load, now);
+        self.drop_stream();
+        out
     }
+
+    fn load_and_commit(
+        &self,
+        reg: &mut Register,
+        load: &dyn Fn(&Path) -> villa::Result<String>,
+        now: u64,
+    ) -> villa::Result<String> {
+        let id = load(&self.file)?;
+        if image::digest_of(&id) != self.digest {
+            return Err(villa::Error::invalid(format!(
+                "the image loaded for {} is {id}, not the source's {}",
+                self.key.0, self.digest
+            )));
+        }
+        let part = match self
+            .store
+            .begin(&self.project, self.variant, "image", &self.key)?
+        {
+            Begun::Present(_) => return Ok(id),
+            Begun::Part(p) => p,
+        };
+        let rec = image::Recorded {
+            id: id.clone(),
+            source: "copied".into(),
+            reference: None,
+        };
+        image::commit(part, &rec, reg, now)?;
+        Ok(id)
+    }
+}
+
+fn io_err(p: &Path, e: std::io::Error) -> villa::Error {
+    villa::Error::io(format!("the import: {}: {e}", p.display())).with_source(e)
 }
 
 #[cfg(test)]

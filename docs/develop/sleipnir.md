@@ -775,20 +775,35 @@ only) takes one bundle on stdin and announces `at OFFSET` after every chunk, for
 
 An artifact is a build output a later job uses; the runner builds it itself and the hub only schedules the job.
 
-- **The store** (`artifact::store`): `<root>/artifacts/<project>@<role>@<kind>@<key>`. A build writes
+- **The store** (`artifact::store`): `<root>/artifacts/<project>@<variant>@<kind>@<key>` (the variant: `gate`,
+  `author`, or `any` for a `fetch`; artifact placement spec §9.1). A build writes
   `<name>.part`; `commit` makes the files read-only and renames it, so a part is never visible as an artifact and a
-  committed key is never written again. A commit registers a `DiskItem` (`artifact:<role>:<project>:<key>`, kind
-  `Artifact`, private-keys trust) with the disk register; the hub pins the ids its queued jobs (pinned) and running jobs
-  (active) use (`forseti::artifact::item_ids`), so the guard never plans them out from under a job.
+  committed key is never written again. A commit registers a `DiskItem` (`artifact:<variant>:<project>:<key>`, kind
+  `Artifact`, private-keys trust) with the disk register, and its content digest (`content_digest`: `sha256:` over a
+  manifest of every entry in path order, its mode, size and file hash); the hub pins the ids its queued jobs (pinned)
+  and running jobs (active) use (`forseti::artifact::item_ids`), so the guard never plans them out from under a job.
+- **An image artifact is one item**: its folder holds `image.json`, and its podman image is a part of the item
+  (`Register::image_of`), removed with it. Its digest is `sha256:<image id>`. Register version 3 made the change: a
+  version 2 register is stepped forward at its first open (a `fetch`'s gate and author items fold into one `any` item,
+  the gate's kept; an image's `image:<id>` item joins its artifact).
 - **Presence has one owner: the runner's store.** `Store::begin` (and `resume`) of a key that is committed answers
   `Begun::Present`. A key names its content, so a second build of it is the same artifact: it is used as it is, never
   committed again, and the job passes with `reason: already-present` in its result (`ArtifactEnd::AlreadyPresent`),
   never infra. A command build of such a key writes a spare folder of its attempt's. This is the case after the hub's
   own view was lost (an upgrade that drops it rebuilds what the runners hold), and the hub's view follows the passes.
-- **What the hub hears** (protocol 2): the `inventory` frame after `hello-ok` lists every artifact in the register as
-  `{project, key, role}` (read from its register id), and a passed build sends `committed {project, key, role}` with the
-  build job's project and role. The hub keys presence by all three, so one project's artifact never serves another's
-  job.
+- **What the hub hears** (protocol 3): the `inventory` frame after `hello-ok` lists every artifact in the register as
+  `{project, key, variant, kind, digest, bytes}`, and a passed build sends `committed {project, key, variant, kind,
+  digest, bytes, cost_s}` before its `finished`. The hub keys copies by project, key, variant and machine, so one
+  project's artifact never serves another's job.
+- **Copies** (`artifact::export`, `artifact::import`, `serve::copies`; artifact placement spec §6.2): the hub relays an
+  artifact from one runner to another. The source makes the artifact's stream a staging file under `exports/` (a
+  folder's tar, entries in path order with their modes and no times or owners; an image's `podman save --format
+  oci-archive`), on a thread, as its own register item `export:<variant>:<project>:<key>`; the artifact and the file
+  are held (`Held`) while the copy reads them, and both go at its end. It sends `export-chunk`s from the offset the
+  hub asks. The target answers `import-begin` with what it has (`import-part`), writes each chunk at that offset into
+  `artifacts/<name>.import` (a lost link keeps it), and at the stream's end unpacks or loads it, checks the digest and
+  commits; `imported` carries the digest it read, or why not ("no room" for a full disk). `copy-cancel` ends either
+  side.
 - **`command`** (`artifact::command`): the steps run in order in one container job whose `{out}` is the part folder; a
   non-zero step stops the rest and nothing is committed. `keep = { from, paths }` copies only matching regular files
   (no `..`, no absolute path). The job's verdict decides: `Platform::artifact_done` commits on a pass and drops the
@@ -903,7 +918,8 @@ drgnx made under the runner folder:
 ```
 
 `item` is `forseti::disk::DiskItem` (times in epoch seconds); `rel` is its path under the runner folder, empty for an
-image (it lives in podman's store); `measured` is the `measure` round that last sized it. Every change takes
+image (it lives in podman's store); `measured` is the `measure` round that last sized it. An artifact's entry also
+keeps its content `digest`, and an image artifact's its podman `image` (version 3). Every change takes
 `<root>/register.lock` (an `flock`), reads the file again, and writes it whole as a new file renamed over the old one,
 so a crash mid-write leaves the old register; a register that does not parse is an error, never an empty one.
 
@@ -935,7 +951,12 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   link. Every path is opened component by component under the root with `O_NOFOLLOW` (`eitri` has no tree removal;
   the guard's own walk does it with `rustix`), and below it nothing is followed: a link is removed as a link. A slot
   goes with its checkout, git dir and build dir. An image goes with `podman image rm`, never forced; one the register
-  doesn't hold (one we didn't pull) is never removed. Every outcome (`Evicted`) goes to `log`.
+  doesn't hold (one we didn't pull) is never removed; an image artifact's podman image goes with its folder. Every
+  outcome (`Evicted`) goes to `log`.
+- **`carry_out_told(reg, plan, told, …)`** is what `serve` runs (artifact placement spec §7.2): before the first
+  removal the hub hears the plan's artifact items and why in one `evicting` frame, and at each removal the pins the
+  hub added since the plan (`pins.json`, read again) refuse it, so an artifact a job entered for meanwhile stays. A
+  queued pin the plan itself took at the stop floor still goes.
 
 `pull(reg, reference, allow, owner)` pulls only `<repository>@sha256:<digest>` whose digest (or the index digest that
 lists it) is on the project's image allow-list, the hub's own list of digests (`check_pull`, deciding with

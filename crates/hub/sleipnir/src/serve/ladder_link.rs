@@ -1,7 +1,7 @@
 //! `serve`'s side of the memory ladder (job-sizing design §5.5): the readings it gives [`forseti::ladder::step`], and the
 //! step's action carried out on the attempts (a pause, an eviction, a kill).
 
-use super::{Serve, jobexec, note, now_s};
+use super::{Next, Serve, jobexec, note, now_s};
 use forseti::classify::infra;
 use forseti::safety::Level;
 use forseti::{Action, Profile};
@@ -9,6 +9,30 @@ use std::io::Write;
 use stund::Instant;
 
 impl<W: Write> Serve<W> {
+    /// The hub's live switches for a light runner, from the next admission on: jobs may start on battery, the
+    /// laptop-only mode ends at HEAVY_UNTIL, the per-job memory ceiling. Any other runner keeps its own rules.
+    pub(super) fn rules(
+        &mut self,
+        battery_ok: bool,
+        heavy_until: Option<u64>,
+        max_job_mib: Option<u64>,
+    ) -> Next {
+        if !self.cfg.light {
+            annall::eline!("sleipnir serve: rules are a light runner's: ignored here");
+            return Next::Go;
+        }
+        let next = self
+            .limits
+            .with_battery_ok(battery_ok)
+            .with_heavy_until(heavy_until)
+            .with_max_job_mib(max_job_mib);
+        match next {
+            Ok(l) => self.limits = l,
+            Err(e) => annall::eline!("sleipnir serve: rules refused: {e}"),
+        }
+        Next::Go
+    }
+
     /// The runner-wide ladder on our slice tree: tight stops admissions; at pressure and danger the scheduler
     /// holding the most memory pauses a build, then evicts (dedicated) or kills our newest (workstation), writing the
     /// reason first. One step, then a settle ([`forseti::ladder::step`]).

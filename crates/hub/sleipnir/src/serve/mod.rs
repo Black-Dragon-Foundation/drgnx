@@ -23,6 +23,7 @@ pub mod cleanup;
 mod config_args;
 #[cfg(test)]
 mod config_tests;
+mod copies;
 pub mod disk;
 mod ladder_link;
 pub mod platform;
@@ -434,8 +435,10 @@ enum Event {
     Fetched(JobRef, Result<(), String>),
     /// A disk guard pass ended (for the hub's order, when one asked): what went and what stayed.
     Guarded(Option<u64>, Vec<forseti::disk::Evicted>),
-    /// The telemetry thread made a frame for the hub.
+    /// A thread (the telemetry sampler, the disk guard, a copy's import) made a frame for the hub.
     Telemetry(Frame),
+    /// The staging file of export COPY is made, or why not ([`copies`]).
+    Staged(String, villa::Result<crate::artifact::export::Staged>),
     /// A cleanup pass on its thread ended.
     Cleaned,
 }
@@ -587,6 +590,11 @@ pub fn run_on<R: Read + Send + 'static, W: Write>(
             }
             Ok(Event::Telemetry(f)) => {
                 if s.send(&f) == Next::Stop {
+                    return 0;
+                }
+            }
+            Ok(Event::Staged(copy, staged)) => {
+                if s.staged(&copy, staged) == Next::Stop {
                     return 0;
                 }
             }
@@ -878,37 +886,9 @@ impl<W: Write> Serve<W> {
             Frame::Key(k) => self.key(k),
             Frame::Pins { pins } => self.pins(pins),
             Frame::Evict { order, ids, why } => self.evict(order, ids, why),
-            other => {
-                if let Some(line) = other.loggable() {
-                    annall::eline!("sleipnir serve: not handled here: {line}");
-                }
-                Next::Go
-            }
+            // a copy's frames ([`copies`]), else a frame this end does not take
+            other => self.copy_frame(other),
         }
-    }
-
-    /// The hub's live switches for a light runner, from the next admission on: jobs may start on battery, the
-    /// laptop-only mode ends at HEAVY_UNTIL, the per-job memory ceiling. Any other runner keeps its own rules.
-    fn rules(
-        &mut self,
-        battery_ok: bool,
-        heavy_until: Option<u64>,
-        max_job_mib: Option<u64>,
-    ) -> Next {
-        if !self.cfg.light {
-            annall::eline!("sleipnir serve: rules are a light runner's: ignored here");
-            return Next::Go;
-        }
-        let next = self
-            .limits
-            .with_battery_ok(battery_ok)
-            .with_heavy_until(heavy_until)
-            .with_max_job_mib(max_job_mib);
-        match next {
-            Ok(l) => self.limits = l,
-            Err(e) => annall::eline!("sleipnir serve: rules refused: {e}"),
-        }
-        Next::Go
     }
 
     fn hello(&mut self, version: u32, hub_id: &str) -> Next {
@@ -2544,8 +2524,10 @@ impl<W: Write> Serve<W> {
             self.last_cleanup = Instant::now();
             self.cleanup();
         }
-        // the disk's free-space check, at the interval its fill rate sets (a pass a moment ago counts)
-        if self.disk_check_due() && self.guard_timer() == Next::Stop {
+        // the exports' next chunks; the disk's free-space check, at the interval its fill rate sets
+        if self.copies_tick() == Next::Stop
+            || (self.disk_check_due() && self.guard_timer() == Next::Stop)
+        {
             return Next::Stop;
         }
         let check_units = self.last_units.elapsed() >= READY_EVERY;
