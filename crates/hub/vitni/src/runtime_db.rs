@@ -129,8 +129,8 @@ alter table rq_history add column units text not null default '[]';";
 ///     an eviction that happened has no `refused` and stays);
 ///   - the `job_input` rows of ended jobs go.
 ///
-/// The file keeps its size: the step runs in the schema manager's transaction, where `VACUUM` can't run, and the manager
-/// has no after-commit action. The freed pages are reused; the start no longer reads them.
+/// The file keeps its size in the step itself: `VACUUM` can't run in the schema manager's transaction. `ratatoskr update`
+/// (the store step, the hub stopped) compacts every file it migrated, through `urdr::schema::compact`.
 const STEP_9: &str = "\
 delete from graph_event where edge = 'evicts'; \
 delete from disk_evictions where refused is not null and rowid not in \

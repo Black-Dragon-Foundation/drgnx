@@ -43,7 +43,9 @@ The steps, in order:
    and names it. Until here the install is as it was.
 6. Stop the hub, and wait for its lock on the stores. A hub runs when its lock is held, whatever its `status` says: a
    hub of an older build, whose `status` this build cannot read, is stopped too.
-7. Copy the source stores that change to `backup/pre-COMMIT/`. Then migrate them with the new build.
+7. Copy the source stores that change to `backup/pre-COMMIT/`. Then migrate them with the new build. A migrated file
+   is then compacted (`VACUUM`), with the hub stopped and no other connection to it. If the compaction fails (no room,
+   or another connection), the update logs it and the file stays as it is.
 8. Swap `current`: `previous` becomes the old build. An install made before `versions/` has a plain file
    `bin/ratatoskr` and a `bundle/` folder beside it. The first update copies them to `versions/` as the old build
    (named by what the old binary says it is, or `flat`), so `previous` exists and `--back` works. Your own `*.bak-*`
