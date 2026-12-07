@@ -115,7 +115,7 @@ fn run(
     sent: &mut BTreeSet<String>,
 ) -> bool {
     let report = q.mail.report();
-    let began = stund::real::Instant::now();
+    let began = crate::clock::real_now();
     // one `now` for the whole batch
     let now = crate::clock::wall_secs() as u64;
     let mut fx = Ticked::default();
