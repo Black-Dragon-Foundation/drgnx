@@ -136,9 +136,9 @@ fn an_ended_sessions_write_is_refused() {
         let tree = Sessions::new(svc.clone(), ended)
             .of_tree(&root)
             .expect("a checkout");
-        let e = tree
-            .on_agent_write("a.txt", b"one\n", "a1", cause("1"), 1.0)
-            .unwrap_err();
+        let r = tree.on_agent_write("a.txt", b"one\n", "a1", cause("1"), 1.0);
+        assert!(r.is_err(), "an ended session may not write");
+        let e = r.unwrap_err();
         assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
         eitri::fs::write(root.join("b.txt"), "x\n").unwrap();
         let e = tree

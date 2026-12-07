@@ -88,8 +88,9 @@ fn char_authors_name_the_event_of_each_char() {
     .expect("a take");
     let authors = st
         .char_authors(s, std::path::Path::new("a.txt"))
-        .expect("authors")
-        .expect("a document");
+        .expect("authors");
+    assert!(authors.is_some(), "a document has authors");
+    let authors = authors.unwrap_or_default();
     assert_eq!(authors.len(), 6, "a char each");
     let writers: Vec<_> = authors.iter().map(|e| e.map(|id| id.writer)).collect();
     assert_eq!(

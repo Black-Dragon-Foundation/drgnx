@@ -125,6 +125,7 @@ fn take_hunks_list_a_takes_lines_and_how_they_stand() {
     let mut sc = scene();
     let ada = sc.ada.w;
     let takes = sc.st.takes(sc.s).expect("the takes");
+    assert_eq!(takes.len(), 2, "ada's take, then bot's");
     let bot_take = takes[1].index;
     let hunks = sc.st.take_hunks(sc.s, bot_take).expect("hunks");
     assert_eq!(hunks.len(), 1);
@@ -147,7 +148,9 @@ fn take_hunks_list_a_takes_lines_and_how_they_stand() {
 #[test]
 fn fork_at_a_prefix_has_only_that_text() {
     let mut sc = scene();
-    let first = sc.st.takes(sc.s).expect("the takes")[1].index;
+    let takes = sc.st.takes(sc.s).expect("the takes");
+    assert_eq!(takes.len(), 2, "ada's take, then bot's");
+    let first = takes[1].index;
     // the list holds ada's create and insert, then bot's insert: a fork at the first two events has ada's text only
     assert_eq!(first, 2);
     let f = sc.st.fork_at(sc.s, TaskId(5), first).expect("a fork");
