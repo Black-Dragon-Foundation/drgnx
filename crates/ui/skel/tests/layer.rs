@@ -426,6 +426,8 @@ fn os_layers_are_made_again_after_a_reconnect() {
     win.commit().unwrap();
     sync(shell.backend());
     assert_eq!(rec.surfaces("subsurface"), 1);
+    let at = "\"position\":[20,10]";
+    assert!(rec.control(r#"{"cmd":"tree"}"#).contains(at));
     let r = rec.control(r#"{"cmd":"restart","mode":"keep-socket"}"#);
     assert!(r.contains("\"ok\":true"), "{r}");
     // the loss, the reconnect the host's backoff drives, and the new configure, through the shell's own events
@@ -462,6 +464,10 @@ fn os_layers_are_made_again_after_a_reconnect() {
         damaged_subsurfaces(&commits(&rec, seq)),
         1,
         "the layer's buffer was not shown again"
+    );
+    assert!(
+        rec.control(r#"{"cmd":"tree"}"#).contains(at),
+        "the layer's position was not sent again"
     );
 }
 

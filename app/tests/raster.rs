@@ -193,6 +193,55 @@ fn a_gpu_unit_change_rasters_on_the_device_and_matches_the_cpu() {
         off.is_some_and(|d| d <= 2),
         "the GPU's pixels are off the CPU's by {off:?}"
     );
+    // the device's drop is due after its idle time, and once it went nothing is due (no timer runs)
+    assert_eq!(on_gpu.due(), Some(logi::IDLE_DROP));
+    clock.advance(logi::IDLE_DROP);
+    on_gpu.tick();
+    assert_eq!(on_gpu.due(), None, "the device stayed after its idle time");
+}
+
+/// A compose with nothing to draw whose `due` names a time N times.
+struct Due {
+    left: u8,
+    ticks: UnixStream,
+}
+
+impl Compose for Due {
+    fn compose(&mut self, _: &mut Backings, f: &Frame, size: (i32, i32)) -> Composed {
+        Composed {
+            window: f.window,
+            scale_gen: f.scale_gen,
+            size,
+            pixels: Arc::default(),
+            damage: Vec::new(),
+        }
+    }
+    fn due(&mut self) -> Option<Duration> {
+        (self.left > 0).then_some(Duration::from_millis(1))
+    }
+    fn tick(&mut self) {
+        self.left -= 1;
+        // after the test's end nobody listens
+        self.ticks.write_all(&[self.left]).unwrap_or_default();
+    }
+}
+
+/// The raster thread waits on what its compose says is due (the GPU's drop), with no frame, and ticks it; with
+/// nothing due it waits on frames only.
+#[test]
+fn the_raster_ticks_its_compose_when_due() {
+    let (ticks, mut heard) = UnixStream::pair().unwrap();
+    let raster = Raster::start(Due { left: 2, ticks }).unwrap();
+    let mut got = Vec::new();
+    while got.len() < 2 {
+        // a raster that never ticks leaves this wait to the run's time-out
+        saman::ui::wait_readable(&[heard.as_fd()]).unwrap();
+        let mut b = [0u8; 2];
+        let n = heard.read(&mut b).unwrap();
+        got.extend_from_slice(&b[..n]);
+    }
+    assert_eq!(got, [1, 0]);
+    drop(raster);
 }
 
 #[test]
