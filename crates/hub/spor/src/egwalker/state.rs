@@ -13,11 +13,12 @@
 //! The id index (`ids`) is the paper's section 3.4: a persistent `Arc` tree has no stable leaf handle, so each run has a
 //! dense order key (increasing in document order), and `ids` maps the first `Cid` of each run to its length and key.
 //! A char is found by its id (floor entry), then its key (a seek on the largest-key dimension). A new run takes a key
-//! between its neighbours: `left + step` when it follows its left neighbour (the origin_left of a run is the last char of
-//! the run before it: typing forward), and `right - step` in every other case (typing backward, or at another place),
-//! with `step = min(gap / 2, 2^20)`. So one-char typing in either direction never halves one gap again and again. When
-//! two neighbours have no gap, all the keys are spread again (`respread`): a fallback, and it runs between ops, never
-//! while a placement scan holds a point.
+//! between its neighbours, `step = min(gap / 2, 2^20)` away from the neighbour that was typed later (the larger `Cid`):
+//! `left + step` when the left one is the newer (typing forward), `right - step` when the right one is (typing backward,
+//! at the start of the text or after a char). So one-char typing in either direction never halves one gap again and
+//! again: the gap to the older neighbour stays. The keys are in `[0, 2^63]` (the start text's run is at `2^62`); `u64::MAX`
+//! is the end of the document. When two neighbours have no gap, all the keys are spread again over that range
+//! (`respread`): a fallback, and it runs between ops, never while a placement scan holds a point.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -39,7 +40,7 @@ pub(crate) type Spans = Vec<(u64, u64)>;
 pub(crate) const BASE_SPAN: u64 = 1 << 32;
 
 /// The largest step of a new key from its neighbour.
-const STEP: u64 = 1 << 20;
+pub(crate) const STEP: u64 = 1 << 20;
 /// Larger than any run's key: the end of the document.
 const END: u64 = u64::MAX;
 /// The keys of a respread are in `[0, KEY_TOP]`.
@@ -190,12 +191,23 @@ pub(crate) struct State {
     ids: BTreeMap<Cid, (u64, u64)>,
     /// How often all the keys were spread again (a counter for the tests).
     pub respreads: u64,
+    /// The largest step of a new key from its neighbour (`STEP`; a test may make it small).
+    cap: u64,
+    /// One more than the largest char of the start text that an op named (the char an insert goes after, or a char a
+    /// delete removed). The start text is a placeholder longer than the real one, so the caller checks this against
+    /// the real length: an op that names a char at or past it was at a position beyond the text.
+    base_end: u64,
 }
 
 /// Gives keys to the new runs of `items` (key 0), between their neighbours: `left` is the run before `items`, and
-/// `right_key` the key of the run after (or `END`). Returns true when two neighbours have no gap: the new run then
-/// has the key of its left neighbour for now, and the caller must respread.
-fn fill_keys(items: &mut [Run], left: Option<&Run>, right_key: u64) -> bool {
+/// `right` the key and first char of the run after (none: the end of the document, key `END`). Returns true when two
+/// neighbours have no gap: the new run then has the key of its left neighbour for now, and the caller must respread.
+///
+/// The new key is `step` away from the neighbour that was typed later (the one with the larger `Cid`), and so the gap
+/// to the older neighbour stays large: typing forward, the left neighbour is the newer one, and typing backward at one
+/// place, the right one is. A run with no left neighbour sits `step` before its right neighbour.
+fn fill_keys(items: &mut [Run], left: Option<&Run>, right: Option<(u64, Cid)>, cap: u64) -> bool {
+    let right_key = right.map_or(END, |r| r.0);
     let mut full = false;
     let mut prev: Option<(u64, Cid)> = left.map(|r| (r.key, r.last()));
     for i in 0..items.len() {
@@ -210,9 +222,14 @@ fn fill_keys(items: &mut [Run], left: Option<&Run>, right_key: u64) -> bool {
                 items[i].key = lo.max(1);
                 full = true;
             } else {
-                let step = (gap / 2).min(STEP);
-                let forward = prev.is_some_and(|p| items[i].origin_left == Some(p.1));
-                items[i].key = if forward { lo + step } else { hi - step };
+                let next = items.get(i + 1).map(|r| r.first).or(right.map(|r| r.1));
+                items[i].key = match (prev, next) {
+                    // the only run: the middle, with room for typing in both directions
+                    (None, None) => lo + gap / 2,
+                    (Some(p), Some(n)) if n > p.1 => hi - (gap / 2).min(cap),
+                    (None, Some(_)) => hi - (gap / 2).min(cap),
+                    _ => lo + (gap / 2).min(cap),
+                };
             }
         }
         prev = Some((items[i].key, items[i].last()));
@@ -223,11 +240,13 @@ fn fill_keys(items: &mut [Run], left: Option<&Run>, right_key: u64) -> bool {
 impl State {
     /// A state that starts with the start text: one run of `BASE_SPAN` chars. With `base` false (the start of time) the
     /// text is empty and has no run.
-    pub fn new(base: bool) -> State {
+    pub fn new(base: bool, cap: u64) -> State {
         let mut s = State {
             tree: SumTree::new(()),
             ids: BTreeMap::new(),
             respreads: 0,
+            cap: cap.clamp(1, STEP),
+            base_end: 0,
         };
         if base {
             let run = Run {
@@ -247,6 +266,16 @@ impl State {
 
     fn prep_len(&self) -> u64 {
         self.tree.summary().prep
+    }
+
+    /// The length of the effect text.
+    pub fn eff_len(&self) -> u64 {
+        self.tree.summary().eff
+    }
+
+    /// See `base_end`.
+    pub fn base_end(&self) -> u64 {
+        self.base_end
     }
 
     /// The order of a char: its run's key, then its offset in the run.
@@ -273,9 +302,9 @@ impl State {
         prefix: SumTree<Run>,
         mut items: Vec<Run>,
         suffix: SumTree<Run>,
-        right_key: u64,
+        right: Option<(u64, Cid)>,
     ) {
-        let full = fill_keys(&mut items, prefix.last(), right_key);
+        let full = fill_keys(&mut items, prefix.last(), right, self.cap);
         for r in &items {
             self.ids.insert(r.first, (r.len, r.key));
         }
@@ -402,7 +431,7 @@ impl State {
         } else {
             cur.item().map(|it| it.first)
         };
-        let right_key = cur.item().map_or(END, |it| it.key);
+        let right = cur.item().map(|it| (it.key, it.first));
         let suffix = cur.suffix();
         let me = tie(first);
         let d = self.place(&scan, l, r, me, tie);
@@ -423,7 +452,10 @@ impl State {
         );
         let eff_pos = prefix.summary().eff + win[..at].iter().map(Run::eff_len).sum::<u64>();
         drop(cur);
-        self.finish(prefix, win, suffix, right_key);
+        if let Some(l) = l.filter(|l| *l < BASE_SPAN) {
+            self.base_end = self.base_end.max(l + 1);
+        }
+        self.finish(prefix, win, suffix, right);
         Ok(eff_pos)
     }
 
@@ -473,10 +505,15 @@ impl State {
             win.extend(post);
             remaining -= take;
         }
-        let right_key = cur.item().map_or(END, |it| it.key);
+        let right = cur.item().map(|it| (it.key, it.first));
         let suffix = cur.suffix();
         drop(cur);
-        self.finish(prefix, win, suffix, right_key);
+        for (c, l) in &targets {
+            if *c < BASE_SPAN {
+                self.base_end = self.base_end.max(c + l);
+            }
+        }
+        self.finish(prefix, win, suffix, right);
         Ok((targets, out))
     }
 
@@ -505,7 +542,7 @@ impl State {
                 return Err(broken("the run of a key is not the run of its index entry"));
             }
             cur.next();
-            let right_key = cur.item().map_or(END, |it| it.key);
+            let right = cur.item().map(|it| (it.key, it.first));
             let suffix = cur.suffix();
             drop(cur);
             let (pre, mut mid, post) = cut(run, c - first, chunk_end - c);
@@ -514,7 +551,7 @@ impl State {
             items.extend(pre);
             items.push(mid);
             items.extend(post);
-            self.finish(prefix, items, suffix, right_key);
+            self.finish(prefix, items, suffix, right);
             c = chunk_end;
         }
         Ok(())

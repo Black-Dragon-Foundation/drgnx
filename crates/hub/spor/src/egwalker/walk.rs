@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::graph::{CharId, Frontier, Graph, Lv};
-use super::state::{BASE_SPAN, Cid, Prep, State};
+use super::state::{BASE_SPAN, Cid, Prep, STEP, State};
 
 /// An op moved to the position it has in the effect version (the text of `from` plus the ops before it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +42,18 @@ pub struct Stats {
     pub applied: u64,
     /// How many times all the order keys were spread again.
     pub respreads: u64,
+    /// How many retreats and advances of one event the merge made, to move the prepare version between events.
+    pub moved: u64,
+}
+
+fn beyond() -> villa::Error {
+    villa::Error::invalid("an op is at a position beyond the text")
+}
+
+fn wrong_len() -> villa::Error {
+    villa::Error::invalid(
+        "the length of the text at the start version is not the one given, or is 2^32 chars or more",
+    )
 }
 
 fn broken(what: &str) -> villa::Error {
@@ -57,24 +69,36 @@ struct Merge<'g> {
     targets: BTreeMap<usize, Vec<(Cid, u64)>>,
     out: Vec<XfOp>,
     applied: u64,
+    moved: u64,
 }
 
 impl<'g> Merge<'g> {
-    fn new(g: &'g Graph, v: &[usize]) -> Merge<'g> {
+    /// A merge that starts at the version `v`; `cap` is the largest step of an order key.
+    fn new(g: &'g Graph, v: &[usize], cap: u64) -> Merge<'g> {
         Merge {
             g,
-            st: State::new(!v.is_empty()),
+            st: State::new(!v.is_empty(), cap),
             vp: v.to_vec(),
             targets: BTreeMap::new(),
             out: Vec::new(),
             applied: 0,
+            moved: 0,
         }
+    }
+
+    /// Applies the events of `set` (ascending nodes), down one branch at a time.
+    fn apply_set(&mut self, set: &[usize], emit: bool) -> villa::Result<()> {
+        for n in self.g.branch_order(set) {
+            self.apply(n, emit)?;
+        }
+        Ok(())
     }
 
     fn apply(&mut self, n: usize, emit: bool) -> villa::Result<()> {
         let g = self.g;
         let node = &g.nodes[n];
         let (retreat, advance) = g.diff(&self.vp, &node.pidx);
+        self.moved += (retreat.len() + advance.len()) as u64;
         for m in retreat {
             self.retreat(m)?;
         }
@@ -191,11 +215,18 @@ impl Graph {
         true
     }
 
-    /// The ops of `to` that `from` lacks, as they apply to the text of `from`. A history with no concurrency is
-    /// returned as it is (no state). A position beyond the text, or a graph that holds more than the limits (a char
-    /// deleted by 65,536 events at once), is an error.
-    pub fn transform(&self, from: &Frontier, to: &Frontier) -> villa::Result<Vec<XfOp>> {
-        self.transform_with_stats(from, to).map(|(ops, _)| ops)
+    /// The ops of `to` that `from` lacks, as they apply to the text of `from`, which has `from_len` chars (the caller
+    /// has the text). A history with no concurrency is returned as it is (no state). An op at a position beyond the
+    /// text, a `from_len` that is not the length of the text at `from` or is 2^32 or more where the merge needs the
+    /// start text, and a graph that holds more than the limits (a char deleted by 65,536 events at once), are errors.
+    pub fn transform(
+        &self,
+        from: &Frontier,
+        to: &Frontier,
+        from_len: usize,
+    ) -> villa::Result<Vec<XfOp>> {
+        self.transform_with_stats(from, to, from_len)
+            .map(|(ops, _)| ops)
     }
 
     /// `transform`, and what it did.
@@ -203,43 +234,82 @@ impl Graph {
         &self,
         from: &Frontier,
         to: &Frontier,
+        from_len: usize,
+    ) -> villa::Result<(Vec<XfOp>, Stats)> {
+        self.transform_with_key_step(from, to, from_len, STEP)
+    }
+
+    /// `transform_with_stats` with a smaller largest step for the order keys (for the tests: a step of 1 fills the gaps
+    /// between the keys at once, so that the keys are spread again often, and the property tests meet that path).
+    pub fn transform_with_key_step(
+        &self,
+        from: &Frontier,
+        to: &Frontier,
+        from_len: usize,
+        step: u64,
     ) -> villa::Result<(Vec<XfOp>, Stats)> {
         let a = self.nodes_of(from)?;
         let b = self.nodes_of(to)?;
         let w = self.window(&a, &b, &BTreeSet::new())?;
+        if w.only_b.is_empty() {
+            return Ok((Vec::new(), Stats::default()));
+        }
         if w.only_a.is_empty() && self.is_chain(&w.only_b, &a) {
-            let ops = w
-                .only_b
-                .iter()
-                .map(|&n| {
-                    let node = &self.nodes[n];
-                    if node.ins {
-                        XfOp::Ins {
-                            pos: node.pos,
-                            lv: node.first,
-                            len: node.len as usize,
-                        }
-                    } else {
-                        XfOp::Del {
-                            pos: node.pos,
-                            len: node.len as usize,
-                        }
+            let mut len = from_len;
+            let mut ops = Vec::with_capacity(w.only_b.len());
+            for &n in &w.only_b {
+                let node = &self.nodes[n];
+                let count = node.len as usize;
+                if node.ins {
+                    if node.pos > len {
+                        return Err(beyond());
                     }
-                })
-                .collect();
+                    len += count;
+                    ops.push(XfOp::Ins {
+                        pos: node.pos,
+                        lv: node.first,
+                        len: count,
+                    });
+                } else {
+                    if node.pos.checked_add(count).is_none_or(|end| end > len) {
+                        return Err(beyond());
+                    }
+                    len -= count;
+                    ops.push(XfOp::Del {
+                        pos: node.pos,
+                        len: count,
+                    });
+                }
+            }
             return Ok((ops, Stats::default()));
         }
-        let mut m = Merge::new(self, &w.v);
-        for &n in w.shared.iter().chain(&w.only_a) {
-            m.apply(n, false)?;
-        }
-        for &n in &w.only_b {
-            m.apply(n, true)?;
+        let mut m = Merge::new(self, &w.v, step);
+        m.apply_set(&w.shared, false)?;
+        m.apply_set(&w.only_a, false)?;
+        // The start text is a placeholder of BASE_SPAN chars. Its real length is what `from_len` leaves after the
+        // ops of phase 1; an op of either phase that named a char at or past it was at a position beyond the text.
+        let eff = m.st.eff_len();
+        let base_len = if w.v.is_empty() {
+            if eff != from_len as u64 {
+                return Err(wrong_len());
+            }
+            0
+        } else {
+            let real = (from_len as u64 + BASE_SPAN).checked_sub(eff);
+            match real {
+                Some(b) if b < BASE_SPAN => b,
+                _ => return Err(wrong_len()),
+            }
+        };
+        m.apply_set(&w.only_b, true)?;
+        if m.st.base_end() > base_len {
+            return Err(beyond());
         }
         let stats = Stats {
             states: 1,
             applied: m.applied,
             respreads: m.st.respreads,
+            moved: m.moved,
         };
         Ok((m.out, stats))
     }
@@ -266,10 +336,9 @@ impl Graph {
         b.dedup();
         let forbid: BTreeSet<usize> = b.iter().copied().collect();
         let w = self.window(&a, &b, &forbid)?;
-        let mut m = Merge::new(self, &w.v);
-        for &n in w.shared.iter().chain(&w.only_a) {
-            m.apply(n, false)?;
-        }
+        let mut m = Merge::new(self, &w.v, STEP);
+        m.apply_set(&w.shared, false)?;
+        m.apply_set(&w.only_a, false)?;
         let mut out = Vec::with_capacity(ids.len());
         for (id, n) in ids.iter().zip(nodes) {
             let loc = match n {

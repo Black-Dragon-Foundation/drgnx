@@ -70,7 +70,10 @@ impl Replay {
     }
 
     fn text_at(&self, v: &Frontier) -> Vec<char> {
-        let ops = self.g.transform(&Frontier::root(), v).expect("transform");
+        let ops = self
+            .g
+            .transform(&Frontier::root(), v, 0)
+            .expect("transform");
         let mut t: Vec<char> = Vec::new();
         for op in ops {
             match op {

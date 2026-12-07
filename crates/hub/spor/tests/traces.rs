@@ -75,7 +75,7 @@ fn replay(trace: &Value) -> String {
         versions.push(at);
     }
     let last = versions.last().expect("a transaction");
-    let ops = g.transform(&Frontier::root(), last).expect("the merge");
+    let ops = g.transform(&Frontier::root(), last, 0).expect("the merge");
     let mut text: Vec<char> = Vec::new();
     for op in ops {
         match op {

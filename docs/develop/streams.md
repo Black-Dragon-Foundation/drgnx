@@ -72,13 +72,15 @@ Text Editing with Eg-walker", EuroSys 2025); no code of another engine is in it.
   text: the text of an insert, and the text a delete removed, are in the `skra` log. A version is a `Frontier` (the last
   local version, `Lv`, of each event of its frontier). An event of n chars covers n consecutive `Lv`s; a delete of n chars
   deletes n times at its position.
-- **`transform(from, to)`** returns the ops of `to` that `from` lacks, at the positions they have in the text of `from`.
-  A history with no concurrency is returned as it is, with no state. Otherwise the merge starts at the most recent
+- **`transform(from, to, from_len)`** returns the ops of `to` that `from` lacks, at the positions they have in the text of
+  `from`, which has `from_len` chars (the caller has the text). A history with no concurrency is returned as it is, with
+  no state, and its positions are checked against a running length. Otherwise the merge starts at the most recent
   version that splits the events of both versions (not the common ancestor: that one is not always such a version), with
   the text there as one run. It applies the events both versions share, then those of `from` only, and gives no output;
   then it applies those of `to` only, and returns each op. To apply an event the merge moves its prepare version to the
   event's parents: it retreats the events the version has and the parents lack (newest first), and advances the other way
-  (oldest first), over all ancestors.
+  (oldest first), over all ancestors. The events of one phase are applied down one branch at a time (among the events that
+  are ready, the child of the one applied last goes first), so a history of two long branches leaves each branch once.
 - **Placement.** Chars typed at one place at the same time are ordered by the paper's YjsMod rule: two concurrent words at
   one place never interleave. The tie-break is the 16-byte writer key, then the event's seq; never a local version or an
   interned index, which differ on each replica.
@@ -88,7 +90,10 @@ Text Editing with Eg-walker", EuroSys 2025); no code of another engine is in it.
 - **`locate(ids, at)`** says where chars are at a version: `At(pos)`, `Deleted(pos)` (where the char would stand) or
   `Absent`. Undo reads the log for the text and this for the positions.
 - **Limits.** More than 2^32 - 2 char ops in one graph, a char deleted by 65,536 events at once, and a position beyond the
-  text where the merge knows the text, are `villa` errors, not wraps or panics.
+  text, are `villa` errors, not wraps or panics. The start text of a merge is a placeholder of 2^32 chars; the merge notes
+  the largest char of it that an op names, and the real length (`from_len` less what the events of `from` changed) must
+  be above it, so two replicas with different checkpoints refuse the same bad event. A `from_len` that leaves a real
+  length of 2^32 chars or more, or that does not fit a merge from the start of time, is an error.
 
 The trace tests replay the concurrent traces `friendsforever` and `clownschool` of `github.com/josephg/editing-traces`
 (CC BY 4.0, attribution in `crates/hub/spor/tests/traces/SOURCE.md`).

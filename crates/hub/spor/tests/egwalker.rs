@@ -286,7 +286,7 @@ impl Sim {
     fn engine_text(&self, v: &Frontier) -> String {
         let ops = self
             .g
-            .transform(&Frontier::root(), v)
+            .transform(&Frontier::root(), v, 0)
             .expect("a transform from the start");
         let mut t = Vec::new();
         apply(&mut t, &self.chars, &ops);
@@ -313,7 +313,30 @@ impl Sim {
         let mut t: Vec<char> = self.engine_text(&self.version(from)).chars().collect();
         let ops = self
             .g
-            .transform(&self.version(from), &self.version(to))
+            .transform(&self.version(from), &self.version(to), t.len())
+            .expect("a transform");
+        apply(&mut t, &self.chars, &ops);
+        t.into_iter().collect()
+    }
+
+    /// The engine's text at `v` with the order keys' largest step set to `step`.
+    fn text_step(&self, v: &Frontier, step: u64) -> String {
+        let (ops, _) = self
+            .g
+            .transform_with_key_step(&Frontier::root(), v, 0, step)
+            .expect("a transform from the start");
+        let mut t = Vec::new();
+        apply(&mut t, &self.chars, &ops);
+        t.into_iter().collect()
+    }
+
+    /// `moved` with the order keys' largest step set to `step`.
+    fn moved_step(&self, from: &[usize], to: &[usize], step: u64) -> String {
+        let fv = self.version(from);
+        let mut t: Vec<char> = self.text_step(&fv, step).chars().collect();
+        let (ops, _) = self
+            .g
+            .transform_with_key_step(&fv, &self.version(to), t.len(), step)
             .expect("a transform");
         apply(&mut t, &self.chars, &ops);
         t.into_iter().collect()
@@ -407,6 +430,41 @@ fn build(steps: &[Step]) -> Sim {
     s
 }
 
+/// A history that starts with a chain of three events by one writer (an insert, a delete and an insert), and then takes
+/// random steps whose parents are all that chain's last event or later: a merge of two versions after it starts at a
+/// version that is not the empty one. Returns the history and the index of the chain's last event.
+fn build_after_prefix(steps: &[Step]) -> (Sim, usize) {
+    let mut s = Sim::new();
+    let a = s.ins(9, &[], 0, "pqrs");
+    let b = s.del(9, &[a], 1, 1);
+    let base = s.ins(9, &[b], 2, "tu");
+    for st in steps {
+        let n = s.evs.len();
+        let pick = |i: usize| base + usize::from(st.picks[i]) % (n - base);
+        let mut parents: Vec<usize> = match st.mode % 3 {
+            0 => vec![pick(0)],
+            1 => vec![pick(0), pick(1)],
+            _ => vec![pick(0), pick(1), pick(2)],
+        };
+        parents.sort_unstable();
+        parents.dedup();
+        let len = s.ora.len(&closure(&s.evs, &parents));
+        if len == 0 || st.ins {
+            let k = 1 + usize::from(st.len) % 3;
+            let pos = usize::from(st.pos) % (len + 1);
+            let text: String = (0..k)
+                .map(|j| char::from_u32(0x100 + (n * 4 + j) as u32).expect("a char"))
+                .collect();
+            s.ins(st.writer % 4, &parents, pos, &text);
+        } else {
+            let pos = usize::from(st.pos) % len;
+            let k = 1 + usize::from(st.len) % (len - pos).min(3);
+            s.del(st.writer % 4, &parents, pos, k);
+        }
+    }
+    (s, base)
+}
+
 /// A version of a history: the events its picks name.
 fn roots(s: &Sim, picks: &[u16]) -> Vec<usize> {
     let n = s.evs.len();
@@ -456,7 +514,7 @@ impl Replica {
     fn text(&self) -> String {
         let ops = self
             .g
-            .transform(&Frontier::root(), self.g.frontier())
+            .transform(&Frontier::root(), self.g.frontier(), 0)
             .expect("transform");
         let mut t = Vec::new();
         apply(&mut t, &self.chars, &ops);
@@ -508,6 +566,47 @@ proptest! {
         let (from, to) = (roots(&s, &from), roots(&s, &to));
         let union: Vec<usize> = from.iter().chain(&to).copied().collect();
         prop_assert_eq!(s.moved(&from, &to), s.oracle_text(&union));
+    }
+
+    // The order keys are spread again whenever two neighbours have no gap. A step of 1 fills the gaps at once, so these
+    // runs meet that path all the time.
+    #[test]
+    fn small_key_steps_give_the_same_texts_as_the_oracle(
+        st in steps(),
+        from in picks(),
+        to in picks(),
+    ) {
+        let s = build(&st);
+        for e in 0..s.evs.len() {
+            prop_assert_eq!(s.text_step(&s.version(&[e]), 1), s.oracle_text(&[e]));
+        }
+        prop_assert_eq!(s.text_step(&s.version(&s.all()), 1), s.oracle_text(&s.all()));
+        let (from, to) = (roots(&s, &from), roots(&s, &to));
+        let union: Vec<usize> = from.iter().chain(&to).copied().collect();
+        prop_assert_eq!(s.moved_step(&from, &to, 1), s.oracle_text(&union));
+    }
+
+    // Two versions after a shared prefix: the merge starts at a version that is not the empty one, so the start text is
+    // a run, and a char of it is cut, retreated and advanced.
+    #[test]
+    fn merges_after_a_shared_prefix_match_the_oracle(
+        st in steps(),
+        from in picks(),
+        to in picks(),
+        small in any::<bool>(),
+    ) {
+        let (s, base) = build_after_prefix(&st);
+        let n = s.evs.len();
+        let after = |ps: &Vec<u16>| {
+            let mut r: Vec<usize> = ps.iter().map(|p| base + usize::from(*p) % (n - base)).collect();
+            r.sort_unstable();
+            r.dedup();
+            r
+        };
+        let (from, to) = (after(&from), after(&to));
+        let union: Vec<usize> = from.iter().chain(&to).copied().collect();
+        let step = if small { 1 } else { 1 << 20 };
+        prop_assert_eq!(s.moved_step(&from, &to, step), s.oracle_text(&union));
     }
 
     #[test]
@@ -693,7 +792,7 @@ fn one_char_deleted_by_two_and_by_three_writers() {
         assert_eq!(s.same(&ds), "ac");
         // one deleter has nothing to do for the other's delete
         let ops =
-            s.g.transform(&s.version(&[ds[0]]), &s.version(&[ds[1]]))
+            s.g.transform(&s.version(&[ds[0]]), &s.version(&[ds[1]]), 2)
                 .expect("transform");
         assert!(
             ops.is_empty(),
@@ -752,14 +851,16 @@ fn linear_history_of_200k_events_takes_the_fast_path_with_no_state() {
             .expect("add");
     }
     let (ops, stats) = g
-        .transform_with_stats(&Frontier::root(), &at)
+        .transform_with_stats(&Frontier::root(), &at, 0)
         .expect("transform");
     assert_eq!(ops.len(), 200_000);
     assert_eq!(stats.states, 0, "a linear history builds no state");
     assert_eq!(stats.applied, 0);
     // a middle version to the end: the tail only
     let mid = Frontier::one(Lv(99_999));
-    let (tail, stats) = g.transform_with_stats(&mid, &at).expect("transform");
+    let (tail, stats) = g
+        .transform_with_stats(&mid, &at, 100_000)
+        .expect("transform");
     assert_eq!(tail.len(), 100_000);
     assert_eq!(stats.states, 0);
 }
@@ -779,7 +880,7 @@ fn long_linear_prefix_with_a_short_fork_walks_only_the_fork() {
     let b = g
         .add(key(3), 1, &at, ListOp::Ins { pos: 5, len: 1 })
         .expect("add");
-    let (ops, stats) = g.transform_with_stats(&a, &b).expect("transform");
+    let (ops, stats) = g.transform_with_stats(&a, &b, 50_001).expect("transform");
     assert_eq!(ops.len(), 1);
     assert_eq!(stats.states, 1);
     assert!(
@@ -829,7 +930,7 @@ fn overflow_gives_errors_not_panics() {
         .add(key(2), 1, &Frontier::root(), ListOp::Ins { pos: 5, len: 1 })
         .expect("y");
     let err = g
-        .transform(&Frontier::root(), &x.union(&y))
+        .transform(&Frontier::root(), &x.union(&y), 0)
         .expect_err("a position beyond the text");
     assert_eq!(err.kind(), villa::Kind::Invalid);
     // a delete past the end of the text is an error too
@@ -843,7 +944,7 @@ fn overflow_gives_errors_not_panics() {
     let z = g
         .add(key(3), 1, &x, ListOp::Ins { pos: 0, len: 1 })
         .expect("z");
-    assert!(g.transform(&Frontier::root(), &d.union(&z)).is_err());
+    assert!(g.transform(&Frontier::root(), &d.union(&z), 0).is_err());
     // a char deleted by 65,536 events at once: the advance of the last one is an error, not a wrap
     let mut g = Graph::new();
     let base = g
@@ -863,7 +964,7 @@ fn overflow_gives_errors_not_panics() {
         .add(key(3), 1, &Frontier(dels), ListOp::Ins { pos: 0, len: 1 })
         .expect("the event after them all");
     let err = g
-        .transform(&Frontier::root(), &last)
+        .transform(&Frontier::root(), &last, 0)
         .expect_err("65,536 deletes of one char");
     assert_eq!(err.kind(), villa::Kind::Invalid);
 }
@@ -872,13 +973,21 @@ const MAX_RESPREADS_36K: u64 = 2;
 
 #[test]
 fn key_respreads_stay_few() {
-    // 36k one-char events typed at one place, forward and backward, with one concurrent event so that the merge builds a
-    // state: the order keys of the runs take steps of 2^20 and never need all the keys spread again
-    for backward in [false, true] {
+    // 36k one-char events typed at one place, forward, backward at the start (pos 0) and backward after the first char
+    // (pos 1), with one concurrent event so that the merge builds a state: the order keys of the runs take steps of 2^20
+    // from the neighbour that was typed later, and never need all the keys spread again
+    for (name, at_pos) in [
+        ("forward", None),
+        ("backward at 0", Some(0)),
+        ("backward at 1", Some(1)),
+    ] {
         let mut g = Graph::new();
         let mut at = Frontier::root();
         for i in 0..36_000usize {
-            let pos = if backward { 0 } else { i };
+            let pos = match at_pos {
+                None => i,
+                Some(p) => p.min(i),
+            };
             at = g
                 .add(key(1), i as u64 + 1, &at, ListOp::Ins { pos, len: 1 })
                 .expect("add");
@@ -887,16 +996,152 @@ fn key_respreads_stay_few() {
             .add(key(2), 1, &Frontier::root(), ListOp::Ins { pos: 0, len: 1 })
             .expect("z");
         let (_, stats) = g
-            .transform_with_stats(&Frontier::root(), &at.union(&z))
+            .transform_with_stats(&Frontier::root(), &at.union(&z), 0)
             .expect("merge");
         assert_eq!(stats.states, 1);
         assert!(
             stats.respreads <= MAX_RESPREADS_36K,
-            "{} respreads typing {}",
+            "{} respreads typing {name}",
             stats.respreads,
-            if backward { "backward" } else { "forward" }
         );
     }
+}
+
+#[test]
+fn a_key_step_of_1_makes_the_keys_spread_again() {
+    // the same typing with the smallest step: each new run takes the next key, the gaps close, and the keys are spread
+    // again: the path that the large step never meets in the other tests
+    let mut g = Graph::new();
+    let mut at = Frontier::root();
+    for i in 0..200usize {
+        at = g
+            .add(
+                key(1),
+                i as u64 + 1,
+                &at,
+                ListOp::Ins {
+                    pos: i.min(1),
+                    len: 1,
+                },
+            )
+            .expect("add");
+    }
+    let z = g
+        .add(key(2), 1, &Frontier::root(), ListOp::Ins { pos: 0, len: 1 })
+        .expect("z");
+    let to = at.union(&z);
+    let (small, a) = g
+        .transform_with_key_step(&Frontier::root(), &to, 0, 1)
+        .expect("merge");
+    let (large, b) = g
+        .transform_with_stats(&Frontier::root(), &to, 0)
+        .expect("merge");
+    assert!(
+        a.respreads > b.respreads && a.respreads > 10,
+        "a step of 1 spread the keys again {} times, the large step {} times",
+        a.respreads,
+        b.respreads
+    );
+    assert_eq!(small, large, "the keys do not change the ops");
+}
+
+#[test]
+fn branches_that_interleave_are_walked_one_after_the_other() {
+    // two branches of n events from one base; their local versions interleave (a, b, a, b, ...). Taken in that order,
+    // each event would switch branch and retreat and advance the whole branch it leaves: n squared steps. Branch by
+    // branch, the merge leaves each branch once.
+    let n = 3_000usize;
+    let mut g = Graph::new();
+    let base = g
+        .add(
+            key(9),
+            1,
+            &Frontier::root(),
+            ListOp::Ins { pos: 0, len: 10 },
+        )
+        .expect("base");
+    let (mut a, mut b) = (base.clone(), base.clone());
+    for i in 0..n {
+        a = g
+            .add(key(1), i as u64 + 1, &a, ListOp::Ins { pos: 2 + i, len: 1 })
+            .expect("a");
+        b = g
+            .add(key(2), i as u64 + 1, &b, ListOp::Ins { pos: 8 + i, len: 1 })
+            .expect("b");
+    }
+    let (ops, stats) = g
+        .transform_with_stats(&base, &a.union(&b), 10)
+        .expect("merge");
+    assert_eq!(ops.len(), 2 * n);
+    assert_eq!(stats.applied, 2 * n as u64);
+    assert!(
+        stats.moved <= 2 * n as u64,
+        "the merge moved the prepare version {} times for {} events",
+        stats.moved,
+        2 * n
+    );
+}
+
+#[test]
+fn an_op_beyond_the_text_is_an_error_on_every_path() {
+    // the fast path (a chain): the length is followed op by op
+    let mut g = Graph::new();
+    let x = g
+        .add(key(1), 1, &Frontier::root(), ListOp::Ins { pos: 0, len: 1 })
+        .expect("x");
+    let y = g
+        .add(key(2), 1, &x, ListOp::Ins { pos: 5, len: 1 })
+        .expect("y");
+    for (from, len) in [(Frontier::root(), 0), (x.clone(), 1)] {
+        let err = g.transform(&from, &y, len).expect_err("pos 5 of 1 char");
+        assert_eq!(err.kind(), villa::Kind::Invalid);
+    }
+    let d = g
+        .add(key(3), 1, &x, ListOp::Del { pos: 0, len: 2 })
+        .expect("d");
+    assert!(g.transform(&x, &d, 1).is_err(), "a delete of 2 in 1 char");
+    // a merge that starts at a text (not the empty one): "abc", then q at the start in one branch, and in the other an
+    // insert at 3 (the end: fine), an insert at 9, and a delete of 5 at 2
+    let mut g = Graph::new();
+    let e0 = g
+        .add(key(9), 1, &Frontier::root(), ListOp::Ins { pos: 0, len: 3 })
+        .expect("e0");
+    let q = g
+        .add(key(2), 1, &e0, ListOp::Ins { pos: 0, len: 1 })
+        .expect("q");
+    let end = g
+        .add(key(3), 1, &e0, ListOp::Ins { pos: 3, len: 1 })
+        .expect("at the end");
+    let far = g
+        .add(key(4), 1, &e0, ListOp::Ins { pos: 9, len: 1 })
+        .expect("far");
+    let long = g
+        .add(key(5), 1, &e0, ListOp::Del { pos: 2, len: 5 })
+        .expect("long");
+    assert!(
+        g.transform(&q, &end, 4).is_ok(),
+        "an insert at the end of the text"
+    );
+    for bad in [&far, &long] {
+        // from the start version, from a version after another branch, and from the start of time: all refuse it
+        let err = g.transform(&q, bad, 4).expect_err("beyond the text");
+        assert_eq!(err.kind(), villa::Kind::Invalid);
+        let err = g.transform(&e0, bad, 3).expect_err("beyond the text");
+        assert_eq!(err.kind(), villa::Kind::Invalid);
+        let err = g
+            .transform(&Frontier::root(), &bad.union(&q), 0)
+            .expect_err("beyond the text");
+        assert_eq!(err.kind(), villa::Kind::Invalid);
+    }
+    // a length that cannot be the length of the text at the start version
+    assert!(
+        g.transform(&q, &end, 1 << 33).is_err(),
+        "a text of 2^32 chars or more"
+    );
+    assert!(
+        g.transform(&Frontier::root(), &q.union(&end), 5).is_err(),
+        "the start of time is an empty text"
+    );
 }
 
 #[test]

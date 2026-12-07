@@ -108,6 +108,18 @@ fn push(q: &mut BTreeMap<usize, u8>, key: usize, flags: u8) {
     *q.entry(key).or_insert(0) |= flags;
 }
 
+/// `push`, and keeps `open`: how many entries of the queue have a flag other than 3.
+fn push_counted(q: &mut BTreeMap<usize, u8>, key: usize, flags: u8, open: &mut usize) {
+    let e = q.entry(key).or_insert(0);
+    let before = *e;
+    *e |= flags;
+    if before == 0 && *e != 3 {
+        *open += 1;
+    } else if before != 0 && before != 3 && *e == 3 {
+        *open -= 1;
+    }
+}
+
 impl Graph {
     pub fn new() -> Graph {
         Graph::with_lv_limit(u32::MAX)
@@ -307,15 +319,20 @@ impl Graph {
     /// each newest first.
     pub(crate) fn diff(&self, a: &[usize], b: &[usize]) -> (Vec<usize>, Vec<usize>) {
         let mut q: BTreeMap<usize, u8> = BTreeMap::new();
+        // how many entries of the queue are not yet an ancestor of both (flag 3): the walk ends when there is none
+        let mut open = 0usize;
         for i in a {
-            push(&mut q, i + 1, 1);
+            push_counted(&mut q, i + 1, 1, &mut open);
         }
         for i in b {
-            push(&mut q, i + 1, 2);
+            push_counted(&mut q, i + 1, 2, &mut open);
         }
         let (mut only_a, mut only_b) = (Vec::new(), Vec::new());
-        while !q.values().all(|f| *f == 3) {
+        while open > 0 {
             let Some((k, f)) = q.pop_last() else { break };
+            if f != 3 {
+                open -= 1;
+            }
             if k == 0 {
                 continue;
             }
@@ -326,12 +343,51 @@ impl Graph {
             }
             let node = &self.nodes[k - 1];
             if node.pidx.is_empty() {
-                push(&mut q, 0, f);
+                push_counted(&mut q, 0, f, &mut open);
             }
             for p in &node.pidx {
-                push(&mut q, p + 1, f);
+                push_counted(&mut q, p + 1, f, &mut open);
             }
         }
         (only_a, only_b)
+    }
+
+    /// The events of `set` (ascending nodes, so parents first) in an order that goes down one branch to its end before
+    /// it takes another: among the events that are ready, the child of the event just applied goes first. Applying
+    /// them in node order would switch branch at each event when the branches' local versions interleave, and each
+    /// switch retreats and advances the whole branch. An event whose parents are outside `set` is ready at once.
+    pub(crate) fn branch_order(&self, set: &[usize]) -> Vec<usize> {
+        let at = |n: usize| set.binary_search(&n).ok();
+        let mut waiting: Vec<usize> = set
+            .iter()
+            .map(|&n| {
+                self.nodes[n]
+                    .pidx
+                    .iter()
+                    .filter(|&&p| at(p).is_some())
+                    .count()
+            })
+            .collect();
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); set.len()];
+        for (i, &n) in set.iter().enumerate() {
+            for &p in &self.nodes[n].pidx {
+                if let Some(pi) = at(p) {
+                    children[pi].push(i);
+                }
+            }
+        }
+        // a stack: the lowest ready index is on top, and the children of an event go on top of it
+        let mut ready: Vec<usize> = (0..set.len()).rev().filter(|&i| waiting[i] == 0).collect();
+        let mut out = Vec::with_capacity(set.len());
+        while let Some(i) = ready.pop() {
+            out.push(set[i]);
+            for &c in children[i].iter().rev() {
+                waiting[c] -= 1;
+                if waiting[c] == 0 {
+                    ready.push(c);
+                }
+            }
+        }
+        out
     }
 }
