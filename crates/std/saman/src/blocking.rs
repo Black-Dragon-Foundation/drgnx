@@ -16,6 +16,8 @@ pub struct Class {
     name: &'static str,
     threads: usize,
     queue: usize,
+    /// One permit for each thread: made at the first call (a `const` class cannot count the cores).
+    permits: OnceLock<Arc<Semaphore>>,
     running: AtomicUsize,
     waiting: AtomicUsize,
     refused: AtomicUsize,
@@ -32,9 +34,6 @@ pub struct ClassNow {
     pub refused: usize,
 }
 
-/// The one semaphore of the process (a stub: every class shares it).
-static SHARED: OnceLock<Arc<Semaphore>> = OnceLock::new();
-
 impl Class {
     /// A class NAME of THREADS threads (0: the machine's cores less one, at least one, found at the first call) with at
     /// most QUEUE callers waiting for one.
@@ -43,6 +42,7 @@ impl Class {
             name,
             threads,
             queue,
+            permits: OnceLock::new(),
             running: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
             refused: AtomicUsize::new(0),
@@ -86,21 +86,54 @@ impl Class {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        let permits = SHARED
+        let permits = self
+            .permits
             .get_or_init(|| Arc::new(Semaphore::new(self.threads())))
             .clone();
-        self.waiting.fetch_add(1, Ordering::Relaxed);
-        let permit = permits.acquire_owned().await;
-        self.waiting.fetch_sub(1, Ordering::Relaxed);
-        let permit = permit.map_err(|_| villa::Error::internal("a blocking class was closed"))?;
+        // a free thread: no wait
+        let permit = match permits.clone().try_acquire_owned() {
+            Ok(p) => p,
+            Err(_) => {
+                // a caller more than QUEUE waits for: refused, not queued without end
+                let taken = self
+                    .waiting
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |w| {
+                        (w < self.queue).then_some(w + 1)
+                    });
+                if taken.is_err() {
+                    self.refused.fetch_add(1, Ordering::Relaxed);
+                    return Err(villa::Error::unavailable(format!(
+                        "the `{}` blocking class is full: {} calls wait for one of its {} threads",
+                        self.name,
+                        self.queue,
+                        self.threads()
+                    )));
+                }
+                // the count goes down when the wait ends, however it ends (a dropped caller too)
+                let _waiting = Count(&self.waiting);
+                permits
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| villa::Error::internal("a blocking class was closed"))?
+            }
+        };
         self.running.fetch_add(1, Ordering::Relaxed);
+        let running = Count(&self.running);
         crate::spawn_blocking(task, move || {
             let _held = permit;
-            let out = f();
-            self.running.fetch_sub(1, Ordering::Relaxed);
-            out
+            let _running = running;
+            f()
         })
         .await
+    }
+}
+
+/// A count that goes down when this drops (the counts of [`Class::now`] never leak).
+struct Count(&'static AtomicUsize);
+
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

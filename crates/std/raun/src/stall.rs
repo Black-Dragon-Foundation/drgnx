@@ -53,11 +53,30 @@ pub struct StallCheck {
 
 impl StallCheck {
     /// A check that names a holder of HELD or more.
-    pub fn start(_held: Duration) -> StallCheck {
+    pub fn start(held: Duration) -> StallCheck {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let said = Arc::new(Mutex::new(None));
+        let (stop, say) = (stopped.clone(), said.clone());
+        let thread = match saman::spawn_thread("raun-stall-check", move || {
+            let mut judge = Judge::default();
+            while !stop.load(Ordering::Relaxed) {
+                stund::real::sleep_blocking(LOOK);
+                if let Some(text) = judge.look(&saman::stall::holders(held)) {
+                    // the first stall is the one the test fails with
+                    saman::lock(&say).get_or_insert(text);
+                }
+            }
+        }) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                tracing::warn!("the stall check's thread did not start: {e}");
+                None
+            }
+        };
         StallCheck {
-            stopped: Arc::new(AtomicBool::new(false)),
-            said: Arc::new(Mutex::new(None)),
-            thread: None,
+            stopped,
+            said,
+            thread,
         }
     }
 }
