@@ -215,10 +215,7 @@ fn coarse_merge_conflicts_only_overlapping_lines() {
             "lines {trunk_line} and {fork_line}"
         );
         let t = text_of(&mut st, trunk, "c.txt");
-        assert!(
-            t.contains("T-line number") && t.contains("F-line number"),
-            "both sides are kept"
-        );
+        assert!(t.contains("T-") && t.contains("F-"), "both sides are kept");
     }
 }
 

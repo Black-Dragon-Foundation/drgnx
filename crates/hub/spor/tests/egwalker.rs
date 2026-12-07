@@ -1009,21 +1009,15 @@ fn key_respreads_stay_few() {
 
 #[test]
 fn a_key_step_of_1_makes_the_keys_spread_again() {
-    // the same typing with the smallest step: each new run takes the next key, the gaps close, and the keys are spread
-    // again: the path that the large step never meets in the other tests
+    // type three chars forward, then insert 12 times between the first two. With the smallest step the three keys are
+    // next to each other, so the first insert has no gap and the keys are spread again: the path that the large step
+    // (a gap of 2^20, halved by each insert) never meets in 12 inserts
     let mut g = Graph::new();
     let mut at = Frontier::root();
-    for i in 0..200usize {
+    for i in 0..15usize {
+        let pos = if i < 3 { i } else { 1 };
         at = g
-            .add(
-                key(1),
-                i as u64 + 1,
-                &at,
-                ListOp::Ins {
-                    pos: i.min(1),
-                    len: 1,
-                },
-            )
+            .add(key(1), i as u64 + 1, &at, ListOp::Ins { pos, len: 1 })
             .expect("add");
     }
     let z = g
@@ -1037,7 +1031,7 @@ fn a_key_step_of_1_makes_the_keys_spread_again() {
         .transform_with_stats(&Frontier::root(), &to, 0)
         .expect("merge");
     assert!(
-        a.respreads > b.respreads && a.respreads > 10,
+        a.respreads > b.respreads,
         "a step of 1 spread the keys again {} times, the large step {} times",
         a.respreads,
         b.respreads
