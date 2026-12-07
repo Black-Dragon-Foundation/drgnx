@@ -644,12 +644,65 @@ fn artifact(
 /// `image` input used as `base` (placement spec §11 M2), its key the digest's hex and its build a pull of that digest
 /// for ROLE, checked against the project's `image` list ALLOW. A `FROM` by tag or by a stage name is no input.
 pub(crate) fn bases(
-    _containerfile: &str,
-    _role: Role,
-    _fresh: bool,
-    _allow: &[String],
+    containerfile: &str,
+    role: Role,
+    fresh: bool,
+    allow: &[String],
 ) -> Vec<ArtifactUse> {
-    vec![]
+    let mut out: Vec<ArtifactUse> = vec![];
+    for line in containerfile.lines() {
+        let mut words = line.split_whitespace();
+        if !words.next().is_some_and(|w| w.eq_ignore_ascii_case("FROM")) {
+            continue;
+        }
+        // the image is the first word that is no flag (`--platform=…`)
+        let Some((repo, hex)) = words
+            .find(|w| !w.starts_with("--"))
+            .and_then(|w| w.split_once("@sha256:"))
+        else {
+            continue;
+        };
+        let hex_ok = hex.len() == 64
+            && hex
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        if repo.is_empty() || !hex_ok || out.iter().any(|u| u.key.0 == hex) {
+            continue;
+        }
+        let key = ArtifactKey(hex.to_string());
+        let name = format!("base{}", &hex[..12]);
+        let mut spec = blank_spec(&name);
+        spec.kind = Kind::Build;
+        spec.role = role;
+        spec.fresh = fresh;
+        spec.command = vec!["true".into()];
+        spec.weight = Weight::Light;
+        spec.derived.build = Some(ArtifactBuild {
+            kind: "image".into(),
+            key: key.clone(),
+            name: name.clone(),
+            steps: vec![],
+            keep: None,
+            image: Some(forseti::ImageBuild {
+                containerfile: String::new(),
+                context: String::new(),
+                repo: repo.to_string(),
+                digest: Some(format!("sha256:{hex}")),
+                index: None,
+                allow: allow.to_vec(),
+            }),
+        });
+        out.push(ArtifactUse {
+            name,
+            kind: "image".into(),
+            use_: "base".into(),
+            at: None,
+            key,
+            route: None,
+            build: Some(Box::new(spec)),
+        });
+    }
+    out
 }
 
 /// The network of the entry E of FOUND's pack: its hosts (each read by the one parser, `gleipnir`'s `parse_allow`, and

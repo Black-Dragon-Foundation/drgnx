@@ -382,7 +382,7 @@ pub fn built_id(iidfile: &std::path::Path) -> villa::Result<String> {
 /// The `podman` arguments (without the program) of image artifact B's job, the one builder for a runner's `serve` and
 /// the hub's own machine: a pull by digest (checked against the recipe's allow-list), or a build of the tree SRC
 /// labelled with the key, the runner's package CACHE (made here) and its iidfile (`DIR/image.id`), with the network
-/// only when RA allows `build-net`.
+/// only when RA allows `build-net`, and FROM (its base input's image ID here) as its base.
 #[cfg(feature = "linux")]
 pub fn job_argv(
     b: &forseti::ArtifactBuild,
@@ -390,6 +390,7 @@ pub fn job_argv(
     cache: &std::path::Path,
     dir: &std::path::Path,
     ra: &crate::linux::podman::RunnerArgs,
+    from: Option<&str>,
 ) -> villa::Result<Vec<String>> {
     use crate::linux::podman::{self, BuildReq};
     let bad = |why: String| villa::Error::invalid(why);
@@ -421,7 +422,7 @@ pub fn job_argv(
                 iidfile: dir.join(IIDFILE),
                 net: ra.allowed.contains(&podman::Feature::BuildNet),
                 proxy: None,
-                from: None,
+                from: from.map(str::to_string),
             };
             std::fs::create_dir_all(&req.cache)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", req.cache.display())))?;

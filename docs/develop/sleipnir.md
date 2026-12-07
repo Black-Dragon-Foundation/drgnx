@@ -812,10 +812,15 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   `test/container/image-tag.sh`, proven equal by a test that runs the script) and the entry's `tag-inputs` files. The hub
   asks the registry for this tree's tag only: with a digest the runner pulls by digest (`guard::check_pull`, repository on
   the project's allow-list), without one it runs `podman build --pull=never --layers --label org.drgnx.artifact=<key>`
-  (`podman::build_argv`; `--network=none` unless the runner allows `build-net` for the project). The pull or build line
+  (`podman::build_argv`; `--network=none` unless the runner allows `build-net` for the project; a runner whose
+  `runner.conf` says `[features] build-net = "off"` drops that grant in `podman::allowed_for` and its probe lists
+  `build-net-off`). A base the Containerfile names by digest is the build's input used as `base` (placement spec §11
+  M2): `image_job` finds it in the store and passes its image ID as `--from=<id>` (a copied image has no repository
+  digest for the `FROM` line to find). The pull or build line
   is `artifact::image::job_argv`, which the hub's own machine runs too for an image it builds. The store folder holds
-  `image.json` (the image ID, built or pulled). An image runs **by ID**, and only when its label names the key
-  (`ImageRef::Id`), so a registry's older image under another tag never runs for a newer key.
+  `image.json` (the image ID, built, pulled or copied). An image runs **by ID**, and only when its label names the key
+  (`ImageRef::Id`; a pulled or copied image is proven by the pull's digest or the import's check), so a registry's older
+  image under another tag never runs for a newer key.
 - **Toolchains are images by digest.** `Derived::toolchain` is the platform digest (`toolchain_identity`): it is in the
   key and in the slot family, and no host path is mounted for a tool.
 - **Placeholders** (`artifact::expand`), expanded on the runner where the paths are: `{src}`, `{out}`, `{build}` (an
