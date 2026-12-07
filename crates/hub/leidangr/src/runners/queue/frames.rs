@@ -23,14 +23,16 @@ impl Queue {
                 started: now,
                 canary: None,
                 last_offer: 0,
+                refused: None,
                 facts: Facts::default(),
             });
         }
+        let on_battery = r.ready.as_ref().map(|n| n.on_battery);
         let Some(c) = r.check.as_mut() else {
             return;
         };
         c.facts.skew = r.skew;
-        let offer = c.canary.is_none() && now >= c.last_offer + 2 && c.facts.canary.is_none();
+        let offer = c.may_offer(on_battery, now);
         let done = c.facts.complete() || now >= c.started + health::CHECK_WAIT_S;
         if offer && !done {
             let id = canary_id(name, now);
@@ -202,15 +204,35 @@ impl Queue {
         self.carry(st, fx, Some(job), now, &mut vec![]);
     }
 
-    /// The canary of a check on RUNNER ended: VERDICT, or none when it never ran (refused: offered again).
-    fn canary_ended(st: &mut Core, job: &str, verdict: Option<forseti::Verdict>) {
+    /// The canary of a check on RUNNER ended: VERDICT, or none when it never ran (refused for WHY: offered again when the
+    /// runner's battery changed, or after [`health::CANARY_HOLD_S`], by [`Check::may_offer`]).
+    fn canary_ended(
+        st: &mut Core,
+        job: &str,
+        verdict: Option<forseti::Verdict>,
+        why: Option<WaitReason>,
+        now: u64,
+    ) {
         for r in st.runners.values_mut() {
+            let on_battery = r.ready.as_ref().map(|n| n.on_battery);
             if let Some(c) = r.check.as_mut()
                 && c.canary.as_deref() == Some(job)
             {
                 match verdict {
                     Some(v) => c.facts.canary = Some(v),
-                    None => c.canary = None,
+                    None => {
+                        c.canary = None;
+                        if let Some(why) = &why {
+                            tracing::debug!(
+                                "runners: a health check's canary was refused ({why:?}): the next waits for the battery to change, or {} s",
+                                health::CANARY_HOLD_S
+                            );
+                        }
+                        c.refused = Some(Refused {
+                            on_battery,
+                            at: now,
+                        });
+                    }
                 }
                 return;
             }
@@ -487,7 +509,7 @@ impl Queue {
                     // a check's canary refused (the runner busy): offered again
                     st.attempts.forget(&job);
                     st.refresh_routes(&job);
-                    Self::canary_ended(st, &job, None);
+                    Self::canary_ended(st, &job, None, reason, now);
                 }
                 return;
             }
@@ -1645,7 +1667,7 @@ impl Queue {
                         .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
                     if is_canary(&job) {
                         self.canary_event(st, &job, jb::Event::Verdict(verdict.clone()), now);
-                        Self::canary_ended(st, &job, Some(verdict));
+                        Self::canary_ended(st, &job, Some(verdict), None, now);
                         continue;
                     }
                     if let Some(r) = &runner {
@@ -1750,7 +1772,7 @@ impl Queue {
                     let lost =
                         forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
                     self.canary_event(st, &job, jb::Event::LinkLost { grace_until: None }, now);
-                    Self::canary_ended(st, &job, Some(lost));
+                    Self::canary_ended(st, &job, Some(lost), None, now);
                 }
                 Effect::Lost { job } => {
                     let ev = match st.job(&job).map(|j| j.phase) {

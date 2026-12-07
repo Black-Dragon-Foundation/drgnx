@@ -15,6 +15,10 @@ pub const BENCH_WINDOW_S: u64 = 3600;
 pub const CHECK_EVERY_S: u64 = 300;
 /// How long a check waits for its answers before judging what it has.
 pub const CHECK_WAIT_S: u64 = 120;
+/// How long a refused canary waits before the check offers another, when nothing the runner told has changed (its
+/// battery): so a check of `CHECK_WAIT_S` offers at most `CHECK_WAIT_S / CANARY_HOLD_S + 1` canaries to a runner that
+/// refuses for a lasting reason.
+pub const CANARY_HOLD_S: u64 = 60;
 /// How far a runner's clock may be off the hub's.
 pub const CLOCK_SKEW_S: i64 = 2;
 /// A clock reading less sure than this (half its round trip) judges nothing: the check says so and never benches.

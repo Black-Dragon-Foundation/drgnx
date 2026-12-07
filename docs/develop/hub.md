@@ -4772,7 +4772,7 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   job's end and phase history when its check is told (`St::stage_end`); the checks keep only their records and the
   stages a reused pass answered.
 - **Inputs and attempts** (migration 21): `job_input` holds a job's frozen inputs whole, written in the transaction that
-  enters it; `attempt` holds each attempt on a runner as the attempt protocol (`runners/attempts.rs`) has it, written
+  enters it and deleted in the one that ends the job (an ended job needs none, and a manifest is megabytes); `attempt` holds each attempt on a runner as the attempt protocol (`runners/attempts.rs`) has it, written
   through after every step of the protocol, so a restart gives the protocol back exactly what it had. `job_units`
   (migration 23) holds a unit-keyed stage's frozen file listing (`(path, blob)`, what its units' keys are of), written
   in the same entering transaction and read when the runner lists the units (`Store::unit_files`): it is too big for
@@ -4998,9 +4998,11 @@ reaches jobs already waiting. The method is the user's connection only, except r
 
 **The graph** (`leidangr::runners::graph`, migration 19 `graph_event`). `graph::build(Facts)` is pure: `Queue::graph_facts`
 reads the queue (running jobs and their slots and reservations, waiting jobs and what each waits on, images, disk items),
-and `Queue::graph_tick` (after every `tick`) turns each appearing or vanishing edge into an `Event`, kept in memory, in
-`graph_event` and (after a restart) read back in `Kept::graph`. `graph::at(events, t)` replays the events to a past
-time; `prune` drops events older than 14 days and writes the edges true at the cut back one second before it, so a replay
+and `Queue::graph_tick` (after every `tick`) turns each appearing or vanishing edge into an `Event`, written to
+`graph_event` and never held in memory. `graph::at_db(c, t, max_rows)` replays the rows up to `t` one by one and holds
+the live edge set only, so its memory is the graph's, not the table's: `Kept::graph` is the graph the events leave (the
+baseline after a restart), and `Queue::graph_at(Some(t))` replays on the store thread, which every write waits for, so
+more than `REPLAY_MAX_ROWS` rows up to `t` is refused. `prune` drops events older than 14 days and writes the edges true at the cut back one second before it, so a replay
 stays right. `why` follows `waits_for` edges (through the job that holds a reservation or lease) to the root; `uses`
 lists holders. Wire: `runners/graph`, `runners/why`, `runners/uses`. Gaps: the lease and cache nodes appear only as far as
 the queue knows them (a lease from a wait's text), and `evicts` edges are not filled yet.
@@ -5249,7 +5251,9 @@ benched runner as `RunnerState::Benched`, which `forseti`'s filter keeps every j
 a `probe` frame (its `probe-result`: the contract's missing items, `check_limits`, the free disk), a canary attempt
 offered straight to the runner (job `health<runner><at>`, letters and digits as a runner takes a job id, `true` in
 `RemoteRunner.image`, priority 1, no grace;
-offered again 2 s after a refusal; its verdict never reaches the job layer), and the runner's clock from its last `pong`
+offered again after a refusal, 2 s later at the soonest: when the runner's `ready` shows another battery state than at
+the refusal, else after `CANARY_HOLD_S` (60 s), so a runner on battery gets at most `CHECK_WAIT_S / CANARY_HOLD_S + 1`
+canaries in a check, not one every 2 s; its verdict never reaches the job layer), and the runner's clock from its last `pong`
 (`LinkEvent::Clock`). The clock is read NTP-style, in ms: the hub's `ping` carries its send time `ms` (t0), the
 runner's `pong` echoes it and adds its own `now_ms`, and the session stamps t1 as it reads the pong (never at a tick
 or when the queue handles the event). The skew is `now_ms - (t0 + t1) / 2`, sure to within `(t1 - t0) / 2`
@@ -5380,8 +5384,9 @@ report, its items, the pins it was sent and the user's pins.
   why, when, the refusal) and drops the removed items. An `unknown` item (a folder the runner's register doesn't hold)
   is reported and never ordered. **A refused item is not ordered again** (`MachineDisk::refused`): the same order
   answered the same way frees nothing, and a hub that sent it at every tick put the orders and the answers under the
-  queue's lock all the time. The item keeps its refusal text until the runner reports it changed or gone (a new
-  `hello-ok` reports every item again); `runners/disk` shows its state as `refused: REASON`. `runner reclaim` is the
+  queue's lock all the time. The item keeps its refusal text until the runner reports it gone or changed (its kind, owner or last use; its size
+  alone moving is no change, as a tree it can't remove shrinks as far as it can; a new `hello-ok` reports every item
+  again). The same refusal again adds no `disk_evictions` row; `runners/disk` shows its state as `refused: REASON`. `runner reclaim` is the
   user's own act and tries again.
 - **A tree of another uid.** A rootless podman container writes files as a uid of the user's subordinate range (a
   folder of mode 000 there): the runner's user can't open or change it, and the guard's removal got `EACCES`. The guard

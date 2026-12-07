@@ -305,8 +305,8 @@ impl Queue {
         self.hand(move |q, st| q.switches_in(st, battery_ok, heavy_for_min, max_job_mib, now))
     }
 
-    pub fn graph_at_on_owner(&self, at: Option<u64>) -> super::graph::Graph {
-        self.hand(move |q, st| q.graph_at_in(st, at))
+    pub fn graph_on_owner(&self) -> super::graph::Graph {
+        self.hand(move |q, st| q.graph_now_in(st))
     }
 
     pub fn graph_tick_on_owner(&self, now: u64) {

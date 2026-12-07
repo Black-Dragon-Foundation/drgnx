@@ -696,7 +696,29 @@ struct Check {
     /// The canary's job id, once offered; none until then, and again after a refusal.
     canary: Option<String>,
     last_offer: u64,
+    /// The refusal of the last canary: the next one is offered when the runner's battery differs from what it was, or
+    /// after [`health::CANARY_HOLD_S`], never every 2 seconds (a runner on battery refuses each one for the same reason).
+    refused: Option<Refused>,
     facts: Facts,
+}
+
+/// A canary's refusal: what the runner had told of its battery then, and when.
+struct Refused {
+    on_battery: Option<bool>,
+    at: u64,
+}
+
+impl Check {
+    /// Whether a canary may be offered at NOW, the runner's battery being ON_BATTERY.
+    fn may_offer(&self, on_battery: Option<bool>, now: u64) -> bool {
+        self.canary.is_none()
+            && now >= self.last_offer + 2
+            && self.facts.canary.is_none()
+            && self
+                .refused
+                .as_ref()
+                .is_none_or(|r| r.on_battery != on_battery || now >= r.at + health::CANARY_HOLD_S)
+    }
 }
 
 /// A health check's canary job id on RUNNER: letters and digits, as a runner takes a job id, and never a job of the
@@ -918,8 +940,9 @@ pub struct Kept {
     pub history: Vec<HistRow>,
     /// The machine the user moved each recorded session's next jobs to (`asession.machine`): (session, machine).
     pub prefs: Vec<(String, String)>,
-    /// The resource graph's events (`graph_event`), oldest first.
-    pub graph: Vec<super::graph::Event>,
+    /// The resource graph the events (`graph_event`) leave at their end, replayed row by row: the graph is held, never
+    /// the events.
+    pub graph: super::graph::Graph,
 }
 
 /// What `rq_rows` and `rq_history` hold.
@@ -1001,10 +1024,13 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
             tracing::warn!("runners: the sessions' machines in runtime.db: {e}");
             vec![]
         });
-    let graph = db.read(super::graph::load).await.unwrap_or_else(|e| {
-        tracing::warn!("runners: the graph's events in runtime.db: {e}");
-        vec![]
-    });
+    let graph = db
+        .read(|c| super::graph::at_db(c, u64::MAX, None))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("runners: the graph's events in runtime.db: {e}");
+            Default::default()
+        });
     Kept {
         rows,
         history,
@@ -2230,8 +2256,7 @@ impl Queue {
             st.prefs.insert(sid, Machine::parse(Some(&machine)));
         }
         // the graph of the last run's end is the baseline: what the hub starts with is then a change from it
-        st.graph = super::graph::at(&k.graph, u64::MAX);
-        st.graph_events = k.graph;
+        st.graph = k.graph;
     }
 
     /// The unit list the latest job of stage ID listed at the tree TREE_KEY: the units with their dependencies. None: none
