@@ -49,6 +49,35 @@ pub struct Pacing {
     live: HashMap<ObjectId, Attach>,
     /// Replaced buffers still in `held`: checked when they leave it.
     limbo: Vec<Attach>,
+    /// Outputs added with a refresh of their own (`output add` with `refresh_mhz`): each one's period and next vblank.
+    /// A surface that entered one gets its callbacks and feedback only at that output's vblanks.
+    pub own_rates: HashMap<String, OutputClock>,
+    /// The output each surface entered last (`output enter`), by name; a subsurface follows its root's.
+    pub entered: HashMap<ObjectId, String>,
+}
+
+/// An output's own frame clock.
+pub struct OutputClock {
+    pub period: Duration,
+    pub next: Duration,
+}
+
+impl OutputClock {
+    /// Whether a vblank is due at NOW; the clock moves past NOW when it is.
+    fn due(&mut self, now: Duration) -> bool {
+        if now < self.next || self.period.is_zero() {
+            return false;
+        }
+        while self.next <= now {
+            self.next += self.period;
+        }
+        true
+    }
+}
+
+/// A frame period for a refresh rate in millihertz.
+pub fn period(refresh_mhz: i32) -> Duration {
+    Duration::from_nanos(1_000_000_000_000 / refresh_mhz.max(1) as u64)
 }
 
 /// One attach of a buffer: where, when, and the checksum of its bytes inside the viewport source.
@@ -106,7 +135,7 @@ impl Pacing {
             hold: p.hold_buffers,
             occlusion: p.occlusion,
             refresh_mhz,
-            frame: Duration::from_nanos(1_000_000_000_000 / refresh_mhz.max(1) as u64),
+            frame: period(refresh_mhz),
             ..Pacing::default()
         }
     }
@@ -172,6 +201,7 @@ impl State {
     pub fn pacing_surface_gone(&mut self, surface: &WlSurface) {
         self.pacing.feedback.remove(&surface.id());
         self.pacing.live.remove(&surface.id());
+        self.pacing.entered.remove(&surface.id());
     }
 
     /// A commit of `surface` (the log's next seq is `seq`) was applied: when it attached a buffer (or unmapped the
@@ -261,7 +291,26 @@ impl State {
         self.present_seq += 1;
         let seq = self.present_seq;
         self.surfaces.retain(|s| s.is_alive());
+        let due: Vec<String> = self
+            .pacing
+            .own_rates
+            .iter_mut()
+            .filter_map(|(name, c)| c.due(now).then(|| name.clone()))
+            .collect();
         for surface in &self.surfaces {
+            let mut root = surface.clone();
+            while let Some(p) = smithay::wayland::compositor::get_parent(&root) {
+                root = p;
+            }
+            let waits = self
+                .pacing
+                .entered
+                .get(&root.id())
+                .is_some_and(|n| self.pacing.own_rates.contains_key(n) && !due.contains(n));
+            if waits {
+                // on an output of its own rate whose vblank is not now
+                continue;
+            }
             let frames = with_states(surface, |states| {
                 std::mem::take(
                     &mut states

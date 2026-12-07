@@ -2,8 +2,6 @@
 //! temporary `XDG_RUNTIME_DIR` and connects by absolute socket path, never to the environment's display.
 #![allow(dead_code)]
 
-pub mod backing;
-
 use kvardi::Px;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::BorrowedFd;
@@ -249,17 +247,6 @@ pub fn sync(shell: &dyn ShellBackend) {
     shell
         .reader_roundtrip(Duration::from_secs(10))
         .expect("the reader's roundtrip");
-}
-
-/// Thread mode: a presenter turn has covered every request so far, and the recorder has what it sent (`sync`).  A
-/// commit those requests imply is in the recorder's log now; one that is not waits for something else.
-pub fn turn(shell: &WaylandShell) {
-    let seq = shell.presenter_stats().unwrap().published;
-    assert!(
-        shell.presenter_turned(seq, Duration::from_secs(10)),
-        "no presenter turn covered request {seq}"
-    );
-    sync(shell);
 }
 
 /// The next record satisfying `want` within 5 s; other records are dropped.

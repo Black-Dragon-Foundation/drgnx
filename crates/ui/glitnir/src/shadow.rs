@@ -360,3 +360,90 @@ impl ShadowCache {
         self.lru.len() == 0
     }
 }
+
+/// Premultiplied ARGB C at coverage A (0–255).
+fn times(c: u32, a: u8) -> u32 {
+    let ch = |s: u32| ((((c >> s) & 0xff) * u32::from(a) + 127) / 255) << s;
+    ch(24) | ch(16) | ch(8) | ch(0)
+}
+
+/// One shadow as a nine-slice image for layers on the OS compositor: the shadow of the smallest box whose corners do
+/// not touch, rastered once. Its corners show as they are; its edges and middle stretch along one axis, so a box of
+/// any size takes the same image ([`NineSlice::slices`]).
+#[derive(Clone, Debug)]
+pub struct NineSlice {
+    /// Premultiplied ARGB, `w` x `h`.
+    px: Vec<u32>,
+    w: i32,
+    h: i32,
+    /// A corner slice's side: the image's reach past the box plus the box's corner.
+    corner: i32,
+    /// How far the image starts above and left of the box.
+    pad: i32,
+    rastered: u64,
+}
+
+impl NineSlice {
+    /// The image of SPEC's shadow, rastered now: the shadow of a square box just wider than its two corners (the
+    /// radius, a positive spread and 4σ from each end, plus one middle pixel), so one middle column and one middle row
+    /// stand for any larger box. (Carried from `skel::mac_chrome`'s shadow image.)
+    pub fn new(spec: &ShadowSpec) -> NineSlice {
+        let spread = spec.spread.round() as i64;
+        let flat = (spec.radius.max(0.0) + spread.max(0) as f32).ceil() as i64
+            + (4.0 * sigma(spec.blur)).ceil() as i64;
+        let side = (2 * flat + 1 - 2 * spread).max(1) as u32;
+        let tiles = ShadowCache::new().get(side, side, spec);
+        let (iw, ih) = tiles.image_size(side, side);
+        let mut px = Vec::with_capacity((iw * ih) as usize);
+        let mut cov = vec![0u8; iw as usize];
+        for y in 0..ih {
+            tiles.coverage_row(side, side, y, 0, &mut cov);
+            px.extend(cov.iter().map(|&a| times(tiles.colour(), a)));
+        }
+        NineSlice {
+            rastered: px.len() as u64,
+            px,
+            w: iw as i32,
+            h: ih as i32,
+            corner: (iw / 2) as i32,
+            pad: tiles.pad(),
+        }
+    }
+
+    /// The image: (pixels, width, height).
+    pub fn image(&self) -> (&[u32], i32, i32) {
+        (&self.px, self.w, self.h)
+    }
+
+    /// For a box at RECT, the eight slices (corners, then top, bottom, left, right edges): each one's source in the
+    /// image and its destination (device px, the box's coordinates). The middle lies under the box and is not shown.
+    /// The edges are the image's middle column or row, stretched; a box smaller than the image's corners has edges of
+    /// at least 1 px (the corners overlap).
+    pub fn slices(&self, rect: crate::geom::Rect) -> [(crate::geom::Rect, crate::geom::Rect); 8] {
+        use crate::geom::Rect;
+        use kvardi::Px;
+        let r = |x: i32, y: i32, w: i32, h: i32| Rect::new(Px(x), Px(y), Px(w), Px(h));
+        let c = self.corner;
+        // the far corners' side: past the middle pixel
+        let (fw, fh) = (self.w - c - 1, self.h - c - 1);
+        let (ox, oy) = (rect.x - self.pad, rect.y - self.pad);
+        let (ow, oh) = (rect.w + 2 * self.pad, rect.h + 2 * self.pad);
+        let (mw, mh) = ((ow - c - fw).max(1), (oh - c - fh).max(1));
+        let (rx, by) = (ox + ow - fw, oy + oh - fh);
+        [
+            (r(0, 0, c, c), r(ox, oy, c, c)),
+            (r(c + 1, 0, fw, c), r(rx, oy, fw, c)),
+            (r(0, c + 1, c, fh), r(ox, by, c, fh)),
+            (r(c + 1, c + 1, fw, fh), r(rx, by, fw, fh)),
+            (r(c, 0, 1, c), r(ox + c, oy, mw, c)),
+            (r(c, c + 1, 1, fh), r(ox + c, by, mw, fh)),
+            (r(0, c, c, 1), r(ox, oy + c, c, mh)),
+            (r(c + 1, c, fw, 1), r(rx, oy + c, fw, mh)),
+        ]
+    }
+
+    /// Pixels rastered since it was made.
+    pub fn rastered_px(&self) -> u64 {
+        self.rastered
+    }
+}

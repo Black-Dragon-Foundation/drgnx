@@ -446,14 +446,22 @@ filters (trust, the pin, features, state, modes, the cell) and the cloud's terms
 
 - **`Ewma`**: the first sample is the average; each later one moves it by `ALPHA` (0.3) of the difference. A sample
   that isn't a positive finite number is ignored.
-- **`Learned { link_bps, speed }`**: per runner the rate its transfers reached (`observe_transfer(runner, bytes,
-  secs)`), and per `(machine, other)` how much longer `machine` takes than `other` on one history key
+- **`Learned { link_bps, speed }`**: per runner and direction (`Dir::ToRunner`, `Dir::FromRunner`) the rate its
+  transfers reached (`observe_transfer(runner, dir, bytes, secs)`; an artifact copy teaches both hops), and per
+  `(machine, other)` how much longer `machine` takes than `other` on one history key
   (`observe_run(row, rows)`: a finished undisturbed run's time over each other machine's median of that key).
 - **`expected_warm_cold(c, slot_near, images_present)`** (`expected_for(c, warmth)`): a start is warm with its slot
   present at a near key and its images present. Only the history rows of the same kind of start count while there
   are undisturbed ones, else all of them. From those rows: `c`'s own; else the machine with a learned ratio to `c`
   whose run is newest (ties: the name first in order), × that ratio; else the static rule.
 - In **`finish_with`**, the learned link rate replaces the measured one when there is one.
+
+**The cost of an input** (`place::inputs`, artifact placement spec §5.3): `make(input, machine, ctx)` is `Ready` when a
+copy is present there, else the cheaper way: a copy from a machine that holds it (a copy still being built there waits
+for it first), over the slower of its two hops (`relay_bps`: source to hub, hub to target), or a build there
+(`may_build` says when that machine may not: no grant, no allow-list entry, its trust; `build_s` its learned time). A
+copy that does not fit the machine's room is never chosen. `make_all` adds the inputs that share a link and takes the
+largest of the independent ones; any input no way can make refuses the machine with its `Unreach`.
 
 With nothing learned and no warmth known, `pick_with` is `pick`; with no history every estimate is 10 minutes.
 `rules_still_hold_under_learning` (a property) checks that, that a picked runner passes the filters and the cloud's
@@ -544,10 +552,12 @@ the image's platform digest, the tree's files that match the entry's `inputs` (p
 uncommitted files that match (path and sha256), the keys of the artifacts it uses, and the pack-overlay recipe files it
 reads. `artifact::FIELDS` lists every field name an entry may have; `vordr::jobs` takes its allowed keys from it, so a
 field is added in one place. The order of lists and of table keys never matters; a list inside the entry (steps, argv)
-keeps its order. The role is not in the key: it only decides whose build a consumer may use (hub: `runners::artifacts`).
+keeps its order. The role is not in the key: it decides the build's variant (`Variant`, `variant_of`: a `fetch` is
+`any`, an `image` or a `command` keeps its role) and whose builds a consumer may use (`serving`: a gate only a gate's,
+an author either, the gate's first; artifact placement spec §9.1).
 
 `artifact::toolchain_identity` is the platform digest a toolchain image is named by (`sha256:` and 64 hex, nothing else);
-`item_id`/`item_ids` give the disk register's ids (`artifact:<role>:<project>:<key>`); `ArtifactBuild`, `Keep` and
+`item_id`/`item_ids` give the disk register's ids (`artifact:<variant>:<project>:<key>`); `ArtifactBuild`, `Keep` and
 `ImageBuild` are what the runner builds from. `caches::CacheSpec` is a named cache (`Sharing`: `shared`, `locked` or
 `private`; a budget in GiB; `compiler` kind defaults to 15; `env` and `readonly_env`), `locked_state` the folders a
 `locked` cache holds. `WaitReason::NotAllowed` is a pull of a digest on no allow-list of the job's project.

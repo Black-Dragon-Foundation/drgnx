@@ -1,6 +1,7 @@
 //! The fonts as a plain value: a font for each role of the look. The editor maps its settings (`font.<role>.*`) into a
 //! [`FontSettings`] (`app/src/fonts.rs`); this crate knows no settings store.
 
+use crate::lcd::TextQuality;
 use kvardi::Lp;
 
 /// The look's text roles that are in scope.
@@ -77,6 +78,7 @@ impl RoleFont {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
     roles: [RoleFont; 8],
+    quality: TextQuality,
 }
 
 impl Default for FontSettings {
@@ -99,6 +101,7 @@ impl Default for FontSettings {
                 ui(11.0, 400, 15.0),
                 ui(13.0, 600, 18.0),
             ],
+            quality: TextQuality::default(),
         }
     }
 }
@@ -110,5 +113,14 @@ impl FontSettings {
 
     pub fn set(&mut self, role: Role, font: RoleFont) {
         self.roles[role.index()] = font;
+    }
+
+    /// The text quality (`text.*`): part of the fonts, so a change is a new generation and no old mask is found again.
+    pub fn quality(&self) -> TextQuality {
+        self.quality
+    }
+
+    pub fn set_quality(&mut self, q: TextQuality) {
+        self.quality = q;
     }
 }

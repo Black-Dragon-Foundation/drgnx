@@ -91,6 +91,12 @@ pub enum Event {
     /// Its process here exited with this code (none: a signal, or never started): kept as [`Job::exit`] before the
     /// verdict that ends the job. Its phase doesn't change.
     Exited(Option<i32>),
+    /// Placement chose MACHINE for it, and the artifacts it uses named in WAITS are made present there first: it is held
+    /// there ([`Held::Inputs`]); held already, WAITS is what is left.
+    HoldInputs { machine: String, waits: Vec<String> },
+    /// The artifacts it was held for are present on its machine, or a way to one went and the machines are costed
+    /// again: it is placed again.
+    InputsReady,
 }
 
 impl Event {
@@ -296,6 +302,20 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             vec![],
         )),
         (Phase::Held(Held::StatePath { .. }), Event::HolderGone) => {
+            Ok((ready(job, Why::New(None), ctx), vec![]))
+        }
+        // placement chose a machine and its inputs are made present there first (artifact placement spec §5.3)
+        (
+            Phase::Ready { .. } | Phase::Held(Held::Inputs { .. }),
+            Event::HoldInputs { machine, waits },
+        ) => Ok((
+            Phase::Held(Held::Inputs {
+                machine: machine.clone(),
+                waits: waits.clone(),
+            }),
+            vec![],
+        )),
+        (Phase::Held(Held::Inputs { .. }), Event::InputsReady) => {
             Ok((ready(job, Why::New(None), ctx), vec![]))
         }
 

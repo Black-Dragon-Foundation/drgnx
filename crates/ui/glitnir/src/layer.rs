@@ -11,7 +11,7 @@ use kvardi::Px;
 use std::sync::Arc;
 
 /// A layer of a window, unique within it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct LayerId(pub u32);
 
 /// What a layer is for: the window's own surface, a document's content, an overlay above it, a floating card, or a

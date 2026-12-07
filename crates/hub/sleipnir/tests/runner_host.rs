@@ -1472,6 +1472,40 @@ fn the_container_gets_its_caps() {
     );
 }
 
+/// [D] (artifact placement spec §6.2, review finding 3): an image goes to another machine as `podman save --format
+/// oci-archive` and comes back with `podman load`; its id is the same after, whatever format it was built in (OCI or
+/// Docker), so a copy of an image artifact is verified by its id.
+#[test]
+#[ignore = "runner-host"]
+fn oci_and_docker_format_images_keep_their_id_through_save_and_load() {
+    let d = tempfile::tempdir().unwrap();
+    eitri::replace_file(
+        &d.path().join("Containerfile"),
+        format!("FROM {BASE}\nRUN echo placed > /placed\n").as_bytes(),
+    )
+    .unwrap();
+    let ctx = d.path().to_str().unwrap();
+    for format in ["oci", "docker"] {
+        let tag = format!("localhost/s1-save-{format}");
+        run(
+            "podman",
+            &["build", "-q", "--format", format, "-t", &tag, ctx],
+        );
+        let id = run("podman", &["image", "inspect", "-f", "{{.Id}}", &tag]);
+        let archive = d.path().join(format!("{format}.tar"));
+        let at = archive.to_str().unwrap();
+        run(
+            "podman",
+            &["save", "--format", "oci-archive", "-o", at, &tag],
+        );
+        run("podman", &["rmi", "-f", &tag]);
+        let loaded = run("podman", &["load", "-q", "-i", at]);
+        let again = run("podman", &["image", "inspect", "-f", "{{.Id}}", &id]);
+        run("podman", &["rmi", "-f", &id]);
+        assert_eq!(again, id, "{format}: {loaded}");
+    }
+}
+
 /// [D] The runner user lingers, so its manager outlives any login (the ssh half is `fleet.sh check-linger`).
 #[test]
 #[ignore = "runner-host"]

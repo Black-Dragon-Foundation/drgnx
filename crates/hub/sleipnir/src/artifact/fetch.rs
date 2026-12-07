@@ -142,7 +142,8 @@ pub fn finish(
 mod tests {
     use super::*;
     use crate::artifact::store::Store;
-    use forseti::{ArtifactKey, Role};
+    use forseti::ArtifactKey;
+    use forseti::artifact::Variant;
     use sha2::{Digest, Sha256};
     use std::fs;
 
@@ -162,7 +163,7 @@ mod tests {
         let store = Store::at(t.path());
         let key = ArtifactKey("c".repeat(64));
         let part = store
-            .begin("p", Role::Gate, "fetch", &key)
+            .begin("p", Variant::Any, "fetch", &key)
             .unwrap()
             .part()
             .unwrap();
@@ -190,12 +191,12 @@ mod tests {
         // a fetch that did not pass leaves nothing the store answers
         let k2 = ArtifactKey("d".repeat(64));
         let part = store
-            .begin("p", Role::Gate, "fetch", &k2)
+            .begin("p", Variant::Any, "fetch", &k2)
             .unwrap()
             .part()
             .unwrap();
         assert_eq!(finish(part, false, &k2.0, &[], &mut reg, 6).unwrap(), None);
-        assert_eq!(store.path("p", Role::Gate, "fetch", &k2), None);
+        assert_eq!(store.path("p", Variant::Any, "fetch", &k2), None);
     }
 
     /// [D] The root depends on the files and the paths: one byte or one name changed is another root; the order the

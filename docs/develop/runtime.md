@@ -530,8 +530,10 @@ Ratatoskr phase-3 plan (chunked request bodies, keep-alive, a drained refusal, a
    its bytes (`admit::token_hash`) through the caller's `Registry`; a token issued for another listener is no token
    (401 "not a drgnx gateway token");
 3. the path, by the registration's class (404):
-   - an agent's: `^/v1/(messages(/count_tokens)?|models(/[A-Za-z0-9._:-]+)?)(\?[^#]*)?$`, routed along its chain
-     (`Route::Chain`);
+   - an agent's: `^/v1/(messages(/count_tokens)?|models(/[A-Za-z0-9._:-]+)?)(\?[^#]*)?$` (Anthropic's Messages
+     wire) or exactly `/v1/responses` (OpenAI's Responses wire, Codex's; POST only, another method 405), routed along
+     its chain (`Route::Chain(Wire)`); a Responses request goes only to the steps whose provider has `wires.responses`
+     (none: 400), a Messages one to those with `wires.messages`;
    - the editor's: `/p/PROVIDER/REST[?query]`, PROVIDER in the provider table and REST one of its kind's paths
      (`Kind::paths`: `openai` `/chat/completions`, `/completions`, `/embeddings`; `ollama` `/api/chat`,
      `/api/generate`, `/api/embed`; `llamacpp` `/infill`, `/v1/chat/completions`, `/v1/embeddings`; `tei` `/embed`;
@@ -542,7 +544,8 @@ Ratatoskr phase-3 plan (chunked request bodies, keep-alive, a drained refusal, a
 A `Refusal { status, kind, message }` answers with the Lisp's body, `{"type":"error","error":{"type":…,"message":…}}`.
 
 **What reaches a provider** (`rewrite`):
-- `body`: an agent step's `model` replaces the top-level `"model"`; on OpenRouter's `/v1/messages` (any query) the
+- `body`: an agent step's `model` replaces the top-level `"model"`; on OpenRouter's `/v1/messages` and
+  `/v1/responses` (any query) the
   registration's restrictions merge into the top-level `"provider"` object, the stricter value winning: `only` the
   intersection (a 400 "no provider in common …" when it is empty, and nothing is sent), `ignore` the union,
   `data_collection` `"deny"`, `zdr` true; every other key of the client's object stays. With restrictions, a body
@@ -552,8 +555,8 @@ A `Refusal { status, kind, message }` answers with the Lisp's body, `{"type":"er
 - `upstream_uri` (agents): the base without a trailing `/` and then `/v1`, plus the request's path and query;
   `provider_uri` (the editor): the base without a trailing `/`, plus REST, with no `/v1` stripping (OpenRouter's base
   is `…/api/v1`). Both refuse a result whose scheme, host or port differ from the base's.
-- `headers`: only `content-type`, `accept`, `anthropic-version` and `anthropic-beta` are forwarded, their control
-  characters removed, plus the provider's auth header with the key (`x-api-key` for `XApiKey`, else Bearer; none for
+- `headers`: only `content-type`, `accept`, `anthropic-version` and `anthropic-beta` are forwarded (on a Responses
+  request not the two `anthropic-` ones), their control characters removed, plus the provider's auth header with the key (`x-api-key` for `XApiKey`, else Bearer; none for
   a keyless provider). The client's own token never goes upstream.
 
 **Forwarding** (`engine::Gateway`, built with the registry, the provider table and `Keys` behind `RwLock`s, a

@@ -5,11 +5,9 @@
 use crate::frames::{CARD_EDITOR, body, cards};
 use glitnir::atlas::Atlases;
 use glitnir::committed::Committed;
-use glitnir::damage::Frames;
 use glitnir::frames::{background, build, title_text};
 use glitnir::geom::Rect;
 use glitnir::prim::Prim;
-use glitnir::scene::{LayerDesc, Scene};
 use kvardi::{Px, Scale};
 use mot::Theme;
 use stafr::Role;
@@ -20,11 +18,7 @@ use std::sync::Arc;
 pub const BACKGROUND: u64 = 0;
 pub const TITLE: u64 = 0x10 << 8;
 
-/// The scene's layers: its root (the window's frame layer) and the one window layer that holds the primitives.
-const ROOT_LAYER: u64 = 1;
-const WINDOW_LAYER: u64 = 2;
-
-/// The window's scene at SIZE (device px): the gap, the cards (the editor's focused) and TITLE in the title row, at
+/// The window's picture at SIZE (device px): the gap, the cards (the editor's focused) and TITLE in the title row, at
 /// SCALE in THEME. The title's glyphs go into ATLASES, which the compose reads.
 pub fn window_scene(
     size: (i32, i32),
@@ -62,24 +56,7 @@ pub fn window_scene(
         scale,
     ));
     let all = Rect::new(Px(0), Px(0), Px(size.0), Px(size.1));
-    let layer = |id, parent, kind| LayerDesc {
-        id,
-        parent,
-        kind,
-        rect: all,
-        scale: f64::from(scale.effective()),
-        visible: 1,
-    };
-    let refused = |code: i32| {
-        villa::Error::internal("The window's scene refused a layer.").with_detail(code.to_string())
-    };
-    let mut s = Scene::default();
-    s.upsert(&layer(ROOT_LAYER, 0, 1)).map_err(refused)?;
-    s.upsert(&layer(WINDOW_LAYER, ROOT_LAYER, 2))
-        .map_err(refused)?;
-    s.set_prims(WINDOW_LAYER, prims.into()).map_err(refused)?;
-    s.commit(ROOT_LAYER, &mut Frames::new());
-    Ok(s.snapshot())
+    Ok(Committed::one(all, prims))
 }
 
 /// Every primitive of C, by id.

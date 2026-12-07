@@ -18,6 +18,7 @@ fn profile(
         provider,
         job_safe: false,
         acp_v2: None,
+        login: None,
     }
 }
 
@@ -1202,6 +1203,172 @@ fn the_ways_have_one_word_each() {
     assert_eq!(
         StyleVia::of_route(hermod::StyleRoute::SystemPrompt),
         StyleVia::SystemPrompt
+    );
+}
+
+// Doc B §1.3: a Codex profile with an `ai` chain runs in the hub-owned Codex home (`CODEX_HOME`, root per session,
+// `log` and `sessions` its own), with no browser sign-in offered; the lock is the same as the user-login kind's.  A
+// `login = "user"` profile keeps `~/.codex` and gets no `CODEX_HOME`.
+#[test]
+fn a_gateway_codex_plan_has_the_hub_home_and_no_openai_host() {
+    let gateway = profile(&["codex-acp"], Some("codex-openrouter"), &[], None);
+    assert!(codex_gateway(&gateway));
+    let plan = plan(&gateway, Role::Worker, &Effective::default());
+    let home = plan.login_dir.clone().expect("a hub-owned home");
+    assert!(
+        home.ends_with(Path::new("agents").join(CODEX_HUB_HOME)),
+        "{home:?}"
+    );
+    assert_eq!(env_of(&plan, "CODEX_HOME"), home.to_str());
+    assert_eq!(env_of(&plan, "NO_BROWSER"), Some("1"));
+    assert_eq!(env_of(&plan, "INITIAL_AGENT_MODE"), Some(CODEX_MODE));
+    assert_eq!(plan.enforced, Enforced::Yes);
+    assert_eq!(home_root(&home), HomeRoot::PerSession);
+    assert_eq!(
+        login_entries(&home),
+        [("log", LoginUse::Own), ("sessions", LoginUse::Own)]
+    );
+
+    let mut user = gateway.clone();
+    user.login = Some(hattr::profiles::Login::User);
+    assert!(!codex_gateway(&user));
+    let mine = super::plan(&user, Role::Worker, &Effective::default());
+    assert_eq!(env_of(&mine, "CODEX_HOME"), None);
+    assert_eq!(env_of(&mine, "NO_BROWSER"), None);
+    if let Some(dir) = &mine.login_dir {
+        assert!(dir.ends_with(".codex"), "{dir:?}");
+        assert_eq!(home_root(dir), HomeRoot::Hidden);
+    }
+}
+
+// Doc B §2: the hub-owned homes (Kimi Code, DeepSeek Harness, gateway Codex) have a per-session root; the user's own
+// homes show their named entries only.  DeepSeek Harness's `profiles` (it writes `profiles/acp/cordis.yml` at every
+// boot) is per session, not a shared entry.
+#[test]
+fn the_hub_owned_homes_have_a_per_session_root() {
+    let state = Path::new("/state/agents");
+    for name in [KIMI_HOME, DSH_HOME, CODEX_HUB_HOME] {
+        assert_eq!(home_root(&state.join(name)), HomeRoot::PerSession, "{name}");
+    }
+    for name in [".codex", ".claude", ".gemini", AGY_LOGIN] {
+        assert_eq!(
+            home_root(&Path::new("/home/u").join(name)),
+            HomeRoot::Hidden,
+            "{name}"
+        );
+    }
+    let dsh = login_entries(&state.join(DSH_HOME));
+    assert!(!dsh.iter().any(|(n, _)| *n == "profiles"), "{dsh:?}");
+    assert!(dsh.contains(&("cordis.patch.yml", LoginUse::Read)));
+}
+
+// Doc B §1.3: a job never runs on the user's own ChatGPT sign-in.
+#[test]
+fn a_job_refuses_a_user_login_codex_profile() {
+    let gateway = profile(&["codex-acp"], Some("codex-openrouter"), &[], None);
+    let mut user = profile(&["codex-acp"], None, &[], None);
+    user.login = Some(hattr::profiles::Login::User);
+    assert_eq!(
+        job_login_refusal(&user, true).as_deref(),
+        Some("a job never runs on your ChatGPT sign-in: use a gateway Codex profile")
+    );
+    // a profile with no `ai` chain and no `login` is the user's sign-in too
+    let plain = profile(&["codex-acp"], None, &[], None);
+    assert!(job_login_refusal(&plain, true).is_some());
+    assert_eq!(job_login_refusal(&user, false), None);
+    assert_eq!(job_login_refusal(&gateway, true), None);
+    let claude = profile(&["claude-agent-acp"], None, &[], None);
+    assert_eq!(job_login_refusal(&claude, true), None);
+}
+
+/// The hub tools' pins (`etc/agents/tools`).
+fn tools_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../etc/agents/tools")
+}
+
+/// The value of `key = "…"` in the TOML `section` (`""`: before any section) of TEXT, read line by line.
+fn toml_value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
+    let mut at = "";
+    for line in text.lines().map(str::trim) {
+        if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            at = s;
+        } else if at == section
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == key
+        {
+            return v.trim().strip_prefix('"')?.strip_suffix('"');
+        }
+    }
+    None
+}
+
+// Doc B §1.4 and §3.2: every hub tool is pinned by version and digest: codex-acp at one exact version with an npm
+// `integrity` for every locked package (the Codex binary of each platform included), Node with a sha256 per platform
+// tarball, dsh at one fork commit with pnpm by its integrity.
+#[test]
+fn every_hub_tool_pin_names_a_version_and_a_digest() {
+    let dir = tools_dir();
+    let read = |rel: &str| {
+        eitri::fs::read_to_string(dir.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    };
+    let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+    const PLATFORMS: [&str; 4] = ["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"];
+
+    let package: Value = serde_json::from_str(&read("codex-acp/package.json")).unwrap();
+    assert_eq!(
+        package["dependencies"],
+        json!({"@agentclientprotocol/codex-acp": "2.13.0"})
+    );
+    let lock: Value = serde_json::from_str(&read("codex-acp/package-lock.json")).unwrap();
+    assert_eq!(lock["lockfileVersion"], 3);
+    let packages = lock["packages"].as_object().expect("packages");
+    assert_eq!(
+        packages["node_modules/@agentclientprotocol/codex-acp"]["version"],
+        "2.13.0"
+    );
+    for (name, p) in packages.iter().filter(|(n, _)| !n.is_empty()) {
+        let integrity = p["integrity"].as_str().unwrap_or_default();
+        assert!(integrity.starts_with("sha512-"), "{name}: {integrity:?}");
+        assert!(p["version"].is_string(), "{name}");
+    }
+    for platform in PLATFORMS {
+        assert!(
+            packages
+                .keys()
+                .any(|n| n.starts_with("node_modules/@openai/codex") && n.contains(platform)),
+            "the Codex binary for {platform}"
+        );
+    }
+
+    let node = read("node.toml");
+    let version = toml_value(&node, "", "version").expect("node version");
+    assert!(version.split('.').count() == 3, "{version}");
+    for platform in PLATFORMS {
+        let sha = toml_value(&node, platform, "sha256").unwrap_or_default();
+        assert!(hex(sha, 64), "node {platform}: {sha:?}");
+        let file = toml_value(&node, platform, "file").unwrap_or_default();
+        assert!(
+            file.starts_with(&format!("node-v{version}-{platform}")),
+            "{file}"
+        );
+    }
+
+    let dsh = read("dsh/pin.toml");
+    assert_eq!(
+        toml_value(&dsh, "", "repo"),
+        Some("https://github.com/Black-Dragon-Foundation/deepseek-harness")
+    );
+    let commit = toml_value(&dsh, "", "commit").unwrap_or_default();
+    assert!(hex(commit, 40), "dsh commit {commit:?}");
+    assert!(
+        toml_value(&dsh, "", "branch").is_some_and(|b| b.starts_with("drgnx/dsh-")),
+        "dsh branch"
+    );
+    let pnpm = toml_value(&dsh, "pnpm", "integrity").unwrap_or_default();
+    assert!(pnpm.starts_with("sha512-"), "pnpm {pnpm:?}");
+    assert!(
+        toml_value(&dsh, "pnpm", "version").is_some(),
+        "pnpm version"
     );
 }
 

@@ -1148,13 +1148,14 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
 fn image_artifact(d: &Path) -> (String, String) {
     use crate::artifact::image::{RECORD, Recorded};
     use crate::artifact::store::Store;
-    use forseti::{ArtifactKey, Role};
+    use forseti::ArtifactKey;
+    use forseti::artifact::Variant;
     let root = d.join("root");
     let k = ArtifactKey("d".repeat(64));
     let image_id = format!("36ed{}", "1".repeat(60));
     let mut reg = Register::open(&root).unwrap();
     let part = Store::at(&root)
-        .begin("p", Role::Gate, "image", &k)
+        .begin("p", Variant::Gate, "image", &k)
         .unwrap()
         .part()
         .unwrap();
@@ -1178,7 +1179,7 @@ fn image_artifact(d: &Path) -> (String, String) {
     )
     .unwrap();
     (
-        forseti::artifact::item_id(Role::Gate, "p", &k),
+        forseti::artifact::item_id(Variant::Gate, "p", &k),
         format!("image:{image_id}"),
     )
 }

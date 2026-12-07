@@ -29,7 +29,7 @@ One Cargo workspace:
 | Path | What it holds |
 |---|---|
 | `crates/core` | text and models: the row and patch format (`rodd`), the line model (`hlidskjalf`), the settings data reader (`huginn`), the editor's text (`vefr`, [develop/text.md](develop/text.md)), the event record and the editor's journal (`skra`, [develop/streams.md](develop/streams.md)) |
-| `crates/ui` | drawing and the native shell: the compositor library (`glitnir`), the Wayland and macOS shell (`skel`), the view model (`sja`), the reactive engine (`tafl`, [develop/engine.md](develop/engine.md)), the workbench model (`smidja`), documents and views (`skjal`, [develop/documents.md](develop/documents.md)), the UI's documents over models (`mynd`, [develop/ui.md](develop/ui.md)), the accessibility tree (`greidi`), a recording test compositor (`recorder`) |
+| `crates/ui` | drawing and the native shell: the compositor library (`glitnir`; its per-frame choice of compositor, CPU or GPU: [develop/render-plan.md](develop/render-plan.md)), the transient GPU path (`logi`), the Wayland and macOS shell (`skel`), the view model (`sja`), the reactive engine (`tafl`, [develop/engine.md](develop/engine.md)), the workbench model (`smidja`), documents and views (`skjal`, [develop/documents.md](develop/documents.md)), the UI's documents over models (`mynd`, [develop/ui.md](develop/ui.md)), the accessibility tree (`greidi`), a recording test compositor (`recorder`) |
 | `crates/hub` | the hub (`ratatoskr`) and its services: the sandbox (`gleipnir`), code search (`hrafn`), the model gateway (`bifrost`), the MCP server (`mimir`), the ACP client (`hermod`), the runners (`sleipnir`), storage (`urdr`), and the rest |
 | `crates/ext` | the extension API (WIT) and its hosts (to come) |
 | `crates/std` | the standards: errors (`villa`), logging (`annall`), paths (`stig`), the test sandbox (`raun`), concurrency (`saman`), secrets (`hulda`), resource budgets (`vag`); the table and the rules are in [`develop/standards/`](develop/standards/README.md) |
@@ -40,7 +40,8 @@ How a writing style reaches each agent: [`develop/writing-style.md`](develop/wri
 some of them still describe that version's Emacs side, and they are revised as the new editor replaces it.
 
 User guides: [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
-to a role); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [your agent's tools](guide/agents.md) (`ratatoskr agents setup`, and the hook that points an agent from
+to a role); [Codex](guide/codex.md) (a gateway profile or your own sign-in, and which one a job may use; the pinned
+codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [your agent's tools](guide/agents.md) (`ratatoskr agents setup`, and the hook that points an agent from
 grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
 [writing style](guide/writing-style.md) (`ai.writing-style`: one style of prose for every agent, and your own style files);
 [memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `ratatoskr memory`);

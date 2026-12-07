@@ -87,7 +87,6 @@ impl Engine {
             attempt,
             value: None,
             current: None,
-            generation: 0,
         };
         let cell = Formula::new(self.core.alloc(
             slab,
@@ -99,14 +98,13 @@ impl Engine {
     }
 }
 
-/// A resource's cell: its key and loader, what it shows, the load it shows (key and attempt) and that load's number.
+/// A resource's cell: its key and loader, what it shows, and the load it shows (key and attempt).
 struct ResourceNode<K, T, KF, L> {
     key: KF,
     loader: L,
     attempt: State<u64>,
     value: Option<Load<T>>,
     current: Option<(K, u64)>,
-    generation: u64,
 }
 
 impl<K, T, KF, L> ResourceNode<K, T, KF, L>
@@ -137,33 +135,25 @@ where
         let landed = core.loads.borrow_mut().remove(&my);
         let same = self.current.as_ref() == Some(&want);
         if same {
-            // the load shown, or still running: only its own result changes what is shown
-            return match landed {
-                Some((g, res)) if g == self.generation => {
-                    match res.downcast::<villa::Result<T>>() {
-                        Ok(res) => match *res {
-                            Ok(v) => self.show(Load::Ready(v)),
-                            Err(err) => self.show(Load::Failed(Arc::new(err))),
-                        },
-                        Err(_) => false,
-                    }
-                }
+            // the load shown, or still running: a landed result is always this load's own. Two places guarantee it:
+            // `pool::push` drops (cancels) the cell's old job when a new load starts, so an old load never lands after
+            // it; and a result that landed before the key changed is taken above and dropped by the new key's run below.
+            return match landed.map(|res| res.downcast::<villa::Result<T>>()) {
+                Some(Ok(res)) => match *res {
+                    Ok(v) => self.show(Load::Ready(v)),
+                    Err(err) => self.show(Load::Failed(Arc::new(err))),
+                },
                 _ => false,
             };
         }
         // a new key (or a retry): the old load is dropped (cancelled) and a new one starts
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
         let task = (self.loader)(want.0.clone());
         pool::push(
             r.e,
             my,
             Box::pin(async move {
                 let res: villa::Result<T> = task.await.and_then(|res| res);
-                Landing::Load {
-                    generation,
-                    res: Box::new(res),
-                }
+                Landing::Load { res: Box::new(res) }
             }),
         );
         self.current = Some(want);

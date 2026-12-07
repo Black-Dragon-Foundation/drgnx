@@ -17,9 +17,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use forseti::artifact::item_id;
+use forseti::artifact::{Variant, item_id};
 use forseti::disk::{DiskItem, ItemKind};
-use forseti::{ArtifactKey, JobTrust, Role};
+use forseti::{ArtifactKey, JobTrust};
 
 use super::key_ok;
 use crate::sync::cache::component;
@@ -43,7 +43,7 @@ pub struct PartDir {
     part: PathBuf,
     done: PathBuf,
     project: String,
-    role: Role,
+    variant: Variant,
     key: ArtifactKey,
     committed: bool,
     /// What the build cost, seconds (`max(cpu_s, wall_s)` of its job): the commit records it (runner disk spec §5.1).
@@ -89,8 +89,9 @@ impl Store {
         self.root.join(DIR)
     }
 
-    fn name(project: &str, role: Role, kind: &str, key: &ArtifactKey) -> String {
-        format!("{}@{}@{kind}@{}", component(project), role.name(), key.0)
+    /// The folder name of artifact KEY of PROJECT, VARIANT and KIND under [`Store::dir`].
+    pub(crate) fn name(project: &str, variant: Variant, kind: &str, key: &ArtifactKey) -> String {
+        format!("{}@{}@{kind}@{}", component(project), variant.name(), key.0)
     }
 
     fn check(kind: &str, key: &ArtifactKey) -> villa::Result<()> {
@@ -113,13 +114,13 @@ impl Store {
     pub fn begin(
         &self,
         project: &str,
-        role: Role,
+        variant: Variant,
         kind: &str,
         key: &ArtifactKey,
     ) -> villa::Result<Begun> {
         Self::check(kind, key)?;
         let dir = self.dir();
-        let done = dir.join(Self::name(project, role, kind, key));
+        let done = dir.join(Self::name(project, variant, kind, key));
         if done.exists() {
             return Ok(Begun::Present(done));
         }
@@ -138,7 +139,7 @@ impl Store {
             part,
             done,
             project: project.to_string(),
-            role,
+            variant,
             key: key.clone(),
             committed: false,
             cost_s: None,
@@ -151,12 +152,12 @@ impl Store {
     pub fn resume(
         &self,
         project: &str,
-        role: Role,
+        variant: Variant,
         kind: &str,
         key: &ArtifactKey,
     ) -> villa::Result<Begun> {
         Self::check(kind, key)?;
-        let done = self.dir().join(Self::name(project, role, kind, key));
+        let done = self.dir().join(Self::name(project, variant, kind, key));
         let part = done.with_file_name(format!(
             "{}.part",
             done.file_name()
@@ -176,7 +177,7 @@ impl Store {
             part,
             done,
             project: project.to_string(),
-            role,
+            variant,
             key: key.clone(),
             committed: false,
             cost_s: None,
@@ -187,12 +188,12 @@ impl Store {
     pub fn path(
         &self,
         project: &str,
-        role: Role,
+        variant: Variant,
         kind: &str,
         key: &ArtifactKey,
     ) -> Option<PathBuf> {
         Self::check(kind, key).ok()?;
-        let p = self.dir().join(Self::name(project, role, kind, key));
+        let p = self.dir().join(Self::name(project, variant, kind, key));
         fs::symlink_metadata(&p)
             .ok()
             .filter(|m| m.is_dir())
@@ -216,6 +217,11 @@ impl PartDir {
     /// What the build cost, seconds: the commit records it with the artifact (none: not measured).
     pub fn set_cost(&mut self, cost_s: Option<f64>) {
         self.cost_s = cost_s;
+    }
+
+    /// The register id the commit adds the artifact under ([`forseti::artifact::item_id`]).
+    pub fn item_id(&self) -> String {
+        item_id(self.variant, &self.project, &self.key)
     }
 
     /// The artifact's committed place (it is not there before [`PartDir::commit`]).
@@ -245,7 +251,7 @@ impl PartDir {
             .strip_prefix(reg.root())
             .map_err(|_| villa::Error::refused("an artifact outside the runner folder"))?
             .to_path_buf();
-        let id = item_id(self.role, &self.project, &self.key);
+        let id = item_id(self.variant, &self.project, &self.key);
         reg.add(
             DiskItem {
                 id: id.clone(),
@@ -264,6 +270,8 @@ impl PartDir {
         if let Some(c) = self.cost_s {
             reg.transition(&id, Change::Cost(c), now)?;
         }
+        // its content digest, once: the inventory and the `committed` frame read it from the register
+        reg.transition(&id, Change::Digest(content_digest(&self.done)?), now)?;
         Ok(self.done.clone())
     }
 }
@@ -277,6 +285,98 @@ impl Drop for PartDir {
             tracing::debug!(error = %e, "the artifact store: the part was already gone");
         }
     }
+}
+
+/// The content digest of a `command` or `fetch` artifact's folder DIR (artifact placement spec §4): `sha256:<hex>` of
+/// its manifest, one line per entry in path order (the path, its mode, its size and the file's `sha256`), so two
+/// folders with the same files have one digest however they were written.
+pub fn content_digest(dir: &Path) -> villa::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for (rel, path, e) in entries(dir)? {
+        let line = match e {
+            Entry::Dir => format!("d\t{rel}\n"),
+            Entry::Link(target) => format!("l {}\t{rel}\n", target.to_string_lossy()),
+            Entry::File { mode, size } => {
+                let mut f = fs::File::open(&path).map_err(|e| io_err("reading", &path, e))?;
+                let mut fh = Sha256::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    let n = std::io::Read::read(&mut f, &mut buf)
+                        .map_err(|e| io_err("reading", &path, e))?;
+                    if n == 0 {
+                        break;
+                    }
+                    fh.update(&buf[..n]);
+                }
+                format!("f {mode:o} {size} {}\t{rel}\n", hex(&fh.finalize()))
+            }
+        };
+        h.update(line.as_bytes());
+    }
+    Ok(format!("sha256:{}", hex(&h.finalize())))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// One entry of an artifact's folder: what [`content_digest`] and the export's tar stream name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Entry {
+    Dir,
+    /// A regular file: its permission bits and its size.
+    File {
+        mode: u32,
+        size: u64,
+    },
+    /// A link, by its target's text (never followed).
+    Link(PathBuf),
+}
+
+/// Every entry under DIR in path order: its relative `/`-separated path, its path, and what it is. Other file types
+/// (a socket, a device) are no part of an artifact and are left out.
+pub(crate) fn entries(dir: &Path) -> villa::Result<Vec<(String, PathBuf, Entry)>> {
+    fn walk(
+        dir: &Path,
+        rel: &str,
+        out: &mut std::collections::BTreeMap<String, (PathBuf, Entry)>,
+    ) -> villa::Result<()> {
+        for e in fs::read_dir(dir).map_err(|e| io_err("reading", dir, e))? {
+            let e = e.map_err(|e| io_err("reading", dir, e))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let at = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let p = e.path();
+            let m = fs::symlink_metadata(&p).map_err(|e| io_err("reading", &p, e))?;
+            if m.is_dir() {
+                out.insert(at.clone(), (p.clone(), Entry::Dir));
+                walk(&p, &at, out)?;
+            } else if m.is_symlink() {
+                let target = fs::read_link(&p).map_err(|e| io_err("reading", &p, e))?;
+                out.insert(at, (p, Entry::Link(target)));
+            } else if m.is_file() {
+                let mode = m.permissions().mode() & 0o7777;
+                out.insert(
+                    at,
+                    (
+                        p,
+                        Entry::File {
+                            mode,
+                            size: m.len(),
+                        },
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(dir, "", &mut out)?;
+    Ok(out.into_iter().map(|(rel, (p, e))| (rel, p, e)).collect())
 }
 
 /// Every file under DIR loses its write bits (a link is left as it is); folders stay as they are, so the guard can
@@ -314,7 +414,7 @@ mod tests {
         let store = Store::at(t.path());
         let k = key('a');
         let part = store
-            .begin("p", Role::Gate, "command", &k)
+            .begin("p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap();
@@ -324,22 +424,22 @@ mod tests {
         )
         .unwrap();
         // while it is a part the store answers none, and the part is not at the committed name
-        assert_eq!(store.path("p", Role::Gate, "command", &k), None);
+        assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
         assert!(!part.done().exists());
         // a build that never commits leaves nothing
         let gone = part.path().to_path_buf();
         drop(part);
         assert!(!gone.exists());
-        assert_eq!(store.path("p", Role::Gate, "command", &k), None);
+        assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
         // a part a crash left is replaced by the next begin
         let crashed = store
-            .begin("p", Role::Gate, "command", &k)
+            .begin("p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap();
         std::mem::forget(crashed);
         let again = store
-            .begin("p", Role::Gate, "command", &k)
+            .begin("p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap();
@@ -350,15 +450,15 @@ mod tests {
         // only a committed folder is answered
         let mut reg = Register::open(t.path()).unwrap();
         let done = again.commit(&mut reg, 5).unwrap();
-        assert_eq!(store.path("p", Role::Gate, "command", &k), Some(done));
+        assert_eq!(store.path("p", Variant::Gate, "command", &k), Some(done));
         // the role and the project partition the store
-        assert_eq!(store.path("p", Role::Author, "command", &k), None);
-        assert_eq!(store.path("q", Role::Gate, "command", &k), None);
+        assert_eq!(store.path("p", Variant::Author, "command", &k), None);
+        assert_eq!(store.path("q", Variant::Gate, "command", &k), None);
         // the names are checked
-        assert!(store.begin("p", Role::Gate, "frobnicate", &k).is_err());
+        assert!(store.begin("p", Variant::Gate, "frobnicate", &k).is_err());
         assert!(
             store
-                .begin("p", Role::Gate, "image", &ArtifactKey("../x".into()))
+                .begin("p", Variant::Gate, "image", &ArtifactKey("../x".into()))
                 .is_err()
         );
     }
@@ -370,15 +470,15 @@ mod tests {
         let store = Store::at(t.path());
         let k = key('f');
         let part = store
-            .begin("p", Role::Gate, "fetch", &k)
+            .begin("p", Variant::Gate, "fetch", &k)
             .unwrap()
             .part()
             .unwrap();
         let mut reg = Register::open(t.path()).unwrap();
         let at = part.commit(&mut reg, 5).unwrap();
-        assert_eq!(store.path("p", Role::Gate, "fetch", &k), Some(at));
-        assert_eq!(store.path("p", Role::Gate, "command", &k), None);
-        assert_eq!(store.path("p", Role::Gate, "image", &k), None);
+        assert_eq!(store.path("p", Variant::Gate, "fetch", &k), Some(at));
+        assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
+        assert_eq!(store.path("p", Variant::Gate, "image", &k), None);
     }
 
     // [D] tmpfs root
@@ -388,7 +488,7 @@ mod tests {
         let store = Store::at(t.path());
         let k = key('9');
         let at = store
-            .begin("p", Role::Gate, "command", &k)
+            .begin("p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap()
@@ -399,7 +499,7 @@ mod tests {
         let again = Store::at(t.path());
         let mut reg = Register::open(t.path()).unwrap();
         let done = again
-            .resume("p", Role::Gate, "command", &k)
+            .resume("p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap()
@@ -408,9 +508,13 @@ mod tests {
         assert!(done.join("f").exists());
         // once committed, its part is gone: resume answers where the artifact is
         assert!(
-            matches!(again.resume("p", Role::Gate, "command", &k), Ok(Begun::Present(at)) if at == done)
+            matches!(again.resume("p", Variant::Gate, "command", &k), Ok(Begun::Present(at)) if at == done)
         );
-        assert!(again.resume("p", Role::Gate, "command", &key('8')).is_err());
+        assert!(
+            again
+                .resume("p", Variant::Gate, "command", &key('8'))
+                .is_err()
+        );
     }
 
     // [D] tmpfs root (runner disk spec §5.1): the commit records what the build cost, so the artifact's value is
@@ -422,13 +526,13 @@ mod tests {
         let mut reg = Register::open(t.path()).unwrap();
         let k = key('c');
         let mut part = store
-            .begin("proj", Role::Gate, "command", &k)
+            .begin("proj", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap();
         part.set_cost(Some(321.5));
         part.commit(&mut reg, 7).unwrap();
-        let id = item_id(Role::Gate, "proj", &k);
+        let id = item_id(Variant::Gate, "proj", &k);
         let again = Register::open(t.path()).unwrap();
         let e = again
             .entries()
@@ -446,7 +550,7 @@ mod tests {
         let mut reg = Register::open(t.path()).unwrap();
         let k = key('b');
         let part = store
-            .begin("proj", Role::Author, "command", &k)
+            .begin("proj", Variant::Author, "command", &k)
             .unwrap()
             .part()
             .unwrap();
@@ -469,7 +573,7 @@ mod tests {
         assert_eq!(mode & 0o222, 0, "no write bit: {mode:o}");
         assert_eq!(mode & 0o111, 0o111, "its executable bits stay: {mode:o}");
         // an Artifact item under the id the hub's pins use
-        let id = item_id(Role::Author, "proj", &k);
+        let id = item_id(Variant::Author, "proj", &k);
         let (item, rel) = reg.get(&id).expect("registered");
         assert_eq!(
             (item.kind, item.owner.as_str(), item.last_used),
@@ -481,7 +585,7 @@ mod tests {
         // a second build of the key is the same artifact: begin answers where it is, and the store is unchanged
         // (w5f step 9: a refusal here turned a runner's passing rebuild into infra)
         let tool = fs::read(done.join("bin/tool")).unwrap();
-        match store.begin("proj", Role::Author, "command", &k) {
+        match store.begin("proj", Variant::Author, "command", &k) {
             Ok(Begun::Present(at)) => assert_eq!(at, done),
             other => panic!("a committed key answers Present: {other:?}"),
         }
@@ -496,6 +600,60 @@ mod tests {
         );
     }
 
+    // [D] tmpfs root (artifact placement spec §4): the digest is the manifest's, in path order: the order the files were
+    // written in changes nothing, and a path, a mode or a byte changes it
+    #[test]
+    fn the_manifest_digest_is_stable_and_path_ordered() {
+        let t = tempfile::tempdir().unwrap();
+        let write = |dir: &Path, files: &[(&str, &str, u32)]| {
+            for (path, text, mode) in files {
+                let p = dir.join(path);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                eitri::replace_file(&p, text.as_bytes()).unwrap();
+                fs::set_permissions(&p, fs::Permissions::from_mode(*mode)).unwrap();
+            }
+        };
+        let files = [
+            ("bin/tool", "#!/bin/sh\n", 0o755),
+            ("a.txt", "a", 0o644),
+            ("lib/z/y", "y", 0o644),
+        ];
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        write(&a, &files);
+        let mut reversed = files;
+        reversed.reverse();
+        write(&b, &reversed);
+        let da = content_digest(&a).unwrap();
+        assert!(
+            da.strip_prefix("sha256:")
+                .is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit())),
+            "{da:?}"
+        );
+        assert_eq!(
+            content_digest(&b).unwrap(),
+            da,
+            "the write order is not in it"
+        );
+        assert_eq!(content_digest(&a).unwrap(), da, "stable");
+        // a mode, a byte or a path changes it
+        fs::set_permissions(a.join("a.txt"), fs::Permissions::from_mode(0o600)).unwrap();
+        let mode = content_digest(&a).unwrap();
+        assert_ne!(mode, da);
+        eitri::replace_file(&b.join("a.txt"), "b".as_bytes()).unwrap();
+        let byte = content_digest(&b).unwrap();
+        assert_ne!(byte, da);
+        let c = t.path().join("c");
+        write(
+            &c,
+            &[
+                ("bin/tool2", "#!/bin/sh\n", 0o755),
+                ("a.txt", "a", 0o644),
+                ("lib/z/y", "y", 0o644),
+            ],
+        );
+        assert_ne!(content_digest(&c).unwrap(), da);
+    }
+
     // [D] tmpfs root
     #[test]
     fn a_needed_key_is_active_for_the_guard() {
@@ -507,7 +665,7 @@ mod tests {
         let (needed, idle) = (key('c'), key('d'));
         for k in [&needed, &idle] {
             store
-                .begin("p", Role::Gate, "command", k)
+                .begin("p", Variant::Gate, "command", k)
                 .unwrap()
                 .part()
                 .unwrap()
@@ -535,13 +693,13 @@ mod tests {
         assert_eq!(all.len(), 2, "{all:?}");
         // the hub names one needed (active): only the other goes
         let pins = PlanPins {
-            active: BTreeSet::from([item_id(Role::Gate, "p", &needed)]),
+            active: BTreeSet::from([item_id(Variant::Gate, "p", &needed)]),
             ..PlanPins::default()
         };
         let some = plan_pass(&reg, &policy, &pass, &pins);
         assert_eq!(
             some.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
-            [item_id(Role::Gate, "p", &idle)]
+            [item_id(Variant::Gate, "p", &idle)]
         );
     }
 }

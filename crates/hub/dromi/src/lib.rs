@@ -58,7 +58,8 @@ pub const ENV_DENY: &[&str] = &[
 /// Each path is taken to its true name on disk: a link is resolved, and a path that does not exist keeps the true
 /// name of its deepest existing ancestor. One that cannot be named (not UTF-8, not absolute, a dangling link) is left
 /// out. `open_inside_closed` is [`runs_root`] (where workers' worktrees are; a job's own dir is phase 6's), the data
-/// dir's `browsers`, and the two hub-owned CLI homes (Kimi Code's, DeepSeek Harness's) of `<state>/agents`.
+/// dir's `browsers`, and the three hub-owned CLI homes (Kimi Code's, DeepSeek Harness's, a gateway Codex's) of
+/// `<state>/agents`.
 pub fn context(env: &Env) -> Context {
     let exe = idle_exe();
     context_for(env, exe.as_deref())
@@ -118,10 +119,11 @@ pub fn context_for(env: &Env, helper: Option<&Path>) -> Context {
         open_inside_closed: true_names([
             runs_root(env),
             paths::data_dir(env).join("browsers"),
-            // the hub-owned homes of Kimi Code and DeepSeek Harness: drgnx's own sessions of those CLIs, and nothing
-            // else of `<state>/agents` (their lock files are bound read-only over empty files in it)
+            // the hub-owned homes of Kimi Code, DeepSeek Harness and a gateway Codex: drgnx's own sessions of those
+            // CLIs, and nothing else of `<state>/agents` (their lock files are bound read-only over empty files in it)
             hub_cli_home(env, las::KIMI_HOME),
             hub_cli_home(env, las::DSH_HOME),
+            hub_cli_home(env, las::CODEX_HUB_HOME),
         ]),
         user_sockets: true_names(user_sockets),
         run_parents: true_names(paths::session_parents(env, &socket)),
@@ -1349,19 +1351,55 @@ fn login_grants_base(
             .is_ok_and(|m| !m.file_type().is_symlink())
     };
     let mut g = LoginGrants::default();
+    // a hub-owned home: its root is the session's own folder, bound first; its shared entries are bound inside it
+    // (a grant of the real path would be hidden by that bind), and the lock's read-only files after them
+    let per_session = las::home_root(dir) == las::HomeRoot::PerSession;
+    if per_session {
+        if target != gleipnir::Target::LinuxBwrap {
+            return Err(Refusal {
+                rule: Rule::Setup,
+                path: Some(dir.to_path_buf()),
+                message: "this CLI needs the full sandbox tier".into(),
+            });
+        }
+        let root = scratch.join("home");
+        paths::private_dir(&root).map_err(|e| Refusal {
+            rule: Rule::Setup,
+            path: Some(root.clone()),
+            message: format!("{}: {e}", root.display()),
+        })?;
+        g.binds.push(gleipnir::Bind {
+            mode: gleipnir::Mode::Rw,
+            source: root,
+            dest: dir.to_path_buf(),
+        });
+    }
+    let shared = |p: PathBuf, mode: gleipnir::Mode, g: &mut LoginGrants| {
+        g.binds.push(gleipnir::Bind {
+            mode,
+            source: p.clone(),
+            dest: p,
+        });
+    };
     for &(name, used) in las::login_entries(dir) {
         let p = dir.join(name);
         match used {
-            LoginUse::Read => read_login_entry(&p, target, &mut g),
-            LoginUse::File => {
+            LoginUse::Read if per_session => {
                 if real(&p) {
-                    g.write.push(p);
+                    shared(p, gleipnir::Mode::Ro, &mut g);
                 }
             }
-            LoginUse::Dir => {
-                make_login_dir(&p)?;
+            LoginUse::Read => read_login_entry(&p, target, &mut g),
+            LoginUse::File | LoginUse::Dir => {
+                if matches!(used, LoginUse::Dir) {
+                    make_login_dir(&p)?;
+                }
                 if real(&p) {
-                    g.write.push(p);
+                    if per_session {
+                        shared(p, gleipnir::Mode::Rw, &mut g);
+                    } else {
+                        g.write.push(p);
+                    }
                 }
             }
             LoginUse::Own if target == gleipnir::Target::LinuxBwrap => {
@@ -1594,8 +1632,11 @@ pub fn session_spec(
             dest: p.clone(),
         })
         .collect();
+    // one bind per path: a lock's file in a hub-owned home replaces that entry's shared bind
+    let locks = lock_files(plan, &run, scratch, target)?;
+    login_binds.retain(|b| !locks.iter().any(|l| l.dest == b.dest));
     binds.extend(login_binds);
-    binds.extend(lock_files(plan, &run, scratch, target)?);
+    binds.extend(locks);
     let hub = run.join("hub.sock");
     // served by the session's provider proxy (`agents::net`), bound before the spawn
     let proxy = run.join(paths::SESSION_PROXY_SOCKET);

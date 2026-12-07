@@ -9,6 +9,7 @@
 
 # Providers drgnx knows without configuration, in order. Fields: id, name, kind, url, key_env (the variable that holds
 # the key, never the key), caps, messages (it serves Anthropic's Messages API, so the agent gateway can carry it),
+# responses (it serves OpenAI's Responses API, Codex's wire, so the gateway can carry a Codex agent's requests),
 # auth ("x-api-key": the key goes in that header; else `Authorization: Bearer`). A provider in the user's
 # `ai.providers` may add `price = [IN, OUT]`, US dollars per million tokens, for the gateway's spend.
 
@@ -20,6 +21,7 @@ url = "https://openrouter.ai/api/v1"
 key_env = "OPENROUTER_API_KEY"
 caps = ["chat", "fim", "embed"]
 messages = true
+responses = true
 
 [[ai.presets]]
 id = "ollama"
@@ -678,6 +680,44 @@ default = 18.0
 min = 4.0
 max = 400.0
 doc = "The height of a line of a window title, in logical pixels."
+
+[[setting]]
+name = "text.antialias"
+kind = "str"
+default = "auto"
+doc = "How text is smoothed: auto (subpixel on opaque layers of an unrotated output that reports its subpixels, else grey), lcd, or grey."
+
+[[setting]]
+name = "text.gamma"
+kind = "float"
+default = 1.0
+min = 0.5
+max = 3.0
+doc = "The gamma text coverage is blended with; 1.0 is FreeType's linear coverage."
+
+[[setting]]
+name = "text.stem-darkening"
+kind = "bool"
+default = false
+doc = "Whether thin strokes of small text are made a little darker, as macOS does."
+
+[[setting]]
+name = "text.lcd-order"
+kind = "str"
+default = "auto"
+doc = "The order of the screen's subpixels for subpixel text: auto (what the output reports), rgb, bgr, vrgb or vbgr."
+
+[[setting]]
+name = "render.gpu"
+kind = "str"
+default = "auto"
+doc = "When the GPU draws: auto (only an effect or an animation that the CPU cannot hold at the frame rate), never, or always."
+
+[[setting]]
+name = "render.flash-damage"
+kind = "bool"
+default = false
+doc = "Tint every changed rectangle for a moment by what drew it (CPU, compositor or GPU), to find needless redraws."
 
 [[setting]]
 name = "view.highlight-above"

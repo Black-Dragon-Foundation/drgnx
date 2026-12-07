@@ -740,29 +740,40 @@ impl Queue {
         st: &mut Core,
         kind: Option<&str>,
     ) -> Vec<runstav::methods::runners::ArtifactLine> {
-        super::artifacts::listed(&st.store)
+        astore::rows(&st.store)
             .into_iter()
-            .filter(|(r, _)| kind.is_none_or(|k| r.kind == k))
-            .map(|(r, at)| {
-                // where it is, or where its build runs (none while it waits)
-                let holder = match at {
-                    jb::Artifact::Present(m) => m,
-                    jb::Artifact::Building(b) => st
-                        .store
-                        .get(&b)
-                        .and_then(|j| j.phase.site().map(|s| s.name().to_string()))
-                        .unwrap_or_default(),
-                    jb::Artifact::Absent => String::new(),
+            .filter(|r| kind.is_none_or(|k| r.kind == k))
+            .filter_map(|r| {
+                // where it is (each machine with a copy), else where a way to it runs (none while it waits)
+                let copies = astore::copies(&st.store, &r.project, &r.key, r.variant);
+                let at = |present: bool| -> Vec<String> {
+                    copies
+                        .iter()
+                        .filter(|(_, c)| {
+                            present
+                                == matches!(c, crate::runners::artifact::CopyState::Present { .. })
+                                && !c.terminal()
+                        })
+                        .map(|(m, _)| m.clone())
+                        .collect()
                 };
-                runstav::methods::runners::ArtifactLine {
+                let mut holder = at(true);
+                if holder.is_empty() {
+                    holder = at(false);
+                }
+                // one no machine holds or makes is left out
+                if holder.is_empty() {
+                    return None;
+                }
+                Some(runstav::methods::runners::ArtifactLine {
                     key: r.key,
                     kind: r.kind,
                     name: r.use_,
-                    bytes: r.size,
-                    holder,
+                    bytes: r.bytes,
+                    holder: holder.join(", "),
                     last_use: r.last_used,
                     pinned: !r.pins.is_empty(),
-                }
+                })
             })
             .collect()
     }
@@ -773,30 +784,34 @@ impl Queue {
         if id.len() < 6 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
             return Ok(false);
         }
-        let keys: BTreeSet<String> = super::artifacts::listed(&st.store)
+        let rows: Vec<astore::ArtifactRow> = astore::rows(&st.store)
             .into_iter()
-            .filter(|(r, _)| r.key.starts_with(id))
-            .map(|(r, _)| r.key)
+            .filter(|r| r.key.starts_with(id))
             .collect();
+        let keys: BTreeSet<&str> = rows.iter().map(|r| r.key.as_str()).collect();
         if keys.len() > 1 {
             return Err(villa::Error::invalid(format!(
                 "{id} starts {} artifact keys: give more digits",
                 keys.len()
             )));
         }
-        let Some(key) = keys.into_iter().next() else {
+        if rows.is_empty() {
             return Ok(false);
-        };
-        super::artifacts::pin(&mut st.store, &key, USER_PIN, on);
+        }
+        // a key's every variant and project: the user names the key
+        for r in &rows {
+            astore::pin(&mut st.store, &r.project, &r.key, r.variant, USER_PIN, on)?;
+        }
+        Self::send_pins_all(st);
         Ok(true)
     }
 
     /// The user's pins now: artifact keys.
     pub(super) fn pins_in(&self, st: &mut Core) -> Vec<String> {
-        let keys: BTreeSet<String> = super::artifacts::listed(&st.store)
+        let keys: BTreeSet<String> = astore::rows(&st.store)
             .into_iter()
-            .filter(|(r, _)| r.pins.contains(USER_PIN))
-            .map(|(r, _)| r.key)
+            .filter(|r| r.pins.contains(USER_PIN))
+            .map(|r| r.key)
             .collect();
         keys.into_iter().collect()
     }
@@ -804,11 +819,18 @@ impl Queue {
     /// `jobs retire`: the queue lets go of what the retired worktrees held (a task's pins on its evidence, named by the
     /// worktree's path); how many pins went.
     pub(super) fn retire_in(&self, st: &mut Core, paths: &[String]) -> u32 {
-        super::artifacts::unpin_where(&mut st.store, |why| {
+        let n = astore::unpin_where(&mut st.store, |why| {
             paths
                 .iter()
                 .any(|p| why == p || why.starts_with(&format!("{p}/")))
-        })
+        });
+        match n {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!("runners: retire: {}", e.message());
+                0
+            }
+        }
     }
 }
 

@@ -2073,7 +2073,13 @@ mod artifact_rows {
             c.spec.artifacts = vec![uses("ci", "image", "image", &k, b)];
             let project = c.spec.project.clone();
             d.submit(c);
-            let build = ratatoskr::runners::artifacts::job_id(&project, &k, Role::Author).0;
+            // the consumer is held on r1, the one runner, and its image is made there
+            let build = ratatoskr::runners::queue::artifact_build_id(
+                &project.0,
+                &k.0,
+                forseti::artifact::variant_of("image", Role::Author),
+                "r1",
+            );
             let why = d
                 .drive("the build job waits not allowed", |q, _, _| {
                     q.row_on_owner(&build)

@@ -1,4 +1,4 @@
-{"scenario": "mcp/tracker-tools-on-by-default", "requires": ["v1"], "doc": "The user's answer 1: a session with no profile tool sets and no task setting is served the tracker tools: tools/list has 65 tools (with the two settings tools, the three stream tools and the job, report, plan, records, extension, huddle, comment and procedure tools every agent has), task_read, task_write, note_add, graph_read and access_request among them; msession keeps no tools setting."}
+{"scenario": "mcp/tracker-tools-on-by-default", "requires": ["v1"], "doc": "The user's answer 1: a session with no profile tool sets and no task setting is served the tracker tools: tools/list has the worker session's list of the tool table (norn's `the_cases_that_count_a_sessions_tools_count_the_tables` checks the count; with the two settings tools and the job, report, plan, records, extension, huddle, comment and procedure tools every agent has), task_read, task_write, note_add, graph_read and access_request among them; msession keeps no tools setting."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}

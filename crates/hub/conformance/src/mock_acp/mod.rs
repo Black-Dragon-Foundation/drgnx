@@ -42,10 +42,14 @@
 //!
 //! `--script FILE`: its non-empty lines are programs (a literal `\n` in a line is a line break: several words); the n-th prompt of the process runs line n (a prompt after
 //! the last line runs its own words).  `--log FILE`: JSONL of `{"initialize"|"session/new"|"session/fork"|
-//! "session/load"|"session/resume"|"session/close"|"prompt"|"permission"|"llm"|"claude_options"|"codex_config"|"gemini"|"kimi"|"dsh"|"ran": ...}`.
+//! "session/load"|"session/resume"|"session/close"|"authenticate"|"prompt"|"permission"|"llm"|"claude_options"|"codex_config"|"gemini"|"kimi"|"dsh"|"ran": ...}`.
 //! Kimi Code's and DeepSeek Harness's `provider:WHAT ARG` tools ask or run as their locks say (`kimi.rs`, `dsh.rs`).  `--llm URL`: each turn first
 //! POSTs a small JSON body to URL (a `ratatoskr-mock llm`), so its log counts one request per turn; `--llm env` POSTs
-//! it to the agent's own gateway (`$ANTHROPIC_BASE_URL/v1/messages`, `$ANTHROPIC_AUTH_TOKEN` as its bearer).
+//! it to the agent's own gateway (`$ANTHROPIC_BASE_URL/v1/messages`, `$ANTHROPIC_AUTH_TOKEN` as its bearer); `--llm
+//! gateway` (Codex) POSTs a Responses body to `{baseUrl}/responses` with the headers of its `gateway` sign-in.
+//! Codex offers that sign-in (`authenticate` with `methodId: gateway`, logged without its headers) to a client whose
+//! capabilities say `auth._meta.gateway`, and writes the headers to `$CODEX_HOME/log/gateway.json`, as Codex may log
+//! its provider's headers (`codex.rs`).
 //!
 //! `--replay DIR` makes it the ACP replayer of a recorded run instead (`replay.rs`; docs/develop/recordings.md).
 //! `--refuse-mode MODE`: `session/set_mode` to MODE is refused (a lock that does not hold); other modes are accepted
@@ -172,6 +176,10 @@ struct Agent {
     v2: bool,
     /// Antigravity CLI's session options as the client set them (`id` → value; unset: [`agy`]'s start values).
     agy: HashMap<String, String>,
+    /// Codex: the client said it can sign in through a gateway (`auth._meta.gateway`), so `gateway` is offered.
+    gateway_offered: bool,
+    /// Codex: the `_meta.gateway` of the `gateway` sign-in (`baseUrl`, `headers`, `providerName`), for `--llm gateway`.
+    gateway: Option<Value>,
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -247,6 +255,8 @@ pub fn run(args: &[String]) -> ! {
         state: flag(args, "--state").map(PathBuf::from),
         v2: false,
         agy: HashMap::new(),
+        gateway_offered: false,
+        gateway: None,
     };
     a.serve();
     std::process::exit(0)
@@ -610,10 +620,32 @@ impl Agent {
                     && matches!(self.kind, Kind::Claude | Kind::Codex) =>
             {
                 self.v2 = true;
+                self.gateway_offered = self.kind == Kind::Codex && codex::gateway_asked(&params);
                 self.log("initialize", params.clone());
-                reply(v2::answer_init(self));
+                let mut answer = v2::answer_init(self);
+                if self.gateway_offered {
+                    answer["authMethods"] = codex::auth_methods();
+                }
+                reply(answer);
+            }
+            "authenticate" | "auth/login"
+                if self.gateway_offered && params["methodId"] == "gateway" =>
+            {
+                let meta = params
+                    .pointer("/_meta/gateway")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                self.log(
+                    "authenticate",
+                    json!({"methodId": "gateway", "baseUrl": meta["baseUrl"],
+                        "providerName": meta["providerName"]}),
+                );
+                codex::keep_headers(&meta);
+                self.gateway = Some(meta);
+                reply(json!({}));
             }
             "initialize" => {
+                self.gateway_offered = self.kind == Kind::Codex && codex::gateway_asked(&params);
                 let mut answer = json!({"protocolVersion": 1, "authMethods": [],
                     "agentInfo": {"name": format!("ratatoskr-mock-{}", self.kind_name()), "version": "0.1.0"},
                     "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Gemini | Kind::Kimi | Kind::Agy),
@@ -622,6 +654,9 @@ impl Agent {
                         "sessionCapabilities": self.session_caps()}});
                 if self.kind == Kind::Agy {
                     agy::tune_init(&mut answer);
+                }
+                if self.gateway_offered {
+                    answer["authMethods"] = codex::auth_methods();
                 }
                 // `--system-prompt`: the adapter advertises `sessionCapabilities.systemPrompt` (ACP's standing text)
                 if self.argv.iter().any(|a| a == "--system-prompt") {
@@ -940,7 +975,11 @@ impl Agent {
             json!({"sessionId": sid, "turn": turn, "text": text, "messageId": umid}),
         );
         if let Some(url) = self.llm.clone() {
-            let status = llm_call(&url, &text);
+            let status = if url == "gateway" {
+                codex::gateway_call(self.gateway.as_ref(), &text)
+            } else {
+                llm_call(&url, &text)
+            };
             self.log("llm", json!({"turn": turn, "status": status}));
         }
         let mut stop = "end_turn";
@@ -1773,14 +1812,19 @@ fn llm_call(url: &str, prompt: &str) -> u16 {
     } else {
         (url.to_owned(), String::new())
     };
-    let url = url.as_str();
+    let body =
+        json!({"model": "mock", "messages": [{"role": "user", "content": prompt}]}).to_string();
+    post(&url, &auth, &body)
+}
+
+/// POST BODY (JSON) to URL (`http://HOST:PORT/PATH`) with the extra header lines AUTH (each ending `\r\n`); the
+/// status line's code, or 0.
+fn post(url: &str, auth: &str, body: &str) -> u16 {
     let rest = url.strip_prefix("http://").unwrap_or(url);
     let (hostport, path) = match rest.split_once('/') {
         Some((h, p)) => (h, format!("/{p}")),
         None => (rest, "/".to_string()),
     };
-    let body =
-        json!({"model": "mock", "messages": [{"role": "user", "content": prompt}]}).to_string();
     let Ok(mut s) = std::net::TcpStream::connect(hostport) else {
         return 0;
     };

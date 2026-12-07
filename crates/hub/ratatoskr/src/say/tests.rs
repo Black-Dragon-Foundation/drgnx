@@ -22,6 +22,7 @@ fn profile(name: &str, command: &str) -> AgentProfile {
         provider: None,
         job_safe: false,
         acp_v2: None,
+        login: None,
     }
 }
 

@@ -212,23 +212,6 @@ mod reader {
         }
     }
 
-    fn publish_one(s: &mut WaylandShell, w: u64) -> ShellResult {
-        let px = [0u8; 4];
-        let frame = SurfaceFrame {
-            window: w,
-            glitnir_root: 0,
-            pixels: &px,
-            w: 1,
-            h: 1,
-            stride: 4,
-            src_x: 0,
-            src_y: 0,
-            flags: NHSHELL_SF_DRAWABLE,
-            alpha_cut: 0,
-        };
-        s.publish(w, &[frame], 0).map(drop)
-    }
-
     type Call = fn(&mut WaylandShell, u64) -> ShellResult;
 
     /// Every `ShellBackend` call, with plausible arguments on window `w`.  `window_destroy` is last.
@@ -290,17 +273,7 @@ mod reader {
         ("set_input_region", |s, w| {
             s.set_input_region(w, &[Rect::new(Px(0), Px(0), Px(1), Px(1))])
         }),
-        ("set_child_place", |s, w| {
-            s.set_child_place(w, Some((1, 1)), None)
-        }),
         ("set_mapped", |s, w| s.set_mapped(w, false)),
-        ("set_motion", |s, w| s.set_motion(w, None)),
-        ("set_backdrop", |s, w| s.set_backdrop(w, 0.0)),
-        ("layout_capture", |s, w| {
-            s.layout_capture(w, 1, 1, Rect::new(Px(0), Px(0), Px(1), Px(1)))
-        }),
-        ("layout_leg", |s, w| s.layout_leg(w, 1, None)),
-        ("layout_captured", |s, w| s.layout_captured(w, 1).map(drop)),
         ("window_grabbed", |s, w| s.window_grabbed(w).map(drop)),
         ("set_size", |s, w| s.set_size(w, 10, 10).map(drop)),
         ("present_begin", |s, w| s.present_begin(w, 64, 48).map(drop)),
@@ -332,16 +305,7 @@ mod reader {
         }),
         ("text_len", |s, _| s.text_len(1).map(drop)),
         ("take_text", |s, _| s.take_text(1).map(drop)),
-        ("publish", publish_one),
-        ("present_tree", |s, w| s.present_tree(w).map(drop)),
-        ("set_presenter_thread", |s, _| s.set_presenter_thread(false)),
-        ("presenter_stats", |s, _| s.presenter_stats().map(drop)),
-        ("presenter_timing", |s, _| s.presenter_timing().map(drop)),
         ("window_stacking", |s, w| s.window_stacking(w).map(drop)),
-        ("draw_count", |s, w| s.draw_count(w).map(drop)),
-        ("tree_snapshot", |s, w| {
-            s.tree_snapshot(w, &[], true).map(drop)
-        }),
         ("dnd_status", |s, _| {
             s.dnd_status(Some("text/plain"), NHSHELL_DND_COPY, NHSHELL_DND_COPY)
         }),
@@ -361,11 +325,9 @@ mod reader {
 
     /// Calls that cannot fail: the wake descriptor (the host may still be waiting on it), the capabilities, and the
     /// error text itself.  `abandon` is the glue's teardown handle.  The macOS platform calls (`app_call`,
-    /// `app_query`), the main wait (`wait`), placing a top-level
-    /// (`move_to`: Wayland clients have no position) and moving a window between the trees (`reparent`: a surface keeps
-    /// its role) and a child's chrome on its own layers (`chrome_on_layers`, `set_chrome`: the host composes it here)
-    /// and a root's cards on their own layers (`cards_on_layers`, `set_cards`: Glitnir composes them) are not this
-    /// backend's: they answer `Unsupported` (or false) whatever the connection's state.
+    /// `app_query`), the main wait (`wait`), placing a top-level (`move_to`: Wayland clients have no position) and
+    /// moving a window between the trees (`reparent`: a surface keeps its role) are not this backend's: they answer
+    /// `Unsupported` whatever the connection's state.
     const NO_ERROR: &[&str] = &[
         "wake_fd",
         "caps",
@@ -377,12 +339,6 @@ mod reader {
         "wait",
         "move_to",
         "reparent",
-        "chrome_on_layers",
-        "set_chrome",
-        "cards_on_layers",
-        "set_cards",
-        // the default leaves nothing to commit (only macOS defers a commit)
-        "flush_presents",
         // the host's own timer thread, not the connection's; and the title area, which only macOS has (the default)
         "set_timer",
         "set_title_area",

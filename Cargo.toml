@@ -5,9 +5,6 @@
 [workspace]
 members = ["app", "crates/core/*", "crates/ext/*", "crates/hub/*", "crates/std/*", "crates/ui/*", "xtask"]
 exclude = [
-    # the retired edit history's folder: the desktop's copy of a worktree keeps ignored files in it after the crate is
-    # deleted, and the `crates/hub/*` glob then finds a folder with no manifest. Drop this line once no copy has the folder.
-    "crates/hub/verdandi",
     "crates/hub/hrista",
     "crates/hub/plugins",
     "crates/hub/protocol",

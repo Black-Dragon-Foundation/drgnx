@@ -287,7 +287,16 @@ impl Queue {
                 self.link_lost(st, &runner, now, &mut out);
             }
             LinkEvent::Bye { runner } => self.link_lost(st, &runner, now, &mut out),
-            LinkEvent::Frame { runner, frame } => self.frame(st, &runner, frame, now, &mut out),
+            LinkEvent::Frame {
+                runner,
+                link,
+                frame,
+            } => {
+                // an artifact's frame is the copies' ([`Queue::artifact_frame`]); the rest are the jobs' and the runner's
+                if let Some(f) = self.artifact_frame(st, &runner, link, frame, now) {
+                    self.frame(st, &runner, f, now, &mut out);
+                }
+            }
         }
         out
     }
@@ -355,6 +364,8 @@ impl Queue {
     fn link_lost(&self, st: &mut Core, runner: &str, now: u64, out: &mut Vec<Outcome>) {
         st.telemetry.lost(runner);
         Self::probe_may_end(st, runner);
+        // a copy from it ends; one to it waits for its next link
+        self.relays_lost(st, runner, now);
         // a health check the loss cut short is no verdict on the runner: its canary's attempt is no job that ran
         let canary = st
             .runners
@@ -456,9 +467,13 @@ impl Queue {
                     // linger is read again at every hello: without it the jobs there end with the login, so their
                     // attempts have no grace, from now on and for those placed before
                     r.linger = linger;
+                    // what it holds is known from this link's inventory on: its copies are sources again
+                    r.hello_link = r.session.id();
                     let grace = r.grace();
                     st.attempts.set_grace(runner, grace);
                 }
+                // a copy to it asks again what it has
+                self.relays_relinked(st, runner, now);
                 // a new link's serve holds no head: the next tick tells it again
                 if st.head_told.as_ref().is_some_and(|(m, ..)| m == runner) {
                     st.head_told = None;
@@ -742,32 +757,6 @@ impl Queue {
                     runner: runner.into(),
                 }
             }
-            // the runner owns what it holds: its word is the hub's whole knowledge of presence
-            Frame::Inventory { artifacts } => {
-                let held: Vec<jb::Holding> = artifacts
-                    .into_iter()
-                    .map(|h| jb::Holding {
-                        project: h.project,
-                        key: h.key,
-                        role: h.role,
-                    })
-                    .collect();
-                if let Err(e) = st.store.hello_inventory(runner, &held) {
-                    tracing::warn!("runners: {runner}'s inventory is not kept: {}", e.message());
-                }
-                return;
-            }
-            Frame::Committed { project, key, role } => {
-                if let Err(e) = st.store.committed(runner, &project, &key, role) {
-                    tracing::warn!(
-                        "runners: {runner}'s artifact {key} is not kept: {}",
-                        e.message()
-                    );
-                }
-                // a copy on that runner changed: it hears what to keep at once (placement spec §7.2)
-                Self::send_pins(st, runner);
-                return;
-            }
             Frame::Draining => {
                 if let Some(r) = st.runners.get_mut(runner) {
                     r.state = RunnerState::Draining;
@@ -777,11 +766,19 @@ impl Queue {
             // this machine's disk is the hub's own pass's (`tick_jobs`): the one writer of the register's `local`
             Frame::Disk(_) if runner == LOCAL => return,
             Frame::Disk(rep) => {
-                for id in &rep.gone {
-                    if let Err(e) = st.store.evict_item(runner, id) {
-                        tracing::warn!("runners: {runner}'s eviction of {id}: {}", e.message());
-                    }
-                }
+                // what its own guard removed: those artifact copies are gone
+                let gone: Vec<(String, Option<String>, String)> = rep
+                    .gone
+                    .iter()
+                    .map(|id| {
+                        (
+                            id.clone(),
+                            None,
+                            "the runner's guard removed it".to_string(),
+                        )
+                    })
+                    .collect();
+                self.evicted_copies(st, runner, &gone, now);
                 st.disk.report(runner, &rep, now);
                 self.tell_disk_notices(st);
                 // the runner plans its own disk: the hub keeps the view and sends the pins, never an order
@@ -790,11 +787,11 @@ impl Queue {
                 return;
             }
             Frame::Evicted { order, done } => {
-                for d in done.iter().filter(|d| d.refused.is_none()) {
-                    if let Err(e) = st.store.evict_item(runner, &d.id) {
-                        tracing::warn!("runners: {runner}'s eviction of {}: {}", d.id, e.message());
-                    }
-                }
+                let each: Vec<(String, Option<String>, String)> = done
+                    .iter()
+                    .map(|d| (d.id.clone(), d.refused.clone(), d.why.text()))
+                    .collect();
+                self.evicted_copies(st, runner, &each, now);
                 st.disk.evicted(runner, order, &done);
                 return;
             }
@@ -847,7 +844,14 @@ impl Queue {
                 .spec
                 .artifacts
                 .iter()
-                .flat_map(|u| forseti::artifact::item_ids(j.spec.project.as_str(), &u.key))
+                .flat_map(|u| {
+                    forseti::artifact::item_ids(
+                        j.spec.project.as_str(),
+                        &u.kind,
+                        j.spec.role,
+                        &u.key,
+                    )
+                })
                 .collect();
             match st.attempts.current(id) {
                 Some((n, a)) if a.runner == runner && a.state.open() => {
@@ -883,8 +887,15 @@ impl Queue {
         st.disk.pins_for(runner, &needed, &running)
     }
 
-    /// RUNNER hears its pins.
-    fn send_pins(st: &mut Core, runner: &str) {
+    /// RUNNER hears its pins, once it said hello on its current link (before, it can't read them).
+    pub(super) fn send_pins(st: &mut Core, runner: &str) {
+        if st
+            .runners
+            .get(runner)
+            .is_none_or(|r| r.hello_link != r.session.id())
+        {
+            return;
+        }
         let pins = Self::disk_pins(st, runner);
         if let Some(r) = st.runners.get(runner) {
             r.session.send(Frame::Pins { pins });
@@ -1434,7 +1445,8 @@ impl Queue {
             .filter(|_| !commit)
             .map(|b| (b.size, now.saturating_sub(s.sent_at)));
         if let Some((bytes, secs)) = taken {
-            st.learned.observe_transfer(runner, bytes, secs as f64);
+            st.learned
+                .observe_transfer(runner, forseti::learn::Dir::ToRunner, bytes, secs as f64);
         }
         let s = st.syncs.entry(key.clone()).or_default();
         if s.rounds > SYNC_ROUNDS {

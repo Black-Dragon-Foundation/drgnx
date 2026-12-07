@@ -1,0 +1,12 @@
+# DeepSeek Harness, built from the foundation's fork at one commit (its drgnx outside plugin is on the branch named
+# here), with the pnpm its lockfile needs. The `agents-dsh-src` artifact fetches that commit and checks its tree;
+# `agents-dsh` builds it (docs/develop/agent-tools.md). Change the commit and the tree together.
+
+repo = "https://github.com/Black-Dragon-Foundation/deepseek-harness"
+branch = "drgnx/dsh-v0.2.2-rc.1"
+commit = "7a39481e50695c8b8df5a65cf5c04c4955ebce0e"
+tree = "c71ca419c2368a1d31fd86717884f8c15ce63df4"
+
+[pnpm]
+version = "11.28.5"
+integrity = "sha512-SEVj0wtMKtJ8tIqpT/KzAtvOvI/2vyiBbCWJiG4UbOf3bzVPO8GkOOb16XaMMCqgpvet2CMpA81M+BQmy8FNng=="

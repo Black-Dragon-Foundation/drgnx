@@ -1,0 +1,25 @@
+[package]
+name = "logi"
+description = "logi (*logi*, flame): the editor's transient GPU path, a wgpu device made only while an effect needs it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+saman.workspace = true
+stund.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+glitnir = { path = "../glitnir", version = "0.1.0" }
+tidindi = { path = "../../std/tidindi", version = "0.1.0" }  # the one notice that the GPU is off for the session
+
+[dev-dependencies]
+mot = { path = "../../std/mot", version = "0.1.0" }
+kvardi = { path = "../../std/kvardi", version = "0.1.0" }
+
+[lints]
+workspace = true

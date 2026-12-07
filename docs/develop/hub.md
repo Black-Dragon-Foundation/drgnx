@@ -989,12 +989,16 @@ the lock's parts that depend on the session's subscribed `before-tool` kinds and
 managed ask rules; `with_locks`: Codex's untrusted worktree and managed hook, Gemini's `--admin-policy`, Kimi Code's
 ask rules, DeepSeek Harness's `--patch` overlay; `with_gateway_env`), a refusal of a session that would run a
 subscribed kind unhooked (`lock::hooked`, `lock::unhooked_refusal`: an agent with no lock, a Gemini whose system policy
-shadows the admin policy or whose admin policy Gemini's loader would drop, `gemini_policy_problem`), a refusal of a worker or manager whose
+shadows the admin policy or whose admin policy Gemini's loader would drop, `gemini_policy_problem`), a refusal of a
+job's session on a Codex profile that is not a gateway one (`lock::job_login_refusal`: a job never runs on the user's
+ChatGPT sign-in), a refusal of a worker or manager whose
 lock is not enforced unless the preset is autonomous, a refusal of a chat in a project whose `chat.project-read`
 cell is never (the message names the row; it is not started without the project instead), `launch::spawn` (`spawn_plain` for a chat in its own scratch
 directory, `spawn_chat` for a chat in a project: the project read-only, its scratch directory the only writable path;
 test builds spawn the mock unsandboxed), the sandbox status pipe read (`gleipnir::read_status`), the ACP
-handshake, `lock::verify` (a lock that does not hold kills the session; Codex's, proven or not, holds only when the
+handshake (a gateway Codex session's `initialize` says `auth._meta.gateway`, and the hub then calls `authenticate` with
+codex-acp's `gateway` method: the session's gateway URL with `/v1`, its own token as `Authorization`, `providerName`
+`drgnx`; an agent that offers no `gateway` method is refused, naming its version), `lock::verify` (a lock that does not hold kills the session; Codex's, proven or not, holds only when the
 mode `session/new`'s answer reports, `hermod::Conn::reported_mode`, is `read-only`; an enforced Gemini's, when its
 `initialize` reports `_meta["_drgnx/panel"].adminPolicy`, only when the admin policy loaded with at least the rules
 the lock wrote, `lock::gemini_policy_confirmed`; Kimi Code's, only when the reported mode is not `plan`,
@@ -1010,9 +1014,17 @@ Gemini's admin policy, named by the first 16 hex digits of its content's SHA-256
 by file name, `Admin: <name>`, are drgnx's and no system policy's; `lock/dsh-overlay.yml`) is written there, and the agent reads that dir and never writes it on every target; one at a
 fixed path (`/etc/codex/requirements.toml`, `/etc/codex/config.toml`, Kimi Code's `config.toml` in its home) is
 written to the session's scratch and bound read-only at that path, which only the full tier can do: elsewhere the
-launch is refused (`Rule::Setup`). The user's own `/etc` is never touched. Kimi Code's and DeepSeek Harness's hub-owned homes (`<state>/agents/kimi-code`, `<state>/agents/dsh`) lie in the closed state
-folder: `sandbox::context` opens exactly those two inside it (`open_inside_closed`), never `<state>/agents` or a sibling, and
-the lock's files in a home are the read-only copies bound over empty files there. A gateway plan's `gateway_url_env` names the
+launch is refused (`Rule::Setup`). The user's own `/etc` is never touched. Kimi Code's, DeepSeek Harness's and a
+gateway Codex's hub-owned homes (`<state>/agents/kimi-code`, `<state>/agents/dsh`, `<state>/agents/codex`) lie in the
+closed state folder: `sandbox::context` opens exactly those three inside it (`open_inside_closed`), never
+`<state>/agents` or a sibling, and the lock's files in a home are the read-only copies bound over empty files there.
+**A hub-owned home's root is per session** (`las::home_root`, `HomeRoot::PerSession`): on the full tier the session's
+scratch `home` (0700) is bound read-write over the home first, then each shared entry of `las::login_entries` is bound
+at its own path inside it (read-write; the lock's read-only files read-only; an `Own` entry from the session's
+`login/NAME`). What a CLI writes at its root (a `projects.json`, a lock file, a cache) goes with the session, and the
+next session never sees it. DeepSeek Harness's `profiles` is not shared (it writes `profiles/acp/cordis.yml` at each
+start); a gateway Codex shares nothing (its `log` and `sessions` may hold the session's gateway token). The reduced tier
+and macOS cannot bind: such a launch is refused, "this CLI needs the full sandbox tier". A gateway plan's `gateway_url_env` names the
 variables that get the relay's URL beside `ANTHROPIC_BASE_URL` (Kimi Code's, DeepSeek Harness's).
 
 **The `before_tool` tool** (`einherjar/src/before_tool_tool.rs`): a Codex session whose hooks subscribe to a kind other than
@@ -4188,9 +4200,13 @@ has none. The last good table is the settings' (`settings-last-good` and `settin
 
 `bifrost` admits and forwards ([runtime.md](runtime.md#bifrost-the-gateway) has its rules): an agent's request on
 127.0.0.1 (`Host` must be `127.0.0.1:PORT` or `localhost:PORT`) or on its session's socket shows its token as
-`Authorization: Bearer` or `x-api-key`; only Anthropic Messages paths are forwarded (`/v1/messages`,
-`/v1/messages/count_tokens`, `/v1/models[/ID]`), to the steps of its chain in turn, the provider's key added and the
-agent's token never passed on. `status.gateway` counts requests, errors, fallbacks and the bytes each way.
+`Authorization: Bearer` or `x-api-key`; only Anthropic Messages paths (`/v1/messages`, `/v1/messages/count_tokens`,
+`/v1/models[/ID]`) and OpenAI's Responses path (`POST /v1/responses`, Codex's wire; another method is 405, and no
+stateful sub-path is forwarded) are forwarded, to the steps of its chain in turn, the provider's key added and the
+agent's token never passed on. A Responses request goes only to the steps whose provider speaks it (the provider
+table's `responses`, `true` for the OpenRouter preset); a chain with none answers 400, "no provider of this agent's
+chain speaks the Responses API". Its usage is read from the `response.completed` event (or the JSON body's `usage`);
+its `input_tokens_details.cached_tokens` count as cache reads, once. `status.gateway` counts requests, errors, fallbacks and the bytes each way.
 
 Spend: each request's usage (the answer's `cost` when given, else the provider's `price`, USD per million tokens) is a
 `spend` row in `work.db` (`norn::write::spend`), recorded before its `request` event. The budget is checked before
@@ -4902,12 +4918,8 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   (an entry, why a job was placed, an acceptance) was followed by nothing outward: the restart story holds. One fsync a
   start, where every commit at FULL made three (29 ms a start against 5). Test:
   `only_a_placing_commits_durably_and_before_its_effect` [D].
-- **Artifacts** (`job_artifact`): each project, key and role's row names its build job, its pins and last use. Where an
-  artifact is comes from the runners' presence (`job_presence`, keyed by machine, project, key and role: each runner's
-  `inventory` at hello, then its `committed` frames and evictions) and its builder's phase: present where a runner holds
-  it, building while its builder lives, else absent. One project's artifact never serves another project's job, whatever
-  its key. A job runs only where every artifact it uses is (`Store::hosts_of`, the intersection;
-  the queue's placement reads the same rule).
+- **Artifacts** are not the job store's: they are `runners::artifact` ("Runners: artifact placement", below). A build
+  job is a job of kind `build`, pinned to the machine its copy is made on.
 - **Checks** read the store too: a job of a stage's identity in flight is a live job of the store's with that pack
   identity and role (the oldest is joined), and a stage's row (verdict, machine, start, end, tests) is built from its
   job's end and phase history when its check is told (`St::stage_end`); the checks keep only their records and the
@@ -5102,7 +5114,7 @@ user's servers (`no_timebox`) bypass the queue and count in the memory the probe
 admit by count (4; `DRGNX_TEST_JOB_SLOTS=N`), so no row depends on the machine it runs on.
 
 **`runtime.db`**: the jobs are the job store's (below, "Runners: the job store": `job`, `job_input`, `attempt`,
-`job_artifact`, `job_event`, migrations 20 and 21, which dropped the old `rq_job`, `rq_attempt`, `rq_offer`,
+`job_event`, migrations 20 and 21; the artifacts are `artifact` and `artifact_copy`, step 11, which dropped the old `rq_job`, `rq_attempt`, `rq_offer`,
 `rq_admission`, `rq_detached` and `rq_input`); the queue keeps `rq_history` and `rq_rows` (§7.4's columns, migration
 9), written in order on a task of its own (`Queue::flush` waits for what is queued). The queue holds no job of its own:
 every look reads the store. A restart is the store's restart story (`Queue::restart`): the attempt protocol gets the
@@ -5536,6 +5548,34 @@ half is docs/develop/sleipnir.md, "Resource telemetry"). The hub holds no sample
 
 Tests: `runners::telemetry::` and `runner_cli::` [D]; `runstav` `telemetry_tests` [D]; conformance
 `runners/telemetry-is-user-only` [B]; `tests/fleet_sync.rs` `telemetry_rows::` [C] (a synced job, so it holds a slot).
+
+## Runners: artifact placement
+
+`runners/artifact/` and `runners/queue/inputs.rs` (artifact placement spec). An artifact is one row of `artifact`
+(project, key, variant, kind, use, digest, bytes, cost, trust, pins, last use) and one row per machine of
+`artifact_copy` (the copy's state as JSON), both in `runtime.db` (step 11 made them from `job_artifact` and
+`job_presence`, which it dropped). `artifact::store` is their one writer: `apply` runs the copy's `transition` and
+writes the rows in one transaction; nothing else writes them (the scanner's store `runner-artifacts`).
+
+- **Variants** (`forseti::artifact::Variant`, the user's R-C): a `fetch` is `any`, shared by key; an `image` or a
+  `command` keeps its role. A gate uses only a gate's build; an author either, the gate's first
+  (`forseti::artifact::serving`).
+- **A copy's state** (`artifact::CopyState`): `wanted`, `building`, `copying`, `present {since, verified, digest}`,
+  `evicting`, `stopping`, `gone {why}`. The events are the runner's frames, the build job's end, the relay's end and the
+  queue's wants; a restart keeps a `present` copy and asks a build's job store for the rest (`on_restart`). The property
+  test `random_events_with_restarts_keep_the_invariants` holds the spec's invariants.
+- **Consumer first** (spec §5.3): placement picks a machine for the consumer by its own cost plus the cost to make its
+  inputs present there (`forseti::place::inputs::make_all`: present costs nothing; else the cheaper of a copy from a
+  runner that holds it, over the learned link rates of both hops, and a build there). The consumer is held there
+  (`Held::Inputs`) and the queue starts the ways: a build job pinned to that machine
+  (`queue::artifact_build_id`), or a copy job the hub relays (`artifact::copy::Relay`: `import-begin`, `export`, 1 MiB
+  chunks, `imported`). Two consumers share one way. A consumer is let go when its inputs are present; one whose input no
+  machine may make waits with the reason (`InputUnreachable`, its command when the user must act) or ends.
+- **Sources.** A runner is a source and hears pins only after its `hello-ok` on its current link
+  (`Remote::hello_link`); a frame of an older link changes nothing. A source whose copy gave another digest is never a
+  source of that artifact again while the hub runs (`Core::suspects`).
+- **The guard tells first** (spec §7.2): a runner sends `evicting` before it removes artifacts; the copies go
+  `evicting`, and a consumer that needs one is held for another way.
 
 ## Runners: the disk
 
@@ -6297,26 +6337,21 @@ planning stopped: say it again", and a proposal it made stays a job with its car
 
 Events: `say-proposal {id, job, started}`, `say-message {id, text}` (agent-written), `say-failed {id, why}`.
 
-## The artifact index (`runners::artifacts`) and the job pack (`runners::jobpack`)
+## The artifacts (`runners::artifact`) and the job pack (`runners::jobpack`)
 
-The artifacts are the job store's (`job_artifact`: one row per `(project, key, role)` with the kind (`image` or
-`command`), use, size, the job that builds it, pins and last use). The key is a pure content hash (also CI's image tag),
-so the project is part of the identity, as on the runner (`<project>@<role>@<kind>@<key>`): a consumer finds, waits for
-or builds only its own project's artifact. Where one is comes from the runners' presence and its builder's phase
-(`Store::artifact`): present where a runner holds it, building while its builder lives, else absent. `artifacts::want` runs under the queue's lock, so the lookup and the claim are one step: a consumer submitted
-with an artifact use gets `Present` (affinity: the runner that holds it lacks no bytes; its last use is now),
-`Building` (it needs that job: its builder lives, or was claimed and is entering the store) or `Create` (the row is
-claimed for the build job, which the queue makes from the use's `build` spec, and the consumer needs it). Two submits of
-one key make one job.
+The artifacts are `runners::artifact`'s ("Runners: artifact placement"): one `artifact` row per `(project, key,
+variant)` and one `artifact_copy` row per machine. The key is a pure content hash (also CI's image tag), so the project
+is part of the identity, as on the runner (`<project>@<variant>@<kind>@<key>`): a consumer uses only its own project's
+artifact. A consumer's entry makes the rows of the artifacts it uses (`Queue::ensure_rows`) and nothing else: the
+builds and copies start when placement holds the consumer on a machine.
 
-- **Roles**: a gate consumer takes only a gate's build; an author consumer either, the gate's first (`job::serving`). An
-  artifact job takes its consumer's role and its consumer's project, always (the runner files the artifact under the
-  build's project).
-- **A build that fails or is cancelled** is absent at once and fails its consumers through `needs` as
-  `infra: artifact KIND KEY12 failed (job J)`. A build the hub lost at a restart ends with it (the store's restart
-  story), and a claim whose job never reached the store is claimed again by the next consumer. An artifact job's id is
-  fixed per `(project, key, role)` (`art<key12><role><project>`): entering it again clears its old end, so the
-  rebuild's end is the one that counts.
+- **Variants**: a gate consumer takes only a gate's build; an author consumer either, the gate's first
+  (`forseti::artifact::serving`); a `fetch` is `any`. A build job takes its consumer's role and project, always (the
+  runner files the artifact under the build's project and variant).
+- **A build that fails** makes its copy `gone` (build failed) and the consumers held for it are let go to end so; a
+  build the hub lost at a restart ends with it (the store's restart story). A build job's id is fixed per `(project,
+  key, variant, machine)` (`art<key12><variant><machine><project>`, `queue::artifact_build_id`): entering it again clears
+  its old end, so the rebuild's end is the one that counts.
 - **Where a container job runs** is placement's decision alone (`Queue::no_podman_here`): a job whose
   `derived.container` is set (exec sets it from the request's container) never takes this machine without podman
   (`set_local_podman`, from exec's hooks at open); it goes to a runner (a proven one ran its canary in podman), or, when

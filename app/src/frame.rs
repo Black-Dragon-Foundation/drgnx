@@ -373,7 +373,8 @@ impl App {
         let (mut zoomed, mut font_changed) = (false, false);
         for c in self.changes.try_iter() {
             zoomed |= c.key == SETTING;
-            font_changed |= c.key.starts_with(fonts::PREFIX);
+            font_changed |=
+                c.key.starts_with(fonts::PREFIX) || c.key.starts_with(fonts::TEXT_PREFIX);
         }
         let mut out = Changed::Nothing;
         if zoomed {

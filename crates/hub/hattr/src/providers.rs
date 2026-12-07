@@ -23,6 +23,9 @@ pub struct ProviderEntry {
     pub price: Option<(f64, f64)>,
     #[serde(default)]
     pub messages: bool,
+    /// It speaks OpenAI's Responses API (`:responses`), for a Codex agent's chain.
+    #[serde(default)]
+    pub responses: bool,
     /// `x-api-key`: the key goes in that header (else `Authorization: Bearer`).
     pub auth: Option<String>,
     /// Document text may be sent to it (a `vectors`, `tei` or `ollama` server on another machine).
@@ -99,7 +102,7 @@ fn wire(p: &ProviderEntry) -> Option<Value> {
             caps.push(c);
         }
     }
-    let mut v = json!({"id": p.id, "kind": kind, "base": url, "auth": auth, "messages": p.messages, "caps": caps});
+    let mut v = json!({"id": p.id, "kind": kind, "base": url, "auth": auth, "messages": p.messages, "responses": p.responses, "caps": caps});
     if let Some((input, output)) = p.price {
         v["price"] = json!({"input": input, "output": output});
     }

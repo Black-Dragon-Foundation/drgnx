@@ -8,8 +8,8 @@ pub mod csd;
 pub mod dnd_map;
 pub mod event;
 pub mod ime;
+pub mod layer;
 pub mod mac_child;
-pub mod mac_chrome;
 pub mod mac_input;
 #[cfg(all(feature = "macos", target_os = "macos"))]
 pub mod macos;
