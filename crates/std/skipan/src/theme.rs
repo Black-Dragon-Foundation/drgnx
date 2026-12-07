@@ -11,6 +11,9 @@ use crate::{Changed, Kind, Settings};
 /// The setting that names the theme.
 pub const THEME_KEY: &str = "ui.theme";
 
+/// The theme when the setting names none that exists.
+const DEFAULT: &str = "dark";
+
 /// The themes, the current one, and a watch on the settings. [`ThemeSwitch::poll`] applies a change and counts a damage
 /// event for it: the UI redraws every window when it grows.
 pub struct ThemeSwitch {
@@ -22,12 +25,25 @@ pub struct ThemeSwitch {
 }
 
 impl ThemeSwitch {
-    /// Define `ui.theme` (default `dark`) on SETTINGS and follow it. THEMES must include the default and the chosen one.
+    /// Follow `ui.theme` on SETTINGS (defined here, default `dark`, unless the settings define it already, as the
+    /// editor's shipped table does). THEMES must include the default. A chosen theme that is not there starts the
+    /// default one: a wrong name never stops the start; the next change of the setting reports it.
     pub fn new(settings: Arc<Settings>, themes: Vec<Theme>) -> villa::Result<ThemeSwitch> {
-        settings.define(THEME_KEY, Kind::Str, serde_json::json!("dark"))?;
+        if !settings.is_defined(THEME_KEY) {
+            settings.define(THEME_KEY, Kind::Str, serde_json::json!(DEFAULT))?;
+        }
         let changes = settings.watch();
         let themes: Vec<Arc<Theme>> = themes.into_iter().map(Arc::new).collect();
-        let current = Self::chosen(&settings, &themes)?;
+        let current = match Self::chosen(&settings, &themes) {
+            Ok(t) => t,
+            Err(_) => themes
+                .iter()
+                .find(|t| t.name() == DEFAULT)
+                .cloned()
+                .ok_or_else(|| {
+                    villa::Error::not_found(format!("There is no theme called `{DEFAULT}`."))
+                })?,
+        };
         Ok(ThemeSwitch {
             themes,
             current,

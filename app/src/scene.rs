@@ -1,15 +1,18 @@
 //! `drgnx scene NAME --out DIR [--scale 1|2] [--theme dark|light|hc]`: a named look scene drawn off screen at 1440 by
 //! 900 logical px, written as `NAME.png` and `NAME-facts.json` (the geometry the rows assert).
 //!
-//! Only the window's frames are drawn here: the title row, tabs, breadcrumb and status bar are documents, which the UI
-//! plan's Task 15 adds with their scenes. So the scenes are the three window scenes, one per theme.
+//! A scene is the live window's picture: the same function draws it ([`crate::draw::window_scene`]) and the same compose
+//! puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a statement about the live window. Only the
+//! window's frames and the project's name are drawn: the title row, tabs, breadcrumb and status bar are documents, which
+//! the UI plan's Task 15 adds with their scenes. So the scenes are the three window scenes, one per theme.
 
+use crate::draw::window_scene;
+use crate::frame::UNTITLED;
 use crate::frames::{CARD_AGENT, CARD_EDITOR, CARD_EXPLORER, cards};
-use glitnir::atlas::Atlases;
-use glitnir::frames::{build, gap_px};
-use glitnir::geom::Rect;
-use glitnir::prim::{Target, compose};
-use kvardi::{Lp, Px, Scale};
+use glitnir::atlas::with_shared;
+use glitnir::backing::Backing;
+use glitnir::frames::gap_px;
+use kvardi::{Lp, Scale};
 use mot::{Theme, Token};
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -118,17 +121,13 @@ pub fn render(name: &str, scale: u32, theme: Option<&str>) -> villa::Result<Rend
     };
     let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
     let cards = cards(size, &theme, &s);
-    let prims = build(&cards, Some(CARD_EDITOR), &theme, &s);
-    let full = Rect::new(Px(0), Px(0), Px(size.0), Px(size.1));
-    let mut px = vec![theme.colour(Token::Gap).to_argb(); (size.0 * size.1) as usize];
-    let mut t = Target {
-        px: &mut px,
-        w: size.0,
-        h: size.1,
-        stride: size.0 as usize,
-        origin: (0, 0),
-    };
-    compose(&prims, &mut Atlases::default(), full, &mut t);
+    // the live window's scene and compose: the editor with no project and the shipped fonts
+    let fonts = stafr::Fonts::open(&stafr::FontSettings::default())?;
+    let mut lines = stafr::LineCache::new(16);
+    let scene = with_shared(|a| window_scene(size, UNTITLED, &theme, &s, &fonts, &mut lines, a))?;
+    let mut backing = Backing::new(size.0, size.1);
+    backing.compose(Some(&scene), theme.colour(Token::Gap).to_argb());
+    let px = backing.pixels().to_vec();
     let card_name = |id: u64| match id {
         CARD_EXPLORER => "explorer",
         CARD_EDITOR => "editor",

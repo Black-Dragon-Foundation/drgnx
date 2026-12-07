@@ -103,6 +103,11 @@ impl Settings {
         &self.inner
     }
 
+    /// The same settings, shared, for a reader that follows them (the theme switch).
+    pub fn shared(&self) -> Arc<skipan::Settings> {
+        Arc::clone(&self.inner)
+    }
+
     /// KEY to VALUE, as the user asked. With the hub ready it goes to the hub (and shows when the bus announces it);
     /// else it applies at once in memory, with one notice that it is not saved. A value the setting refuses is an error.
     pub fn change(&self, key: &str, value: Value) -> villa::Result<Applied> {
