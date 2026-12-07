@@ -66,7 +66,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--perf" => perf = Some(PathBuf::from(value("--perf")?)),
             "--require-all" => require_all = true,
             "--shard" => shard = Some(parse_shard(&value("--shard")?)?),
-            other => return Err(format!("unknown argument {other}")),
+            other => match other.strip_prefix("--only=") {
+                Some(glob) => only.push(glob.to_owned()),
+                None => return Err(format!("unknown argument {other}")),
+            },
         }
     }
     // hubs run with their root as the working directory: paths must not be relative to this one
