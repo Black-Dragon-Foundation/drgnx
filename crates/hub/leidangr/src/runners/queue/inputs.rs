@@ -454,7 +454,10 @@ impl Queue {
             class,
             None,
         )];
-        let mut fx = st.apply(&q.id, jb::Event::InputsReady, now);
+        let mut fx = vec![];
+        if matches!(q.phase, Phase::Held(Held::Inputs { .. })) {
+            fx = st.apply(&q.id, jb::Event::InputsReady, now);
+        }
         fx.extend(st.apply(&q.id, jb::Event::Waits(Why::Machines(each)), now));
         self.carry(st, fx, None, now, out);
     }
@@ -771,7 +774,7 @@ impl Queue {
                     variant,
                     machine: runner.into(),
                 };
-                Self::ensure_listed(st, &k, &kind, bytes, now);
+                Self::ensure_listed(st, &k, &kind, None, bytes, now);
                 let built = art_mod::Built {
                     digest,
                     bytes,
@@ -833,9 +836,18 @@ impl Queue {
         }
     }
 
-    /// Copy K's artifact has its row, from a runner's word when the hub never knew it (KIND, BYTES).
-    fn ensure_listed(st: &mut Core, k: &CopyId, kind: &str, bytes: u64, now: u64) {
-        if astore::row(&st.store, &k.project, &k.key, k.variant).is_some() {
+    /// Copy K's artifact has its row, from a runner's word (KIND, BYTES) when the hub never knew it; a row with no digest
+    /// takes DIGEST, when given, as its anchor (a commit's anchor comes with its transition).
+    fn ensure_listed(
+        st: &mut Core,
+        k: &CopyId,
+        kind: &str,
+        digest: Option<&str>,
+        bytes: u64,
+        now: u64,
+    ) {
+        let had = astore::row(&st.store, &k.project, &k.key, k.variant);
+        if had.is_some_and(|r| r.digest.is_some() || digest.is_none()) {
             return;
         }
         let row = astore::ArtifactRow {
@@ -844,7 +856,7 @@ impl Queue {
             variant: k.variant,
             kind: kind.into(),
             use_: String::new(),
-            digest: None,
+            digest: digest.map(str::to_string),
             bytes,
             cost_s: 0.0,
             trust: forseti::JobTrust::Private,
@@ -867,7 +879,7 @@ impl Queue {
                 variant: h.variant,
                 machine: runner.into(),
             };
-            Self::ensure_listed(st, &k, &h.kind, h.bytes, now);
+            Self::ensure_listed(st, &k, &h.kind, Some(&h.digest), h.bytes, now);
             seen.insert(k.clone());
             self.copy_apply(st, &k, CEvent::Held { digest: h.digest }, now);
         }

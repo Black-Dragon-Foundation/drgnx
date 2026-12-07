@@ -1209,10 +1209,14 @@ fn a_fetch_build_job_gets_its_own_hosts_not_its_consumers() {
         let (q, _rx) = test_queue(dir.path(), None, true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
-        let (mut s, art) = image_consumer("use", 'i');
+        let (mut s, _) = image_consumer("use", 'i');
         s.place.net_hosts = vec!["consumer.example:443".into()];
         s.spec.artifacts[0].build.as_mut().unwrap().derived.hosts = vec!["crates.io:443".into()];
         q.submit_on_owner(s, 100);
+        // the build is made when placement holds its consumer on r1
+        ready(&q, "r1", 8000, &[], &[], 100);
+        q.tick(100);
+        let art = image_build_on('i', "r1");
         let got = q.core(move |st| {
             let mut got = vec![];
             st.store

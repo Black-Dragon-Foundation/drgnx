@@ -318,7 +318,6 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         (Phase::Held(Held::Inputs { .. }), Event::InputsReady) => {
             Ok((ready(job, Why::New(None), ctx), vec![]))
         }
-        (Phase::Ready { .. }, Event::InputsReady) => same(),
 
         (
             Phase::Ready {

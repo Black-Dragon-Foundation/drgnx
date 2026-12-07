@@ -374,12 +374,14 @@ impl Fleet {
             }
             Op::Any(m, e) => {
                 let m = self.name(m);
-                let e = any_event(e, self.rows[&m].job());
+                let mut e = any_event(e, self.rows[&m].job());
                 // a want or a commit made here is a fact the model keeps
                 if let Event::Committed { built } = &e {
                     self.made.insert(built.digest.clone());
                 }
-                if let Event::BuildStarted { job } | Event::CopyStarted { job, .. } = &e {
+                // a job a copy starts is that machine's own (a build job's id names its machine)
+                if let Event::BuildStarted { job } | Event::CopyStarted { job, .. } = &mut e {
+                    job.push_str(&m);
                     self.jobs.insert(job.clone(), m.clone());
                 }
                 self.apply(&m, e)
@@ -391,7 +393,8 @@ impl Fleet {
     fn drain(&mut self) -> Result<(), TestCaseError> {
         let names: Vec<String> = self.rows.keys().cloned().collect();
         for m in &names {
-            for c in CONSUMERS {
+            // the named consumers and `any_event`'s own
+            for c in CONSUMERS.iter().copied().chain(["c9"]) {
                 self.apply(m, Event::Unwant { consumer: c.into() })?;
             }
         }

@@ -112,7 +112,8 @@ fn trust_word(t: JobTrust) -> villa::Result<String> {
     }
 }
 
-/// Artifact ROW kept when it has no row yet; one it has keeps its digest and its pins, and takes the stricter trust.
+/// Artifact ROW kept when it has no row yet; one it has keeps its digest (ROW's fills one it has not) and its pins,
+/// and takes the stricter trust.
 pub fn ensure(s: &mut Store, row: &ArtifactRow) -> villa::Result<()> {
     let trust = match self::row(s, &row.project, &row.key, row.variant) {
         Some(had) if strictness(had.trust) >= strictness(row.trust) => had.trust,
@@ -121,7 +122,8 @@ pub fn ensure(s: &mut Store, row: &ArtifactRow) -> villa::Result<()> {
     s.c.execute(
         "insert into artifact(project, key, variant, kind, use, digest, bytes, cost_s, trust, pins, last_used) \
          values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
-         on conflict(project, key, variant) do update set trust = excluded.trust",
+         on conflict(project, key, variant) do update set trust = excluded.trust, \
+         digest = coalesce(artifact.digest, excluded.digest)",
         (
             &row.project,
             &row.key,

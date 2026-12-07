@@ -1037,7 +1037,7 @@ mod tests {
     }
 
     /// [D] tmpfs root (runner disk spec §6.1): a version 1 register is read forward: every entry `Kept` in budget, one
-    /// use as of its last use, no cost; the next write is version 2.
+    /// use as of its last use, no cost; the open writes it at once at the current version.
     #[test]
     fn a_version_1_register_migrates_forward() {
         let t = tempfile::tempdir().unwrap();
@@ -1066,7 +1066,7 @@ mod tests {
         r.touch("jobs/a.1", 200).unwrap();
         let text = eitri::read_string(&t.path().join(FILE), eitri::SMALL_FILE).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["version"], 2);
+        assert_eq!(v["version"], VERSION);
         assert_eq!(v["round"], 3);
     }
 
@@ -1087,7 +1087,12 @@ mod tests {
                 .unwrap_or(lines.len());
             start..end
         };
-        let allowed = [body("fn apply("), body("fn load(")];
+        // `step_variants` is `load`'s version step: only `load` calls it
+        let allowed = [
+            body("fn apply("),
+            body("fn load("),
+            body("fn step_variants("),
+        ];
         let writes = [
             "entries.insert(",
             "entries.remove(",
