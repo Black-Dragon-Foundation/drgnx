@@ -158,12 +158,12 @@ fn a_detached_runner_job_lists_as_runner_unreachable() {
         );
         // case B: nothing within the grace
         q.tick(110 + 601);
-        let end = stored(&q, &fetch_id())
-            .await
+        let j = stored(&q, &fetch_id()).await;
+        let end = j
             .phase
             .ended()
             .cloned()
-            .expect("ended");
+            .unwrap_or_else(|| panic!("it ended after the grace: {:?}", j.phase));
         assert_eq!(
             end_reason(&end),
             EndReason::RunnerLost {
