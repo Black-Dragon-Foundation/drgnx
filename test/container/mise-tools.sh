@@ -24,7 +24,7 @@ mise install --locked
 
 rust=$(mise current rust)
 "$CARGO_HOME/bin/rustup" default "$rust"
-for t in cargo rustc rustfmt cargo-fmt cargo-clippy clippy-driver rustup; do
+for t in cargo rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver rustup; do
   ln -sf "$CARGO_HOME/bin/$t" "/usr/local/bin/$t"
 done
 sccache=$(mise current aqua:mozilla/sccache)

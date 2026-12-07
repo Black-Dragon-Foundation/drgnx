@@ -576,7 +576,8 @@ and `zig`, each at an exact version in `test/container/mise.toml`. Fedora gives 
    against the release's published `SHASUMS256.txt`. mise is the one tool that mise cannot install.
 3. `mise-tools.sh`: `mise install --locked` from `mise.toml` and `mise.lock` (it refuses a tool with no locked version
    and a download with no checksum), `rustup default` for the pinned version (mise selects a toolchain only inside its
-   own environment, and a job has no mise), links of every tool into `/usr/local/bin` (the rustup proxies, `sccache`,
+   own environment, and a job has no mise), links of every tool into `/usr/local/bin` (the rustup proxies, `rustdoc` among them: `cargo test --doc` runs it
+   by name, and the `minimal` profile has it in the `rustc` component, not on a job's `PATH`; `sccache`,
    `cargo-deny`, `cargo-nextest`, `zig`), removal of mise's downloads and caches, and a check that each tool reports the
    locked version. `RUSTUP_HOME=/usr/local/rustup` is an `ENV` of the image.
 
