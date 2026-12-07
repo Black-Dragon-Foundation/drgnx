@@ -206,6 +206,17 @@ impl Client {
 
     /// METHOD with PARAMS: the result, or the error as "code: message".
     pub fn call(&mut self, method: &str, params: Value, within: Duration) -> villa::Result<Value> {
+        self.call_keeping(method, params, within, &mut |_, _| {})
+    }
+
+    /// [`Client::call`], where each event that comes before the answer goes to KEEP (name and data) in the order it came.
+    pub fn call_keeping(
+        &mut self,
+        method: &str,
+        params: Value,
+        within: Duration,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<Value> {
         let deadline = crate::clock::real_now() + within;
         let id = self.next;
         self.next += 1;
@@ -219,6 +230,9 @@ impl Client {
             let v: Value =
                 serde_json::from_str(&text).map_err(|e| villa::Error::invalid(e.to_string()))?;
             if v["id"] != id {
+                if let Some(name) = v["event"].as_str() {
+                    keep(name.to_string(), v["data"].clone());
+                }
                 continue;
             }
             if let Some(e) = v.get("error") {

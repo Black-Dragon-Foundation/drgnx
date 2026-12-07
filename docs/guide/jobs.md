@@ -181,6 +181,13 @@ green asks for this machine's, and a record a runner of another architecture wro
 The pass records are not shared with the shell's result store (`~/drgnx-builder/results`): its keys differ, so the first
 check after the flip runs cold.
 
+## Following a log
+
+`ratatoskr jobs log JOB -f` prints a job's log as the hub pushes it: nothing is polled, each byte is printed once, and
+the command ends with the job (exit 0). If the hub no longer holds the start of the log, the first line is
+`── earlier lines removed ──`. A job that runs on this machine without a key shows its log when it ends; a job that runs
+on a runner, or with keys, shows it as it is written.
+
 ## Other commands
 
 ```

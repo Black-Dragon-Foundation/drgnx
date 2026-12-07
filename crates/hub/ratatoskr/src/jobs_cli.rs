@@ -1454,38 +1454,12 @@ fn log_flow(client: &mut Client, id: &str, follow: bool, tail: &Value) -> i32 {
         print(tail);
         return 0;
     }
-    let mut from = 0u64;
-    if let Err(e) = follow_jobs(client) {
-        return fail("the hub", e);
-    }
-    loop {
-        let v = match call(
-            client,
-            "exec/log",
-            json!({"id": id, "from": from, "n": 1000}),
-        ) {
-            Ok(v) => v,
-            Err(e) => return fail("the hub", e),
-        };
-        let n = v
-            .get("lines")
-            .and_then(Value::as_array)
-            .map_or(0, |l| l.len() as u64);
-        print(&v);
-        from += n;
-        let ended = call(client, "exec/get", json!({"id": id}))
-            .ok()
-            .and_then(|r| r.get("status").and_then(Value::as_str).map(String::from))
-            .is_some_and(|s| !matches!(s.as_str(), "queued" | "running"));
-        if n == 0 {
-            if ended {
-                return 0;
-            }
-            // a job's log grows without a commit to the store: the bus wakes it on the job's moves, POLL bounds the rest
-            if let Err(e) = wait_change(client) {
-                return fail("the hub", e);
-            }
-        }
+    // the hub pushes the log (`exec/log/subscribe`): no polling, each byte printed once
+    match crate::jobs_log::follow(&mut crate::jobs_log::Wire::new(client), id, &mut |s| {
+        annall::out_text(s)
+    }) {
+        Ok(code) => code,
+        Err(e) => fail("the hub", e),
     }
 }
 
