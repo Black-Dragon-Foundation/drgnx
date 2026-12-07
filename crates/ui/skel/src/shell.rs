@@ -139,6 +139,18 @@ mod native {
         fn scale120(&self) -> u32 {
             self.shell.window_scale(self.at).unwrap_or(120)
         }
+
+        /// The connection was made again (the windows were, before `RECONNECTED`): each window's layers get new
+        /// objects under its new surface, and show at its next commit.
+        fn layers_again(&mut self) {
+            for (id, w) in &mut self.wins {
+                if let Some(l) = w.layers.as_mut()
+                    && let Some(kit) = self.shell.layer_kit(*id)
+                {
+                    l.remake(kit, self.shell.window_scale(*id).unwrap_or(120));
+                }
+            }
+        }
     }
 
     impl Shell for Native {
@@ -150,7 +162,13 @@ mod native {
 
         fn next_event(&mut self) -> Option<Record> {
             // an error means the connection is gone, and its `Disconnected` record was the last one handed out
-            self.shell.next_event().unwrap_or(None)
+            let r = self.shell.next_event().unwrap_or(None);
+            if let Some(rec) = &r
+                && matches!(rec.event, crate::event::ShellEvent::Reconnected)
+            {
+                self.layers_again();
+            }
+            r
         }
 
         fn wake_fd(&self) -> RawFd {

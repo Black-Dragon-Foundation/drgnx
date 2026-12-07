@@ -162,6 +162,9 @@ struct Layer {
     sent_crop: Option<(Option<Rect>, (i32, i32))>,
     /// `set_position` calls: the layer that moved least merges first.
     moves: u64,
+    /// Its position (device px) and opacity as asked last: a reconnect sends them again.
+    pos: Option<(i32, i32)>,
+    opacity: Option<f32>,
     /// Its commits so far.
     commits: u64,
 }
@@ -173,6 +176,11 @@ pub struct Layers {
     layers: BTreeMap<LayerId, Layer>,
     /// Layers with pending surface state since the last commit.
     dirty: BTreeSet<LayerId>,
+}
+
+/// OPACITY (0..1) as `wp_alpha_modifier_surface_v1`'s multiplier.
+fn multiplier(opacity: f32) -> u32 {
+    (f64::from(opacity.clamp(0.0, 1.0)) * f64::from(u32::MAX)).round() as u32
 }
 
 /// D device px as logical px at SCALE120.
@@ -262,6 +270,8 @@ impl Layers {
                 crop: None,
                 sent_crop: None,
                 moves: 0,
+                pos: None,
+                opacity: None,
                 commits: 0,
             },
         );
@@ -432,6 +442,7 @@ impl Layers {
     pub fn set_position(&mut self, l: LayerId, x: i32, y: i32, scale120: u32) -> villa::Result<()> {
         let layer = self.get(l)?;
         layer.moves += 1;
+        layer.pos = Some((x, y));
         let parent = layer.parent;
         if let Some(os) = &layer.os {
             os.sub
@@ -483,16 +494,84 @@ impl Layers {
             return false;
         };
         let mqh = self.kit.mqh.clone();
-        let Ok(os) = self.os(l) else {
+        let Ok(layer) = self.get(l) else {
+            return false;
+        };
+        layer.opacity = Some(opacity);
+        let Some(os) = &mut layer.os else {
             return false;
         };
         let alpha = os
             .alpha
             .get_or_insert_with(|| manager.get_surface(&os.surface, &mqh, ()));
-        let m = (f64::from(opacity.clamp(0.0, 1.0)) * f64::from(u32::MAX)).round() as u32;
-        alpha.set_multiplier(m);
+        alpha.set_multiplier(multiplier(opacity));
         self.dirty.insert(l);
         true
+    }
+
+    /// The connection was made again, and KIT is the new one's. Every OS layer gets new objects under its parent's new
+    /// surface (in id order: a parent's id is lower than its children's), its buffers new `wl_buffer`s from their own
+    /// memfds (the new compositor holds none), and its position, opacity, crop and shown buffer again; each owes a
+    /// commit, which goes with the window's next one. A layer whose objects cannot be made now is drawn into its
+    /// parent from then on.
+    pub fn remake(&mut self, kit: Kit, scale120: u32) {
+        self.kit = kit;
+        let ids: Vec<LayerId> = self.layers.keys().copied().collect();
+        for id in ids {
+            let Some(parent) = self
+                .layers
+                .get(&id)
+                .filter(|l| l.os.is_some())
+                .map(|l| l.parent)
+            else {
+                continue;
+            };
+            let made = self
+                .surface_of(parent)
+                .cloned()
+                .and_then(|s| self.make_os(&s).ok());
+            let (k, alpha) = (&self.kit, self.kit.alpha.clone());
+            let Some(layer) = self.layers.get_mut(&id) else {
+                continue;
+            };
+            let old = layer.os.take();
+            layer.attach = None;
+            layer.sent_crop = None;
+            layer.unmap = false;
+            let Some(mut os) = made else {
+                // drawn into its parent: the parent owes the commit that shows it
+                layer.shown = None;
+                self.dirty.insert(parent);
+                continue;
+            };
+            // the old objects belonged to the old connection: dropping them sends nothing it would read
+            if let Some(mut old) = old {
+                os.bufs = std::mem::take(&mut old.bufs);
+            }
+            for b in &mut os.bufs {
+                b.free.store(true, Ordering::Release);
+                b.shown_at = 0;
+                b.shm.remake(&k.shm, &k.mqh, &k.rqh, Free(b.free.clone()));
+            }
+            if let Some((x, y)) = layer.pos {
+                os.sub
+                    .set_position(logical(x, scale120), logical(y, scale120));
+            }
+            if let (Some(o), Some(manager)) = (layer.opacity, alpha) {
+                let a = manager.get_surface(&os.surface, &k.mqh, ());
+                a.set_multiplier(multiplier(o));
+                os.alpha = Some(a);
+            }
+            if !layer.hidden
+                && let Some(at) = layer.shown
+                && let Some(b) = os.bufs.get(at)
+            {
+                let whole = Rect::new(Px(0), Px(0), Px(b.shm.w), Px(b.shm.h));
+                layer.attach = Some((at, vec![whole]));
+            }
+            layer.os = Some(os);
+            self.dirty.insert(id);
+        }
     }
 
     /// Commit every changed layer and its ancestors, the deepest first. `true` when one was committed: the root must
