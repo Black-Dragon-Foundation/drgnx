@@ -208,6 +208,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             }
             values.jobs_wait_limit = n;
         }
+        "jobs.quiet-minutes" => {
+            let n: u64 = de(v)?;
+            if n == 0 {
+                return Err(refused("", "minutes, at least 1"));
+            }
+            values.jobs_quiet_minutes = n;
+        }
         "jobs.sizing" => {
             // the keys and values are checked by the queue's decoder (`forseti::SizingSettings`); here it must be a table
             if !v.is_object() {
@@ -429,6 +436,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "runners.origin-key" => json!(values.runners_origin_key),
         "runners.jobs-overlay" => json!(values.runners_jobs_overlay),
         "jobs.wait-limit" => json!(values.jobs_wait_limit),
+        "jobs.quiet-minutes" => json!(values.jobs_quiet_minutes),
         "jobs.sizing" => values.jobs_sizing.clone(),
         "recordings.root" => json!(values.recordings_root),
         "records.adopt" => json!(values.records_adopt),

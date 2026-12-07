@@ -1687,7 +1687,10 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/records-prune` | user | `{}` | `{pruned: natnum}` | no |
 | `jobs/retire` | user | `{paths: [AbsPath]}` | `{released: natnum}` | no |
 | `jobs/status` | user, agent | `{}` | `{at: Cursor, jobs?: [ExecRow], machines?: [MachineLine], waiters?: [WaiterLine]}` | no |
-| `jobs/why` | user, agent | `{id: Id}` | `{end?: JobEnd, steps?: [WhyStep]}` | no |
+| `jobs/tests` | user, agent | `{id: string}` | `{progress?: TestProgress}` | no |
+| `jobs/tests/subscribe` | user | `{ids?: [string]}` | `{subscribed: boolean}` | no |
+| `jobs/tests/unsubscribe` | user | `{ids?: [string]}` | `{was: boolean}` | no |
+| `jobs/why` | user, agent | `{id: Id}` | `{end?: JobEnd, quiet_since?: natnum, steps?: [WhyStep]}` | no |
 | `lanes/brief` | user | `{lane: string}` | `{brief: string}` | no |
 | `lanes/list` | user | `{plan?: string}` | `{lanes?: [LaneRow]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
@@ -4523,6 +4526,34 @@ Tests: `exec::feed::tests::`, `exec::logbytes::tests::`, `exec::tests::log_push:
 `a_subscription_ends_when_its_connection_closes`), `runners::link::tests::`
 `the_hubs_copy_keeps_a_time_for_each_chunk`, `runners::queue::tests::link_health::a_runner_jobs_log_is_pushed`,
 `jobs_log::tests::`, conformance `exec/log-subscribe-*`.
+
+## Test progress and the quiet mark
+
+A stage's `progress` names a reader of its test output (`sleipnir::linux::testrun`, docs/develop/sleipnir.md, "Test
+progress"). The runner's `serve` sends a `tests` frame (`proto::TestProgress`, the whole progress each time) and, when
+job-exec saw CPU above the guard's floor, an `active` frame. The queue's owner keeps them in `queue::live::Live`
+(`Core::live`: the one writer; in memory only, set again by the next frame after a restart). Only a frame of the
+current attempt counts (`frame_ok == Some(false)`); `Queue::apply` drops a job's facts at its verdict, requeue or loss.
+
+- **Methods.** `jobs/tests {id}` answers `{progress}` (none for a job that does not run, or has no reader);
+  `jobs/tests/subscribe {ids}` (none named: every job) answers `{subscribed}`, and the connection then hears
+  `jobs/tests {job, progress}` events, each change once. `jobs/tests/unsubscribe {ids}` answers `{was}`. A subscriber
+  (`queue::TestsFeed`, one per queue) has at most 256 events queued; past that its queue is dropped and, with room, the
+  latest progress of each job goes: the newest state wins, an old one is never replayed. `Front::gone` calls
+  `TestsFeed::closed`. `ExecRow.tests` (counts) and `ExecRow.quiet_since` are filled for a running job
+  (`Queue::live_row`), and `jobs/why` carries `quiet_since`.
+- **The quiet mark.** `Activity {since, cpu_at, log_at, tests_at}` holds the hub's own time at receipt of each sign of
+  life (a runner's clock is never read, so a runner with a wrong clock does not make a job quiet or never quiet). The
+  mark, `quiet_since(activity, now, minutes)`, is computed at each read: the latest sign, when it is `jobs.quiet-minutes`
+  old (setting read at each look, `Queue::read_quiet_minutes`; default 10). Nothing is stored or repaired by a restart: a
+  reattached attempt begins its clock at the reattach. A job here has a CPU reading only under the progress guard
+  (`Inner::guard` → `Queue::cpu_seen`); an unguarded plain job has none.
+- **The usual time.** `jobs/history` gives `p50_minutes`: the median `wall_s` of the last ten runs of a name on a
+  machine (by the run's time), none under three runs.
+
+Tests: `queue::tests::live_facts::`, `queue::live::tests::`, `queue::views::tests::`, `sleipnir::linux::testrun::tests::`,
+`jobs_cli::tests::the_frame_shows_test_progress`, conformance `jobs/tests-*`, the fleet row
+`fleet_runners::progress::a_nextest_stage_shows_progress_on_the_hub`.
 
 ## Runners: the transport
 

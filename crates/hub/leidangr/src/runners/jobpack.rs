@@ -497,6 +497,16 @@ steps = [["get"]]
         assert_eq!(hub, exec);
     }
 
+    // [D] pure (D4): the hub's list of test-output readers (`progress`) equals the runner's, so a stage the hub accepts is
+    // one a runner can read
+    #[test]
+    fn the_readers_are_the_packs_list() {
+        assert_eq!(
+            jobs::PROGRESS.to_vec(),
+            sleipnir::linux::testrun::READERS.to_vec()
+        );
+    }
+
     // [D] pure: a pack with an error is refused with its file and line
     #[test]
     fn a_bad_pack_is_refused_with_its_line() {

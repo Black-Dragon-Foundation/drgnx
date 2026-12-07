@@ -1039,3 +1039,91 @@ mod watchdog {
         })
     }
 }
+
+mod progress {
+    use super::*;
+
+    /// [C] A stage whose spec names the `nextest` reader prints nextest's status lines (two passes, a slow test), and parks:
+    /// the real `serve` sends `tests` frames with the counts and the slow test, and a last frame before it ends.
+    #[test]
+    #[ignore = "fleet"]
+    fn a_nextest_stage_shows_progress_on_the_hub() {
+        saman::block_on_current(async move {
+            let (r1, prefix, hub) = ("r1", "flprog", "hubprog");
+            let root = root(r1, "fl-prog");
+            let img = image(r1);
+            let dir = tempfile::tempdir().unwrap();
+            let r = JobRef {
+                job: "j1".into(),
+                attempt: 1,
+                nonce: Nonce([5; 16]),
+            };
+            let route = Arc::new(OneLog {
+                r: r.clone(),
+                path: dir.path().join("log"),
+            });
+            let mut a = Link::open(r1, &root, prefix, hub, route);
+            assert_eq!(a.hello(hub).await, []);
+            let script = "echo '    Starting 4 tests across 1 binary'; \
+                echo '        PASS [   0.006s] (1/4) b t::one'; \
+                echo '        PASS [   0.007s] (2/4) b t::two'; \
+                echo '        SLOW [> 60.000s] (─────────) b t::three'; \
+                mkfifo /tmp/gate; read x < /tmp/gate; \
+                echo '        PASS [  61.002s] (3/4) b t::three'; \
+                echo '        PASS [   0.119s] (4/4) b t::four'";
+            let mut s = spec(script);
+            s.derived.progress = Some("nextest".into());
+            a.send(Frame::Offer {
+                r: r.clone(),
+                spec: Box::new(s),
+                priority: Priority::P3,
+                input_key: String::new(),
+                grant_hint: None,
+                expected: None,
+                sizing: None,
+            });
+            a.frame("admit", |f| {
+                matches!(f, Frame::Admit { r: x, .. } if *x == r).then_some(())
+            })
+            .await;
+            a.send(Frame::Start {
+                r: r.clone(),
+                image: Some(img),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: "exit".into(),
+            });
+            let seen = a
+                .frame("the slow test in a tests frame", |f| match f {
+                    Frame::Tests { r: x, progress }
+                        if *x == r && progress.running.iter().any(|t| t.slow) =>
+                    {
+                        Some(progress.clone())
+                    }
+                    _ => None,
+                })
+                .await;
+            assert_eq!((seen.ran, seen.total), (2, Some(4)), "{seen:?}");
+            assert!(seen.running[0].name.contains("three"), "{seen:?}");
+            sh(
+                r1,
+                &format!("podman exec {prefix}-j1 sh -c 'echo go > /tmp/gate'"),
+            );
+            let last = a
+                .frame("the last tests frame", |f| match f {
+                    Frame::Tests { r: x, progress } if *x == r && progress.ran == 4 => {
+                        Some(progress.clone())
+                    }
+                    _ => None,
+                })
+                .await;
+            assert!(last.running.is_empty(), "{last:?}");
+            a.send(Frame::Done { r });
+            a.send(Frame::Bye { why: "test".into() });
+            a.next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
+                .await;
+        })
+    }
+}

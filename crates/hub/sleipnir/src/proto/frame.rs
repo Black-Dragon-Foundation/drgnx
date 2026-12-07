@@ -543,6 +543,20 @@ pub enum Frame {
         name: String,
         verdict: String,
     },
+    /// runner → hub: how far the attempt's test run is (its reader is the stage's `progress`), at most once a second,
+    /// the latest state each time.
+    Tests {
+        r: JobRef,
+        #[serde(default)]
+        progress: super::TestProgress,
+    },
+    /// runner → hub: the attempt's CPU use was above the guard's floor in the last minute's reading (CPU true). A
+    /// runner that does not send it leaves the hub's quiet mark to the log and test facts.
+    Active {
+        r: JobRef,
+        #[serde(default)]
+        cpu: bool,
+    },
     /// hub → runner: a key. Never logged ([`Frame::loggable`]).
     Key(Key),
     /// runner → hub: the job asked for key NAME.
@@ -728,6 +742,8 @@ impl Frame {
             | Frame::Log { r, .. }
             | Frame::Returned { r, .. }
             | Frame::Row { r, .. }
+            | Frame::Tests { r, .. }
+            | Frame::Active { r, .. }
             | Frame::Key(Key { r, .. })
             | Frame::KeyUse { r, .. }
             | Frame::Finished { r, .. }

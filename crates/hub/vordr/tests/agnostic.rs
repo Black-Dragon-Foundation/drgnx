@@ -32,7 +32,12 @@ const DENY: [&str; 10] = [
 /// The overlay: the files that may name a tool, each with the reason and its owner (path under `crates/hub/`). The
 /// runner's own formats are generic (`exit`, `regex`, `tap`, `junit`, the `args` template, the `lines` unit listing);
 /// a tool's output, selection and unit listing are turned into them by its preset.
-const PLUGINS: [(&str, &str); 9] = [
+const PLUGINS: [(&str, &str); 10] = [
+    (
+        "sleipnir/src/linux/testrun.rs",
+        "names the test-output readers a stage's `progress` picks, one per tool (owner: the jobs panel, J3; the next \
+         reader goes in a file of its own beside it)",
+    ),
     (
         "leidangr/src/exec/kind.rs",
         "the names of a local job's kind, one of them a tool's (owner: Task 26, which retires local jobs for the runners)",

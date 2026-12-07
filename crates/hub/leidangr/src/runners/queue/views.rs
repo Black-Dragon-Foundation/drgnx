@@ -726,6 +726,9 @@ impl Queue {
                     runs,
                     minutes,
                     mem_p95_mib: p95,
+                    p50_minutes: p50_minutes(
+                        &rows.iter().map(|r| (r.at, r.wall_s)).collect::<Vec<_>>(),
+                    ),
                 }
             })
             .collect()
@@ -806,5 +809,52 @@ impl Queue {
                 .iter()
                 .any(|p| why == p || why.starts_with(&format!("{p}/")))
         })
+    }
+}
+
+/// How many of the latest runs the usual time reads.
+pub(super) const P50_RUNS: usize = 10;
+/// The fewest runs that give a usual time.
+pub(super) const P50_MIN_RUNS: usize = 3;
+
+/// The usual time of a job in minutes: the median `wall_s` of the last [`P50_RUNS`] of RUNS (each `(at, wall_s)`, any
+/// order); none under [`P50_MIN_RUNS`] runs.
+pub(super) fn p50_minutes(runs: &[(u64, f64)]) -> Option<f64> {
+    let mut latest = runs.to_vec();
+    latest.sort_by_key(|r| std::cmp::Reverse(r.0));
+    latest.truncate(P50_RUNS);
+    if latest.len() < P50_MIN_RUNS {
+        return None;
+    }
+    let mut secs: Vec<f64> = latest.iter().map(|r| r.1).collect();
+    secs.sort_by(f64::total_cmp);
+    let mid = secs.len() / 2;
+    let median = if secs.len() % 2 == 1 {
+        secs[mid]
+    } else {
+        (secs[mid - 1] + secs[mid]) / 2.0
+    };
+    Some(median / 60.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [D] pure (Task 11): the median of the last 10 runs by time of the run, in minutes; none under 3 runs
+    #[test]
+    fn history_gives_the_p50_of_the_last_ten_runs() {
+        assert_eq!(p50_minutes(&[]), None);
+        assert_eq!(p50_minutes(&[(1, 60.0), (2, 120.0)]), None);
+        assert_eq!(p50_minutes(&[(3, 180.0), (1, 60.0), (2, 120.0)]), Some(2.0));
+        // an even count: the mean of the middle two
+        assert_eq!(
+            p50_minutes(&[(1, 60.0), (2, 120.0), (3, 180.0), (4, 240.0)]),
+            Some(2.5)
+        );
+        // 12 runs: the 2 oldest (huge) are left out; the last 10 are 60 s .. 600 s, median 330 s
+        let mut runs: Vec<(u64, f64)> = vec![(1, 9000.0), (2, 9000.0)];
+        runs.extend((1..=10).map(|i| (10 + i, 60.0 * f64::from(i as u32))));
+        assert_eq!(p50_minutes(&runs), Some(5.5));
     }
 }

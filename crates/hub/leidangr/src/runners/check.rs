@@ -785,6 +785,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         stall_s: seconds(&canon, "stall"),
         silent_s: seconds(&canon, "silent"),
         unit_from_argv: str_of(&canon, "unit-from-argv"),
+        progress: e.progress.clone(),
         dialect: dialect
             .as_deref()
             .map(|d| d.split_once(':').map_or(d, |(n, _)| n).to_string()),

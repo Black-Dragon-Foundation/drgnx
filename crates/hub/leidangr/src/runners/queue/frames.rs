@@ -269,7 +269,13 @@ impl Queue {
             r.heard_at = Some(now);
         }
         match ev {
-            LinkEvent::Logged { r, upto, .. } => st.attempts.logged(&r, upto),
+            LinkEvent::Logged { runner, r, upto } => {
+                st.attempts.logged(&r, upto);
+                // the log grew: a sign of life, at the hub's own time
+                if st.attempts.frame_ok(&runner, &r) == Some(false) {
+                    st.live.touch(&r.job, now, super::live::Fact::Log);
+                }
+            }
             // read where the pong was received (the session), never against this event's handling
             LinkEvent::Clock { runner, skew } => {
                 if let Some(r) = st.runners.get_mut(&runner) {
@@ -521,6 +527,21 @@ impl Queue {
                     st.attempts.forget(&job);
                     st.refresh_routes(&job);
                     Self::canary_ended(st, &job, None, reason, now);
+                }
+                return;
+            }
+            // how far the current attempt's tests are, and that it used CPU: live facts, never a job's state
+            Frame::Tests { r, progress } => {
+                if st.attempts.frame_ok(runner, &r) == Some(false) {
+                    self.tests_feed
+                        .changed(&r.job, &super::live::progress_wire(&progress));
+                    st.live.set_tests(&r.job, progress, now);
+                }
+                return;
+            }
+            Frame::Active { r, cpu } => {
+                if cpu && st.attempts.frame_ok(runner, &r) == Some(false) {
+                    st.live.touch(&r.job, now, super::live::Fact::Cpu);
                 }
                 return;
             }
@@ -1622,6 +1643,10 @@ impl Queue {
             (Phase::Detached { .. }, attempts::AttemptState::Running) => jb::Event::Reattached,
             _ => return,
         };
+        // the attempt starts, or comes back: its quiet clock begins at the hub's own time
+        if matches!(ev, jb::Event::Accepted | jb::Event::Reattached) {
+            st.live.begin(id, now);
+        }
         let fx = st.apply(id, ev, now);
         self.carry(st, fx, None, now, out);
     }
@@ -1658,6 +1683,8 @@ impl Queue {
             | Effect::Lost { job } = &e
             {
                 was_on = st.on.remove(job);
+                // and keeps no live fact of it: its tests and its quiet clock end with this attempt
+                st.live.end(job);
                 st.syncs.retain(|(j, _), _| j != job);
                 // and is sent no more keys; what its redactor held back goes with it (it could begin a key)
                 st.keyed.retain(|(j, _), _| j != job);

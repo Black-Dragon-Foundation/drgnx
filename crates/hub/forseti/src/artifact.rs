@@ -39,6 +39,7 @@ pub const SCHEDULING_ONLY: &[&str] = &[
     "budget-gib",
     "sharing",
     "tmp",
+    "progress",
 ];
 
 /// Every field of a pack's stages, artifacts, toolchains and caches (their TOML names): what `vordr::jobs` accepts, and
@@ -54,6 +55,7 @@ pub const FIELDS: &[&str] = &[
     "needs",
     "parser",
     "select",
+    "progress",
     "expect",
     "list",
     "mem",
@@ -525,8 +527,8 @@ mod tests {
 
     #[test]
     fn scheduling_only_fields_keep_the_key() {
-        // [D] pure: each of the 18 changed (or added) at the top and inside a cache: the same key
-        assert_eq!(SCHEDULING_ONLY.len(), 18);
+        // [D] pure: each of the 19 changed (or added) at the top and inside a cache: the same key
+        assert_eq!(SCHEDULING_ONLY.len(), 19);
         let entry = |extra: Option<(&str, Canon)>| {
             let mut kv = vec![("steps".to_string(), Canon::List(vec![s("make")]))];
             let mut cache = vec![("env".to_string(), s("A=1"))];

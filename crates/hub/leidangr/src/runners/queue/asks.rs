@@ -70,6 +70,37 @@ impl Queue {
         self.ask_owner(move |q, st| q.why_in(st, &id)).await
     }
 
+    /// `jobs/tests`: how far job ID's tests are, as its runner last told; none when it is not running or reports none.
+    pub async fn tests_of(&self, id: &str) -> villa::Result<Option<wire::TestProgress>> {
+        let id = id.to_string();
+        self.ask_owner(move |_, st| st.live.tests(&id).map(super::live::progress_wire))
+            .await
+    }
+
+    /// The hub's own supervision of a job here read CPU above the guard's floor at NOW: a fact of life for job ID.
+    pub async fn cpu_seen(&self, id: &str, now: u64) -> villa::Result<()> {
+        let id = id.to_string();
+        self.ask_owner(move |_, st| {
+            // a job here has no frame that ends it: the facts of jobs that left the store go at each reading
+            let live: BTreeSet<String> = st.store.live().into_iter().map(|j| j.id).collect();
+            st.live.retain(&live);
+            if live.contains(&id) {
+                st.live.touch(&id, now, super::live::Fact::Cpu);
+            }
+        })
+        .await
+    }
+
+    /// Job ID's live facts at NOW for its row and `jobs/why`: its test counts and its quiet mark.
+    pub async fn live_row(&self, id: &str, now: u64) -> villa::Result<super::live::LiveRow> {
+        let id = id.to_string();
+        self.ask_owner(move |_, st| {
+            let minutes = st.quiet_minutes.as_ref().map_or(QUIET_MINUTES, |r| r());
+            st.live.row(&id, now, minutes)
+        })
+        .await
+    }
+
     /// The job store's place on the change bus now: what `jobs/status` gives with its rows, read before them.
     pub async fn jobs_cursor(&self) -> villa::Result<straumr::Cursor> {
         self.ask_owner(|q, st| q.jobs_cursor_in(st)).await

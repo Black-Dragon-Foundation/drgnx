@@ -909,6 +909,104 @@ pub struct Why {
     /// How the job ended; none while it waits or runs, and for a job the hub does not know.
     #[serde(default)]
     pub end: Option<JobEnd>,
+    /// Since when a running job has been quiet: no CPU, no output and no test progress for `jobs.quiet-minutes`
+    /// (seconds since the epoch); none: it is not quiet, or it does not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_since: Option<u64>,
+}
+
+/// How far a test run is (`jobs/tests`, and the `jobs/tests` event): what the job's runner read from the tool's output.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestProgress {
+    /// The tests that ended.
+    #[serde(default)]
+    pub ran: u32,
+    /// How many the run will start; none until the tool says it.
+    #[serde(default)]
+    pub total: Option<u32>,
+    /// The ended tests that did not pass.
+    #[serde(default)]
+    pub failed: u32,
+    /// The tests the run left out.
+    #[serde(default)]
+    pub skipped: u32,
+    /// The tests started and not ended, that the tool names.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub running: Vec<RunningTest>,
+}
+
+/// A test that has started and not ended.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunningTest {
+    pub name: String,
+    /// When it was first seen running, milliseconds since the epoch on the runner's clock.
+    pub since_ms: u64,
+    /// The tool calls it slow.
+    #[serde(default)]
+    pub slow: bool,
+    /// The attempt it is on, when it is a retry (2 is the first retry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<u32>,
+}
+
+/// A running job's test counts, in its row (`jobs/status`, `exec/get`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestCounts {
+    pub ran: u32,
+    /// None until the tool says how many tests there are.
+    #[serde(default)]
+    pub total: Option<u32>,
+    pub failed: u32,
+    pub skipped: u32,
+}
+
+/// `jobs/tests/subscribe`'s and `jobs/tests/unsubscribe`'s params: the jobs whose test progress the connection hears
+/// (`jobs/tests` events); none: every running job.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsSubscribe {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub ids: Vec<Bounded<String, 64>>,
+}
+
+/// `jobs/tests`' params: the job to read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsParams {
+    pub id: Bounded<String, 64>,
+}
+
+/// `jobs/tests`' answer: the job's test progress as its runner last told it; none when the job does not run, or its
+/// stage names no test-output reader.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsAnswer {
+    pub progress: Option<TestProgress>,
+}
+
+/// `jobs/tests/subscribe`'s answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsSubscribed {
+    pub subscribed: bool,
+}
+
+/// `jobs/tests/unsubscribe`'s answer: whether the connection had a subscription.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsUnsubscribed {
+    pub was: bool,
+}
+
+/// The `jobs/tests` event: job's test progress, after each change.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsEvent {
+    pub job: String,
+    pub progress: TestProgress,
 }
 
 /// `jobs/history`'s params: a job name (a stage's), as its history key says it.
@@ -928,6 +1026,10 @@ pub struct HistoryLine {
     /// The p95 of its peak memory, MiB, the figure admission uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_p95_mib: Option<u64>,
+    /// The median wall time of its last 10 ended runs, minutes: the usual time an alert rule compares a run with; none
+    /// with fewer than 3 runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p50_minutes: Option<f64>,
 }
 
 /// `jobs/history`'s answer.
@@ -1371,6 +1473,21 @@ pub(crate) fn methods() -> Vec<Method> {
             "jobs/why", JobsWhy(super::exec::ById) -> Why,
             classes: [User, Agent], writes: false,
             doc: "what a job waits for, followed through the jobs it needs to the end of the chain, with the expected time of each",
+        ),
+        method!(
+            "jobs/tests", JobsTests(TestsParams) -> TestsAnswer,
+            classes: [User, Agent], writes: false,
+            doc: "how far a running job's tests are, as its runner last told it: the counts, the total when the tool says it, and the running tests that the tool names (slow ones, retries); none for a job that does not run or whose stage names no test-output reader",
+        ),
+        method!(
+            "jobs/tests/subscribe", JobsTestsSubscribe(TestsSubscribe) -> TestsSubscribed,
+            classes: [User], writes: false,
+            doc: "the connection hears the test progress of the named jobs (none named: every running job) as `jobs/tests` events, each change once, at most one a second for a job; a slow connection gets the latest state of each job, never an old one",
+        ),
+        method!(
+            "jobs/tests/unsubscribe", JobsTestsUnsubscribe(TestsSubscribe) -> TestsUnsubscribed,
+            classes: [User], writes: false,
+            doc: "the connection no longer hears the test progress of the named jobs (none named: of any); the answer says whether it had a subscription",
         ),
         method!(
             "jobs/history", JobsHistory(HistoryParams) -> History,

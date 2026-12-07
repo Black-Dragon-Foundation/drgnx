@@ -18386,6 +18386,43 @@
             ],
             "type": "object"
           },
+          "TestCounts": {
+            "additionalProperties": false,
+            "description": "A running job's test counts, in its row (`jobs/status`, `exec/get`).",
+            "properties": {
+              "failed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ran": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skipped": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total": {
+                "default": null,
+                "description": "None until the tool says how many tests there are.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ran",
+              "failed",
+              "skipped"
+            ],
+            "type": "object"
+          },
           "Unreachable": {
             "additionalProperties": false,
             "description": "A runner that cannot be heard: its name, and since when (seconds since the epoch).",
@@ -18498,6 +18535,15 @@
               "null"
             ]
           },
+          "quiet_since": {
+            "description": "Since when it has been quiet (no CPU, no output, no test progress for `jobs.quiet-minutes`), seconds since the\nepoch; none: it is not quiet, or it does not run.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session": {
             "description": "The session that started it; none: the user.",
             "type": [
@@ -18528,6 +18574,17 @@
               "string",
               "null"
             ]
+          },
+          "tests": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TestCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How far a running job's tests are, when its stage names a test-output reader."
           },
           "timebox_s": {
             "description": "Seconds before the hub ends it; absent: the job has no time box (`no_timebox`).",
@@ -18996,6 +19053,43 @@
             ],
             "type": "object"
           },
+          "TestCounts": {
+            "additionalProperties": false,
+            "description": "A running job's test counts, in its row (`jobs/status`, `exec/get`).",
+            "properties": {
+              "failed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ran": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skipped": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total": {
+                "default": null,
+                "description": "None until the tool says how many tests there are.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ran",
+              "failed",
+              "skipped"
+            ],
+            "type": "object"
+          },
           "Unreachable": {
             "additionalProperties": false,
             "description": "A runner that cannot be heard: its name, and since when (seconds since the epoch).",
@@ -19108,6 +19202,15 @@
               "null"
             ]
           },
+          "quiet_since": {
+            "description": "Since when it has been quiet (no CPU, no output, no test progress for `jobs.quiet-minutes`), seconds since the\nepoch; none: it is not quiet, or it does not run.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session": {
             "description": "The session that started it; none: the user.",
             "type": [
@@ -19138,6 +19241,17 @@
               "string",
               "null"
             ]
+          },
+          "tests": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TestCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How far a running job's tests are, when its stage names a test-output reader."
           },
           "timebox_s": {
             "description": "Seconds before the hub ends it; absent: the job has no time box (`no_timebox`).",
@@ -19633,6 +19747,15 @@
                   "null"
                 ]
               },
+              "quiet_since": {
+                "description": "Since when it has been quiet (no CPU, no output, no test progress for `jobs.quiet-minutes`), seconds since the\nepoch; none: it is not quiet, or it does not run.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "session": {
                 "description": "The session that started it; none: the user.",
                 "type": [
@@ -19663,6 +19786,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "tests": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TestCounts"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How far a running job's tests are, when its stage names a test-output reader."
               },
               "timebox_s": {
                 "description": "Seconds before the hub ends it; absent: the job has no time box (`no_timebox`).",
@@ -19782,6 +19916,43 @@
             },
             "required": [
               "log"
+            ],
+            "type": "object"
+          },
+          "TestCounts": {
+            "additionalProperties": false,
+            "description": "A running job's test counts, in its row (`jobs/status`, `exec/get`).",
+            "properties": {
+              "failed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ran": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skipped": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total": {
+                "default": null,
+                "description": "None until the tool says how many tests there are.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ran",
+              "failed",
+              "skipped"
             ],
             "type": "object"
           },
@@ -20917,6 +21088,43 @@
             ],
             "type": "object"
           },
+          "TestCounts": {
+            "additionalProperties": false,
+            "description": "A running job's test counts, in its row (`jobs/status`, `exec/get`).",
+            "properties": {
+              "failed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ran": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skipped": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total": {
+                "default": null,
+                "description": "None until the tool says how many tests there are.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ran",
+              "failed",
+              "skipped"
+            ],
+            "type": "object"
+          },
           "Unreachable": {
             "additionalProperties": false,
             "description": "A runner that cannot be heard: its name, and since when (seconds since the epoch).",
@@ -21029,6 +21237,15 @@
               "null"
             ]
           },
+          "quiet_since": {
+            "description": "Since when it has been quiet (no CPU, no output, no test progress for `jobs.quiet-minutes`), seconds since the\nepoch; none: it is not quiet, or it does not run.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session": {
             "description": "The session that started it; none: the user.",
             "type": [
@@ -21059,6 +21276,17 @@
               "string",
               "null"
             ]
+          },
+          "tests": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TestCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How far a running job's tests are, when its stage names a test-output reader."
           },
           "timebox_s": {
             "description": "Seconds before the hub ends it; absent: the job has no time box (`no_timebox`).",
@@ -33388,6 +33616,14 @@
                 "format": "double",
                 "type": "number"
               },
+              "p50_minutes": {
+                "description": "The median wall time of its last 10 ended runs, minutes: the usual time an alert rule compares a run with; none\nwith fewer than 3 runs.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "runs": {
                 "format": "uint32",
                 "minimum": 0,
@@ -34235,6 +34471,15 @@
                   "null"
                 ]
               },
+              "quiet_since": {
+                "description": "Since when it has been quiet (no CPU, no output, no test progress for `jobs.quiet-minutes`), seconds since the\nepoch; none: it is not quiet, or it does not run.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "session": {
                 "description": "The session that started it; none: the user.",
                 "type": [
@@ -34265,6 +34510,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "tests": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TestCounts"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How far a running job's tests are, when its stage names a test-output reader."
               },
               "timebox_s": {
                 "description": "Seconds before the hub ends it; absent: the job has no time box (`no_timebox`).",
@@ -34481,6 +34737,43 @@
             "description": "A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.",
             "type": "string"
           },
+          "TestCounts": {
+            "additionalProperties": false,
+            "description": "A running job's test counts, in its row (`jobs/status`, `exec/get`).",
+            "properties": {
+              "failed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ran": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skipped": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total": {
+                "default": null,
+                "description": "None until the tool says how many tests there are.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ran",
+              "failed",
+              "skipped"
+            ],
+            "type": "object"
+          },
           "Unreachable": {
             "additionalProperties": false,
             "description": "A runner that cannot be heard: its name, and since when (seconds since the epoch).",
@@ -34571,6 +34864,212 @@
           "at"
         ],
         "title": "JobsStatus",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "how far a running job's tests are, as its runner last told it: the counts, the total when the tool says it, and the running tests that the tool names (slow ones, retries); none for a job that does not run or whose stage names no test-output reader",
+      "name": "jobs/tests",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/tests`' params: the job to read.",
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "TestsParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "RunningTest": {
+            "additionalProperties": false,
+            "description": "A test that has started and not ended.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "retry": {
+                "description": "The attempt it is on, when it is a retry (2 is the first retry).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "since_ms": {
+                "description": "When it was first seen running, milliseconds since the epoch on the runner's clock.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "slow": {
+                "default": false,
+                "description": "The tool calls it slow.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "since_ms"
+            ],
+            "type": "object"
+          },
+          "TestProgress": {
+            "additionalProperties": false,
+            "description": "How far a test run is (`jobs/tests`, and the `jobs/tests` event): what the job's runner read from the tool's output.",
+            "properties": {
+              "failed": {
+                "default": 0,
+                "description": "The ended tests that did not pass.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ran": {
+                "default": 0,
+                "description": "The tests that ended.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "running": {
+                "default": [],
+                "description": "The tests started and not ended, that the tool names.",
+                "items": {
+                  "$ref": "#/$defs/RunningTest"
+                },
+                "type": "array"
+              },
+              "skipped": {
+                "default": 0,
+                "description": "The tests the run left out.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total": {
+                "default": null,
+                "description": "How many the run will start; none until the tool says it.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/tests`' answer: the job's test progress as its runner last told it; none when the job does not run, or its\nstage names no test-output reader.",
+        "properties": {
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TestProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "TestsAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the connection hears the test progress of the named jobs (none named: every running job) as `jobs/tests` events, each change once, at most one a second for a job; a slow connection gets the latest state of each job, never an old one",
+      "name": "jobs/tests/subscribe",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/tests/subscribe`'s and `jobs/tests/unsubscribe`'s params: the jobs whose test progress the connection hears\n(`jobs/tests` events); none: every running job.",
+        "properties": {
+          "ids": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "TestsSubscribe",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/tests/subscribe`'s answer.",
+        "properties": {
+          "subscribed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subscribed"
+        ],
+        "title": "TestsSubscribed",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the connection no longer hears the test progress of the named jobs (none named: of any); the answer says whether it had a subscription",
+      "name": "jobs/tests/unsubscribe",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/tests/subscribe`'s and `jobs/tests/unsubscribe`'s params: the jobs whose test progress the connection hears\n(`jobs/tests` events); none: every running job.",
+        "properties": {
+          "ids": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "TestsSubscribe",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/tests/unsubscribe`'s answer: whether the connection had a subscription.",
+        "properties": {
+          "was": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "was"
+        ],
+        "title": "TestsUnsubscribed",
         "type": "object"
       },
       "writes": false
@@ -34970,6 +35469,15 @@
             ],
             "default": null,
             "description": "How the job ended; none while it waits or runs, and for a job the hub does not know."
+          },
+          "quiet_since": {
+            "description": "Since when a running job has been quiet: no CPU, no output and no test progress for `jobs.quiet-minutes`\n(seconds since the epoch); none: it is not quiet, or it does not run.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "steps": {
             "default": [],

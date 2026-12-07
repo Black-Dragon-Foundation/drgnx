@@ -149,6 +149,10 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
             settings.current().loaded.values.jobs_wait_limit
         }));
         let settings = f.settings.clone();
+        hooks.quiet_minutes = Some(Arc::new(move || {
+            settings.current().loaded.values.jobs_quiet_minutes
+        }));
+        let settings = f.settings.clone();
         hooks.sizing = Some(Arc::new(move || {
             settings.current().loaded.values.jobs_sizing.clone()
         }));

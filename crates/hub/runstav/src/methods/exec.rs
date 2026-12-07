@@ -135,6 +135,13 @@ pub struct ExecRow {
     /// Its runner is not heard, and the attempt keeps running there until the grace ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreachable: Option<Unreachable>,
+    /// How far a running job's tests are, when its stage names a test-output reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<super::runners::TestCounts>,
+    /// Since when it has been quiet (no CPU, no output, no test progress for `jobs.quiet-minutes`), seconds since the
+    /// epoch; none: it is not quiet, or it does not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_since: Option<u64>,
 }
 
 /// A runner that cannot be heard: its name, and since when (seconds since the epoch).
