@@ -84,9 +84,8 @@ pub struct MainState {
     presents: HashMap<u64, Arc<std::sync::Mutex<present::Present>>>,
     reader_qh: Option<QueueHandle<ReaderState>>,
     windows: HashMap<u64, toplevel::Window>,
-    children: HashMap<u64, child::Child>,
     popups: HashMap<u64, popup::Popup>,
-    /// The popups made so far (and made again), for the order the compositor stacks them in (`child::painted`).
+    /// The popups made so far (and made again), for the order the compositor stacks them in.
     popups_made: u64,
     /// The popups that sent a grab, bottom to top, dismissed or not, until they are destroyed (`popup.rs`).
     grabs: Vec<u64>,
@@ -108,9 +107,6 @@ pub struct MainState {
     /// Popups that went with their parent, or closed at a reconnect (`popups_closed`), while the host still names them:
     /// no new window takes such an id until the host destroys the popup in turn (`window_destroy_local`).
     orphans: HashSet<u64>,
-    /// Each parent's child windows bottom to top, the parent itself among them, for making the stacking again after
-    /// a reconnect (`child.rs`).
-    stacking: HashMap<u64, Vec<u64>>,
 }
 
 /// The main queue's waker: an event routed into the main queue (by the reader's read) marks it pending and wakes the
@@ -152,11 +148,9 @@ pub struct WaylandShell {
 }
 
 impl MainState {
-    /// Whether `id` is a window of any kind (top-level, child or popup).
+    /// Whether `id` is a window of any kind (top-level or popup).
     fn is_window(&self, id: u64) -> bool {
-        self.windows.contains_key(&id)
-            || self.children.contains_key(&id)
-            || self.popups.contains_key(&id)
+        self.windows.contains_key(&id) || self.popups.contains_key(&id)
     }
 
     /// Bind what the registry announced at `min(advertised, supported)`: the main queue's globals here, the seat,

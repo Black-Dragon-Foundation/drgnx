@@ -5,9 +5,7 @@
 //! size does, `scale::viewport_size`) and `buffer_scale` 1 (the integer scale without a viewporter), requests a frame
 //! callback (and presentation feedback for the statistics) and commits.
 //!
-//! One pacer per tree decides when the host may draw: a tree is a root (a top-level window or a popup) and its child
-//! windows, which are sync subsurfaces committed before their parents, the root last.  Children have buffers but no
-//! pacer: their drawing, their owed state and their buffer releases wake the root.  The host calls `window_dirty` and
+//! One pacer per window (a top-level or a popup) decides when the host may draw.  The host calls `window_dirty` and
 //! draws when it gets `FRAME_READY` (or `window_ready` says so).  The pacer is `Idle` or `Waiting` for the frame
 //! callback of the last commit that carried content; a commit without new content (an ack, empty damage) requests no
 //! callback and leaves the state alone.  An ack never waits: it makes the pacer ready at once, in any state but
@@ -18,8 +16,8 @@
 //! feedback and releases run on the reader queue.  The buffer policy is `glitnir::pool`.
 //!
 //! **The window owns its commit-time state.**  Once a window's role is set up (`present_register`), every request
-//! whose effect waits for `wl_surface.commit` is recorded on its `Present` (position, stacking, input region, unmap,
-//! alpha, window geometry, the re-arm) and sent right before the commit it belongs to, through the proxies in its
+//! whose effect waits for `wl_surface.commit` is recorded on its `Present` (input region, unmap, alpha, window
+//! geometry, the re-arm) and sent right before the commit it belongs to, through the proxies in its
 //! `Commit` record.  The window's layers other than its root (`oslayer.rs`) are subsurfaces of its surface, committed
 //! before it.
 
@@ -43,9 +41,8 @@ use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_region::WlRegion;
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
-use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::{self, WpPresentation};
 use wayland_protocols::wp::presentation_time::client::wp_presentation_feedback::{
@@ -59,8 +56,6 @@ pub(crate) struct Commit {
     pub(crate) surface: WlSurface,
     /// A top-level's or popup's (acks, window geometry); a popup made again gets a new one.
     pub(crate) xdg: Option<XdgSurface>,
-    /// A child's (its position, and its stacking in its parent's record).
-    pub(crate) subsurface: Option<WlSubsurface>,
     pub(crate) viewport: Option<WpViewport>,
     /// Made at the window's first `set_alpha`.
     pub(crate) alpha: Option<WpAlphaModifierSurfaceV1>,
@@ -73,12 +68,6 @@ pub(crate) struct Commit {
 /// Double-buffered state the host asked for, waiting for the commit that carries it.
 #[derive(Default)]
 pub(crate) struct Recorded {
-    /// A child's offset in its parent.  It applies with the parent's commit (Smithay's: the child's own, so a move
-    /// makes the child owe one too); it goes right before the child's.
-    pub(crate) position: Option<(i32, i32)>,
-    /// This surface's children's stacking, in the order asked (child, sibling, above): it applies with this surface's
-    /// commit.
-    pub(crate) stack: Vec<(WlSubsurface, WlSurface, bool)>,
     /// The input region (logical pixels); empty: the whole surface.
     pub(crate) input: Option<Vec<Rect>>,
     /// Show nothing: the commit attaches no buffer (a commit with one maps the surface again instead).
@@ -86,7 +75,7 @@ pub(crate) struct Recorded {
     pub(crate) alpha: Option<u32>,
     /// A top-level's window geometry: it goes only with a buffer.
     pub(crate) geometry: Option<Rect>,
-    /// A waiting pacer asks again: a frame callback and an empty commit, unless the tree's commit is paced anyway.
+    /// A waiting pacer asks again: a frame callback and an empty commit, unless the window's commit is paced anyway.
     pub(crate) rearm: bool,
 }
 
@@ -107,7 +96,7 @@ pub struct Present {
     begun: Option<BufferSlot>,
     /// The pacer waits for the frame callback of its last commit with content.
     waiting: bool,
-    /// The frame callback of a root's newest commit that asked for one, until it is done.  An older callback's done
+    /// The frame callback of the window's newest commit that asked for one, until it is done.  An older callback's done
     /// says nothing of the newer commits.
     newest_frame: Option<WlCallback>,
     /// A `present_begin` found every buffer busy: the next release makes the pacer ready again.
@@ -119,25 +108,20 @@ pub struct Present {
     /// The recorded ack changes what the window shows (a new size, first configure, a CSD state change): only a
     /// buffer carries it.  Sticky until a buffer does.
     ack_content: bool,
-    /// Surface state (a child's position or stacking) that waits for a commit.
+    /// Surface state (an input region, an unmap, an alpha) that waits for a commit.
     owed: bool,
-    /// A child's tree root: the root paces the tree, so a child posts nothing itself (`None` for a root).
-    root: Option<Arc<Mutex<Present>>>,
-    /// A root: a child committed a buffer since the root's last commit, so the root's next commit is paced (frame
-    /// callback and feedback) even without a buffer of its own.
-    tree_content: bool,
-    /// The root's first configure came (children are configured at creation).
+    /// The window's first configure came.
     configured: bool,
-    /// A root committed a buffer since its role was made: the compositor has it mapped.
+    /// The window committed a buffer since its role was made: the compositor has it mapped.
     mapped: bool,
-    /// The size of a root's newest committed buffer.
+    /// The size of the window's newest committed buffer.
     shown: (i32, i32),
     /// A popup shows nothing while its place was worked out against a parent that is not the one the compositor will
     /// judge it against: unmapped, or of another size (see `popup.rs`).
     awaits_parent: bool,
     /// Bumped by each parent's commit that makes the place stale: only a reposition sent after it ends the wait.
     place_gen: u64,
-    /// The popups that hang on this root.
+    /// The popups that hang on this window.
     popups: Vec<Arc<Mutex<Present>>>,
     /// `FRAME_READY` was posted and the host has not asked `window_ready` since.
     notified: bool,
@@ -201,12 +185,7 @@ fn now_ns() -> u64 {
 }
 
 impl Present {
-    fn new(
-        window: u64,
-        commit: Commit,
-        shared: Option<Arc<Shared>>,
-        root: Option<Arc<Mutex<Present>>>,
-    ) -> Present {
+    fn new(window: u64, commit: Commit, shared: Option<Arc<Shared>>) -> Present {
         Present {
             commit,
             rec: Recorded::default(),
@@ -224,15 +203,12 @@ impl Present {
             ack: None,
             ack_content: false,
             owed: false,
-            // a child needs no configure
-            configured: root.is_some(),
+            configured: false,
             mapped: false,
             shown: (0, 0),
             awaits_parent: false,
             place_gen: 0,
             popups: Vec::new(),
-            root,
-            tree_content: false,
             suspended: false,
             notified: false,
             shared,
@@ -265,7 +241,7 @@ impl Present {
 
     /// The pacer is ready: post `FRAME_READY` once until the host asks `window_ready` (or takes the record).
     fn notify(&mut self) {
-        if self.ready() == 0 || self.root.is_some() {
+        if self.ready() == 0 {
             return;
         }
         if let (false, Some(shared)) = (self.notified, &self.shared) {
@@ -298,11 +274,11 @@ impl Present {
         self.popups.clear();
     }
 
-    /// A root's buffer of `size` went.  The compositor placed the popups on it against the root as it was before this
-    /// commit: on the first buffer or a new size they wait, and the host's thread places them again.  The tree's mutex
-    /// is held; a popup's follows it, as a child's does.
+    /// The window's buffer of `size` went.  The compositor placed the popups on it against the window as it was before
+    /// this commit: on the first buffer or a new size they wait, and the host's thread places them again.  This
+    /// window's mutex is held; a popup's follows it.
     fn parent_shown(&mut self, size: (i32, i32)) {
-        if self.root.is_some() || (self.mapped && self.shown == size) {
+        if self.mapped && self.shown == size {
             return;
         }
         self.mapped = true;
@@ -346,11 +322,10 @@ impl Present {
     }
 
     /// The shell closes: the buffers go (unmapped), and so do the links that a reference cycle through a buffer's or
-    /// callback's user data would keep alive (the shared state's descriptors, the root presenter).
+    /// callback's user data would keep alive (the shared state's descriptors).
     pub(crate) fn release(&mut self) {
         self.clear();
         self.shared = None;
-        self.root = None;
     }
 
     /// A slot of `w` x `h` for the next frame: a free buffer of the pool, or a new one when the pacer is idle (or
@@ -401,9 +376,8 @@ impl Present {
 
     /// Send the recorded state this surface's next commit carries, right before it.  A commit with a `buffer` also
     /// takes the window geometry, and maps the surface instead of unmapping it; a bare one leaves the geometry
-    /// recorded.  Objects destroyed since (a stacked child, its sibling) are skipped.  `true` when a top-level's
-    /// geometry went out at a size of its own: not the compositor's newest suggestion, and not the size it had, which
-    /// joins `echoes`.
+    /// recorded.  `true` when a top-level's geometry went out at a size of its own: not the compositor's newest
+    /// suggestion, and not the size it had, which joins `echoes`.
     fn send_recorded(
         &mut self,
         buffer: bool,
@@ -412,18 +386,6 @@ impl Present {
     ) -> bool {
         let (c, r, sent) = (&self.commit, &mut self.rec, &mut self.sent);
         let mut own = false;
-        for (sub, sibling, above) in r.stack.drain(..) {
-            if sub.is_alive() && sibling.is_alive() {
-                if above {
-                    sub.place_above(&sibling);
-                } else {
-                    sub.place_below(&sibling);
-                }
-            }
-        }
-        if let (Some((x, y)), Some(sub)) = (r.position.take(), &c.subsurface) {
-            sub.set_position(x, y);
-        }
         if let Some(rects) = r.input.take() {
             if rects.is_empty() {
                 c.surface.set_input_region(None);
@@ -464,10 +426,10 @@ impl Present {
         own
     }
 
-    /// A root's re-arm, after a commit that asked for no frame callback: a callback and an empty commit, carrying
-    /// nothing else.
+    /// The re-arm, after a commit that asked for no frame callback: a callback and an empty commit, carrying nothing
+    /// else.
     fn send_rearm(&mut self, me: &Arc<Mutex<Present>>, rqh: &QueueHandle<ReaderState>) {
-        if !std::mem::take(&mut self.rec.rearm) || !self.waiting || self.root.is_some() {
+        if !std::mem::take(&mut self.rec.rearm) || !self.waiting {
             return;
         }
         self.newest_frame = Some(self.commit.surface.frame(rqh, me.clone()));
@@ -475,8 +437,8 @@ impl Present {
     }
 
     /// Commit `buf` (pool slot `slot`) with `damage` (device pixels): the recorded ack, the recorded state, the
-    /// viewport or buffer scale, attach and damage; for a root a frame callback and feedback when the commit shows
-    /// content (its own, or a child's it applies).  A root's re-arm after it.
+    /// viewport or buffer scale, attach and damage; a frame callback and feedback when the commit shows content.  The
+    /// re-arm after it.
     fn commit_buffer(
         &mut self,
         me: &Arc<Mutex<Present>>,
@@ -525,10 +487,8 @@ impl Present {
             self.echo_gen += 1;
             surface.frame(&wire.mqh, EchoFrame(me.clone(), self.echo_gen));
         }
-        // only a root's commit with content (its own, or a child's it applies) is paced: the frame callback releases
-        // the pacer, feedback is statistics
-        let paced = self.root.is_none() && (!all.is_empty() || self.tree_content);
-        if paced {
+        // only a commit with content is paced: the frame callback releases the pacer, feedback is statistics
+        if !all.is_empty() {
             self.newest_frame = Some(surface.frame(&wire.rqh, me.clone()));
             self.ask_feedback(wire, me);
             self.waiting = true;
@@ -536,7 +496,6 @@ impl Present {
         }
         self.ack_content = false;
         self.owed = false;
-        self.tree_content = false;
         self.commit.surface.commit();
         self.send_rearm(me, &wire.rqh);
         self.pool.submitted(slot);
@@ -544,14 +503,11 @@ impl Present {
     }
 
     /// A commit with no buffer, viewport or scale: a bare ack goes with it (a content ack waits for a buffer), and the
-    /// recorded surface state.  No frame callback or feedback either, unless it is a root's commit that applies a
-    /// child's buffer: that commit shows content, and paces the tree.  A root's re-arm goes after it, as a commit of
-    /// its own, or is the only commit when nothing else is owed.
+    /// recorded surface state.  No frame callback or feedback either.  The re-arm goes after it, as a commit of its
+    /// own, or is the only commit when nothing else is owed.
     fn commit_bare(&mut self, me: &Arc<Mutex<Present>>, wire: &Wire) {
-        let child = self.root.is_some();
         let bare_ack = self.ack.is_some() && !self.ack_content;
-        if !child && self.rec.rearm && self.waiting && !(self.owed || bare_ack || self.tree_content)
-        {
+        if self.rec.rearm && self.waiting && !(self.owed || bare_ack) {
             self.send_rearm(me, &wire.rqh);
             return;
         }
@@ -562,12 +518,6 @@ impl Present {
             xdg.ack_configure(serial);
         }
         self.send_recorded(false, wire.compositor.as_ref(), &wire.rqh);
-        if std::mem::take(&mut self.tree_content) {
-            self.newest_frame = Some(self.commit.surface.frame(&wire.rqh, me.clone()));
-            self.ask_feedback(wire, me);
-            self.waiting = true;
-            self.rec.rearm = false;
-        }
         self.owed = false;
         self.commit.surface.commit();
         self.send_rearm(me, &wire.rqh);
@@ -584,31 +534,28 @@ impl Present {
     }
 
     /// The window was made again on a new connection with the proxies in `commit` (a reconnect): it is back at its
-    /// state at creation (unconfigured, unless a child; no ready bits, frame callback, feedback or ack owed), so
-    /// nothing commits it before the new compositor's first configure, which is a content ack.  Its buffers and
-    /// recorded state stay; what the old surface had been sent (input region, alpha, window geometry) is recorded
-    /// again unless something newer is, and a child owes the commit that carries it.
+    /// state at creation (unconfigured; no ready bits, frame callback, feedback or ack owed), so nothing commits it
+    /// before the new compositor's first configure, which is a content ack.  Its buffers and recorded state stay; what
+    /// the old surface had been sent (input region, alpha, window geometry) is recorded again unless something newer
+    /// is.
     pub(crate) fn remade(&mut self, commit: Commit) {
         self.commit = commit;
         let (r, sent) = (&mut self.rec, &self.sent);
-        r.stack.clear();
         r.rearm = false;
         r.input = r.input.take().or_else(|| sent.input.clone());
         r.alpha = r.alpha.or(sent.alpha);
         r.geometry = r.geometry.or(sent.geometry);
-        let child = self.root.is_some();
-        self.configured = child;
+        self.configured = false;
         self.mapped = false;
-        self.owed = child;
+        self.owed = false;
         self.ack = None;
         self.ack_content = false;
-        self.content_next = !child;
+        self.content_next = true;
         self.waiting = false;
         self.newest_frame = None;
         self.starved = false;
         self.notified = false;
         self.suspended = false;
-        self.tree_content = false;
         // the new compositor reports its own refresh, and has had no size of this window but the one sent again
         self.refresh_ns = 0;
         self.suggested = None;
@@ -617,14 +564,9 @@ impl Present {
 }
 
 impl MainState {
-    /// Window `id`'s role is set up (`xdg` for a top-level or popup, `subsurface` for a child): its presenter state
-    /// takes the commit-time proxies.
-    pub(crate) fn present_register(
-        &mut self,
-        id: u64,
-        xdg: Option<XdgSurface>,
-        subsurface: Option<WlSubsurface>,
-    ) {
+    /// Window `id`'s role is set up (`xdg`, a top-level's or popup's): its presenter state takes the commit-time
+    /// proxies.
+    pub(crate) fn present_register(&mut self, id: u64, xdg: XdgSurface) {
         let Some(surface) = self.surfaces.get(&id).cloned() else {
             return;
         };
@@ -634,35 +576,20 @@ impl MainState {
             .map_or((None, SCALE_ONE), |s| (s.viewport(), s.scale120()));
         let commit = Commit {
             surface,
-            xdg,
-            subsurface,
+            xdg: Some(xdg),
             viewport,
             alpha: None,
             scale120,
             cut: Default::default(),
         };
-        // a child (a sync subsurface) is paced by its tree's root, and posts nothing itself
-        let p = if self.children.contains_key(&id) {
-            let Some(root) = self.presents.get(&self.tree_root(id)).cloned() else {
-                return;
-            };
-            Present::new(id, commit, None, Some(root))
-        } else {
-            Present::new(id, commit, self.shared.clone(), None)
-        };
+        let p = Present::new(id, commit, self.shared.clone());
         self.presents.insert(id, Arc::new(Mutex::new(p)));
     }
 
-    /// Window `id` was made again on the new connection (`xdg` for a top-level, `subsurface` for a child): its
-    /// presenter state takes the new proxies and goes back to its state at creation (`Present::remade`).  Its scale
-    /// stays, and an alpha object it had is made again when the compositor still has the protocol.
-    pub(crate) fn present_again(
-        &mut self,
-        id: u64,
-        xdg: Option<XdgSurface>,
-        subsurface: Option<WlSubsurface>,
-        qh: &QueueHandle<MainState>,
-    ) {
+    /// Top-level `id` was made again on the new connection with `xdg`: its presenter state takes the new proxies and
+    /// goes back to its state at creation (`Present::remade`).  Its scale stays, and an alpha object it had is made
+    /// again when the compositor still has the protocol.
+    pub(crate) fn present_again(&mut self, id: u64, xdg: XdgSurface, qh: &QueueHandle<MainState>) {
         let (Some(surface), Some(present)) =
             (self.surfaces.get(&id).cloned(), self.presents.get(&id))
         else {
@@ -676,8 +603,7 @@ impl MainState {
         };
         let commit = Commit {
             surface,
-            xdg,
-            subsurface,
+            xdg: Some(xdg),
             viewport,
             alpha,
             scale120: p.commit.scale120,
@@ -727,38 +653,12 @@ impl MainState {
         }
     }
 
-    /// The root of window `id`'s tree: the nearest ancestor (or `id` itself) that is not a child.
-    pub(crate) fn tree_root(&self, mut id: u64) -> u64 {
-        while let Some(c) = self.children.get(&id) {
-            id = c.parent;
-        }
-        id
-    }
-
-    /// Child `id`'s state waits for commits (B3: sync subsurfaces): `id`'s own when `own`, and every ancestor's up to
-    /// the root, since a sync child's commit applies only with its parent's.  With `wake`, the root's pacer wakes
-    /// (a root's own state too: its alpha).
-    pub(crate) fn present_owe(&mut self, id: u64, own: bool, wake: bool) {
-        let mut root = None;
-        if own && let Some(present) = self.present_of(id) {
-            lock(&present).owed = true;
-            if !self.children.contains_key(&id) {
-                root = Some(present);
-            }
-        }
-        let mut cur = id;
-        while let Some(parent) = self.children.get(&cur).map(|c| c.parent) {
-            cur = parent;
-            let Some(present) = self.present_of(cur) else {
-                continue;
-            };
-            lock(&present).owed = true;
-            if !self.children.contains_key(&cur) {
-                root = Some(present);
-            }
-        }
-        if wake && let Some(root) = root {
-            lock(&root).notify();
+    /// Window `id`'s recorded state waits for its next commit: its pacer wakes.
+    pub(crate) fn present_owe(&mut self, id: u64) {
+        if let Some(present) = self.present_of(id) {
+            let mut p = lock(&present);
+            p.owed = true;
+            p.notify();
         }
     }
 
@@ -826,7 +726,7 @@ impl MainState {
         }
     }
 
-    /// A waiting pacer asks again (a frame callback and an empty commit, sent with its tree's next commit): the
+    /// A waiting pacer asks again (a frame callback and an empty commit, sent with the window's next commit): the
     /// surface may have become visible, and the callback of the commit that waits may never have been answered.
     pub(crate) fn present_rearm(&mut self, id: u64) {
         if let Some(present) = self.presents.get(&id) {
@@ -919,31 +819,23 @@ impl WaylandShell {
         let buf = p.bufs.remove(&slot.id).ok_or(ShellError::State)?;
         p.commit_buffer(&present, &wire, slot, &buf, damage);
         p.bufs.insert(slot.id, buf);
-        let root = p.root.clone();
         drop(p);
-        if let Some(root) = root {
-            // a sync child's buffer shows when every ancestor has committed after it, the root last
-            lock(&root).tree_content = true;
-            self.main.present_owe(id, false, false);
-        }
         self.flush()
     }
 
-    /// The host has drawn into window `id`: `FRAME_READY` comes when the pacer lets it present.  A child's drawing
-    /// wakes its tree's root, which presents the tree.
+    /// The host has drawn into window `id`: `FRAME_READY` comes when the pacer lets it present.
     pub(super) fn window_dirty_impl(&mut self, id: WindowId) -> ShellResult {
         if !self.main.is_window(id) {
             return Err(ShellError::State);
         }
-        let root = self.main.tree_root(id);
-        let present = self.main.present_of(root).ok_or(ShellError::State)?;
+        let present = self.main.present_of(id).ok_or(ShellError::State)?;
         let mut p = lock(&present);
         p.dirty = true;
         p.notify();
         Ok(())
     }
 
-    /// A bare commit of window `id` (`Present::commit_bare`).  A child's makes its ancestors owe one.
+    /// A bare commit of window `id` (`Present::commit_bare`).
     pub(super) fn present_bare_impl(&mut self, id: WindowId) -> ShellResult {
         let present = self.main.present_of(id).ok_or(ShellError::State)?;
         let wire = self.wire()?;
@@ -951,12 +843,8 @@ impl WaylandShell {
         if p.retired {
             return Err(ShellError::State);
         }
-        let child = p.root.is_some();
         p.commit_bare(&present, &wire);
         drop(p);
-        if child {
-            self.main.present_owe(id, false, false);
-        }
         self.flush()
     }
 
@@ -969,17 +857,13 @@ impl WaylandShell {
         }
     }
 
-    /// Whether the host may draw and present window `id` now.  A child is presented with its tree: it reports only
-    /// `OWED`, its own surface owes a commit (before its parent's).
+    /// Whether the host may draw and present window `id` now.
     pub(super) fn window_ready_impl(&mut self, id: WindowId) -> ShellResult<u32> {
         if !self.main.is_window(id) {
             return Err(ShellError::State);
         }
         Ok(self.main.presents.get(&id).map_or(0, |p| {
             let mut p = lock(p);
-            if p.root.is_some() {
-                return u32::from(p.owed) * NHSHELL_READY_OWED;
-            }
             p.notified = false;
             let bits = p.ready();
             if bits & NHSHELL_READY_CONTENT != 0 {
@@ -1138,18 +1022,9 @@ impl Dispatch<WlBuffer, BufData> for ReaderState {
                 };
                 p.pool.released(slot);
             }
-            // a starved pacer leaves its state on a release; a starved child's draw waits in the host, so its root
-            // presents the tree again
+            // a starved pacer leaves its state on a release
             if std::mem::take(&mut p.starved) {
-                match p.root.clone() {
-                    Some(root) => {
-                        drop(p);
-                        let mut r = lock(&root);
-                        r.dirty = true;
-                        r.notify();
-                    }
-                    None => p.notify(),
-                }
+                p.notify();
             }
         }
     }

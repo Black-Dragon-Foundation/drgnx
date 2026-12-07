@@ -17,9 +17,10 @@
 //! - **On success:** the globals are bound again (`bind_globals`, the same code as open, so capabilities follow the
 //!   new compositor), the seat and its devices come back on a new reader queue, every pool's buffers are made again
 //!   from their own memfds with every slot released, the wire is replaced, a new reader starts, the windows are made
-//!   again (`remake_windows`: popups closed, top-levels and children made again with their state, owned selections
-//!   offered again at the first serial; nothing presents a window before its new configure) and `RECONNECTED` is
-//!   posted.  A window's OS layers (`oslayer.rs`) are not made again.  A drag over us that had not dropped
+//!   again (`remake_windows`: popups closed, top-levels made again with their state, owned selections offered again
+//!   at the first serial; nothing presents a window before its new configure) and `RECONNECTED` is posted.  A
+//!   window's OS layers (`oslayer.rs`) are made again by their owner when the host takes `RECONNECTED`
+//!   (`Layers::remake`, from `shell::Native`).  A drag over us that had not dropped
 //!   left at the loss (`DND_LEAVE`, before `RECONNECTING`).
 
 use crate::api::*;
@@ -366,8 +367,8 @@ impl WaylandShell {
     ///   host destroys them.
     /// - An open session is opened again with reason `recover` and its id.
     /// - Top-levels are made again with what they asked for (title, app id, min size, maximized or fullscreen, the
-    ///   decoration mode), each restored under its session name before its role-setup commit; then the children,
-    ///   parents first, as sync subsurfaces at their offsets and in their stacking order.
+    ///   decoration mode), each restored under its session name before its role-setup commit.  Their layers are made
+    ///   again by their owner after `RECONNECTED` (`Layers::remake`).
     /// - Each window is back at its state at creation (`Present::remade`): nothing commits it before the new
     ///   compositor's configure, which is a content ack.  Window ids do not change (`window_of`).
     /// - Idle inhibitors are held again; export handles and activation tokens are forgotten.
@@ -386,7 +387,6 @@ impl WaylandShell {
             // only a missing core global fails, and `bind_globals` checked those
             let _outcome_not_needed = self.toplevel_again(id, names.get(&id).map(String::as_str));
         }
-        self.children_again();
         let m = &mut self.main;
         m.idle.again(&m.surfaces, &qh);
         m.foreign.reconnected();

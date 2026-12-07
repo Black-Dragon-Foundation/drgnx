@@ -370,26 +370,19 @@ mod reader {
         let rec = Recorder::start("mutter");
         let mut shell = rec.open();
         let w = mapped_window(&mut shell, 64, 48);
-        let child = shell.child_new(&child_desc(NHSHELL_KIND_CHILD, w)).unwrap();
         assert!(rec.control(r#"{"cmd":"quit"}"#).contains("\"ok\":true"));
         wait_lost(&mut shell);
         assert_eq!(shell.last_error(), "", "a hangup is not a protocol error");
         assert!(shell.wake_fd() >= 0);
-        for target in [w, child] {
-            for (name, call) in CALLS {
-                let started = Instant::now();
-                let r = call(&mut shell, target);
-                assert_eq!(
-                    r,
-                    Err(ShellError::Disconnected),
-                    "{name} on window {target}"
-                );
-                assert!(
-                    started.elapsed() < Duration::from_millis(50),
-                    "{name} took {:?}",
-                    started.elapsed()
-                );
-            }
+        for (name, call) in CALLS {
+            let started = Instant::now();
+            let r = call(&mut shell, w);
+            assert_eq!(r, Err(ShellError::Disconnected), "{name} on window {w}");
+            assert!(
+                started.elapsed() < Duration::from_millis(50),
+                "{name} took {:?}",
+                started.elapsed()
+            );
         }
     }
 

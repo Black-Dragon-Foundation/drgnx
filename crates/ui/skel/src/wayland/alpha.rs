@@ -30,7 +30,7 @@ impl WaylandShell {
             }
             p.rec.alpha = Some(factor);
         });
-        self.main.present_owe(id, true, true);
+        self.main.present_owe(id);
         self.flush()
     }
 }

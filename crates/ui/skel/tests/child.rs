@@ -1,5 +1,5 @@
-//! T1 tests of child (subsurface) and popup windows against nh-recorder: position, stacking, input region, mapping,
-//! anchor placement and dismissal.  `NH_RECORDER` names the recorder binary; each test starts its own with a
+//! T1 tests of popup windows and the requests every window shares against nh-recorder: input region, mapping, anchor
+//! placement and dismissal, and the child kind Wayland refuses.  `NH_RECORDER` names the recorder binary; each test starts its own with a
 //! temporary `XDG_RUNTIME_DIR`.  The recorder's `tree` reply has sorted keys, so each surface's object opens with
 //! `{"above":`.
 
@@ -117,14 +117,6 @@ impl Recorder {
             stund::sleep_blocking(Duration::from_millis(10));
         }
     }
-
-    /// How many commits of surface `id` the recorder logged that damaged it (a new frame; a bare commit has no damage).
-    fn frames_of(&self, id: u64) -> usize {
-        let log = self.control(r#"{"cmd":"log","since":1}"#);
-        log.split("{\"ack_serial\":")
-            .filter(|c| c.contains(&format!("\"surface\":{id},")) && !c.contains("\"damage\":[]"))
-            .count()
-    }
 }
 
 impl Drop for Recorder {
@@ -194,12 +186,6 @@ fn child_desc(kind: u32, parent: u64, x: i32, y: i32, w: i32, h: i32) -> ChildDe
     }
 }
 
-fn child(shell: &mut WaylandShell, parent: u64, x: i32, y: i32) -> u64 {
-    shell
-        .child_new(&child_desc(NHSHELL_KIND_CHILD, parent, x, y, 100, 60))
-        .unwrap()
-}
-
 fn popup(shell: &mut WaylandShell, parent: u64, anchor: Anchor) -> u64 {
     let mut d = child_desc(NHSHELL_KIND_POPUP, parent, 0, 0, 60, 30);
     d.anchor = anchor;
@@ -216,26 +202,6 @@ fn draw(shell: &mut WaylandShell, id: u64, w: i32, h: i32) {
     shell.flush().unwrap();
 }
 
-/// The parent's commit, which applies its children's position and stacking.
-fn commit(shell: &mut WaylandShell, id: u64) {
-    shell.surface_commit(id).unwrap();
-    shell.flush().unwrap();
-}
-
-/// Present root `id`'s tree: each child that owes a commit commits bare, deepest first, then the root, so the recorded
-/// state goes out.
-fn present(shell: &mut WaylandShell, id: u64) {
-    let mut kids = shell.window_stacking(id).unwrap();
-    kids.reverse();
-    for k in kids {
-        if shell.window_ready(k).unwrap() & NHSHELL_READY_OWED != 0 {
-            shell.present_bare(k).unwrap();
-        }
-    }
-    shell.present_bare(id).unwrap();
-}
-
-/// The recorder's next commit number.
 /// The recorder has handled every request the shell sent so far, and the shell every event the recorder sent before
 /// answering: their records are queued, and a state the recorder reports now is the one those requests left.
 fn sync(shell: &WaylandShell) {
@@ -244,6 +210,7 @@ fn sync(shell: &WaylandShell) {
         .expect("the reader's roundtrip");
 }
 
+/// The recorder's next commit number.
 fn next_seq(rec: &Recorder) -> u64 {
     let log = rec.control(r#"{"cmd":"log","since":1}"#);
     let at = log.find("\"next\":").expect("next") + "\"next\":".len();
@@ -273,103 +240,54 @@ fn commits_of(rec: &Recorder, seq: u64, id: u64) -> Vec<String> {
         .collect()
 }
 
-#[allow(clippy::module_inception)]
-mod child {
+mod windows {
     use super::*;
     use kvardi::Px;
 
+    /// No host makes child windows, so Wayland has none: the kind, stacking and the stacked list say so, and no
+    /// surface is made.
     #[test]
-    fn child_is_a_subsurface_at_its_position() {
+    fn a_child_window_is_refused() {
         let rec = Recorder::start();
         let mut shell = rec.open();
         let parent = window(&mut shell);
-        let c = child(&mut shell, parent, 40, 30);
-        draw(&mut shell, c, 100, 60);
-        commit(&mut shell, parent);
-        let n = rec.wait_window(&shell, c, |n| n.contains("\"position\":[40,30]"));
-        assert!(n.contains("\"role\":\"subsurface\""), "{n}");
-        assert!(n.contains(&format!("\"parent\":{parent},")), "{n}");
-    }
-
-    #[test]
-    fn child_moves_without_a_new_buffer() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let c = child(&mut shell, parent, 40, 30);
-        draw(&mut shell, c, 100, 60);
-        commit(&mut shell, parent);
-        rec.wait_window(&shell, c, |n| n.contains("\"position\":[40,30]"));
-        let before = rec.frames_of(c);
-        assert_eq!(before, 1);
-        shell.set_position(c, 70, 10).unwrap();
-        // the tree's commits: the child (it owes one), then the parent
-        shell.present_bare(c).unwrap();
-        commit(&mut shell, parent);
-        rec.wait_window(&shell, c, |n| n.contains("\"position\":[70,10]"));
-        assert_eq!(rec.frames_of(c), before, "a move is not a new frame");
-    }
-
-    #[test]
-    fn stacking_follows_raise_and_lower() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let a = child(&mut shell, parent, 0, 0);
-        let b = child(&mut shell, parent, 10, 10);
-        commit(&mut shell, parent);
-        let order = |first: u64, second: u64| format!("\"children\":[{first},{second}]");
-        rec.wait_window(&shell, parent, |n| n.contains(&order(a, b)));
-        assert_eq!(shell.window_stacking(parent).unwrap(), [a, b]);
-        shell.stack(a, b, true).unwrap();
-        // the record is what the compositor was told, whenever the commit goes
-        assert_eq!(shell.window_stacking(parent).unwrap(), [b, a]);
-        present(&mut shell, parent);
-        rec.wait_window(&shell, parent, |n| n.contains(&order(b, a)));
-        shell.stack(a, b, false).unwrap();
-        present(&mut shell, parent);
-        rec.wait_window(&shell, parent, |n| n.contains(&order(a, b)));
-        // sibling 0 is the parent: below it is the bottom
-        shell.stack(b, 0, false).unwrap();
-        present(&mut shell, parent);
-        rec.wait_window(&shell, parent, |n| n.contains(&order(b, a)));
-        // a grandchild comes right after its parent
-        let g = child(&mut shell, a, 0, 0);
-        assert_eq!(shell.window_stacking(parent).unwrap(), [b, a, g]);
+        rec.wait_surfaces(1);
+        let made = shell.child_new(&child_desc(NHSHELL_KIND_CHILD, parent, 0, 0, 100, 60));
+        assert_eq!(made, Err(ShellError::Unsupported));
+        assert_eq!(shell.stack(parent, 0, false), Err(ShellError::Unsupported));
+        assert_eq!(shell.window_stacking(parent).unwrap(), Vec::<u64>::new());
+        sync(&shell);
+        assert_eq!(rec.tree().len(), 1, "a surface was made");
     }
 
     #[test]
     fn input_region_excludes_shadow() {
         let rec = Recorder::start();
         let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let c = child(&mut shell, parent, 0, 0);
+        let w = window(&mut shell);
         shell
-            .set_input_region(c, &[Rect::new(Px(10), Px(10), Px(80), Px(40))])
+            .set_input_region(w, &[Rect::new(Px(10), Px(10), Px(80), Px(40))])
             .unwrap();
-        // a sync child's commit applies with its parent's
-        present(&mut shell, parent);
-        rec.wait_window(&shell, c, |n| {
+        // recorded: the window's next commit carries it
+        shell.present_bare(w).unwrap();
+        rec.wait_window(&shell, w, |n| {
             n.contains("\"input_region\":[[10,10,80,40]]")
         });
         // none at all: the whole surface again
-        shell.set_input_region(c, &[]).unwrap();
-        present(&mut shell, parent);
-        rec.wait_window(&shell, c, |n| n.contains("\"input_region\":null"));
+        shell.set_input_region(w, &[]).unwrap();
+        shell.present_bare(w).unwrap();
+        rec.wait_window(&shell, w, |n| n.contains("\"input_region\":null"));
     }
 
     #[test]
-    fn unmapped_child_has_no_buffer() {
+    fn an_unmapped_window_has_no_buffer() {
         let rec = Recorder::start();
         let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let c = child(&mut shell, parent, 0, 0);
-        draw(&mut shell, c, 100, 60);
-        commit(&mut shell, parent);
-        rec.wait_window(&shell, c, |n| n.contains("\"mapped\":true"));
-        shell.set_mapped(c, false).unwrap();
-        present(&mut shell, parent);
-        let n = rec.wait_window(&shell, c, |n| n.contains("\"mapped\":false"));
+        let w = window(&mut shell);
+        rec.wait_window(&shell, w, |n| n.contains("\"mapped\":true"));
+        shell.set_mapped(w, false).unwrap();
+        shell.present_bare(w).unwrap();
+        let n = rec.wait_window(&shell, w, |n| n.contains("\"mapped\":false"));
         assert!(n.contains("\"buffer\":null"), "{n}");
     }
 
@@ -434,32 +352,6 @@ mod child {
         rec.wait_window(&shell, p, |n| n.contains("\"position\":[110,60]"));
         shell.present_bare(p).unwrap();
         rec.wait_window(&shell, p, |n| n.contains("\"position\":[30,35]"));
-    }
-
-    /// B2: a child's move or stacking is its parent's state, so the parent owes a commit.
-    #[test]
-    fn child_move_marks_the_parent_owed() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let c = child(&mut shell, parent, 40, 30);
-        sync(&shell);
-        while shell.next_event().unwrap().is_some() {}
-        assert_eq!(shell.window_ready(parent).unwrap(), 0);
-        shell.set_position(c, 70, 10).unwrap();
-        wait_for(&mut shell, |e| {
-            e.kind() == Kind::FrameReady && e.window == parent
-        });
-        assert_ne!(shell.window_ready(parent).unwrap() & NHSHELL_READY_OWED, 0);
-        // bare commits of the child (it owes one too), then the parent, clear it and apply the move
-        assert_eq!(shell.window_ready(c).unwrap(), NHSHELL_READY_OWED);
-        shell.present_bare(c).unwrap();
-        assert_eq!(shell.window_ready(c).unwrap(), 0);
-        shell.present_bare(parent).unwrap();
-        rec.wait_window(&shell, c, |n| n.contains("\"position\":[70,10]"));
-        assert_eq!(shell.window_ready(parent).unwrap(), 0);
-        shell.stack(c, 0, false).unwrap();
-        assert_ne!(shell.window_ready(parent).unwrap() & NHSHELL_READY_OWED, 0);
     }
 
     /// A popup takes no buffer before its first configure.
@@ -535,230 +427,38 @@ mod child {
         let rec = Recorder::start();
         let mut shell = rec.open();
         let parent = window(&mut shell);
-        let c = child(&mut shell, parent, 0, 0);
-        let p = popup(&mut shell, c, Anchor::default());
+        let other = window(&mut shell);
+        let p = popup(&mut shell, other, Anchor::default());
         rec.wait_window(&shell, p, |_| true);
-        shell.window_destroy(c).unwrap();
+        shell.window_destroy(other).unwrap();
         let ev = wait_for(&mut shell, |e| e.kind() == Kind::PopupDone);
         assert_eq!(ev.window, p);
         rec.wait_surfaces(1);
         // the ids the recorder let go of (`delete_id`) are read, so the client library hands them out again
         shell.roundtrip().unwrap();
+        let top = WindowDesc {
+            w: 200,
+            h: 100,
+            title: "t".into(),
+            app_id: "nidhogg.test".into(),
+            flags: 0,
+        };
         let mut made = Vec::new();
         for i in 0..24 {
             made.push(match i % 3 {
                 2 => popup(&mut shell, parent, Anchor::default()),
-                _ => child(&mut shell, parent, 0, 0),
+                _ => shell.window_new(&top).unwrap(),
             });
         }
         assert!(!made.contains(&p), "{p} in {made:?}");
         assert!(shell.window_destroy(p).is_err());
-    }
-
-    #[test]
-    fn destroy_child_leaves_one_surface() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let c = child(&mut shell, parent, 0, 0);
-        rec.wait_surfaces(2);
-        shell.window_destroy(c).unwrap();
-        rec.wait_surfaces(1);
-    }
-
-    /// Records until the queue is empty, once the recorder has answered everything sent so far.
-    fn drain(shell: &mut WaylandShell) -> Vec<Record> {
-        sync(shell);
-        let mut seen = Vec::new();
-        while let Some(ev) = shell.next_event().unwrap() {
-            seen.push(ev);
-        }
-        seen
-    }
-
-    /// Surface `id`'s tree entry still matches `pred` once the recorder has handled every request so far: nothing
-    /// applied it.
-    fn still(shell: &WaylandShell, rec: &Recorder, id: u64, pred: impl Fn(&str) -> bool) {
-        sync(shell);
-        let key = format!("\"id\":{id},");
-        let node = rec.tree().into_iter().find(|n| n.contains(&key));
-        assert!(
-            node.as_deref().is_some_and(&pred),
-            "applied too early: {node:?}"
-        );
-    }
-
-    /// A child is a sync subsurface (no `set_desync`).
-    #[test]
-    fn child_is_sync() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let c = child(&mut shell, parent, 0, 0);
-        rec.wait_window(&shell, c, |n| n.contains("\"sync\":true"));
-    }
-
-    /// B3: each change of a child is cached until the root commits, and makes the root owe that commit.
-    #[test]
-    fn child_state_marks_the_root_owed() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let root = window(&mut shell);
-        let a = child(&mut shell, root, 0, 0);
-        let b = child(&mut shell, root, 10, 10);
-        draw(&mut shell, a, 100, 60);
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, a, |n| n.contains("\"mapped\":true"));
-        drain(&mut shell);
-        let owed =
-            |shell: &mut WaylandShell| shell.window_ready(root).unwrap() & NHSHELL_READY_OWED != 0;
-        assert!(!owed(&mut shell));
-
-        // position: the child and the root owe a commit
-        shell.set_position(a, 70, 10).unwrap();
-        assert!(owed(&mut shell));
-        still(&shell, &rec, a, |n| n.contains("\"position\":[0,0]"));
-        shell.present_bare(a).unwrap();
-        still(&shell, &rec, a, |n| n.contains("\"position\":[0,0]"));
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, a, |n| n.contains("\"position\":[70,10]"));
-        assert!(!owed(&mut shell));
-
-        // stacking
-        let order = |first: u64, second: u64| format!("\"children\":[{first},{second}]");
-        rec.wait_window(&shell, root, |n| n.contains(&order(a, b)));
-        shell.stack(a, b, true).unwrap();
-        assert!(owed(&mut shell));
-        still(&shell, &rec, root, |n| n.contains(&order(a, b)));
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, root, |n| n.contains(&order(b, a)));
-
-        // input region (recorded: the child's commit carries it, the root's applies it)
-        shell
-            .set_input_region(a, &[Rect::new(Px(10), Px(10), Px(80), Px(40))])
-            .unwrap();
-        assert!(owed(&mut shell));
-        still(&shell, &rec, a, |n| n.contains("\"input_region\":null"));
-        shell.present_bare(a).unwrap();
-        still(&shell, &rec, a, |n| n.contains("\"input_region\":null"));
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, a, |n| {
-            n.contains("\"input_region\":[[10,10,80,40]]")
-        });
-
-        // unmap
-        shell.set_mapped(a, false).unwrap();
-        assert!(owed(&mut shell));
-        still(&shell, &rec, a, |n| n.contains("\"mapped\":true"));
-        shell.present_bare(a).unwrap();
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, a, |n| n.contains("\"mapped\":false"));
-        assert!(!owed(&mut shell));
-    }
-
-    /// A grandchild's move: its parent (a child) and the root owe commits, made deepest first; the move applies once.
-    #[test]
-    fn grandchild_move_owes_its_parent_and_root() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let root = window(&mut shell);
-        let c = child(&mut shell, root, 20, 20);
-        let g = child(&mut shell, c, 5, 5);
-        draw(&mut shell, g, 100, 60);
-        draw(&mut shell, c, 100, 60);
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, g, |n| {
-            n.contains("\"mapped\":true") && n.contains("\"position\":[5,5]")
-        });
-        drain(&mut shell);
-        shell.set_position(g, 30, 25).unwrap();
-        wait_for(&mut shell, |e| {
-            e.kind() == Kind::FrameReady && e.window == root
-        });
-        assert_eq!(shell.window_ready(g).unwrap(), NHSHELL_READY_OWED);
-        assert_eq!(shell.window_ready(c).unwrap(), NHSHELL_READY_OWED);
-        assert_ne!(shell.window_ready(root).unwrap() & NHSHELL_READY_OWED, 0);
-        // deepest first: the grandchild, its parent, then the root
-        shell.present_bare(g).unwrap();
-        shell.present_bare(c).unwrap();
-        still(&shell, &rec, g, |n| n.contains("\"position\":[5,5]"));
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, g, |n| n.contains("\"position\":[30,25]"));
-        for id in [g, c, root] {
-            assert_eq!(shell.window_ready(id).unwrap() & NHSHELL_READY_OWED, 0);
-        }
-    }
-
-    /// A child's drawing wakes its tree's root: `FRAME_READY` comes for the root, never for the child.
-    #[test]
-    fn child_damage_wakes_the_root() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let root = window(&mut shell);
-        let c = child(&mut shell, root, 0, 0);
-        // the root's first frame is shown: its callback came, so its pacer is idle
-        rec.wait_window(&shell, root, |n| n.contains("\"mapped\":true"));
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while shell.present_pacer(root).unwrap().0 {
-            assert!(Instant::now() < deadline, "the root's callback never came");
-            readable_within(shell.wake_fd(), 50);
-            while shell.next_event().unwrap().is_some() {}
-        }
-        drain(&mut shell);
-        shell.window_dirty(c).unwrap();
-        let seen = drain(&mut shell);
-        let ready: Vec<u64> = seen
-            .iter()
-            .filter(|e| e.kind() == Kind::FrameReady)
-            .map(|e| e.window)
-            .collect();
-        assert_eq!(ready, vec![root]);
-        assert_ne!(shell.window_ready(root).unwrap() & NHSHELL_READY_CONTENT, 0);
-        assert_eq!(shell.window_ready(c).unwrap(), 0);
-        // the tree presents: the child's buffer, then the root's paced commit, which applies it
-        draw(&mut shell, c, 100, 60);
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, c, |n| n.contains("\"mapped\":true"));
-        let log = rec.control(r#"{"cmd":"log","since":1}"#);
-        let last = log
-            .split("{\"ack_serial\":")
-            .filter(|c| c.contains(&format!("\"surface\":{root},")))
-            .last()
-            .unwrap()
-            .to_string();
-        // no buffer of its own, but paced: it shows the child's
-        assert!(last.contains("\"buffer\":null"), "{last}");
-        assert!(last.contains("\"frame_cb\":true"), "{last}");
-    }
-
-    /// A child's move is recorded: nothing goes out until the tree presents, and then it applies with that commit.
-    #[test]
-    fn recorded_position_applies_with_the_tree_commit() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let root = window(&mut shell);
-        let c = child(&mut shell, root, 40, 30);
-        draw(&mut shell, c, 100, 60);
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, c, |n| {
-            n.contains("\"mapped\":true") && n.contains("\"position\":[40,30]")
-        });
-        let seq = next_seq(&rec);
-        shell.set_position(c, 70, 10).unwrap();
-        shell.flush().unwrap();
-        still(&shell, &rec, c, |n| n.contains("\"position\":[40,30]"));
-        assert!(commits_since(&rec, seq).is_empty(), "recorded, not sent");
-        present(&mut shell, root);
-        rec.wait_window(&shell, c, |n| n.contains("\"position\":[70,10]"));
-        assert_eq!(commits_of(&rec, seq, c).len(), 1, "the child's commit");
-        assert!(!commits_of(&rec, seq, root).is_empty(), "the root's");
     }
 }
 
 mod alpha {
     use super::*;
 
-    /// The multiplier is recorded: nothing goes out until the tree presents, and a bare commit carries it.
+    /// The multiplier is recorded: nothing goes out until the window presents, and a bare commit carries it.
     #[test]
     fn recorded_multiplier_applies_bare() {
         let rec = Recorder::start();
