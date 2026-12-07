@@ -96,6 +96,9 @@ pub(super) struct Core {
     pub(super) stops: Vec<super::checks::Notice>,
     /// The guard's line of each local job under it (job id to line), as of its last reading.
     pub(super) guards: BTreeMap<String, String>,
+    /// The frozen inputs of the live jobs, by their input key.
+    #[cfg(test)]
+    pub(super) inputs: HashMap<String, Arc<Frozen>>,
 }
 
 impl Core {
@@ -170,6 +173,8 @@ impl Core {
             graph_disk_at: 0,
             stops: vec![],
             guards: Default::default(),
+            #[cfg(test)]
+            inputs: Default::default(),
         }
     }
 
@@ -237,6 +242,12 @@ impl Core {
     pub(super) fn local_running_now(&self) -> Vec<RunningJob> {
         let all: Vec<Job> = self.store.live().iter().map(Queue::forseti_job).collect();
         self.local_running(&forseti::effective_priorities(&all, &[], &[]))
+    }
+
+    /// The frozen inputs of job Q (stub).
+    #[cfg(test)]
+    pub(super) fn frozen(&self, _q: &QJob) -> Option<Arc<Frozen>> {
+        None
     }
 
     /// Job ID, while it is live (not ended).

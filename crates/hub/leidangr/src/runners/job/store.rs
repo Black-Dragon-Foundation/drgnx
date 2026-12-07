@@ -277,6 +277,18 @@ impl Store {
         }
     }
 
+    /// A tick's look at the live jobs begins (stub).
+    pub fn begin_view(&mut self) {}
+
+    /// A tick's look at the live jobs ends (stub).
+    pub fn end_view(&mut self) {}
+
+    /// Whether the view that ended last held what the store reads (stub).
+    #[cfg(test)]
+    pub fn view_matched(&self) -> Option<bool> {
+        None
+    }
+
     fn query(&self, sql: &str, arg: Option<&str>) -> villa::Result<Vec<Job>> {
         let mut st = self.c.prepare(sql).map_err(db)?;
         let bodies: Vec<String> = match arg {

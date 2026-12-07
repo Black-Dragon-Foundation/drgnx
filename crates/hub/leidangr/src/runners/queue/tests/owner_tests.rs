@@ -201,3 +201,100 @@ fn log_frames_cause_no_tick() {
         assert!(grew <= 1, "1000 log frames caused {grew} ticks");
     })
 }
+
+/// Job ID (see [`here_job`]) that needs the jobs NEEDS.
+fn needing(id: &str, needs: &[&str]) -> Submit {
+    let mut s = here_job(id, Priority::P3, 64);
+    s.spec.needs = needs.iter().map(|n| JobId((*n).into())).collect();
+    s
+}
+
+/// What the view of the tick that just ended held, against the live jobs the store reads: equal, or no view was made.
+fn view_matched(q: &Queue) -> Option<bool> {
+    q.lock().store.view_matched()
+}
+
+// the tick's view of the live jobs equals what the store reads, after each tick and after a transaction that
+// cascades (a stop of a need ends the jobs that wait for it, and the ones that wait for those). Green with B2.
+#[test]
+fn tick_view_equals_live_after_each_tick() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        q.tick(99);
+        assert_eq!(view_matched(&q), Some(true), "a tick over no job");
+        q.submit(here_job("a", Priority::P3, 64), 100);
+        q.submit(needing("b", &["a"]), 100);
+        q.submit(needing("c", &["b"]), 100);
+        q.submit(here_job("d", Priority::P2, 64), 100);
+        q.tick(100);
+        assert_eq!(view_matched(&q), Some(true), "the first tick places d");
+        q.tick(101);
+        assert_eq!(view_matched(&q), Some(true), "a tick that changes nothing");
+        // a stop of a, inside a view: three jobs written by one transition
+        {
+            let mut st = q.lock();
+            let ctx = st.ctx(102);
+            st.store.begin_view();
+            let stop = jb::Stop {
+                by: "t".into(),
+                at: 102,
+            };
+            st.store
+                .apply("a", jb::Event::Stop(stop), &ctx)
+                .expect("a stops");
+            st.store.end_view();
+            assert_eq!(
+                st.store.view_matched(),
+                Some(true),
+                "a cascade over a, b and c"
+            );
+        }
+        q.tick(103);
+        assert_eq!(view_matched(&q), Some(true), "the tick after the cascade");
+        q.ended("d", Exited::new(forseti::Verdict::Pass, 5.0), 110);
+        q.release("d");
+        q.tick(111);
+        assert_eq!(view_matched(&q), Some(true), "the tick after d ends");
+    })
+}
+
+// a job's frozen inputs are read once, and kept by their key until no live job uses it; a job id submitted again with
+// other inputs reads them again, never the old ones. Green with B2.
+#[test]
+fn a_resubmitted_id_with_new_inputs_reads_them_again() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        let with = |key: &str| {
+            let mut s = job("x1", Priority::P3, 64);
+            s.inputs = Some(frozen(key, 1));
+            s
+        };
+        let key_of = |q: &Queue| {
+            let j = q.job("x1").expect("x1 is in the store");
+            q.lock().frozen(&j).map(|f| f.input_key.clone())
+        };
+        q.submit(with("K1"), 100);
+        assert_eq!(key_of(&q), Some("K1".to_string()), "the first inputs");
+        let before = q.lock().store.reads().input;
+        assert_eq!(key_of(&q), Some("K1".to_string()));
+        assert_eq!(
+            q.lock().store.reads().input,
+            before,
+            "the inputs of a job are read once"
+        );
+        q.stop("x1", "t", 101).expect("x1 stops");
+        q.tick(102);
+        assert!(
+            !q.lock().inputs.contains_key("K1"),
+            "no live job uses K1: its entry goes"
+        );
+        q.submit(with("K2"), 103);
+        assert_eq!(key_of(&q), Some("K2".to_string()), "the new inputs");
+        q.tick(104);
+        let st = q.lock();
+        assert!(st.inputs.contains_key("K2"), "a job uses K2: it stays");
+        assert!(!st.inputs.contains_key("K1"), "K1 stays gone");
+    })
+}
