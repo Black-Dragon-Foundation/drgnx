@@ -129,7 +129,7 @@ fn vscode_profile_resolves_ctrl_p() {
     );
     // the binding knows its file and line
     let b = k.bindings_of("quick-open");
-    assert_eq!(b[0].source, Some(("vscode.eld".to_string(), 2)));
+    assert_eq!(b[0].source, Some(("vscode.toml".to_string(), 3)));
 }
 
 #[test]

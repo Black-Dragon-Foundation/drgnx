@@ -321,6 +321,19 @@ fn a_zoom_setting_change_applies_at_once() {
 fn the_zoom_commands_change_the_levels_and_the_setting() {
     let mut app = App::new().unwrap();
     app.add_window(W, (1024, 768), 120);
+    // a window's zoom is remembered for the display it is on: put it on one
+    for r in [
+        rec(0, ShellEvent::OutputAdd(output(A, 0, 120))),
+        rec(
+            W,
+            ShellEvent::EnterOutput(OutputEv {
+                id: A,
+                ..OutputEv::default()
+            }),
+        ),
+    ] {
+        app.step(r).unwrap();
+    }
     app.command(W, "zoom.pane-in").unwrap();
     assert_eq!(app.displays().scale(W).unwrap().pane, 1.1);
     app.command(W, "zoom.window-out").unwrap();
