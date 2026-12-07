@@ -231,14 +231,20 @@ impl Compose for Due {
 #[test]
 fn the_raster_ticks_its_compose_when_due() {
     let (ticks, mut heard) = UnixStream::pair().unwrap();
+    heard.set_nonblocking(true).unwrap();
     let raster = Raster::start(Due { left: 2, ticks }).unwrap();
+    let deadline = stund::Instant::now() + Duration::from_secs(10);
     let mut got = Vec::new();
     while got.len() < 2 {
-        // a raster that never ticks leaves this wait to the run's time-out
-        saman::ui::wait_readable(&[heard.as_fd()]).unwrap();
+        assert!(
+            stund::Instant::now() < deadline,
+            "the raster never ticked: {got:?}"
+        );
         let mut b = [0u8; 2];
-        let n = heard.read(&mut b).unwrap();
-        got.extend_from_slice(&b[..n]);
+        match heard.read(&mut b) {
+            Ok(n) => got.extend_from_slice(&b[..n]),
+            Err(_) => stund::sleep_blocking(Duration::from_millis(5)),
+        }
     }
     assert_eq!(got, [1, 0]);
     drop(raster);
