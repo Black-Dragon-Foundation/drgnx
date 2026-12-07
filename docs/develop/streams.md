@@ -112,6 +112,19 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   `merge.coarse-above` bytes a file is judged by lines only (`MergeMode::Lines`); the report and the notice say so.
 - **Undo.** `undo_cause` and `undo_writer` write the inverse of a cause's or a writer's events: an insert is deleted, a
   delete is inserted again from the event's `text`, from the end of the text to its start.
+- **Takes, hunks and reverts.** `takes` lists each batch with its first place in the list and its cause (`session`,
+  `turn`, `step`, `decision`, `task`); `version_at(len)` is the version after the first `len` events, so `fork_at` makes a
+  fork at any place and `char_authors` names the event of each char of a file. `undo_group` takes back the events it is
+  given as new events of the writer it is given, with the caller's cause (marked `step: "undo"`, with the events it took
+  back in `decision`); a take of those inverse events is the redo, and the later undo of the original events works
+  again. `undo_preview` is the same dry: the text of each file now and after, and `overlap` when another writer's later
+  change met the chars. `take_hunks(take)` gives the lines a take wrote or the text it deleted, whether they are in the
+  file, and the takes that took them back.
+- **A revert's state.** One row of `reverts` (schema step 3) for each "revert to a step": its card (`plan`), its state
+  (`Planned`, `Running { step }`, `Done`, `Failed { reason }`) and the jobs whose returned patches it held (`held`, kept on
+  the row, never applied). `revert_next` is the pure table of what each `RevertEvent` does; `Store::revert_event` is its
+  one caller, through `StreamEvent::Revert` in `transition`. A restart finds the running reverts with
+  `reverts_running` and goes on from `step`.
 - **Compaction.** `compact_step` folds whole segments from the start of the log into a snapshot, at most a limit of events
   a step. It keeps every version to keep and the base of every fork, never folds an open conflict, and never splits what an
   event after the fold sees of a document.

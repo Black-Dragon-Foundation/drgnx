@@ -31,17 +31,22 @@ impl Fix {
     }
 }
 
-fn undo_cause(step: &str, targets: &[EventId]) -> Cause {
+/// The cause of an undo batch: `who`'s session, turn and task, marked as an undo (`step`) of `targets` (`decision`), which
+/// is what [`Store::undo_marks`] reads.
+pub(crate) fn undo_cause(who: &Cause, step: &str, targets: &[EventId]) -> Cause {
     Cause {
         step: Some(step.to_string()),
         decision: Some(targets.iter().map(id_str).collect::<Vec<_>>().join(",")),
-        ..Cause::default()
+        ..who.clone()
     }
 }
 
 impl Store {
     /// The events of stream `s` that undo wrote, and the events they took back.
-    fn undo_marks(&mut self, s: StreamId) -> villa::Result<(HashSet<EventId>, HashSet<EventId>)> {
+    pub(crate) fn undo_marks(
+        &mut self,
+        s: StreamId,
+    ) -> villa::Result<(HashSet<EventId>, HashSet<EventId>)> {
         self.ensure_view(s)?;
         let (_, log) = self.parts(s)?;
         let mut st = self
@@ -56,25 +61,37 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()
             .map_err(crate::db)?;
         let (mut undone, mut written) = (HashSet::new(), HashSet::new());
+        // each undo batch: what it took back and what it wrote (an undo of a batch's events is a redo of it)
+        let mut batches: Vec<(Vec<EventId>, Vec<EventId>)> = Vec::new();
         let mut start = 0usize;
         for (count, json) in rows {
             let end = start + count as usize;
             if let Ok(c) = serde_json::from_str::<Cause>(&json)
                 && c.step.as_deref() == Some("undo")
             {
-                written.extend(
-                    log.events
-                        .iter()
-                        .skip(start)
-                        .take(end - start)
-                        .map(|e| e.id),
-                );
-                undone.extend(
-                    c.decision
-                        .iter()
-                        .flat_map(|d| d.split(','))
-                        .filter_map(parse_id),
-                );
+                let wrote: Vec<EventId> = log
+                    .events
+                    .iter()
+                    .skip(start)
+                    .take(end - start)
+                    .map(|e| e.id)
+                    .collect();
+                let took: Vec<EventId> = c
+                    .decision
+                    .iter()
+                    .flat_map(|d| d.split(','))
+                    .filter_map(parse_id)
+                    .collect();
+                for (old_took, old_wrote) in &batches {
+                    if took.iter().any(|t| old_wrote.contains(t)) {
+                        for t in old_took {
+                            undone.remove(t);
+                        }
+                    }
+                }
+                written.extend(wrote.iter().copied());
+                undone.extend(took.iter().copied());
+                batches.push((took, wrote));
             }
             start = end;
         }
@@ -83,7 +100,7 @@ impl Store {
 
     /// The events that take `targets` back, by writer `by`, numbered from `seq`. They are chained: each has the one before
     /// as its parent, and positions are those of the text each one meets.
-    fn inverse(
+    pub(crate) fn inverse(
         &mut self,
         s: StreamId,
         targets: &[EventId],
@@ -255,7 +272,12 @@ impl Store {
         if evs.is_empty() {
             return Ok(evs);
         }
-        self.take(s, &evs, &undo_cause("undo", &targets), TakeFrom::Tool)?;
+        self.take(
+            s,
+            &evs,
+            &undo_cause(&Cause::default(), "undo", &targets),
+            TakeFrom::Tool,
+        )?;
         Ok(evs)
     }
 
@@ -346,7 +368,12 @@ impl Store {
             op: Op::Resolve { conflict, keep },
         };
         evs.push(resolve.clone());
-        self.take(s, &evs, &undo_cause("resolve", &drop), TakeFrom::Tool)?;
+        self.take(
+            s,
+            &evs,
+            &undo_cause(&Cause::default(), "resolve", &drop),
+            TakeFrom::Tool,
+        )?;
         Ok(resolve)
     }
 }

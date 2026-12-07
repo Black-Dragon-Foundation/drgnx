@@ -4,7 +4,9 @@
 //! group goes to its stream, and the new position is committed with the last group. A hub that ended between two groups reads
 //! the earlier group again: the store drops an event it has, so nothing is taken twice.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use skra::{DocId, Event, Journal, TaskId};
 use spor::{Cause, Store, TakeFrom, Taken};
@@ -34,7 +36,13 @@ pub(super) fn docs_in(root: &Path) -> villa::Result<Vec<DocId>> {
 }
 
 /// One document's journal into the store.
-fn intake_doc(st: &mut Store, root: &Path, branch: &str, doc: DocId) -> villa::Result<Taken> {
+fn intake_doc(
+    st: &mut Store,
+    root: &Path,
+    branch: &str,
+    doc: DocId,
+    cause: &Cause,
+) -> villa::Result<Taken> {
     let from = st.journal_pos(root, doc)?.unwrap_or_default();
     let (events, pos) = Journal::read_from(root, doc, from)?;
     let mut sum = Taken::default();
@@ -58,7 +66,7 @@ fn intake_doc(st: &mut Store, root: &Path, branch: &str, doc: DocId) -> villa::R
         let t = st.take(
             s,
             &evs,
-            &Cause::default(),
+            cause,
             TakeFrom::Journal {
                 root: root.to_path_buf(),
                 doc,
@@ -73,10 +81,16 @@ fn intake_doc(st: &mut Store, root: &Path, branch: &str, doc: DocId) -> villa::R
 }
 
 /// Every journal of every project in `projects` (journal folder, branch) into the store. A document whose journal the store
-/// refuses is told and left; the others go on.
-pub(super) fn intake_all(st: &mut Store, projects: &[(PathBuf, String)]) -> Taken {
+/// refuses is told and left; the others go on. The batches of a journal carry the cause a session noted for it, which the
+/// first batch with events uses up.
+pub(super) fn intake_all(
+    st: &mut Store,
+    projects: &[(PathBuf, String)],
+    noted: &Mutex<BTreeMap<PathBuf, Cause>>,
+) -> Taken {
     let mut sum = Taken::default();
     for (root, branch) in projects {
+        let cause = saman::lock(noted).get(root).cloned().unwrap_or_default();
         let docs = match docs_in(root) {
             Ok(d) => d,
             Err(e) => {
@@ -85,8 +99,11 @@ pub(super) fn intake_all(st: &mut Store, projects: &[(PathBuf, String)]) -> Take
             }
         };
         for doc in docs {
-            match intake_doc(st, root, branch, doc) {
+            match intake_doc(st, root, branch, doc, &cause) {
                 Ok(t) => {
+                    if t.added > 0 {
+                        saman::lock(noted).remove(root);
+                    }
                     sum.added += t.added;
                     sum.duplicates += t.duplicates;
                     sum.version = sum.version.max(t.version);
@@ -106,7 +123,7 @@ impl Service {
     /// Reads every journal of every project an editor opened, each from its position in the store, and takes the new events;
     /// the take, its cause and the new position commit together, so a crash takes nothing twice. What it took.
     pub async fn intake_once(&self) -> villa::Result<Taken> {
-        let projects = self.projects();
-        self.call(move |st| intake_all(st, &projects)).await
+        let (projects, noted) = (self.projects(), self.noted.clone());
+        self.call(move |st| intake_all(st, &projects, &noted)).await
     }
 }

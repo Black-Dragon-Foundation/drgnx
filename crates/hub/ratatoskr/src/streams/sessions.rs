@@ -1,13 +1,20 @@
 //! The sessions' edit-history port (`einherjar::history`) on the streams service: a session is one writer
 //! (`agent_writer`, the same across its process epochs), its writes are takes of the stream of its task (or the branch's
 //! trunk) with the step's cause, and a session that has ended writes nothing.
+//!
+//! A record of the port is a place in a stream's list: the number of events the list has after a take. `newest_caused`
+//! gives the place after the newest take of a session; `boundary` the length of the branch's trunk now.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use einherjar::history::{EditHistory, Flight, TreeHistory};
+use skra::TaskId;
+use spor::{Cause, TakeFrom};
 
 use super::Service;
+use super::edit::{Agent, agent_writer, whole_text_events};
+use crate::git_actions::run::{As, LOCAL, git};
 
 /// Whether session `sid` has ended (its `Life` is `Ended`): read from the session's row, never written here.
 pub type Ended = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -25,59 +32,235 @@ impl Sessions {
 }
 
 impl EditHistory for Sessions {
-    fn of_tree(&self, _root: &Path) -> Option<Arc<dyn TreeHistory>> {
+    fn of_tree(&self, root: &Path) -> Option<Arc<dyn TreeHistory>> {
+        let branch = self.svc.opened_branch(root).or_else(|| head_branch(root))?;
         Some(Arc::new(InTree {
-            _svc: self.svc.clone(),
-            _ended: self.ended.clone(),
+            svc: self.svc.clone(),
+            ended: self.ended.clone(),
+            root: root.to_path_buf(),
+            branch,
         }))
     }
 }
 
+/// The branch the folder's `.git/HEAD` names (read through `eitri`: no link followed, no git run there); none for a
+/// detached head, a linked worktree or a name that is not a plain branch name.
+fn head_branch(root: &Path) -> Option<String> {
+    use std::os::fd::AsFd;
+    let dir = std::fs::File::open(root).ok()?;
+    let head = eitri::read_regular(dir.as_fd(), Path::new(".git/HEAD"), 4096).ok()?;
+    let name = String::from_utf8(head)
+        .ok()?
+        .trim_end()
+        .strip_prefix("ref: refs/heads/")?
+        .to_owned();
+    let plain = !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != ".." && !p.starts_with('.'))
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+'));
+    plain.then_some(name)
+}
+
+/// The task a cause names, when it is a number: the stream of that task is where the write goes (any other cause goes to
+/// the branch's trunk).
+fn task_of(cause: &Cause) -> Option<TaskId> {
+    cause
+        .task
+        .as_deref()
+        .and_then(|t| t.parse::<u64>().ok())
+        .map(TaskId)
+}
+
+/// The paths git says differ from the head in the checkout `root`, as it would write `status`: changed, added, removed,
+/// renamed (both names) and untracked.
+fn differing_from_head(root: &Path) -> villa::Result<Vec<PathBuf>> {
+    let out = git(
+        root,
+        As::Reader,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        None,
+        Some(LOCAL),
+        None,
+    )?;
+    let mut paths = Vec::new();
+    let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
+    while let Some(f) = fields.next() {
+        let Some(path) = f.get(3..).and_then(|p| std::str::from_utf8(p).ok()) else {
+            continue;
+        };
+        paths.push(PathBuf::from(path));
+        // a rename or a copy: the next field is the old name
+        if (matches!(f.first(), Some(b'R' | b'C')) || matches!(f.get(1), Some(b'R' | b'C')))
+            && let Some(old) = fields.next().and_then(|p| std::str::from_utf8(p).ok())
+        {
+            paths.push(PathBuf::from(old));
+        }
+    }
+    Ok(paths)
+}
+
 /// One checkout's stream: where its sessions write.
 struct InTree {
-    _svc: Arc<Service>,
-    _ended: Ended,
+    svc: Arc<Service>,
+    ended: Ended,
+    root: PathBuf,
+    branch: String,
+}
+
+impl InTree {
+    fn live(&self, sid: &str) -> villa::Result<()> {
+        if (self.ended)(sid) {
+            return Err(villa::Error::refused(format!(
+                "session {sid} has ended: it writes nothing"
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl TreeHistory for InTree {
     fn attach_agent(&self, _flight: Arc<Flight>) -> Box<dyn Send + Sync> {
+        // nothing watches the checkout for a session: its edits are taken at its claims and writes only
         Box::new(())
     }
 
     fn claim(
         &self,
-        _named: &[String],
-        _plain_git: bool,
-        _sid: &str,
-        _cause: spor::Cause,
+        named: &[String],
+        plain_git: bool,
+        sid: &str,
+        cause: Cause,
         _end: f64,
     ) -> villa::Result<()> {
-        Ok(())
+        self.live(sid)?;
+        let mut paths: Vec<PathBuf> = named.iter().map(PathBuf::from).collect();
+        if plain_git {
+            paths.extend(differing_from_head(&self.root)?);
+        }
+        paths.retain(|p| {
+            !p.is_absolute() && p.components().all(|c| matches!(c, Component::Normal(_)))
+        });
+        paths.sort();
+        paths.dedup();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let (branch, root, who) = (
+            self.branch.clone(),
+            self.root.clone(),
+            Agent {
+                sid: sid.to_owned(),
+            },
+        );
+        let task = task_of(&cause);
+        self.svc.call_sync(move |st| -> villa::Result<()> {
+            let s = st.stream_for(task, &branch)?;
+            let w = agent_writer(st, &who)?;
+            let seen = st.stream_version(s)?;
+            bru::ingest_dir(st, s, &root, &paths, w, &seen, &cause)?;
+            Ok(())
+        })?
     }
 
-    fn newest_caused(&self, _sid: &str, _end: f64, _step: Option<i64>) -> Option<i64> {
-        None
+    fn newest_caused(&self, sid: &str, _end: f64, step: Option<i64>) -> Option<i64> {
+        let (sid, step) = (sid.to_owned(), step.map(|n| n.to_string()));
+        self.svc
+            .call_sync(move |st| -> villa::Result<Option<i64>> {
+                let mut newest: Option<(u64, usize)> = None;
+                for stream in st.streams()? {
+                    for t in st.takes(stream.id)? {
+                        let mine = t.cause.session.as_deref() == Some(sid.as_str())
+                            && t.cause.step.as_deref() != Some("undo")
+                            && step
+                                .as_ref()
+                                .is_none_or(|n| t.cause.step.as_deref() == Some(n.as_str()));
+                        if mine && newest.is_none_or(|(s, at)| (stream.id.0, t.index) >= (s, at)) {
+                            newest = Some((stream.id.0, t.index + t.count));
+                        }
+                    }
+                }
+                Ok(newest.and_then(|(_, at)| i64::try_from(at).ok()))
+            })
+            .ok()?
+            .ok()?
     }
 
     fn boundary(&self, _now: f64) -> villa::Result<i64> {
-        Ok(0)
+        let branch = self.branch.clone();
+        let len = self.svc.call_sync(move |st| -> villa::Result<usize> {
+            let s = st.trunk(&branch)?;
+            st.list_len(s)
+        })??;
+        i64::try_from(len).map_err(|_| villa::Error::internal("a stream list is longer than i64"))
     }
 
-    fn changes_since(&self, _since: i64) -> villa::Result<(String, Vec<String>)> {
-        Ok((String::new(), Vec::new()))
+    fn changes_since(&self, since: i64) -> villa::Result<(String, Vec<String>)> {
+        let (branch, len) = (self.branch.clone(), usize::try_from(since).unwrap_or(0));
+        self.svc.call_sync(move |st| -> villa::Result<_> {
+            let s = st.trunk(&branch)?;
+            let (then, now) = (st.version_at(s, len)?, st.stream_version(s)?);
+            let (mut diff, mut tracked) = (String::new(), Vec::new());
+            for (path, doc) in st.paths(s)? {
+                let before: String = st.doc_at(s, doc, &then)?.text.into_iter().collect();
+                let after: String = st.doc_at(s, doc, &now)?.text.into_iter().collect();
+                if before == after {
+                    continue;
+                }
+                let rel = path.to_string_lossy().into_owned();
+                let (a, b) = (format!("a/{rel}"), format!("b/{rel}"));
+                diff.push_str(&format!("diff --git {a} {b}\n"));
+                diff.push_str(
+                    &similar::TextDiff::from_lines(&before, &after)
+                        .unified_diff()
+                        .header(&a, &b)
+                        .to_string(),
+                );
+                tracked.push(rel);
+            }
+            Ok((diff, tracked))
+        })?
     }
 
-    fn note_cause(&self, _cause: spor::Cause) {}
+    fn note_cause(&self, cause: Cause) {
+        self.svc.note_cause(&self.root, cause);
+    }
 
     fn on_agent_write(
         &self,
-        _rel: &str,
-        _bytes: &[u8],
-        _sid: &str,
-        _cause: spor::Cause,
+        rel: &str,
+        bytes: &[u8],
+        sid: &str,
+        cause: Cause,
         _now: f64,
     ) -> villa::Result<()> {
-        Ok(())
+        self.live(sid)?;
+        // a file that is not text is taken at the step's claim, as bytes
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Ok(());
+        };
+        let (branch, rel, text) = (self.branch.clone(), PathBuf::from(rel), text.to_owned());
+        let who = Agent {
+            sid: sid.to_owned(),
+        };
+        let task = task_of(&cause);
+        let done = self.svc.call_sync(move |st| -> villa::Result<()> {
+            let s = st.stream_for(task, &branch)?;
+            let w = agent_writer(st, &who)?;
+            let evs = whole_text_events(st, s, w, task, &rel, Some(&text))?;
+            if !evs.is_empty() {
+                st.take(s, &evs, &cause, TakeFrom::Tool)?;
+            }
+            Ok(())
+        })?;
+        match done {
+            // a file held as bytes: the claim takes it
+            Err(e) if e.kind() == villa::Kind::Refused => Ok(()),
+            other => other,
+        }
     }
 }
 

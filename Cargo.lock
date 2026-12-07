@@ -6350,6 +6350,7 @@ dependencies = [
  "bifrost",
  "bok",
  "brokkr",
+ "bru",
  "bytes",
  "draugr",
  "dromi",

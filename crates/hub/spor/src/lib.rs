@@ -37,7 +37,7 @@ pub use coarse::{
 pub use read::{DocAt, TakeRow};
 pub use redact::{Redacted, redact};
 pub use retain::{Keep, Step, compact_step};
-pub use revert::{RevertEvent, RevertRow, RevertState, TakeHunk, UndoFile, revert_next};
+pub use revert::{RevertCmd, RevertEvent, RevertRow, RevertState, TakeHunk, UndoFile, revert_next};
 pub use schema::SCHEMA_CHAIN;
 pub use store::{EffectRow, Staged, Store, doc_of};
 pub use stream_state::{

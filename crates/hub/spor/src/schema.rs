@@ -40,11 +40,20 @@ const STEP_2: &str = "\
 create table stream_worktree(\
  stream integer primary key, state_json text not null);";
 
+/// 2 to 3 (the reverts, editing model Batch 7): one row for each "revert to a step", its card (`plan`, JSON), its state
+/// (`state_json`: planned, running at a step, done, failed with a reason) and the jobs whose returned patches it kept
+/// (`held_json`, a JSON list). The state and the held list change only through `StreamEvent::Revert`.
+const STEP_3: &str = "\
+create table reverts(\
+ id integer primary key, session text not null, stream integer not null, seq integer not null, plan text not null,\
+ state_json text not null, held_json text not null default '[]');\
+create index reverts_session on reverts(session);";
+
 /// The tables, then urdr's general ones: the outbox (the effects a transition causes), the version counter (one more for
 /// each commit) and the kept outcomes of `(actor, req)` commands. One chain for the file; the steps' tables are in it too.
 fn create() -> String {
     format!(
-        "{SCHEMA}\n{STEP_2}\n{}\n{}\n{}",
+        "{SCHEMA}\n{STEP_2}\n{STEP_3}\n{}\n{}\n{}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -60,11 +69,18 @@ pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     number: urdr::schema::NumberIn::Meta,
     base: 1,
     create,
-    steps: &[urdr::schema::Step {
-        to: 2,
-        up: urdr::schema::Up::Sql(STEP_2),
-        foreign_keys_off: false,
-    }],
+    steps: &[
+        urdr::schema::Step {
+            to: 2,
+            up: urdr::schema::Up::Sql(STEP_2),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 3,
+            up: urdr::schema::Up::Sql(STEP_3),
+            foreign_keys_off: false,
+        },
+    ],
     refill: urdr::schema::Refill::None,
 };
 

@@ -32,7 +32,7 @@ use std::thread::JoinHandle;
 use hulda::Secret;
 use saman::owner::Mailbox;
 use skra::{StreamId, TaskId};
-use spor::Store;
+use spor::{Cause, Store};
 use straumr::{Bus, Cursor, StoreId};
 
 /// A closure the owner thread runs on the store.
@@ -99,6 +99,9 @@ pub struct Service {
     dir: PathBuf,
     /// The projects an editor opened since the hub started, and each one's branch: where intake looks.
     opened: Mutex<BTreeMap<PathBuf, String>>,
+    /// The cause the next batch of a project's editor journal carries (by journal folder): set by a session that is about
+    /// to write through an open buffer, dropped when a batch of that journal is taken.
+    noted: Arc<Mutex<BTreeMap<PathBuf, Cause>>>,
     hooks: Mutex<Hooks>,
     /// The OS watch on the journal folders and the agents' worktrees; made by [`Service::follow`].
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -113,6 +116,7 @@ impl Service {
             owner: Owner::start(store)?,
             dir: dir.to_path_buf(),
             opened: Mutex::new(BTreeMap::new()),
+            noted: Arc::default(),
             hooks: Mutex::new(Hooks::default()),
             watcher: Mutex::new(None),
         })
@@ -212,6 +216,17 @@ impl Service {
             .map(|b| format!("{b:02x}"))
             .collect();
         self.dir.join("journals").join(key)
+    }
+
+    /// The branch the editor opened the project at `root` on.
+    pub(crate) fn opened_branch(&self, root: &Path) -> Option<String> {
+        saman::lock(&self.opened).get(root).cloned()
+    }
+
+    /// The next batch of the editor journal of the project at `root` carries `cause` (a session's write through an open
+    /// buffer: the editor applies it and names only the session and step). Dropped when a batch of that journal is taken.
+    pub(crate) fn note_cause(&self, root: &Path, cause: Cause) {
+        saman::lock(&self.noted).insert(self.journal_dir(root), cause);
     }
 
     /// The branch each project that an editor opened follows, as the journal folder of each.

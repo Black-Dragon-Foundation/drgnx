@@ -92,6 +92,7 @@ hrafn = { path = "../hrafn", version = "0.1.0" }  # each project's code store, t
 verdandi = { path = "../verdandi", version = "0.1.0" }  # the edit history's store (history::)
 spor = { path = "../spor", version = "0.1.0" }  # the streams' store: the hub's one log of every writer's events (`streams`)
 skra = { path = "../../core/skra", version = "0.1.0" }  # the events and the editor's journals, which the hub reads (`streams`)
+bru = { path = "../bru", version = "0.1.0" }  # a session's claimed files as edits of its stream (`streams::sessions`)
 # history::capture's disk diffs (a text onto a document), the hooks' diffs of a write, and the pair door's edit lines
 # from a whole-file diff, three-way projection and whole-file writes as line hunks (pair::writes); 3.x is not in the
 # lock file yet

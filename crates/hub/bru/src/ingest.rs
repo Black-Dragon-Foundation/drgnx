@@ -127,7 +127,7 @@ fn apply(
     writer: WriterId,
     seen: &Version,
     files: BTreeMap<PathBuf, Option<Vec<u8>>>,
-    _cause: &Cause,
+    cause: &Cause,
     from: TakeFrom,
 ) -> villa::Result<Ingested> {
     let mut e = Emit {
@@ -206,7 +206,7 @@ fn apply(
         }
     }
     if !e.evs.is_empty() {
-        let taken = st.take(s, &e.evs, &Cause::default(), from)?;
+        let taken = st.take(s, &e.evs, cause, from)?;
         out.events = taken.added;
     }
     Ok(out)
