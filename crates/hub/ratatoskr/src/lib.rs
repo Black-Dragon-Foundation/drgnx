@@ -101,6 +101,7 @@ pub mod cli;
 pub mod client;
 pub mod clock;
 pub mod conn;
+pub mod control;
 pub mod coord;
 pub mod debug;
 pub mod dispatch;

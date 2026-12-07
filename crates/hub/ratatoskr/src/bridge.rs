@@ -211,13 +211,24 @@ pub fn main(args: BridgeArgs) -> u8 {
                 .or_else(|| std::env::current_dir().ok())
                 .filter(|c| crate::cli::abs_path(c))
                 .and_then(|c| c.to_str().map(str::to_owned));
+            // `hub_status` and `hub_stacks` are the bridge's own, from the hub's control socket: they answer while the
+            // hub is stalled or restarting
+            let local: std::sync::Arc<dyn mimir::bridge::Local> = std::sync::Arc::new(
+                crate::control::mcp::HubTools::new(crate::control::client::ctl_of(&socket)),
+            );
             let conn = Outside {
                 socket,
                 kind,
                 cwd,
                 tier,
             };
-            runtime.block_on(mimir::bridge::run(conn, stdin, stdout, opts))
+            runtime.block_on(mimir::bridge::run_with(
+                conn,
+                stdin,
+                stdout,
+                opts,
+                Some(local),
+            ))
         }
     };
     // stdin's read runs on a blocking thread that cannot be cancelled: never wait for it

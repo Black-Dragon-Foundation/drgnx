@@ -14,6 +14,7 @@ mod open;
 pub mod outbox;
 pub mod req;
 pub mod schema;
+mod stopper;
 mod thread;
 pub mod version;
 #[cfg(feature = "test-hooks")]
@@ -27,6 +28,7 @@ pub use open::{
 };
 pub use rusqlite::{Connection, Transaction};
 pub use schema::Schema;
+pub use stopper::Stopper;
 pub use thread::{Handle, Store};
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -5,6 +5,7 @@
 
 mod agents_hook;
 mod agents_setup;
+mod control;
 mod debug_lsp_command;
 mod embed_serve;
 mod gated;

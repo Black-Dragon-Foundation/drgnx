@@ -2,7 +2,8 @@
 
 use serde_json::{Map, Value};
 
-pub const VERBS: [&str; 35] = [
+pub const VERBS: [&str; 36] = [
+    "control",
     "count_events",
     "start",
     "root",
@@ -468,6 +469,7 @@ mod tests {
 {"do": "expect_http", "conn": "h", "status": 200, "headers": {"content-type": "$any"}, "body_contains": "x", "body_json": {}, "within_ms": 100}
 {"do": "file_grep", "paths": ["$ROOT/**"], "absent": "secret"}
 {"do": "db_digest", "capture": "d"}
+{"do": "control", "hub": "h", "method": "ping", "expect": {"result": {"pong": true}}}
 "#;
 
     /// A folder holding `REPLACED.md` stays as reference: its cases are not loaded (the whole folder, or the files its

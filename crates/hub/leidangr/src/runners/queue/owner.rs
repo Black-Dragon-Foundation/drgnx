@@ -440,6 +440,11 @@ impl Queue {
         self.mail.report().now()
     }
 
+    /// The owner thread's report itself (atomics, and its beat): the hub's control thread reads it for `status`.
+    pub fn owner_handle(&self) -> std::sync::Arc<saman::owner::OwnerReport> {
+        self.mail.report().clone()
+    }
+
     /// The state built again from the job store, after a panic left it half changed (the owner thread's own call): its
     /// jobs are the store's, so none ends. What is not job state carries over: the readers of settings, the ends that
     /// waited for a tick, the disk register's sources, the telemetry watchers, the store's bus, the runners' upgrade

@@ -1,0 +1,112 @@
+//! The live process groups of the children this process started (the hub's forced end reads them; docs/develop/hub.md,
+//! "The forced end").
+//!
+//! One owner, one writer: [`register`] adds a child at its spawn ([`crate::spawn`]'s async starts, which every sandboxed
+//! agent, job and worker goes through), and [`forget`] removes it when its [`crate::spawn::Child::wait`] saw it end.
+//! The std children of [`crate::spawn::spawn_std`] are not here: their callers wait on them themselves, and the terminal
+//! worker, which outlives the hub by design, is one of them.
+//!
+//! The table is a fixed set of atomic slots (a pid and its start time each), so no lock and no collection is
+//! shared. When all slots are taken a child is not recorded and the forced end will not find it. A slot whose group is
+//! gone is taken over by the next [`register`]. A reused pid is never killed: [`live`] reads the start time again and
+//! lists a slot only when it still has the recorded one.
+
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+
+use crate::reap::Record;
+
+/// How many groups the table holds.
+const SLOTS: usize = 512;
+
+struct Slot {
+    pid: AtomicI32,
+    start: AtomicU64,
+}
+
+static TABLE: [Slot; SLOTS] = [const {
+    Slot {
+        pid: AtomicI32::new(0),
+        start: AtomicU64::new(0),
+    }
+}; SLOTS];
+
+/// The child PID, which leads its own process group, is live from now on. A pid whose start time cannot be read is not
+/// recorded: it could not be told from a reused one.
+pub fn register(pid: i32) {
+    let Ok(start) = crate::starttime::start_time(pid) else {
+        return;
+    };
+    forget(pid);
+    for slot in &TABLE {
+        let old = slot.pid.load(Ordering::Acquire);
+        // a slot of a group that is gone is free again
+        let free = old == 0 || !group_exists(old);
+        if free
+            && slot
+                .pid
+                .compare_exchange(old, pid, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            slot.start.store(start, Ordering::Release);
+            return;
+        }
+    }
+}
+
+/// The child PID ended and was waited for.
+pub fn forget(pid: i32) {
+    for slot in &TABLE {
+        if slot
+            .pid
+            .compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            slot.start.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// The groups that are live now, as records for [`crate::reap::reap_blocking`].
+pub fn live() -> Vec<Record> {
+    let boot_id = crate::starttime::boot_id().ok();
+    TABLE
+        .iter()
+        .filter_map(|slot| {
+            let pid = slot.pid.load(Ordering::Acquire);
+            let start = slot.start.load(Ordering::Acquire);
+            if pid == 0 {
+                return None;
+            }
+            let start_time = crate::starttime::start_time(pid).ok()?;
+            (start_time == start).then(|| Record {
+                pid: Some(pid),
+                start_time: Some(start_time),
+                pgid: Some(pid),
+                boot_id: boot_id.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Whether the group PGID still has a process (`kill(-pgid, 0)`; only ESRCH says it is gone).
+fn group_exists(pgid: i32) -> bool {
+    // SAFETY: kill(2) with signal 0 only probes.
+    let r = unsafe { libc::kill(-pgid, 0) };
+    r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // a registered child is live until it is forgotten; a pid is never listed twice
+    #[test]
+    fn a_registered_group_is_live_until_forgotten() {
+        let me = i32::try_from(std::process::id()).expect("a pid");
+        register(me);
+        register(me);
+        assert_eq!(live().iter().filter(|r| r.pid == Some(me)).count(), 1);
+        forget(me);
+        assert!(live().iter().all(|r| r.pid != Some(me)));
+    }
+}

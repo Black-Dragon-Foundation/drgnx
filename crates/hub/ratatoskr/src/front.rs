@@ -35,7 +35,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::sync::Notify;
 use urdr::graph::OpenOutcome;
 
 mod hosts;
@@ -121,9 +120,8 @@ pub struct Front {
     schema: AtomicU32,
     /// work.db's `kv.instance` and `kv.reset` at the last look (`status.store`).
     store_marks: Mutex<(Option<String>, Option<String>)>,
-    stop: Notify,
-    /// The stop asked for is a restart.
-    restart: AtomicBool,
+    /// The hub's one stop request, shared with the control thread (`control::Stop`).
+    stop: Arc<crate::control::Stop>,
     next_conn: AtomicU64,
     /// Every connection served now, on any socket: what [`Front::end_connections`] closes.
     conns: Mutex<HashMap<u64, Arc<Outbox>>>,
@@ -280,8 +278,7 @@ impl Front {
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
             store_marks: Mutex::new((None, None)),
-            stop: Notify::new(),
-            restart: AtomicBool::new(false),
+            stop: Arc::new(crate::control::Stop::new()),
             next_conn: AtomicU64::new(1),
             conns: Mutex::new(HashMap::new()),
         }
@@ -354,18 +351,18 @@ impl Front {
 
     /// Wait until `shutdown` or `restart` (or restart-when-idle) asks the hub to stop: how it should end.
     pub async fn stopped(&self) -> Exit {
-        self.stop.notified().await;
-        if self.restart.load(Ordering::SeqCst) {
-            Exit::Restart
-        } else {
-            Exit::Stopped
-        }
+        self.stop.stopped().await
     }
 
     /// Ask the hub to end with exit 75 (`restart`, restart-when-idle).
     pub fn ask_restart(&self) {
-        self.restart.store(true, Ordering::SeqCst);
-        self.stop.notify_one();
+        self.stop.ask(true);
+    }
+
+    /// The front's stop request is STOP, the one the control thread watches (the server's start, before any connection).
+    pub fn with_stop(mut self, stop: Arc<crate::control::Stop>) -> Front {
+        self.stop = stop;
+        self
     }
 
     /// The connection CONN is gone: no more events for it.
@@ -1384,7 +1381,7 @@ impl Front {
             if restart {
                 self.ask_restart();
             } else {
-                self.stop.notify_one();
+                self.stop.ask(false);
             }
         }
     }

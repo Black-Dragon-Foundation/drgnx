@@ -13,6 +13,7 @@
 //! - [`secrets`]: the one list of secret patterns, for refusing credentials in stored text.
 //! - [`recording`]: live recordings' format, normalizers, match key, secret scrub and lint.
 
+pub mod control;
 pub mod decode;
 pub mod events;
 pub mod jsonrpc;

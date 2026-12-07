@@ -1,16 +1,16 @@
 use super::*;
 
 #[test]
-fn the_threshold_is_the_variable_else_on_in_test_builds_and_never_on_the_virtual_clock() {
+fn the_threshold_is_the_variable_else_the_default_and_never_on_the_virtual_clock() {
     let ms = |v: u64| Some(Duration::from_millis(v));
-    assert_eq!(threshold(Some("400"), false, false), ms(400));
-    assert_eq!(threshold(None, true, false), ms(DEFAULT_MS));
-    assert_eq!(threshold(Some(""), true, false), ms(DEFAULT_MS));
-    assert_eq!(threshold(None, false, false), None);
-    assert_eq!(threshold(Some("nope"), true, false), None);
-    // at least two ticks, so a tick merely due is never a stall
-    assert_eq!(threshold(Some("10"), false, false), ms(100));
-    assert_eq!(threshold(Some("400"), true, true), None);
+    assert_eq!(threshold(Some("400"), false), ms(400));
+    // on by default, in every build
+    assert_eq!(threshold(None, false), ms(DEFAULT_MS));
+    assert_eq!(threshold(Some(""), false), ms(DEFAULT_MS));
+    assert_eq!(threshold(Some("nope"), false), None);
+    // at least two canary periods, so a tick merely due is never a stall
+    assert_eq!(threshold(Some("10"), false), ms(200));
+    assert_eq!(threshold(Some("400"), true), None);
 }
 
 #[test]
@@ -71,10 +71,13 @@ fn a_poll_that_ends_frees_its_slot() {
 fn a_stopped_watchdog_reports_no_stall_when_the_runtime_ends() {
     let rt = saman::Executor::new(2).unwrap();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-    let dog = rt.block_on(async { start_to(Duration::from_millis(100), Some(seen.clone())) });
-    // the heartbeat has ticked: the watchdog is watching a live runtime
-    skuld::wait_until("the first beat", 30, || {
-        (dog.beat.last.load(Ordering::Relaxed) > 0).then_some(())
+    let dog = rt.block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone())) });
+    // the canaries have ticked: the watchdog is watching a live runtime
+    skuld::wait_until("the first ticks", 30, || {
+        dog.beats()
+            .iter()
+            .all(|b| b.now().progress > 1)
+            .then_some(())
     });
     dog.stop();
     rt.shutdown_timeout(Duration::from_secs(2));

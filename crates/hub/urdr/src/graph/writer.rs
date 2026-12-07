@@ -167,6 +167,8 @@ pub struct WriterStatus {
 pub struct Writer {
     thread: Option<std::thread::JoinHandle<()>>,
     stop: mpsc::Sender<Msg>,
+    /// Set by the thread as it ends (what [`crate::Stopper::ended`] reads).
+    ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A cheap, cloneable way to send writes to the writer thread.
@@ -223,6 +225,19 @@ impl Writer {
         spawn(path.into(), opts, open, hooks)
     }
 
+    /// A handle that asks the thread to stop, and says when it has, with no runtime ([`crate::Stopper`]): the hub's
+    /// forced end. The stop is queued behind the writes already queued.
+    pub fn stopper(&self) -> crate::Stopper {
+        let tx = self.stop.clone();
+        crate::Stopper::new(
+            move || {
+                // a thread that ended is no one to stop
+                saman::delivered(tx.send(Msg::Stop), "urdr writer stop");
+            },
+            self.ended.clone(),
+        )
+    }
+
     /// Stop the thread and wait for it, which closes the connection. Blocking: not for an async worker.
     pub fn shutdown(mut self) {
         saman::delivered(self.stop.send(Msg::Stop), "urdr writer stop");
@@ -272,9 +287,14 @@ fn spawn(
         touched: Arc::default(),
         hooked: false,
     };
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = ended.clone();
     let thread = saman::spawn_thread("urdr-writer", move || {
         state.open();
         state.serve(rx);
+        // the connection closes with the state; the stop is seen only after that
+        drop(state);
+        done.store(true, std::sync::atomic::Ordering::Release);
     })
     .map_err(|e| crate::Error::Io(std::io::Error::other(e.to_string())))?;
     let handle = WriterHandle {
@@ -287,6 +307,7 @@ fn spawn(
         Writer {
             thread: Some(thread),
             stop: tx,
+            ended,
         },
         handle,
     ))

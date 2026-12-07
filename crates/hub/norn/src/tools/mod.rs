@@ -484,6 +484,10 @@ pub const OUTSIDE_PROCESS_TOOLS: &[&str] = &[
     "ruling_add",
 ];
 
+/// The tools the outside agent's bridge answers itself, in every tier, from the hub's control socket (`mimir::bridge::
+/// Local`): they work while the hub is stalled, so the hub never serves them (`runstav::control` holds their rows).
+pub const BRIDGE_TOOLS: &[&str] = &["hub_status", "hub_stacks"];
+
 /// Every tool name a bound outside agent gets on top of [`tools`]: the concatenation of each area's slice
 /// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`], [`OUTSIDE_MEMORY_TOOLS`], [`OUTSIDE_PROCESS_TOOLS`]; an area adds
 /// its own slice and one line here).
@@ -652,6 +656,26 @@ mod core_tests {
         assert_eq!(core, today);
         for n in outside_tool_names() {
             assert!(!core.iter().any(|c| c == n), "{n} is not a core tool");
+        }
+    }
+
+    /// The bridge's two tools are the control plane's rows, are in the guide's tier text, and are no tool the hub serves
+    /// at any tier (the bridge adds them to every tier's list).
+    #[test]
+    fn the_bridge_tools_are_in_every_tier() {
+        assert_eq!(runstav::control::tool_names(), BRIDGE_TOOLS);
+        let guide = include_str!("../../../../../docs/guide/outside-agents.md");
+        for tier in [ToolTier::Core, ToolTier::Process, ToolTier::Full] {
+            let served = tools_for_tier(tier);
+            for n in BRIDGE_TOOLS {
+                assert!(!served.iter().any(|s| s == n), "{n} is served at {tier:?}");
+            }
+        }
+        for n in BRIDGE_TOOLS {
+            assert!(
+                guide.contains(n),
+                "docs/guide/outside-agents.md does not name {n}"
+            );
         }
     }
 

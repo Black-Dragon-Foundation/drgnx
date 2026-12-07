@@ -5,19 +5,28 @@ state, then decide.
 
 ## Ask the hub for its state
 
+The hub has a control socket that a thread of its own serves. It answers when the rest of the hub is stuck.
+`ratatoskr status` asks it first: when a critical part of the hub has stopped, the command prints the parts and exits
+with 1. `ratatoskr restart` and `ratatoskr stop` use it first too. If the hub stalls, systemd restarts it after 60
+seconds without a sign of life, and writes the dump first; after three such restarts in one hour the hub only dumps and
+tells. An outside agent can call the MCP tools `hub_status` and `hub_stacks` the same way. A stop that does not end in
+10 seconds is forced: the stores drain for at most 5 seconds and the hub's process groups end.
+
 Run:
 
 ```
 ratatoskr debug stacks
 ```
 
-The command finds the running hub, checks that the process is the one that holds the hub lock, and sends it the signal
-`SIGUSR2`. The hub handles that signal on a thread of its own. It does not use its socket, so it works when the socket
+The command asks the control socket for the dump. If the socket does not answer, it finds the running hub, checks that
+the process is the one that holds the hub lock, and sends it the signal `SIGUSR2`. The hub handles that signal on a thread of its own. It does not use its socket, so it works when the socket
 does not answer. In under 15 seconds the command prints the file that holds the answer:
 
 ```
 hub pid 4242: its state is in <log folder>/stacks-<time>.txt
 ```
+
+(Through the control socket the line reads `the hub's state is in <path>`.)
 
 The file is plain text. Read it, and send it with a bug report: it holds no secret.
 

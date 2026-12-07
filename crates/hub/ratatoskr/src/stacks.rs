@@ -245,14 +245,23 @@ pub fn render(header: &str, parts: &[Part], wait: Duration) -> String {
 
 /// The dump made now into DIR, as `stacks-<unix ms>.txt`: its path.
 pub fn dump_to(dir: &Path, parts: &[Part], wait: Duration) -> villa::Result<PathBuf> {
-    let now = wall_ms();
+    dump_at(dir, wall_ms(), parts, wait)
+}
+
+/// The path of the dump made at unix time NOW (ms) in DIR.
+fn dump_path(dir: &Path, now: u64) -> PathBuf {
+    dir.join(format!("{PREFIX}{now}{SUFFIX}"))
+}
+
+/// [`dump_to`], named by the time NOW (ms) it was asked for.
+fn dump_at(dir: &Path, now: u64, parts: &[Part], wait: Duration) -> villa::Result<PathBuf> {
     let header = format!(
         "ratatoskr stacks dump: pid {}, build {}, unix ms {now}",
         std::process::id(),
         crate::version::COMMIT
     );
     let text = render(&header, parts, wait);
-    let path = dir.join(format!("{PREFIX}{now}{SUFFIX}"));
+    let path = dump_path(dir, now);
     eitri::fs::write(&path, text.as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     Ok(path)
@@ -262,6 +271,36 @@ pub fn dump_to(dir: &Path, parts: &[Part], wait: Duration) -> villa::Result<Path
 
 /// The write end of the pipe the signal handler writes to.
 static WAKE_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// Where the dumps go, set by [`install`].
+static DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// The unix time (ms) of a dump asked for through [`request`] and not yet made (0: none). The dump thread takes it, so
+/// every ask before the dump starts gets the one dump and the one path.
+static REQUESTED: AtomicU64 = AtomicU64::new(0);
+
+/// Ask the dump thread for a dump, without a signal and without waiting: the path the dump will have, none when the
+/// dump is not installed. A dump already asked for and not yet started is the answer too (one file for both asks).
+pub fn request() -> Option<PathBuf> {
+    let dir = DIR.get()?;
+    let now = wall_ms().max(1);
+    let at = match REQUESTED.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => now,
+        Err(pending) => pending,
+    };
+    wake();
+    Some(dump_path(dir, at))
+}
+
+/// One byte into the pipe: the dump thread wakes.
+fn wake() {
+    let fd = WAKE_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let byte = 1u8;
+        // SAFETY: write(2) of one live byte to the pipe's non-blocking end; a full pipe drops the byte (a dump waits).
+        unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
+    }
+}
 
 extern "C" fn on_signal(_sig: libc::c_int) {
     let fd = WAKE_FD.load(Ordering::Relaxed);
@@ -298,6 +337,9 @@ pub fn install(dir: PathBuf, runtime: saman::Handle) -> villa::Result<()> {
     let (read_fd, write_fd) =
         pipe().map_err(|e| villa::Error::io(format!("the dump's pipe: {e}")))?;
     WAKE_FD.store(write_fd, Ordering::Relaxed);
+    if DIR.set(dir.clone()).is_err() {
+        tracing::debug!("stacks: the dump's folder was already set");
+    }
     // SAFETY: a zeroed sigaction is a valid starting value; the handler is async-signal-safe (above).
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
@@ -324,7 +366,11 @@ pub fn install(dir: PathBuf, runtime: saman::Handle) -> villa::Result<()> {
             if n <= 0 {
                 return;
             }
-            match dump_to(&dir, &parts(), PART_WAIT) {
+            let at = match REQUESTED.swap(0, Ordering::AcqRel) {
+                0 => wall_ms(),
+                asked => asked,
+            };
+            match dump_at(&dir, at, &parts(), PART_WAIT) {
                 Ok(path) => tracing::warn!("stacks dump written: {}", path.display()),
                 Err(e) => tracing::error!("stacks dump failed: {e}"),
             }

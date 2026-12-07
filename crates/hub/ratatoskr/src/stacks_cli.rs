@@ -96,6 +96,26 @@ fn check_start(p: libc::pid_t, pid: u32, start: u64) -> villa::Result<()> {
 /// The command: the exit code (0 a dump was written, 1 none).
 pub fn run(env: &Env) -> i32 {
     let socket = paths::socket_path(env);
+    // the control socket first: it answers while the hub's runtime is blocked, and names the file the dump will be
+    if let Some(a) = crate::control::client::try_ask(&socket, "stacks", Duration::from_secs(2))
+        && let Some(file) = a["path"].as_str()
+    {
+        let file = PathBuf::from(file);
+        let waited = crate::clock::real_now();
+        while !file.exists() {
+            if waited.elapsed() >= WAIT {
+                annall::err_line(&format!(
+                    "ratatoskr debug stacks: the hub took the request, but {} did not appear within {} s",
+                    file.display(),
+                    WAIT.as_secs()
+                ));
+                return 1;
+            }
+            stund::real::sleep_blocking(Duration::from_millis(100));
+        }
+        annall::out_line(&format!("the hub's state is in {}", file.display()));
+        return 0;
+    }
     let lock_path = paths::lock_path(&socket);
     let log_dir = paths::state_dir(env).join("hub").join("log");
     let (pid, start) = match lock::holder(&lock_path, &lock::System) {

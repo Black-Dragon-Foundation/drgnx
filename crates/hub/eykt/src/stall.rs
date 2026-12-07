@@ -1,50 +1,57 @@
 //! The stall watchdog: names what holds one of the runtime's workers in sync work.
 //!
-//! The hub runs on two async workers.  A task that does sync work on one (a blocking syscall, a contended std lock, a
-//! long computation) stalls everything that worker would run; two such tasks stall the hub.  With the watchdog on, a
-//! heartbeat task on the runtime ticks every [`TICK`], and a plain thread checks it: when the tick is more than the
-//! threshold late, it logs a warning naming each worker's task ([`crate::clock::spawn`]'s origin, held through
-//! [`Named`]), how long that task has been in its poll, and the thread's kernel state (`/proc/self/task/TID`: state,
-//! wait channel, syscall), so a stall is named by the code that held the worker.
+//! The hub runs on async workers.  A task that does sync work on one (a blocking syscall, a contended std lock, a
+//! long computation) stalls everything that worker would run; tasks on every worker stall the hub.  The watchdog runs a
+//! canary task for each worker: it ticks a critical [`saman::beat::Beat`] every [`CANARY`] on a real interval.  The
+//! hub's control thread reads those beats (it dumps, tells the user and stops the systemd ping when one stands still
+//! past its budget).  A plain thread here checks them too: when a canary is more than the threshold late at two looks in
+//! a row, it logs a warning naming each worker's task ([`crate::clock::spawn`]'s origin, held through [`Named`]), how
+//! long that task has been in its poll, and the thread's kernel state (`/proc/self/task/TID`: state, wait channel,
+//! syscall), so a stall is named by the code that held the worker.
 //!
-//! On when `DRGNX_RATATOSKR_STALL_MS` is set (the threshold in ms, at least 2 ticks), and in a test-hooks build off the
-//! virtual clock at [`DEFAULT_MS`] (conformance rows and the perf runs).  Off in a release build by default: its tick
-//! wakes the runtime 20 times a second, which an idle hub must not do.
+//! On by default at [`DEFAULT_MS`]; `DRGNX_RATATOSKR_STALL_MS` sets the threshold in ms (at least two canary periods),
+//! which is each canary's budget too.  Off on the virtual clock, whose advances judge waits themselves (tests of it use
+//! `saman::stall::holders`, which does not read a clock).
 
 use std::borrow::Cow;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-use stund::real::Instant;
 
 // The task names live with the concurrency standard (`saman::stall`); the watchdog and the hub's spawn read them here.
 use saman::stall::holders;
 pub use saman::stall::{Named, enable, on, polling};
 
-/// The heartbeat's period.
+/// How often the checking thread looks.
 pub const TICK: Duration = Duration::from_millis(50);
 
-/// The threshold a test-hooks build uses when the variable is not set.
+/// The canary tasks' period.
+pub const CANARY: Duration = Duration::from_millis(100);
+
+/// The threshold used when the variable is not set (and each canary's budget).
 pub const DEFAULT_MS: u64 = 250;
+
+/// The most canaries (one for each worker, up to this many): their beats need `'static` names.
+const CANARY_NAMES: [&str; 8] = [
+    "canary-0", "canary-1", "canary-2", "canary-3", "canary-4", "canary-5", "canary-6", "canary-7",
+];
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     saman::lock(m)
 }
 
-/// The threshold from the environment: `DRGNX_RATATOSKR_STALL_MS`, else [`DEFAULT_MS`] in a test-hooks build, else
-/// none (off).  VIRTUAL: the virtual clock runs (its advances judge waits themselves; off).
-pub fn threshold(var: Option<&str>, test_hooks: bool, virtual_clock: bool) -> Option<Duration> {
+/// The threshold from the environment: `DRGNX_RATATOSKR_STALL_MS`, else [`DEFAULT_MS`]; none (off) for a value that is
+/// not a number.  VIRTUAL: the virtual clock runs (its advances judge waits themselves; off).
+pub fn threshold(var: Option<&str>, virtual_clock: bool) -> Option<Duration> {
     if virtual_clock {
         return None;
     }
     let ms = match var.map(str::trim).filter(|v| !v.is_empty()) {
         Some(v) => v.parse::<u64>().ok()?,
-        None if test_hooks => DEFAULT_MS,
-        None => return None,
+        None => DEFAULT_MS,
     };
-    let min = 2 * TICK.as_millis() as u64;
+    let min = 2 * CANARY.as_millis() as u64;
     Some(Duration::from_millis(ms.max(min)))
 }
 
@@ -124,24 +131,12 @@ fn also_to(line: &str) {
     }
 }
 
-/// The heartbeat's last tick, in ms since START.
-struct Beat {
-    start: Instant,
-    last: AtomicU64,
-}
-
-impl Beat {
-    fn ms(&self) -> u64 {
-        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-}
-
 /// The running watchdog, held by the server's run: dropped (or [`Watchdog::stop`]ped) as the run returns, it ends its
-/// thread before the runtime ends, whose shutdown stops the heartbeat (the thread reported that as a stall that never
+/// thread before the runtime ends, whose shutdown stops the canaries (the thread reported that as a stall that never
 /// ended, the hub's exit).
 pub struct Watchdog {
-    #[cfg_attr(not(test), allow(dead_code))]
-    beat: Arc<Beat>,
+    /// The canaries' beats, one for each worker.
+    beats: Vec<Arc<saman::beat::Beat>>,
     stopped: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -149,6 +144,11 @@ pub struct Watchdog {
 impl Watchdog {
     /// The checking thread ends; it has reported its last line when this returns.
     pub fn stop(self) {}
+
+    /// The canaries' beats (the control thread reads them through `saman::beat::listen`; tests read them here).
+    pub fn beats(&self) -> &[Arc<saman::beat::Beat>] {
+        &self.beats
+    }
 }
 
 impl Drop for Watchdog {
@@ -160,63 +160,79 @@ impl Drop for Watchdog {
     }
 }
 
-/// Start the heartbeat on the current runtime and the checking thread, with THRESHOLD.  Each stall is logged once,
-/// when it is found, and its end with how long it lasted.
-pub fn start(threshold: Duration) -> Watchdog {
-    start_to(threshold, None)
+/// Start one canary for each of WORKERS workers on the current runtime (at most [`CANARY_NAMES`]'s length) and the
+/// checking thread, with THRESHOLD.  Each stall is logged once, when it is found, and its end with how long it lasted.
+pub fn start(threshold: Duration, workers: usize) -> Watchdog {
+    start_to(threshold, workers, None)
 }
 
 /// [`start`], each line also pushed to SEEN (tests).
-fn start_to(threshold: Duration, seen: Option<Arc<Mutex<Vec<String>>>>) -> Watchdog {
-    let beat = Arc::new(Beat {
-        start: crate::clock::real_now(),
-        last: AtomicU64::new(0),
-    });
+fn start_to(
+    threshold: Duration,
+    workers: usize,
+    seen: Option<Arc<Mutex<Vec<String>>>>,
+) -> Watchdog {
     let stopped = Arc::new(AtomicBool::new(false));
-    let (dog_beat, stop) = (beat.clone(), stopped.clone());
+    let stop = stopped.clone();
     let tell = move |line: String| {
         also_to(&line);
         if let Some(s) = &seen {
             lock(s).push(line);
         }
     };
-    let b = beat.clone();
-    // a plain tokio task (not named, not on the virtual clock): its lateness is the stall
-    crate::clock::spawn_untracked(module_path!(), async move {
-        // real time (the watchdog never runs on the virtual clock); a late tick is followed by one a TICK after it
-        let mut tick = crate::clock::real_interval(TICK);
-        loop {
-            tick.tick().await;
-            b.last.store(b.ms(), Ordering::Relaxed);
-        }
-    });
+    let beats: Vec<Arc<saman::beat::Beat>> = CANARY_NAMES
+        .iter()
+        .take(workers.clamp(1, CANARY_NAMES.len()))
+        .map(|name| saman::beat::Beat::new(name, &["tick"], threshold, true))
+        .collect();
+    for beat in &beats {
+        let beat = beat.clone();
+        // a canary is always at work: a beat that stands still is a stall, never an owner waiting for a message
+        beat.busy(0);
+        // a plain tokio task (not named, not on the virtual clock): its lateness is the stall; a task that ends (the
+        // runtime's shutdown) leaves its beat standing, which the hub's end no longer reads
+        crate::clock::spawn_untracked(module_path!(), async move {
+            // real time (the watchdog never runs on the virtual clock); a late tick is followed by one a period after it
+            let mut tick = crate::clock::real_interval(CANARY);
+            loop {
+                tick.tick().await;
+                beat.tick();
+            }
+        });
+    }
+    let watched = beats.clone();
     let spawned = saman::spawn_thread("ratatoskr-stall", move || {
-        // since when the stall being reported began (ms on the beat's clock)
-        let mut stalled: Option<u64> = None;
+        // since when the stall being reported began, and how many looks in a row found a canary late
+        let mut stalled: Option<stund::real::Instant> = None;
+        let mut late_looks = 0u32;
         loop {
             stund::real::sleep_blocking(TICK);
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            let now = beat.ms();
-            let late = now.saturating_sub(beat.last.load(Ordering::Relaxed));
-            // a poll held past the threshold is a held worker even while the other one keeps the beat
+            let late = watched
+                .iter()
+                .map(|b| b.now().age)
+                .max()
+                .unwrap_or(Duration::ZERO);
+            // a poll held past the threshold is a held worker even while the other one keeps its canary ticking
             let held = holders(threshold);
-            match (
-                stalled,
-                report(Duration::from_millis(late), threshold, &held),
-            ) {
-                (None, Some(_)) => {
+            let verdict = report(late, threshold, &held);
+            late_looks = if verdict.is_some() { late_looks + 1 } else { 0 };
+            match (stalled, verdict) {
+                // one late look is a thread that was not scheduled: a stall is two in a row
+                (None, Some(_)) if late_looks >= 2 => {
                     // every poll in progress, however short: a task waiting on a lock names the one holding it
                     let line = report(Duration::MAX, threshold, &holders(Duration::ZERO))
                         .unwrap_or_default();
-                    stalled = Some(now);
-                    tracing::warn!(late_ms = late, held = line, "the runtime stalled");
-                    tell(format!("stalled: late {late} ms; {line}"));
+                    stalled = Some(crate::clock::real_now());
+                    let late_ms = late.as_millis();
+                    tracing::warn!(late_ms = late_ms as u64, held = line, "the runtime stalled");
+                    tell(format!("stalled: late {late_ms} ms; {line}"));
                 }
                 (Some(since), None) => {
-                    let lasted = now.saturating_sub(since);
-                    tracing::warn!(lasted_ms = lasted, "the runtime stall ended");
+                    let lasted = since.elapsed().as_millis();
+                    tracing::warn!(lasted_ms = lasted as u64, "the runtime stall ended");
                     tell(format!("ended after {lasted} ms"));
                     stalled = None;
                 }
@@ -228,7 +244,7 @@ fn start_to(threshold: Duration, seen: Option<Arc<Mutex<Vec<String>>>>) -> Watch
         .inspect_err(|e| tracing::warn!("the stall watchdog did not start: {e}"))
         .ok();
     Watchdog {
-        beat: dog_beat,
+        beats,
         stopped,
         thread,
     }
