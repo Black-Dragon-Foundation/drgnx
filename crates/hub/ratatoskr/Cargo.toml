@@ -89,7 +89,6 @@ pulldown-cmark.workspace = true  # agent messages as Markdown blocks (agents::ma
 forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: the queue's order, placement and admission
 hrafn-embed = { path = "../hrafn-embed", version = "0.1.0" }  # the model table, the cache's checks, the embed worker's engine
 hrafn = { path = "../hrafn", version = "0.1.0" }  # each project's code store, tier 1 and the store side of tier 2
-verdandi = { path = "../verdandi", version = "0.1.0" }  # the edit history's store (history::)
 spor = { path = "../spor", version = "0.1.0" }  # the streams' store: the hub's one log of every writer's events (`streams`)
 skra = { path = "../../core/skra", version = "0.1.0" }  # the events and the editor's journals, which the hub reads (`streams`)
 bru = { path = "../bru", version = "0.1.0" }  # a session's claimed files as edits of its stream (`streams::sessions`)

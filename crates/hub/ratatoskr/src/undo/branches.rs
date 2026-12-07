@@ -8,7 +8,7 @@
 //! The user's work is never overwritten: a take refuses a file whose disk differs from what its stream holds, and a
 //! redo merges with the user's later edit or leaves the file, listed `edited-later`.
 
-use super::capture::Seen;
+use super::Left;
 use super::revert::{self, Merge, refused, user_only};
 use crate::agents::queue::Origin;
 use crate::agents::rewind::{self, Target};
@@ -308,7 +308,7 @@ pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, E
         .opened_branch(&root)
         .or_else(|| crate::streams::sessions::head_branch(&root))
         .ok_or_else(|| invalid("worktree", format!("{} follows no branch", p.worktree)))?;
-    let Some(_held) = f.core.history.reverts.hold(&root) else {
+    let Some(_held) = f.core.reverts.hold(&root) else {
         return Err(refused(
             "busy",
             "a revert, a redo or a take of this tree runs",
@@ -392,7 +392,7 @@ fn redo_plan(root: &Path, cwd: &Path, checkpoint: &str, undone: &str) -> villa::
             && regular(c.to_mode)
             && let (Some(base), Some(ours), Some(theirs)) =
                 (text(checkpoint), text(&now), text(undone))
-            && let Ok((true, merged)) = verdandi::merge3(&base, &ours, &theirs)
+            && let Some(merged) = spor::coarse::merge_clean(&base, &ours, &theirs)
         {
             merges.push(Merge {
                 path: c.path,
@@ -423,7 +423,7 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
         .map_err(|e| invalid("op", format!("revert {op} names no step: {e}")))?
         .plan
         .seq;
-    let Some(_held) = f.core.history.reverts.hold(&cwd) else {
+    let Some(_held) = f.core.reverts.hold(&cwd) else {
         return Err(refused(
             "busy",
             "a revert, a redo or a take of this tree runs",
@@ -473,22 +473,20 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
         for path in &back {
             let rel = path.to_string_lossy().into_owned();
             let bytes = || snapshot::blob(&r, &w2, &ud, &rel).ok();
-            let seen = match modes.get(path) {
-                Some(0) => Some(Seen::Gone),
-                Some(0o100644 | 0o100755) => bytes().map(Seen::Bytes),
-                Some(0o120000) => {
-                    bytes().map(|b| Seen::Link(String::from_utf8_lossy(&b).into_owned()))
-                }
+            let left = match modes.get(path) {
+                Some(0) => Some(Left::Gone),
+                Some(0o100644 | 0o100755) => bytes().map(Left::Bytes),
+                Some(0o120000) => bytes().map(|_| Left::Link),
                 _ => None,
             };
             // a file the streams do not read (a link, a binary) is only written back
-            if let Some(seen) = seen {
-                puts.push((rel, seen));
+            if let Some(left) = left {
+                puts.push((rel, left));
             }
         }
         for m in &merges {
             let rel = m.path.to_string_lossy().into_owned();
-            puts.push((rel, Seen::Bytes(m.text.as_bytes().to_vec())));
+            puts.push((rel, Left::Bytes(m.text.as_bytes().to_vec())));
         }
         let finals = revert::finals_of(puts);
         let done = snapshot::restore_into(&r, &w2, &w2, &ud, Some(&back), &[]).map_err(internal)?;

@@ -74,27 +74,57 @@ fn an_applied_patch_is_one_history_version() {
         git(&["init", "-q", "-b", "main"]);
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
-        let hubs = crate::history::wire::Hubs::default();
-        let state = t.path().join("state");
-        fs::create_dir_all(&state).unwrap();
-        let made = std::cell::RefCell::new(Vec::new());
+        let svc = crate::streams::Service::open(
+            &t.path().join("streams"),
+            straumr::Bus::new(straumr::Limits::default()),
+        )
+        .unwrap();
+        svc.open_project(&tree, "main").await.unwrap();
         let record = |at: &Path, w: &Writes| {
-            let (hub, tree) = hubs.of_tree(&state, at).map_err(|e| e.message)?;
-            let v = hub
-                .on_returned_writes(&tree, w, Some("s1"), "desk", 10.0)
-                .map_err(|e| e.to_string())?;
-            made.borrow_mut().extend(v);
-            Ok(())
+            let (root, w) = (at.to_path_buf(), w.to_vec());
+            svc.call_sync(move |st| {
+                crate::streams::returned::record_returned(st, "main", &root, &w, Some("s1"), "desk")
+            })
+            .and_then(|r| r)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
         };
         let lines = take_back(&job, &back(&tree), false, &record);
         assert_eq!(lines, vec!["runner desk's changes were applied to 2 files"]);
-        let made = made.into_inner();
-        let mut paths: Vec<&str> = made.iter().map(|v| v.path.as_str()).collect();
-        paths.sort();
-        assert_eq!(paths, ["README", "src/b.rs"]);
-        assert!(
-            made.iter().all(|v| v.op == made[0].op),
-            "one version: {made:?}"
+        let (texts, returned) = svc
+            .call(|st| -> villa::Result<_> {
+                let s = st.trunk("main")?;
+                let text = |st: &mut spor::Store, p: &str| {
+                    st.text(s, Path::new(p))
+                        .map(|t| t.map(|b| String::from_utf8_lossy(&b).into_owned()))
+                };
+                let texts = (text(st, "README")?, text(st, "src/b.rs")?);
+                let mut returned = Vec::new();
+                for take in st.takes(s)? {
+                    if take.cause.step.as_deref() == Some("returned") {
+                        let mut paths = Vec::new();
+                        for h in st.take_hunks(s, take.index)? {
+                            paths.push(h.path.to_string_lossy().into_owned());
+                        }
+                        paths.sort();
+                        paths.dedup();
+                        returned.push((take.cause.session.clone(), paths));
+                    }
+                }
+                Ok((texts, returned))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(texts.0.as_deref(), Some("one\ntwo\n"));
+        assert_eq!(texts.1.as_deref(), Some("fn b() {}\n"));
+        assert_eq!(
+            returned,
+            [(
+                Some("s1".to_owned()),
+                vec!["README".to_owned(), "src/b.rs".to_owned()]
+            )],
+            "one take of both files, the starting session's"
         );
     })
 }

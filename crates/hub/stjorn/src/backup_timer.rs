@@ -89,19 +89,6 @@ pub fn last() -> Last {
     }
 }
 
-/// The last night's copies of the edit histories: when, and whether every project's copy was good.
-static HISTORY: AtomicU64 = AtomicU64::new(0);
-
-/// The edit histories were copied (or failed to be) at AT.
-pub fn record_history(at: u64, ok: bool) {
-    HISTORY.store(pack(at, ok), Ordering::SeqCst);
-}
-
-/// The last copy of the edit histories, as it is now.
-pub fn last_history() -> Option<(u64, bool)> {
-    unpack(HISTORY.load(Ordering::SeqCst))
-}
-
 /// A copy made (or failed) at AT.
 pub fn record(at: u64, ok: bool) {
     ATTEMPT.store(pack(at, ok), Ordering::SeqCst);

@@ -189,7 +189,7 @@ async fn base_texts(w: &Where, paths: Vec<String>) -> BTreeMap<String, Option<St
             .map(|p| {
                 let text = base
                     .as_deref()
-                    .and_then(|b| crate::history::blob::text_at(&gd, &root, b, &p))
+                    .and_then(|b| crate::git_actions::blob::text_at(&gd, &root, b, &p))
                     .map(|b| String::from_utf8_lossy(&b).into_owned());
                 (p, text)
             })

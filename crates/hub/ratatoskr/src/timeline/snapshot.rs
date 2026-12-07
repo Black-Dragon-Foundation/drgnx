@@ -15,6 +15,6 @@ pub fn restore_into(
     extra: &[String],
 ) -> villa::Result<Restored> {
     eykt::snapshot::restore_into(root, source, target, to, only, extra, &|p| {
-        crate::history::tree::restorable(p, extra)
+        crate::undo::tree::restorable(p, extra)
     })
 }

@@ -13,10 +13,10 @@ pub(crate) mod branches;
 mod disk;
 mod edit;
 mod intake;
-#[allow(dead_code)]
 pub(crate) mod merged;
 pub(crate) mod methods;
 pub mod paths;
+pub(crate) mod returned;
 pub(crate) mod revert;
 pub mod sessions;
 pub mod tap;

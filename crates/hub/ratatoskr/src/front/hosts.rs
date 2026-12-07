@@ -176,19 +176,19 @@ impl einherjar::host::Host for Front {
         &self.tool_hub.cell
     }
     fn edit_history(&self) -> Option<Arc<dyn einherjar::history::EditHistory>> {
-        // the sessions write into the streams only; the old history is fed by its own watcher until it is deleted
+        // the sessions write into the streams only
         let svc = self.streams.get()?.clone();
         Some(Arc::new(crate::streams::Sessions::new(
             svc,
-            // a session's tool call reaches the history only while its process runs, so no row says "ended" here
+            // a session's tool call reaches the streams only while its process runs, so no row says "ended" here
             Arc::new(|_| false),
         )))
     }
     fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
-        Box::pin(crate::history::wire::watch_folder(self, root))
+        Box::pin(crate::streams::tap::watch_folder(self, root))
     }
     fn finish_pending_reverts(&self) -> Boxed<'_, ()> {
-        Box::pin(crate::history::revert::finish_pending(self))
+        Box::pin(crate::undo::revert::finish_pending(self))
     }
     fn register_gateway<'a>(
         &'a self,
@@ -371,32 +371,24 @@ impl Timeline for Front {
 impl History for Front {
     fn merge_record<'a>(
         &'a self,
-        state: &'a Path,
+        _state: &'a Path,
         target: &'a Path,
-        source: &'a Path,
+        _source: &'a Path,
         old: Option<String>,
     ) -> Boxed<'a, ()> {
-        Box::pin(crate::history::merge::record(
-            &self.core.history,
-            state,
-            target,
-            source,
-            old,
-        ))
+        Box::pin(crate::streams::merged::record(self, target, old))
     }
     fn base_commits(
         &self,
-        state: PathBuf,
+        _state: PathBuf,
         trees: Vec<PathBuf>,
     ) -> Boxed<'static, Vec<(String, String)>> {
-        let hubs = self.core.history.clone();
         Box::pin(async move {
             crate::clock::blocking(move || {
                 trees
                     .into_iter()
                     .filter_map(|t| {
-                        let (hub, tree) = hubs.of_tree(&state, &t).ok()?;
-                        let base = hub.base_commit(&tree).ok().flatten()?;
+                        let base = crate::timeline::snapshot::head_of(&t)?;
                         Some((t.to_string_lossy().into_owned(), base))
                     })
                     .collect::<Vec<_>>()

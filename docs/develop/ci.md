@@ -296,8 +296,8 @@ out of the job: the plugin fixtures, built by the setup action where the tests l
 (conformance 1/2). Round 4 took 45 minutes: setup 2, build 22, tests 9, a report-only `--report-time` pass over the
 slowest binaries 5, and the whole lib again one test at a time 6; both are gone (the failed tests alone take seconds),
 which leaves about 35. The report showed two property tests holding most of their binaries' time:
-hrafn's `overlay_matches_blob_diff_in_every_order` (70 s of `overlay`'s 87) and verdandi's
-`revert_props::keep_mine_equals_threeway_outside_hunks` (55 s); the hub's lib takes about 3 minutes.
+hrafn's `overlay_matches_blob_diff_in_every_order` (70 s of `overlay`'s 87) and one of the edit history's (55 s; the
+crate is retired); the hub's lib takes about 3 minutes.
 
 Round 8 was cut at the 45 minutes on a cold build of 32 (no registry, target or sccache entry for the pinned toolchain:
 the caches are saved on `main` only) and tests of 10. Since then the macOS tests and conformance jobs give the

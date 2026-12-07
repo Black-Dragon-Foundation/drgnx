@@ -4,20 +4,74 @@
 
 use std::path::PathBuf;
 
-use spor::Store;
+use spor::{Cause, Store};
 
 /// The cause step of a merge's take.
 pub(crate) const STEP: &str = "git-merge";
 
+/// The merge git just made in the checkout TARGET (a job's tree), its head then OLD, taken into the trunk of the branch the
+/// checkout is on: the files the merge changed. Best effort: a failure is logged, never the merge's.
+pub(crate) async fn record(f: &crate::front::Front, target: &std::path::Path, old: Option<String>) {
+    let (Some(old), Some(svc)) = (old, crate::streams::service_of(f)) else {
+        return;
+    };
+    let t = target.to_path_buf();
+    let paths = crate::clock::blocking(move || {
+        let new = crate::timeline::snapshot::head_of(&t).filter(|n| *n != old)?;
+        let (git_dir, _) = stofn::gitdirs::git_dirs(&t)?;
+        crate::git_actions::blob::changed_paths(&git_dir, &t, &old, &new).ok()
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(paths) = paths else { return };
+    let Some(branch) = svc
+        .opened_branch(target)
+        .or_else(|| crate::streams::sessions::head_branch(target))
+    else {
+        return;
+    };
+    let (root, paths): (PathBuf, Vec<PathBuf>) = (
+        target.to_path_buf(),
+        paths.into_iter().map(PathBuf::from).collect(),
+    );
+    match svc
+        .call(move |st| record_merge(st, &branch, &root, &paths))
+        .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) | Err(e) => {
+            tracing::warn!(target = %target.display(), "the merge is not recorded: {e}");
+        }
+    }
+}
+
 /// The files `paths` of the checkout `root`, as the trunk of `branch` takes them after git merged there: the events the
 /// trunk took.
 pub(crate) fn record_merge(
-    _st: &mut Store,
-    _branch: &str,
-    _root: &std::path::Path,
-    _paths: &[PathBuf],
+    st: &mut Store,
+    branch: &str,
+    root: &std::path::Path,
+    paths: &[PathBuf],
 ) -> villa::Result<u32> {
-    Ok(0)
+    let paths: Vec<PathBuf> = paths
+        .iter()
+        .filter(|p| {
+            !p.is_absolute()
+                && p.components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                && !p.starts_with(".git")
+        })
+        .cloned()
+        .collect();
+    let s = st.trunk(branch)?;
+    let writer = bru::outside_writer(st, "git")?;
+    let seen = st.stream_version(s)?;
+    let cause = Cause {
+        step: Some(STEP.to_owned()),
+        ..Cause::default()
+    };
+    Ok(bru::ingest_dir(st, s, root, &paths, writer, &seen, &cause)?.events)
 }
 
 #[cfg(test)]

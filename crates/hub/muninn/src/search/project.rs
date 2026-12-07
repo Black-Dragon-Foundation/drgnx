@@ -1101,10 +1101,10 @@ impl Project {
                 checking: false,
             });
         };
-        // the key is history's, of the paths as given: the watcher tags the tree's events with it, and the feed names
-        // it. The overlay reads and watches the true names: `eitri` refuses a link in a path, and a watcher reports
-        // true names (macOS's temporary folders are under /var, a link to /private/var)
-        let key = verdandi::WorktreeId::of(&given_root, &given_git).0;
+        // the key is of the paths as given: the watcher tags the tree's events with it, and the feed names it. The
+        // overlay reads and watches the true names: `eitri` refuses a link in a path, and a watcher reports true names
+        // (macOS's temporary folders are under /var, a link to /private/var)
+        let key = super::key::worktree_key(&given_root, &given_git);
         let (troot, git_dir) = clock::blocking(move || {
             Ok::<_, io::Error>((
                 std::fs::canonicalize(&given_root)?,

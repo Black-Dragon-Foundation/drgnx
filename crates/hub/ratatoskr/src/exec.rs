@@ -46,13 +46,16 @@ pub async fn projects(f: &Front) -> Result<&Projects, Error> {
         .ok_or_else(|| error(ErrorCode::Internal, "exec: the jobs are not open yet"))
 }
 
-/// The edit histories a runner's returned changes are recorded in ([`Hooks::history`]): an applied patch is one
-/// version there.
+/// Where a runner's returned changes are recorded ([`Hooks::history`]): an applied patch is one take of the streams.
 struct Histories {
-    hubs: Arc<crate::history::wire::Hubs>,
-    state: PathBuf,
-    /// The tools' view of the hub: the front, whose streams hold the revert a returned patch is kept on.
+    /// The tools' view of the hub: the front, whose streams hold the takes and the revert a returned patch is kept on.
     tools: Arc<crate::coord::ToolHub>,
+}
+
+impl Histories {
+    fn front(&self) -> Option<Arc<Front>> {
+        self.tools.front.get().and_then(std::sync::Weak::upgrade)
+    }
 }
 
 impl ReturnedHistory for Histories {
@@ -62,23 +65,38 @@ impl ReturnedHistory for Histories {
         writes: &crate::runners::returned::Writes,
         session: Option<&str>,
         runner: &str,
-        at: f64,
+        _at: f64,
     ) -> Result<(), String> {
-        let (hub, tree) = self
-            .hubs
-            .of_tree(&self.state, tree)
-            .map_err(|e| e.message)?;
-        hub.on_returned_writes(&tree, writes, session, runner, at)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        // a tree the streams do not follow has nothing to record
+        let Some(svc) = self.front().and_then(|f| crate::streams::service_of(&f)) else {
+            return Ok(());
+        };
+        let Some(branch) = svc
+            .opened_branch(tree)
+            .or_else(|| crate::streams::sessions::head_branch(tree))
+        else {
+            return Ok(());
+        };
+        let (root, writes) = (tree.to_path_buf(), writes.to_vec());
+        let (session, runner) = (session.map(str::to_owned), runner.to_owned());
+        svc.call_sync(move |st| {
+            crate::streams::returned::record_returned(
+                st,
+                &branch,
+                &root,
+                &writes,
+                session.as_deref(),
+                &runner,
+            )
+        })
+        .and_then(|r| r)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 
     fn patch_returned(&self, sid: &str, job: &str) -> bool {
-        self.tools
-            .front
-            .get()
-            .and_then(std::sync::Weak::upgrade)
-            .is_some_and(|f| crate::history::revert::patch_returned(&f, sid, job))
+        self.front()
+            .is_some_and(|f| crate::undo::revert::patch_returned(&f, sid, job))
     }
 }
 
@@ -163,8 +181,6 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
             settings.current().loaded.values.jobs_sizing.clone()
         }));
         hooks.history = Some(Arc::new(Histories {
-            hubs: f.core.history.clone(),
-            state: dirs.hub.clone(),
             tools: f.tool_hub.clone(),
         }));
         // test-hooks: admission by this many slots (the fixed-slot path a macOS hub takes; 0: nothing is admitted)

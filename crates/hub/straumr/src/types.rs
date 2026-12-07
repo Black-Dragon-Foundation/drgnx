@@ -37,8 +37,6 @@ pub enum Delta {
     Sessions { ids: BTreeSet<String> },
     /// Settings: keys set.
     Settings { keys: BTreeSet<String> },
-    /// history.db: documents whose history grew.
-    History { docs: BTreeSet<String> },
     /// work.db's coordination tables (cards, messages, events, spend, lanes, agents, review marks): rows written, named
     /// `table:id`.
     Coord { rows: BTreeSet<String> },
@@ -75,7 +73,6 @@ impl Delta {
             Delta::Streams { streams, .. } => Some(streams),
             Delta::Records { ids } | Delta::Jobs { ids } | Delta::Sessions { ids } => Some(ids),
             Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
-            Delta::History { docs } => Some(docs),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
             Delta::Plugins { names } | Delta::Runners { names } | Delta::Machines { names } => {
@@ -101,7 +98,6 @@ impl Delta {
             | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
             | (Delta::Settings { keys: a }, Delta::Settings { keys: b })
             | (Delta::Presence { keys: a }, Delta::Presence { keys: b })
-            | (Delta::History { docs: a }, Delta::History { docs: b })
             | (Delta::Coord { rows: a }, Delta::Coord { rows: b })
             | (Delta::Privacy { projects: a }, Delta::Privacy { projects: b })
             | (Delta::Plugins { names: a }, Delta::Plugins { names: b })

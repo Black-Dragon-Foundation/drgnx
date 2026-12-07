@@ -207,5 +207,22 @@ A stream's own settings (`stream_setting`) travel with a fork (a fork starts wit
 one `transition`; `merge.coarse-above` is read from the stream's own row first. A command with a request key keeps its outcome
 with the change (`urdr::req`); the same key answers the first outcome.
 
+## What replaced the edit history
+
+The per-file Loro history (`verdandi`, `history.db`) is gone; the stream log is the edit history. A record is a take; a
+take is named by the list index of its first event.
+
+- **Who wrote it** is the writer of the event: `agent:<session>`, `outside:<tool>` (`outside:git`, `outside:disk`) or the
+  user. A session's write is a take with the step's cause (`streams::sessions`).
+- **Blame, hunks, fork, revert and redo** are `history/*` and `streams/*` methods over `Store::char_authors`, `takes`,
+  `take_hunks` and `undo_preview` (`streams::views`, `undo::{revert, branches, tree}`); their wire names did not change.
+- **The editor's buffer** is the trunk: its journal is taken into it, and `streams::work::buffer_of` gives the text, the
+  version (the length of the event list) and the lines each author wrote. `history/register`, `history/batch`,
+  `history/resync` and `history/unregister` are gone.
+- **A runner's returned patch** is one take of the stream by `outside:disk` (`streams::returned`); a git merge is one take
+  by `outside:git` (`streams::merged`).
+- **Conflict prediction** and the revert's three-way merge use `spor::coarse` (`line_conflicts`, `merge_clean`).
+- **Backups:** the graph's backup copies `work.db` only; the streams' log is its own store.
+
 The trace tests replay the concurrent traces `friendsforever` and `clownschool` of `github.com/josephg/editing-traces`
 (CC BY 4.0, attribution in `crates/hub/spor/tests/traces/SOURCE.md`).

@@ -260,8 +260,8 @@ fn a_join_never_gives_an_older_change_a_cause_it_did_not_have() {
         Change::new(store("records"), "r1".into(), v, cause, delta)
     };
     let hist = |v: u64, cause| {
-        let delta = Delta::History {
-            docs: ids(&[&format!("d{v}")]),
+        let delta = Delta::Presence {
+            keys: ids(&[&format!("d{v}")]),
         };
         Change::new(store("history"), "h1".into(), v, cause, delta)
     };

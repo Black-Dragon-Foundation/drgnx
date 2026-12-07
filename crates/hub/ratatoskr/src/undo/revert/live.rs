@@ -211,7 +211,7 @@ impl Live {
         let card = self.preview().await;
         let (reached_tx, reached) = oneshot::channel();
         let (go_tx, go_rx) = oneshot::channel();
-        *lock(&self.fx.front.core.history.reverts.park) = Some(Park {
+        *lock(&self.fx.front.core.reverts.park) = Some(Park {
             after,
             reached: reached_tx,
             go: go_rx,

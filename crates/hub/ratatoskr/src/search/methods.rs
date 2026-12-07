@@ -905,7 +905,7 @@ impl Hub {
         }));
         // the base checkout's events arm tier 1: it is the watcher's main tree
         let base_root = project.base_root().to_path_buf();
-        let main = match crate::history::wire::git_dirs(&base_root) {
+        let main = match stofn::gitdirs::git_dirs(&base_root) {
             Some((gitdir, _)) if base_root != real => hrafn::TreeSpec {
                 key: hrafn::MAIN_TREE.into(),
                 root: base_root,

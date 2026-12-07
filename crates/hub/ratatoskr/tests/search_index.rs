@@ -1025,12 +1025,9 @@ fn lagged_feed_rediffs() {
         assert!(tree_rows(&p, &key).await.is_empty());
         edit(&trees[0], "core/f1.el", "missed-fn");
         let (tx, rx) = tokio::sync::broadcast::channel(256);
-        let version = |path: &str| ratatoskr::history::FileVersion {
+        let version = |path: &str| ratatoskr::streams::tap::Touched {
             worktree: key.clone(),
             path: path.into(),
-            blob: None,
-            op: 1,
-            class: ratatoskr::history::Class::Text,
         };
         // the version of f1 is the first of 300: the subscriber never sees it
         tx.send(version("core/f1.el")).unwrap();

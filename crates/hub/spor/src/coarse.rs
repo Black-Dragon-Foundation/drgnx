@@ -126,10 +126,17 @@ fn side_lines<'a>(
     out
 }
 
-/// The clusters of lines (of the common text) that both sides changed, and changed to different text.
-pub fn conflict_clusters(base: &str, a: &str, b: &str) -> Vec<Range<usize>> {
-    let (bl, al, cl) = (lines(base), lines(a), lines(b));
-    let (ha, hb) = (hunks(&bl, &al), hunks(&bl, &cl));
+/// One cluster of lines of the common text that one side or both changed: the lines, and what each side has there (none:
+/// that side left them).
+struct Cluster<'a> {
+    lines: Range<usize>,
+    mine: Option<Vec<&'a str>>,
+    theirs: Option<Vec<&'a str>>,
+}
+
+/// The clusters of overlapping or touching hunks of the two sides, in order.
+fn clusters<'a>(bl: &[&'a str], al: &[&'a str], cl: &[&'a str]) -> Vec<Cluster<'a>> {
+    let (ha, hb) = (hunks(bl, al), hunks(bl, cl));
     let mut all: Vec<(bool, &Hunk)> = ha.iter().map(|h| (true, h)).collect();
     all.extend(hb.iter().map(|h| (false, h)));
     all.sort_by_key(|(from_a, h)| (h.old.start, h.old.end, !*from_a));
@@ -145,15 +152,46 @@ pub fn conflict_clusters(base: &str, a: &str, b: &str) -> Vec<Range<usize>> {
         }
         let mine: Vec<&Hunk> = all[i..j].iter().filter(|x| x.0).map(|x| x.1).collect();
         let theirs: Vec<&Hunk> = all[i..j].iter().filter(|x| !x.0).map(|x| x.1).collect();
-        if !mine.is_empty()
-            && !theirs.is_empty()
-            && side_lines(&bl, &al, &mine, lo, hi) != side_lines(&bl, &cl, &theirs, lo, hi)
-        {
-            out.push(lo..hi);
-        }
+        out.push(Cluster {
+            lines: lo..hi,
+            mine: (!mine.is_empty()).then(|| side_lines(bl, al, &mine, lo, hi)),
+            theirs: (!theirs.is_empty()).then(|| side_lines(bl, cl, &theirs, lo, hi)),
+        });
         i = j;
     }
     out
+}
+
+/// The clusters of lines (of the common text) that both sides changed, and changed to different text.
+pub fn conflict_clusters(base: &str, a: &str, b: &str) -> Vec<Range<usize>> {
+    let (bl, al, cl) = (lines(base), lines(a), lines(b));
+    clusters(&bl, &al, &cl)
+        .into_iter()
+        .filter(|c| matches!((&c.mine, &c.theirs), (Some(m), Some(t)) if m != t))
+        .map(|c| c.lines)
+        .collect()
+}
+
+/// The line merge of `a` and `b` from `base` when it has no conflict: each side's changes, a change both made once. None
+/// when the sides changed the same lines to different text.
+pub fn merge_clean(base: &str, a: &str, b: &str) -> Option<String> {
+    let (bl, al, cl) = (lines(base), lines(a), lines(b));
+    let mut out = String::new();
+    let mut at = 0;
+    for c in clusters(&bl, &al, &cl) {
+        out.extend(bl[at..c.lines.start.max(at)].iter().copied());
+        let text = match (c.mine, c.theirs) {
+            (Some(m), Some(t)) if m == t => m,
+            (Some(_), Some(_)) => return None,
+            (Some(m), None) => m,
+            (None, Some(t)) => t,
+            (None, None) => Vec::new(),
+        };
+        out.extend(text);
+        at = c.lines.end.max(at);
+    }
+    out.extend(bl[at..].iter().copied());
+    Some(out)
 }
 
 /// The conflicts the line merge of `a` and `b` from `base` has (git merge-file's count).

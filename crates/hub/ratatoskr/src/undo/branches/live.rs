@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::agents::session::attach_tests::Fx;
-use crate::history::revert::apply;
-use crate::history::revert::live::{
+use crate::undo::revert::apply;
+use crate::undo::revert::live::{
     FIVE, Live, git, prompted, row_acp, streams_on, turn, turn_end, user,
 };
 use runstav::methods::agents::StartParams;

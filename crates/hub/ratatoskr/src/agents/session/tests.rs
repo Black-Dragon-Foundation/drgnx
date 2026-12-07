@@ -1,4 +1,4 @@
-//! The session rows that build a hub front or open an edit history: they stay with the hub.
+//! The session rows that build a hub front or open the streams as the edit history: they stay with the hub.
 
 use super::*;
 use crate::front::Front;
@@ -54,6 +54,28 @@ fn editor_endpoint_is_dropped() {
     })
 }
 
+/// A streams service in DIR with the checkout WORK opened by an editor on `main`, and the sessions' port on it.
+async fn streams_in(
+    dir: &std::path::Path,
+    work: &std::path::Path,
+) -> (
+    Arc<crate::streams::Service>,
+    Arc<dyn einherjar::history::EditHistory>,
+) {
+    let svc = Arc::new(
+        crate::streams::Service::open(
+            &dir.join("streams"),
+            straumr::Bus::new(straumr::Limits::default()),
+        )
+        .unwrap(),
+    );
+    svc.open_project(work, "main").await.unwrap();
+    let sessions: Arc<dyn einherjar::history::EditHistory> = Arc::new(
+        crate::streams::Sessions::new(svc.clone(), Arc::new(|_| false)),
+    );
+    (svc, sessions)
+}
+
 #[test]
 fn an_edit_step_anchors_the_history_record_of_its_write() {
     saman::block_on_current(async move {
@@ -79,16 +101,19 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
         eitri::fs::write(work.join("a.txt"), "one\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
-        let hubs = Arc::new(crate::history::wire::Hubs::default());
-        let state = dir.path().join("state");
-        let (hub, tree) = hubs.of_tree(&state, &work).unwrap();
-        let cause = verdandi::Cause {
+        let (_svc, sessions) = streams_in(dir.path(), &work).await;
+        let cause = spor::Cause {
             session: Some("a1".into()),
             ..Default::default()
         };
-        let made = hub
-            .on_agent_write(&tree, "a.txt", b"one\ntwo\n", "a1", cause, 10.5)
+        let tree = sessions
+            .of_tree(&work)
+            .expect("a checkout the editor opened");
+        tree.on_agent_write("a.txt", b"one\ntwo\n", "a1", cause, 10.5)
             .unwrap();
+        let made = tree
+            .newest_caused("a1", 11.0, None)
+            .expect("the write is a take of the session");
         let writer = crate::coord::Writer {
             db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
             signals: Arc::new(crate::coord::Signals::default()),
@@ -104,10 +129,7 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
             cwd: work.clone(),
             acp: None,
             machine: Arc::new(Mutex::new(crate::work::machines::LOCAL.to_string())),
-            history: Some(Arc::new(crate::history::wire::Histories {
-                hubs: hubs.clone(),
-                state,
-            })),
+            history: Some(sessions),
         };
         let sink = StepSink {
             writer,
@@ -155,7 +177,7 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
         }
         let edit = seen.recv().await.unwrap().step;
         let read = seen.recv().await.unwrap().step;
-        assert_eq!(edit.history_op, Some(made[0].op as u64));
+        assert_eq!(edit.history_op, Some(made as u64));
         assert!(edit.revertible);
         assert_eq!(read.history_op, None, "a read step anchors no record");
     })
@@ -186,19 +208,27 @@ fn an_edit_step_rescans_the_files_it_named() {
         eitri::fs::write(work.join("a.txt"), "one\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
-        let hubs = Arc::new(crate::history::wire::Hubs::default());
-        let state = dir.path().join("state");
-        let (hub, tree) = hubs.of_tree(&state, &work).unwrap();
+        let (svc, sessions) = streams_in(dir.path(), &work).await;
         // the hub's own write of a.txt, then the file on disk
-        let cause = verdandi::Cause {
+        let cause = spor::Cause {
             session: Some("a1".into()),
             ..Default::default()
         };
-        hub.on_agent_write(&tree, "a.txt", b"one\ntwo\n", "a1", cause, 10.5)
+        sessions
+            .of_tree(&work)
+            .expect("a checkout the editor opened")
+            .on_agent_write("a.txt", b"one\ntwo\n", "a1", cause, 10.5)
             .unwrap();
         eitri::fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
-        // the agent's own edit tool wrote note.txt in its process: the hub never saw it
+        // the agent's own edit tool wrote note.txt in its process: the hub never saw it (its time is after the session's
+        // start, whenever the step loop makes its port)
         eitri::fs::write(work.join("note.txt"), "new\n").unwrap();
+        let later = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs_f64(crate::clock::wall_secs() + 3600.0);
+        std::fs::File::open(work.join("note.txt"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
         let writer = crate::coord::Writer {
             db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
             signals: Arc::new(crate::coord::Signals::default()),
@@ -214,10 +244,7 @@ fn an_edit_step_rescans_the_files_it_named() {
             cwd: work.clone(),
             acp: None,
             machine: Arc::new(Mutex::new(crate::work::machines::LOCAL.to_string())),
-            history: Some(Arc::new(crate::history::wire::Histories {
-                hubs: hubs.clone(),
-                state,
-            })),
+            history: Some(sessions),
         };
         let sink = StepSink {
             writer,
@@ -269,15 +296,28 @@ fn an_edit_step_rescans_the_files_it_named() {
         })
         .unwrap();
         seen.recv().await.unwrap();
-        let (_, files) = hub.edits_against_base(&tree).unwrap().expect("the branch");
+        let base = |p: &str| (p == "a.txt").then(|| "one\n".to_string());
+        let files = svc
+            .call(move |st| crate::streams::work::branch_edits(st, "main", &base))
+            .await
+            .unwrap()
+            .unwrap();
         let got: Vec<(&str, bool)> = files
             .iter()
             .map(|f| (f.path.as_str(), f.untracked))
             .collect();
         assert!(got.contains(&("note.txt", true)), "{got:?}");
         assert!(got.contains(&("a.txt", false)), "{got:?}");
+        let takes = svc
+            .call(|st| {
+                let s = st.trunk("main")?;
+                st.takes(s)
+            })
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            hub.with(|h| h.count("op").unwrap()),
+            takes.len(),
             2,
             "the hub's write once, the outside file once"
         );

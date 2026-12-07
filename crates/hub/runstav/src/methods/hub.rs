@@ -116,7 +116,7 @@ pub enum WriterState {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StoreOutcome {
-    /// The file kind (`work.db`, `runtime.db`, `history/<project>/history.db`).
+    /// The file kind (`work.db`, `runtime.db`, `streams/streams.db`).
     pub file: String,
     /// `migrated`, `rebuilt` or `refused`.
     pub outcome: String,
@@ -168,10 +168,6 @@ pub struct StoreStatus {
     /// Whether that copy passed its check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_ok: Option<bool>,
-    /// Whether the last night's copies of the edit histories (`history.db`, one per project) were all good (none: no
-    /// copy was made since the hub started).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history_backup: Option<bool>,
     /// The graph writer's batches (group commits) since the hub started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batches: Option<u64>,

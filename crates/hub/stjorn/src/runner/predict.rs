@@ -1,7 +1,7 @@
 //! Conflict prediction (`docs/develop/coordination.md`, "Predicted conflicts"): when an edit step closes on a file in
 //! one agent's worktree and another live worktree of the same repository has that file changed too, the hub merges the
-//! two texts from their merge base the way git will (`verdandi::threeway::conflicts`: `git merge-file` in a private
-//! temporary folder, no repository, no config) and the clash rules card a pair that will conflict, once per pair.
+//! two texts from their merge base the way git will (`spor::coarse::line_conflicts`: the line merge, counted as `git
+//! merge-file` counts) and the clash rules card a pair that will conflict, once per pair.
 //!
 //! The texts are the files on disk, so uncommitted work counts.  The merge base is read in the main checkout of the
 //! repository (the hub's trusted one), never in an agent's tree; a worktree's file is read beneath its folder without
@@ -27,8 +27,12 @@ const KEPT_MAX: usize = 4096;
 const FILE_MAX: u64 = 8 << 20;
 
 /// How many conflicting hunks merging A_TEXT and B_TEXT from MERGE_BASE_TEXT has (0: a clean merge).
-pub fn check(_merge_base_text: &str, _a_text: &str, _b_text: &str) -> villa::Result<usize> {
-    Ok(0)
+pub fn check(merge_base_text: &str, a_text: &str, b_text: &str) -> villa::Result<usize> {
+    Ok(spor::coarse::line_conflicts(
+        merge_base_text,
+        a_text,
+        b_text,
+    ))
 }
 
 /// What a check found: session A's change to PATH (relative to the worktrees) against session B's.
@@ -192,8 +196,8 @@ pub fn texts(
 
 // ---- the hub's shell ----
 
-/// Each of TREES' base commits, by its path: the one the hub recorded at its session's start (`work.db`), else the edit
-/// history's (the tree's branch base, else its head).  The row is written after the session starts, unordered with the
+/// Each of TREES' base commits, by its path: the one the hub recorded at its session's start (`work.db`), else the
+/// tree's head commit.  The row is written after the session starts, unordered with the
 /// agent's first edit, so a check never waits on it.
 pub async fn bases(front: &dyn Host, trees: Vec<PathBuf>) -> BTreeMap<String, String> {
     let keys: Vec<String> = trees

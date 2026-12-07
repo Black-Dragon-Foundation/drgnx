@@ -13,7 +13,7 @@
 //! the revert's own writes are takes with the cause `revert:<row id>`, so the streams go on holding the files as they
 //! are.
 
-use super::capture::Seen;
+use super::Left;
 use super::revert_core::{Pending, RevertCore, RevertEffect, RevertEvent, RevertStep};
 use crate::agents::HoldSource;
 use crate::agents::rewind::{self, Target};
@@ -99,7 +99,7 @@ pub(crate) struct Saved {
 /// The worktrees a revert runs in (one at a time each).  The previews and the runners' patches kept meanwhile are the
 /// revert's row in the streams' store (`streams::revert`), not here.
 #[derive(Default)]
-pub(crate) struct Reverts {
+pub struct Reverts {
     running: Mutex<HashSet<PathBuf>>,
     /// The test hook: the next revert parks after a step.
     #[cfg(test)]
@@ -119,7 +119,7 @@ pub(crate) struct Park {
 #[cfg(test)]
 async fn goes_on(f: &Front, at: RevertStep) -> bool {
     let park = {
-        let mut g = lock(&f.core.history.reverts.park);
+        let mut g = lock(&f.core.reverts.park);
         match g.as_ref() {
             Some(p) if p.after == at => g.take(),
             _ => None,
@@ -449,7 +449,7 @@ fn classify(
             && regular(c.to_mode)
             && let (Some(base), Some(o), Some(t)) =
                 (text(agent_last.as_deref(), &p), &ours, &theirs)
-            && let Ok((true, merged)) = verdandi::merge3(&base, o, t)
+            && let Some(merged) = spor::coarse::merge_clean(&base, o, t)
         {
             plan.merges.push(Merge {
                 path: c.path,
@@ -550,7 +550,7 @@ fn skipped_of(v: &[(PathBuf, String)]) -> Vec<w::RevertSkipped> {
 /// `history/revert/apply`.
 pub async fn apply(f: &Front, c: &Caller, p: w::RevertApplyParams) -> Result<w::Applied, Error> {
     user_only(c)?;
-    let reverts = &f.core.history.reverts;
+    let reverts = &f.core.reverts;
     let plan = take(f, p.preview_id).await.ok_or_else(|| {
         refused(
             STALE,
@@ -659,10 +659,10 @@ fn write_files(s: &Saved) -> villa::Result<Wrote> {
     Ok((written, skipped))
 }
 
-/// What S leaves at each path it writes, as capture reads a file: the merged or edited text, or the checkpoint's
-/// entry by its mode (a file's bytes, a link's target, nothing where the checkpoint has none).  A gitlink, or a
-/// checkpoint the shadow repository cannot read, is left out.
-fn written_by(s: &Saved) -> Vec<(String, Seen)> {
+/// What S leaves at each path it writes: the merged or edited text, or the checkpoint's entry by its mode (a file's
+/// bytes, a link's target, nothing where the checkpoint has none).  A gitlink, or a checkpoint the shadow repository
+/// cannot read, is left out.
+fn written_by(s: &Saved) -> Vec<(String, Left)> {
     let p = &s.plan;
     let entries: HashMap<PathBuf, snapshot::TreeChange> =
         snapshot::changed(&p.root, &p.cwd, &p.now, &p.checkpoint)
@@ -675,20 +675,20 @@ fn written_by(s: &Saved) -> Vec<(String, Seen)> {
         let rel = path.to_string_lossy().into_owned();
         let seen = match goes(s, &path) {
             Goes::Stays => continue,
-            Goes::Text(t) => Seen::Bytes(t.into_bytes()),
+            Goes::Text(t) => Left::Bytes(t.into_bytes()),
             Goes::Checkpoint => {
                 let Some(c) = entries.get(&path) else {
                     continue;
                 };
                 let bytes = || snapshot::blob(&p.root, &p.cwd, &p.checkpoint, &rel).ok();
                 match c.to_mode {
-                    0 => Seen::Gone,
+                    0 => Left::Gone,
                     0o100644 | 0o100755 => match bytes() {
-                        Some(b) => Seen::Bytes(b),
+                        Some(b) => Left::Bytes(b),
                         None => continue,
                     },
                     0o120000 => match bytes() {
-                        Some(b) => Seen::Link(String::from_utf8_lossy(&b).into_owned()),
+                        Some(_) => Left::Link,
                         None => continue,
                     },
                     _ => continue,
@@ -708,14 +708,14 @@ fn streams_of(f: &Front) -> villa::Result<std::sync::Arc<crate::streams::Service
 
 /// What the streams hold of files a revert or a redo leaves: a path and its text, none where the file is gone.  A link, a
 /// binary or a file too big is no text of the streams.
-pub(crate) fn finals_of(seen: Vec<(String, Seen)>) -> Vec<(PathBuf, Option<String>)> {
-    seen.into_iter()
-        .filter_map(|(rel, seen)| match seen {
-            Seen::Bytes(b) => String::from_utf8(b)
+pub(crate) fn finals_of(left: Vec<(String, Left)>) -> Vec<(PathBuf, Option<String>)> {
+    left.into_iter()
+        .filter_map(|(rel, left)| match left {
+            Left::Bytes(b) => String::from_utf8(b)
                 .ok()
                 .map(|t| (PathBuf::from(rel), Some(t))),
-            Seen::Gone => Some((PathBuf::from(rel), None)),
-            Seen::Link(_) | Seen::Big(_) | Seen::Skip => None,
+            Left::Gone => Some((PathBuf::from(rel), None)),
+            Left::Link => None,
         })
         .collect()
 }
@@ -1146,7 +1146,7 @@ pub(crate) async fn finish_pending(f: &Front) {
             continue;
         };
         saved.id = id;
-        let _held = f.core.history.reverts.hold(&saved.plan.cwd);
+        let _held = f.core.reverts.hold(&saved.plan.cwd);
         match run(f, saved, true).await {
             Ok(a) => tracing::info!(op = a.op, sid = a.session, "a running revert finished"),
             Err(e) => tracing::warn!(id, "a running revert did not finish: {}", e.message),

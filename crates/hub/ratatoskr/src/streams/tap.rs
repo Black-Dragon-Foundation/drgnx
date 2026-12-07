@@ -5,7 +5,20 @@
 //!
 //! The streams take what changed in a tree from the sessions' claims, never from this watcher.
 
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
 use hrafn::WatchEvent;
+
+use crate::front::Front;
+
+/// The projects whose events reach the overlays, and the trees the watchers serve: each once.
+#[derive(Default)]
+pub struct Taps {
+    projects: Mutex<BTreeSet<PathBuf>>,
+    trees: Mutex<BTreeSet<String>>,
+}
 
 /// A file that changed in a tree of the project: the tree's key (`hrafn::MAIN_TREE` for the main checkout, else
 /// [`muninn::search::key::worktree_key`]) and the path relative to the tree's root.
@@ -23,8 +36,95 @@ impl muninn::search::project::FileVersion for Touched {
 
 /// What the watcher's event EV means to the index's overlays: the file it names. Git moves, locks and a lost queue are the
 /// overlays' own: they watch their trees.
-pub fn touched(_ev: &WatchEvent) -> Option<Touched> {
-    None
+pub fn touched(ev: &WatchEvent) -> Option<Touched> {
+    match ev {
+        WatchEvent::File { tree, rel } => Some(Touched {
+            worktree: tree.clone(),
+            path: rel.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// The watcher of the project the git worktree ROOT belongs to serves ROOT (a session starts there): its file events reach
+/// the project's overlays as hints, and the merge queue's ref watcher and the integration branches' refs are watched.
+/// None for a folder that is no git worktree, or one a sandboxed agent touched (plain git never runs there).
+pub(crate) async fn watch_folder(f: &Front, root: &Path) {
+    use stjorn::host::Host as _;
+    let r = root.to_path_buf();
+    let dirs = crate::clock::blocking(move || stofn::gitdirs::git_dirs(&r))
+        .await
+        .ok()
+        .flatten();
+    let Some((git_dir, _common)) = dirs else {
+        return;
+    };
+    if f.core.runs.git().is_touched(root).await.unwrap_or(true) {
+        return;
+    }
+    let key = muninn::search::key::worktree_key(root, &git_dir);
+    if !saman::lock(&f.core.taps.trees).insert(key.clone()) {
+        return;
+    }
+    let Ok(project) = f.search.project(f, root).await else {
+        saman::lock(&f.core.taps.trees).remove(&key);
+        return;
+    };
+    // the tree's key among the project's watcher: main is `MAIN_TREE`, a worktree joins the one watcher under its key
+    let (t, p, g) = (root.to_path_buf(), project.clone(), git_dir);
+    let added = crate::clock::blocking(move || {
+        if std::fs::canonicalize(&t).is_ok_and(|r| r == p.base_root()) {
+            return true;
+        }
+        let spec = hrafn::TreeSpec {
+            key: muninn::search::key::worktree_key(&t, &g),
+            root: t.clone(),
+            gitdir: g,
+        };
+        match p.add_tree(spec) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("search: {} runs unwatched: {e}", t.display());
+                false
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    if !added {
+        saman::lock(&f.core.taps.trees).remove(&key);
+        return;
+    }
+    if !saman::lock(&f.core.taps.projects).insert(project.base_root().to_path_buf()) {
+        return;
+    }
+    // the merge queue's ref watcher reads the same watcher's git events (once per repository)
+    f.ref_watches.watch(
+        project.base_root().to_path_buf(),
+        project.tap(),
+        f.tools().db().clone(),
+        f.settings().clone(),
+    );
+    // the integration branches are watched by their refs: a merge made in a worktree the hub does not watch lands too
+    for b in f.settings().values_for(None).work_integration_branches {
+        project.watch_ref(&b);
+    }
+    // the files that change reach the project's overlays (once per project): one thread owns the blocking read of the tap
+    let (tx, rx) = tokio::sync::broadcast::channel(1024);
+    project.feed(rx);
+    let tap = project.tap();
+    if let Err(e) = saman::spawn_thread("search:tap", move || {
+        while let Ok(ev) = tap.recv() {
+            if let Some(t) = touched(&ev)
+                && tx.send(t).is_err()
+            {
+                return;
+            }
+        }
+    }) {
+        tracing::warn!("search: {} runs unwatched: {e}", root.display());
+        saman::lock(&f.core.taps.projects).remove(project.base_root());
+    }
 }
 
 #[cfg(test)]

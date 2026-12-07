@@ -5,8 +5,17 @@ use std::path::Path;
 /// The key of the worktree at ROOT whose git folder is GIT: the first 16 bytes of the SHA-256 of the root's bytes, a zero
 /// byte and the git folder's bytes, in hex. The paths are as given (not resolved): the watcher and the feed name a tree by
 /// the same key. It is the id the edit history gave a worktree before the streams replaced it.
-pub fn worktree_key(_root: &Path, _git: &Path) -> String {
-    String::new()
+pub fn worktree_key(root: &Path, git: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(root.as_os_str().as_encoded_bytes());
+    h.update([0]);
+    h.update(git.as_os_str().as_encoded_bytes());
+    h.finalize()
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
