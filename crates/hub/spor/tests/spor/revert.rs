@@ -190,9 +190,11 @@ fn a_revert_row_walks_its_states_and_holds_patches_across_a_restart() {
                 row.id,
                 &RevertEvent::Begin {
                     step: "files".into(),
+                    saved: "{\"chosen\":true}".into(),
                 },
             )
             .expect("begin");
+        assert_eq!(run.plan, "{\"chosen\":true}", "what the user chose is kept");
         assert_eq!(
             run.state,
             RevertState::Running {
@@ -249,7 +251,10 @@ fn a_revert_row_walks_its_states_and_holds_patches_across_a_restart() {
 
 fn event() -> impl Strategy<Value = RevertEvent> {
     prop_oneof![
-        "[a-z]{1,4}".prop_map(|step| RevertEvent::Begin { step }),
+        "[a-z]{1,4}".prop_map(|step| RevertEvent::Begin {
+            step,
+            saved: String::new()
+        }),
         "[a-z]{1,4}".prop_map(|step| RevertEvent::At { step }),
         "j[0-9]".prop_map(|job| RevertEvent::Hold { job }),
         Just(RevertEvent::Finish),
@@ -309,7 +314,13 @@ fn revert_next_follows_the_table() {
     let run = RevertState::Running { step: "a".into() };
     let ok = |s: &RevertState, e: RevertEvent| revert_next(s, &e).ok();
     assert_eq!(
-        ok(&planned, RevertEvent::Begin { step: "a".into() }),
+        ok(
+            &planned,
+            RevertEvent::Begin {
+                step: "a".into(),
+                saved: "{}".into()
+            }
+        ),
         Some(run.clone())
     );
     assert_eq!(ok(&planned, RevertEvent::Finish), None);
@@ -322,7 +333,16 @@ fn revert_next_follows_the_table() {
         ok(&run, RevertEvent::Hold { job: "j".into() }),
         Some(run.clone())
     );
-    assert_eq!(ok(&run, RevertEvent::Begin { step: "b".into() }), None);
+    assert_eq!(
+        ok(
+            &run,
+            RevertEvent::Begin {
+                step: "b".into(),
+                saved: "{}".into()
+            }
+        ),
+        None
+    );
     assert_eq!(ok(&run, RevertEvent::Finish), Some(RevertState::Done));
     let fail = |r: &str| RevertEvent::Fail { reason: r.into() };
     assert_eq!(

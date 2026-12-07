@@ -583,6 +583,12 @@ fn write_revert(tx: &Transaction<'_>, s: StreamId, cmd: &RevertCmd) -> villa::Re
                 ),
             )
             .map_err(db)?;
+            if let RevertEvent::Begin { saved, .. } = ev
+                && !saved.is_empty()
+            {
+                tx.execute("update reverts set plan = ?2 where id = ?1", (id, saved))
+                    .map_err(db)?;
+            }
         }
     }
     Ok(())

@@ -158,7 +158,15 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
   the takes that took it back; provenance finds the take that wrote a line and names the session, task and conclusion.
 - `history/revert/hunk`: the inverse of the hunk's events as the user's new take (`undo_group`), then the file written from
   the stream. Refused as stale when the disk is not what the stream holds; a conflict when a later writer's change met the
-  chars. A buffer an editor holds open is the editor's: its undo is `streams/undo`, so the answer has no `in-buffer` state.
+  chars. A file an editor holds open (its journal folder has the document) is reverted in the stream only, never on disk: the
+  answer is `in-buffer`, and the editor takes the new take from its journal.
+- `history/revert/preview`, `history/revert/apply`, `history/redo`: one **revert row** (`reverts` of `streams.db`) is the
+  revert's one state: planned (the card), running (what the user chose is kept on it; each step is noted), done. The row's
+  one writer is `Store::revert_event`. Keep mine is `undo_preview` over the live hunks of the session's takes after the
+  step, as the hub's user writer. The revert's takes carry the cause `{session, step: "revert:<row id>"}`, so a restart
+  that finds the row running writes the same takes once; the first take's list index is the revert's record (`op`). A
+  runner's patch that returns while the row runs is held on the row (`Hold`), listed in `kept_patches`, never applied. A
+  redo puts the files kept under `refs/drgnx/undone/<row id>` back as takes with the cause `redo:<row id>`.
 - `git/blame`, `git/blame/line`, `git/stage-hunk`, `history/hunks/head`, `history/eol-fit`, `history/line-positions` take the
   trunk's text of the file; the git side is `git_actions::views::Checkout`.
 

@@ -338,28 +338,6 @@ impl Inner {
         })?;
         Ok(versions(tree, staged, op.0))
     }
-
-    /// What the hub is about to write at REL in TREE for the user's own act (a revert, a redo), SEEN as the file will
-    /// be: staged onto its document as the user's operations and told to the origin core as the hub's write, so the
-    /// history holds the file as the act leaves it and the watcher's event about it is no outside edit.  None when it
-    /// is no new version.  The caller writes the record that holds the spans.
-    pub(crate) fn stage_users(
-        &mut self,
-        tree: &Tree,
-        rel: &str,
-        seen: Seen,
-    ) -> Result<Option<Staged>> {
-        let (key, author) = user();
-        self.stage(tree, rel, seen, Src::Hub, &key, &author)
-    }
-
-    /// The user's peer on TREE's branch (the one their typing in a drgnx buffer is by): the author of the records of
-    /// the user's own acts.
-    pub(crate) fn user_peer(&mut self, tree: &Tree) -> Result<PeerId> {
-        let branch = self.branch(tree)?;
-        let (key, author) = user();
-        self.peer(branch, &key, &author)
-    }
 }
 
 /// The spans STAGED made, by document, for the record that holds them.
@@ -416,10 +394,6 @@ impl Inner {
             .get(tree)
             .is_some_and(|v| v.iter().any(|f| f.busy()))
     }
-}
-
-fn user() -> (String, Value) {
-    ("user".to_owned(), json!({"kind": "user"}))
 }
 
 fn agent(session: &str) -> (String, Value) {

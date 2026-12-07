@@ -12,7 +12,7 @@
 //! either way.  The revert's own writes are the user's operations in its record, so the history goes on holding the
 //! files as they are.
 
-use super::capture::{self, Seen};
+use super::capture::Seen;
 use super::revert_core::{Pending, RevertCore, RevertEffect, RevertEvent, RevertStep};
 use crate::agents::HoldSource;
 use crate::agents::rewind::{self, Target};
@@ -25,6 +25,7 @@ use runstav::registry::Class;
 use runstav::wire::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use spor::RevertEvent as RevertEventRow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -67,6 +68,9 @@ pub(crate) struct Plan {
     pub now: String,
     /// The session's newest step when previewed, the step's head and when it began.
     pub last_seq: i64,
+    /// The step whose checkpoint the revert goes back to: the session's takes after it are its scope in the streams.
+    #[serde(default)]
+    pub anchor: i64,
     pub head: Option<String>,
     pub start: f64,
     /// Paths only the agent changed after the step: written back from the checkpoint.
@@ -81,6 +85,9 @@ pub(crate) struct Plan {
 /// A pending revert's record: the plan and the user's answers, and the conversation before the rewind.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Saved {
+    /// The revert's row in the streams' store (the card's id).
+    #[serde(default)]
+    pub id: i64,
     pub plan: Plan,
     pub mode: RevertMode,
     pub choices: Vec<RevertChoice>,
@@ -88,12 +95,11 @@ pub(crate) struct Saved {
     pub acp_before: Option<String>,
 }
 
-/// The worktrees a revert runs in (one at a time each), and the sessions it runs for with the runners' patches kept
-/// meanwhile.  The previews are kept in the project's history (`verdandi`'s `preview` table), not here.
+/// The worktrees a revert runs in (one at a time each).  The previews and the runners' patches kept meanwhile are the
+/// revert's row in the streams' store (`streams::revert`), not here.
 #[derive(Default)]
 pub(crate) struct Reverts {
     running: Mutex<HashSet<PathBuf>>,
-    returned: Mutex<HashMap<String, Vec<String>>>,
     /// The test hook: the next revert parks after a step.
     #[cfg(test)]
     pub(crate) park: Mutex<Option<Park>>,
@@ -123,93 +129,36 @@ async fn goes_on(f: &Front, at: RevertStep) -> bool {
     p.go.await.unwrap_or(false)
 }
 
-/// A new preview id: 52 random bits, exact as a JSON number in every reader, and unique across the projects' stores.
-fn preview_id() -> Result<i64, Error> {
-    let n = runstav::proof::nonce().map_err(|e| internal(format!("no preview id: {e}")))?;
-    i64::from_str_radix(&n[..13], 16)
-        .map(|v| v.max(1))
+/// PLAN kept as a revert row in the streams' store, a card under a new id (the row's).
+async fn keep(f: &Front, plan: &Plan) -> Result<i64, Error> {
+    let svc =
+        crate::streams::service_of(f).ok_or_else(|| internal("the streams are not started"))?;
+    let branch = svc
+        .opened_branch(&plan.cwd)
+        .or_else(|| crate::streams::sessions::head_branch(&plan.cwd))
+        .ok_or_else(|| internal(format!("{} follows no branch", plan.cwd.display())))?;
+    let json = serde_json::to_string(plan).map_err(|e| internal(e.to_string()))?;
+    crate::streams::revert::plan(&svc, &branch, &plan.sid, plan.seq, &json)
+        .await
         .map_err(|e| internal(e.to_string()))
 }
 
-/// PLAN kept as a preview in its project's history, under a new id.
-async fn keep(f: &Front, plan: &Plan) -> Result<i64, Error> {
-    let dirs = f
-        .dirs
-        .get()
-        .ok_or_else(|| internal("the hub has no state folder"))?;
-    let (hub, tree) = f.core.history.of_tree_async(&dirs.hub, &plan.cwd).await?;
-    let json = serde_json::to_string(plan).map_err(|e| internal(e.to_string()))?;
-    let (id, now) = (preview_id()?, crate::clock::wall_secs());
-    crate::clock::blocking(move || {
-        let mut g = hub.lock();
-        let br = tree.branch_in(&mut g.h)?;
-        g.h.keep_preview(id, br, &json, now)
-    })
-    .await
-    .map_err(|e| internal(e.to_string()))?
-    .map_err(|e| internal(e.to_string()))?;
-    Ok(id)
-}
-
-/// The plan of preview ID, taken from whichever project's history holds it (a preview is applied once).
+/// The plan of card ID while it has not been applied (a card is applied once: the row leaves `Planned` at its first step).
 pub(crate) async fn take(f: &Front, id: i64) -> Option<Plan> {
-    let dirs = f.dirs.get()?;
-    for hub in f.core.history.all(&dirs.hub) {
-        let json = crate::clock::blocking(move || hub.lock().h.take_preview(id))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten();
-        if let Some(j) = json {
-            return serde_json::from_str(&j)
-                .map_err(|e| tracing::warn!(id, "a stored preview cannot be read: {e}"))
-                .ok();
-        }
-    }
-    None
+    let svc = crate::streams::service_of(f)?;
+    let json = crate::streams::revert::planned(&svc, id).await?;
+    serde_json::from_str(&json)
+        .map_err(|e| tracing::warn!(id, "a stored card cannot be read: {e}"))
+        .ok()
 }
 
 /// A runner returned job JOB's patch for session SID: true when a revert of the session runs, and then the patch is
-/// kept on its job and listed in the revert's `kept_patches`, never applied.  The returned-patch path (the job layer's
+/// kept on the revert's row and listed in its `kept_patches`, never applied.  The returned-patch path (the job layer's
 /// `take_back`) asks this before it applies anything (a patch after the revert is refused anyway: its files are not
 /// what the runner changed).
-pub(crate) fn patch_returned(hubs: &super::wire::Hubs, sid: &str, job: &str) -> bool {
-    match lock(&hubs.reverts.returned).get_mut(sid) {
-        Some(kept) => {
-            kept.push(job.to_owned());
-            true
-        }
-        None => false,
-    }
-}
-
-/// SID's revert runs: the runners' patches for it are kept until it ends ([`Listening::end`]).
-struct Listening<'a>(&'a Reverts, String);
-
-impl<'a> Listening<'a> {
-    fn new(r: &'a Reverts, sid: &str) -> Listening<'a> {
-        lock(&r.returned).entry(sid.to_owned()).or_default();
-        Listening(r, sid.to_owned())
-    }
-
-    /// The patches kept since the last look.
-    fn kept(&self) -> Vec<String> {
-        lock(&self.0.returned)
-            .get_mut(&self.1)
-            .map(std::mem::take)
-            .unwrap_or_default()
-    }
-
-    /// The revert ends: the patches kept since the last look, and none kept after.
-    fn end(self) -> Vec<String> {
-        lock(&self.0.returned).remove(&self.1).unwrap_or_default()
-    }
-}
-
-impl Drop for Listening<'_> {
-    fn drop(&mut self) {
-        lock(&self.0.returned).remove(&self.1);
-    }
+pub(crate) fn patch_returned(f: &Front, sid: &str, job: &str) -> bool {
+    crate::streams::service_of(f)
+        .is_some_and(|svc| crate::streams::revert::hold_patch(&svc, sid, job))
 }
 
 /// The worktree a revert holds, given back when it ends.
@@ -317,17 +266,20 @@ async fn plan_for(f: &Front, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>)
         .rev()
         .find(|s| s.seq <= t.seq && s.snapshot.is_some())
         .unwrap_or(&step);
-    let opened = match f.dirs.get() {
-        Some(d) => f.core.history.of_tree_async(&d.hub, &cwd).await.ok(),
+    // the typing that waits in an editor's journal is taken first: keep mine counts it
+    let anchor_seq = anchor.seq;
+    let history = match crate::streams::service_of(f) {
+        Some(svc) => {
+            if let Err(e) = svc.intake_once().await {
+                tracing::warn!(sid = t.sid, "the typing before a revert is not taken: {e}");
+            }
+            Some(FromStreams {
+                svc,
+                after_step: anchor_seq,
+            })
+        }
         None => None,
     };
-    let history = opened.map(|(hub, tree)| FromHistory {
-        hub,
-        tree,
-        since: anchor.end.unwrap_or(anchor.start),
-        // read here: a blocking thread does not carry the virtual clock
-        now: crate::clock::wall_secs(),
-    });
     let root = f
         .dirs
         .get()
@@ -364,72 +316,15 @@ async fn plan_for(f: &Front, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>)
     .await
     .map_err(|e| internal(e.to_string()))??;
     plan.manager = manager;
+    plan.anchor = anchor_seq;
     Ok((plan, cards))
 }
 
-/// The project history a revert reads its keep-mine text from: the hub and the tree, the end of the step whose
-/// checkpoint the revert goes back to (the session's records after it are its scope), and the hub's time now.
-struct FromHistory {
-    hub: std::sync::Arc<super::Hub>,
-    tree: super::Tree,
-    since: f64,
-    now: f64,
-}
-
-/// A file as the history's own keep mine leaves it: its text now, after the revert, and whether the user's later edit
-/// meets the agent's there.
-struct Kept {
-    now: String,
-    after: String,
-    overlap: bool,
-}
-
-/// The history's keep mine (`History::preview_revert`) over the records SID caused after H's step, by path: the
-/// agent's operations undone, the user's typing (a drgnx buffer's, by the user's peer) kept, whichever checkpoint holds
-/// it.  The typing waiting to settle is a record first.  Empty without records or when the history cannot say.
-fn kept_by_history(h: &FromHistory, sid: &str) -> HashMap<PathBuf, Kept> {
-    let mut g = h.hub.lock();
-    let inner = &mut *g;
-    if let Err(e) = inner
-        .settler
-        .flush(&mut inner.h, verdandi::FlushReason::Revert, h.now)
-    {
-        tracing::warn!(sid, "the typing before a revert is not a record: {e}");
-    }
-    let scope = match inner.h.caused_by(sid, h.since) {
-        Ok(s) if !s.is_empty() => s,
-        _ => return HashMap::new(),
-    };
-    let preview = h
-        .tree
-        .branch_in(&mut inner.h)
-        .and_then(|b| inner.h.preview_revert(b, &scope));
-    let p = match preview {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::info!(sid, "the history's keep mine is not used: {e}");
-            return HashMap::new();
-        }
-    };
-    // only its text is wanted: the files are written by the revert's own steps
-    if let Err(e) = inner.h.drop_preview(p.id) {
-        tracing::warn!(sid, "the history's preview stays: {e}");
-    }
-    let met: HashSet<verdandi::DocId> = p.overlaps.iter().map(|o| o.doc).collect();
-    p.files
-        .into_iter()
-        .map(|f| {
-            let overlap = met.contains(&f.doc);
-            (
-                PathBuf::from(f.path),
-                Kept {
-                    now: f.now,
-                    after: f.after,
-                    overlap,
-                },
-            )
-        })
-        .collect()
+/// The streams a revert reads its keep-mine text from: the service, and the step whose checkpoint the revert goes back to
+/// (the session's takes after it are its scope).
+struct FromStreams {
+    svc: std::sync::Arc<crate::streams::Service>,
+    after_step: i64,
 }
 
 /// The plan's paths: every path the checkpoint and the files now differ in, each the agent's alone (restored), the
@@ -447,7 +342,7 @@ fn classify(
     level: RestoreLevel,
     step: norn::read::steps::Step,
     last_seq: i64,
-    (newest, history): (Option<String>, Option<FromHistory>),
+    (newest, history): (Option<String>, Option<FromStreams>),
 ) -> Result<(Plan, Vec<w::RevertOverlap>), Error> {
     let checkpoint = step
         .snapshot
@@ -489,6 +384,7 @@ fn classify(
         checkpoint: checkpoint.clone(),
         now: now.clone(),
         last_seq,
+        anchor: seq,
         head: step.head.clone(),
         start: step.start,
         restore: Vec::new(),
@@ -499,7 +395,7 @@ fn classify(
     let mut cards = Vec::new();
     let kept = history
         .as_ref()
-        .map(|h| kept_by_history(h, &plan.sid))
+        .map(|h| crate::streams::revert::kept(&h.svc, &plan.sid, h.after_step))
         .unwrap_or_default();
     for c in changes {
         let p = c.path.to_string_lossy().into_owned();
@@ -679,13 +575,14 @@ pub async fn apply(f: &Front, c: &Caller, p: w::RevertApplyParams) -> Result<w::
         .next()
         .map(|r| r.7);
     let saved = Saved {
+        id: p.preview_id,
         plan,
         mode: p.mode.unwrap_or(RevertMode::KeepMine),
         choices: p.choices,
         message: p.message,
         acp_before,
     };
-    run(f, saved, None).await
+    run(f, saved, false).await
 }
 
 /// The paths S writes or removes, in a fixed order (the commit's, the broadcast's, the pending record's).
@@ -797,88 +694,48 @@ fn written_by(s: &Saved) -> Vec<(String, Seen)> {
     out
 }
 
-/// The revert's history record (`revert`, by the user's peer, its parents the records the session caused after the
-/// step, or one record standing for those steps when the history has none), with the revert's writes as the user's
-/// operations on the documents (so the history holds the files as the revert leaves them), its pending record, and
-/// the files as they were kept under `refs/drgnx/undone/<op>`.
-async fn record(f: &Front, s: &Saved) -> villa::Result<i64> {
-    let dirs = f
-        .dirs
-        .get()
-        .ok_or_else(|| villa::Error::invalid("the hub has no state folder"))?;
-    let (hub, tree) = f
-        .core
-        .history
-        .of_tree_async(&dirs.hub, &s.plan.cwd)
+/// The streams' service of the revert.
+fn streams_of(f: &Front) -> villa::Result<std::sync::Arc<crate::streams::Service>> {
+    crate::streams::service_of(f)
+        .ok_or_else(|| villa::Error::unavailable("the streams are not started"))
+}
+
+/// What the streams hold of files a revert or a redo leaves: a path and its text, none where the file is gone.  A link, a
+/// binary or a file too big is no text of the streams.
+pub(crate) fn finals_of(seen: Vec<(String, Seen)>) -> Vec<(PathBuf, Option<String>)> {
+    seen.into_iter()
+        .filter_map(|(rel, seen)| match seen {
+            Seen::Bytes(b) => String::from_utf8(b)
+                .ok()
+                .map(|t| (PathBuf::from(rel), Some(t))),
+            Seen::Gone => Some((PathBuf::from(rel), None)),
+            Seen::Link(_) | Seen::Big(_) | Seen::Skip => None,
+        })
+        .collect()
+}
+
+/// The revert's takes in the streams, made with the files: the session's takes after the step taken back as the user's
+/// events, and each file the revert wrote put right where the stream differs (so the streams hold the files as the revert
+/// leaves them), after the files as they were are kept under `refs/drgnx/undone/<row id>`.  Run again after a restart it
+/// writes nothing twice.  The revert's record: the list index of its first take.
+async fn record_takes(f: &Front, s: &Saved) -> villa::Result<i64> {
+    let svc = streams_of(f)?;
+    let p = s.plan.clone();
+    let (s2, key) = (s.clone(), format!("refs/drgnx/undone/{}", s.id));
+    let finals =
+        crate::clock::blocking(move || -> villa::Result<Vec<(PathBuf, Option<String>)>> {
+            snapshot::keep(&p.root, &p.cwd, &key, &p.now)?;
+            Ok(finals_of(written_by(&s2)))
+        })
         .await
-        .map_err(|e| e.message)
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let json = serde_json::to_string(s).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let (s2, now) = (s.clone(), crate::clock::wall_secs());
-    let h2 = hub.clone();
-    let (op, versions) = crate::clock::blocking(move || {
-        use verdandi::{Cause, Kind, Record};
-        let p = &s2.plan;
-        let e = |e: verdandi::Error| villa::Error::internal(e.to_string());
-        let writes = written_by(&s2);
-        let mut g = h2.lock();
-        let author = g.user_peer(&tree).map_err(e)?;
-        let mut staged = Vec::new();
-        for (rel, seen) in writes {
-            staged.extend(g.stage_users(&tree, &rel, seen).map_err(e)?);
-        }
-        let h = &mut g.h;
-        let cause = |step: i64| Cause {
-            session: Some(p.sid.clone()),
-            step: Some(step.to_string()),
-            ..Cause::default()
-        };
-        let mut parents = h.caused_by(&p.sid, p.start).map_err(e)?;
-        if parents.is_empty() {
-            parents.push(
-                h.record(Record {
-                    kind: Kind::AgentStep,
-                    author,
-                    cause: cause(p.seq + 1),
-                    spans: Vec::new(),
-                    parents: Vec::new(),
-                    git: None,
-                    summary: format!(
-                        "steps {}-{} of session {}, as their checkpoints hold them",
-                        p.seq + 1,
-                        p.last_seq,
-                        p.sid
-                    ),
-                    at: now,
-                })
-                .map_err(e)?,
-            );
-        }
-        let op = h
-            .record(Record {
-                kind: Kind::Revert,
-                author,
-                cause: cause(p.seq),
-                spans: capture::spans_of(&staged),
-                parents,
-                git: None,
-                summary: format!("revert to step {} of session {}", p.seq, p.sid),
-                at: now,
-            })
-            .map_err(e)?;
-        snapshot::keep(
-            &p.root,
-            &p.cwd,
-            &format!("refs/drgnx/undone/{}", op.0),
-            &p.now,
-        )?;
-        h.mark_pending(op, &json, now).map_err(e)?;
-        Ok::<_, villa::Error>((op.0, capture::versions(&tree, staged, op.0)))
-    })
-    .await
-    .map_err(|e| villa::Error::internal(e.to_string()))??;
-    hub.publish(&versions);
-    Ok(op)
+        .map_err(|e| villa::Error::internal(e.to_string()))??;
+    let branch = svc
+        .opened_branch(&s.plan.cwd)
+        .or_else(|| crate::streams::sessions::head_branch(&s.plan.cwd))
+        .ok_or_else(|| {
+            villa::Error::invalid(format!("{} follows no branch", s.plan.cwd.display()))
+        })?;
+    crate::streams::revert::record(&svc, &branch, s.id, &s.plan.sid, s.plan.anchor, finals).await
 }
 
 /// What the revert writes at a path.
@@ -908,45 +765,6 @@ fn goes(s: &Saved, path: &Path) -> Goes {
         },
         None => Goes::Stays,
     }
-}
-
-/// The paths the revert writes, told to the tree's origin core as the hub's own versions first (the checkpoint's
-/// blob or gone, or the blob of the merged or edited text, hashed as the watcher hashes what it reads), so the
-/// watcher's event about them is no outside edit.  The record step told it already; this tells it again for a revert
-/// finished after a restart, whose core is new.
-async fn expect(f: &Front, s: &Saved, path: &Path) {
-    let Some(dirs) = f.dirs.get() else { return };
-    let Ok((hub, tree)) = f.core.history.of_tree_async(&dirs.hub, &s.plan.cwd).await else {
-        return;
-    };
-    let what = goes(s, path);
-    if matches!(what, Goes::Stays) {
-        return;
-    }
-    let (p, rel) = (s.plan.clone(), path.to_string_lossy().into_owned());
-    annall::done(
-        crate::clock::blocking(move || {
-            let hash = match what {
-                Goes::Text(t) => {
-                    match super::blob::hash_object(&tree.git_dir, &tree.root, &rel, t.as_bytes()) {
-                        Ok(h) => h,
-                        Err(e) => {
-                            tracing::warn!(rel, "the revert's text is not announced: {e}");
-                            return;
-                        }
-                    }
-                }
-                _ => snapshot::blob_id(&p.root, &p.cwd, &p.checkpoint, &rel)
-                    .unwrap_or_else(|| "gone".into()),
-            };
-            hub.lock().origin.step(
-                &tree.id.0,
-                super::origin::OriginEv::HubWrite { path: rel, hash },
-            );
-        })
-        .await,
-        "crate::clock::blocking",
-    );
 }
 
 /// The steps after the target marked undone by OP, and the session's conclusions after it withdrawn.
@@ -1004,15 +822,39 @@ async fn stop_jobs(f: &Front, sid: &str) {
     }
 }
 
-/// S done step by step as the core says, from the start (OP none) or, after a crash, from the pending record OP.
-async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> {
+/// S done step by step as the core says, from the start or (RESUME), after a restart, from its running row.  The row of
+/// the streams' store is the revert's one state: it begins here (what the user chose is kept on it), follows each step,
+/// holds the runners' patches that come back, and ends done when the core clears.
+async fn run(f: &Front, s: Saved, resume: bool) -> Result<w::Applied, Error> {
+    let svc = streams_of(f).map_err(|e| internal(e.to_string()))?;
+    if !resume {
+        let json = serde_json::to_string(&s).map_err(|e| internal(e.to_string()))?;
+        let begin = RevertEventRow::Begin {
+            step: "Begin".into(),
+            saved: json,
+        };
+        crate::streams::revert::event(&svc, s.id, begin)
+            .await
+            .map_err(|e| refused(STALE, format!("preview {}: {e}", s.id)))?;
+    }
+    // a step that fails leaves the row running: the next start finishes the revert from it
+    steps(f, &svc, s, resume).await
+}
+
+/// The core's steps of S, each told to the row as it is done.
+async fn steps(
+    f: &Front,
+    svc: &crate::streams::Service,
+    s: Saved,
+    resume: bool,
+) -> Result<w::Applied, Error> {
     use RevertEffect as E;
     use RevertEvent as V;
     use RevertStep as S;
     let p = s.plan.clone();
     let paths = targets(&s);
     let pending = Pending {
-        op: op.unwrap_or(0),
+        op: 0,
         sid: p.sid.clone(),
         seq: p.seq,
         level: p.level,
@@ -1022,13 +864,14 @@ async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> 
         live: p.live,
     };
     let mut core = RevertCore::new();
-    let first = match op {
-        Some(_) => V::Resume(pending),
-        None => V::Begin(pending),
+    let first = if resume {
+        V::Resume(pending)
+    } else {
+        V::Begin(pending)
     };
     let mut q: VecDeque<RevertEffect> = core.step(first).into();
     let mut out = w::Applied {
-        op: op.unwrap_or(0),
+        op: 0,
         session: p.sid.clone(),
         level: None,
         commit: None,
@@ -1043,11 +886,13 @@ async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> 
         sid: p.sid.clone(),
         seq: p.seq,
     };
-    let listen = Listening::new(&f.core.history.reverts, &p.sid);
+    let mut seen: HashSet<String> = HashSet::new();
     loop {
-        // a runner's patch that came back meanwhile: the core says what becomes of it
-        for id in listen.kept() {
-            q.extend(core.step(V::RunnerPatch(id)));
+        // a runner's patch that came back meanwhile (kept on the row by `patch_returned`): the core says what becomes of it
+        for job in crate::streams::revert::held(svc, s.id).await {
+            if seen.insert(job.clone()) {
+                q.extend(core.step(V::RunnerPatch(job)));
+            }
         }
         let Some(e) = q.pop_front() else { break };
         let ev = match e {
@@ -1088,30 +933,30 @@ async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> 
                     V::Failed(S::Rescan)
                 }
             }
-            E::Record => match record(f, &s).await {
-                Ok(o) => {
-                    out.op = o;
-                    V::Done(S::Record)
-                }
-                Err(e) => {
-                    why = e.message().to_owned();
-                    V::Failed(S::Record)
-                }
-            },
-            E::ExpectWrite(path) => {
-                expect(f, &s, &path).await;
-                continue;
-            }
+            // the row began with the run: the revert is durable from its start, and the takes are made with the files
+            E::Record => V::Done(S::Record),
+            // no watcher of the old history is told: the streams take what is on disk by content
+            E::ExpectWrite(_) => continue,
             E::WriteFiles => {
                 let s2 = s.clone();
-                match crate::clock::blocking(move || write_files(&s2))
+                let wrote = crate::clock::blocking(move || write_files(&s2))
                     .await
                     .map_err(|e| villa::Error::internal(e.to_string()))
-                    .and_then(|r| r)
-                {
+                    .and_then(|r| r);
+                match wrote {
                     Ok((_, skipped)) => {
                         out.skipped = skipped_of(&skipped);
-                        V::Done(S::Files)
+                        match record_takes(f, &s).await {
+                            Ok(o) => {
+                                out.op = o;
+                                V::Done(S::Files)
+                            }
+                            Err(e) => {
+                                tracing::warn!(sid = p.sid, "the revert's takes are not made: {e}");
+                                why = e.message().to_owned();
+                                V::Failed(S::Files)
+                            }
+                        }
                     }
                     Err(e) => {
                         tracing::warn!(sid = p.sid, "the revert's files are not written: {e}");
@@ -1191,13 +1036,16 @@ async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> 
                     }
                 }
             }
-            E::Clear => match clear(f, &p, out.op).await {
-                Ok(()) => V::Done(S::Clear),
-                Err(e) => {
-                    tracing::warn!(sid = p.sid, "the revert's pending record stays: {e}");
-                    V::Failed(S::Clear)
+            // the row ends done: nothing is left for a restart to finish
+            E::Clear => {
+                match crate::streams::revert::event(svc, s.id, RevertEventRow::Finish).await {
+                    Ok(()) => V::Done(S::Clear),
+                    Err(e) => {
+                        tracing::warn!(sid = p.sid, "the revert's row is not ended: {e}");
+                        V::Failed(S::Clear)
+                    }
                 }
-            },
+            }
             E::Broadcast => {
                 f.broadcast(
                     "history/applied",
@@ -1220,11 +1068,28 @@ async fn run(f: &Front, s: Saved, op: Option<i64>) -> Result<w::Applied, Error> 
         {
             return Err(internal(format!("the hub stopped after {at:?}")));
         }
+        if let V::Done(at) = &ev
+            && *at != S::Clear
+            && let Err(e) = crate::streams::revert::event(
+                svc,
+                s.id,
+                RevertEventRow::At {
+                    step: format!("{at:?}"),
+                },
+            )
+            .await
+        {
+            tracing::warn!(sid = p.sid, "the revert's step is not kept: {e}");
+        }
         q.extend(core.step(ev));
     }
     // came back as the revert ended: kept all the same
-    out.kept_patches.extend(listen.end());
-    out.undone = format!("refs/drgnx/undone/{}", out.op);
+    for job in crate::streams::revert::held(svc, s.id).await {
+        if seen.insert(job.clone()) {
+            out.kept_patches.push(job);
+        }
+    }
+    out.undone = format!("refs/drgnx/undone/{}", s.id);
     Ok(out)
 }
 
@@ -1262,48 +1127,23 @@ fn tell_manager(f: &Front, p: &Plan, out: &w::Applied) {
     }
 }
 
-/// Record OP's pending record cleared.
-async fn clear(f: &Front, p: &Plan, op: i64) -> villa::Result<()> {
-    let dirs = f
-        .dirs
-        .get()
-        .ok_or_else(|| villa::Error::unavailable("the hub has no state folder"))?;
-    let (hub, _) = f
-        .core
-        .history
-        .of_tree_async(&dirs.hub, &p.cwd)
-        .await
-        .map_err(|e| villa::Error::internal(e.message))?;
-    crate::clock::blocking(move || hub.lock().h.clear_pending(verdandi::OpId(op)).map(drop))
-        .await
-        .map_err(|e| villa::Error::internal(e.to_string()))?
-        .map_err(|e| villa::Error::internal(e.to_string()))
-}
-
-/// At start-up, before the sessions resume: every revert a crash left pending finished from its record (the files by
-/// content, the steps and conclusions, the conversation unless it was rewound already, a commit only when one is
-/// left to make, then the record cleared).
+/// At start-up, before the sessions resume: every revert a restart found running in the streams' store finished from its
+/// row (the files by content, the takes, the steps and conclusions, the conversation unless it was rewound already, a
+/// commit only when one is left to make, then the row ended).
 pub(crate) async fn finish_pending(f: &Front) {
-    let Some(dirs) = f.dirs.get() else { return };
-    for hub in f.core.history.all(&dirs.hub) {
-        let h = hub.clone();
-        let rows = crate::clock::blocking(move || h.lock().h.pending())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
-        for (op, json) in rows {
-            let Ok(saved) = serde_json::from_str::<Saved>(&json) else {
-                tracing::warn!(op = op.0, "a pending revert's record cannot be read");
-                continue;
-            };
-            let _held = f.core.history.reverts.hold(&saved.plan.cwd);
-            match run(f, saved, Some(op.0)).await {
-                Ok(a) => tracing::info!(op = a.op, sid = a.session, "a pending revert finished"),
-                Err(e) => {
-                    tracing::warn!(op = op.0, "a pending revert did not finish: {}", e.message)
-                }
-            }
+    let Some(svc) = crate::streams::service_of(f) else {
+        return;
+    };
+    for (id, json) in crate::streams::revert::running(&svc).await {
+        let Ok(mut saved) = serde_json::from_str::<Saved>(&json) else {
+            tracing::warn!(id, "a running revert's record cannot be read");
+            continue;
+        };
+        saved.id = id;
+        let _held = f.core.history.reverts.hold(&saved.plan.cwd);
+        match run(f, saved, true).await {
+            Ok(a) => tracing::info!(op = a.op, sid = a.session, "a running revert finished"),
+            Err(e) => tracing::warn!(id, "a running revert did not finish: {}", e.message),
         }
     }
 }

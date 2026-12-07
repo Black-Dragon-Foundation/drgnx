@@ -57,6 +57,9 @@ impl Fx {
             }),
             "tests",
         );
+        f.streams
+            .start(&d.path().join("hub").join("streams"), f.bus.bus().clone())
+            .unwrap();
         let root = d.path().join("hub").join("checkpoints");
         let wt = d.path().join("wt");
         std::fs::create_dir_all(&wt).unwrap();
@@ -206,90 +209,101 @@ impl Fx {
             .unwrap()
     }
 
-    fn pending(&self) -> Vec<(verdandi::OpId, String)> {
-        let dirs = self.f.dirs.get().unwrap();
-        let (hub, _) = self.f.core.history.of_tree(&dirs.hub, &self.wt).unwrap();
-        hub.lock().h.pending().unwrap()
+    /// The reverts the streams' store holds as running: their id and what the user chose.
+    fn running(&self) -> Vec<(i64, String)> {
+        let svc = crate::streams::service_of(&self.f).unwrap();
+        svc.call_sync(|st| st.reverts_running())
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.id, r.plan))
+            .collect()
     }
 
-    /// A second front on the same stores, as the next hub start has them.
-    fn again(&self) -> Front {
-        let d = self._d.path();
-        let f = crate::runner::graph_plan_tests::front(d);
-        annall::done(
-            f.dirs.set(crate::graph::StoreDirs {
-                home: d.join("home"),
-                config: d.join("config"),
-                hub: d.join("hub"),
-            }),
-            "tests",
-        );
-        f
-    }
-
-    /// Whether the watcher's event about REL holding TEXT now is no outside edit (the hub announced it).
-    fn announced(&self, rel: &str, text: &str) -> bool {
-        let dirs = self.f.dirs.get().unwrap();
-        let (hub, tree) = self.f.core.history.of_tree(&dirs.hub, &self.wt).unwrap();
-        let hash =
-            crate::history::blob::hash_object(&tree.git_dir, &tree.root, rel, text.as_bytes())
-                .unwrap();
-        hub.lock()
-            .origin
-            .step(
-                &tree.id.0,
-                crate::history::origin::OriginEv::Watch {
-                    path: rel.into(),
-                    hash,
-                },
-            )
-            .is_none()
+    /// The row of revert ID: its state and the patches it holds.
+    fn row(&self, id: i64) -> spor::RevertRow {
+        let svc = crate::streams::service_of(&self.f).unwrap();
+        svc.call_sync(move |st| st.revert_row(id))
+            .unwrap()
+            .unwrap()
+            .unwrap()
     }
 }
 
-/// A preview is kept in the project's history, not in the hub's memory: the next hub start applies it, once.
+/// A card is kept as a row of the streams' store, and applied once: a second apply is stale.  The row ends done.
 #[test]
-fn a_preview_is_stored_and_applied_once_after_a_restart() {
+fn a_card_is_a_row_and_is_applied_once() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new(false, true).await;
         let card = fx.preview().await.unwrap();
-        let f2 = fx.again();
-        let p = |id| w::RevertApplyParams {
-            preview_id: id,
-            mode: None,
-            choices: vec![],
-            message: None,
-        };
-        apply(&f2, &user(), p(card.preview_id)).await.unwrap();
+        assert_eq!(fx.row(card.preview_id).state, spor::RevertState::Planned);
+        fx.apply(card.preview_id, None, vec![]).await.unwrap();
         assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
-        let e = apply(&f2, &user(), p(card.preview_id)).await.unwrap_err();
-        assert!(e.message.starts_with("stale:"), "{e:?}");
-        let e = apply(&fx.f, &user(), p(card.preview_id)).await.unwrap_err();
+        assert_eq!(fx.row(card.preview_id).state, spor::RevertState::Done);
+        let e = fx.apply(card.preview_id, None, vec![]).await.unwrap_err();
         assert!(e.message.starts_with("stale:"), "{e:?}");
     })
 }
 
-/// The texts a revert merges with the user's later edit, and an edited answer, are announced to the tree's origin
-/// core as the hub's own before they are written: the watcher's event about them is no outside edit.
+/// A revert's files go into the streams as takes with the revert's cause (`revert:<row id>`): the revert's record.
 #[test]
-fn merged_and_edited_texts_are_announced_as_the_hubs() {
+fn a_revert_puts_its_files_into_the_streams() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new(false, true).await;
-        eitri::fs::write(fx.wt.join("a.txt"), "A1\nl2\nl3\nl4\nU5\n").unwrap();
         let card = fx.preview().await.unwrap();
         fx.apply(card.preview_id, None, vec![]).await.unwrap();
-        let merged = "l1\nl2\nl3\nl4\nU5\n";
-        assert_eq!(fx.read("a.txt").as_deref(), Some(merged));
-        assert!(fx.announced("a.txt", merged));
+        let svc = crate::streams::service_of(&fx.f).unwrap();
+        let key = format!("revert:{}", card.preview_id);
+        let n = svc
+            .call(move |st| -> villa::Result<usize> {
+                let mut n = 0;
+                for s in st.streams()? {
+                    n += st
+                        .takes(s.id)?
+                        .iter()
+                        .filter(|t| t.cause.step.as_deref() == Some(key.as_str()))
+                        .count();
+                }
+                Ok(n)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0, "the revert made no take");
+    })
+}
 
+/// A runner's patch that comes back while a revert of its session runs is kept on the revert's row, in the store: a
+/// second row of the same session reads it, and nothing is applied.
+#[test]
+fn a_runners_patch_is_held_on_the_running_row() {
+    saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new(false, true).await;
-        eitri::fs::write(fx.wt.join("a.txt"), "U1\nl2\nl3\nl4\nl5\n").unwrap();
+        assert!(!patch_returned(&fx.f, "s1", "job-0"), "no revert runs");
         let card = fx.preview().await.unwrap();
-        let edited = RevertChoice::Edited {
-            text: "E1\n".into(),
+        let plan = take(&fx.f, card.preview_id).await.unwrap();
+        let saved = Saved {
+            id: card.preview_id,
+            plan,
+            mode: RevertMode::KeepMine,
+            choices: vec![],
+            message: None,
+            acp_before: None,
         };
-        fx.apply(card.preview_id, None, vec![edited]).await.unwrap();
-        assert!(fx.announced("a.txt", "E1\n"));
+        let svc = crate::streams::service_of(&fx.f).unwrap();
+        let json = serde_json::to_string(&saved).unwrap();
+        crate::streams::revert::event(
+            &svc,
+            saved.id,
+            spor::RevertEvent::Begin {
+                step: "Begin".into(),
+                saved: json,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(patch_returned(&fx.f, "s1", "job-1"));
+        assert_eq!(fx.row(saved.id).held, ["job-1"]);
     })
 }
 
@@ -319,7 +333,8 @@ fn a_finished_worker_reverts_code_decisions_and_commit() {
         assert_eq!(sh(&fx.wt, &["rev-list", "--count", "HEAD"]), "3");
         assert_eq!(sh(&fx.wt, &["status", "--porcelain"]), "");
         assert_eq!(a.conversation, card.conversation);
-        assert!(fx.pending().is_empty());
+        assert!(fx.running().is_empty());
+        assert_eq!(fx.row(card.preview_id).state, spor::RevertState::Done);
     })
 }
 
@@ -528,18 +543,29 @@ fn a_pending_revert_is_finished_at_start_once() {
         let card = fx.preview().await.unwrap();
         let plan = take(&fx.f, card.preview_id).await.unwrap();
         let saved = Saved {
+            id: card.preview_id,
             plan,
             mode: RevertMode::KeepMine,
             choices: vec![],
             message: None,
             acp_before: None,
         };
-        // the steps up to the record, as a crash leaves them
-        let op = record(&fx.f, &saved).await.unwrap();
-        assert_eq!(fx.pending().first().map(|(o, _)| o.0), Some(op));
+        // the row began and nothing else was done, as a crash leaves it
+        let svc = crate::streams::service_of(&fx.f).unwrap();
+        crate::streams::revert::event(
+            &svc,
+            saved.id,
+            spor::RevertEvent::Begin {
+                step: "Begin".into(),
+                saved: serde_json::to_string(&saved).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(fx.running().first().map(|(i, _)| *i), Some(saved.id));
         assert_eq!(fx.read("a.txt").as_deref(), Some(AGENT));
         finish_pending(&fx.f).await;
-        assert!(fx.pending().is_empty());
+        assert!(fx.running().is_empty());
         assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
         assert_eq!(fx.undone().await, [3]);
         let head = snapshot::head_of(&fx.wt);

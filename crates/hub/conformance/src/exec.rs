@@ -2140,7 +2140,7 @@ impl Runner<'_> {
         let now = stund::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        let mut push =
+        let push =
             |ed: &mut Editor, parents: Vec<skra::EventId>, op: skra::Op| -> R<skra::EventId> {
                 let id = skra::EventId {
                     writer,

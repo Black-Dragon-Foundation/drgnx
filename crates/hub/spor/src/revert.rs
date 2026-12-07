@@ -81,9 +81,11 @@ impl RevertState {
 /// What happens to a revert.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RevertEvent {
-    /// The user applied the card: the revert starts at `step`.
+    /// The user applied the card: the revert starts at `step`. `saved` is what the user chose (the plan and the answers),
+    /// kept in place of the card's plan so a restart finishes the same revert; empty keeps the card's plan.
     Begin {
         step: String,
+        saved: String,
     },
     /// The core entered `step`.
     At {
@@ -104,7 +106,7 @@ pub enum RevertEvent {
 /// fails too (a stop); an ended revert takes nothing.
 pub fn revert_next(state: &RevertState, ev: &RevertEvent) -> villa::Result<RevertState> {
     match (state, ev) {
-        (RevertState::Planned, RevertEvent::Begin { step }) if !step.is_empty() => {
+        (RevertState::Planned, RevertEvent::Begin { step, .. }) if !step.is_empty() => {
             Ok(RevertState::Running { step: step.clone() })
         }
         (RevertState::Running { .. }, RevertEvent::At { step }) if !step.is_empty() => {

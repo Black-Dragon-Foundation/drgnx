@@ -50,6 +50,8 @@ pub async fn projects(f: &Front) -> Result<&Projects, Error> {
 struct Histories {
     hubs: Arc<crate::history::wire::Hubs>,
     state: PathBuf,
+    /// The tools' view of the hub: the front, whose streams hold the revert a returned patch is kept on.
+    tools: Arc<crate::coord::ToolHub>,
 }
 
 impl ReturnedHistory for Histories {
@@ -71,7 +73,11 @@ impl ReturnedHistory for Histories {
     }
 
     fn patch_returned(&self, sid: &str, job: &str) -> bool {
-        crate::history::revert::patch_returned(&self.hubs, sid, job)
+        self.tools
+            .front
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|f| crate::history::revert::patch_returned(&f, sid, job))
     }
 }
 
@@ -153,6 +159,7 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
         hooks.history = Some(Arc::new(Histories {
             hubs: f.core.history.clone(),
             state: dirs.hub.clone(),
+            tools: f.tool_hub.clone(),
         }));
         // test-hooks: admission by this many slots (the fixed-slot path a macOS hub takes; 0: nothing is admitted)
         #[cfg(feature = "test-hooks")]

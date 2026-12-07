@@ -14,6 +14,7 @@ mod edit;
 mod intake;
 pub(crate) mod methods;
 pub mod paths;
+pub(crate) mod revert;
 pub mod sessions;
 pub mod views;
 mod watch;
@@ -35,6 +36,11 @@ use saman::owner::Mailbox;
 use skra::{StreamId, TaskId};
 use spor::{Cause, Store};
 use straumr::{Bus, Cursor, StoreId};
+
+/// The streams service of the front, once the hub has started it.
+pub(crate) fn service_of(f: &crate::front::Front) -> Option<Arc<Service>> {
+    methods::service(f).ok().cloned()
+}
 
 /// A closure the owner thread runs on the store.
 type Job = Box<dyn FnOnce(&mut Store) + Send>;

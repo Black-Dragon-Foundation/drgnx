@@ -594,24 +594,16 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
     let sid = p.session.trim_start_matches("session:").to_owned();
     let hubdir = hub_dir(f)?;
     let (_, cwd, _) = rewind::source_of(&f.core.agents, f, &sid).await?;
-    let (hub, tree) = f.core.history.of_tree_async(&hubdir, &cwd).await?;
-    let (h2, s2, op) = (hub.clone(), sid.clone(), p.op);
-    let seq = blocking(move || {
-        let g = h2.lock();
-        let r = g.h.op(OpId(op)).map_err(store)?;
-        if r.kind != Kind::Revert || r.cause.session.as_deref() != Some(s2.as_str()) {
-            return Err(invalid(
-                "op",
-                format!("record {op} is no revert of session {s2}"),
-            ));
-        }
-        r.cause
-            .step
-            .as_deref()
-            .and_then(|s| s.parse::<i64>().ok())
-            .ok_or_else(|| invalid("op", format!("revert {op} names no step")))
-    })
-    .await?;
+    let svc =
+        crate::streams::service_of(f).ok_or_else(|| internal("the streams are not started"))?;
+    let op = p.op;
+    let (row_id, saved) = crate::streams::revert::row_of_op(&svc, &sid, op)
+        .await
+        .ok_or_else(|| invalid("op", format!("record {op} is no revert of session {sid}")))?;
+    let seq = serde_json::from_str::<revert::Saved>(&saved)
+        .map_err(|e| invalid("op", format!("revert {op} names no step: {e}")))?
+        .plan
+        .seq;
     let Some(_held) = f.core.history.reverts.hold(&cwd) else {
         return Err(refused(
             "busy",
@@ -633,7 +625,7 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
                 .ok_or_else(|| refused(revert::NOT_REVERTIBLE, "the step has no checkpoint"))?
         }
     };
-    let undone = format!("refs/drgnx/undone/{op}");
+    let undone = format!("refs/drgnx/undone/{row_id}");
     let (r, w2, cp, ud) = (
         root.clone(),
         cwd.clone(),
@@ -642,19 +634,17 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
     );
     let (back, merges, left) =
         blocking(move || redo_plan(&r, &w2, &cp, &ud).map_err(internal)).await?;
-    let (r, w2, h2, t2, ud, cp) = (
+    let (r, w2, ud, cp) = (
         root.clone(),
         cwd.clone(),
-        hub.clone(),
-        tree.clone(),
         undone.clone(),
         checkpoint.clone(),
     );
-    let (written, mut skipped, staged) = blocking(move || {
+    let (written, mut skipped, finals) = blocking(move || {
         let dir =
             std::fs::File::open(&w2).map_err(|e| internal(format!("{}: {e}", w2.display())))?;
-        // what the redo leaves at each path, staged onto its document as the user's operations first (and told to
-        // the origin core as the hub's write), so the history holds the files as the redo leaves them
+        // what the redo leaves at each path: the streams get it as the user's takes, so they hold the files as the redo
+        // leaves them
         let modes: std::collections::HashMap<PathBuf, u32> = snapshot::changed(&r, &w2, &cp, &ud)
             .unwrap_or_default()
             .into_iter()
@@ -672,28 +662,16 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
                 }
                 _ => None,
             };
-            match seen {
-                Some(seen) => puts.push((rel, seen)),
-                // not a file the history reads: only announced, as the hub's write
-                None => {
-                    let hash =
-                        snapshot::blob_id(&r, &w2, &ud, &rel).unwrap_or_else(|| "gone".into());
-                    h2.lock()
-                        .origin
-                        .step(&t2.id.0, OriginEv::HubWrite { path: rel, hash });
-                }
+            // a file the streams do not read (a link, a binary) is only written back
+            if let Some(seen) = seen {
+                puts.push((rel, seen));
             }
         }
         for m in &merges {
             let rel = m.path.to_string_lossy().into_owned();
             puts.push((rel, Seen::Bytes(m.text.as_bytes().to_vec())));
         }
-        let mut g = h2.lock();
-        let mut staged = Vec::new();
-        for (rel, seen) in puts {
-            staged.extend(g.stage_users(&t2, &rel, seen).map_err(store)?);
-        }
-        drop(g);
+        let finals = revert::finals_of(puts);
         let done = snapshot::restore_into(&r, &w2, &w2, &ud, Some(&back), &[]).map_err(internal)?;
         let (mut written, mut skipped) = (done.written, done.skipped);
         for m in merges {
@@ -702,41 +680,20 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
                 Err(e) => skipped.push((m.path, e.to_string())),
             }
         }
-        Ok((written, skipped, staged))
+        Ok((written, skipped, finals))
     })
     .await?;
     skipped.extend(left);
-    let (h2, t2, s2, now) = (
-        hub.clone(),
-        tree.clone(),
-        sid.clone(),
-        crate::clock::wall_secs(),
-    );
-    let (redone, versions) = blocking(move || {
-        let mut g = h2.lock();
-        let author = g.user_peer(&t2).map_err(store)?;
-        let redone =
-            g.h.record(Record {
-                kind: Kind::Redo,
-                author,
-                cause: Cause {
-                    session: Some(s2.clone()),
-                    step: Some(seq.to_string()),
-                    ..Cause::default()
-                },
-                spans: capture::spans_of(&staged),
-                parents: vec![OpId(op)],
-                git: None,
-                summary: format!("redo of revert {op} of session {s2}"),
-                at: now,
-            })
-            .map_err(store)?;
-        Ok((redone, capture::versions(&t2, staged, redone.0)))
-    })
-    .await?;
-    hub.publish(&versions);
+    let branch = svc
+        .opened_branch(&cwd)
+        .or_else(|| crate::streams::sessions::head_branch(&cwd))
+        .ok_or_else(|| internal(format!("{} follows no branch", cwd.display())))?;
+    let redone =
+        crate::streams::revert::put(&svc, &branch, &sid, &format!("redo:{row_id}"), finals)
+            .await
+            .map_err(|e| internal(e.to_string()))?;
     let mut out = w::Redone {
-        op: redone.0,
+        op: redone,
         written: written
             .iter()
             .map(|p| p.to_string_lossy().into_owned())

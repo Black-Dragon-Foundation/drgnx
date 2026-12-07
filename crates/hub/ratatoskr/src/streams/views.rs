@@ -21,7 +21,7 @@ use runstav::methods::history as w;
 use runstav::wire::Error;
 use serde_json::{Value, json};
 use skra::{EventId, StreamId, WriterId};
-use spor::{Cause, Store, StreamState, WriterKind, WriterSpec};
+use spor::{Cause, Store, StreamState, WriterKind};
 
 use super::Service;
 use super::methods::{invalid, service, wire};
@@ -582,11 +582,7 @@ fn revert_in(
     if !h.undone_by.is_empty() && !h.live {
         return Ok(Outcome::Undone(undone_by(st, s, &h.undone_by)?));
     }
-    let user = st.writer(WriterSpec {
-        kind: WriterKind::Person,
-        name: "user".into(),
-        machine: "hub".into(),
-    })?;
+    let user = super::revert::user_writer(st)?;
     let met = st
         .undo_preview(s, user, &h.events)?
         .iter()

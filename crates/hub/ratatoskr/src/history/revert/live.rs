@@ -109,6 +109,13 @@ impl Live {
         eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
+        fx.front
+            .streams
+            .start(
+                &fx.dir.path().join("hub").join("streams"),
+                fx.front.bus.bus().clone(),
+            )
+            .unwrap();
         let sid = start(&fx, None).await;
         // the session's first checkpoint is not always taken (a separate finding): the target is turn two's
         turn(&fx.front, &sid, "zero").await;
@@ -229,21 +236,34 @@ impl Live {
             }),
             "live",
         );
+        f.streams
+            .start(&p("hub").join("streams"), f.bus.bus().clone())
+            .unwrap();
         f.core.agents.open_store(self.fx.runtime.clone());
         f.refresh_settings().await;
         f
     }
 
-    /// The revert records of the session in the project's history.
+    /// The reverts of the session in the streams: how many different revert causes its takes carry.
     fn reverts(&self, f: &Front) -> usize {
-        let dirs = f.dirs.get().unwrap();
-        let (hub, _) = f.core.history.of_tree(&dirs.hub, &self.wt()).unwrap();
-        let g = hub.lock();
-        g.h.caused_by(&self.sid, 0.0)
-            .unwrap()
-            .into_iter()
-            .filter(|op| g.h.op(*op).unwrap().kind == verdandi::Kind::Revert)
-            .count()
+        let svc = crate::streams::service_of(f).unwrap();
+        let sid = self.sid.clone();
+        svc.call_sync(move |st| -> villa::Result<usize> {
+            let mut keys = std::collections::BTreeSet::new();
+            for s in st.streams()? {
+                for t in st.takes(s.id)? {
+                    if t.cause.session.as_deref() == Some(sid.as_str())
+                        && let Some(k) = t.cause.step.as_deref()
+                        && k.starts_with("revert:")
+                    {
+                        keys.insert(k.to_owned());
+                    }
+                }
+            }
+            Ok(keys.len())
+        })
+        .unwrap()
+        .unwrap()
     }
 
     fn forks(&self) -> usize {
@@ -396,13 +416,8 @@ fn restart_between_code_and_conversation_finishes() {
         assert_ne!(row_acp(&l.fx, &l.sid).await.unwrap(), before);
         assert_eq!(l.forks(), 1);
         assert_eq!(l.reverts(&f2), 1);
-        assert!(
-            f2.core
-                .history
-                .all(&f2.dirs.get().unwrap().hub)
-                .iter()
-                .all(|h| h.lock().h.pending().unwrap().is_empty())
-        );
+        let svc = crate::streams::service_of(&f2).unwrap();
+        assert!(crate::streams::revert::running(&svc).await.is_empty());
     })
 }
 
@@ -475,21 +490,13 @@ fn a_runners_patch_after_the_revert_is_kept_not_applied() {
         let l = Live::new().await;
         let a = l
             .apply_parked(RevertStep::Record, true, || async {
-                assert!(patch_returned(
-                    &l.fx.front.core.history,
-                    &l.sid,
-                    "job-remote-1"
-                ));
+                assert!(patch_returned(&l.fx.front, &l.sid, "job-remote-1"));
             })
             .await
             .unwrap();
         assert_eq!(a.kept_patches, ["job-remote-1"]);
         assert_eq!(l.fx.read("a.txt"), FIVE);
-        assert!(!patch_returned(
-            &l.fx.front.core.history,
-            &l.sid,
-            "job-remote-2"
-        ));
+        assert!(!patch_returned(&l.fx.front, &l.sid, "job-remote-2"));
     })
 }
 
