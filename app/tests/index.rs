@@ -61,19 +61,13 @@ async fn until(stub: &mut Stub, method: &str) -> Value {
 /// `search/status`'s answer with STATE.
 fn status(state: Value, files: u64) -> Value {
     json!({
-        "files": files, "chunks": files * 3, "per_class": [], "coverage_errors": [],
+        "id": "abc", "files": files, "chunks": files * 3, "per_class": [], "coverage_errors": [],
         "lag": {"model": null, "chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
         "models": [], "sources": [],
         "worker": {"device": null, "fallback": null, "spawns": 0, "crashes": 0},
         "tier2": "idle", "state": state, "embedded": 0, "trees": [],
         "watch": {"used": 0, "budget": null, "limit": null, "unwatched": 0}
     })
-}
-
-/// `search/list`'s answer: ROOT is the root of the store `abc`.
-fn list(root: &Path) -> Value {
-    json!({"roots": [{"root": root.to_string_lossy(), "id": "abc", "state": {"kind": "idle"},
-        "open": true, "files": 1, "chunks": 3, "bytes": 10}]})
 }
 
 fn folder(dir: &Path, name: &str) -> PathBuf {
@@ -112,11 +106,10 @@ fn read(version: Option<Cursor>, files: u64) -> View {
     }
 }
 
-/// An app on STUB with the project ROOT open and the stub's answers fixed: the first read and the store's id.
+/// An app on STUB with the project ROOT open and the stub's answer fixed: the first read, which names the store.
 async fn opened(stub: &mut Stub, dir: &Path, state: Value) -> (App, PathBuf) {
     let root = folder(dir, "proj");
     stub.answer("search/status", status(state, 3));
-    stub.answer("search/list", list(&root));
     let mut app = app_at(dir, stub.socket());
     assert_eq!(app.open_path(&root).unwrap(), Changed::Redraw);
     // the first read answered: the state shows, and the store is followed after the list
@@ -146,6 +139,30 @@ async fn the_state_carries_the_typed_pause_reason() {
         IndexState::Paused { why: PauseWhy::Battery, text: "On battery".into() }
     );
     assert_eq!((v.files, v.chunks), (3, 9));
+    app
+}
+
+async fn the_project_id_comes_from_the_hub() {
+    // a root the hub names by an id of its own (a worktree's index is its main checkout's): the editor follows the
+    // store of that id, and asks for no list to find it by the root
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Stub::start(false);
+    let root = folder(dir.path(), "wt");
+    let mut answer = status(json!({"kind": "idle"}), 2);
+    answer["id"] = json!("main7");
+    stub.answer("search/status", answer);
+    let mut app = app_at(dir.path(), stub.socket());
+    assert_eq!(app.open_path(&root).unwrap(), Changed::Redraw);
+    let mut methods = Vec::new();
+    loop {
+        let r = stub.next().await;
+        methods.push(r["method"].as_str().unwrap_or_default().to_owned());
+        if r["method"] == "bus/subscribe" {
+            assert_eq!(r["params"]["cursors"][0]["store"], "hrafn-state/main7");
+            break;
+        }
+    }
+    assert!(!methods.iter().any(|m| m == "search/list"), "{methods:?}");
     app
 }
 

@@ -10,7 +10,7 @@
 //! waits for nothing: the call is queued on the hub link and a task of the pool ends it.
 
 use crate::link::{Link, Msg};
-use runstav::methods::search::{IndexState, ListAnswer, StatusAnswer};
+use runstav::methods::search::{IndexState, StatusAnswer};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -190,35 +190,26 @@ impl Index {
     }
 }
 
-/// The task: the first read, the store's id, then a read at each delivery of `hrafn-state/<id>`.
+/// The task: the first read, which names the index (its id is the hub's own, so a worktree's root finds its index too),
+/// then a read at each delivery of `hrafn-state/<id>`.
 fn watch(link: &Link, held: &Held, root: String) -> saman::Task<()> {
-    // queued now, in the order the calls go: the read, then the list that names the store
     let first =
         link.hub()
             .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE);
-    let list = link
-        .hub()
-        .call::<_, ListAnswer>("search/list", &json!({}), DEADLINE);
     let (link, held) = (link.clone(), held.clone());
     let pool = link.pool().clone();
     pool.spawn("app:index-watch", async move {
-        match first.await {
+        let id = match first.await {
             Ok(a) => {
+                let id = a.id.clone();
                 held.accept(view(&root, a, None));
                 link.tell(Msg::Index);
+                id
             }
-            Err(e) => tracing::warn!("the index's state was not read: {e}"),
-        }
-        let id = match list.await {
-            Ok(l) => l.roots.into_iter().find(|r| r.root == root).map(|r| r.id),
             Err(e) => {
-                tracing::warn!("the index's store was not found: {e}");
-                None
+                tracing::warn!("the index's state was not read: {e}");
+                return;
             }
-        };
-        let Some(id) = id else {
-            tracing::warn!("the hub keeps no index of {root}: its state is not followed");
-            return;
         };
         let store = format!("hrafn-state/{id}");
         let mut changes = link.hub().follow(&[store.as_str()]);

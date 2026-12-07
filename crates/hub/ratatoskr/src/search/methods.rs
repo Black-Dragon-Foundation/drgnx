@@ -2033,6 +2033,7 @@ impl Hub {
             unwatched: trees.iter().filter(|t| !t.watched).count() as u64,
         };
         Ok(w::StatusAnswer {
+            id: p.id().to_owned(),
             files: per_class.iter().map(|c| c.files).sum(),
             chunks: per_class.iter().map(|c| c.chunks).sum(),
             per_class,

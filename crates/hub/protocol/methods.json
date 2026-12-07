@@ -47664,6 +47664,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "id": {
+            "description": "The root's index id: the hub's own name for it, as `search/list` gives it. Its bus stores are `hrafn/<id>` and\n`hrafn-state/<id>`.",
+            "type": "string"
+          },
           "lag": {
             "$ref": "#/$defs/Lag"
           },
@@ -47710,6 +47714,7 @@
           }
         },
         "required": [
+          "id",
           "files",
           "chunks",
           "per_class",

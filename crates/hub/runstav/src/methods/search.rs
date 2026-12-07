@@ -235,6 +235,9 @@ pub struct WorkerStatus {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StatusAnswer {
+    /// The root's index id: the hub's own name for it, as `search/list` gives it. Its bus stores are `hrafn/<id>` and
+    /// `hrafn-state/<id>`.
+    pub id: String,
     pub files: u64,
     pub chunks: u64,
     pub per_class: Vec<ClassCount>,
