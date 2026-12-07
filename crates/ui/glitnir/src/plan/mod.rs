@@ -26,6 +26,16 @@ pub use cost::CostModel;
 /// A blur radius (device px) above which a blur is an effect for the GPU.
 pub const BLUR_GPU_RADIUS: f32 = 8.0;
 
+/// What a blur costs on the CPU per damaged pixel, in pixel writes: the 4 x 4 average, three box passes on each axis
+/// and the bilinear sample, each a touch of every pixel, with the composite (`blur::Backdrop`).
+const BLUR_CPU_PASSES: f64 = 12.0;
+
+/// On battery a wake counts this many times.
+const BATTERY_WAKE: f64 = 4.0;
+
+/// How far one measurement moves the model (EWMA weight).
+const EWMA: f64 = 0.1;
+
 /// What brings a change to the screen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Unit {
@@ -57,7 +67,7 @@ pub struct Effect {
 impl Effect {
     /// Whether the effect needs the GPU: a blur wider than [`BLUR_GPU_RADIUS`] over more than 10 % of the layer.
     pub fn needs_gpu(&self) -> bool {
-        false
+        self.radius > BLUR_GPU_RADIUS && self.area > 0.1
     }
 }
 
@@ -96,9 +106,13 @@ pub struct Plan {
     layers: BTreeMap<LayerId, hysteresis::Layer>,
     clock: Arc<dyn stund::Provider>,
     wakes: u64,
+    /// A wake was asked for and the device is not awake yet: no second request.
+    asked: bool,
     dropped: u64,
-    /// The pixels the last decision had to raster beyond its damage (a switch of unit to a stale buffer).
+    /// The pixels each layer's last decision had to raster beyond its damage.
     redraw_px: BTreeMap<LayerId, u64>,
+    /// The last raster's unit and estimated cost (ns), for [`Plan::observe`].
+    last: Option<(Unit, f64)>,
 }
 
 impl Plan {
@@ -113,8 +127,10 @@ impl Plan {
             layers: BTreeMap::new(),
             clock,
             wakes: 0,
+            asked: false,
             dropped: 0,
             redraw_px: BTreeMap::new(),
+            last: None,
         }
     }
 
@@ -122,7 +138,11 @@ impl Plan {
         self.mode = m;
     }
 
+    /// The device's state now. One that is awake (or cannot be made) ends a wake the plan asked for.
     pub fn set_device(&mut self, d: Device) {
+        if d.awake || !d.available {
+            self.asked = false;
+        }
         self.device = d;
     }
 
@@ -140,21 +160,94 @@ impl Plan {
 
     /// The unit for change C in a frame of FRAME_BUDGET.
     pub fn decide(&mut self, c: &Change, frame_budget: Duration) -> Unit {
-        let _stub = (
-            c,
-            frame_budget,
-            &self.clock,
-            self.mode,
-            self.device,
-            self.on_battery,
-            self.compositor_moves,
-        );
-        Unit::Gpu
+        let now = self.clock.now();
+        for l in self.layers.values_mut() {
+            l.tick(now);
+        }
+        // a move, a crop or a fade: the compositor's, the awake GPU's, or a shift of the CPU buffer; never a raster
+        if c.props_only {
+            self.redraw_px.insert(c.layer, 0);
+            self.last = None;
+            return Unit::Compose;
+        }
+        let usable = self.mode != GpuMode::Never && self.device.available;
+        let promoted = self
+            .layers
+            .entry(c.layer)
+            .or_default()
+            .change(now, c.animated && usable);
+        let m = &self.model;
+        let asleep = !self.device.awake;
+        let wake = if self.on_battery {
+            BATTERY_WAKE * m.wake_cost
+        } else {
+            m.wake_cost
+        };
+        let cpu = m.cpu(c.damaged_px, c.glyphs, c.path_px);
+        let upload = c.damaged_px * 4;
+        let gpu = if asleep { wake } else { 0.0 } + m.u * upload as f64 + m.d * f64::from(c.prims);
+        let half = frame_budget.as_nanos() as f64 / 2.0;
+        let effect_needs = c.effect.is_some_and(|e| e.needs_gpu());
+        let want = usable
+            && (self.mode == GpuMode::Always
+                || effect_needs
+                || promoted
+                || (gpu < cpu && cpu > half));
+        let unit = if want && self.device.awake {
+            Unit::Gpu
+        } else {
+            if want && !self.asked {
+                // the device is made on the work pool; until it is ready the CPU does the work
+                self.wakes += 1;
+                self.asked = true;
+            }
+            Unit::Cpu
+        };
+        if unit != Unit::Gpu
+            && let Some(e) = c.effect
+            && e.needs_gpu()
+        {
+            let effect =
+                m.a * c.damaged_px as f64 * BLUR_CPU_PASSES * f64::from(e.area.clamp(0.0, 1.0));
+            if cpu + effect > frame_budget.as_nanos() as f64 {
+                // it cannot hold the rate here: the change lands at once, without the effect
+                self.dropped += 1;
+            }
+        }
+        // every GPU raster is read back into the layer's own buffer (logi), so the CPU's buffer is always current and
+        // a change of unit rasters only the damage
+        self.redraw_px.insert(c.layer, 0);
+        self.last = Some(match unit {
+            Unit::Gpu => (Unit::Gpu, gpu),
+            _ => (Unit::Cpu, cpu),
+        });
+        unit
     }
 
-    /// U took TOOK: the model's estimate follows it (EWMA).
+    /// The last rastered change took TOOK on the unit it was given: the model's terms of that unit move toward it
+    /// (an EWMA of the measured against the estimated cost).
     pub fn observe(&mut self, u: Unit, took: Duration) {
-        let _stub = (u, took);
+        let Some((unit, est)) = self.last.take() else {
+            return;
+        };
+        if unit != u || est <= 0.0 {
+            return;
+        }
+        let ratio = (took.as_nanos() as f64 / est).clamp(0.25, 4.0);
+        let k = 1.0 - EWMA + EWMA * ratio;
+        let m = &mut self.model;
+        match u {
+            Unit::Cpu => {
+                m.a *= k;
+                m.b *= k;
+                m.c *= k;
+            }
+            Unit::Gpu => {
+                m.d *= k;
+                m.u *= k;
+            }
+            Unit::Compose => {}
+        }
     }
 
     /// Whether layer L is promoted to the GPU.
@@ -180,6 +273,11 @@ impl Plan {
     /// When the plan next needs a frame without a change (a demotion due), else `None`: no timer runs while nothing
     /// animates.
     pub fn next_due(&self) -> Option<Duration> {
-        None
+        let now = self.clock.now();
+        self.layers
+            .values()
+            .filter_map(hysteresis::Layer::due)
+            .min()
+            .map(|at| at.saturating_sub(now))
     }
 }

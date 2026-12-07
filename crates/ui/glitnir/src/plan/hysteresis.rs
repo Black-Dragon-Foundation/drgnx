@@ -21,13 +21,30 @@ pub struct Layer {
 impl Layer {
     /// A change at NOW; ANIMATED says whether the frame animates. True when the layer is promoted after it.
     pub fn change(&mut self, now: Duration, animated: bool) -> bool {
-        let _stub = (now, animated);
+        self.streak = if animated {
+            self.streak.saturating_add(1)
+        } else {
+            0
+        };
+        if self.streak >= PROMOTE_AFTER {
+            self.promoted = true;
+        }
+        self.changed = now;
         self.promoted
     }
 
     /// Time NOW passes: a promoted layer still for [`DEMOTE_AFTER`] is demoted. True when it was.
     pub fn tick(&mut self, now: Duration) -> bool {
-        let _stub = now;
+        if self.promoted && now.saturating_sub(self.changed) >= DEMOTE_AFTER {
+            self.promoted = false;
+            self.streak = 0;
+            return true;
+        }
         false
+    }
+
+    /// When the demotion is due, for a promoted layer.
+    pub fn due(&self) -> Option<Duration> {
+        self.promoted.then_some(self.changed + DEMOTE_AFTER)
     }
 }

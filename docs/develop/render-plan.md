@@ -1,0 +1,56 @@
+# The render plan
+
+Per window, per frame and per layer, the render plan (`glitnir::plan`) decides which unit brings a change to the
+screen: the compositor (`Unit::Compose`), the CPU raster (`Unit::Cpu`) or the GPU (`Unit::Gpu`, the `logi` crate).
+The design is in the Living Document UI spec, section 14.
+
+## The rule
+
+- A change of a layer's properties only (a move, a crop, an opacity) is composed: by the OS compositor when it can
+  move the layer (subsurfaces and a viewport, `skel::layer`), else by the GPU when it is awake, else by a shift of the
+  CPU buffer. Nothing is rastered.
+- Any other change has two costs, in nanoseconds, from the `CostModel`:
+  - `cpu = a·damaged_px + b·glyphs + c·path_px`;
+  - `gpu = (asleep ? wake_cost : 0) + u·upload_bytes + d·prims` (the upload is the damage's pixels, 4 bytes each).
+- The GPU takes the change when:
+  - an effect needs it (a blur wider than `BLUR_GPU_RADIUS`, 8 px, over more than 10 % of the layer); or
+  - the layer is promoted; or
+  - `gpu < cpu` and `cpu` is over half the frame budget.
+- `render.gpu = never` keeps every change off the GPU and never asks for the device; `always` sends every rastered
+  change to it once it is ready.
+- When the GPU is wanted and the device sleeps, the plan asks for a wake once (`Plan::wakes`) and the CPU does the work
+  until the device is ready. The first frame never waits for the device.
+- An effect that cannot hold the frame rate on the unit at hand is not run: the change lands at once, without it
+  (`Plan::effects_dropped`). On the CPU a blur costs about 12 pixel writes per damaged pixel (the backdrop blur's
+  passes).
+
+## Promotion and demotion
+
+`plan::hysteresis`: a layer that animates for 3 frames in a row is promoted, and its changes go to the GPU; a promoted
+layer that is still for 500 ms is demoted. `Plan::next_due` says when the next demotion is due, so a timer runs only
+while a layer is promoted. On battery the wake cost counts 4 times.
+
+Every GPU raster is read back into the layer's own buffer, so the CPU's buffer is always current: a demotion rasters
+only the damage (`Plan::redraw_px` is 0).
+
+## The cost model
+
+- At the first start the editor calibrates the CPU terms (`a`, `b`, `c`) on the work pool within 5 ms
+  (`plan::calibrate`: three timed probes, the fastest repeat of each counts). The GPU terms keep their defaults.
+- The model is kept in the state folder as `render-model.txt`, one `key = value` a line, and read at every later start
+  (`app/src/render.rs`). A file with a value missing or not positive is calibrated again.
+- `Plan::observe` moves the terms of the unit that ran toward what it measured (an EWMA, weight 0.1, each sample
+  clamped to 0.25 to 4 times the estimate).
+
+## Seeing the decisions
+
+`render.flash-damage` tints each damaged rectangle by its unit: CPU `mot::Token::Info`, compositor `Token::Ok`, GPU
+`Token::Attention` (`plan::flash::prims`, ids from `FLASH_IDS`).
+
+## Motion on the presented clock
+
+`glitnir::motion::Layers` holds a window's floating layers' show and hide legs. A layer's state at a presented time is
+a function of that time and the commits, never of how many frames were drawn, so two windows at different rates agree.
+A hidden layer stays until its hide leg ends; `Layers::reap` then drops it and its OS layer may go.
+`motion::CrossFade` turns a layout change into a transition: an item in both layouts moves, a new one fades in, a gone
+one fades out at its old place. With `ui.motion = reduced` it lands at once.

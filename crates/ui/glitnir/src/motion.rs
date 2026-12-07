@@ -7,6 +7,7 @@
 //! [`Motion::sample`] depends only on the time asked for, never on how often it was asked.
 
 use crate::ease::Curve;
+use kvardi::Px;
 
 /// The scale a pop starts from and ends at.
 pub const POP_SCALE: f32 = 0.96;
@@ -211,31 +212,53 @@ pub struct Layers {
 
 impl Layers {
     /// Ask for layer L (with legs SPEC) to be shown or hidden at the next commit.
+    /// A new layer starts hidden, so its first show runs the show leg.
     pub fn request(&mut self, l: u32, spec: MotionSpec, shown: bool) {
-        let _stub = (l, spec, shown);
+        let m = self.motions.entry(l).or_insert_with(|| Motion {
+            spec,
+            shown: false,
+            rest: Sample {
+                opacity: 0.0,
+                scale: 1.0,
+            },
+            leg: None,
+            request: None,
+        });
+        m.set_spec(spec);
+        m.request(shown);
     }
 
     /// The window's commit at NOW_NS: every request's leg starts.
     pub fn commit(&mut self, now_ns: u64) {
-        let _stub = now_ns;
+        for m in self.motions.values_mut() {
+            m.commit(now_ns);
+        }
     }
 
     /// Layer L at the presented time T_NS; `None` for a layer that is gone (hidden, its leg ended, or never known).
     pub fn sample(&self, l: u32, t_ns: u64) -> Option<Sample> {
-        let _stub = (l, t_ns);
-        None
+        let m = self.motions.get(&l)?;
+        (!m.unmap_due(t_ns)).then(|| m.sample(t_ns))
     }
 
-    /// Drop the layers whose hide has ended at T_NS; the ones dropped (their OS layers may go).
+    /// Drop the layers whose hide has ended at T_NS; the ones dropped (their OS layers may go). A layer with a show
+    /// asked for and not yet committed stays.
     pub fn reap(&mut self, t_ns: u64) -> Vec<u32> {
-        let _stub = (t_ns, &self.motions);
-        Vec::new()
+        let gone: Vec<u32> = self
+            .motions
+            .iter()
+            .filter(|(_, m)| m.request.is_none() && m.unmap_due(t_ns))
+            .map(|(l, _)| *l)
+            .collect();
+        for l in &gone {
+            self.motions.remove(l);
+        }
+        gone
     }
 
     /// Whether a leg runs at T_NS (a frame is needed then).
     pub fn running(&self, t_ns: u64) -> bool {
-        let _stub = t_ns;
-        false
+        self.motions.values().any(|m| m.running(t_ns))
     }
 }
 
@@ -266,26 +289,59 @@ impl CrossFade {
         curve: Curve,
         mode: MotionMode,
     ) -> CrossFade {
-        let _stub = mode;
         CrossFade {
             old: old.to_vec(),
             new: new.to_vec(),
             start_ns,
-            duration_ns,
+            duration_ns: match mode {
+                MotionMode::Smooth => duration_ns,
+                MotionMode::Reduced => 0,
+            },
             curve,
         }
     }
 
-    /// Every item at T_NS: its id, its place and its opacity (exiting items included until the end).
+    /// Every item at T_NS: its id, its place and its opacity (exiting items included until the end). The new
+    /// layout's items come first, in its order, then the exiting ones.
     pub fn at(&self, t_ns: u64) -> Vec<(u64, crate::geom::Rect, f32)> {
-        let _stub = (t_ns, &self.old, self.start_ns, self.duration_ns, self.curve);
-        self.new.iter().map(|i| (i.id, i.rect, 1.0)).collect()
+        let p = if self.done(t_ns) {
+            1.0
+        } else {
+            let x = t_ns.saturating_sub(self.start_ns) as f64 / self.duration_ns as f64;
+            self.curve.y(x as f32)
+        };
+        let lerp = |a: i32, b: i32| a + ((b - a) as f32 * p).round() as i32;
+        let mut out: Vec<_> = self
+            .new
+            .iter()
+            .map(|n| match self.old.iter().find(|o| o.id == n.id) {
+                Some(o) => {
+                    let (a, b) = (o.rect, n.rect);
+                    let r = crate::geom::Rect::new(
+                        Px(lerp(a.x, b.x)),
+                        Px(lerp(a.y, b.y)),
+                        Px(lerp(a.w, b.w)),
+                        Px(lerp(a.h, b.h)),
+                    );
+                    (n.id, r, 1.0)
+                }
+                None => (n.id, n.rect, p),
+            })
+            .collect();
+        if p < 1.0 {
+            out.extend(
+                self.old
+                    .iter()
+                    .filter(|o| !self.new.iter().any(|n| n.id == o.id))
+                    .map(|o| (o.id, o.rect, 1.0 - p)),
+            );
+        }
+        out
     }
 
     /// Whether the transition has ended at T_NS.
     pub fn done(&self, t_ns: u64) -> bool {
-        let _stub = t_ns;
-        true
+        t_ns >= self.start_ns.saturating_add(self.duration_ns)
     }
 }
 

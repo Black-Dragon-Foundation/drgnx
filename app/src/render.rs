@@ -11,8 +11,19 @@ pub const MODEL_FILE: &str = "render-model.txt";
 /// The calibration's budget at the first start.
 pub const BUDGET: Duration = Duration::from_millis(5);
 
-/// The cost model kept in STATE, or calibrated on POOL now and kept there.
+/// The cost model kept in STATE, or calibrated on POOL now and kept there. A model that cannot be kept is used for
+/// this run and calibrated again at the next start.
 pub fn cost_model(state: &Path, pool: &saman::Executor) -> CostModel {
-    let _stub = (state, pool);
-    CostModel::default()
+    let path = state.join(MODEL_FILE);
+    if let Some(m) = eitri::read_string(&path, 1 << 16)
+        .ok()
+        .and_then(|t| CostModel::from_text(&t))
+    {
+        return m;
+    }
+    let m = glitnir::plan::calibrate(pool, BUDGET);
+    if let Err(e) = eitri::write_atomic(&path, &m.to_text()) {
+        tracing::warn!(path = %path.display(), error = %e, "the render cost model is not kept");
+    }
+    m
 }
