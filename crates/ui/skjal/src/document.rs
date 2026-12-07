@@ -44,6 +44,35 @@ impl LanguageId {
     }
 }
 
+/// The editor's document set: the one owner of the open documents.
+#[derive(Default)]
+pub struct Docs {
+    docs: BTreeMap<DocId, Document>,
+}
+
+impl Docs {
+    pub fn new() -> Docs {
+        Docs::default()
+    }
+
+    /// Adds a document (one open under the same id is replaced).
+    pub fn insert(&mut self, doc: Document) {
+        self.docs.insert(doc.id, doc);
+    }
+
+    pub fn get(&self, id: DocId) -> villa::Result<&Document> {
+        self.docs
+            .get(&id)
+            .ok_or_else(|| villa::Error::not_found("This document is not open."))
+    }
+
+    pub fn get_mut(&mut self, id: DocId) -> villa::Result<&mut Document> {
+        self.docs
+            .get_mut(&id)
+            .ok_or_else(|| villa::Error::not_found("This document is not open."))
+    }
+}
+
 pub struct Document {
     pub id: DocId,
     pub stream: Option<StreamId>,
