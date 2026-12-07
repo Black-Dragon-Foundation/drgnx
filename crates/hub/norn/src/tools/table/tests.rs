@@ -1,5 +1,5 @@
 //! The tool table is the one owner of tier and rule: every served tool has one row, the tiers and the hub-only list are
-//! its rows, and the guide's table is its rows.
+//! its rows, and the guide's table is its rows; the conformance cases that count a session's list count the table's.
 //!
 //! test-pattern: pure (A). The table and the built tool lists in, the names compared.
 
@@ -121,4 +121,58 @@ fn the_guide_table_is_the_tool_table() {
         TOOL_TABLE.len(),
         "the guide names a tool with no row"
     );
+}
+
+/// The `tools/list` answers of a conformance case (TEXT): each expected list's length, in the case's order.
+fn listed_counts(text: &str) -> Vec<usize> {
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter_map(|step| step["json"]["result"]["tools"].as_array().map(Vec::len))
+        .collect()
+}
+
+/// A worker session's list with the tracker tools ON or off, as the hub serves it (no debugger: nothing to debug).
+fn session_count(tracker: bool) -> usize {
+    session_tools(
+        ToolSets {
+            tracker,
+            debug: false,
+        },
+        Role::Worker,
+    )
+    .len()
+}
+
+/// The cases that count a hub session's `tools/list` expect the table's count: a tool added to a session's list (a row,
+/// an area's tools) fails here, at the table, not later in a conformance run (the three cases fell behind when the
+/// stream tools joined the session list).
+#[test]
+fn the_cases_that_count_a_sessions_tools_count_the_tables() {
+    let (on, off) = (session_count(true), session_count(false));
+    assert!(on > off, "the tracker tools add to the list");
+    for (name, text, want) in [
+        (
+            "tracker-tools-on-by-default",
+            include_str!(
+                "../../../../../../test/conformance/mcp/tracker-tools-on-by-default.jsonl"
+            ),
+            vec![on],
+        ),
+        (
+            "a-session-without-tracker-tools-lists-16",
+            include_str!(
+                "../../../../../../test/conformance/mcp/a-session-without-tracker-tools-lists-16.jsonl"
+            ),
+            vec![off],
+        ),
+        (
+            "a-task-override-beats-the-profile",
+            include_str!(
+                "../../../../../../test/conformance/mcp/a-task-override-beats-the-profile.jsonl"
+            ),
+            vec![on, off],
+        ),
+    ] {
+        assert_eq!(listed_counts(text), want, "mcp/{name}");
+    }
 }
