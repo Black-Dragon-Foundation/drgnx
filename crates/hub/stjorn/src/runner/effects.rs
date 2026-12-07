@@ -450,6 +450,18 @@ pub fn write_plan(
     p: &WriteParams,
     scope: &Scope,
 ) -> Result<PlanWritten, CoordError> {
+    // a task's model tier is one of the process's three, checked before anything is written
+    for w in &p.tasks.0 {
+        if let Some(t) = &w.model_tier
+            && saga::record::Tier::parse(t.as_str()).is_none()
+        {
+            return Err(CoordError::Refused(format!(
+                "task {}: {:?} is not a model tier (mechanical, standard or capable)",
+                w.number.as_str(),
+                t.as_str()
+            )));
+        }
+    }
     let plan = match &p.plan {
         Some(id) => {
             let e = entity::by_id(tx.sql(), id.as_str())?
@@ -523,6 +535,21 @@ pub fn write_plan(
             )?
         }
     };
+    // the mutations table through the plan's one writer: the process gates read it for each task's mutations gate
+    let plan = match &p.mutations {
+        Some(rows) => {
+            let caller = norn::lifecycle::caller_of(tx);
+            norn::plan::write(
+                tx,
+                norn::plan::PlanOp::Mutations {
+                    plan,
+                    rows: json!(rows.0),
+                },
+                &caller,
+            )?
+        }
+        None => plan,
+    };
     let mut written: Vec<TaskId> = Vec::new();
     for w in &p.tasks.0 {
         let number = w.number.as_str();
@@ -549,6 +576,7 @@ pub fn write_plan(
         data.insert("number".into(), json!(number));
         for (key, v) in [
             ("model", w.model.as_ref().map(|m| m.as_str())),
+            ("model_tier", w.model_tier.as_ref().map(|t| t.as_str())),
             ("role", w.role.as_ref().map(|r| r.as_str())),
             ("profile", w.profile.as_ref().map(|p| p.as_str())),
             ("body", w.body.as_ref().map(|b| b.as_str())),
