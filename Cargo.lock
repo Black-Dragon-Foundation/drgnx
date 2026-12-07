@@ -7450,6 +7450,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "skjal"
+version = "0.1.0"
+dependencies = [
+ "draugr",
+ "eitri",
+ "raun",
+ "saman",
+ "serde_json",
+ "skipan",
+ "skra",
+ "stund",
+ "vefr",
+ "villa",
+]
+
+[[package]]
+name = "skra"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "crc32fast",
+ "draugr",
+ "eitri",
+ "proptest",
+ "raun",
+ "saman",
+ "stund",
+ "vag",
+ "vefr",
+ "villa",
+]
+
+[[package]]
 name = "skrifa"
 version = "0.49.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
