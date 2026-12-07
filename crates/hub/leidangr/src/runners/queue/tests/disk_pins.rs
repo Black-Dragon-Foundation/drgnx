@@ -4,11 +4,12 @@
 //! test-pattern: [D] pure: a queue fed by hand (`test_queue`), a runner whose control channel the test reads
 //! (`add_heard`), frames as a runner would send them.
 
+use super::artifact_copies::committed;
 use super::*;
 
 /// The frames of type T (`pins`, `evict`) RUNNER was sent up to now, as JSON: read up to a `ping` sent after them (one
 /// session sends in order).
-async fn frames_heard(
+pub(super) async fn frames_heard(
     q: &Queue,
     runner: &str,
     lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
@@ -37,7 +38,7 @@ async fn frames_heard(
 }
 
 /// Whether the `pins` frame F pins ID (queued).
-fn pins_name(f: &Value, id: &str) -> bool {
+pub(super) fn pins_name(f: &Value, id: &str) -> bool {
     f["pins"]["pinned"]
         .as_array()
         .is_some_and(|a| a.iter().any(|v| v == id))
@@ -75,16 +76,17 @@ fn pins_go_out_when_a_job_enters_and_on_commit() {
         let key = s.spec.artifacts[0].key.clone();
         let project = s.spec.project.0.clone();
         let role = s.spec.role;
-        let ids = forseti::artifact::item_ids(&project, &key);
+        let ids = forseti::artifact::item_ids(&project, "command", role, &key);
         // the runner commits the artifact: it hears its pins again
         frame(
             &q,
             "r1",
-            Frame::Committed {
-                project: project.clone(),
-                key: key.0.clone(),
-                role,
-            },
+            committed(
+                &project,
+                &key.0,
+                forseti::artifact::variant_of("command", role),
+                "command",
+            ),
             101,
         );
         let after_commit = frames_heard(&q, "r1", &mut heard, 2, "pins").await;
@@ -113,15 +115,16 @@ fn pins_let_go_when_a_job_ends() {
         let key = s.spec.artifacts[0].key.clone();
         let project = s.spec.project.0.clone();
         let role = s.spec.role;
-        let ids = forseti::artifact::item_ids(&project, &key);
+        let ids = forseti::artifact::item_ids(&project, "command", role, &key);
         frame(
             &q,
             "r1",
-            Frame::Committed {
-                project,
-                key: key.0.clone(),
-                role,
-            },
+            committed(
+                &project,
+                &key.0,
+                forseti::artifact::variant_of("command", role),
+                "command",
+            ),
             101,
         );
         q.submit_on_owner(s, 102);

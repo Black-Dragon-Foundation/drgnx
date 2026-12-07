@@ -36,8 +36,10 @@ snapshot, whatever you edit meanwhile.
   never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). A stage's log is there as soon
   as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
-- A stage that uses an artifact a runner made runs on that runner, whatever its class: artifacts never move between
-  machines. If that runner is gone, the stage ends at once saying so, instead of waiting.
+- A stage that uses an artifact runs where it is cheapest to run with its artifact present: where the artifact is,
+  or where a copy or a build of it is faster than waiting (see [Runners](runners.md), "Artifacts go where the job
+  runs"). While its artifact is made present, its row says `inputs: …`. If the machine that held it is gone, the stage
+  waits for another way, never for that machine.
 - A job that only you can place ends at once, and so does your check: this machine refuses it (an image build without
   `build-net` granted here, say) and every runner refuses it for a reason only you end (benched, a missing feature, a
   login, trust). The end names every machine with the command that ends its refusal: `local: not granted (ratatoskr

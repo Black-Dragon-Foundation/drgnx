@@ -249,6 +249,90 @@ pub struct Recorded {
     pub reference: Option<String>,
 }
 
+/// The content digest of an image artifact whose podman image is ID: `sha256:<id>` (the id is the digest of the
+/// image's config, the same after `podman save` and `podman load`; artifact placement spec §4, §6.3).
+pub fn digest_of(id: &str) -> String {
+    format!("sha256:{}", id.strip_prefix("sha256:").unwrap_or(id))
+}
+
+/// Commits the image artifact PART with its record REC into REG at NOW: one artifact item, whose part the podman image
+/// is (artifact placement spec §7.1), so the guard removes the folder and the image together. Returns its folder.
+pub fn commit(
+    part: super::store::PartDir,
+    rec: &Recorded,
+    reg: &mut crate::sync::register::Register,
+    now: u64,
+) -> villa::Result<std::path::PathBuf> {
+    eitri::replace_file(
+        std::path::Path::new(&part.path().join(RECORD)),
+        AsRef::<[u8]>::as_ref(
+            &serde_json::to_vec_pretty(rec).map_err(|e| villa::Error::internal(e.to_string()))?,
+        ),
+    )
+    .map_err(|e| villa::Error::io(e.to_string()))?;
+    let id = part.item_id();
+    let done = part.commit(reg, now)?;
+    reg.transition(
+        &id,
+        crate::sync::register::Change::Image(rec.id.clone()),
+        now,
+    )?;
+    Ok(done)
+}
+
+/// How long a `podman save` or `podman load` of an artifact's image may take.
+const MOVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// `podman save --format oci-archive` of image ID into the new file AT (artifact placement spec §6.2): an OCI archive
+/// keeps the image's id through a `load`, whatever format it was built in.
+pub fn save(id: &str, at: &std::path::Path) -> villa::Result<()> {
+    let at_s = at
+        .to_str()
+        .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
+    let out = crate::tool::limited(
+        std::path::Path::new("podman"),
+        &["save", "--format", "oci-archive", "-o", at_s, id],
+        &[],
+        MOVE_LIMIT,
+    )?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(villa::Error::io(format!(
+            "podman save {id}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+/// `podman load` of the archive AT: the id of the image it loaded.
+pub fn load(at: &std::path::Path) -> villa::Result<String> {
+    let at_s = at
+        .to_str()
+        .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
+    let out = crate::tool::limited(
+        std::path::Path::new("podman"),
+        &["load", "-q", "-i", at_s],
+        &[],
+        MOVE_LIMIT,
+    )?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() {
+        return Err(villa::Error::io(format!(
+            "podman load: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    // "Loaded image: sha256:<id>" for an archive without a name, else the name it loaded
+    let last = text.split_whitespace().last().unwrap_or_default();
+    let bare = last.strip_prefix("sha256:").unwrap_or(last);
+    if bare.len() == 64 && bare.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(bare.to_string())
+    } else {
+        id_of(last)
+    }
+}
+
 /// The label of image ID (the artifact key it was built for), read from podman; none: it has none.
 pub fn label_of(id: &str) -> villa::Result<Option<String>> {
     let format = format!("{{{{ index .Config.Labels \"{}\" }}}}", super::LABEL);

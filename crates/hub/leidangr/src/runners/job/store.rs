@@ -1,5 +1,5 @@
-//! The job store: every job's one truth, the `job` table of `runtime.db`, with its artifacts' rows (`job_artifact`) and
-//! each job's phase history (`job_event`), and the one writer. [`Store::apply`] runs [`super::transition`] and keeps its
+//! The job store: every job's one truth, the `job` table of `runtime.db`, with each job's phase history (`job_event`),
+//! and the one writer. [`Store::apply`] runs [`super::transition`] and keeps its
 //! result, with what it causes to the jobs that need it, in one transaction. Every read is a query on the store's own
 //! connection, but two: the look of one tick ([`Store::begin_view`], dropped at its end) and the set of busy jobs
 //! ([`Store::any_busy`]); both are written through by the writes themselves.
@@ -9,50 +9,11 @@ use super::super::health::Health;
 use super::super::sync::Frozen;
 use super::phase::{End, Held, How, Job, Kind, Phase};
 use super::transition::{self, Ctx, Effect, Event};
-use forseti::Role;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicU64, Ordering};
-
-/// An artifact's row, one per project, key and role (one key in two projects is two artifacts): what it is, the job that
-/// builds it, its pins and when it was last used. Where it is comes from the runners' presence and its builder's phase
-/// ([`Store::artifact`]): nothing else says it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ArtifactRow {
-    pub key: String,
-    /// The role it is built in: a gate's consumer takes only a gate's build ([`serving`]).
-    pub role: Role,
-    pub project: String,
-    /// `image` or `command`.
-    pub kind: String,
-    /// The first use that asked for it: `ro`, `seed`, `image` or `toolchain`.
-    #[serde(rename = "use")]
-    pub use_: String,
-    pub size: u64,
-    pub builder: String,
-    /// Why it may not go: each pin's reason (a task's open evidence, the user's pin).
-    pub pins: BTreeSet<String>,
-    pub last_used: u64,
-}
-
-/// The roles whose builds serve a consumer of ROLE, best first: a gate takes only a gate's (an author's run built from
-/// a tip pack), an author either, the gate's first.
-pub fn serving(role: Role) -> &'static [Role] {
-    match role {
-        Role::Gate => &[Role::Gate],
-        Role::Author => &[Role::Gate, Role::Author],
-    }
-}
-
-/// Where an artifact is, as its builder's phase says.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Artifact {
-    Absent,
-    Building(String),
-    Present(String),
-}
 
 /// One transaction's rows: the jobs it wrote, and the `synchronous` level its commit ran at (1 NORMAL, 2 FULL; read
 /// in the tests only, else 0).
@@ -142,10 +103,10 @@ fn query_on(c: &urdr::Connection, sql: &str, arg: Option<&str>) -> villa::Result
     bodies.iter().map(|b| decode(b)).collect()
 }
 
-/// The store: a connection to `runtime.db` that only it writes the `job`, `job_artifact` and `job_event` tables
-/// through.
+/// The store: a connection to `runtime.db` that only it writes the `job` and `job_event` tables through. The artifact
+/// store (`runners::artifact::store`) writes its own two tables on the same connection.
 pub struct Store {
-    pub(super) c: urdr::Connection,
+    pub(in crate::runners) c: urdr::Connection,
     /// The door each commit's version is sent on ([`Store::publish_to`]).
     pub(super) changes: super::publish::Changes,
     /// What the open found in the outbox, until [`Store::started`] takes it.
@@ -220,15 +181,15 @@ struct ReadCount {
     input: AtomicU64,
 }
 
-pub(super) fn db(e: impl std::fmt::Display) -> villa::Error {
+pub(in crate::runners) fn db(e: impl std::fmt::Display) -> villa::Error {
     villa::Error::io(format!("runtime.db: {e}"))
 }
 
-pub(super) fn encode<T: Serialize>(v: &T) -> villa::Result<String> {
+pub(in crate::runners) fn encode<T: Serialize>(v: &T) -> villa::Result<String> {
     serde_json::to_string(v).map_err(db)
 }
 
-pub(super) fn decode<T: for<'de> Deserialize<'de>>(s: &str) -> villa::Result<T> {
+pub(in crate::runners) fn decode<T: for<'de> Deserialize<'de>>(s: &str) -> villa::Result<T> {
     serde_json::from_str(s).map_err(db)
 }
 
@@ -858,15 +819,6 @@ impl Store {
                 "job {id} changed since you read it"
             )));
         }
-        if let Event::Placed { site, .. } = &ev
-            && let Some(hosts) = self.hosts_of(&job)
-            && !hosts.contains(site.name())
-        {
-            return Err(villa::Error::invalid(format!(
-                "job {id} can't run on {}: an artifact it uses is not there",
-                site.name()
-            )));
-        }
         // a placing is followed by its launch or its offer: durable first
         let durable = match &ev {
             Event::Placed { .. } => Some(Durable::on(&self.c)?),
@@ -911,19 +863,6 @@ impl Store {
             if j.phase.ended().is_some() && was.ended().is_none() {
                 tx.execute("delete from job_input where job = ?1", [&j.id])
                     .map_err(db)?;
-            }
-            // a build that passed leaves the artifact on the machine it ran on
-            if let (
-                Some(key),
-                Some(End {
-                    verdict,
-                    how: How::Ran(site),
-                    ..
-                }),
-            ) = (&j.builds, j.phase.ended())
-                && transition::passed(verdict)
-            {
-                super::presence::hold(&tx, site.name(), &j.spec.project.0, key, j.spec.role)?;
             }
             // the units it ran, passed at their keys: the job's pass index, written with its end
             if let (Some(evidence), Some(stage), Some(end)) = (evidence, &j.stage, j.phase.ended())
@@ -1018,106 +957,6 @@ impl Store {
             .map_err(db)?;
         tx.commit().map_err(db)?;
         Ok(n)
-    }
-
-    /// Keeps artifact ROW (its build is claimed, or its pins or last use changed).
-    pub fn put_artifact(&mut self, row: &ArtifactRow) -> villa::Result<()> {
-        self.c
-            .execute(
-                "insert or replace into job_artifact(project, key, role, builder, body) \
-                 values (?1, ?2, ?3, ?4, ?5)",
-                (
-                    &row.project,
-                    &row.key,
-                    row.role.name(),
-                    &row.builder,
-                    encode(row)?,
-                ),
-            )
-            .map_err(db)?;
-        Ok(())
-    }
-
-    /// The row of PROJECT's artifact KEY in ROLE.
-    pub fn artifact_row(&self, project: &str, key: &str, role: Role) -> Option<ArtifactRow> {
-        let body: String = self
-            .c
-            .query_row(
-                "select body from job_artifact where project = ?1 and key = ?2 and role = ?3",
-                [project, key, role.name()],
-                |r| r.get(0),
-            )
-            .ok()?;
-        decode(&body).ok()
-    }
-
-    /// Every artifact's row, by project, key and role.
-    pub fn artifact_rows(&self) -> Vec<ArtifactRow> {
-        let read = || -> villa::Result<Vec<ArtifactRow>> {
-            let mut st = self
-                .c
-                .prepare("select body from job_artifact order by project, key, role")
-                .map_err(db)?;
-            let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
-            rows.map(|r| decode(&r.map_err(db)?)).collect()
-        };
-        read().unwrap_or_default()
-    }
-
-    /// Where PROJECT's artifact KEY built in ROLE is: present where a runner holds it, building while its builder lives,
-    /// else absent (never built, failed, or its builder pruned). Another project's artifact of the same key is absent.
-    pub fn artifact(&self, project: &str, key: &str, role: Role) -> Artifact {
-        if let Some(m) = self.holders(project, key, role).into_iter().next() {
-            return Artifact::Present(m);
-        }
-        let Some(row) = self.artifact_row(project, key, role) else {
-            return Artifact::Absent;
-        };
-        match self.get(&row.builder) {
-            Some(b) if b.phase.ended().is_none() => Artifact::Building(b.id),
-            _ => Artifact::Absent,
-        }
-    }
-
-    /// The machine a build of PROJECT's KEY that serves a consumer of ROLE is present on ([`serving`]: the best role
-    /// first), and the role it was built in.
-    pub fn present(&self, project: &str, key: &str, role: Role) -> Option<(String, Role)> {
-        serving(role)
-            .iter()
-            .find_map(|r| Some((self.holders(project, key, *r).into_iter().next()?, *r)))
-    }
-
-    /// The machines that hold every artifact JOB uses that the store has a row of for its role (no artifact moves
-    /// between machines): the job runs there or nowhere (an empty set: they are on different machines, or one is
-    /// gone). None when it uses none the store has a row of.
-    pub fn hosts_of(&self, job: &Job) -> Option<BTreeSet<String>> {
-        self.hosts_for(&job.spec)
-    }
-
-    /// [`Store::hosts_of`] for a job of SPEC: its own project's artifacts only.
-    pub fn hosts_for(&self, spec: &forseti::JobSpec) -> Option<BTreeSet<String>> {
-        let mut all: Option<BTreeSet<String>> = None;
-        let role = spec.role;
-        let p = spec.project.0.as_str();
-        for k in spec.artifacts.iter().map(|a| a.key.0.clone()) {
-            // known: a runner holds it, or a build of it was claimed
-            let known = serving(role).iter().any(|r| {
-                self.artifact_row(p, &k, *r).is_some() || !self.holders(p, &k, *r).is_empty()
-            });
-            if !known {
-                continue;
-            }
-            let here: BTreeSet<String> = serving(role)
-                .iter()
-                .map(|r| self.holders(p, &k, *r))
-                .find(|h| !h.is_empty())
-                .unwrap_or_default();
-            all = Some(match all {
-                None => here,
-                Some(a) => a.intersection(&here).cloned().collect(),
-            });
-        }
-        all
     }
 
     /// Runner NAME's health (its `runner_health` row): unproven when no row says otherwise.

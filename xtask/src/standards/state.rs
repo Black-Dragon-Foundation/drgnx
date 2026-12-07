@@ -309,6 +309,15 @@ impl State<'_> {
         if named.iter().any(|s| s.writes_in(rel) || s.migrates_in(rel)) {
             return;
         }
+        // a retired table: the migration that drops it is the one place that may name it
+        if class == Class::Schema
+            && ctx
+                .stores
+                .iter()
+                .any(|s| s.migrates_in(rel) && s.retired.iter().any(|t| t == table))
+        {
+            return;
+        }
         let message = if named.is_empty() {
             format!(
                 "{what} table `{table}`, which no `[[store]]` names: every table has one owner (docs/develop/store-map.md)"

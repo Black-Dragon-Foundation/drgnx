@@ -54,8 +54,13 @@ pub struct Appended {
 /// What a session tells the hub.
 #[derive(Debug)]
 pub enum LinkEvent {
-    /// A frame from the runner (not `log`, `ping` or `pong`, which the session handles).
-    Frame { runner: String, frame: Frame },
+    /// A frame from the runner (not `log`, `ping` or `pong`, which the session handles), read on link LINK
+    /// ([`Session::id`]): a frame of a link the runner's newer one replaced is old news.
+    Frame {
+        runner: String,
+        link: u64,
+        frame: Frame,
+    },
     /// R's log, as the hub holds it, now ends at UPTO.
     Logged {
         runner: String,
@@ -77,8 +82,13 @@ pub enum LinkEvent {
 #[derive(Clone)]
 pub struct Session(Arc<Shared>);
 
+/// The number the next link takes ([`Session::id`]): one per link in this hub's life.
+static NEXT_LINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct Shared {
     runner: String,
+    /// This link's number: the frames read on it carry it ([`LinkEvent::Frame`]).
+    id: u64,
     out: mpsc::UnboundedSender<Frame>,
     tasks: std::sync::Mutex<Vec<crate::clock::Spawned<()>>>,
 }
@@ -112,6 +122,7 @@ impl Session {
             bulk_out,
         } = channels;
         let (out, queued) = mpsc::unbounded_channel();
+        let id = NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx, err, hold) = control.split();
         // the control session's hold lives with the writer: dropping it would end the session under the link
         let writer = crate::clock::spawn(
@@ -120,7 +131,7 @@ impl Session {
         );
         let reader = crate::clock::spawn(
             "runners:link-read",
-            read_loop(runner.to_string(), rx, route, events, out.clone()),
+            read_loop(runner.to_string(), id, rx, route, events, out.clone()),
         );
         let mut tasks = vec![writer, reader];
         // the runner's standard error is read for as long as the link lives: a pipe nobody reads is closed when it is
@@ -135,6 +146,7 @@ impl Session {
         }
         Session(Arc::new(Shared {
             runner: runner.into(),
+            id,
             out,
             tasks: std::sync::Mutex::new(tasks),
         }))
@@ -142,6 +154,12 @@ impl Session {
 
     pub fn runner(&self) -> &str {
         &self.0.runner
+    }
+
+    /// This link's number, one per link in the hub's life: a frame read on it carries it, so the queue tells a frame
+    /// of a replaced link from one of the runner's current link.
+    pub fn id(&self) -> u64 {
+        self.0.id
     }
 
     /// Whether the link has ended (lost, or closed): nothing more will arrive on it.
@@ -218,6 +236,7 @@ async fn write_loop(
 /// [`LOST_AFTER`] without a frame or at an end without `bye`.
 async fn read_loop(
     runner: String,
+    link: u64,
     rx: Reader,
     route: Arc<dyn Route>,
     events: mpsc::UnboundedSender<LinkEvent>,
@@ -299,6 +318,7 @@ async fn read_loop(
                 annall::done(
                     events.send(LinkEvent::Frame {
                         runner: runner.clone(),
+                        link,
                         frame,
                     }),
                     "events send",

@@ -3,7 +3,7 @@
 
 use super::phase::{Class, End, Failure, Held, How, Phase, Site, Stop, Why};
 use super::render;
-use super::store::{Artifact, Store};
+use super::store::Store;
 use super::testkit::*;
 use super::transition::{Effect, Event, transition};
 use forseti::{Verdict, WaitReason};
@@ -57,25 +57,13 @@ fn only_a_placing_commits_durably_and_before_its_effect() {
     );
 }
 
-/// A store whose build job of artifact KEY passed on RUNNER.
-fn built_on(s: &mut Store, id: &str, key: &str, runner: &str) {
-    let (b, row) = build(id, key);
-    s.put_artifact(&row).unwrap();
-    s.submit(b, &ctx(100)).unwrap();
-    running_on(s, id, runner, 101);
-    s.apply(id, Event::verdict(Verdict::Pass), &ctx(102))
-        .unwrap();
-}
-
-// [D] pure (temp runtime.db; review finding 1): a build on a runner when the hub restarts comes back detached, its
-// artifact still building, and its pass after the restart makes the artifact present there
+// [D] pure (temp runtime.db; review finding 1): a build on a runner when the hub restarts comes back detached, and
+// passes after the restart (its artifact's copy is the artifact store's, `runners::artifact`)
 #[test]
-fn a_restart_keeps_a_builds_artifact_and_its_pass_makes_it_present() {
+fn a_restart_keeps_a_build_detached_and_its_pass_ends_it() {
     let t = tempfile::tempdir().unwrap();
     let mut s = store(t.path());
-    let (b, row) = build("xb", "kkk");
-    s.put_artifact(&row).unwrap();
-    s.submit(b, &ctx(100)).unwrap();
+    s.submit(build("xb", "kkk"), &ctx(100)).unwrap();
     running_on(&mut s, "xb", "r1", 101);
     let mut s = reload(t.path());
     s.restart(&|_| false, &ctx(200)).unwrap();
@@ -84,16 +72,16 @@ fn a_restart_keeps_a_builds_artifact_and_its_pass_makes_it_present() {
         "{:?}",
         s.get("xb")
     );
-    let author = forseti::Role::Author;
-    let p = &row.project;
-    assert_eq!(
-        s.artifact(p, "kkk", author),
-        Artifact::Building("xb".into())
-    );
     s.apply("xb", Event::Reattached, &ctx(201)).unwrap();
     s.apply("xb", Event::verdict(Verdict::Pass), &ctx(202))
         .unwrap();
-    assert_eq!(s.artifact(p, "kkk", author), Artifact::Present("r1".into()));
+    assert!(matches!(
+        phase(&s, "xb"),
+        Phase::Ended(End {
+            verdict: Verdict::Pass,
+            ..
+        })
+    ));
 }
 
 // [D] pure (review finding 2): a need that ends red ends its consumer in the same write, as infra naming it
@@ -163,9 +151,7 @@ fn an_ended_need_is_read_after_a_restart() {
 fn a_stop_on_a_runner_cancels_it_there() {
     let t = tempfile::tempdir().unwrap();
     let mut s = store(t.path());
-    let (b, row) = build("xb", "kkk");
-    s.put_artifact(&row).unwrap();
-    s.submit(b, &ctx(100)).unwrap();
+    s.submit(build("xb", "kkk"), &ctx(100)).unwrap();
     placed(&mut s, "xb", Site::Runner("r1".into()), 101);
     let stop = Stop {
         by: "you".into(),
@@ -253,22 +239,6 @@ fn a_stop_survives_a_restart() {
             ..
         })
     ));
-}
-
-// [D] pure (review finding 8): a job runs only where every artifact it uses is: with A on r1 and B on r2, nowhere
-#[test]
-fn a_job_runs_only_where_all_its_artifacts_are() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    built_on(&mut s, "xba", "aaa", "r1");
-    built_on(&mut s, "xbb", "bbb", "r2");
-    let one = consumer("xu1", &["aaa"]);
-    let both = consumer("xu2", &["aaa", "bbb"]);
-    assert_eq!(s.hosts_of(&one), Some(["r1".to_string()].into()));
-    assert_eq!(s.hosts_of(&both), Some(Default::default()));
-    // an eviction takes the machine away
-    s.evict_on("r1", &one.spec.project.0, "aaa").unwrap();
-    assert_eq!(s.hosts_of(&one), Some(Default::default()));
 }
 
 // [D] pure (review finding 9): an ended job keeps where it ran and when it was submitted: the check's row reads them
@@ -705,9 +675,7 @@ fn an_oom_that_cannot_grow_ends_with_its_reason() {
 fn a_failed_fetch_job_keeps_its_typed_reason() {
     let t = tempfile::tempdir().unwrap();
     let mut s = store(t.path());
-    let (b, row) = build("xf", "fff");
-    s.put_artifact(&row).unwrap();
-    s.submit(b, &ctx(100)).unwrap();
+    s.submit(build("xf", "fff"), &ctx(100)).unwrap();
     running_on(&mut s, "xf", "r1", 101);
     let failure = Failure::Fetch {
         hosts: vec!["github.com:443".into()],
@@ -747,4 +715,76 @@ fn an_old_end_row_without_a_failure_still_reads() {
         matches!(phase, Phase::Detached { since: 0, .. }),
         "{phase:?}"
     );
+}
+
+// [D] pure (temp runtime.db; artifact placement spec §5.3 step 4, §12): a job placement holds for its inputs stays held on
+// its machine across a restart, its waits change as inputs arrive, the clock ends nothing, a stop ends it, and once its
+// inputs are present it is placed again
+#[test]
+fn a_job_held_for_inputs_keeps_its_machine_and_is_placed_again() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    s.submit(job("xa", &[]), &ctx(100)).unwrap();
+    s.submit(job("xb", &[]), &ctx(100)).unwrap();
+    for id in ["xa", "xb"] {
+        s.apply(
+            id,
+            Event::HoldInputs {
+                machine: "r1".into(),
+                waits: vec!["tool".into(), "img".into()],
+            },
+            &ctx(101),
+        )
+        .unwrap();
+    }
+    let held = |waits: &[&str]| {
+        Phase::Held(Held::Inputs {
+            machine: "r1".into(),
+            waits: waits.iter().map(|w| w.to_string()).collect(),
+        })
+    };
+    assert_eq!(phase(&s, "xa"), held(&["tool", "img"]));
+    // the hub restarts: the held job keeps its machine and its waits
+    let mut s = reload(t.path());
+    s.restart(&|_| false, &ctx(200)).unwrap();
+    assert_eq!(phase(&s, "xa"), held(&["tool", "img"]));
+    s.apply(
+        "xa",
+        Event::HoldInputs {
+            machine: "r1".into(),
+            waits: vec!["img".into()],
+        },
+        &ctx(201),
+    )
+    .unwrap();
+    assert_eq!(phase(&s, "xa"), held(&["img"]));
+    // no deadline runs while it is held: the clock ends nothing
+    s.apply("xa", Event::Clock, &ctx(200 + 10 * LIMIT_S))
+        .unwrap();
+    assert_eq!(phase(&s, "xa"), held(&["img"]));
+    s.apply("xa", Event::InputsReady, &ctx(300)).unwrap();
+    assert!(
+        matches!(
+            phase(&s, "xa"),
+            Phase::Ready {
+                why: Why::New(None),
+                ..
+            }
+        ),
+        "{:?}",
+        phase(&s, "xa")
+    );
+    // a stop ends a held job
+    s.apply(
+        "xb",
+        Event::Stop(Stop {
+            by: "you".into(),
+            at: 301,
+        }),
+        &ctx(301),
+    )
+    .unwrap();
+    assert!(phase(&s, "xb").ended().is_some());
+    // only a held job's inputs come ready
+    assert!(!tried(&mut s, "xa", Event::InputsReady, &ctx(302)));
 }

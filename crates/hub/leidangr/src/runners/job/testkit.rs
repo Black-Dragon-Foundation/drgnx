@@ -1,7 +1,7 @@
 //! What the store's tests build jobs and stores from.
 
 use super::phase::{Class, Job, Kind, Phase, Refusal, Why};
-use super::store::{ArtifactRow, Store};
+use super::store::Store;
 use super::transition::Ctx;
 use crate::runners::queue::{Placement, blank_spec};
 use forseti::{Priority, WaitReason};
@@ -74,23 +74,12 @@ pub fn placed(site: super::phase::Site, attempt: u32, now: u64) -> super::transi
     }
 }
 
-/// Build job ID of artifact KEY, and the artifact's row.
-pub fn build(id: &str, key: &str) -> (Job, ArtifactRow) {
+/// Build job ID of artifact KEY.
+pub fn build(id: &str, key: &str) -> Job {
     let mut j = job(id, &[]);
     j.kind = Kind::Build;
     j.builds = Some(key.into());
-    let row = ArtifactRow {
-        key: key.into(),
-        role: j.spec.role,
-        project: String::new(),
-        kind: "image".into(),
-        use_: "image".into(),
-        size: 0,
-        builder: id.into(),
-        pins: Default::default(),
-        last_used: 100,
-    };
-    (j, row)
+    j
 }
 
 /// Job ID that uses the artifacts KEYS.

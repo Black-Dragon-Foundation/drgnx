@@ -121,14 +121,18 @@ pub struct AttemptInfo {
     pub log_offset: u64,
 }
 
-/// One artifact a runner holds, in its `inventory`: the project it was built for, its key and the role it was built in.
-/// The project is part of its identity: the hub never lets one project's artifact serve another's job.
+/// One artifact a runner holds, in its `inventory`: the project it was built for, its key, its variant (artifact
+/// placement spec §9.1), its kind, the content digest of what it holds and its size. The project is part of its
+/// identity: the hub never lets one project's artifact serve another's job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
     pub project: String,
     pub key: String,
+    pub variant: forseti::artifact::Variant,
+    pub kind: String,
+    pub digest: String,
     #[serde(default)]
-    pub role: forseti::Role,
+    pub bytes: u64,
 }
 
 /// What a host is, once it meets the runner contract (`linux::probe::contract`).
@@ -638,13 +642,93 @@ pub enum Frame {
         #[serde(default)]
         artifacts: Vec<Held>,
     },
-    /// runner → hub: it committed PROJECT's artifact KEY, built in ROLE (its build job's end says so too; this is the
-    /// runner's own word).
+    /// runner → hub: it committed PROJECT's artifact KEY of VARIANT and KIND, whose content digest is DIGEST, BYTES in
+    /// size, and whose build cost COST_S (`max(cpu_s, wall_s)`; 0 for a copy): the runner's own word, sent before the
+    /// build's `finished`.
     Committed {
         project: String,
         key: String,
+        variant: forseti::artifact::Variant,
+        kind: String,
+        digest: String,
         #[serde(default)]
-        role: forseti::Role,
+        bytes: u64,
+        #[serde(default)]
+        cost_s: f64,
+    },
+    /// runner → hub, before a guard pass removes them: the artifact items (register ids) it is about to remove, each
+    /// with why (artifact placement spec §7.2). The removal follows unless a pin came meanwhile.
+    Evicting {
+        #[serde(default)]
+        items: Vec<(String, forseti::disk::plan::Why)>,
+    },
+
+    // ---- copies (artifact placement spec §6: source runner → hub → target runner, over the links)
+    /// hub → runner (the copy's source): open PROJECT's artifact KEY of VARIANT and KIND for copy COPY (the copy job's
+    /// id), and send it from OFFSET in `export-chunk` frames. It is pinned `active` there until the copy ends.
+    Export {
+        copy: String,
+        project: String,
+        key: String,
+        variant: forseti::artifact::Variant,
+        kind: String,
+        #[serde(default)]
+        offset: u64,
+    },
+    /// runner → hub: the export's chunk at OFFSET of TOTAL bytes (its bytes follow), the content digest of what is
+    /// sent; with ERROR, no bytes: the export can't go on (the artifact is gone, no room for the archive).
+    ExportChunk {
+        copy: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default)]
+        total: u64,
+        #[serde(default)]
+        digest: String,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
+    /// hub → runner (the copy's target): copy COPY of PROJECT's artifact KEY of VARIANT and KIND comes, TOTAL bytes
+    /// whose content digest is DIGEST. The runner answers `import-part`.
+    ImportBegin {
+        copy: String,
+        project: String,
+        key: String,
+        variant: forseti::artifact::Variant,
+        kind: String,
+        total: u64,
+        digest: String,
+    },
+    /// runner → hub: what the target holds of copy COPY: a part of HAVE bytes (0: none), from where the copy goes on.
+    ImportPart {
+        copy: String,
+        #[serde(default)]
+        have: u64,
+    },
+    /// hub → runner: the copy's chunk at OFFSET of the source's stream of TOTAL bytes (its bytes follow). The stream
+    /// (a tar of a folder, an image's archive) is not the artifact's size on the disk: the target ends the import at
+    /// TOTAL.
+    ImportChunk {
+        copy: String,
+        offset: u64,
+        #[serde(default)]
+        total: u64,
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
+    /// runner → hub: the import of copy COPY ended: committed with DIGEST (the target's own reading), or ERROR.
+    Imported {
+        copy: String,
+        #[serde(default)]
+        digest: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// hub → runner: copy COPY stops (an export closes; an import keeps its part for a resume).
+    CopyCancel {
+        copy: String,
     },
 
     // ---- resource telemetry (Task 38; `docs/develop/sleipnir.md`, "Resource telemetry")
@@ -755,13 +839,16 @@ impl Frame {
         }
     }
 
-    /// The bytes that follow the frame on the wire (`log`, `returned`, `blob`, `bundle`).
+    /// The bytes that follow the frame on the wire (`log`, `returned`, `blob`, `bundle`, `export-chunk`,
+    /// `import-chunk`).
     pub fn payload(&self) -> Option<&[u8]> {
         match self {
             Frame::Log { bytes, .. }
             | Frame::Returned { bytes, .. }
             | Frame::Blob { bytes, .. }
-            | Frame::Bundle { bytes, .. } => Some(bytes),
+            | Frame::Bundle { bytes, .. }
+            | Frame::ExportChunk { bytes, .. }
+            | Frame::ImportChunk { bytes, .. } => Some(bytes),
             _ => None,
         }
     }
@@ -771,7 +858,9 @@ impl Frame {
             Frame::Log { bytes, .. }
             | Frame::Returned { bytes, .. }
             | Frame::Blob { bytes, .. }
-            | Frame::Bundle { bytes, .. } => Some(bytes),
+            | Frame::Bundle { bytes, .. }
+            | Frame::ExportChunk { bytes, .. }
+            | Frame::ImportChunk { bytes, .. } => Some(bytes),
             _ => None,
         }
     }
