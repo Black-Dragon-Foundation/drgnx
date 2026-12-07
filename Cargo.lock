@@ -7632,6 +7632,7 @@ dependencies = [
  "tracing",
  "tree-sitter",
  "unicode-segmentation",
+ "unicode-width",
  "vefr",
  "villa",
 ]

@@ -8,6 +8,7 @@
 //! The crate defines no fold, wrap or scroll of its own: they are the view's. It draws nothing and emits no primitive;
 //! the `view` block of the UI reads [`Visible`].
 
+mod folds;
 pub mod highlight;
 mod layout;
 mod lines;
@@ -15,4 +16,6 @@ pub mod tabs;
 pub mod wrap;
 
 pub use layout::{Highlights, NoHighlights, Visible, Window, layout_visible};
-pub use lines::{DisplayCfg, DisplayLine, DisplayMap, DisplayPoint, FoldSummary, SLICE_MARGIN};
+pub use lines::{
+    DisplayCfg, DisplayLine, DisplayMap, DisplayPoint, FoldSummary, LONG_LINE, SLICE_MARGIN,
+};

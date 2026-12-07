@@ -14,6 +14,7 @@ tracing.workspace = true
 kvardi.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 unicode-segmentation.workspace = true
+unicode-width.workspace = true
 tree-sitter.workspace = true
 mot = { path = "../../std/mot", version = "0.1.0" }
 vefr = { path = "../../core/vefr", version = "0.1.0" }  # the text
