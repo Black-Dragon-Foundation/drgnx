@@ -397,6 +397,13 @@ proptest! {
                         let staged = st.stage(s, &evs, &spor::Cause::default(), spor::TakeFrom::Tool);
                         prop_assert!(staged.is_ok());
                         drop(staged);
+                        // the restart ends an at-most-once effect nobody acknowledged: that is one commit, as in `Reopen`
+                        let pushes = st
+                            .effects()
+                            .expect("effects")
+                            .iter()
+                            .filter(|e| e.kind == "push_mirror")
+                            .count();
                         drop(st);
                         st = open(d.path(), &b);
                         let all = st.events(s, None, &Version::default()).expect("events");
@@ -404,8 +411,10 @@ proptest! {
                             all.iter().all(|e| e.id.writer != w),
                             "a batch that was staged and not committed is gone"
                         );
+                        pushes > 0
+                    } else {
+                        false
                     }
-                    false
                 }
             };
             let got = versions(&drain(&mut sub));

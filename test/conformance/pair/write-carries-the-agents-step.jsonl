@@ -21,8 +21,8 @@
 {"do": "expect", "conn": "e", "json": {"event": "pair-apply", "data": {"write": "$capture:w", "session": "$sid", "file": "$ROOT/project/README", "step": "$capture:st"}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 5, "method": "pair/answer", "params": {"write": "$w", "result": "applied", "version": 2, "saved": false}}}
 {"do": "expect", "conn": "e", "json": {"id": 5, "result": true}}
-{"do": "journal", "conn": "e", "id": 32, "root": "$ROOT/project", "path": "README", "at": 0, "deleted": "readme"}
-{"do": "journal", "conn": "e", "id": 33, "root": "$ROOT/project", "path": "README", "at": 0, "inserted": "README"}
+{"do": "journal", "conn": "e", "id": 32, "root": "$ROOT/project", "path": "README", "at": 0, "inserted": "README"}
+{"do": "journal", "conn": "e", "id": 33, "root": "$ROOT/project", "path": "README", "at": 6, "deleted": "readme"}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "__test_advance", "params": {"ms": 36000}}}
 {"do": "expect", "conn": "c", "json": {"id": 9, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "poll", "conn": "c", "json": {"id": 3, "method": "history/blame", "params": {"path": "README", "worktree_root": "$ROOT/project", "start": 0, "end": 6}}, "expect": {"id": 3, "result": {"spans": {"$contains": [{"author": {"kind": "agent", "session": "$sid"}, "session": "$sid", "step": "$string"}]}}}, "within_ms": 20000, "every_ms": 200}
