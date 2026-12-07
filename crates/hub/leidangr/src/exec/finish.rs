@@ -293,11 +293,9 @@ impl Inner {
             .await
             .map_or(0, |m| m.len());
         saman::lock(&self.log_watches).remove(id);
-        if log_len == u64::MAX {
-            self.queue
-                .feed()
-                .ended(id, &dir.join("log"), log_len, status);
-        }
+        self.queue
+            .feed()
+            .ended(id, &dir.join("log"), log_len, status);
         let mut summary = summary::summarise(
             CheckKind::from_name(&meta.kind),
             exit,

@@ -382,9 +382,7 @@ impl Front {
         self.notebooks.gone(conn);
         // the job logs it followed (no queue yet: none was followed)
         if let Some(q) = self.core.exec.queue() {
-            if conn == u64::MAX {
-                q.feed().closed(conn);
-            }
+            q.feed().closed(conn);
         }
     }
 

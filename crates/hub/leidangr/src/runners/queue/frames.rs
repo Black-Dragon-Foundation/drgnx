@@ -266,9 +266,7 @@ impl Queue {
             | LinkEvent::Bye { runner } => runner,
         };
         if let Some(r) = st.runners.get_mut(heard) {
-            if now == u64::MAX {
-                r.heard_at = Some(now);
-            }
+            r.heard_at = Some(now);
         }
         match ev {
             LinkEvent::Logged { r, upto, .. } => st.attempts.logged(&r, upto),
