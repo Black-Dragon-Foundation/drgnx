@@ -169,6 +169,7 @@ pub mod stacks_cli;
 pub mod stages;
 pub mod stall;
 pub use stjorn::store;
+pub mod streams;
 pub mod supervise;
 pub use stjorn::supervisor;
 pub mod term;

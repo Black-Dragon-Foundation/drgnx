@@ -36,6 +36,7 @@ pub mod report;
 pub mod reports;
 pub mod research;
 pub mod settings;
+pub mod streams;
 pub mod tracker;
 
 pub use settings::EditorAnswer;
@@ -488,14 +489,19 @@ pub const OUTSIDE_PROCESS_TOOLS: &[&str] = &[
 /// Local`): they work while the hub is stalled, so the hub never serves them (`runstav::control` holds their rows).
 pub const BRIDGE_TOOLS: &[&str] = &["hub_stacks", "hub_status"];
 
+/// The streams' slice (editing model §5): read a file of a stream, edit it, write it whole. Each is the hub's
+/// `streams/text` or `streams/edit` as the agent's own writer, on its task's declared paths.
+pub const OUTSIDE_STREAM_TOOLS: &[&str] = &["stream_read", "stream_edit", "stream_write"];
+
 /// Every tool name a bound outside agent gets on top of [`tools`]: the concatenation of each area's slice
-/// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`], [`OUTSIDE_MEMORY_TOOLS`], [`OUTSIDE_PROCESS_TOOLS`]; an area adds
-/// its own slice and one line here).
+/// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`], [`OUTSIDE_MEMORY_TOOLS`], [`OUTSIDE_PROCESS_TOOLS`],
+/// [`OUTSIDE_STREAM_TOOLS`]; an area adds its own slice and one line here).
 pub fn outside_tool_names() -> Vec<&'static str> {
     let mut all = OUTSIDE_RECORD_TOOLS.to_vec();
     all.extend(OUTSIDE_WORK_TOOLS);
     all.extend(OUTSIDE_MEMORY_TOOLS);
     all.extend(OUTSIDE_PROCESS_TOOLS);
+    all.extend(OUTSIDE_STREAM_TOOLS);
     all
 }
 

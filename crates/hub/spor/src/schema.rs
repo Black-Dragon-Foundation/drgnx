@@ -7,6 +7,7 @@
 ///
 /// - `streams.base_version`: the parent's version a fork was made at (a JSON list of `writer:seq`); `seg_num` and `seg_len`:
 ///   the last segment of the stream's log and the bytes of it a commit holds (a restart cuts what is past them).
+/// - `stream_worktree` (step 2): the state of a stream's worktree on disk (`WorktreeState`, as JSON); no row is `Absent`.
 /// - `doc_index.count`: the events of the document in the stream's own log; `segment` and `offset`: where its first one is.
 const SCHEMA: &str = "
 create table streams(
@@ -33,11 +34,17 @@ create table seq_floor(
   stream integer not null, writer blob not null, seq integer not null, primary key(stream, writer)) without rowid;
 ";
 
+/// 1 to 2 (the stream worktrees, editing model Task 15): the state of a stream's worktree on disk. A stream of an older
+/// file has no row, which is `Absent`: its worktree is made again when it is wanted.
+const STEP_2: &str = "\
+create table stream_worktree(\
+ stream integer primary key, state_json text not null);";
+
 /// The tables, then urdr's general ones: the outbox (the effects a transition causes), the version counter (one more for
-/// each commit) and the kept outcomes of `(actor, req)` commands. One chain for the file.
+/// each commit) and the kept outcomes of `(actor, req)` commands. One chain for the file; the steps' tables are in it too.
 fn create() -> String {
     format!(
-        "{SCHEMA}\n{}\n{}\n{}",
+        "{SCHEMA}\n{STEP_2}\n{}\n{}\n{}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -53,7 +60,11 @@ pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     number: urdr::schema::NumberIn::Meta,
     base: 1,
     create,
-    steps: &[],
+    steps: &[urdr::schema::Step {
+        to: 2,
+        up: urdr::schema::Up::Sql(STEP_2),
+        foreign_keys_off: false,
+    }],
     refill: urdr::schema::Refill::None,
 };
 

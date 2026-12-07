@@ -29,10 +29,16 @@ use std::sync::{Arc, Mutex};
 pub const OUTSIDE_RECORD_METHODS: &[&str] =
     &["plans/get", "plans/write", "records/read", "records/write"];
 
-/// The methods an outside actor reaches: the concatenation of each area's slice ([`OUTSIDE_RECORD_METHODS`] today; an
-/// area adds its own slice and one line here).
+/// The streams' slice: an agent reads a stream's text and edits a file of its task's stream (`stream_read`, `stream_edit`
+/// and `stream_write`; docs/develop/coordination.md, "Edit tools").
+pub const OUTSIDE_STREAM_METHODS: &[&str] = &["streams/text", "streams/edit"];
+
+/// The methods an outside actor reaches: the concatenation of each area's slice ([`OUTSIDE_RECORD_METHODS`],
+/// [`OUTSIDE_STREAM_METHODS`]; an area adds its own slice and one line here).
 pub fn outside_methods() -> Vec<&'static str> {
-    OUTSIDE_RECORD_METHODS.to_vec()
+    let mut all = OUTSIDE_RECORD_METHODS.to_vec();
+    all.extend(OUTSIDE_STREAM_METHODS);
+    all
 }
 
 /// The refusal of an outside caller with no live binding (or no attached bridge).

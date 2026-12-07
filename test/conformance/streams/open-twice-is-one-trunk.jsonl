@@ -1,0 +1,12 @@
+{"scenario": "streams/open-twice-is-one-trunk", "requires": ["v1", "test-hooks"], "doc": "An editor that opens a project twice (a restart of the editor) gets the same trunk of the branch, one stream in the list, and a fork of an unknown task is refused with invalid-params (a task's stream is made only for a task the graph has)."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "u", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p"], "expect_code": 0}
+{"do": "send", "conn": "u", "json": {"id": 1, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "main"}}}
+{"do": "expect", "conn": "u", "json": {"id": 1, "result": {"trunk": "$capture:trunk", "current": "$trunk"}}}
+{"do": "send", "conn": "u", "json": {"id": 2, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "main"}}}
+{"do": "expect", "conn": "u", "json": {"id": 2, "result": {"trunk": "$trunk"}}}
+{"do": "send", "conn": "u", "json": {"id": 3, "method": "streams/list", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "u", "json": {"id": 3, "result": {"streams": [{"id": "$trunk", "state": "open", "branch": "main"}]}}}
+{"do": "send", "conn": "u", "json": {"id": 4, "method": "streams/fork", "params": {"from": "$trunk", "task": 999999, "req": "f1"}}}
+{"do": "expect", "conn": "u", "json": {"id": 4, "error": {"code": "invalid-params"}}}

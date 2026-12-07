@@ -39,6 +39,7 @@ mod server;
 mod session_life;
 mod skills;
 mod stall_file;
+mod streams_real_path;
 mod support;
 mod update;
 mod wheel;

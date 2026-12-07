@@ -45,6 +45,7 @@ pub mod say;
 pub mod scm;
 pub mod search;
 pub mod settings;
+pub mod streams;
 pub mod tasks;
 pub mod term;
 pub mod timeline;
@@ -513,6 +514,20 @@ params! {
     BusSubscribe(bus::SubscribeParams),
     BusUnsubscribe(Empty),
     BusHeads(Empty),
+    // the streams (the editing model, Batch 6)
+    StreamsOpen(streams::OpenParams),
+    StreamsFork(streams::ForkParams),
+    StreamsMerge(streams::MergeParams),
+    StreamsList(streams::ListParams),
+    StreamsStatus(streams::StreamRef),
+    StreamsEvents(streams::EventsParams),
+    StreamsText(streams::TextParams),
+    StreamsUndo(streams::UndoParams),
+    StreamsResolve(streams::ResolveParams),
+    StreamsJournal(streams::JournalParams),
+    StreamsSettingsSet(streams::SettingSetParams),
+    StreamsSettings(streams::StreamRef),
+    StreamsEdit(streams::EditParams),
 }
 
 /// Every method, in no order.
@@ -562,6 +577,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(notebook::methods());
     v.extend(outside::methods());
     v.extend(bus::methods());
+    v.extend(streams::methods());
     v
 }
 

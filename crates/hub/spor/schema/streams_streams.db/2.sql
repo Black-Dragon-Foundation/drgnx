@@ -1,0 +1,29 @@
+-- drgnx schema dump: streams/streams.db at 2 (cargo test with UPDATE_SCHEMA_DUMPS=1 writes it)
+CREATE TABLE streams(
+  id integer primary key, task integer, parent integer, base_version text not null default '[]', branch text,
+  state_json text not null, seg_num integer not null default 0, seg_len integer not null default 0);
+CREATE UNIQUE INDEX streams_branch on streams(branch) where branch is not null;
+CREATE TABLE writers(
+  id blob primary key, kind text not null, name text not null, machine text not null, unique(kind, name, machine));
+CREATE TABLE doc_index(
+  stream integer not null, doc integer not null, count integer not null, segment integer not null,
+  offset integer not null, primary key(stream, doc)) without rowid;
+CREATE TABLE seals(
+  stream integer not null, first_writer blob not null, first_seq integer not null, count integer not null,
+  hash blob not null, sig blob not null, primary key(stream, first_writer, first_seq));
+CREATE TABLE causes(
+  stream integer not null, first_writer blob not null, first_seq integer not null, count integer not null,
+  cause_json text not null, primary key(stream, first_writer, first_seq));
+CREATE TABLE journal_pos(
+  root text not null, doc integer not null, segment integer not null, offset integer not null,
+  primary key(root, doc)) without rowid;
+CREATE TABLE stream_setting(
+  stream integer not null, key text not null, value_json text not null, primary key(stream, key)) without rowid;
+CREATE TABLE seq_floor(
+  stream integer not null, writer blob not null, seq integer not null, primary key(stream, writer)) without rowid;
+CREATE TABLE stream_worktree(stream integer primary key, state_json text not null);
+CREATE TABLE outbox(effect_id integer primary key autoincrement, store text not null, kind text not null, payload text not null, delivery text not null, state text not null default 'pending', at integer not null);
+CREATE INDEX outbox_state on outbox(store, state);
+CREATE TABLE version(store text primary key, value integer not null) without rowid;
+CREATE TABLE req(store text not null, actor text not null, req text not null, body text not null, at integer not null, primary key(store, actor, req)) without rowid;
+CREATE INDEX req_at on req(store, at);

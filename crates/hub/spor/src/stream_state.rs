@@ -1,5 +1,6 @@
 //! A stream's life as one state type and one writer: [`transition`] is the only code that changes `streams`, `seals`,
-//! `causes`, `journal_pos`, `doc_index`, `seq_floor` and `stream_setting`, in the transaction the caller gives it. It bumps
+//! `causes`, `journal_pos`, `doc_index`, `seq_floor`, `stream_setting` and `stream_worktree`, in the transaction the caller
+//! gives it. It bumps
 //! the store's version and writes the effects to the outbox in that same transaction.
 
 use serde_json::{Value, json};
@@ -8,7 +9,7 @@ use urdr::outbox::Delivery;
 use urdr::{Connection, Transaction};
 
 use crate::db;
-use crate::types::{Cause, CloseWhy, Stream, StreamState};
+use crate::types::{Cause, CloseWhy, Stream, StreamState, WorktreeState, WtEvent};
 
 /// The store's name in the outbox, the version counter and the request table.
 pub(crate) const STORE: &str = "streams";
@@ -73,6 +74,18 @@ pub enum StreamEvent {
     Rewrite(RewriteWrite),
     /// An annotation of the hub (a redaction's record) was written to the stream's log; a stream that is not open takes it.
     Annotate(TakeWrite),
+    /// The hub tells the user `text`, once for each `key` while the notice is pending.
+    Notice {
+        key: String,
+        text: String,
+    },
+    /// Setting `key` of the stream is `value_json` (a JSON text).
+    SetSetting {
+        key: String,
+        value_json: String,
+    },
+    /// The stream's worktree on disk changed ([`crate::WorktreeState`]).
+    Worktree(WtEvent),
 }
 
 /// What a transition asks the outside to do, after its commit.
@@ -122,7 +135,8 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-pub(crate) fn id_str(id: &EventId) -> String {
+/// An event's id on the wire: its writer's 32 hex digits, a colon, and its number.
+pub fn id_str(id: &EventId) -> String {
     let mut s = String::with_capacity(40);
     for b in id.writer.0 {
         s.push_str(&format!("{b:02x}"));
@@ -132,7 +146,8 @@ pub(crate) fn id_str(id: &EventId) -> String {
     s
 }
 
-pub(crate) fn parse_id(s: &str) -> Option<EventId> {
+/// The event that [`id_str`] names.
+pub fn parse_id(s: &str) -> Option<EventId> {
     let (w, seq) = s.split_once(':')?;
     if w.len() != 32 {
         return None;
@@ -147,7 +162,7 @@ pub(crate) fn parse_id(s: &str) -> Option<EventId> {
     })
 }
 
-fn version_json(v: &Version) -> Value {
+pub(crate) fn version_json(v: &Version) -> Value {
     Value::Array(v.0.iter().map(|i| Value::String(id_str(i))).collect())
 }
 
@@ -348,6 +363,13 @@ pub fn transition(
                 ),
             )
             .map_err(db)?;
+            // a fork starts with its parent's settings, in the same transaction
+            tx.execute(
+                "insert into stream_setting(stream, key, value_json) \
+                 select ?1, key, value_json from stream_setting where stream = ?2",
+                (s.0 as i64, parent.0 as i64),
+            )
+            .map_err(db)?;
             effects.push(Effect::Materialise { stream: s });
             st
         }
@@ -433,6 +455,38 @@ pub fn transition(
             write_take(tx, s, tw)?;
             st
         }
+        StreamEvent::Notice { key, text } => {
+            let st = state_of(tx, s)?;
+            effects.push(Effect::Notice {
+                key: key.clone(),
+                text: text.clone(),
+            });
+            st
+        }
+        StreamEvent::SetSetting { key, value_json } => {
+            let st = state_of(tx, s)?;
+            tx.execute(
+                "insert into stream_setting(stream, key, value_json) values (?1, ?2, ?3) \
+                 on conflict(stream, key) do update set value_json = excluded.value_json",
+                (s.0 as i64, key, value_json),
+            )
+            .map_err(db)?;
+            st
+        }
+        StreamEvent::Worktree(wt) => {
+            let st = state_of(tx, s)?;
+            let now = crate::worktree::read_state(tx, s)?;
+            let next = crate::worktree::step(&now, wt).ok_or_else(|| {
+                villa::Error::conflict(format!(
+                    "stream {}'s worktree is {} and does not take {}",
+                    s.0,
+                    now.word(),
+                    wt.word()
+                ))
+            })?;
+            write_worktree(tx, s, &next)?;
+            st
+        }
     };
     urdr::version::bump(tx, STORE).map_err(db)?;
     let now = now_ms();
@@ -454,9 +508,46 @@ pub fn transition(
         written.push(e);
     }
     if !req.is_empty() {
-        urdr::req::keep(tx, STORE, actor, req, &state_json(&state), now).map_err(db)?;
+        urdr::req::keep(tx, STORE, actor, req, &kept_json(s, &state), now).map_err(db)?;
     }
     Ok((state, written))
+}
+
+/// The body kept for a command with a request key: the stream's state, and the stream the command made or changed.
+fn kept_json(s: StreamId, st: &StreamState) -> String {
+    let mut v: Value = serde_json::from_str(&state_json(st)).unwrap_or_else(|_| json!({}));
+    v["stream"] = json!(s.0);
+    v.to_string()
+}
+
+/// The stream and the state a kept body names.
+pub(crate) fn parse_kept(body: &str) -> villa::Result<(StreamId, StreamState)> {
+    let v: Value = serde_json::from_str(body).map_err(|e| {
+        villa::Error::invalid("a kept outcome in streams.db does not read").with_source(e)
+    })?;
+    let s = v
+        .get("stream")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| villa::Error::invalid("a kept outcome in streams.db names no stream"))?;
+    Ok((StreamId(s), parse_state(body)?))
+}
+
+fn write_worktree(tx: &Transaction<'_>, s: StreamId, w: &WorktreeState) -> villa::Result<()> {
+    if matches!(w, WorktreeState::Absent) {
+        tx.execute(
+            "delete from stream_worktree where stream = ?1",
+            [s.0 as i64],
+        )
+        .map_err(db)?;
+        return Ok(());
+    }
+    tx.execute(
+        "insert into stream_worktree(stream, state_json) values (?1, ?2) \
+         on conflict(stream) do update set state_json = excluded.state_json",
+        (s.0 as i64, crate::worktree::to_json(w)),
+    )
+    .map_err(db)?;
+    Ok(())
 }
 
 fn rewrite(tx: &Transaction<'_>, s: StreamId, rw: &RewriteWrite) -> villa::Result<()> {

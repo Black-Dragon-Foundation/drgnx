@@ -112,6 +112,8 @@ pub struct Front {
     pub core: crate::agent_core::Core,
     /// The change bus and the connections' subscriptions to it ([`crate::bus`]).
     pub bus: crate::bus::Hub,
+    /// The streams' service, once the hub has started it ([`crate::streams`]).
+    pub streams: crate::streams::Hub,
     /// What every browser session's web proxy treats as the host itself: the host's addresses and the hub's own
     /// loopback ports ([`crate::browser::nevers`]), kept live once the hub starts its watches.
     pub browser_nevers: crate::browser::nevers::Nevers,
@@ -270,6 +272,7 @@ impl Front {
                 ..Default::default()
             },
             bus,
+            streams: crate::streams::Hub::default(),
             browser_nevers: crate::browser::nevers::Nevers::default(),
             tools,
             tool_hub,
@@ -1262,6 +1265,24 @@ impl Front {
             | Params::NotebookClear(_)
             | Params::NotebookClose(_)) => arm!(
                 crate::notebook::rpc::serve(self, &caller, p)
+                    .await
+                    .unwrap_or_else(|_| unserved(method))
+            ),
+            // the streams (`streams/*`): the agent core's `serve` has their arms
+            p @ (Params::StreamsOpen(_)
+            | Params::StreamsFork(_)
+            | Params::StreamsMerge(_)
+            | Params::StreamsList(_)
+            | Params::StreamsStatus(_)
+            | Params::StreamsEvents(_)
+            | Params::StreamsText(_)
+            | Params::StreamsUndo(_)
+            | Params::StreamsResolve(_)
+            | Params::StreamsJournal(_)
+            | Params::StreamsSettingsSet(_)
+            | Params::StreamsSettings(_)
+            | Params::StreamsEdit(_)) => arm!(
+                crate::agent_core::serve(self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),

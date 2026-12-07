@@ -143,13 +143,21 @@ const _: () = assert!(
 /// memory and research tools joined it (work tracking, Wave 4: nine write tools and the recall tools; the gate
 /// measured 17,229 bytes, in the line `the outside tools: N bytes`); 21,500 since the loop tools joined it (Wave 5:
 /// `work_next`, `dispatch`, `impl_report`, `review_finding_add`, `review_done` and `ruling_add`; the gate measured
-/// 20,853 bytes).
-const BUDGET_OUTSIDE: usize = 21_500;
+/// 20,853 bytes); 23,500 since the stream tools joined it (editing model Task 14: `stream_read`, `stream_edit` and
+/// `stream_write`, 2,004 bytes more; the gate measured 22,857 bytes, 2.8 % under).
+const BUDGET_OUTSIDE: usize = 23_500;
+
+/// What a bound outside agent's whole list (the base tools and the outside tools) may weigh: 40,000 up to Wave 5; 42,900
+/// since the stream tools joined it (editing model Task 14: measured 41,666 bytes, 18,809 base and 22,857 outside, in
+/// the line `the base tools: N bytes; ...`; 3 % over).
+const BUDGET_OUTSIDE_LIST: usize = 42_900;
 
 /// What the full tier's whole `tools/list` may weigh: the process tier's (at most 40,000) and the debugger's six
 /// (`BUDGET_DEBUG`) and the two record-conflict tools (under 1,000).  Set before its first measurement (Task 36): the
 /// gate prints the figure in the line `the full tier's list: N bytes`.
-const BUDGET_FULL: usize = 46_000;
+///
+/// 47,500 since the stream tools joined the process tier (Task 14; measured 46,119 bytes, 3 % over; 46,000 before).
+const BUDGET_FULL: usize = 47_500;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",
@@ -196,7 +204,11 @@ fn the_tool_list_fits_the_budget() {
         outside <= BUDGET_OUTSIDE,
         "the outside tools are {outside} bytes, over {BUDGET_OUTSIDE}"
     );
-    assert!(bytes + outside <= 40_000, "a bound outside agent's list");
+    annall::cli_err(&format!(
+        "the base tools: {bytes} bytes; a bound outside agent's whole list: {} bytes (budget {BUDGET_OUTSIDE_LIST})",
+        bytes + outside
+    ))
+    .unwrap();
     // the full tier: the process tier's list, the debugger's six and the two record-conflict tools
     let full =
         json!({"tools": listing(norn::tools::outside_tools_for_tier(norn::tools::ToolTier::Full))})
@@ -206,6 +218,12 @@ fn the_tool_list_fits_the_budget() {
         "the full tier's list: {full} bytes (budget {BUDGET_FULL})"
     ))
     .unwrap();
+    // both figures are printed before either assert, so one failing run shows every number
+    assert!(
+        bytes + outside <= BUDGET_OUTSIDE_LIST,
+        "a bound outside agent's list is {} bytes ({bytes} base and {outside} outside), over {BUDGET_OUTSIDE_LIST}",
+        bytes + outside
+    );
     assert!(
         full <= BUDGET_FULL,
         "the full tier's list is {full} bytes, over {BUDGET_FULL}"

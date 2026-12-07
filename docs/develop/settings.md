@@ -57,6 +57,14 @@ data. The font rows must equal `stafr::FontSettings::default()` (a test holds th
 - **Project levels.** The editor does not read a project's `.drgnx/settings.toml` or its project-local file yet: the
   project id is minted by the hub, and no wire method names it for a root.
 
+## The stream level
+
+A stream (see [streams.md](streams.md)) has its own settings, the most specific level. `spor` keeps them in its store
+(`stream_setting`), written only by `streams/setting-set` through the one `transition`; a fork copies the parent's
+settings. The hub does not load them into `skipan`: `spor` reads its own rows, for example `coarse_above` (the log size
+above which a take is coarse), and falls back to the project value when a stream has none. A user may set any stream key;
+an agent may not (the conformance scenario `streams/settings-set-user-only`).
+
 ## The data subset
 
 Settings files in the Lisp syntax are data, never code: nothing `load`s them. `crates/core/huginn` reads them and is

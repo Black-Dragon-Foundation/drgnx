@@ -122,5 +122,31 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
 A crash between the file fold and the database commit leaves seals that do not match; `verify` fails, no event is lost.
 `streams.retention-days` (90) is the age of a merged or closed stream's log before its compaction.
 
+## Worktrees and the disk
+
+A stream's worktree is its text as files under `<streams folder>/worktrees/<stream id>`, made on need (a build, a test, an
+index, an agent). Its state is one row of `streams.db`, `stream_worktree`, and `spor::worktree::step` is the one table of
+what moves it; nothing asks the disk what the state is.
+
+| State | Meaning | Exits |
+|---|---|---|
+| `Absent` | none was made | `Materialised` |
+| `Materialised { at, writers }` | the files are the stream's text at `at`; `writers` are attached (none: idle) | `Attach`, `Release`, `SawUnlogged`, `Drop` (`Evicted` only when idle; `StreamEnded` always), `Restart` |
+| `Unlogged { paths, since }` | the disk has edits the log has not: never evicted | `Settled` (the edits are in the log, or gone) |
+| `Dropped { why }` | removed from the disk | `Materialised` |
+
+`Restart` (the hub started) detaches every writer. An agent's direct write in its worktree is seen by the OS watch: a file
+inside the task's declared paths becomes the agent's edit; a file outside is put back from the stream, no event is written,
+and one notice and one note on the task name the agent and the path.
+
+`StreamsSource` reports each worktree (`stream-worktree`) and the log store (`stream-log`, pinned, never removed) to the
+disk register. `items` compares each worktree to the stream's text and tells the store (`SawUnlogged`, `Settled`); `live`
+reads the state row (an unlogged worktree is kept; an idle one, or one of a merged or closed stream, is not); `remove` drops
+the state first and then removes the files through `eitri`, no link followed.
+
+A stream's own settings (`stream_setting`) travel with a fork (a fork starts with its parent's rows) and are written by the
+one `transition`; `merge.coarse-above` is read from the stream's own row first. A command with a request key keeps its outcome
+with the change (`urdr::req`); the same key answers the first outcome.
+
 The trace tests replay the concurrent traces `friendsforever` and `clownschool` of `github.com/josephg/editing-traces`
 (CC BY 4.0, attribution in `crates/hub/spor/tests/traces/SOURCE.md`).

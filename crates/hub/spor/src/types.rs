@@ -1,5 +1,6 @@
 //! The data the store's methods take and give: writers, causes, streams, merge reports, conflicts. No behaviour here.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -149,6 +150,76 @@ pub struct Stream {
     /// The git branch of a trunk.
     pub branch: Option<String>,
     pub state: StreamState,
+}
+
+/// What a command that has a request key (`(actor, req)`) did the first time: the stream it made or changed, and the state
+/// that stream got. A repeat of the command answers this and changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub stream: StreamId,
+    pub state: StreamState,
+}
+
+/// Why a stream's worktree was dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropWhy {
+    /// The disk register took it for space (nothing was attached, and every edit on it is in the log).
+    Evicted,
+    /// The stream was merged or closed.
+    StreamEnded,
+}
+
+impl DropWhy {
+    /// The word the store keeps.
+    pub fn word(self) -> &'static str {
+        match self {
+            DropWhy::Evicted => "evicted",
+            DropWhy::StreamEnded => "stream-ended",
+        }
+    }
+
+    /// The reason a stored word names.
+    pub fn of(word: &str) -> Option<DropWhy> {
+        [DropWhy::Evicted, DropWhy::StreamEnded]
+            .into_iter()
+            .find(|w| w.word() == word)
+    }
+}
+
+/// A stream's worktree (the files of the stream's text on disk) as one state. The state is a row of `streams.db`; what the
+/// disk holds is never asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeState {
+    /// No worktree was made, or none is on the disk now.
+    Absent,
+    /// The files are on disk as the stream's text was at `at`; `writers` are attached now (none: idle).
+    Materialised {
+        at: Version,
+        writers: BTreeSet<WriterId>,
+    },
+    /// The disk has edits that the log does not: never evicted.
+    Unlogged { paths: Vec<PathBuf>, since: Version },
+    /// Gone from the disk, and terminal until a new `Materialised`.
+    Dropped { why: DropWhy },
+}
+
+/// A change of a worktree's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WtEvent {
+    /// The files were written as the stream's text at `at`.
+    Materialised { at: Version },
+    /// A writer works in the worktree.
+    Attach(WriterId),
+    /// A writer left the worktree.
+    Release(WriterId),
+    /// The disk has edits (`paths`) that the log has not, seen when the stream was at `since`.
+    SawUnlogged { paths: Vec<PathBuf>, since: Version },
+    /// The unlogged edits were taken into the log (or the user chose to throw them away).
+    Settled,
+    /// The files were removed from the disk.
+    Drop(DropWhy),
+    /// The hub started: no writer is attached to anything.
+    Restart,
 }
 
 /// What an undo takes back.

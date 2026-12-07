@@ -1,0 +1,333 @@
+//! The streams in the hub (`docs/develop/streams.md`; the editing-model design §5): the service that owns the machine's
+//! store of streams (`spor`), reads the editor's journals into it, answers the `streams/*` methods, serves the outside
+//! agents' edit tools, keeps the streams' worktrees, and reports the bytes it owns to the disk register.
+//!
+//! - **One owner.** The store lives on one OS thread (`saman::owner`); [`Service::call`] sends it a closure and awaits the
+//!   answer. Nothing else opens `streams.db` or a segment file for writing.
+//! - **The hub never writes the editor's journal.** It reads each journal from the position in its own store and records
+//!   the new position in the same commit as the events; the editor, the journal's one writer, retires whole segments.
+//! - **Nothing is published before a commit**, and the change is the store's (`bus/change` of store `streams`): the
+//!   service sends no event of its own.
+
+mod disk;
+mod edit;
+mod intake;
+pub(crate) mod methods;
+pub mod paths;
+mod watch;
+mod worktrees;
+
+pub use disk::StreamsSource;
+pub use edit::Agent;
+pub use methods::Hub;
+pub use worktrees::{Need, Violation};
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use hulda::Secret;
+use saman::owner::Mailbox;
+use skra::{StreamId, TaskId};
+use spor::Store;
+use straumr::{Bus, Cursor, StoreId};
+
+/// A closure the owner thread runs on the store.
+type Job = Box<dyn FnOnce(&mut Store) + Send>;
+
+/// The store's one thread and its mailbox.
+struct Owner {
+    mailbox: Option<Mailbox<Job>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Owner {
+    fn start(mut store: Store) -> villa::Result<Owner> {
+        let (mailbox, mut inbox) = Mailbox::<Job>::new("streams", 64);
+        let thread = saman::spawn_thread("streams", move || {
+            while let Some(batch) = inbox.batch(16) {
+                for job in batch.msgs {
+                    job(&mut store);
+                }
+                drop(batch.holds);
+            }
+        })?;
+        Ok(Owner {
+            mailbox: Some(mailbox),
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        // the mailbox goes first: the thread ends when its inbox is empty, and its store closes
+        self.mailbox.take();
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            tracing::warn!("the streams owner thread ended with a panic");
+        }
+    }
+}
+
+/// What the hub tells the service about the world outside the store: a task's declared paths (its plan's file list), and
+/// where a write outside them is reported (a norn note).
+#[derive(Clone)]
+pub struct Hooks {
+    /// The paths of the task's plan entry (`None`: the task is not known).
+    pub declared: Arc<dyn Fn(TaskId) -> Option<Vec<String>> + Send + Sync>,
+    /// Called once for each write outside the declared paths that the service restored.
+    pub note: Arc<dyn Fn(&Violation) + Send + Sync>,
+}
+
+impl Default for Hooks {
+    fn default() -> Hooks {
+        Hooks {
+            declared: Arc::new(|_| None),
+            note: Arc::new(|_| {}),
+        }
+    }
+}
+
+/// The machine's streams.
+pub struct Service {
+    owner: Owner,
+    dir: PathBuf,
+    /// The projects an editor opened since the hub started, and each one's branch: where intake looks.
+    opened: Mutex<BTreeMap<PathBuf, String>>,
+    hooks: Mutex<Hooks>,
+    /// The OS watch on the journal folders and the agents' worktrees; made by [`Service::follow`].
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+}
+
+impl Service {
+    /// The service over the store in `dir` (`<state>/hub/streams`; made when missing), publishing on `bus`.
+    pub fn open(dir: &Path, bus: Bus) -> villa::Result<Service> {
+        std::fs::create_dir_all(dir)?;
+        let store = Store::open(dir, seal_key(dir)?, bus)?;
+        Ok(Service {
+            owner: Owner::start(store)?,
+            dir: dir.to_path_buf(),
+            opened: Mutex::new(BTreeMap::new()),
+            hooks: Mutex::new(Hooks::default()),
+            watcher: Mutex::new(None),
+        })
+    }
+
+    /// The service's folder.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn set_hooks(&self, hooks: Hooks) {
+        *saman::lock(&self.hooks) = hooks;
+    }
+
+    pub(crate) fn hooks(&self) -> Hooks {
+        saman::lock(&self.hooks).clone()
+    }
+
+    /// `f` on the store's thread, and its answer.
+    pub async fn call<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Store) -> R + Send + 'static,
+    ) -> villa::Result<R> {
+        let Some(mailbox) = &self.owner.mailbox else {
+            return Err(villa::Error::cancelled("the streams service has ended"));
+        };
+        mailbox
+            .ask(move |reply| {
+                Box::new(move |st: &mut Store| {
+                    if reply.send(f(st)).is_err() {
+                        tracing::debug!("a streams call was dropped before its answer");
+                    }
+                }) as Job
+            })
+            .await
+    }
+
+    /// [`Service::call`] for sync code (the disk register's source, the watch's thread): `f` on the store's thread, and
+    /// the caller waits for its answer. Never call it from the store's own thread.
+    pub(crate) fn call_sync<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Store) -> R + Send + 'static,
+    ) -> villa::Result<R> {
+        let Some(mailbox) = &self.owner.mailbox else {
+            return Err(villa::Error::cancelled("the streams service has ended"));
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        mailbox.tell(Box::new(move |st: &mut Store| {
+            if tx.send(f(st)).is_err() {
+                tracing::debug!("a streams call was dropped before its answer");
+            }
+        }) as Job);
+        rx.recv()
+            .map_err(|_| villa::Error::cancelled("the streams service ended before it answered"))
+    }
+
+    /// The project's folder opened by an editor: its branch's trunk (made once), and the cursor to follow the store from.
+    pub async fn open_project(
+        &self,
+        root: &Path,
+        branch: &str,
+    ) -> villa::Result<(StreamId, Cursor)> {
+        saman::lock(&self.opened).insert(root.to_path_buf(), branch.to_owned());
+        let journals = self.journal_dir(root);
+        let branch = branch.to_owned();
+        let (trunk, version, instance) = self
+            .call(move |st| -> villa::Result<_> {
+                // on the store's own thread: the one place that may block
+                std::fs::create_dir_all(&journals)?;
+                Ok((st.trunk(&branch)?, st.version()?, st.instance().to_owned()))
+            })
+            .await??;
+        Ok((
+            trunk,
+            Cursor {
+                store: StoreId::from(STORE),
+                instance_id: instance,
+                version,
+            },
+        ))
+    }
+
+    /// The stream an edit goes to: the task's open fork (made from the branch's trunk when it has none), or with no task the
+    /// branch's trunk.
+    pub async fn stream_for(&self, task: Option<TaskId>, branch: &str) -> villa::Result<StreamId> {
+        let branch = branch.to_owned();
+        self.call(move |st| st.stream_for(task, &branch)).await?
+    }
+
+    /// The folder of the editor's journals for the project at `root`: a pure function of the folder, so the editor finds it
+    /// with no hub.
+    pub fn journal_dir(&self, root: &Path) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        self.dir.join("journals").join(key)
+    }
+
+    /// The branch each project that an editor opened follows, as the journal folder of each.
+    pub(crate) fn projects(&self) -> Vec<(PathBuf, String)> {
+        saman::lock(&self.opened)
+            .iter()
+            .map(|(root, branch)| (self.journal_dir(root), branch.clone()))
+            .collect()
+    }
+}
+
+/// The id of the store on the bus.
+const STORE: &str = "streams";
+
+/// The files that task `t`'s plan names (the `files` of its record), read from the graph; none when the task is not there.
+async fn declared_files(db: &norn::store::CoordDb, t: TaskId) -> Option<Vec<String>> {
+    let n = i64::try_from(t.0).ok()?;
+    db.read(move |conn| {
+        Ok(urdr::graph::entity::by_n(conn, n)?.map(|e| {
+            e.data
+                .get("files")
+                .and_then(serde_json::Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect::<Vec<String>>()
+                })
+                .unwrap_or_default()
+        }))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The note on a task's record that says what an agent's write outside the declared files was, written by the hub.
+async fn note_violation(writer: vitni::coord::Writer, v: Violation) {
+    let hub = crate::dispatch::Caller {
+        class: runstav::registry::Class::Service,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    };
+    let text = format!(
+        "{} wrote {} outside the files its task declares; the file was put back from the stream.",
+        v.agent,
+        v.path.display()
+    );
+    let id = format!("stream:{}", v.stream.0);
+    let r = writer
+        .write(&hub, "streams/note", move |tx| {
+            let Some(stream) = urdr::graph::entity::by_id(tx.sql(), &id)? else {
+                return Ok(());
+            };
+            let Some(task) = stream.data.get("task").and_then(serde_json::Value::as_str) else {
+                return Ok(());
+            };
+            let Some(task) = urdr::graph::entity::by_id(tx.sql(), task)? else {
+                return Ok(());
+            };
+            norn::tracker::ops::add_note(tx, &task, "progress", &text)?;
+            Ok(())
+        })
+        .await;
+    if let Err(e) = r {
+        tracing::warn!("streams: the note of a write outside the declared files was not kept: {e}");
+    }
+}
+
+/// The hub's start: the service over `<state>/hub/streams`, its hooks on the graph, and its bytes in the disk register.
+pub fn start(front: &Arc<crate::front::Front>) {
+    use stjorn::host::Host;
+    let Some(dirs) = front.dirs().get() else {
+        return;
+    };
+    let svc = match front
+        .streams
+        .start(&dirs.hub.join("streams"), front.bus.bus().clone())
+    {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("the streams did not start: {}", e.message());
+            return;
+        }
+    };
+    let (rt, db, writer) = (
+        tokio::runtime::Handle::current(),
+        front.writer.db.clone(),
+        front.writer.clone(),
+    );
+    svc.set_hooks(Hooks {
+        // read on the store's own thread, never on the runtime's
+        declared: Arc::new(move |t| rt.block_on(declared_files(&db, t))),
+        note: Arc::new(move |v| {
+            crate::clock::spawn("streams:note", note_violation(writer.clone(), v.clone()));
+        }),
+    });
+    match front.exec_queue() {
+        Ok(queue) => queue.add_disk_source(Arc::new(StreamsSource::new(svc))),
+        Err(e) => tracing::warn!("the streams are not in the disk register: {}", e.message),
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// The key that seals the batches of this store: 32 random bytes made once, kept in a file only its owner reads.
+fn seal_key(dir: &Path) -> villa::Result<Secret<[u8; 32]>> {
+    let path = dir.join("seal.key");
+    if let Ok(bytes) = eitri::fs::read(&path)
+        && let Ok(key) = <[u8; 32]>::try_from(bytes.as_slice())
+    {
+        return Ok(Secret::new(key));
+    }
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key)
+        .map_err(|e| villa::Error::internal("no random bytes for the seal key").with_source(e))?;
+    eitri::replace_file_mode(&path, &key, 0o600)
+        .map_err(|e| villa::Error::io("the seal key was not written").with_source(e))?;
+    Ok(Secret::new(key))
+}
