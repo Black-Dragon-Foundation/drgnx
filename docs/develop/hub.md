@@ -1583,7 +1583,9 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `exec/bump` | user | `{id: Id}` | `ExecRow` | yes |
 | `exec/get` | user | `{id: Id}` | `ExecRow` | no |
 | `exec/list` | user | `{running?: boolean, session?: Id}` | `{jobs?: [ExecRow]}` | no |
-| `exec/log` | user | `{from?: natnum, id: Id, n?: natnum, tail_bytes?: natnum}` | `{from?: natnum, id: string, lines?: [string], next?: natnum, running: boolean}` | no |
+| `exec/log` | user | `{at?: natnum, from?: natnum, id: Id, max_bytes?: natnum, n?: natnum, tail_bytes?: natnum}` | `LogSlice` | no |
+| `exec/log/subscribe` | user | `{at?: natnum, id: Id}` | `{from: natnum, id: string, pruned?: natnum}` | no |
+| `exec/log/unsubscribe` | user | `{id: Id}` | `boolean` | no |
 | `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], features?: [string], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container" \| "input", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, mem_mib?: natnum, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {dialect?: string, listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
 | `exec/stop` | user | `{id: Id}` | `ExecRow` | yes |
 | `extensions/details` | user, agent | `{id: string}` | `DetailsResult` | no |
@@ -1762,7 +1764,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/graph` | user, agent | `{around?: string, at?: natnum, depth?: natnum}` | `{edges?: [GraphEdge], nodes?: [GraphNode]}` | no |
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
 | `runners/keys-held` | user | `{}` | `{names?: [KeyName]}` | no |
-| `runners/list` | user | `{}` | `{runners?: [Runner]}` | no |
+| `runners/list` | user | `{}` | `{at?: Cursor, runners?: [Runner]}` | no |
 | `runners/pin` | user | `{id: string, name: Id, on: boolean}` | `boolean` | no |
 | `runners/probe-host` | user | `{host: string}` | `{effective: Effective, facts?: HostFacts, missing?: [Missing]}` | no |
 | `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |

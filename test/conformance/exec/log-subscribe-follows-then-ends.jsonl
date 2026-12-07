@@ -8,7 +8,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 10000}
 {"do": "expect", "conn": "c", "json": {"event": "exec-done", "data": {"id": "$job", "status": "done"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "exec/log/subscribe", "params": {"id": "$job", "at": 0}}}
-{"do": "expect", "conn": "c", "json": {"event": "exec/log-chunk", "data": {"id": "$job", "from": 0, "text": {"$contains": ["only-line"]}}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"event": "exec/log-chunk", "data": {"id": "$job", "from": 0, "text": {"$text": "only-line"}}}, "within_ms": 10000}
 {"do": "expect", "conn": "c", "json": {"event": "exec/log-end", "data": {"id": "$job", "status": "done"}}, "within_ms": 10000}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$job", "from": 0}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "exec/log/unsubscribe", "params": {"id": "$job"}}}

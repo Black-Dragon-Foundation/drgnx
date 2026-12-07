@@ -104,6 +104,8 @@
   "exec/get": ["user"],
   "exec/list": ["user"],
   "exec/log": ["user"],
+  "exec/log/subscribe": ["user"],
+  "exec/log/unsubscribe": ["user"],
   "exec/start": ["user"],
   "exec/stop": ["user"],
   "extensions/details": ["user", "agent"],
