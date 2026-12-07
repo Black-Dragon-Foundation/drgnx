@@ -23,13 +23,11 @@ pub mod foreign;
 pub mod gesture;
 pub mod idle;
 pub mod keyboard;
-pub mod layers;
+pub mod oslayer;
 pub mod output;
 pub mod pointer;
 pub mod popup;
 pub mod present;
-pub mod presenter;
-pub mod publish;
 pub mod reader;
 pub mod reconnect;
 pub mod registry;
@@ -42,6 +40,7 @@ pub mod text_input;
 pub mod timer;
 pub mod toplevel;
 pub mod touch;
+pub mod wire;
 
 use crate::api::*;
 use conn::Shared;
@@ -99,10 +98,6 @@ pub struct MainState {
     ssd: bool,
     /// The Xcursor theme fallback and the latest shape request.
     cursor: cursor_theme::ThemeCursor,
-    /// Published packets on their way to the presenter.
-    mailbox: Arc<publish::Mailbox>,
-    /// The presenter's link (set at open), which each window's presenter state holds.
-    link: Option<Arc<presenter::Link>>,
     bell: bell::Bell,
     idle: idle::Idle,
     foreign: foreign::Foreign,
@@ -141,12 +136,8 @@ pub struct WaylandShell {
     reader: Option<JoinHandle<()>>,
     /// text-input-v3's state, shared with the reader's handlers.
     text_input: Arc<text_input::TextInput>,
-    /// Publishing, and the presenter's fronts while it runs inline.
-    presenting: publish::Presenting,
-    /// Who committed the registered trees (a test hook's count).
-    tree_commits: present::TreeCommits,
-    /// The presenter thread's wake, mode and roots (`presenter.rs`).
-    link: Arc<presenter::Link>,
+    /// What commits are sent with on the connection of the moment (`None` while it is gone).
+    wire: Option<Arc<wire::Wire>>,
     /// The socket the shell connected to, for reconnecting (`None`: an inherited socket).
     socket_path: Option<std::path::PathBuf>,
     /// A duplicate of the connection's socket, made to refer to each new connection's: the descriptor `abandon`
@@ -212,22 +203,12 @@ impl MainState {
         Ok(())
     }
 
-    /// What presenting sends with on `conn`.
-    fn wire(
-        &self,
-        conn: &Connection,
-        shared: &Arc<Shared>,
-        mqh: &QueueHandle<MainState>,
-        rqh: &QueueHandle<ReaderState>,
-    ) -> presenter::Wire {
-        presenter::Wire {
-            conn: conn.clone(),
-            shared: shared.clone(),
+    /// What commits send with on the connection whose queues are `mqh` and `rqh`.
+    fn wire(&self, mqh: &QueueHandle<MainState>, rqh: &QueueHandle<ReaderState>) -> wire::Wire {
+        wire::Wire {
             compositor: self.compositor.clone(),
             presentation: self.presentation.clone(),
             shm: self.shm.clone(),
-            subcompositor: self.subcompositor.clone(),
-            viewporter: self.viewporter.clone(),
             mqh: mqh.clone(),
             rqh: rqh.clone(),
         }
@@ -270,9 +251,7 @@ impl WaylandShell {
         }
         let text_input = rstate.text_input.clone();
         let main_waker = Waker::from(Arc::new(MainWaker(Arc::downgrade(&shared))));
-        let link = Arc::new(presenter::Link::new()?);
-        link.set_wire(main.wire(&conn, &shared, &mqh, &rqh));
-        main.link = Some(link.clone());
+        let wire = Arc::new(main.wire(&mqh, &rqh));
         let reader =
             reader::spawn(conn.clone(), reader_queue, rstate).map_err(|_| ShellError::NoMem)?;
         let mut shell = WaylandShell {
@@ -283,9 +262,7 @@ impl WaylandShell {
             main_waker,
             reader: Some(reader),
             text_input,
-            presenting: publish::Presenting::new(link.counters.clone()),
-            tree_commits: present::TreeCommits::default(),
-            link,
+            wire: Some(wire),
             socket_path,
             socket_dup,
             reconnect: None,
@@ -438,8 +415,7 @@ impl WaylandShell {
     }
 
     /// `ShellBackend::abandon`: the connection's socket and the shell's threads, each as a `BackendThread` (stop it,
-    /// wait for it with a deadline).  The glue asks once, at open, so a thread started later must be listed here
-    /// from the start (the presenter thread: a handle whose `stop` and `wait_done` cover it once it runs).
+    /// wait for it with a deadline).  The glue asks once, at open: the reader is the one thread.
     pub(super) fn abandon_impl(&self) -> Abandon {
         use std::os::fd::AsRawFd;
         Abandon {
@@ -449,8 +425,7 @@ impl WaylandShell {
                 |d| d.as_raw_fd(),
             ),
             threads: vec![
-                Arc::new(reader::ReaderThread(self.shared.clone())) as Arc<dyn BackendThread>,
-                self.link.clone(),
+                Arc::new(reader::ReaderThread(self.shared.clone())) as Arc<dyn BackendThread>
             ],
         }
     }
@@ -462,8 +437,6 @@ impl WaylandShell {
 /// and its root.  The descriptors (the connection, the eventfds) close with the last owner of each.
 impl Drop for WaylandShell {
     fn drop(&mut self) {
-        // the presenter first: it sends on the connection and holds the presenters (at most one compose)
-        self.presenter_stop();
         self.shared.stop.store(true, Ordering::Release);
         self.shared.reader_wake.signal();
         if let Some(reader) = self.reader.take() {
@@ -472,7 +445,7 @@ impl Drop for WaylandShell {
         for p in self.main.presents.values() {
             present::lock(p).release();
         }
-        self.link.release();
+        self.wire = None;
     }
 }
 

@@ -24,6 +24,25 @@ The design is in the Living Document UI spec, section 14.
   (`Plan::effects_dropped`). On the CPU a blur costs about 12 pixel writes per damaged pixel (the backdrop blur's
   passes).
 
+## Layers on the compositor
+
+`skel::layer` puts a window's layers on the OS compositor (`skel::shell::Native`, `wayland/oslayer.rs`):
+
+- Each layer is a sync subsurface of the window with a `wp_viewport`; positions, crops and opacity go out with the
+  window's next root commit, so they apply at once with it.
+- `layer::tiles`: a column of opaque bands about 256 device px tall. A scroll moves and crops them (Wayland does not
+  clip subsurfaces) and recycles the bands that leave; only the rows a scroll exposes are rastered. A buffer the
+  compositor still holds is never written: it is copied first.
+- `layer::caps`: four corner-cap layers above the tiles keep a card's rounded corners while text scrolls under them.
+- `layer::shadow`: a floating layer's shadow is a nine-slice (`glitnir::shadow::NineSlice`), drawn once and stretched.
+- `layer::pace`: each window paces on its own frame callbacks and `wp_presentation`, so two windows on 60 Hz and 120 Hz
+  outputs each run at their own rate.
+- At most `MAX_OS_LAYERS` (24) OS layers a window; past it, the layer that moves least is drawn into its parent.
+  Without subcompositor or viewporter there is one surface, and the viewer shifts and draws bands.
+
+There is no scene tree and no publish path: the host's frame is `glitnir::layer` commits, and the shell presents them
+inline on the host's thread. A reconnect makes the windows again, but not yet their OS layers (an open gap).
+
 ## Promotion and demotion
 
 `plan::hysteresis`: a layer that animates for 3 frames in a row is promoted, and its changes go to the GPU; a promoted

@@ -5,7 +5,6 @@
 
 use crate::committed::Committed;
 use crate::geom::Rect;
-use crate::scene::Kind;
 use kvardi::Px;
 use std::collections::BTreeMap;
 
@@ -109,11 +108,7 @@ impl Backing {
                 origin: (0, 0),
             };
             crate::atlas::with_shared(|a| {
-                for p in scene
-                    .layers
-                    .iter()
-                    .filter(|p| p.kind == Kind::Window && !p.prims.is_empty())
-                {
+                for p in scene.layers.iter().filter(|p| !p.prims.is_empty()) {
                     for c in &clips {
                         crate::prim::compose(&p.prims, a, c.intersect(&p.rect), &mut t);
                     }
@@ -167,30 +162,14 @@ impl Backings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::damage::Frames;
     use crate::prim::Prim;
-    use crate::scene::{LayerDesc, Scene};
     use std::sync::Arc;
 
     const BG: u32 = 0xff20_2020;
-    const ROOT: u64 = 1;
-    const WINDOW: u64 = 2;
 
-    /// A window of `w` x `h` at scale S whose window layer is BAND, holding stripes of quads shifted down by `dy`
-    /// device pixels (rounded corners included, so the edges are blended).
+    /// A picture at scale S whose one list is clipped to BAND, holding stripes of quads shifted down by `dy` device
+    /// pixels (rounded corners included, so the edges are blended).
     fn scene(s: i32, band: Rect, dy: i32) -> Arc<Committed> {
-        let all = Rect::new(Px(0), Px(0), Px(64 * s), Px(48 * s));
-        let mut sc = Scene::default();
-        let desc = |id, parent, kind, rect| LayerDesc {
-            id,
-            parent,
-            kind,
-            rect,
-            scale: f64::from(s),
-            visible: 1,
-        };
-        sc.upsert(&desc(ROOT, 0, 1, all)).unwrap();
-        sc.upsert(&desc(WINDOW, ROOT, 2, band)).unwrap();
         let prims: Vec<Prim> = (0..12)
             .map(|i| Prim::Quad {
                 id: i,
@@ -204,9 +183,7 @@ mod tests {
                 fill: 0xff00_0000 | (i as u32 * 0x0015_0b07),
             })
             .collect();
-        sc.set_prims(WINDOW, prims.into()).unwrap();
-        sc.commit(ROOT, &mut Frames::new());
-        sc.snapshot()
+        Committed::one(band, prims)
     }
 
     fn band(s: i32) -> Rect {

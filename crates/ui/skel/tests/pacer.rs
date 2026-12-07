@@ -183,8 +183,7 @@ mod pacer {
         assert_eq!(outstanding(&rec).0, 1);
         reconfigure(&mut shell, &rec, id, "");
         wait_for(&mut shell, |e| e.kind() == Kind::FrameReady);
-        assert!(!shell.present_tree(id).unwrap());
-        shell.flush().unwrap();
+        shell.present_bare(id).unwrap();
         until(&mut shell, "the re-armed callback", |_| {
             outstanding(&rec).0 == 2
         });

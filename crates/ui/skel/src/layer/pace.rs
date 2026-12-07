@@ -14,8 +14,11 @@ pub struct Pace {
 impl Pace {
     /// Record R: true when it is a frame for its window (the window may draw now).
     pub fn on_record(&mut self, r: &Record) -> bool {
-        let _stub = (r, ShellEvent::FrameReady);
-        false
+        if !matches!(r.event, ShellEvent::FrameReady) {
+            return false;
+        }
+        *self.frames.entry(r.window).or_default() += 1;
+        true
     }
 
     /// Window W's frames so far.

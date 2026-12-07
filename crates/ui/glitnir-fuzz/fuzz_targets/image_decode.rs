@@ -6,10 +6,9 @@
 #![no_main]
 
 use glitnir::images::{
-    GLITNIR_IMG_GIF, GLITNIR_IMG_PNG, GLITNIR_IMG_WEBP, Out, Params, glitnir_img_anim_free,
-    glitnir_img_decode, glitnir_img_free,
+    GLITNIR_E_PANIC, GLITNIR_IMG_GIF, GLITNIR_IMG_PNG, GLITNIR_IMG_WEBP, GLITNIR_OK, Out, Params,
+    glitnir_img_anim_free, glitnir_img_decode, glitnir_img_free,
 };
-use glitnir::status::{GLITNIR_E_PANIC, GLITNIR_OK};
 use libfuzzer_sys::fuzz_target;
 
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];

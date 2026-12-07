@@ -4,11 +4,9 @@
 //! - **The loss** (reader thread, `reader.rs`): with reconnecting on, a hangup posts the releases of held buttons,
 //!   touch cancels, an empty `PREEDIT`, our drag's `DRAG_DONE` and then `RECONNECTING`, holds the records (nothing of
 //!   the old connection is queued after it), signals `Shared::gone` and ends the reader.  Its key repeat ends with it.
-//! - **The host takes `RECONNECTING`** (`take_record`): each window's `LEAVE_OUTPUT` goes right before it, the
-//!   presenter thread is joined, and from then on every call that would send returns `Reconnecting`.  The thread left
-//!   at the loss; a compose that ended after it sent nothing (`Wire::gone`) and gave its buffers back, so the stage it
-//!   hands back keeps every front, the damage waiting in them and the packets still queued.  Begun buffers, waiting
-//!   pacers and content layers belong to the old connection and go when the windows are made again.
+//! - **The host takes `RECONNECTING`** (`take_record`): each window's `LEAVE_OUTPUT` goes right before it, and from
+//!   then on every call that would send returns `Reconnecting`.  Begun buffers and waiting pacers belong to the old
+//!   connection and go when the windows are made again.
 //! - **Each `reconnect` step** is bounded by its timeout.  One attempt lives across steps: a non-blocking connect to
 //!   the socket path saved at open (a missing, refusing or full socket waits for the next step), then `get_registry`
 //!   and `sync` on the new connection, read here until the `sync` is done.  A compositor that keeps its socket
@@ -18,11 +16,10 @@
 //!   after `done`, gives up with `DISCONNECTED`.
 //! - **On success:** the globals are bound again (`bind_globals`, the same code as open, so capabilities follow the
 //!   new compositor), the seat and its devices come back on a new reader queue, every pool's buffers are made again
-//!   from their own memfds with every slot released, the presenter's wire is replaced, a new reader starts, the windows
-//!   are made again (`remake_windows`: popups closed, top-levels and children made again with their state, owned
-//!   selections offered again at the first serial), the presenter thread starts again if it ran (nothing presents a
-//!   tree before its new configure, whose content ack takes a packet published after it) and `RECONNECTED` is
-//!   posted.  A drag over us that had not dropped
+//!   from their own memfds with every slot released, the wire is replaced, a new reader starts, the windows are made
+//!   again (`remake_windows`: popups closed, top-levels and children made again with their state, owned selections
+//!   offered again at the first serial; nothing presents a window before its new configure) and `RECONNECTED` is
+//!   posted.  A window's OS layers (`oslayer.rs`) are not made again.  A drag over us that had not dropped
 //!   left at the loss (`DND_LEAVE`, before `RECONNECTING`).
 
 use crate::api::*;
@@ -45,8 +42,6 @@ use wayland_client::{Connection, Dispatch, QueueHandle};
 pub(super) struct Reconnecting {
     /// The attempt in progress: its connection is the shell's since the connect, and this is its `sync`'s `done`.
     attempt: Option<Arc<AtomicBool>>,
-    /// The presenter ran on its thread at the loss: it starts again on success.
-    presenter_was_on: bool,
 }
 
 impl Reconnecting {
@@ -135,21 +130,9 @@ impl WaylandShell {
         Ok(ev)
     }
 
-    /// The host took `RECONNECTING`: the presenter thread, which left at the loss, is joined, and its stage keeps
-    /// every front for the new connection, whole.
+    /// The host took `RECONNECTING`: from now on nothing is sent until the windows are made again.
     fn loss_taken(&mut self) {
-        let presenter_was_on = self.presenting.thread.is_some();
-        self.presenter_stop();
-        if let Some(stage) = self.presenting.stage.as_mut() {
-            stage.connection_lost();
-        }
-        for p in self.main.presents.values() {
-            present::lock(p).drop_ghosts();
-        }
-        self.reconnect = Some(Reconnecting {
-            attempt: None,
-            presenter_was_on,
-        });
+        self.reconnect = Some(Reconnecting { attempt: None });
     }
 
     /// A bounded wait gave up because the connection went: `Reconnecting` when it went for a reconnect.
@@ -249,7 +232,7 @@ impl WaylandShell {
         }
         let queue = conn.new_event_queue::<MainState>();
         let mqh = queue.handle();
-        self.link.clear_wire();
+        self.wire = None;
         self.main_queue = queue;
         self.conn = conn;
         self.shared.resume();
@@ -352,28 +335,24 @@ impl WaylandShell {
         {
             return Err(self.give_up());
         }
-        let wire = self.main.wire(&self.conn, &self.shared, &mqh, &rqh);
+        let wire = self.main.wire(&mqh, &rqh);
         self.remake_pools(&wire);
-        self.link.set_wire(wire);
+        self.wire = Some(Arc::new(wire));
         // the old reader has finished; the new one reports through the same `reader_done`
         self.shared.reader_done.reset();
         match reader::spawn(self.conn.clone(), reader_queue, rstate) {
             Ok(t) => self.reader = Some(t),
             Err(_) => return Err(self.give_up()),
         }
-        let presenter_was_on = self.reconnect.take().is_some_and(|r| r.presenter_was_on);
+        self.reconnect = None;
         self.remake_windows()?;
-        if presenter_was_on {
-            let _outcome_not_needed = self.set_presenter_thread_impl(true);
-        }
         self.shared.post(Record::new(ShellEvent::Reconnected, 0, 0));
         self.shared.wake.signal();
         self.flush()
     }
 
-    /// Every window's buffers get new `wl_buffer`s from their own memfds (what they hold stays) and count as released;
-    /// content layers go (presenting promotes them again).
-    fn remake_pools(&mut self, wire: &crate::wayland::presenter::Wire) {
+    /// Every window's buffers get new `wl_buffer`s from their own memfds (what they hold stays) and count as released.
+    fn remake_pools(&mut self, wire: &crate::wayland::wire::Wire) {
         for p in self.main.presents.values() {
             present::lock(p).reconnected(p, wire);
         }

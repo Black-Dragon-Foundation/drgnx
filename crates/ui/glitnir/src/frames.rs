@@ -162,3 +162,110 @@ pub fn build(
     }
     out
 }
+
+/// The widest divider a card group fills, in device px: windows further apart are separate cards.
+pub const CARD_GROUP_GAP: i32 = 32;
+
+/// The card around the windows at OUTERS (device px), when they tile a rectangle as one column or one row with dividers
+/// of at most [`CARD_GROUP_GAP`] px between them and no window of OTHERS inside it: the rectangle and the dividers it
+/// fills. `None` for one window, or windows that tile no rectangle (they stay separate cards). (Carried from the
+/// retired scene tree for the workbench's cards.)
+pub fn card_group(outers: &[Rect], others: &[Rect]) -> Option<(Rect, Vec<Rect>)> {
+    let first = *outers.first()?;
+    if outers.len() < 2 || outers.iter().any(Rect::is_empty) {
+        return None;
+    }
+    // a column: one left edge and width; a row: one top edge and height
+    let column = outers.iter().all(|r| r.x == first.x && r.w == first.w);
+    if !column && !outers.iter().all(|r| r.y == first.y && r.h == first.h) {
+        return None;
+    }
+    let mut v = outers.to_vec();
+    v.sort_by_key(|r| if column { r.y } else { r.x });
+    let mut fill = Vec::new();
+    for p in v.windows(2) {
+        let (a, b) = (p[0], p[1]);
+        let gap = if column {
+            b.y - (a.y + a.h)
+        } else {
+            b.x - (a.x + a.w)
+        };
+        if !(0..=CARD_GROUP_GAP).contains(&gap) {
+            return None;
+        }
+        if gap > 0 {
+            fill.push(if column {
+                Rect::new(Px(a.x), Px(a.y + a.h), Px(a.w), Px(gap))
+            } else {
+                Rect::new(Px(a.x + a.w), Px(a.y), Px(gap), Px(a.h))
+            });
+        }
+    }
+    let rect = v.iter().fold(first, |acc, r| acc.bounds(r));
+    if others.iter().any(|o| !o.intersect(&rect).is_empty()) {
+        return None;
+    }
+    Some((rect, fill))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows that tile a rectangle as a column or a row, with dividers between them, are one card: its rectangle and
+    /// the dividers it fills. Anything else is no group (the windows stay separate cards).
+    #[test]
+    fn card_group_tiles_a_column_or_a_row() {
+        let top = Rect::new(Px(0), Px(0), Px(100), Px(40));
+        let mid = Rect::new(Px(0), Px(46), Px(100), Px(30));
+        let low = Rect::new(Px(0), Px(82), Px(100), Px(18));
+        // a column, in any order: the dividers between the windows
+        assert_eq!(
+            card_group(&[low, top, mid], &[]),
+            Some((
+                Rect::new(Px(0), Px(0), Px(100), Px(100)),
+                vec![
+                    Rect::new(Px(0), Px(40), Px(100), Px(6)),
+                    Rect::new(Px(0), Px(76), Px(100), Px(6))
+                ]
+            ))
+        );
+        // a row; windows that touch need no divider
+        let (a, b) = (
+            Rect::new(Px(10), Px(5), Px(30), Px(50)),
+            Rect::new(Px(40), Px(5), Px(20), Px(50)),
+        );
+        assert_eq!(
+            card_group(&[a, b], &[]),
+            Some((Rect::new(Px(10), Px(5), Px(50), Px(50)), vec![]))
+        );
+        // one window is a plain card
+        assert_eq!(card_group(&[top], &[]), None);
+        // not a rectangle: a different width, an overlap, a gap wider than a divider
+        assert_eq!(
+            card_group(&[top, Rect::new(Px(0), Px(46), Px(90), Px(30))], &[]),
+            None
+        );
+        assert_eq!(
+            card_group(&[top, Rect::new(Px(0), Px(30), Px(100), Px(30))], &[]),
+            None
+        );
+        assert_eq!(
+            card_group(
+                &[
+                    top,
+                    Rect::new(Px(0), Px(40 + CARD_GROUP_GAP + 1), Px(100), Px(30))
+                ],
+                &[]
+            ),
+            None
+        );
+        // another window inside the rectangle breaks it
+        assert_eq!(
+            card_group(&[top, mid], &[Rect::new(Px(20), Px(41), Px(10), Px(4))]),
+            None
+        );
+        // one beside it does not
+        assert!(card_group(&[top, mid], &[Rect::new(Px(106), Px(0), Px(50), Px(76))]).is_some());
+    }
+}

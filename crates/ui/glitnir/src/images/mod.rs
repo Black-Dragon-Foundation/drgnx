@@ -19,10 +19,15 @@ pub mod gif;
 pub mod png;
 pub mod webp;
 
-use crate::status::{GLITNIR_E_ARG, GLITNIR_E_PANIC, GLITNIR_OK};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
+
+/// The codes a decode answers.
+pub const GLITNIR_OK: i32 = 0;
+/// A decode panicked (the decoders catch it and answer this).
+pub const GLITNIR_E_PANIC: i32 = -1;
+pub const GLITNIR_E_ARG: i32 = -2;
 
 /// The formats.
 pub const GLITNIR_IMG_PNG: u32 = 0;
