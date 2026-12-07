@@ -7,6 +7,7 @@ pub mod frame;
 pub mod frames;
 pub mod inbox;
 pub mod link;
+pub mod project;
 pub mod raster;
 pub mod run;
 pub mod scene;

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
-    /// The file to open (the viewer opens none yet: the window comes up empty).
+    /// The folder or file to open: a file opens its project (`drgnx::project`).
     pub path: Option<PathBuf>,
     /// The profile (`dev`, `test`): its folders instead of the installed editor's (`stig`).
     pub profile: Option<String>,

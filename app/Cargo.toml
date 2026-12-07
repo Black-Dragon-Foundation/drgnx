@@ -23,6 +23,7 @@ stund.workspace = true
 kvardi.workspace = true
 bod.workspace = true
 serde_json.workspace = true
+toml_edit.workspace = true  # the recent projects' list
 eitri.workspace = true
 tracing.workspace = true
 # the scenes' PNG encoder: the pin glitnir has

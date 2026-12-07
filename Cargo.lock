@@ -1661,6 +1661,7 @@ dependencies = [
  "tempfile",
  "tidindi",
  "tokio",
+ "toml_edit",
  "tracing",
  "vag",
  "villa",

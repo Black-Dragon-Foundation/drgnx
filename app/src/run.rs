@@ -39,11 +39,16 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     // the hub link dials in the background: the first frame waits for nothing of it
     let pool = saman::Executor::new(2)?;
     let hub = erindi::Hub::open(&stig::Env::process(), hub_opts(), &pool.handle());
-    let mut app = App::open(&Files::in_dir(stig::config()), hub, pool.handle())?;
+    let files = Files::in_dir(stig::config()).recent_in(stig::state());
+    let mut app = App::open(&files, hub, pool.handle())?;
+    if let Some(path) = &args.path {
+        // opening is local: it waits for nothing of the hub
+        app.open_path(path)?;
+    }
     let id = shell.window(&WindowDesc {
         w: DEFAULT_SIZE.0,
         h: DEFAULT_SIZE.1,
-        title: "drgnx".into(),
+        title: app.title(),
         app_id: "drgnx".into(),
         flags: 0,
     })?;

@@ -21,22 +21,34 @@ const SHIPPED: &str = include_str!("../../settings/defaults.toml");
 /// How long the hub has to answer a write.
 const WRITE_DEADLINE: Duration = Duration::from_secs(10);
 
-/// The files the editor reads (the hub's config folder).
+/// The files the editor reads (the hub's config folder), and the one it keeps itself.
 #[derive(Clone, Debug)]
 pub struct Files {
     pub user: PathBuf,
     pub machine: PathBuf,
+    /// The list of recent projects (`recent.toml`): the editor's own, in its state folder.
+    pub recent: PathBuf,
 }
 
 impl Files {
-    /// The files in CONFIG, the hub's config folder.
+    /// The files in CONFIG, the hub's config folder; the recent list is in CONFIG too (a run uses [`Files::recent_in`]).
     pub fn in_dir(config: &Path) -> Files {
         Files {
             user: config.join(USER_FILE),
             machine: config.join(MACHINE_FILE),
+            recent: config.join(RECENT_FILE),
         }
     }
+
+    /// The same files, with the recent list in STATE, the editor's state folder.
+    pub fn recent_in(mut self, state: &Path) -> Files {
+        self.recent = state.join(RECENT_FILE);
+        self
+    }
 }
+
+/// The name of the recent projects' list.
+const RECENT_FILE: &str = "recent.toml";
 
 /// Where a change went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

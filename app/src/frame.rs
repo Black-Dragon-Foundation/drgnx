@@ -6,6 +6,7 @@ use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
 use crate::inbox::{self, Inbox};
 use crate::link::{Link, Msg};
+use crate::project::{Open, Project, Recent};
 use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
@@ -14,6 +15,7 @@ use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps};
 use kvardi::{Level, Lp, Px, Scale};
 use skel::event::{NHSHELL_STATE_SUSPENDED, Record, ShellEvent};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use tidindi::Notices;
@@ -82,6 +84,10 @@ pub struct App {
     notices: Arc<Notices>,
     /// What the hub link's tasks post, read by [`App::poll_hub`].
     inbox: Inbox<Msg>,
+    /// The open project (none until one is opened); `open_path` is its one writer.
+    project: Option<Project>,
+    /// The recent projects: it is their one writer.
+    recent: Recent,
 }
 
 impl App {
@@ -89,7 +95,12 @@ impl App {
     pub fn new() -> villa::Result<App> {
         let notices = Arc::new(Notices::new());
         let (inbox, _post) = inbox::inbox()?;
-        App::with(Settings::in_memory(notices.clone())?, notices, inbox)
+        App::with(
+            Settings::in_memory(notices.clone())?,
+            notices,
+            inbox,
+            Recent::none(),
+        )
     }
 
     /// An app that reads its settings from FILES and talks to the hub through the link that POOL runs: HUB is opened by
@@ -106,10 +117,16 @@ impl App {
             Settings::open(files, link, notices.clone())?,
             notices,
             inbox,
+            Recent::at(files.recent.clone()),
         )
     }
 
-    fn with(settings: Settings, notices: Arc<Notices>, inbox: Inbox<Msg>) -> villa::Result<App> {
+    fn with(
+        settings: Settings,
+        notices: Arc<Notices>,
+        inbox: Inbox<Msg>,
+        recent: Recent,
+    ) -> villa::Result<App> {
         let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
         let changes = settings.skipan().watch();
         Ok(App {
@@ -123,7 +140,62 @@ impl App {
             fonts,
             notices,
             inbox,
+            project: None,
+            recent,
         })
+    }
+
+    /// The open project, when one is open.
+    pub fn project(&self) -> Option<&Project> {
+        self.project.as_ref()
+    }
+
+    /// The recent projects (read only: `open_path` is their one writer).
+    pub fn recent(&self) -> villa::Result<Vec<std::path::PathBuf>> {
+        self.recent.list()
+    }
+
+    /// The window's title: the open project's name.
+    pub fn title(&self) -> String {
+        self.project
+            .as_ref()
+            .map_or_else(|| "drgnx".into(), Project::name)
+    }
+
+    /// Open PATH, a folder or a file (a file opens its project). It reads the file system only: it never waits for the
+    /// hub. The root is the newest recent project, and every window shows the new project.
+    pub fn open_path(&mut self, path: &Path) -> villa::Result<Changed> {
+        let project = Project::open(path)?;
+        self.recent.remember(project.root())?;
+        self.project = Some(project);
+        Ok(self.all_dirty())
+    }
+
+    /// Run the opening command ID (`project.open`, `project.open-recent`, `file.open`) with ARGS, as the user.
+    pub fn open_command(&mut self, id: &str, args: serde_json::Value) -> villa::Result<Changed> {
+        let v = self.registry.run(id, args, &mut bod::Cx::user())?;
+        match Open::parse(&v)? {
+            Open::Path(p) => self.open_path(&p),
+            Open::Recent(i) => {
+                let list = self.recent.list()?;
+                let root = list.get(i).ok_or_else(|| {
+                    villa::Error::not_found(format!("There is no recent project at {i}."))
+                })?;
+                self.open_path(root)
+            }
+        }
+    }
+
+    /// Every window needs a frame.
+    fn all_dirty(&mut self) -> Changed {
+        for w in self.windows.values_mut() {
+            w.dirty = true;
+        }
+        if self.windows.is_empty() {
+            Changed::Nothing
+        } else {
+            Changed::Redraw
+        }
     }
 
     /// The notices the editor has said.
