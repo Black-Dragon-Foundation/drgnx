@@ -855,16 +855,16 @@ A stage's declared outputs (`forseti::OutputDecl`, from its preset) are **pooled
 that an earlier job built in, so the tool rebuilds only what differs. A stage opts out with `outputs-pool = false`
 (`Derived::unpooled`); a `private+keys` job always gets fresh folders; a stage that declares no output holds none.
 
-The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/<output>/oK`, K up to `outputs_max`
-(`runner.conf` `[outputs] outputs_max`, 6) a partition. Each holds `data/` (what the tool sees), `hold` (its lock) and
+The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/<output>/oK`, K up to the disk policy's
+`max-folders` (6 by default; `runner.conf` no longer sets it) a partition. Each holds `data/` (what the tool sees), `hold` (its lock) and
 `meta.json`. Partitions keep a gate away from an author's folders, a toolchain from another's, and a lock-keyed output
 (`reuse = lock`, a `node_modules`) to the same lock files (the hash of their blob ids, `lock_hash`).
 
 - **Borrow.** `<partition>/lock` is taken, briefly, by every borrow and trim. A folder is held while anyone holds a
   shared lock on its `hold` file: `serve` from the borrow, and the job's `job-exec` for its whole life (`hold_for_job`,
   named in the attempt's `pool-hold` file), so a restarted `serve` frees nothing a running job uses. The choice is the
-  folder that last built the same worktree, else the least recently used, else a new one while fewer than `outputs_max`
-  exist. Several outputs are borrowed in name order, all or none.
+  folder that last built the same worktree, else the least recently used, else a new one while fewer than `max-folders`
+  exist. A new or empty folder is a **cold** borrow, one with earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
 - **Waiting.** At the offer, a pooled job whose output's partition has every folder held is refused with
   `WaitReason::OutputBusy` (`jobs why` names the output). An output tied to lock files is not asked then (the lock files
   are not read yet); a job that finds one busy at its start builds in folders of its own.
@@ -875,12 +875,16 @@ The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/
 - **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
   (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
   empty mountpoint in the source.
-- **Trimming.** Each folder is a register `Cache` item `output:<partition>/<output>/oK` with `output_cap_gb`
-  (`[outputs] output_cap_gb`, 80) as its budget. The guard never plans or removes one (`remove` refuses); a timer pass
-  runs `Pool::trim_pass`: below the evict floor every unheld folder is trimmed with `unread_days = 1`, above it the
-  one trimmed longest ago, if that was over a day ago. A trim removes files under the preset's `dirs` unread for
-  `unread_days`, then, over the cap, the `drop_order` entries in order (an output with no rule is emptied); a held
-  folder is skipped, and each removal is paced like any other.
+- **Value.** Each folder is a register item of kind `output` (`output:<partition>/<output>/oK`). The disk engine keeps
+  or removes it by its value like any other item (runner disk spec §5.1, §7): a removal takes the partition's lock and
+  the folder's `hold` exclusively first, so a folder a job holds never goes. At release (`Pool::release_with`) the
+  job's cost (`max(cpu_s, wall_s)` of its `result.json`; none for a disturbed job) is recorded in the register's
+  `partitions` as a cold or a warm borrow: what a warm folder saves is the value the plan reads. A new folder starts
+  empty (no reflink clone yet).
+- **Trimming.** No timer. When a job releases a folder over the policy's `folder-cap`, the folder is trimmed at once,
+  under the partition's lock and only once no job-exec still holds it: files under the preset's `dirs` unread for
+  `unread_days` go, then the `drop_order` entries in order until it is under the cap (an output with no rule is
+  emptied).
 - **The old layout.** `slots-target/<id>` left from before is registered at a guard pass as an idle build dir (last used
   at the epoch) and removed at that pass unless a job holds it. A slot no longer has a build folder.
 
@@ -913,25 +917,18 @@ so a crash mid-write leaves the old register; a register that does not parse is 
 
 ### The disk guard (`sync::guard`)
 
-The rules are `forseti::disk::DiskRules` (§4.8): evict below 80 GB free; build dirs and outputs may go after 24 h
-unused, recordings after 30 days, the rest after 3 days; the newest two images per name are kept; the owner's quota
-caps what drgnx keeps. Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
+The policy is the register's `forseti::disk::DiskPolicy` (`Register::policy_or_builtin`: the stored one, else the
+built-in one for the disk's size and profile; runner-disk spec §3), and the plan is `forseti::disk::plan` (spec §4).
+Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
 
-- **`plan(df, ours, items, pins, rules, now)`** is pure. While OURS (the bytes drgnx keeps) is over the quota, it
-  evicts anything not active or pinned, young items too, in the order below, until OURS is under the quota (what a
-  queued job needs stays, whatever the quota: artifact placement spec §7.2). Below
-  the evict floor it evicts every item past its age, in §4.8's order:
-  1. job folders (the hub pins one until it has collected it) and outputs;
-  2. artifacts no queued job needs (the hub pins those that one needs);
-  3. idle build dirs, least recently used first;
-  4. idle slots;
-  5. caches over their budget (whatever their age), then the others, lowest trust first;
-  6. unpinned images past the newest two of their name, oldest first (no age).
-
-  Above the floor, only caches over their budget are trimmed (`Why::CacheBudget`). An active item (`Pins::active`)
-  and an `unknown` one are never planned.
-- **`apply(reg, plan, live, df, io_full10, rules, log)`** re-reads `df` before every eviction for the floor and skips
-  the rest of those once the floor is met. Before each removal it waits while IO `full avg10` is above
+- **`plan_pass(reg, policy, pass, pins)`** is pure over the register: it hands every entry, with its value record, to
+  `forseti::disk::plan`, which orders the evictions by step (step 0 the ordered ones, then quota, budgets, total,
+  age, keep-newest) and by value inside a step. An active item (`PlanPins::active`), a queued job's item and an
+  `unknown` one are never planned.
+- **`carry_out(reg, plan, live, df, io_full10, policy, log)`** re-reads `df` before every eviction for the floor and
+  stops the space steps once `clean_to` is met. Each removal is a trash then an empty (`trash`, `empty`): the
+  register records `Trashed` before the rename, so a crash leaves a trash the next start (`restart`) empties. Before
+  each removal it waits while IO `full avg10` is above
   `pace_io_full_pct` (20 %), at most `pace_max_s` (60 s), on `stund`'s clock. It then re-checks the item and records
   a refusal, never skips it silently: one not in the register, an `unknown` one, one `live` says is in use (a running
   job, the hub's pins), a slot or build dir whose update or target lock a job holds, one whose path runs through a
@@ -1052,11 +1049,11 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   `runner.conf` is no GPU series and no error. The tests give the reader a table of recorded readings
   (`telemetry_nvml::Api`) and fixture trees, so they need no card.
 - **Rates** (`runner.conf`, `[telemetry]`, re-read every second and applied at once): `store_ms = 1000`,
-  `live_min_ms = 5`, `keep_days = 14`, `disk_every_s = 60`, `gpu = true`. With nobody watching the sampler ticks at
+  `live_min_ms = 5`, `disk_every_s = 60`, `gpu = true`. With nobody watching the sampler ticks at
   `store_ms`; a viewer asking `every_ms` gets `max(every_ms, live_min_ms)`; several viewers share one sampler at the
   fastest rate asked, each hearing at its own.
-- **Storage** (`<runner root>/telemetry/YYYY-MM-DD.bin`, no migration). 96-byte records, one file a day, pruned at
-  `keep_days`: a bucket (min, max, mean, last and the sample count of one metric of one id over one `store_ms`
+- **Storage** (`<runner root>/telemetry/YYYY-MM-DD.bin`, no migration). 96-byte records, one file a day; each day is a
+  `telemetry` item in the disk register, and the disk guard removes old days by its policy: a bucket (min, max, mean, last and the sample count of one metric of one id over one `store_ms`
   window, so a 20 ms spike is still in the 1 s history) or a marker. A range merges buckets into wider windows with
   the min of the mins, the max of the maxes, the count-weighted mean and the latest last. The disk register's
   `telemetry` item (folder size, evictable with its days) is Task 28's with the disk adapters.
@@ -1070,8 +1067,13 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 
 - **Before admission.** Below the evict floor an offer starts a pass and is refused with `WaitReason::DiskLow` ("the
   disk guard is freeing space"); the hub offers again.
-- **Every ten minutes.** `reconcile` (an unknown folder is reported, kept), `measure` for at most 5 s, a pass, then a
-  `disk` report of what changed.
+- **At the check interval** (`disk.check`, `check_interval`): `auto` checks every 60 s at or below `clean_below`,
+  else in a quarter of the time the fill rate needs to reach it (60 s to 30 min); `every = S` every S seconds;
+  `events` never on a timer. A timer pass runs `reconcile` (an unknown folder is reported, kept), `measure` for at most
+  5 s, registers the bundles and the telemetry days, pins the job folders not yet collected and the bundles in use,
+  adds the old bundles past `keep-newest`, plans, carries out, then sends a `disk` report of what changed.
+- **At a job's end.** The pass runs only when it is needed (`needs_pass`: free space below `clean_below` and the next
+  job's need, ours over `total`, or a kind over its budget).
 - **On an order.** `evict` from the hub (only the user's `runner reclaim`) is planned again on the runner: each item
   goes through `apply`, which re-checks it (in use, not in the register, unknown) and answers in `evicted` with the
   order's number.
@@ -1259,13 +1261,12 @@ runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). Wh
   while its job slice `drgnx-runner-work-<id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`;
   when that can't be asked, the folders alone decide): a labelled container whose slice is gone is an orphan and goes.
   A container without the label is never touched (the user's own `nidhogg-build-*`);
-- this hub's ended units (named in its own attempt records) still loaded;
-- this hub's job folders, collected or older than 24 h, whose attempt doesn't run;
-- bundles put there before its own that no process runs from and no running attempt (of any hub) started from (a
-  newer one is a hub's update, about to serve).
+- this hub's ended units (named in its own attempt records) still loaded.
 
-So two hubs on one runner, with one root and one prefix, never remove each other's containers, units or folders,
-and an update keeps the old bundle while its attempts run.
+Job folders and old bundles are disk items: the disk guard (above) removes them through the register, by its policy.
+
+So two hubs on one runner, with one root and one prefix, never remove each other's containers or units, and an update
+keeps the old bundle while its attempts run.
 
 ## bench
 

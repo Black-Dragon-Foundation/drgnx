@@ -1,24 +1,33 @@
-//! `serve`'s disk guard (`docs/develop/sleipnir.md`, "The disk guard"; editing-model design §4.8): the register's
-//! items, the pass that evicts them ([`crate::sync::guard`]'s `plan` and `apply`), and the frames that carry them.
+//! `serve`'s disk guard (`docs/develop/sleipnir.md`, "The disk guard"; runner disk spec §6.3): the register's items,
+//! the pass that removes them ([`crate::sync::guard`]'s `plan_pass` and `carry_out`, under the register's policy or the
+//! built-in one), and the frames that carry them.
 //!
-//! - A pass runs before an admission while the disk is below the evict floor, every [`super::CLEANUP_EVERY`] from
-//!   `tick` (after the register is reconciled and sized), and on the hub's `evict` order.
+//! - A pass runs on events: a job's end when [`needs_pass`] says so, before an admission while the disk is below
+//!   `clean-below`, and on the hub's `evict` order. The free-space check (for writers outside drgnx) runs at the
+//!   interval [`check_interval`] sets from the fill rate (none for `check = "events"`), after the register is
+//!   reconciled and sized.
+//! - Job folders, runner bundles and telemetry day files are items like any other: a running attempt's folder is
+//!   active, an uncollected one a queued job's pin until `keep-uncollected` ([`job_folder_holds`]); older bundles go by
+//!   [`old_bundles`]; day files go past their kind's `max-age`.
 //! - A pass on a live link runs on a thread of its own (a removal may wait up to a minute on IO pressure), so pings go
 //!   on; an offer that comes while it runs is refused, and admitted once it is done.
 //! - The hub's `pins` are kept in `<root>/pins.json`: without the hub, `serve` goes on with the last ones it had.
 //! - After a pass, and at hello and on the timer, a `disk` frame reports the items changed or gone since the last.
 
-use super::attempts::COLLECTED;
+use super::attempts::Found;
+use super::cleanup::Bundle;
 use super::{Event, Next, Serve};
 use crate::proto::Frame;
-use crate::sync::guard::{self as sg, Df, Evict, Evicted, Pins, Why};
+use crate::sync::guard::{self as sg, Df, Evicted, Pins};
 use crate::sync::outputs;
 use crate::sync::register::{Register, blocks_bytes, epoch_s};
 use crate::sync::slot::{self, SlotFamily};
+use forseti::disk::plan::{self as fplan, Pass, PlanPins};
+use forseti::disk::policy::{Check, DiskPolicy};
 use forseti::disk::{DiskItem, DiskReport, DiskRules, ItemKind, classes, owners_quota};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use stund::Instant;
 
@@ -63,13 +72,15 @@ pub(super) struct DiskState {
     /// A pass runs on its thread.
     pub guarding: bool,
     /// The hub's orders that came while a pass ran.
-    pub pending: Vec<(u64, Vec<Evict>)>,
+    pub pending: Vec<(u64, Vec<fplan::Evict>)>,
     /// The items as the last report had them.
     pub reported: BTreeMap<String, DiskItem>,
     /// Items gone since the last report.
     pub gone: BTreeSet<String>,
-    /// What evictions really gave back, per kind (the plan counts with it).
-    pub ratios: sg::Ratios,
+    /// When the next free-space check is due after the last pass ([`check_interval`]); none: `check = "events"`.
+    pub next_check: Option<Duration>,
+    /// The free bytes at the last check, and when: the fill rate is read from two checks.
+    pub last_free: Option<(Instant, u64)>,
 }
 
 impl DiskState {
@@ -85,6 +96,18 @@ impl DiskState {
                 "sleipnir serve: the disk guard keeps the hub's pins of {at} until it hears again"
             );
         }
+        // what the last run left half done (a removal, an item being made) ends or goes back, read from the register
+        match Register::open(root) {
+            Ok(mut reg) => {
+                let n = sg::restart(&mut reg);
+                if n > 0 {
+                    annall::eline!(
+                        "sleipnir serve: the disk register: {n} item(s) finished after a restart"
+                    );
+                }
+            }
+            Err(e) => annall::eline!("sleipnir serve: the disk register at start: {e}"),
+        }
         DiskState {
             pins,
             last_pass: now,
@@ -92,10 +115,15 @@ impl DiskState {
             pending: vec![],
             reported: BTreeMap::new(),
             gone: BTreeSet::new(),
-            ratios: sg::Ratios::default(),
+            // the first check comes soon after the start
+            next_check: Some(FIRST_CHECK),
+            last_free: None,
         }
     }
 }
+
+/// The first free-space check after `serve`'s start.
+const FIRST_CHECK: Duration = Duration::from_secs(60);
 
 /// IO pressure now, `full avg10` percent, from `/proc/pressure/io` (0 where it can't be read).
 fn io_full10_now() -> f64 {
@@ -112,10 +140,10 @@ fn io_full10_now() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Whether item ID is in use: LIVE names it, or it is a job folder whose attempt the hub hasn't collected yet (read
-/// from the folder now, so a pass that waited sees an attempt that started meanwhile).
-fn in_use(root: &Path, live: &BTreeSet<String>, id: &str) -> bool {
-    live.contains(id) || (id.starts_with("jobs/") && !root.join(id).join(COLLECTED).exists())
+/// Whether item ID is in use at its removal: LIVE (what runs here now) names it. A job folder's hold is read when the
+/// pass plans ([`job_folder_holds`]): an attempt that starts meanwhile has a folder of its own, never a planned one.
+fn in_use(live: &BTreeSet<String>, id: &str) -> bool {
+    live.contains(id)
 }
 
 /// The `image:<id>` ids of the image artifacts named in IDS: each `artifact:` id whose folder in ROOT's store holds an
@@ -139,6 +167,16 @@ pub fn image_pins(root: &Path, ids: &BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
+/// The cost of the job whose `result.json` is RESULT, seconds: `max(cpu_s, wall_s)`; none for a disturbed job (its time is
+/// no fair sample) or a result without them.
+pub(super) fn job_cost(result: &serde_json::Value) -> Option<f64> {
+    if result["disturbed"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let (cpu, wall) = result["cpu_s"].as_f64().zip(result["wall_s"].as_f64())?;
+    Some(cpu.max(wall))
+}
+
 /// PINS as a pass reads them in ROOT: each pinned or active image artifact pins its podman image the same way
 /// ([`image_pins`]).
 fn pass_pins(root: &Path, pins: &Pins) -> Pins {
@@ -148,28 +186,185 @@ fn pass_pins(root: &Path, pins: &Pins) -> Pins {
     out
 }
 
+/// The hub's PINS as the plan takes them (placement spec §7.2), with LIVE (what runs here now) active: what a queued
+/// job will need (the hub's `pinned`) yields only to the stop floor, after every unpinned item.
+fn plan_pins(root: &Path, pins: &Pins, live: BTreeSet<String>) -> PlanPins {
+    let p = pass_pins(root, pins);
+    let mut active = p.active;
+    active.extend(live);
+    PlanPins {
+        active,
+        queued: p.pinned,
+        user: BTreeSet::new(),
+    }
+}
+
 /// The bytes are GiB, rounded up.
 fn gib(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 30)
 }
 
-impl<W: Write> Serve<W> {
-    /// The rules this runner's passes keep: §4.8's, with the owner's cap from its own `runner.conf` (the hub's own
-    /// cap applies to its orders, [`owners_quota`]).
-    pub(super) fn disk_rules(&self) -> DiskRules {
-        let storage = self.platform.storage();
-        // a hosted runner's small disk gets floors that scale to it
-        // (read only for a hosted runner: a pass's own `df` reads are the guard's to count)
-        let total_gb = if storage.hosted {
-            self.platform
-                .df(&self.cfg.root)
-                .map_or(0, |d| d.total / sg::GB)
-        } else {
-            0
+/// Whether an event (spec §6.3: a job's end, a commit, a pull, a new slot, an admission that needs NEED more bytes, a
+/// new policy) starts a pass over ITEMS under POLICY with DF: free space under `clean-below` (plus NEED), a class over
+/// its budget, or drgnx over `total`.
+pub fn needs_pass(
+    items: &[DiskItem],
+    policy: &DiskPolicy,
+    df: forseti::disk::plan::Df,
+    need: u64,
+) -> bool {
+    if df.avail < policy.clean_below.saturating_add(need) {
+        return true;
+    }
+    let ours: u64 = items.iter().map(|i| i.bytes).sum();
+    if ours > policy.total {
+        return true;
+    }
+    let mut per_class: BTreeMap<ItemKind, u64> = BTreeMap::new();
+    for i in items {
+        *per_class
+            .entry(forseti::disk::policy::class_of(i.kind))
+            .or_default() += i.bytes;
+    }
+    // a class with no share has no budget to be over
+    per_class.into_iter().any(|(k, bytes)| {
+        let budget = policy.budget(k);
+        budget > 0 && bytes > budget
+    })
+}
+
+/// When the free-space check reads the disk next (spec §6.3), for writers outside drgnx: `auto` at
+/// `clamp((F - F_low) / fill rate / 4, 1 min, 30 min)` (30 min with no fill rate or a disk that does not fill), `every`
+/// at its own interval, `events` never.
+pub fn check_interval(
+    check: Check,
+    free: u64,
+    clean_below: u64,
+    fill_rate: Option<f64>,
+) -> Option<Duration> {
+    const MIN_S: f64 = 60.0;
+    const MAX_S: f64 = 1800.0;
+    match check {
+        Check::Events => None,
+        Check::Every(s) => Some(Duration::from_secs(s)),
+        Check::Auto => {
+            let s = match fill_rate {
+                _ if free <= clean_below => MIN_S,
+                Some(rate) if rate > 0.0 => {
+                    ((free - clean_below) as f64 / rate / 4.0).clamp(MIN_S, MAX_S)
+                }
+                // no fill rate yet, or a disk that empties
+                _ => MAX_S,
+            };
+            Some(Duration::from_secs(s as u64))
+        }
+    }
+}
+
+/// The job folders of FOLDERS (every hub's, under ROOT) that a pass must keep (spec §12): a running attempt's is active;
+/// one its hub has not collected stays as a queued job's pin (only the stop floor takes it, last) until it is
+/// `keep-uncollected` (KEEP_UNCOLLECTED_S) old. A collected one goes by its kind's `keep`. Returns (active, queued).
+pub fn job_folder_holds(
+    root: &Path,
+    folders: &[Found],
+    keep_uncollected_s: u64,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut active, mut queued) = (BTreeSet::new(), BTreeSet::new());
+    for f in folders {
+        // the register's id of a job folder is its path under the runner folder
+        let Ok(rel) = f.dir.strip_prefix(root) else {
+            continue;
         };
+        let id = rel.display().to_string();
+        if f.state == crate::proto::AttemptState::Running {
+            active.insert(id);
+        } else if !f.collected && f.age_s < keep_uncollected_s {
+            queued.insert(id);
+        }
+    }
+    (active, queued)
+}
+
+/// The runner bundles (`bin/<name>`) to remove (spec §12, kind `version`): OWN (the one this `serve` runs from), every
+/// newer one, every one a process runs from or a running attempt (any hub's, of FOLDERS) started from stays; of the older
+/// ones, the newest KEEP_NEWEST stay.
+pub fn old_bundles(
+    own: &str,
+    bundles: &[Bundle],
+    folders: &[Found],
+    keep_newest: u32,
+) -> Vec<String> {
+    let list: Vec<fplan::Version> = bundles
+        .iter()
+        .map(|b| fplan::Version {
+            name: b.name.clone(),
+            mtime: b
+                .mtime
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            held: b.in_use
+                || folders.iter().any(|f| {
+                    f.meta.bundle == b.name && f.state == crate::proto::AttemptState::Running
+                }),
+        })
+        .collect();
+    fplan::versions_to_drop(&list, own, keep_newest)
+}
+
+/// The register's sidecar images (named [`PX_NAME`]) to remove: CURRENT (`image:<id>`, the one this `serve` runs its
+/// sidecars from) and every newer one stay; of the older ones, the newest one stays (spec §12, `keep-newest = 1`).
+pub fn old_px(items: &[DiskItem], current: &str) -> Vec<String> {
+    let list: Vec<fplan::Version> = items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Image && i.name.as_deref() == Some(PX_NAME))
+        .map(|i| fplan::Version {
+            name: i.id.clone(),
+            mtime: i.created,
+            held: false,
+        })
+        .collect();
+    fplan::versions_to_drop(&list, current, 1)
+}
+
+/// The register's name of the relay sidecar's images.
+pub const PX_NAME: &str = "localhost/drgnx-px";
+
+impl<W: Write> Serve<W> {
+    /// The policy this runner's passes keep (runner disk spec §5.2, §9): the hub's last `disk-policy`, else the built-in
+    /// one for this disk's size and profile; the owner's own cap (`runner.conf` `[disk] quota_gb`) lowers the quota.
+    pub(super) fn disk_policy(&self) -> DiskPolicy {
+        let total = self.platform.df(&self.cfg.root).map_or(0, |d| d.total);
+        self.disk_policy_for(total)
+    }
+
+    /// [`Self::disk_policy`] for a disk of TOTAL bytes: a pass that has read `df` takes its size from that reading, so
+    /// one decision costs one `statvfs`.
+    fn disk_policy_for(&self, total: u64) -> DiskPolicy {
+        let root = &self.cfg.root;
+        let mut p = match Register::open(root) {
+            Ok(reg) => reg.policy_or_builtin(total, self.cfg.profile),
+            Err(_) => {
+                forseti::disk::policy::resolve(
+                    total,
+                    self.cfg.profile,
+                    &Default::default(),
+                    Default::default(),
+                )
+                .0
+            }
+        };
+        if let Some(own) = owners_quota(self.platform.disk_quota_gb(), None) {
+            let own = own.saturating_mul(sg::GB);
+            p.quota = Some(p.quota.map_or(own, |q| q.min(own)));
+        }
+        p
+    }
+
+    /// The rules the `disk` report's per-kind figures still read (the hub's view moves onto the policy in W3).
+    fn report_rules(&self) -> DiskRules {
         DiskRules {
             quota_gb: owners_quota(self.platform.disk_quota_gb(), None),
-            ..DiskRules::for_machine(total_gb, storage.hosted)
+            ..DiskRules::standard()
         }
     }
 
@@ -229,16 +424,19 @@ impl<W: Write> Serve<W> {
     pub(super) fn evict(&mut self, order: u64, ids: Vec<String>, why: String) -> Next {
         let plan = ids
             .into_iter()
-            .map(|id| Evict {
+            .map(|id| fplan::Evict {
                 id,
-                why: Why::Ordered(why.clone()),
+                step: 0,
+                why: fplan::Why::Ordered(why.clone()),
+                score: None,
+                rule: "reclaim".into(),
             })
             .collect();
         self.guard_pass(Some((order, plan)))
     }
 
-    /// Before an admission: below the evict floor a pass runs first. True while it runs on its thread (the offer
-    /// waits for it).
+    /// Before an admission: below `clean-below` a pass runs first. True while it runs on its thread (the offer waits
+    /// for it).
     pub(super) fn guard_before_admission(&mut self) -> bool {
         if self.disk.guarding {
             return true;
@@ -246,16 +444,50 @@ impl<W: Write> Serve<W> {
         let low = self
             .platform
             .df(&self.cfg.root)
-            .is_ok_and(|d| d.below_evict(&self.disk_rules()));
+            .is_ok_and(|d| d.avail < self.disk_policy_for(d.total).clean_below);
         if low {
             self.guard_pass(None);
         }
         self.disk.guarding
     }
 
-    /// The timer's pass: the register reconciled with the folder and sized (a bounded walk), a pass, a report.
+    /// The free-space check is due (spec §6.3): the interval the last check set has passed since the last pass.
+    pub(super) fn disk_check_due(&self) -> bool {
+        !self.disk.guarding
+            && self
+                .disk
+                .next_check
+                .is_some_and(|every| self.disk.last_pass.elapsed() >= every)
+    }
+
+    /// An event that may need a pass (spec §6.3: a job's end): a pass runs when [`needs_pass`] says so.
+    pub(super) fn disk_event(&mut self) -> Next {
+        if self.disk.guarding {
+            return Next::Go;
+        }
+        let root = &self.cfg.root;
+        let (Ok(reg), Ok(df)) = (Register::open(root), self.platform.df(root)) else {
+            return Next::Go;
+        };
+        if needs_pass(&reg.items(), &self.disk_policy_for(df.total), df, 0) {
+            return self.guard_pass(None);
+        }
+        Next::Go
+    }
+
+    /// The free-space check (for writers outside drgnx): the register reconciled with the folder and sized (a bounded
+    /// walk), a pass, a report; the next check's interval set by the fill rate since the last.
     pub(super) fn guard_timer(&mut self) -> Next {
         self.disk.last_pass = Instant::now();
+        if let Ok(df) = self.platform.df(&self.cfg.root) {
+            let policy = self.disk_policy_for(df.total);
+            let rate = self.disk.last_free.and_then(|(at, free)| {
+                let s = at.elapsed().as_secs_f64();
+                (s > 0.0).then(|| (free as f64 - df.avail as f64) / s)
+            });
+            self.disk.last_free = Some((Instant::now(), df.avail));
+            self.disk.next_check = check_interval(policy.check, df.avail, policy.clean_below, rate);
+        }
         if let Ok(mut reg) = Register::open(&self.cfg.root) {
             for rel in reg.reconcile() {
                 annall::eline!(
@@ -274,7 +506,7 @@ impl<W: Write> Serve<W> {
 
     /// One pass: ORDER's evictions, or the plan for the register now. On a live link it runs on a thread of its own;
     /// in a test (no events) it runs here.
-    pub(super) fn guard_pass(&mut self, order: Option<(u64, Vec<Evict>)>) -> Next {
+    pub(super) fn guard_pass(&mut self, order: Option<(u64, Vec<fplan::Evict>)>) -> Next {
         if self.disk.guarding {
             if let Some(o) = order {
                 self.disk.pending.push(o);
@@ -282,11 +514,8 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         }
         let root = self.cfg.root.clone();
-        let rules = self.disk_rules();
-        // a timer pass also trims the output pool: below the floor every unheld folder, above it one a day each
-        let mut trim_below = None;
-        let (number, plan) = match order {
-            Some((n, p)) => (Some(n), p),
+        let (number, plan, policy) = match order {
+            Some((n, p)) => (Some(n), p, self.disk_policy()),
             None => {
                 let Ok(mut reg) = Register::open(&root) else {
                     return Next::Go;
@@ -294,52 +523,89 @@ impl<W: Write> Serve<W> {
                 let Ok(df) = self.platform.df(&root) else {
                     return Next::Go;
                 };
-                trim_below = Some(df.below_evict(&rules));
+                let policy = self.disk_policy_for(df.total);
                 // what slots left under `slots-target/` from before is registered idle and goes at the next pass
                 if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
                     annall::eline!("sleipnir serve: the legacy build dirs: {e}");
                 }
-                let items = reg.items();
-                let ours = items.iter().map(|i| i.bytes).sum();
-                // btrfs under 16 GiB unallocated plans as if below the floor, whatever `df` says
+                // the runner bundles and the telemetry day files are items too (spec §12)
+                let bundles = super::cleanup::bundles(&root);
+                super::note(
+                    "the disk register",
+                    super::cleanup::register_bundles(&mut reg, &bundles),
+                );
+                super::note(
+                    "the disk register",
+                    super::telemetry_store::Store::at(&root.join("telemetry"))
+                        .register_days(&mut reg)
+                        .map(|_| ()),
+                );
+                // a running attempt's folder is active; an uncollected one a queued job's pin, for `keep-uncollected`
+                let folders = super::attempts::scan(&root, &|u| self.platform.active(u));
+                let (running, uncollected) =
+                    job_folder_holds(&root, &folders, policy.keep_uncollected_s);
+                let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
+                let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
+                // btrfs under 16 GiB unallocated plans as if below the stop floor, whatever `df` says
                 let forced = self.fs_now().iter().any(|r| {
                     r.btrfs.as_ref().is_some_and(|b| {
                         forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor
                     })
                 });
-                let extra = sg::Extra {
-                    force_floor: forced,
-                    ratios: Some(&self.disk.ratios),
+                let pass = Pass {
+                    df: Df {
+                        total: df.total,
+                        avail: if forced { 0 } else { df.avail },
+                    },
+                    trash_pending: 0,
+                    idle: self.live.is_empty(),
+                    now: epoch_s(),
                 };
-                let pins = pass_pins(&root, &self.disk.pins);
-                let mut plan = sg::plan_with(df, ours, &items, &pins, &rules, epoch_s(), &extra);
+                let mut pins = plan_pins(&root, &self.disk.pins, self.live_ids());
+                pins.active.extend(running);
+                pins.queued.extend(uncollected);
+                // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one,
+                // the newest older one) is never taken, not even at the stop floor
+                pins.active.extend(
+                    bundles
+                        .iter()
+                        .filter(|b| !old.contains(&b.name))
+                        .map(|b| format!("version:{}", b.name)),
+                );
+                let mut plan = sg::plan_pass(&reg, &policy, &pass, &pins);
+                plan.extend(old.iter().map(|name| fplan::Evict {
+                    id: format!("version:{name}"),
+                    step: 0,
+                    why: fplan::Why::Ordered("an older runner bundle".into()),
+                    score: None,
+                    rule: "disk.kinds.version.keep-newest".into(),
+                }));
                 if forced {
-                    // `apply` stops a floor eviction once `df` says the floor is met: these are ordered by btrfs's
+                    // a removal for the stop floor stops once `df` says the floor is met: these are planned by btrfs's
                     // allocation, which `df` does not show
-                    for e in &mut plan {
-                        if e.why == Why::Floor {
-                            e.why = Why::Ordered("btrfs under 16 GiB unallocated".into());
-                        }
+                    for e in plan.iter_mut().filter(|e| e.step == 1) {
+                        e.step = 0;
+                        e.why = fplan::Why::Ordered("btrfs under 16 GiB unallocated".into());
                     }
                 }
-                plan.extend(
-                    items
-                        .iter()
-                        .filter(|i| i.kind == ItemKind::BuildDir && i.last_used == 0)
-                        .filter(|i| !plan.iter().any(|e| e.id == i.id))
-                        .map(|i| Evict {
-                            id: i.id.clone(),
-                            why: Why::Ordered("a build dir from before the output pool".into()),
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                (None, plan)
+                let legacy: Vec<fplan::Evict> = reg
+                    .items()
+                    .iter()
+                    .filter(|i| i.kind == ItemKind::BuildDir && i.last_used == 0)
+                    .filter(|i| !plan.iter().any(|e| e.id == i.id))
+                    .map(|i| fplan::Evict {
+                        id: i.id.clone(),
+                        step: 0,
+                        why: fplan::Why::Ordered("a build dir from before the output pool".into()),
+                        score: None,
+                        rule: "legacy".into(),
+                    })
+                    .collect();
+                plan.extend(legacy);
+                (None, plan, policy)
             }
         };
-        let pool = trim_below
-            .filter(|_| root.join("pool").is_dir())
-            .and_then(|below| self.pool().map(|p| (p, below)));
-        if plan.is_empty() && number.is_none() && pool.is_none() {
+        if plan.is_empty() && number.is_none() {
             return Next::Go;
         }
         let live = self.live_ids();
@@ -351,8 +617,7 @@ impl<W: Write> Serve<W> {
                     &live,
                     &mut || sg::df(&root),
                     &mut io_full10_now,
-                    &rules,
-                    pool,
+                    &policy,
                 );
                 // the loop may have ended meanwhile: nothing then waits for the answer
                 if tx.send(Event::Guarded(number, done)).is_err() {
@@ -377,8 +642,7 @@ impl<W: Write> Serve<W> {
                     .machine(epoch_s(), limits)
                     .map_or(0.0, |m| m.psi.io_full10)
             },
-            &rules,
-            pool,
+            &policy,
         );
         self.guarded(number, done)
     }
@@ -389,9 +653,6 @@ impl<W: Write> Serve<W> {
         self.disk.guarding = false;
         self.disk.last_pass = Instant::now();
         for e in done.iter().filter(|e| e.refused.is_none()) {
-            if let Some(freed) = e.freed {
-                self.disk.ratios.observe(e.kind, e.bytes, freed);
-            }
             self.mark(&e.id, "evicted", &e.why.text());
             self.disk.gone.insert(e.id.clone());
             if let Some(sid) = e.id.strip_prefix("slot:") {
@@ -470,13 +731,13 @@ impl<W: Write> Serve<W> {
                 .cloned(),
         );
         gone.retain(|id| !now.contains_key(id));
-        let rules = self.disk_rules();
+        let rules = self.report_rules();
         let storage = self.platform.storage();
         let report = DiskReport {
             free: df.avail,
             total: df.total,
             ours: items.iter().map(|i| i.bytes).sum(),
-            quota: rules.quota_gb.map(|q| q.saturating_mul(sg::GB)),
+            quota: self.disk_policy().quota,
             btrfs_unallocated: self.platform.btrfs_unallocated(&root),
             classes: classes(&items, epoch_s(), &self.disk.pins, &rules),
             changed,
@@ -521,11 +782,11 @@ impl<W: Write> Serve<W> {
         super::note("the disk register", added);
     }
 
-    /// How many instances a slot family may have here: what the free disk above the evict floor holds at the p95 sizes
+    /// How many instances a slot family may have here: what the free disk above `clean-below` holds at the p95 sizes
     /// the register measured ([`slot::slot_limit`]), at most the runner's `max_slots`.
     pub(super) fn slot_limit(&self) -> u32 {
         let free = self.platform.df(&self.cfg.root).map_or(0, |d| d.avail);
-        let floor = self.disk_rules().evict_below_gb.saturating_mul(sg::GB);
+        let floor = self.disk_policy().clean_below;
         let (slot_p95, build_p95) = Register::open(&self.cfg.root).map_or((0, 0), |r| {
             (r.p95(ItemKind::Slot), r.p95(ItemKind::BuildDir))
         });
@@ -567,27 +828,25 @@ impl<W: Write> Serve<W> {
     }
 }
 
-/// PLAN carried out on ROOT's register, LIVE (and the job folders not collected yet) kept.
+/// PLAN carried out on ROOT's register, LIVE kept.
 fn run_pass(
     root: &Path,
-    plan: &[Evict],
+    plan: &[fplan::Evict],
     live: &BTreeSet<String>,
     df: &mut dyn FnMut() -> std::io::Result<Df>,
     io: &mut dyn FnMut() -> f64,
-    rules: &DiskRules,
-    pool: Option<(outputs::Pool, bool)>,
+    policy: &DiskPolicy,
 ) -> Vec<Evicted> {
     let Ok(mut reg) = Register::open(root) else {
         return vec![];
     };
-    let root: PathBuf = root.to_path_buf();
-    let done = sg::apply(
+    sg::carry_out(
         &mut reg,
         plan,
-        &|id| in_use(&root, live, id),
+        &|id| in_use(live, id),
         &mut || df().map_err(|e| villa::Error::io(format!("statvfs: {e}"))),
         io,
-        rules,
+        policy,
         &mut |e| match &e.refused {
             None => annall::eline!(
                 "sleipnir serve: the disk guard removed {} ({} bytes, {})",
@@ -601,23 +860,7 @@ fn run_pass(
                 e.why.text()
             ),
         },
-    );
-    // the output pool's folders are trimmed, never removed (below the floor: all of them)
-    if let Some((mut pool, below_floor)) = pool {
-        match pool.trim_pass(below_floor, epoch_s()) {
-            Ok(trimmed) => {
-                for t in trimmed {
-                    annall::eline!(
-                        "sleipnir serve: the disk guard trimmed {} ({} bytes)",
-                        t.id,
-                        t.freed
-                    );
-                }
-            }
-            Err(e) => annall::eline!("sleipnir serve: the disk guard's pool trim: {e}"),
-        }
-    }
-    done
+    )
 }
 
 #[cfg(test)]
@@ -707,30 +950,37 @@ mod tests {
             image_pins(t.path(), &pinned),
             BTreeSet::from([format!("image:{image_id}")])
         );
-        let mut items = reg.items();
-        items.push(DiskItem {
-            bytes: 50 * sg::GB,
-            ..item("cache:c".into(), ItemKind::Cache)
-        });
+        std::fs::create_dir_all(t.path().join("cache/c")).unwrap();
+        reg.add(
+            DiskItem {
+                bytes: 50 * sg::GB,
+                ..item("cache:c".into(), ItemKind::Cache)
+            },
+            Path::new("cache/c"),
+        )
+        .unwrap();
         let pins = Pins {
             pinned,
             ..Pins::default()
         };
-        let rules = DiskRules {
-            quota_gb: Some(0),
-            ..DiskRules::standard()
+        let quota = DiskPolicy {
+            quota: Some(0),
+            ..builtin(1000 * GB)
         };
-        let high = Df {
-            total: 1000 * sg::GB,
-            avail: 900 * sg::GB,
+        let pass = Pass {
+            df: Df {
+                total: 1000 * GB,
+                avail: 900 * GB,
+            },
+            trash_pending: 0,
+            idle: false,
+            now: 10 * 86_400,
         };
-        let plan = sg::plan(
-            high,
-            1000 * sg::GB,
-            &items,
-            &pass_pins(t.path(), &pins),
-            &rules,
-            0,
+        let plan = sg::plan_pass(
+            &reg,
+            &quota,
+            &pass,
+            &plan_pins(t.path(), &pins, BTreeSet::new()),
         );
         let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
         assert!(ids.contains(&"cache:c"), "{ids:?}");
@@ -747,6 +997,188 @@ mod tests {
             pass_pins(t.path(), &active)
                 .active
                 .contains(&format!("image:{image_id}"))
+        );
+    }
+
+    const GB: u64 = 1_000_000_000;
+
+    fn builtin(total: u64) -> DiskPolicy {
+        forseti::disk::policy::resolve(
+            total,
+            forseti::Profile::Dedicated,
+            &Default::default(),
+            Default::default(),
+        )
+        .0
+    }
+
+    fn df(avail: u64) -> forseti::disk::plan::Df {
+        forseti::disk::plan::Df {
+            total: 500 * GB,
+            avail,
+        }
+    }
+
+    // [D] pure (runner disk spec §6.3): a job's end starts a pass when a class is over its budget or the disk is under
+    // `clean-below` (with an admission's need added); with the disk free and every class in budget, none
+    #[test]
+    fn a_job_end_starts_a_pass_when_a_budget_is_over() {
+        let p = builtin(500 * GB);
+        let budget = p.budget(ItemKind::Cache);
+        assert!(budget > 0);
+        let cache = |bytes| DiskItem {
+            bytes,
+            ..item("cache:c".into(), ItemKind::Cache)
+        };
+        let free = df(400 * GB);
+        assert!(!needs_pass(&[cache(budget / 2)], &p, free, 0));
+        assert!(
+            needs_pass(&[cache(budget + GB)], &p, free, 0),
+            "over its budget"
+        );
+        assert!(
+            needs_pass(&[], &p, df(p.clean_below - 1), 0),
+            "under clean-below"
+        );
+        assert!(
+            needs_pass(&[], &p, df(p.clean_below + GB), 2 * GB),
+            "the admission's need takes it under"
+        );
+    }
+
+    // [D] pure (spec §6.3): `auto` reads the disk at a quarter of the time the fill rate takes to reach `clean-below`,
+    // between one and 30 minutes; a disk that does not fill is read every 30 minutes
+    #[test]
+    fn the_check_interval_follows_the_fill_rate() {
+        let low = 40 * GB;
+        let secs = |free, rate| {
+            check_interval(Check::Auto, free, low, rate).map(|d: Duration| d.as_secs())
+        };
+        // 80 GB above the floor at 100 MB/s: 800 s to fill, read after 200 s
+        assert_eq!(secs(120 * GB, Some(1e8)), Some(200));
+        // a fast fill: one minute at least
+        assert_eq!(secs(41 * GB, Some(1e10)), Some(60));
+        // a slow one, none, or a disk that empties: 30 minutes at most
+        assert_eq!(secs(400 * GB, Some(1e3)), Some(1800));
+        assert_eq!(secs(400 * GB, None), Some(1800));
+        assert_eq!(secs(400 * GB, Some(-5e6)), Some(1800));
+        // already under the floor: the shortest
+        assert_eq!(secs(30 * GB, Some(1e8)), Some(60));
+    }
+
+    // [D] pure (spec §6.3, Q3): `check = "events"` reads no timer; `every` reads its own
+    #[test]
+    fn check_events_reads_no_timer() {
+        assert_eq!(check_interval(Check::Events, GB, 40 * GB, Some(1e9)), None);
+        assert_eq!(
+            check_interval(Check::Every(600), 400 * GB, 40 * GB, Some(1e9)),
+            Some(Duration::from_secs(600))
+        );
+        assert!(check_interval(Check::Auto, 400 * GB, 40 * GB, None).is_some());
+    }
+
+    // [D] tmpfs root (Review Focus 1): a runner that never heard from a hub keeps its disk with the built-in policy for
+    // its size, and a pass under the stop floor plans by it; once the hub sends one, that one stands
+    #[test]
+    fn a_runner_without_a_hub_keeps_the_disk_with_builtin_defaults() {
+        let t = tempfile::tempdir().unwrap();
+        let mut reg = Register::open(t.path()).unwrap();
+        std::fs::create_dir_all(t.path().join("jobs/old.1")).unwrap();
+        reg.add(
+            DiskItem {
+                bytes: GB,
+                last_used: 1,
+                created: 1,
+                ..item("jobs/old.1".into(), ItemKind::JobFolder)
+            },
+            Path::new("jobs/old.1"),
+        )
+        .unwrap();
+        let p = reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated);
+        assert_eq!(p, builtin(500 * GB));
+        let pass = forseti::disk::plan::Pass {
+            df: df(p.stop_floor - 1),
+            trash_pending: 0,
+            idle: false,
+            now: 10 * 86_400,
+        };
+        let plan = sg::plan_pass(&reg, &p, &pass, &Default::default());
+        assert_eq!(
+            plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["jobs/old.1"]
+        );
+        let hubs = DiskPolicy {
+            stop_floor: 33 * GB,
+            ..builtin(500 * GB)
+        };
+        reg.set_policy(&hubs).unwrap();
+        assert_eq!(
+            reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated),
+            hubs
+        );
+    }
+
+    // [D] tmpfs root (spec §12): telemetry day files are `telemetry` items made on their day; one past `max-age` (14
+    // days) goes at any free space, a newer one stays
+    #[test]
+    fn telemetry_day_files_go_by_max_age() {
+        // 2026-11-01 and 2026-12-01, 00:00 UTC; the pass runs on 2026-12-06
+        const NOV1: u64 = 1_793_491_200;
+        const DEC1: u64 = 1_796_083_200;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("telemetry");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["2026-11-01.bin", "2026-12-01.bin"] {
+            eitri::fs::write(dir.join(f), "x").unwrap();
+        }
+        let mut reg = Register::open(t.path()).unwrap();
+        let n = super::super::telemetry_store::Store::at(&dir)
+            .register_days(&mut reg)
+            .unwrap();
+        assert_eq!(n, 2);
+        let (old, rel) = reg.get("telemetry:2026-11-01.bin").expect("registered");
+        // last used at its day's end
+        assert_eq!(
+            (old.kind, old.last_used),
+            (ItemKind::Telemetry, NOV1 + 86_400)
+        );
+        assert_eq!(rel, Path::new("telemetry/2026-11-01.bin"));
+        let pass = forseti::disk::plan::Pass {
+            df: df(400 * GB),
+            trash_pending: 0,
+            idle: true,
+            now: DEC1 + 5 * 86_400,
+        };
+        let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
+        let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["telemetry:2026-11-01.bin"]);
+        assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
+    }
+
+    // [D] pure (spec §12): of the sidecar's images the current one, every newer one and the newest older one stay;
+    // the older ones go, and an image of another name is not one of them
+    #[test]
+    fn an_old_sidecar_image_goes_by_keep_newest() {
+        let px = |hex: &str, created| DiskItem {
+            created,
+            ..sg::image_item(hex, PX_NAME, "", created)
+        };
+        let items = vec![
+            px("aa", 10),
+            px("bb", 20),
+            px("cc", 30),
+            px("dd", 40),
+            px("ee", 50),
+            DiskItem {
+                created: 5,
+                ..sg::image_item("ff", "q.io/other@sha256:00", "p", 5)
+            },
+        ];
+        assert_eq!(old_px(&items, "image:dd"), ["image:aa", "image:bb"]);
+        assert!(old_px(&items, "image:aa").is_empty());
+        assert!(
+            old_px(&items, "image:zz").is_empty(),
+            "an unknown current removes nothing"
         );
     }
 

@@ -1,7 +1,7 @@
 //! The output pool: reused build-output folders (docs/develop/sleipnir.md, "The output pool").
 //!
 //! A stage's preset declares build outputs ([`forseti::OutputDecl`]). Each is a folder `<root>/pool/<project>/<trust>/
-//! <role>/<toolchain>[~<lock hash>]/<output>/oK` (K up to `outputs_max`), borrowed by one job at a time and reused by
+//! <role>/<toolchain>[~<lock hash>]/<output>/oK` (K up to the policy's `max-folders`), borrowed by one job at a time and reused by
 //! the next, so a tool rebuilds only what differs. A folder holds `data/` (what the job sees), `hold` (its lock),
 //! `meta.json` (the manifest, the worktree that last built in it, its trim rule).
 //!
@@ -14,7 +14,11 @@
 //! - **Stale mtimes.** For an output whose tool trusts mtimes, a file of the source that differs from the folder's
 //!   manifest (or is new) gets mtime now at borrow, so the tool never takes old output for current. The manifest is
 //!   cleared at borrow and written at release: a folder a crash left is touched whole.
-//! - **Trimming.** The guard trims a folder (never removes it) by its preset's rule ([`Pool::trim_pass`]).
+//! - **Value.** Each folder is a register item of kind `output` (`output:<partition>/<output>/oK`): the disk engine
+//!   keeps or removes it by its value like any other item (runner disk spec §5.1, §7). A release records the job's
+//!   cost in its partition as a cold borrow (a new or empty folder) or a warm one ([`Pool::release_with`]).
+//! - **Trimming.** No timer: a folder over the policy's `folder-cap` is trimmed by its preset's `drop-order` when its
+//!   job releases it.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -23,6 +27,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use forseti::disk::value::Borrow;
 use forseti::disk::{DiskItem, ItemKind};
 use forseti::{JobTrust, OutputDecl, Role, TrimDecl, WaitReason};
 use rustix::fs::{AtFlags, CWD, FlockOperation, Timespec, Timestamps, UTIME_NOW, flock, utimensat};
@@ -70,8 +75,10 @@ pub struct Lease {
     pub id: String,
     /// The output it holds a folder of.
     pub output: String,
+    /// A new or empty folder (cold) or one with earlier work in it (warm).
+    pub borrow: Borrow,
     dir: PathBuf,
-    _hold: fs::File,
+    hold: fs::File,
 }
 
 impl Lease {
@@ -211,14 +218,8 @@ fn drop_unread(root: &Path, dir: &Path, cutoff: u64) -> villa::Result<()> {
     Ok(())
 }
 
-/// One folder trimmed by a pass.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Trimmed {
-    pub id: String,
-    pub freed: u64,
-}
-
-/// The pool of runner folder ROOT: at most `max` folders a partition, each budgeted `cap` bytes in the register.
+/// The pool of runner folder ROOT: at most `max` folders a partition (`max-folders`), each trimmed above `cap` bytes
+/// (`folder-cap`).
 pub struct Pool {
     root: PathBuf,
     max: u32,
@@ -260,20 +261,6 @@ impl Pool {
     fn id_of(&self, dir: &Path) -> String {
         let rel = dir.strip_prefix(self.root.join(POOL)).unwrap_or(dir);
         format!("{ID_PREFIX}{}", rel.display())
-    }
-
-    /// Every folder of the pool.
-    fn folders(&self) -> Vec<PathBuf> {
-        let mut level = vec![self.root.join(POOL)];
-        // project, trust, role, toolchain, output
-        for _ in 0..5 {
-            level = level.iter().flat_map(|d| subdirs(d)).collect();
-        }
-        level
-            .iter()
-            .flat_map(|d| subdirs(d))
-            .filter(|d| number(d).is_some())
-            .collect()
     }
 
     /// The folder to borrow in K's partition, held shared; the partition's lock is taken for the choice only.
@@ -413,7 +400,7 @@ impl Pool {
             reg.add(
                 DiskItem {
                     id: id.clone(),
-                    kind: ItemKind::Cache,
+                    kind: ItemKind::Output,
                     owner: k.project.clone(),
                     machine: String::new(),
                     bytes: 0,
@@ -431,21 +418,41 @@ impl Pool {
                 touched,
                 id,
                 output: k.output.clone(),
+                // a new or empty folder builds everything: a cold borrow
+                borrow: if has_files {
+                    Borrow::Warm
+                } else {
+                    Borrow::Cold
+                },
                 dir: p.dir,
-                _hold: p.hold,
+                hold: p.hold,
             });
         }
         Ok(leases)
     }
 
-    /// L's job ended at TREE on WORKTREE: the folder records what it was built from and is free again.
+    /// [`Pool::release_with`] with no cost measured.
     pub fn release(
         &mut self,
         l: Lease,
         worktree: &str,
         tree: &[(String, String)],
     ) -> villa::Result<()> {
-        let seq = subdirs(l.dir.parent().unwrap_or(&l.dir))
+        self.release_with(l, worktree, tree, None)
+    }
+
+    /// L's job ended at TREE on WORKTREE, costing COST_S (`max(cpu_s, wall_s)`; none: not measured): the folder records
+    /// what it was built from and is free again; the partition records the cost as a cold or a warm borrow (runner disk
+    /// spec §5.1); a folder over the folder cap is trimmed by its `drop-order` now.
+    pub fn release_with(
+        &mut self,
+        l: Lease,
+        worktree: &str,
+        tree: &[(String, String)],
+        cost_s: Option<f64>,
+    ) -> villa::Result<()> {
+        let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
+        let seq = subdirs(&part)
             .iter()
             .map(|d| read_meta(d).seq)
             .max()
@@ -458,7 +465,32 @@ impl Pool {
         meta.worktree = worktree.to_string();
         meta.manifest = Some(tree.iter().cloned().collect());
         write_meta(&l.dir, &meta)?;
-        Register::open(&self.root)?.touch(&l.id, now)
+        let mut reg = Register::open(&self.root)?;
+        reg.touch(&l.id, now)?;
+        if let Some(cost) = cost_s
+            && let Ok(rel) = part.strip_prefix(&self.root)
+        {
+            reg.record_borrow(&rel.display().to_string(), l.borrow, cost)?;
+        }
+        if blocks_bytes(&l.dir.join("data")) > self.cap {
+            self.trim_released(&part, &l, &meta.trim, now)?;
+        }
+        Ok(())
+    }
+
+    /// L's folder, over the cap at its release, trimmed by T: under PART's lock, and only once no job holds the folder
+    /// (the released lease's own lock turns exclusive; a job-exec that still holds it keeps the folder as it is).
+    fn trim_released(&self, part: &Path, l: &Lease, t: &TrimDecl, now: u64) -> villa::Result<()> {
+        let gate = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600)
+            .map_err(|e| io_err("its lock", e))?;
+        flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
+        if !try_lock(&l.hold, FlockOperation::NonBlockingLockExclusive)
+            .map_err(|e| io_err("a folder's lock", e))?
+        {
+            return Ok(());
+        }
+        drop(gate);
+        self.trim_held(&l.dir, t, self.cap, None, now).map(|_| ())
     }
 
     /// Trims folder N of K's partition, unless a job holds it: files under `t.dirs` unread for `unread_days` (the
@@ -499,6 +531,18 @@ impl Pool {
         }
         // held now: a borrow takes another folder while this one is trimmed
         drop(gate);
+        self.trim_held(dir, t, cap, unread_days, now).map(Some)
+    }
+
+    /// `trim` of the folder DIR, which the caller holds exclusively: the bytes freed.
+    fn trim_held(
+        &self,
+        dir: &Path,
+        t: &TrimDecl,
+        cap: u64,
+        unread_days: Option<u32>,
+        now: u64,
+    ) -> villa::Result<u64> {
         let data = dir.join("data");
         let before = blocks_bytes(&data);
         let days = u64::from(unread_days.unwrap_or(t.unread_days));
@@ -536,38 +580,7 @@ impl Pool {
         let mut meta = read_meta(dir);
         meta.trimmed_at = now;
         write_meta(dir, &meta)?;
-        Ok(Some(before.saturating_sub(blocks_bytes(&data))))
-    }
-
-    /// One guard pass over the pool: below the floor every unheld folder is trimmed with one day; above it the one
-    /// trimmed longest ago, if that was over a day ago. Held folders are skipped.
-    pub fn trim_pass(&mut self, below_floor: bool, now: u64) -> villa::Result<Vec<Trimmed>> {
-        let mut all: Vec<(u64, PathBuf, Meta)> = self
-            .folders()
-            .into_iter()
-            .map(|d| {
-                let m = read_meta(&d);
-                (m.trimmed_at, d, m)
-            })
-            .collect();
-        all.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        let mut done = vec![];
-        for (at, dir, meta) in all {
-            if !below_floor && now.saturating_sub(at) <= DAY_S {
-                continue;
-            }
-            let days = below_floor.then_some(1);
-            if let Some(freed) = self.trim_dir(&dir, &meta.trim, self.cap, days, now)? {
-                done.push(Trimmed {
-                    id: self.id_of(&dir),
-                    freed,
-                });
-                if !below_floor {
-                    break;
-                }
-            }
-        }
-        Ok(done)
+        Ok(before.saturating_sub(blocks_bytes(&data)))
     }
 }
 
@@ -995,8 +1008,21 @@ mod tests {
         (k, n, path)
     }
 
+    /// The policy of a dedicated 1000 GB disk.
+    fn policy() -> forseti::disk::policy::DiskPolicy {
+        forseti::disk::policy::resolve(
+            1000 * GB,
+            forseti::Profile::Dedicated,
+            &Default::default(),
+            Default::default(),
+        )
+        .0
+    }
+
+    // [D] tmpfs root (runner disk spec §5.1, §7): a pool folder is an `output` item like any other: below the stop floor
+    // the plan names it once no job holds it (it was trimmed and never removed before)
     #[test]
-    fn the_guard_trims_a_folder_and_never_removes_it() {
+    fn a_pool_folder_is_planned_by_value_like_any_item() {
         let root = tempfile::tempdir().unwrap();
         let mut p = pool(root.path(), 1);
         let now = epoch_s();
@@ -1006,37 +1032,80 @@ mod tests {
             drop_order: vec![],
         };
         let (_, _, path) = aged_folder(&mut p, &t, now);
-        // the plan never names a pool folder, however far the disk is below its floor and however old it is
         let reg = Register::open(root.path()).unwrap();
-        let items = reg.items();
-        assert!(
-            items.iter().any(|i| i.id.starts_with("output:")),
-            "registered"
-        );
-        let df = crate::sync::guard::Df {
-            total: 1000 * GB,
-            avail: GB,
+        let item = reg
+            .items()
+            .into_iter()
+            .find(|i| i.id.starts_with(ID_PREFIX))
+            .expect("registered");
+        assert_eq!(item.kind, ItemKind::Output);
+        let pass = forseti::disk::plan::Pass {
+            df: forseti::disk::plan::Df {
+                total: 1000 * GB,
+                avail: GB,
+            },
+            trash_pending: 0,
+            idle: false,
+            now: now + 400 * DAY,
         };
-        let plan = crate::sync::guard::plan(
-            df,
-            0,
-            &items,
-            &Default::default(),
-            &DiskRules::standard(),
-            now + 400 * DAY,
-        );
+        let plan = crate::sync::guard::plan_pass(&reg, &policy(), &pass, &Default::default());
         assert!(
-            plan.iter().all(|e| !e.id.starts_with("output:")),
-            "a pool folder is trimmed, never planned for removal: {plan:?}"
+            plan.iter().any(|e| e.id == item.id),
+            "below the stop floor the folder may go: {plan:?}"
         );
-        // the trim pass takes the old file and leaves the folder and its item
-        let done = p.trim_pass(false, now + 2 * DAY).unwrap();
-        assert_eq!(done.len(), 1, "{done:?}");
-        assert!(!path.join("deps/old").exists(), "the unread file went");
-        assert!(path.join("deps/new").exists(), "the fresh one stays");
-        assert!(path.exists());
-        let reg = Register::open(root.path()).unwrap();
-        assert!(reg.items().iter().any(|i| i.id.starts_with("output:")));
+        assert!(path.exists(), "a plan moves nothing");
+    }
+
+    // [D] tmpfs root (spec §5.1): the release records the job's cost per partition: a new or empty folder's job as
+    // cold, a folder with earlier work in it as warm
+    #[test]
+    fn release_records_cold_and_warm() {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(root.path(), 1);
+        let k = key(Role::Author, None);
+        let (src, tree) = source(&[("a.rs", "1")]);
+        let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+        assert_eq!(l.borrow, Borrow::Cold, "a new folder");
+        write(&l.path, "deps/a", "built");
+        p.release_with(l, "w1", &tree, Some(100.0)).unwrap();
+        let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+        assert_eq!(l.borrow, Borrow::Warm, "its earlier work is there");
+        p.release_with(l, "w1", &tree, Some(10.0)).unwrap();
+        let part = "pool/p/private/author/tc1/target";
+        let c = Register::open(root.path()).unwrap().partition(part);
+        assert_eq!((c.cold, c.warm), (vec![100.0], vec![10.0]));
+        // a release with no cost measured records nothing
+        let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+        p.release(l, "w1", &tree).unwrap();
+        let c = Register::open(root.path()).unwrap().partition(part);
+        assert_eq!((c.cold.len(), c.warm.len()), (1, 1));
+    }
+
+    // [D] tmpfs root (spec §7): a folder over the folder cap is trimmed by its drop order when its job releases it, with
+    // no timer
+    #[test]
+    fn a_folder_over_the_cap_is_trimmed_at_release() {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = Pool::open(root.path(), 1, 100 * 1024).unwrap();
+        let t = TrimDecl {
+            unread_days: 7,
+            dirs: vec![],
+            drop_order: vec!["release".into(), "debug".into()],
+        };
+        let k = key(Role::Author, None);
+        let d = decl("target", true, t);
+        let (src, tree) = source(&[("a.rs", "1")]);
+        let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
+        let big = "x".repeat(64 * 1024);
+        write(&l.path, "release/a", &big);
+        write(&l.path, "debug/a", &big);
+        let path = l.path.clone();
+        p.release_with(l, "w1", &tree, None).unwrap();
+        assert!(
+            !path.join("release").exists(),
+            "over the cap: the first of the drop order went"
+        );
+        assert!(path.join("debug/a").exists(), "under the cap after it");
     }
 
     #[test]
@@ -1090,13 +1159,7 @@ mod tests {
         let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
         write(&l.path, "deps/old", "x");
         set_times(&l.path.join("deps/old"), (now - 30 * DAY) as i64);
-        // below the floor every unheld folder is trimmed: this one is held
-        let done = p.trim_pass(true, now).unwrap();
-        assert!(done.iter().all(|t| t.freed == 0), "{done:?}");
-        assert!(
-            l.path.join("deps/old").exists(),
-            "a running job's folder is never trimmed"
-        );
+        // a running job's folder is never trimmed
         let freed = p.trim(&k, l.n, &t, 0, Some(1), now).unwrap();
         assert_eq!(freed, 0);
         assert!(l.path.join("deps/old").exists());

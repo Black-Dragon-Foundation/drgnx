@@ -517,9 +517,42 @@ impl DiskRegister {
                 Err(e) => tracing::warn!("runners: the disk source {}: {e}", s.name()),
             }
         }
-        let items: Vec<DiskItem> = owned.iter().map(|(i, _)| i.clone()).collect();
-        let ours = items.iter().map(|i| i.bytes).sum();
-        let plan = guard::plan(df, ours, &items, &Pins::default(), r, now);
+        // the engine's plan over the sources' items, under the built-in policy of the hub's disk with R's quota (the
+        // hub's own cleanups move onto the engine in full with the runner disk plan's W3)
+        let entries: Vec<forseti::disk::value::Entry> = owned
+            .iter()
+            .map(|(i, _)| forseti::disk::value::Entry {
+                item: i.clone(),
+                cost_s: None,
+                uses: 1.0,
+                decayed_at: i.last_used,
+            })
+            .collect();
+        let mut policy = forseti::disk::policy::resolve(
+            df.total,
+            forseti::Profile::Workstation,
+            &Default::default(),
+            Default::default(),
+        )
+        .0;
+        if let Some(q) = r.quota_gb {
+            policy.quota = Some(q.saturating_mul(guard::GB));
+        }
+        // the sources' pass runs on the hub's own timer, beside no job of its own: an idle pass, so `max-age` and `keep`
+        // (steps 4 to 6) hold too (a recording goes after 30 days unused)
+        let pass = forseti::disk::plan::Pass {
+            df,
+            trash_pending: 0,
+            idle: true,
+            now,
+        };
+        let plan = forseti::disk::plan::plan(
+            &pass,
+            &entries,
+            &Default::default(),
+            &policy,
+            &Default::default(),
+        );
         let mut done = Vec::new();
         for e in plan {
             let Some((item, n)) = owned.iter().find(|(i, _)| i.id == e.id) else {
@@ -538,7 +571,7 @@ impl DiskRegister {
                 id: e.id.clone(),
                 kind: item.kind,
                 bytes,
-                why: e.why,
+                why: guard::wire_why(&e.why),
                 at: now,
                 refused,
                 freed: None,
@@ -1187,15 +1220,19 @@ mod tests {
             total: 1000 * GB,
             avail: 10 * GB,
         };
+        // below the stop floor no `min-age` holds: the young backup goes too, through its source
         let done = reg.run_sources(low, &DiskRules::standard(), NOW);
-        assert_eq!(*saman::lock(&src.removed), ["records:old".to_string()]);
+        assert_eq!(
+            *saman::lock(&src.removed),
+            ["records:old".to_string(), "records:new".to_string()]
+        );
         let refused: Vec<&str> = done
             .iter()
             .filter(|e| e.refused.is_some())
             .map(|e| e.id.as_str())
             .collect();
         assert_eq!(refused, ["records:kept"]);
-        assert_eq!(done.len(), 2, "the young backup is not planned");
+        assert_eq!(done.len(), 3, "{done:?}");
         // above the floor nothing of a source goes
         let high = Df {
             total: 1000 * GB,

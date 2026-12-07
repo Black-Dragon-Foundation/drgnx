@@ -56,6 +56,8 @@ pub struct SuiteCache {
     /// Above this many bytes the guard trims the cache between jobs (a compiler cache's default is
     /// [`forseti::disk::COMPILER_CACHE_GB`]); none: only its age and the floor decide.
     pub budget_bytes: Option<u64>,
+    /// The variable that sets the tool's own size limit (the preset's `size-env`): [`size_vars`] sets it.
+    pub size_env: Option<String>,
 }
 
 impl From<&forseti::CacheSpec> for SuiteCache {
@@ -65,8 +67,23 @@ impl From<&forseti::CacheSpec> for SuiteCache {
             inside: c.inside.clone(),
             sharing: c.sharing,
             budget_bytes: c.budget_bytes(),
+            size_env: c.size_env.clone(),
         }
     }
+}
+
+/// The variables that give each of SUITE_CACHES with a `size-env` and a budget its share, in MiB (`<n>M`, the form
+/// sccache and ccache read): the tool trims at write time in its own order, and the guard removes the whole cache only
+/// when it is far over (runner disk spec §5.3).
+pub fn size_vars(suite_caches: &[SuiteCache]) -> Vec<(String, String)> {
+    suite_caches
+        .iter()
+        .filter_map(|c| {
+            let var = c.size_env.as_ref()?;
+            let mib = c.budget_bytes? >> 20;
+            Some((var.clone(), format!("{mib}M")))
+        })
+        .collect()
 }
 
 /// What `mounts_for` needs to know of a job.
@@ -166,25 +183,46 @@ pub fn for_network(caches: Vec<SuiteCache>) -> Vec<SuiteCache> {
         .collect()
 }
 
-/// Removes the private caches of JOB's attempt (SUITE_CACHES, the job's, every one of them `private`): a networked
-/// job's caches are gone with it, never kept for another.
-pub fn remove_private(job: &CacheJob, suite_caches: &[SuiteCache]) -> villa::Result<()> {
+/// Removes the private caches of JOB's attempt (those of SUITE_CACHES that are `private`; every one for a networked job)
+/// with their items in REG: a private cache's `keep` is `0s`, so it is gone with its job, never kept for another.
+pub fn remove_private(
+    reg: &mut Register,
+    job: &CacheJob,
+    suite_caches: &[SuiteCache],
+) -> villa::Result<()> {
     let private: Vec<SuiteCache> = suite_caches
         .iter()
         .filter(|c| c.sharing == Sharing::Private)
         .cloned()
         .collect();
+    let failed = |m: &Mount, e: std::io::Error| {
+        villa::Error::io(format!("the private cache {}: {e}", m.host.display()))
+    };
     for m in mounts_for(job, &[], &private) {
-        match std::fs::remove_dir_all(&m.host) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(villa::Error::io(format!(
-                    "the private cache {}: {e}",
-                    m.host.display()
-                )));
+        let rel = m
+            .host
+            .strip_prefix(reg.root())
+            .map_err(|_| villa::Error::refused("a cache outside the runner folder"))?
+            .to_path_buf();
+        let id = format!("cache:{}", rel.display());
+        if reg.state(&id).is_none() {
+            // never registered (the job ended before its caches were): only its folder, if any
+            match super::guard::remove_beneath(reg.root(), &rel) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&m, e)),
+                _ => continue,
             }
         }
+        // the item goes as every removal does: the intent recorded, the folder renamed into trash, the trash emptied
+        let evict = forseti::disk::plan::Evict {
+            id: id.clone(),
+            step: 0,
+            why: forseti::disk::plan::Why::Ordered("a private cache ends with its job".into()),
+            score: None,
+            rule: "disk.kinds.cache.keep".into(),
+        };
+        super::guard::trash(reg, &id, &evict)
+            .and_then(|_| super::guard::empty(reg, &id))
+            .map_err(|e| failed(&m, e))?;
     }
     Ok(())
 }
@@ -309,12 +347,14 @@ mod tests {
                 inside: "/cargo".into(),
                 sharing: Sharing::Shared,
                 budget_bytes: Some(10 << 30),
+                size_env: None,
             },
             SuiteCache {
                 name: "dnf".into(),
                 inside: "/var/cache/dnf".into(),
                 sharing: Sharing::Private,
                 budget_bytes: None,
+                size_env: None,
             },
         ]
     }
@@ -378,7 +418,8 @@ mod tests {
         // another job's shared cache, in the same project
         let other = dir(&root, "drgnx", JobTrust::Private, Role::Gate, "cargo-home");
         std::fs::create_dir_all(&other).unwrap();
-        remove_private(&job, &nets).unwrap();
+        let mut reg = Register::open(&root).unwrap();
+        remove_private(&mut reg, &job, &nets).unwrap();
         assert!(!host.exists(), "the private cache outlived its attempt");
         assert!(other.exists());
     }
@@ -630,6 +671,7 @@ mod tests {
             inside: "/store".into(),
             sharing: Sharing::Locked,
             budget_bytes: None,
+            size_env: None,
         }];
         let a = mounts_for(
             &role_job(root, JobTrust::Private, Role::Gate, "a.1", &target),
@@ -656,8 +698,68 @@ mod tests {
             budget_gib: None,
             env: vec![],
             readonly_env: vec![],
+            size_env: None,
         };
         let c = SuiteCache::from(&spec);
         assert_eq!(c.budget_bytes, Some(forseti::disk::COMPILER_CACHE_GB << 30));
+    }
+
+    // [D] pure (runner disk spec §5.3): a cache whose preset names its tool's size variable gets it, set to its
+    // budget; one with no variable or no budget gets nothing
+    #[test]
+    fn a_cache_with_size_env_gets_its_share() {
+        let spec = forseti::CacheSpec {
+            name: "objects".into(),
+            inside: "/objects".into(),
+            kind: Some("compiler".into()),
+            sharing: Sharing::Shared,
+            budget_gib: Some(10),
+            env: vec![],
+            readonly_env: vec![],
+            size_env: Some("SCCACHE_CACHE_SIZE".into()),
+        };
+        let mut all = vec![SuiteCache::from(&spec)];
+        all.extend(caches());
+        assert_eq!(
+            size_vars(&all),
+            [("SCCACHE_CACHE_SIZE".to_string(), "10240M".to_string())]
+        );
+        // a networked job's private copy keeps its limit
+        assert_eq!(size_vars(&for_network(all.clone())), size_vars(&all));
+        let unbudgeted = SuiteCache {
+            budget_bytes: None,
+            ..all[0].clone()
+        };
+        assert!(size_vars(&[unbudgeted]).is_empty());
+    }
+
+    // [D] tmpfs root (spec §4, `keep = "0s"`): a private cache is registered and goes, folder and item, when its job
+    // ends, whether the job had a network or not; a shared cache stays
+    #[test]
+    fn a_private_cache_goes_when_its_job_ends() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("runner");
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("jobs/a.1/outputs");
+        let all = caches();
+        let job = job(&root, JobTrust::Private, "a.1", &target);
+        let mounts = mounts_for(&job, &all);
+        for m in &mounts {
+            std::fs::create_dir_all(&m.host).unwrap();
+            eitri::fs::write(m.host.join("pkg"), "x").unwrap();
+        }
+        let mut reg = Register::open(&root).unwrap();
+        register(&mut reg, &job, &all, &mounts, 100).unwrap();
+        let ids = item_ids("drgnx", JobTrust::Private, Role::Gate, "a.1", &all);
+        assert!(ids.iter().all(|i| reg.get(i).is_some()), "{ids:?}");
+        remove_private(&mut reg, &job, &all).unwrap();
+        let private = &mounts.last().unwrap().host;
+        assert!(!private.exists(), "the private cache outlived its job");
+        assert!(reg.get(&ids[1]).is_none(), "its item went with it");
+        assert!(
+            mounts[1].host.join("pkg").exists(),
+            "the shared cache stays"
+        );
+        assert!(reg.get(&ids[0]).is_some());
     }
 }

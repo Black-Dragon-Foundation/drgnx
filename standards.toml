@@ -177,6 +177,7 @@ clippy = [
     "std::fs::rename",
     "std::fs::OpenOptions::open",
 ]
+scan = ["no-tree-walk"]
 conformance = "crates/hub/eitri/tests/conformance.rs"
 
 [[standard]]

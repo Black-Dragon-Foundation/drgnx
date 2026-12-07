@@ -285,6 +285,8 @@ pub(super) struct Aliases {
     names: BTreeMap<String, Vec<String>>,
     globs: Vec<Vec<String>>,
     types: BTreeMap<String, syn::Type>,
+    /// The last segment of every name a `use` brings in, a `_` rename's included (a trait brought in for its methods).
+    imported: std::collections::BTreeSet<String>,
 }
 
 impl Aliases {
@@ -332,10 +334,12 @@ impl Aliases {
                     prefix.push(name.clone());
                     let full = self.absolute(prefix);
                     prefix.pop();
+                    self.imported.insert(name.clone());
                     self.names.insert(name, full);
                 }
             }
             syn::UseTree::Rename(r) => {
+                self.imported.insert(r.ident.to_string());
                 prefix.push(r.ident.to_string());
                 let full = self.absolute(prefix);
                 prefix.pop();
@@ -997,6 +1001,19 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 &id,
                 "disallowed-path",
                 format!("`std::fs::OpenOptions::open` is reached only through `{owner}`"),
+            );
+        }
+        // `st_blocks` read through `MetadataExt`: a size walk of its own; trees are sized by eitri's `tree_blocks`
+        if m.method == "blocks"
+            && m.args.is_empty()
+            && self.aliases.imported.contains("MetadataExt")
+            && let Some(id) = self.rule("no-tree-walk")
+        {
+            self.hit(
+                m.method.span(),
+                &id,
+                "no-tree-walk",
+                "`st_blocks` read through `MetadataExt`: a tree is sized only by `eitri::tree_blocks`".into(),
             );
         }
         if names_colour(&m.method.to_string())

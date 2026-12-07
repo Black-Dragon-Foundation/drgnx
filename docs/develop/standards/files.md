@@ -42,13 +42,24 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
   `io::Result` shape): the path is resolved first and must still be inside `root` (`/sys`, `/proc`, or a test's
   stand-in tree), else `Escapes`. A hub file never goes through it.
 
+**Trees.** A folder is sized and removed by one walk each, so no cleanup follows a link or leaves its root:
+
+- `eitri::tree_blocks(root, out_of_time)` sizes a tree as the disk holds it (`st_blocks` × 512, so a sparse file
+  counts what it uses). No link is followed: a link counts its own blocks. `out_of_time` is asked between entries (a
+  time budget); once it says so the walk stops and the answer is marked incomplete. A root that is gone is 0.
+- `eitri::remove_tree(root, rel)` removes `root/rel` whole: each folder on the way opened with `O_NOFOLLOW`, a link
+  inside unlinked as a link, a read-only folder made writable by its owner to be emptied.
+
+The scanner rule `no-tree-walk` refuses `.blocks()` in a file that brings in `MetadataExt` outside `eitri`: a size walk
+of its own.
+
 **`eitri::fs`** is the same calls in the `io::Result` form, for code that reports `std::io::Error`: `write`, `write_mode`
 (a private file; the new file has exactly the mode), `write_in_place` (a file a lock is held on), `write_via` (the caller
 names the temporary), `write_atomic`, `read`, `read_to_string`, `read_sys_to_string`, `rename`, `append` and
 `write_pipe`. Every one writes whole or not at all. With the feature `test-support`, `eitri::fs::disk::slow(path)` holds
 a call on that path until the test releases it (a slow disk, deterministically; one path per process).
 
-**Enforced by:** clippy's `disallowed-methods` on the `std::fs` calls above. Owner: `eitri` (in `crates/hub/eitri`
+**Enforced by:** clippy's `disallowed-methods` on the `std::fs` calls above, and the scanner's `no-tree-walk`. Owner: `eitri` (in `crates/hub/eitri`
 until it moves into `crates/std`), with `hlaup` as co-owner: it creates the files a program writes and then runs, with a
 private descriptor table (a rename keeps the same file, so `replace_file` cannot give that) (`co_owners` in `standards.toml`). Conformance: `crates/hub/eitri/tests/conformance.rs` (a planted link; a full disk
 from `RLIMIT_FSIZE`).

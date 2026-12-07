@@ -162,15 +162,19 @@ fn suite_caches(spec: &JobSpec) -> Vec<SuiteCache> {
     }
 }
 
-/// An attempt of SPEC (id ATTEMPT, `<job>.<attempt>`) in DIR ended: a networked job's private caches go with it, so
-/// what its network brought is never read by another job.
+/// An attempt of SPEC (id ATTEMPT, `<job>.<attempt>`) in DIR ended: its private caches go with it (a private cache's
+/// `keep` is `0s`; every cache of a networked job is private, so what its network brought is never read by another job).
 pub(super) fn attempt_ended(
     root: &Path,
     dir: &Path,
     spec: &JobSpec,
     attempt: &str,
 ) -> villa::Result<()> {
-    if spec.derived.hosts.is_empty() {
+    let caches = suite_caches(spec);
+    if !caches
+        .iter()
+        .any(|c| c.sharing == forseti::Sharing::Private)
+    {
         return Ok(());
     }
     let outputs_dir = dir.join(OUTPUTS_DIR);
@@ -182,7 +186,8 @@ pub(super) fn attempt_ended(
         id: attempt,
         outputs_dir: &outputs_dir,
     };
-    cache::remove_private(&job, &suite_caches(spec))
+    let mut reg = Register::open(root)?;
+    cache::remove_private(&mut reg, &job, &caches)
 }
 
 /// The command line of a `files` download (a fetch with no steps): the runner's own `EXE files-fetch`, which reads the
@@ -380,6 +385,8 @@ pub(super) fn prepare(
             pairs.extend(c.readonly_env.iter().cloned());
         }
     }
+    // each cache whose tool keeps its own size gets its share (`size-env`): the tool trims at write time
+    pairs.extend(cache::size_vars(&specs));
     pairs.extend(spec.derived.env.iter().cloned());
     let (env, key_vars) = if spec.derived.expand || !pairs.is_empty() {
         let e = expand::expand_env(&pairs, &ctx)?;
@@ -456,6 +463,8 @@ fn host_stage(
     for c in &spec.derived.caches {
         pairs.extend(c.env.iter().cloned());
     }
+    // as a container job: each cache whose tool keeps its own size gets its share
+    pairs.extend(cache::size_vars(&specs));
     pairs.extend(spec.derived.env.iter().cloned());
     let env = expand::expand_env(&pairs, &ctx)?.vars;
     let cwd = if spec.cwd == Path::new(".") || spec.cwd.as_os_str().is_empty() {
@@ -610,6 +619,7 @@ fn image_job(
         inside: BUILD_CACHE_INSIDE.into(),
         sharing: forseti::Sharing::Shared,
         budget_bytes: None,
+        size_env: None,
     }];
     let mounts = cache::mounts_for(&job, &[], &specs);
     let host = &mounts[0].host;
@@ -935,6 +945,7 @@ mod tests {
             budget_gib: None,
             env: vec![],
             readonly_env: vec![],
+            size_env: None,
         }];
         spec.derived.outputs = vec![decl("target")];
         let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
@@ -963,6 +974,74 @@ mod tests {
             r.outputs.iter().all(|o| !o.host.starts_with("/r/pool")),
             "a networked stage leased a pooled folder: {:?}",
             r.outputs
+        );
+    }
+
+    /// A spec whose one cache names its tool's size variable, with a 2 GiB budget.
+    fn sized_cache_spec() -> JobSpec {
+        let mut spec = crate::serve::tests_spec();
+        spec.derived.caches = vec![forseti::CacheSpec {
+            name: "objects".into(),
+            inside: "/objects".into(),
+            kind: Some("compiler".into()),
+            sharing: forseti::Sharing::Shared,
+            budget_gib: Some(2),
+            env: vec![],
+            readonly_env: vec![],
+            size_env: Some("SCCACHE_CACHE_SIZE".into()),
+        }];
+        spec
+    }
+
+    /// [D] tmpfs root (runner disk spec §5.3): a container job's env sets each cache's `size-env` to its budget in MiB.
+    #[test]
+    fn a_container_job_gets_its_caches_size_vars() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dir, src) = folders(t.path());
+        let spec = sized_cache_spec();
+        let at = Attempt {
+            id: "t.1",
+            pooled: &[],
+            jobs: 1,
+        };
+        let Plan::Run(r) = prepare(
+            &root,
+            &dir,
+            &src,
+            &spec,
+            &at,
+            &RunnerArgs::local("0000aaaa"),
+        )
+        .unwrap() else {
+            panic!("a container job")
+        };
+        assert!(
+            r.env
+                .iter()
+                .any(|(k, v)| k == "SCCACHE_CACHE_SIZE" && v == "2048M"),
+            "{:?}",
+            r.env
+        );
+    }
+
+    /// [D] tmpfs root (runner disk spec §5.3): a host stage's env sets each cache's `size-env` too.
+    #[test]
+    fn a_host_stage_gets_its_caches_size_vars() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dir, src) = folders(t.path());
+        let spec = sized_cache_spec();
+        let at = Attempt {
+            id: "t.1",
+            pooled: &[],
+            jobs: 1,
+        };
+        let Plan::Host { env, .. } = host_stage(&root, &dir, &src, &spec, &at).unwrap() else {
+            panic!("a host stage")
+        };
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "SCCACHE_CACHE_SIZE" && v == "2048M"),
+            "{env:?}"
         );
     }
 

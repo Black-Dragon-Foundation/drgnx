@@ -26,7 +26,7 @@ fn put(path: &Path, bytes: usize) {
     eitri::fs::write(path, vec![b'x'; bytes]).unwrap();
 }
 
-/// A disk below the evict floor: everything past its age is planned.
+/// A disk below the stop floor (20 GB of 1 TB): everything not active is planned.
 fn low() -> Df {
     Df {
         total: 1000 * guard::GB,
@@ -128,9 +128,13 @@ fn a_backup_older_than_3_days_goes_only_through_the_source() {
     let mut reg = DiskRegister::new();
     reg.add_source(Arc::new(fx.source()));
     let done = run(&mut reg);
-    assert!(!old.exists(), "past 3 days and below the floor: removed");
-    assert!(young.exists(), "a young backup is not planned");
-    assert_eq!(done.len(), 1, "{done:?}");
+    // below the stop floor every backup is planned (no `min-age` there); only the source removes one, and it keeps
+    // its newest
+    assert!(!old.exists(), "below the stop floor: removed");
+    assert!(young.exists(), "the source keeps its newest backup");
+    assert_eq!(done.len(), 2, "{done:?}");
+    assert_eq!(done[1].id, "records-backup/2026-11-24");
+    assert_eq!(done[1].refused.as_deref(), Some("records keeps it"));
     assert_eq!(done[0].id, "records-backup/2026-11-01");
     assert!(done[0].refused.is_none());
     assert!(done[0].bytes >= 40_000, "the bytes freed are reported");
@@ -379,7 +383,12 @@ fn a_recording_older_than_30_days_goes_through_the_source() {
     let mid = rx.recording("2026-11-10-mid", "complete", 10 * DAY);
     let mut reg = DiskRegister::new();
     reg.add_source(Arc::new(rx.source(None)));
-    let done = run(&mut reg);
+    // a recording goes by its `max-age` (30 days) at any free space
+    let high = Df {
+        total: 1000 * guard::GB,
+        avail: 500 * guard::GB,
+    };
+    let done = reg.run_sources(high, &DiskRules::standard(), now());
     assert!(!old.exists(), "unused 31 days: removed");
     assert!(mid.exists(), "10 days is not past the recording age");
     assert_eq!(done.len(), 1, "{done:?}");

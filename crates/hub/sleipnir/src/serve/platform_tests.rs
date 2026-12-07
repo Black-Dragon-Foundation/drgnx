@@ -203,6 +203,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
         budget_gib: Some(1),
         env: vec![],
         readonly_env: vec![],
+        size_env: None,
     };
     let mut spec = tests_spec();
     spec.derived.caches = vec![
@@ -1027,7 +1028,8 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
     out.take();
     let root = d.path().join("root");
     put(d.path(), "artifacts/old", ItemKind::Artifact, 0);
-    calls.borrow_mut().disk_free = [50 * GB].into();
+    // below the stop floor (20 GB of 1 TB): step 1 takes items whatever drgnx's reserve (step 3 keeps it)
+    calls.borrow_mut().disk_free = [10 * GB].into();
     offer(&mut s);
     let frames = out.take();
     assert!(!root.join("artifacts/old").exists(), "the pass ran first");
@@ -1081,13 +1083,64 @@ fn without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor() {
     let (mut b, _, calls, _) = serve(d.path());
     assert!(b.disk.pins.pinned.contains("artifacts/keep"));
     assert!(b.disk.pins.learned_at.is_some());
-    // the plan's reading, the first eviction's, then the floor is met
-    calls.borrow_mut().disk_free = [50 * GB, 50 * GB, 90 * GB].into();
+    // the plan's reading, the first eviction's, then the stop floor (20 GB of 1 TB) is met
+    calls.borrow_mut().disk_free = [10 * GB, 10 * GB, 90 * GB].into();
     assert!(b.guard_pass(None) == Next::Go);
     let root = d.path().join("root");
     assert!(!root.join("artifacts/a").exists());
     assert!(root.join("artifacts/b").exists(), "the floor was met");
     assert!(root.join("artifacts/keep").exists(), "pinned");
+}
+
+/// [D] runner disk spec §12: a pass reads each job folder's own attempt record: a finished folder its hub has not
+/// collected is held (a queued job's pin, for `keep-uncollected`) past its kind's `keep`; a collected one goes by `keep`.
+#[test]
+fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _, _, _) = serve(d.path());
+    let root = d.path().join("root");
+    for (job, collected) in [("u1", false), ("c1", true)] {
+        let rel = format!("jobs/{job}.1");
+        // last used at the epoch: past the job folder's `keep` (1 day)
+        put(d.path(), &rel, ItemKind::JobFolder, 0);
+        let dir = root.join(&rel);
+        let meta = attempts::Meta {
+            hub_id: "hubB".into(),
+            r: crate::proto::JobRef {
+                job: job.into(),
+                attempt: 1,
+                nonce: crate::proto::Nonce([1; 16]),
+            },
+            spec: crate::serve::tests_spec(),
+            priority: forseti::Priority::P3,
+            grant: forseti::Grant {
+                cores: 1,
+                mem_cap_mib: 256,
+                reserve_mib: 128,
+            },
+            jobs: 1,
+            probe: false,
+            expected: None,
+            bundle: "v1".into(),
+            unit: None,
+            admitted: 0,
+            started: Some(0),
+            input_key: String::new(),
+            slot: None,
+        };
+        attempts::write_meta(&dir, &meta).unwrap();
+        eitri::replace_file(&dir.join(crate::linux::result::RESULT), b"{}").unwrap();
+        if collected {
+            eitri::replace_file(&dir.join(attempts::COLLECTED), b"").unwrap();
+        }
+    }
+    // plenty of free space: only `keep` (step 6, an idle pass) may take a folder
+    s.guard_pass(None);
+    assert!(root.join("jobs/u1.1").exists(), "not collected: held");
+    assert!(
+        !root.join("jobs/c1.1").exists(),
+        "collected, past keep: removed"
+    );
 }
 
 /// In the runner folder of D: the image artifact of key `d…` (project `p`, gate) whose record names podman's image
@@ -1262,7 +1315,15 @@ fn the_runner_conf_quota_caps_the_hubs() {
     let d = tempfile::tempdir().unwrap();
     let (s, _, calls, _) = serve(d.path());
     calls.borrow_mut().quota_gb = Some(200);
-    assert_eq!(s.disk_rules().quota_gb, Some(200));
+    let gb = crate::sync::guard::GB;
+    let q = s.disk_policy().quota;
+    assert!(q.is_some_and(|q| q <= 200 * gb), "{q:?}");
+    calls.borrow_mut().quota_gb = Some(1);
+    assert_eq!(
+        s.disk_policy().quota,
+        Some(gb),
+        "the owner's cap lowers the policy's"
+    );
 }
 
 /// [D] (Tasks 9, 10b) `runner.conf` sets the slot family's most instances (`[slots] max_slots`, 16 without) and what the
@@ -1367,16 +1428,35 @@ fn btrfs_unallocated_is_read_from_sysfs() {
     assert_eq!(unallocated(t.path(), "sdb"), None);
 }
 
-/// [D] `runner.conf` sets the output pool: `[outputs] outputs_max` folders a partition (6 without) and
-/// `output_cap_gb` a folder (80 without); a zero or another table counts for nothing.
+/// [D] pure (runner disk spec §7): the disk policy sets the output pool, not `runner.conf`: `max-folders` folders a
+/// partition (6 by default) and `folder-cap` a folder (a share of `total` by default).
 #[test]
 fn the_runner_conf_sets_the_output_pool() {
-    use super::platform::{output_cap_gb, outputs_max};
-    let conf = "[outputs]\noutputs_max = 3\noutput_cap_gb = 40\n";
-    assert_eq!((outputs_max(conf), output_cap_gb(conf)), (3, 40));
-    assert_eq!((outputs_max(""), output_cap_gb("")), (6, 80));
-    assert_eq!(outputs_max("[outputs]\noutputs_max = 0\n"), 6);
-    assert_eq!(outputs_max("[slots]\noutputs_max = 3\n"), 6);
+    use super::platform::pool_limits;
+    use forseti::disk::policy::{RawPolicy, Size, resolve};
+    const GB: u64 = 1_000_000_000;
+    let raw = RawPolicy {
+        max_folders: Some(3),
+        folder_cap: Some(Size::Bytes(40 * GB)),
+        ..RawPolicy::default()
+    };
+    let set = resolve(
+        1000 * GB,
+        forseti::Profile::Dedicated,
+        &raw,
+        Default::default(),
+    )
+    .0;
+    assert_eq!(pool_limits(&set), (3, 40 * GB));
+    let builtin = resolve(
+        1000 * GB,
+        forseti::Profile::Dedicated,
+        &RawPolicy::default(),
+        Default::default(),
+    )
+    .0;
+    assert_eq!(pool_limits(&builtin), (6, builtin.folder_cap));
+    assert!(builtin.folder_cap > 0);
 }
 
 /// [D] A job whose stage declares an output waits, naming it (`OutputBusy`), while every folder of the output's pool
@@ -1387,11 +1467,12 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, out, _, _) = serve(d.path());
     let root = d.path().join("root");
-    eitri::replace_file(
-        std::path::Path::new(&root.join("runner.conf")),
-        "[outputs]\noutputs_max = 1\n".as_bytes(),
-    )
-    .unwrap();
+    // one folder a partition: the policy's `max-folders`
+    let mut reg = crate::sync::register::Register::open(&root).unwrap();
+    let mut one = reg.policy_or_builtin(1000 * GB, forseti::Profile::Dedicated);
+    one.max_folders = 1;
+    reg.set_policy(&one).unwrap();
+    drop(reg);
     let mut spec = super::tests_spec();
     spec.derived.outputs = vec![forseti::OutputDecl {
         name: "target".into(),

@@ -59,20 +59,10 @@ pub fn max_slots(text: &str) -> u32 {
         .unwrap_or(crate::sync::slot::DEFAULT_MAX_SLOTS)
 }
 
-/// The most folders one output's pool partition may have: `outputs_max = N` under `[outputs]` of the runner's
-/// `runner.conf`; [`DEFAULT_OUTPUTS_MAX`] without it.
-pub fn outputs_max(text: &str) -> u32 {
-    conf_number(text, "outputs", "outputs_max")
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(DEFAULT_OUTPUTS_MAX)
-}
-
-/// The budget of one pool folder, GB: `output_cap_gb = N` under `[outputs]`; [`DEFAULT_OUTPUT_CAP_GB`] without it.
-pub fn output_cap_gb(text: &str) -> u64 {
-    conf_number(text, "outputs", "output_cap_gb")
-        .filter(|n| *n > 0)
-        .unwrap_or(DEFAULT_OUTPUT_CAP_GB)
+/// The output pool's limits under POLICY: the most folders a partition may have (`max-folders`) and the bytes above
+/// which one folder is trimmed by its drop order (`folder-cap`). `runner.conf` sets neither (runner disk spec §7).
+pub fn pool_limits(policy: &forseti::disk::policy::DiskPolicy) -> (u32, u64) {
+    (policy.max_folders, policy.folder_cap)
 }
 
 /// The storage a `runner.conf` names: `ephemeral = true` and `hosted = true` under `[disk]`.
@@ -99,10 +89,6 @@ pub fn storage(text: &str) -> Storage {
         hosted: flag("hosted"),
     }
 }
-
-/// The desktop's own numbers (the shell's): six folders a partition, 80 GB each.
-pub const DEFAULT_OUTPUTS_MAX: u32 = 6;
-pub const DEFAULT_OUTPUT_CAP_GB: u64 = 80;
 
 /// What the runner's disk can move, MiB/s: `device_mbps = N` under `[io]` of its `runner.conf`; none: unknown (admission
 /// counts no IO and the machine's state says so).

@@ -236,23 +236,43 @@ impl Store {
         out
     }
 
-    /// Removes the day files older than KEEP_DAYS before NOW_MS; how many went.
-    pub fn prune(&self, now_ms: u64, keep_days: u64) -> usize {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else {
-            return 0;
+    /// Every day file of the folder in REG's register, kind `telemetry` (`telemetry:<name>`), last used at its day's
+    /// end: the disk engine removes it once past `max-age`. Returns how many it added.
+    pub fn register_days(&self, reg: &mut crate::sync::register::Register) -> villa::Result<usize> {
+        let Ok(rel_dir) = self.dir.strip_prefix(reg.root()).map(Path::to_path_buf) else {
+            return Err(villa::Error::refused(
+                "the telemetry folder is outside the runner folder",
+            ));
         };
-        let oldest = day_of(now_ms).saturating_sub(keep_days);
-        let mut gone = 0;
-        for e in rd.flatten() {
-            let name = e.file_name();
-            let Some(day) = name.to_str().and_then(day_from_name) else {
-                continue;
+        let mut names: Vec<(String, u64)> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_string();
+                let day = day_from_name(&name)?;
+                Some((name, day))
+            })
+            .collect();
+        names.sort();
+        for (name, day) in &names {
+            let end = (day + 1) * 86_400;
+            let item = forseti::disk::DiskItem {
+                id: format!("telemetry:{name}"),
+                kind: forseti::disk::ItemKind::Telemetry,
+                owner: String::new(),
+                machine: String::new(),
+                bytes: 0,
+                last_used: end,
+                created: day * 86_400,
+                name: None,
+                budget_bytes: None,
+                trust: forseti::JobTrust::Private,
             };
-            if day < oldest && std::fs::remove_file(e.path()).is_ok() {
-                gone += 1;
-            }
+            reg.add(item, &rel_dir.join(name))?;
         }
-        gone
+        Ok(names.len())
     }
 
     /// The history RANGE asks for from the stored files; see [`ranged`].
@@ -559,34 +579,5 @@ mod tests {
         assert_eq!((pts[1].t, pts[1].max), (20_000, 8.0));
         assert_eq!(r.markers.len(), 1);
         assert_eq!(r.markers[0].kind, "paused");
-    }
-
-    /// [D] pure (a folder): day files older than `keep_days` are removed, the rest and other files stay.
-    #[test]
-    fn telemetry_files_are_pruned_at_keep_days() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::at(t.path());
-        let now = 30 * DAY_MS + 5;
-        for d in [0u64, 10, 15, 16, 30] {
-            s.append(&[bucket(d * DAY_MS + 1, 1.0, 1.0)]).unwrap();
-        }
-        eitri::replace_file(std::path::Path::new(&t.path().join("README")), b"kept").unwrap();
-        assert_eq!(
-            s.prune(now, 14),
-            3,
-            "days 0, 10 and 15 are 30, 20 and 15 days old"
-        );
-        let mut left: Vec<String> = std::fs::read_dir(t.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        let mut want = vec![
-            day_name(16) + ".bin",
-            day_name(30) + ".bin",
-            "README".to_string(),
-        ];
-        want.sort();
-        assert_eq!(left, want);
     }
 }

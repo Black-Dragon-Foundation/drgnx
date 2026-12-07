@@ -23,7 +23,7 @@ use forseti::{ArtifactKey, JobTrust, Role};
 
 use super::key_ok;
 use crate::sync::cache::component;
-use crate::sync::register::Register;
+use crate::sync::register::{Change, Register};
 
 /// The folder of the store under the runner folder.
 pub const DIR: &str = "artifacts";
@@ -46,6 +46,8 @@ pub struct PartDir {
     role: Role,
     key: ArtifactKey,
     committed: bool,
+    /// What the build cost, seconds (`max(cpu_s, wall_s)` of its job): the commit records it (runner disk spec §5.1).
+    cost_s: Option<f64>,
 }
 
 /// What [`Store::begin`] answers: a part to build into, or the folder of the key's committed artifact. A key names the
@@ -139,6 +141,7 @@ impl Store {
             role,
             key: key.clone(),
             committed: false,
+            cost_s: None,
         }))
     }
 
@@ -176,6 +179,7 @@ impl Store {
             role,
             key: key.clone(),
             committed: false,
+            cost_s: None,
         }))
     }
 
@@ -209,6 +213,11 @@ impl PartDir {
         self.part.clone()
     }
 
+    /// What the build cost, seconds: the commit records it with the artifact (none: not measured).
+    pub fn set_cost(&mut self, cost_s: Option<f64>) {
+        self.cost_s = cost_s;
+    }
+
     /// The artifact's committed place (it is not there before [`PartDir::commit`]).
     pub fn done(&self) -> &Path {
         &self.done
@@ -236,9 +245,10 @@ impl PartDir {
             .strip_prefix(reg.root())
             .map_err(|_| villa::Error::refused("an artifact outside the runner folder"))?
             .to_path_buf();
+        let id = item_id(self.role, &self.project, &self.key);
         reg.add(
             DiskItem {
-                id: item_id(self.role, &self.project, &self.key),
+                id: id.clone(),
                 kind: ItemKind::Artifact,
                 owner: self.project.clone(),
                 machine: String::new(),
@@ -251,6 +261,9 @@ impl PartDir {
             },
             &rel,
         )?;
+        if let Some(c) = self.cost_s {
+            reg.transition(&id, Change::Cost(c), now)?;
+        }
         Ok(self.done.clone())
     }
 }
@@ -288,7 +301,6 @@ fn readonly(dir: &Path) -> villa::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forseti::disk::{DiskRules, Pins};
     use std::collections::BTreeSet;
 
     fn key(c: char) -> ArtifactKey {
@@ -401,6 +413,31 @@ mod tests {
         assert!(again.resume("p", Role::Gate, "command", &key('8')).is_err());
     }
 
+    // [D] tmpfs root (runner disk spec §5.1): the commit records what the build cost, so the artifact's value is
+    // measured, not the kind's prior
+    #[test]
+    fn a_commit_records_its_cost() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::at(t.path());
+        let mut reg = Register::open(t.path()).unwrap();
+        let k = key('c');
+        let mut part = store
+            .begin("proj", Role::Gate, "command", &k)
+            .unwrap()
+            .part()
+            .unwrap();
+        part.set_cost(Some(321.5));
+        part.commit(&mut reg, 7).unwrap();
+        let id = item_id(Role::Gate, "proj", &k);
+        let again = Register::open(t.path()).unwrap();
+        let e = again
+            .entries()
+            .into_iter()
+            .find(|e| e.item.id == id)
+            .expect("registered");
+        assert_eq!(e.cost_s, Some(321.5));
+    }
+
     // [D] tmpfs root
     #[test]
     fn a_committed_artifact_is_registered_and_read_only() {
@@ -462,7 +499,8 @@ mod tests {
     // [D] tmpfs root
     #[test]
     fn a_needed_key_is_active_for_the_guard() {
-        use crate::sync::guard::{Df, GB, plan};
+        use crate::sync::guard::{Df, GB, plan_pass};
+        use forseti::disk::plan::{Pass, PlanPins};
         let t = tempfile::tempdir().unwrap();
         let store = Store::at(t.path());
         let mut reg = Register::open(t.path()).unwrap();
@@ -476,22 +514,31 @@ mod tests {
                 .commit(&mut reg, 0)
                 .unwrap();
         }
-        let items = reg.items();
-        let low = Df {
-            total: 500 * GB,
-            avail: 10 * GB,
+        let policy = forseti::disk::policy::resolve(
+            500 * GB,
+            forseti::Profile::Dedicated,
+            &Default::default(),
+            Default::default(),
+        )
+        .0;
+        // idle for a week, below the stop floor: both go
+        let pass = Pass {
+            df: Df {
+                total: 500 * GB,
+                avail: GB,
+            },
+            trash_pending: 0,
+            idle: false,
+            now: 7 * 24 * 3600,
         };
-        let week = 7 * 24 * 3600;
-        let r = DiskRules::standard();
-        // idle for a week, below the floor: both go
-        let all = plan(low, 0, &items, &Pins::default(), &r, week);
+        let all = plan_pass(&reg, &policy, &pass, &PlanPins::default());
         assert_eq!(all.len(), 2, "{all:?}");
         // the hub names one needed (active): only the other goes
-        let pins = Pins {
+        let pins = PlanPins {
             active: BTreeSet::from([item_id(Role::Gate, "p", &needed)]),
-            ..Pins::default()
+            ..PlanPins::default()
         };
-        let some = plan(low, 0, &items, &pins, &r, week);
+        let some = plan_pass(&reg, &policy, &pass, &pins);
         assert_eq!(
             some.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
             [item_id(Role::Gate, "p", &idle)]

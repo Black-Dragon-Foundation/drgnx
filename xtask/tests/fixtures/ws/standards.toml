@@ -20,6 +20,7 @@ conformance = "crates/owner/tests/conformance.rs"
 id = "files"
 owner = "villa"
 clippy = ["std::fs::File::create"]
+scan = ["no-tree-walk"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]

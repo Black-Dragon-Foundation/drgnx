@@ -18,8 +18,6 @@ pub struct Rates {
     pub store_ms: u64,
     /// The fastest a viewer may ask, ms.
     pub live_min_ms: u64,
-    /// Days of history kept.
-    pub keep_days: u64,
     /// How often the disk readings (statvfs) are taken, s.
     pub disk_every_s: u64,
     /// Whether a GPU reader runs.
@@ -31,7 +29,6 @@ impl Default for Rates {
         Rates {
             store_ms: 1000,
             live_min_ms: 5,
-            keep_days: 14,
             disk_every_s: 60,
             gpu: true,
         }
@@ -58,7 +55,6 @@ impl Rates {
             match k {
                 "store_ms" => r.store_ms = number.unwrap_or(r.store_ms),
                 "live_min_ms" => r.live_min_ms = number.unwrap_or(r.live_min_ms),
-                "keep_days" => r.keep_days = number.unwrap_or(r.keep_days),
                 "disk_every_s" => r.disk_every_s = number.unwrap_or(r.disk_every_s),
                 "gpu" => r.gpu = v.parse().unwrap_or(r.gpu),
                 _ => {}
@@ -603,8 +599,8 @@ impl Engine {
         super::telemetry_store::ranged(recs, r)
     }
 
-    /// Writes the open windows out and prunes at `keep_days`.
-    pub fn flush(&mut self, now_ms: u64) {
+    /// Writes the open windows out. Old day files are disk items: the disk engine removes them past `max-age`.
+    pub fn flush(&mut self) {
         let accs = std::mem::take(&mut self.accs);
         for (level, ids) in accs {
             for (id, metrics) in ids {
@@ -621,7 +617,6 @@ impl Engine {
             }
         }
         self.write_out();
-        self.store.prune(now_ms, self.rates.keep_days);
     }
 
     fn write_out(&mut self) {
@@ -1130,10 +1125,10 @@ pub fn spawn(
             }
             if now.saturating_sub(flushed) >= FLUSH_EVERY_MS {
                 flushed = now;
-                engine.flush(now);
+                engine.flush();
             }
         }
-        engine.flush(now_ms());
+        engine.flush();
     })
     .map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(tx)
@@ -1422,7 +1417,7 @@ mod tests {
         for n in 0..=5 {
             e.tick(n * 200);
         }
-        e.flush(1000);
+        e.flush();
         let r = e.range(&Range {
             level: Level::Job,
             ids: vec![],
@@ -1562,7 +1557,7 @@ mod tests {
         let heard: Vec<&Marker> = outs.iter().flat_map(|o| o.markers.iter()).collect();
         assert_eq!(heard.len(), 1);
         assert_eq!((heard[0].kind.as_str(), heard[0].at_ms), ("paused", 40));
-        e.flush(100);
+        e.flush();
         let r = e.range(&Range {
             level: Level::Job,
             ids: vec![],
@@ -1736,7 +1731,6 @@ mod tests {
             Rates {
                 store_ms: 250,
                 live_min_ms: 10,
-                keep_days: 3,
                 disk_every_s: 60,
                 gpu: false
             }

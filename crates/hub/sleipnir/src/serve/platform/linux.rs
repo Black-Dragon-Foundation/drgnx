@@ -788,10 +788,9 @@ impl Platform for LinuxPlatform {
                 containers: cleanup::containers(&prefix, &hub_id),
                 units: cleanup::units(&prefix),
                 folders: attempts::scan(&root, &unit::active),
-                bundles: cleanup::bundles(&root),
                 slices: cleanup::slices(crate::serve::SLICE_ROOT),
             };
-            cleanup::apply(&root, &cleanup::plan(&owner.owner(), &seen));
+            cleanup::apply(&cleanup::plan(&owner.owner(), &seen));
         })
     }
 

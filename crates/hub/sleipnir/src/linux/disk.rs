@@ -1,6 +1,6 @@
 //! A job's disk watch (the job helper's on Linux, job-exec's on a Mac): every [`EVERY`] it reads the runner folder's
-//! free space; below the stop floor (§4.8's `stop_below_gb`, 20 GB: `forseti::disk::DiskRules`) the job that grew most
-//! since its start is stopped with `kill_reason("infra: disk")`.
+//! free space; below the stop floor `S` (the disk policy's `stop-floor`, [`stop_floor`]) the job that grew most since
+//! its start is stopped with `kill_reason("infra: disk")`.
 //!
 //! Each running job's helper does the same sum over the runner's `jobs/` folder: a job's growth is its attempt
 //! folder's size now less its size when its helper started (`disk-start`), over the attempts that have a start record
@@ -84,11 +84,27 @@ pub fn grew_most(root: &Path) -> Option<PathBuf> {
     best.map(|(_, d)| d)
 }
 
-/// The runner folder ROOT's filesystem is below the stop floor (§4.8's `stop_below_gb`, 20 GB), as PROBE reads it (a
-/// test build's facts file included).
+/// The runner folder's filesystem is below the stop floor `S` ([`stop_floor`]), as PROBE reads it (a test build's facts
+/// file included).
 pub fn below_floor(probe: &Probe) -> io::Result<bool> {
+    const GB: u64 = 1_000_000_000;
     let d = probe.disk_seen()?;
-    Ok(d.free_gb < forseti::disk::DiskRules::standard().stop_below_gb)
+    let floor = stop_floor(&probe.folder, d.size_gb.saturating_mul(GB));
+    Ok(d.free_gb.saturating_mul(GB) < floor)
+}
+
+/// The stop floor `S` of the runner folder ROOT on a disk of TOTAL bytes: the register's policy (the hub's), else the
+/// built-in one for that disk.
+pub fn stop_floor(root: &Path, total: u64) -> u64 {
+    let profile = forseti::Profile::Dedicated;
+    match crate::sync::register::Register::open(root) {
+        Ok(reg) => reg.policy_or_builtin(total, profile).stop_floor,
+        Err(_) => {
+            forseti::disk::policy::resolve(total, profile, &Default::default(), Default::default())
+                .0
+                .stop_floor
+        }
+    }
 }
 
 /// One reading: below the floor, and DIR's job grew most, it is stopped (its reason first, then its container).
@@ -230,6 +246,32 @@ mod tests {
         )
         .unwrap();
         assert!(over_cap(&d), "past its cap");
+    }
+
+    /// [D] tmpfs root (runner disk spec §5.2): the watch's stop floor is the policy's `S`: the hub's when the register
+    /// holds one, else the built-in one for the disk (2 % of a 500 GB disk: 10 GB)
+    #[test]
+    fn the_stop_watch_reads_s_from_the_policy() {
+        const GB: u64 = 1_000_000_000;
+        let t = tempfile::tempdir().unwrap();
+        let builtin = |total| {
+            forseti::disk::policy::resolve(
+                total,
+                forseti::Profile::Dedicated,
+                &Default::default(),
+                Default::default(),
+            )
+            .0
+        };
+        assert_eq!(stop_floor(t.path(), 500 * GB), 10 * GB);
+        assert_eq!(stop_floor(t.path(), 500 * GB), builtin(500 * GB).stop_floor);
+        let mut reg = crate::sync::register::Register::open(t.path()).unwrap();
+        let hubs = forseti::disk::policy::DiskPolicy {
+            stop_floor: 33 * GB,
+            ..builtin(500 * GB)
+        };
+        reg.set_policy(&hubs).unwrap();
+        assert_eq!(stop_floor(t.path(), 500 * GB), 33 * GB);
     }
 
     /// [D] §4.8: below the stop floor (20 GB free; the runner folder's facts file sets the disk) the job that grew most

@@ -4,11 +4,11 @@
 //! The one thing the source reads on the disk is how a worktree differs from its stream's text (`items`), and it tells the
 //! store (`SawUnlogged`, `Settled`): the state row is what `live` and `remove` then follow.
 //!
-//! A removal never follows a link: the root is pinned (`eitri::open_path`), each file goes through `eitri::remove_beneath`, a
-//! link inside is unlinked as a link, and a directory only after a link-free open of it.
+//! A removal never follows a link: a worktree goes by `eitri::remove_tree` (each folder opened with `O_NOFOLLOW`, a link
+//! inside unlinked as a link), a single file by `eitri::remove_beneath`.
 
 use std::collections::BTreeSet;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,35 +24,9 @@ use super::Service;
 const LOG_ID: &str = "log";
 const WORKTREE_PREFIX: &str = "wt:";
 
-/// The bytes PATH takes on the disk: the blocks of every entry below it, a link counted as a link.
+/// The bytes PATH takes on the disk: the blocks of every entry below it, a link counted as a link (eitri's one walk).
 fn tree_bytes(path: &Path) -> u64 {
-    let Ok(md) = std::fs::symlink_metadata(path) else {
-        return 0;
-    };
-    let mut n = md.blocks() * 512;
-    if md.is_dir()
-        && let Ok(rd) = std::fs::read_dir(path)
-    {
-        for e in rd.flatten() {
-            n += tree_bytes(&e.path());
-        }
-    }
-    n
-}
-
-fn remove_rel(root: BorrowedFd<'_>, abs: &Path, rel: &Path) -> villa::Result<()> {
-    if std::fs::symlink_metadata(abs)?.is_dir() {
-        for e in std::fs::read_dir(abs)? {
-            let e = e?;
-            remove_rel(root, &abs.join(e.file_name()), &rel.join(e.file_name()))?;
-        }
-        // a link-free open of the folder, then the emptied folder goes
-        eitri::open_beneath(root, rel, eitri::Kind::Dir)?;
-        std::fs::remove_dir(abs)?;
-    } else {
-        eitri::remove_beneath(root, rel)?;
-    }
-    Ok(())
+    eitri::tree_blocks(path, &|| false).map_or(0, |s| s.bytes)
 }
 
 /// The entry NAME of ROOT removed with everything in it; the bytes freed. A folder that is not there frees none; an entry
@@ -72,8 +46,7 @@ pub(super) fn remove_tree(root: &Path, name: &str) -> villa::Result<u64> {
     }
     let bytes = tree_bytes(&path);
     let real = root.canonicalize()?;
-    let pin = eitri::open_path(&real, eitri::Kind::Dir)?;
-    remove_rel(pin.fd.as_fd(), &real.join(name), Path::new(name))?;
+    eitri::remove_tree(&real, Path::new(name))?;
     Ok(bytes)
 }
 

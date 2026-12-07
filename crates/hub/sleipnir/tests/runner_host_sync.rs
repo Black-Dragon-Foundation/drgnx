@@ -574,11 +574,13 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
 
 mod guard {
     use super::*;
-    use forseti::disk::{DiskItem, DiskRules, ItemKind};
-    use sleipnir::sync::guard::{self, Df, Evict, Pins, Why};
+    use forseti::disk::plan::{Evict, Pass, PlanPins, Why};
+    use forseti::disk::policy::DiskPolicy;
+    use forseti::disk::{DiskItem, ItemKind};
+    use sleipnir::sync::guard::{self, Df};
     use sleipnir::sync::register::Register;
 
-    /// Always below the floor, so every eviction for the floor is done.
+    /// Always below the stop floor, so every removal for it is done.
     fn low() -> Df {
         Df {
             total: 1 << 40,
@@ -588,6 +590,39 @@ mod guard {
 
     /// A week after every item's last use: all are past their age.
     const NOW: u64 = 7 * 24 * 3600;
+
+    /// The built-in policy of the 1 TiB disk `low` reads.
+    fn policy() -> DiskPolicy {
+        forseti::disk::policy::resolve(
+            1 << 40,
+            forseti::Profile::Dedicated,
+            &Default::default(),
+            Default::default(),
+        )
+        .0
+    }
+
+    fn pass(avail: u64) -> Pass {
+        Pass {
+            df: Df {
+                total: 1 << 40,
+                avail,
+            },
+            trash_pending: 0,
+            idle: false,
+            now: NOW,
+        }
+    }
+
+    fn ordered(id: &str) -> Evict {
+        Evict {
+            id: id.into(),
+            step: 0,
+            why: Why::Ordered("test".into()),
+            score: None,
+            rule: "reclaim".into(),
+        }
+    }
 
     fn cache(rel: &str) -> DiskItem {
         DiskItem {
@@ -605,13 +640,13 @@ mod guard {
     }
 
     fn apply(reg: &mut Register, plan: &[Evict]) -> Vec<guard::Evicted> {
-        guard::apply(
+        guard::carry_out(
             reg,
             plan,
             &|_| false,
             &mut || Ok(low()),
             &mut || 0.0,
-            &DiskRules::standard(),
+            &policy(),
             &mut |_| {},
         )
     }
@@ -656,17 +691,10 @@ mod guard {
         for rel in ["cache/p/public/a", "cache/q/public/x"] {
             reg.add(cache(rel), Path::new(rel)).unwrap();
         }
-        let plan = guard::plan(
-            low(),
-            0,
-            &reg.items(),
-            &Pins::default(),
-            &DiskRules::standard(),
-            NOW,
-        );
+        let plan = guard::plan_pass(&reg, &policy(), &pass(1), &PlanPins::default());
         assert!(
             plan.iter()
-                .any(|e| e.id == "cache:cache/p/public/a" && e.why == Why::Floor),
+                .any(|e| e.id == "cache:cache/p/public/a" && e.step == 1),
             "{plan:?}"
         );
         let done = apply(&mut reg, &plan);
@@ -759,23 +787,20 @@ mod guard {
             let newer = guard::image_item(n, &name, "p", at);
             reg.add(newer, Path::new("")).unwrap();
         }
-        let items = reg.items();
-        let r = DiskRules::standard();
-
-        // a queued job naming ours keeps it
-        let pins = Pins {
-            pinned: [ours_id.clone()].into(),
-            ..Pins::default()
+        // a queued job naming ours keeps it above the stop floor
+        let pins = PlanPins {
+            queued: [ours_id.clone()].into(),
+            ..PlanPins::default()
         };
-        assert!(guard::plan(low(), 0, &items, &pins, &r, NOW).is_empty());
+        let p = policy();
+        let kept = guard::plan_pass(&reg, &p, &pass(p.clean_below - 1), &pins);
+        assert!(!kept.iter().any(|e| e.id == ours_id), "{kept:?}");
 
-        let mut plan = guard::plan(low(), 0, &items, &Pins::default(), &r, NOW);
-        assert_eq!(plan.len(), 1, "{plan:?}");
-        // and an order naming the base image, which the register doesn't hold
-        plan.push(Evict {
-            id: format!("image:{}", base_id.trim_start_matches("sha256:")),
-            why: Why::Ordered("test".into()),
-        });
+        // ours, and an order naming the base image, which the register doesn't hold
+        let plan = [
+            ordered(&ours_id),
+            ordered(&format!("image:{}", base_id.trim_start_matches("sha256:"))),
+        ];
         let done = apply(&mut reg, &plan);
         assert_eq!(done[0].refused, None, "{:?}", done[0]);
         assert!(done[1].refused.is_some(), "{:?}", done[1]);

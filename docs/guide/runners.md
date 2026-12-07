@@ -71,9 +71,15 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   that artifact stays. Each runner decides what to remove from its own disk; the hub only tells it what to keep.
 - **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are a
   small pool of reused folders per project, so a second worktree rebuilds only what differs. A job borrows one folder at
-  a time and waits when all are in use. `[outputs] outputs_max = N` (6 without) is how many folders one output may
-  have, and `output_cap_gb = N` (80) how big each may grow: the disk guard trims a folder (old files first, then the
-  parts its toolchain can rebuild most cheaply), and never removes one. `drgnx runner disk` lists them.
+  a time and waits when all are in use. The disk policy sets how many folders one output may have (`max-folders`, 6)
+  and how big each may grow (`folder-cap`): a folder over the cap is trimmed when its job ends (old files first, then
+  the parts its toolchain can rebuild most cheaply). Like everything drgnx keeps, a folder that saves little build time
+  goes first when the disk needs room; one a job uses never goes. `runner.conf` `[outputs]` is no longer read.
+  `drgnx runner disk` lists them.
+- **Compiler caches.** sccache and ccache keep themselves at their cache's share of the disk: the runner sets
+  `SCCACHE_CACHE_SIZE` or `CCACHE_MAXSIZE` for the job, and the tool removes its own oldest entries. A cache that is
+  still over twice its share goes whole between jobs. A job's private caches (every cache of a job with a network) go
+  when the job ends.
 - **Slots and IO.** Several worktrees of one project each get their own checkout on a runner, as many
   as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). To tell drgnx what your disk moves, so it
   doesn't start jobs that would saturate it, put `[io] device_mbps = N` (MiB/s) in `runner.conf`. No job starts while
@@ -132,7 +138,6 @@ To change the rates, put this in the runner's `runner.conf`; it applies within a
 [telemetry]
 store_ms = 1000      # the width of a stored point
 live_min_ms = 5      # the fastest a viewer may ask
-keep_days = 14
 disk_every_s = 60
 gpu = true           # off: the GPU is not read
 ```

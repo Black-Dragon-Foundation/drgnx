@@ -14,6 +14,8 @@ trim = { unread-days = 14, dirs = ["CMakeFiles"] }
 [caches.ccache]
 kind = "compiler"
 env = { CCACHE_DIR = "{cache:ccache}", CCACHE_BASEDIR = "{src}" }
+# ccache keeps itself at the cache's share (the runner sets it, `<MiB>M`) and trims at write time
+size-env = "CCACHE_MAXSIZE"
 
 [results]
 parser = "junit"

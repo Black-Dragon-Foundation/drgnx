@@ -43,20 +43,9 @@ fn mtime(md: &Metadata) -> u64 {
     md.mtime().max(0) as u64
 }
 
-/// The bytes PATH takes on the disk: the blocks of every entry below it, a link counted as a link.
+/// The bytes PATH takes on the disk: the blocks of every entry below it, a link counted as a link (eitri's one walk).
 fn tree_bytes(path: &Path) -> u64 {
-    let Ok(md) = std::fs::symlink_metadata(path) else {
-        return 0;
-    };
-    let mut n = md.blocks() * 512;
-    if md.is_dir()
-        && let Ok(rd) = std::fs::read_dir(path)
-    {
-        for e in rd.flatten() {
-            n += tree_bytes(&e.path());
-        }
-    }
-    n
+    eitri::tree_blocks(path, &|| false).map_or(0, |s| s.bytes)
 }
 
 /// The register's row for the entry PATH.
