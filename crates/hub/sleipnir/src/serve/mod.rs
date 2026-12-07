@@ -20,6 +20,7 @@
 pub mod admit;
 pub mod attempts;
 pub mod cleanup;
+mod config_args;
 #[cfg(test)]
 mod config_tests;
 pub mod disk;
@@ -122,11 +123,14 @@ fn plain(s: &str) -> bool {
 
 impl Config {
     /// `--root DIR --prefix P --hub-id H --profile dedicated|workstation [--watchdog DIR] [--allow-own-account]
-    /// [--allow-admin] [--reserve-mib N] [--io-pct N] [--island CPUS] [--feature PROJECT:FEATURE]…` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]).
+    /// [--allow-admin] [--reserve-mib N] [--io-pct N] [--island CPUS] [--feature PROJECT:FEATURE]… [--name N]
+    /// [--scheduler S] [--light]` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]). The last three make the
+    /// hub's own runner a process: its name, its scheduler and the light profile (the hub starts it, see [`Config::to_args`]).
     pub fn parse(args: &[&str]) -> villa::Result<Config> {
         let (mut root, mut prefix, mut hub_id, mut profile) = (None, None, None, None);
         let (mut watchdog, mut reserve_mib, mut island) = (None, None, None);
         let mut io_pct: Option<u64> = None;
+        let (mut name, mut scheduler, mut light) = (None, None, false);
         let mut features: Vec<String> = vec![];
         let mut allow = crate::darwin::probe::Allow::default();
         let mut it = args.iter();
@@ -164,6 +168,9 @@ impl Config {
                 "--allow-own-account" => allow.own_account = true,
                 "--allow-admin" => allow.admin = true,
                 "--island" => island = Some(val()?),
+                "--name" => name = Some(val()?),
+                "--scheduler" => scheduler = Some(val()?),
+                "--light" => light = true,
                 "--io-pct" => {
                     let v = val()?;
                     io_pct = Some(
@@ -211,12 +218,14 @@ impl Config {
                 "--prefix and --hub-id are letters, digits and inner dashes",
             ));
         }
-        let name = eitri::read_string(
-            std::path::Path::new("/proc/sys/kernel/hostname"),
-            eitri::SMALL_FILE,
-        )
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "runner".into());
+        let name = name.unwrap_or_else(|| {
+            eitri::read_string(
+                std::path::Path::new("/proc/sys/kernel/hostname"),
+                eitri::SMALL_FILE,
+            )
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "runner".into())
+        });
         let profile = profile.ok_or_else(|| villa::Error::invalid("--profile is needed"))?;
         Limits::for_profile(profile, 0, 1)
             .with_reserve(profile, reserve_mib)
@@ -234,14 +243,9 @@ impl Config {
             island,
             features,
             exe: None,
-            scheduler: None,
-            light: false,
+            scheduler,
+            light,
         })
-    }
-
-    /// The command line that [`Config::parse`] reads back to this config (`exe` is the child's own binary: not a flag).
-    pub fn to_args(&self) -> Vec<String> {
-        Vec::new()
     }
 
     /// The binary this `serve` runs from: [`Config::exe`], else this process's own.

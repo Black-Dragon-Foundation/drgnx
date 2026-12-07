@@ -342,11 +342,11 @@ pub struct Hooks {
     pub wait_limit: Option<queue::WaitLimit>,
     /// `jobs.sizing` as the settings say now, read at each sizing; none: the defaults.
     pub sizing: Option<queue::SizingRead>,
-    /// The hub's built runner bundles (`<bundles>/<arch>/sleipnir`): the in-process runner's `serve` is installed from
-    /// there ([`crate::runners::here`]); none: it runs this process's own binary (tests).
+    /// The hub's built runner bundles (`<bundles>/<arch>/sleipnir`): the local runner's `sleipnir serve` process is
+    /// installed from there ([`crate::runners::here`]); none: no process (tests, which have a `platform`).
     pub bundles: Option<PathBuf>,
-    /// The platform the in-process runner's `serve` runs on; none: this machine's.  Tests pass the double of the OS
-    /// (`sleipnir`'s `fake-platform`).
+    /// The double of the OS a test's local runner runs on, in a thread of the test's process (`sleipnir`'s
+    /// `fake-platform`); none: the runner is a `sleipnir serve` process on this machine's own platform.
     pub platform: Option<crate::runners::here::Platforms>,
     /// Unit tests: a session's job runs as the user's do (they have no sandbox helper).
     #[cfg(any(test, feature = "test-support"))]
