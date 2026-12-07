@@ -49,6 +49,11 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
   called on the maker's thread and run on the owner's, which makes the owner read the clock its maker reads.
 - A panic in a batch is the owner's to handle (`catch_unwind` around the batch): the asker gets an error, and the owner
   rebuilds its state from its store; `saman` gives the loop no rule for that.
+- **Beats** (`saman::beat`): a loop that must never stall (the hub's accept loop, the control thread, the runners queue's
+  owner, the runtime's canary tasks) owns a `Beat`: atomics only (idle, busy or dead; a label; a progress counter; the
+  time of the last change). The loop sets it busy with a label before work and idle after, and bumps the counter. The
+  owner's `DeadOnPanic` guard sets it dead when the thread panics. A reader (the hub's control thread) holds `Weak`
+  beats, takes no lock and waits for nothing. The `Mailbox` owner has one (`OwnerReport::beat`), so a stuck tick shows.
 
 **Enforced by:** clippy's `disallowed-methods` on `std::thread::spawn`, `std::thread::Builder::spawn`, `tokio::spawn`,
 `tokio::task::spawn`, `tokio::task::spawn_blocking`, `tokio::runtime::Builder::new_*` and `std::sync::Mutex::lock`, and

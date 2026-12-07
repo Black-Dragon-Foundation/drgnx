@@ -77,8 +77,15 @@ struct Env<M> {
     at_ms: u64,
 }
 
-/// What `debug stacks` reads of an owner thread, from atomics (no lock, so it answers while the thread is busy).
-#[derive(Default)]
+/// The beat's operations: the phases of [`Phase`], by their code.
+const PHASE_LABELS: &[&str] = &["idle", "message", "tick"];
+
+/// How long an owner thread may stand still inside a phase before its beat reads as stalled.
+const BEAT_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What `debug stacks` reads of an owner thread, from atomics (no lock, so it answers while the thread is busy). It
+/// holds the thread's [`crate::beat::Beat`] too, which the hub's control thread reads: each phase the owner enters is a
+/// write of the beat.
 pub struct OwnerReport {
     phase: AtomicU8,
     since_ms: AtomicU64,
@@ -86,6 +93,13 @@ pub struct OwnerReport {
     oldest_wait_ms: AtomicU64,
     last_batch_ms: AtomicU64,
     batches: AtomicU64,
+    beat: Arc<crate::beat::Beat>,
+}
+
+impl Default for OwnerReport {
+    fn default() -> Self {
+        OwnerReport::new("owner")
+    }
 }
 
 /// [`OwnerReport`] as it was read.
@@ -107,10 +121,33 @@ pub struct ReportNow {
 }
 
 impl OwnerReport {
+    /// A report whose beat is called NAME (critical: the queue's owner thread is what the hub's jobs wait on).
+    pub fn new(name: &'static str) -> OwnerReport {
+        OwnerReport {
+            phase: AtomicU8::new(0),
+            since_ms: AtomicU64::new(0),
+            depth: AtomicUsize::new(0),
+            oldest_wait_ms: AtomicU64::new(0),
+            last_batch_ms: AtomicU64::new(0),
+            batches: AtomicU64::new(0),
+            beat: crate::beat::Beat::new(name, PHASE_LABELS, BEAT_BUDGET, true),
+        }
+    }
+
+    /// The owner thread's beat: the control thread reads it, and [`Inbox`] holds its guard.
+    pub fn beat(&self) -> &Arc<crate::beat::Beat> {
+        &self.beat
+    }
+
     /// The thread is in phase P from now.
     pub fn set_phase(&self, p: Phase) {
         self.phase.store(p as u8, Ordering::Relaxed);
         self.since_ms.store(clock_ms(), Ordering::Relaxed);
+        match p {
+            Phase::Idle => self.beat.idle(),
+            Phase::Message => self.beat.busy(1),
+            Phase::Tick => self.beat.busy(2),
+        }
     }
 
     /// The last batch took MS.
@@ -161,6 +198,8 @@ pub struct Batch<M> {
 pub struct Inbox<M> {
     rx: mpsc::UnboundedReceiver<Env<M>>,
     report: Arc<OwnerReport>,
+    /// Dropped with the inbox, which the owner thread holds: a panic that ends the thread reads as `Dead`.
+    _guard: crate::beat::DeadOnPanic,
 }
 
 fn closed() -> villa::Error {
@@ -168,17 +207,22 @@ fn closed() -> villa::Error {
 }
 
 impl<M: Send + 'static> Mailbox<M> {
-    /// A mailbox with CAP permits: that many messages that took a permit may wait at once.
-    pub fn new(_name: &str, cap: usize) -> (Mailbox<M>, Inbox<M>) {
+    /// A mailbox with CAP permits: that many messages that took a permit may wait at once. NAME is its owner thread's
+    /// beat.
+    pub fn new(name: &'static str, cap: usize) -> (Mailbox<M>, Inbox<M>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let report = Arc::new(OwnerReport::default());
+        let report = Arc::new(OwnerReport::new(name));
         (
             Mailbox {
                 tx,
                 permits: Arc::new(Semaphore::new(cap)),
                 report: report.clone(),
             },
-            Inbox { rx, report },
+            Inbox {
+                rx,
+                _guard: report.beat.guard(),
+                report,
+            },
         )
     }
 
