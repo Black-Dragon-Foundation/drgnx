@@ -10,6 +10,7 @@ use crate::support;
 use erindi::{Hub as Link, Opts, State};
 use runstav::methods::search::{IndexState, PauseWhy, StatusAnswer};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use straumr::{Delivery, Delta, StoreId};
@@ -55,6 +56,14 @@ async fn until(link: &Link, what: &str, f: impl Fn(&State) -> bool) {
     .await;
 }
 
+/// The next delivery of the followed stores, within 10 s: a delivery that never comes fails the row, naming WHAT.
+async fn next(
+    changes: &RefCell<tokio::sync::mpsc::UnboundedReceiver<Delivery>>,
+    what: &str,
+) -> Delivery {
+    skuld::wait_until_async(what, 10, || async { changes.borrow_mut().try_recv().ok() }).await
+}
+
 async fn status(link: &Link, proj: &Path) -> StatusAnswer {
     link.call::<_, StatusAnswer>("search/status", &json!({ "root": proj }), CALL)
         .await
@@ -76,8 +85,8 @@ fn erindi_follows_a_bus_change_of_the_real_hub() {
         // the first read opens the index and names it: the id is the hub's own
         let first = status(&link, &proj).await;
         let store = format!("hrafn-state/{}", first.id);
-        let mut changes = link.follow(&[store.as_str()]);
-        match changes.recv().await.expect("a delivery") {
+        let changes = RefCell::new(link.follow(&[store.as_str()]));
+        match next(&changes, "the resync to the head").await {
             Delivery::Resync(r) => assert_eq!(r.store, StoreId::from(store.as_str())),
             other => panic!("the first delivery is a resync to the head: {other:?}"),
         }
@@ -86,7 +95,7 @@ fn erindi_follows_a_bus_change_of_the_real_hub() {
             .await
             .unwrap();
         assert!(paused["roots"].is_array(), "{paused}");
-        match changes.recv().await.expect("a delivery") {
+        match next(&changes, "the one change of the pause").await {
             Delivery::Change(c) => {
                 assert_eq!(c.store, StoreId::from(store.as_str()));
                 match c.delta {
