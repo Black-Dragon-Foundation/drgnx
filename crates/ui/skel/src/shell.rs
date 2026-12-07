@@ -40,6 +40,21 @@ pub trait Window {
     fn released(&self, b: BufferId) -> bool;
     /// Every layer's change since the last commit, at once.
     fn commit(&mut self) -> villa::Result<()>;
+    /// Layer `l` and the layers under it go at the next commit (not the root).
+    fn drop_layer(&mut self, l: LayerId) -> villa::Result<()>;
+    /// Layer `l`'s top-left at (`x`, `y`) device px of its parent, from the next commit.
+    fn set_position(&mut self, l: LayerId, x: i32, y: i32) -> villa::Result<()>;
+    /// Layer `l` shows `src` of its buffer (buffer px; `None`: all of it) stretched to `size` device px.
+    fn set_crop(&mut self, l: LayerId, src: Option<Rect>, size: (i32, i32)) -> villa::Result<()>;
+    /// Layer `l`'s opacity, applied by the compositor. False when it cannot (no `wp_alpha_modifier_v1`): the caller
+    /// draws the layer with the opacity itself.
+    fn set_opacity(&mut self, l: LayerId, opacity: f32) -> bool;
+    /// Whether layers other than the root can be OS layers (subsurfaces and a viewporter).
+    fn can_layer(&self) -> bool;
+    /// The OS layers of the window, the root included.
+    fn os_layers(&self) -> usize;
+    /// The layer `l` is drawn into, when it is not an OS layer of its own (past [`crate::layer::MAX_OS_LAYERS`]).
+    fn merged_into(&self, l: LayerId) -> Option<LayerId>;
 }
 
 /// A shell error as the editor's error.
@@ -134,7 +149,10 @@ mod native {
             let Some(r) = self.roots.get_mut(&self.at) else {
                 return Err(villa::Error::invalid("The window is gone."));
             };
-            if kind != LayerKind::Root || parent.is_some() || r.made {
+            if kind != LayerKind::Root {
+                return Ok(LayerId(1));
+            }
+            if parent.is_some() || r.made {
                 return Err(villa::Error::refused(
                     "A window has one root layer for now; other layers are not built yet.",
                 ));
@@ -184,6 +202,43 @@ mod native {
             self.shell
                 .present_commit(at, &damage)
                 .map_err(|e| error(e, "show its frame"))
+        }
+
+        fn drop_layer(&mut self, l: LayerId) -> villa::Result<()> {
+            self.root(l).map(|_| ())
+        }
+
+        fn set_position(&mut self, l: LayerId, x: i32, y: i32) -> villa::Result<()> {
+            let _stub = (x, y);
+            self.root(l).map(|_| ())
+        }
+
+        fn set_crop(
+            &mut self,
+            l: LayerId,
+            src: Option<Rect>,
+            size: (i32, i32),
+        ) -> villa::Result<()> {
+            let _stub = (src, size);
+            self.root(l).map(|_| ())
+        }
+
+        fn set_opacity(&mut self, l: LayerId, opacity: f32) -> bool {
+            let _stub = (l, opacity);
+            true
+        }
+
+        fn can_layer(&self) -> bool {
+            true
+        }
+
+        fn os_layers(&self) -> usize {
+            1
+        }
+
+        fn merged_into(&self, l: LayerId) -> Option<LayerId> {
+            let _stub = l;
+            None
         }
     }
 }

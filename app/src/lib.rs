@@ -13,6 +13,7 @@ pub mod install;
 pub mod link;
 pub mod project;
 pub mod raster;
+pub mod render;
 pub mod run;
 pub mod scene;
 pub mod self_check;

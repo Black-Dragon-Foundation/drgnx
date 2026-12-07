@@ -15,6 +15,7 @@ mod cache;
 mod colr;
 mod discover;
 mod fallback;
+pub mod lcd;
 mod raster;
 mod settings;
 mod shape;

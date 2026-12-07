@@ -31,6 +31,7 @@ pub mod minimap;
 pub mod motion;
 #[cfg(all(test, feature = "pixman-oracle"))]
 mod oracle;
+pub mod plan;
 pub mod pool;
 pub mod prim;
 pub mod probe;

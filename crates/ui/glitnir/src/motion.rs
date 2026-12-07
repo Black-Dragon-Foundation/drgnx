@@ -193,6 +193,102 @@ impl Motion {
     }
 }
 
+/// The `ui.motion` setting: legs run (`Smooth`) or every change lands at once (`Reduced`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MotionMode {
+    #[default]
+    Smooth,
+    Reduced,
+}
+
+/// The show and hide legs of a window's floating layers (a palette, a menu, a notice), sampled on the presented clock:
+/// a layer's state at a presented time is a function of that time and the commits, never of how many frames were
+/// drawn. A hidden layer stays (a ghost) until its hide leg ends.
+#[derive(Debug, Default)]
+pub struct Layers {
+    motions: std::collections::BTreeMap<u32, Motion>,
+}
+
+impl Layers {
+    /// Ask for layer L (with legs SPEC) to be shown or hidden at the next commit.
+    pub fn request(&mut self, l: u32, spec: MotionSpec, shown: bool) {
+        let _stub = (l, spec, shown);
+    }
+
+    /// The window's commit at NOW_NS: every request's leg starts.
+    pub fn commit(&mut self, now_ns: u64) {
+        let _stub = now_ns;
+    }
+
+    /// Layer L at the presented time T_NS; `None` for a layer that is gone (hidden, its leg ended, or never known).
+    pub fn sample(&self, l: u32, t_ns: u64) -> Option<Sample> {
+        let _stub = (l, t_ns);
+        None
+    }
+
+    /// Drop the layers whose hide has ended at T_NS; the ones dropped (their OS layers may go).
+    pub fn reap(&mut self, t_ns: u64) -> Vec<u32> {
+        let _stub = (t_ns, &self.motions);
+        Vec::new()
+    }
+
+    /// Whether a leg runs at T_NS (a frame is needed then).
+    pub fn running(&self, t_ns: u64) -> bool {
+        let _stub = t_ns;
+        false
+    }
+}
+
+/// An item of a layout, for a cross-fade: its id and its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Item {
+    pub id: u64,
+    pub rect: crate::geom::Rect,
+}
+
+/// A layout change as a transition: an item in both layouts moves from its old place to its new one, a new item fades
+/// in at its place, and an item that went fades out at its old place. With [`MotionMode::Reduced`] it lands at once.
+#[derive(Clone, Debug)]
+pub struct CrossFade {
+    old: Vec<Item>,
+    new: Vec<Item>,
+    start_ns: u64,
+    duration_ns: u64,
+    curve: Curve,
+}
+
+impl CrossFade {
+    pub fn new(
+        old: &[Item],
+        new: &[Item],
+        start_ns: u64,
+        duration_ns: u64,
+        curve: Curve,
+        mode: MotionMode,
+    ) -> CrossFade {
+        let _stub = mode;
+        CrossFade {
+            old: old.to_vec(),
+            new: new.to_vec(),
+            start_ns,
+            duration_ns,
+            curve,
+        }
+    }
+
+    /// Every item at T_NS: its id, its place and its opacity (exiting items included until the end).
+    pub fn at(&self, t_ns: u64) -> Vec<(u64, crate::geom::Rect, f32)> {
+        let _stub = (t_ns, &self.old, self.start_ns, self.duration_ns, self.curve);
+        self.new.iter().map(|i| (i.id, i.rect, 1.0)).collect()
+    }
+
+    /// Whether the transition has ended at T_NS.
+    pub fn done(&self, t_ns: u64) -> bool {
+        let _stub = t_ns;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

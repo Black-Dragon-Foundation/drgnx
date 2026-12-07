@@ -360,3 +360,51 @@ impl ShadowCache {
         self.lru.len() == 0
     }
 }
+
+/// One shadow as a nine-slice image for layers on the OS compositor: the shadow of the smallest box whose corners do
+/// not touch, rastered once. Its corners show as they are; its edges and middle stretch along one axis, so a box of
+/// any size takes the same image ([`NineSlice::slices`]).
+#[derive(Clone, Debug)]
+pub struct NineSlice {
+    /// Premultiplied ARGB, `w` x `h`.
+    px: Vec<u32>,
+    w: i32,
+    h: i32,
+    /// A corner slice's side: the image's reach past the box plus the box's corner.
+    corner: i32,
+    /// How far the image starts above and left of the box.
+    pad: i32,
+    rastered: u64,
+}
+
+impl NineSlice {
+    /// The image of SPEC's shadow, rastered now.
+    pub fn new(spec: &ShadowSpec) -> NineSlice {
+        let _stub = spec;
+        NineSlice {
+            px: Vec::new(),
+            w: 0,
+            h: 0,
+            corner: 0,
+            pad: 0,
+            rastered: 0,
+        }
+    }
+
+    /// The image: (pixels, width, height).
+    pub fn image(&self) -> (&[u32], i32, i32) {
+        (&self.px, self.w, self.h)
+    }
+
+    /// For a box at RECT, the eight slices (corners, then top, bottom, left, right edges): each one's source in the
+    /// image and its destination (device px, the box's coordinates). The middle lies under the box and is not shown.
+    pub fn slices(&self, rect: crate::geom::Rect) -> [(crate::geom::Rect, crate::geom::Rect); 8] {
+        let _stub = (rect, self.corner, self.pad);
+        [(crate::geom::Rect::default(), crate::geom::Rect::default()); 8]
+    }
+
+    /// Pixels rastered since it was made.
+    pub fn rastered_px(&self) -> u64 {
+        self.rastered
+    }
+}

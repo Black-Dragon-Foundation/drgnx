@@ -31,6 +31,38 @@ fn a_font_setting_change_applies_at_once() {
 }
 
 #[test]
+fn a_text_setting_reapplies_at_once() {
+    use stafr::lcd::{Antialias, Order};
+    let mut app = App::new().unwrap();
+    app.add_window(1, (1024, 768), 120);
+    let q = app.fonts().settings().quality();
+    assert_eq!(q.antialias, Antialias::Auto);
+    let gen0 = app.fonts().generation();
+    app.settings()
+        .set_override("text.antialias", json!("grey"), None, "test")
+        .unwrap();
+    // no restart: the next poll has it, as a new generation (no old mask is found again), and every window redraws
+    assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+    assert_eq!(app.fonts().generation(), gen0 + 1);
+    assert_eq!(app.fonts().settings().quality().antialias, Antialias::Grey);
+    app.settings()
+        .set_override("text.lcd-order", json!("bgr"), None, "test")
+        .unwrap();
+    app.settings()
+        .set_override("text.gamma", json!(1.8), None, "test")
+        .unwrap();
+    app.settings()
+        .set_override("text.stem-darkening", json!(true), None, "test")
+        .unwrap();
+    assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+    let q = app.fonts().settings().quality();
+    assert_eq!(q.lcd_order, Some(Order::Bgr));
+    assert_eq!(q.gamma, 1.8);
+    assert!(q.stem_darkening);
+    assert_eq!(app.fonts().generation(), gen0 + 2);
+}
+
+#[test]
 fn every_role_has_its_five_settings_with_the_looks_defaults() {
     let app = App::new().unwrap();
     let s = app.settings();

@@ -44,6 +44,7 @@ stig.workspace = true
 annall.workspace = true
 kvardi.workspace = true
 glitnir = { path = "../glitnir", version = "0.1.0" }
+mot = { path = "../../std/mot", version = "0.1.0" }  # the corner caps' gap colour
 wayland-client = { version = "0.31", optional = true }
 wayland-cursor = { version = "0.31", optional = true }
 wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
@@ -58,7 +59,6 @@ resvg = { version = "0.45.1", default-features = false, features = ["text", "sys
 [dev-dependencies]
 eitri.workspace = true
 raun.workspace = true
-mot = { path = "../../std/mot", version = "0.1.0" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", features = ["exception"], optional = true }
