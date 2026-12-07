@@ -1632,8 +1632,11 @@ pub fn session_spec(
             dest: p.clone(),
         })
         .collect();
+    // one bind per path: a lock's file in a hub-owned home replaces that entry's shared bind
+    let locks = lock_files(plan, &run, scratch, target)?;
+    login_binds.retain(|b| !locks.iter().any(|l| l.dest == b.dest));
     binds.extend(login_binds);
-    binds.extend(lock_files(plan, &run, scratch, target)?);
+    binds.extend(locks);
     let hub = run.join("hub.sock");
     // served by the session's provider proxy (`agents::net`), bound before the spawn
     let proxy = run.join(paths::SESSION_PROXY_SOCKET);

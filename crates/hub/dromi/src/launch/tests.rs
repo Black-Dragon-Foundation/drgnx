@@ -655,13 +655,15 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
         gleipnir::validate(spec, ctx, Target::LinuxReduced)
     };
     let ctx = context_for(&env, None);
-    // the run root, the data dir's downloaded browsers and the two hub-owned CLI homes: nothing else of the state folder
+    // the run root, the data dir's downloaded browsers and the three hub-owned CLI homes: nothing else of the state
+    // folder
     let mut open = vec![
         fs::canonicalize(state.join("hub")).unwrap().join("runs"),
         crate::true_name(&paths::data_dir(&env).join("browsers")).unwrap(),
-        // Kimi Code's and DeepSeek Harness's hub-owned homes
+        // Kimi Code's, DeepSeek Harness's and a gateway Codex's hub-owned homes
         crate::true_name(&state.join("agents").join("kimi-code")).unwrap(),
         crate::true_name(&state.join("agents").join("dsh")).unwrap(),
+        crate::true_name(&state.join("agents").join("codex")).unwrap(),
     ];
     open.sort();
     assert_eq!(ctx.open_inside_closed, open);

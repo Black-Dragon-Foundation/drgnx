@@ -667,16 +667,27 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
         eitri::fs::read_to_string(&bind.source).unwrap(),
         "default_yolo = false\n"
     );
-    // no write grant covers it, and the home's own state folders are the only writes there
+    // no write grant covers it, and the home's own state folders are read-write binds at their place (Doc B §2: the
+    // home's root is the session's own, so a grant there would be hidden)
     assert!(
         built.spec.write.iter().all(|w| !config.starts_with(w)),
         "{:?}",
         built.spec.write
     );
+    assert_eq!(
+        built.spec.binds.iter().filter(|b| b.dest == config).count(),
+        1,
+        "one bind per path: {:?}",
+        built.spec.binds
+    );
     assert!(
-        built.spec.write.contains(&home.join("sessions")),
+        built
+            .spec
+            .binds
+            .iter()
+            .any(|b| b.dest == home.join("sessions") && b.mode == Mode::Rw),
         "{:?}",
-        built.spec.write
+        built.spec.binds
     );
     // the spec as built validates (it was refused as "inside a closed directory")
     validate(built.spec, &ctx, Target::LinuxBwrap).unwrap_or_else(|r| panic!("refused: {r}"));
