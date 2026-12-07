@@ -765,18 +765,39 @@ pub async fn log_subscribe(
 ) -> Result<runstav::methods::exec::LogSubscribed, Error> {
     let r = runner(f)?;
     let row = visible(r, c, p.id.as_str()).await?;
+    let editors = f.editors.clone();
+    let conn = c.conn_id;
+    let sink: leidangr::exec::feed::Sink = Box::new(move |e| {
+        use leidangr::exec::feed::{Delivery, FeedEvent};
+        let (name, data) = match e {
+            FeedEvent::Chunk(x) => ("exec/log-chunk", serde_json::to_value(x)),
+            FeedEvent::Resync(x) => ("exec/log-resync", serde_json::to_value(x)),
+            FeedEvent::End(x) => ("exec/log-end", serde_json::to_value(x)),
+        };
+        let Ok(data) = data else {
+            return Delivery::Sent;
+        };
+        match editors.send_to_lossy(conn, name, data) {
+            kall::Delivery::Sent => Delivery::Sent,
+            kall::Delivery::Dropped => Delivery::Backed,
+            kall::Delivery::Gone => Delivery::Gone,
+        }
+    });
+    let s = r.follow_log(conn, p.id.as_str(), p.at, sink).await?;
     Ok(runstav::methods::exec::LogSubscribed {
         id: row.id,
-        from: p.at,
-        pruned: None,
+        from: s.from,
+        pruned: s.pruned,
     })
 }
 
-/// `exec/log/unsubscribe`: the caller's connection no longer hears job ID's log. A job the hub does not know is refused.
+/// `exec/log/unsubscribe`: the caller's connection no longer hears job ID's log. A job the hub does not know is refused;
+/// the answer says whether the connection followed it.
 pub async fn log_unsubscribe(f: &Front, c: &Caller, p: ById) -> Result<bool, Error> {
     let r = runner(f)?;
     visible(r, c, p.id.as_str()).await?;
-    Ok(false)
+    Ok(r.queue()
+        .is_some_and(|q| q.feed().unsubscribe(c.conn_id, p.id.as_str())))
 }
 
 #[cfg(test)]

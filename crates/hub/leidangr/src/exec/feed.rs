@@ -49,7 +49,130 @@ struct Sub {
     sink: Sink,
     /// The next byte to send.
     next: u64,
+    /// The attempt the last chunk came from (0 before the first write the feed saw).
+    attempt: u32,
     queue: VecDeque<FeedEvent>,
+}
+
+impl Sub {
+    /// Hands the queued events to the sink, oldest first, until it takes no more; false when the connection is gone.
+    fn drain(&mut self) -> bool {
+        while let Some(e) = self.queue.front() {
+            match (self.sink)(e) {
+                Delivery::Sent => {
+                    self.queue.pop_front();
+                }
+                Delivery::Backed => return true,
+                Delivery::Gone => return false,
+            }
+        }
+        true
+    }
+
+    /// Queues the chunks EVENTS: when they would pass [`QUEUE`], the queue is dropped for one resync to END (the log's
+    /// end after them, which is where the next chunk starts); while a resync waits at the queue's end, more bytes only
+    /// move it.
+    fn push(&mut self, id: &str, events: Vec<FeedEvent>, end: u64) {
+        if let Some(FeedEvent::Resync(r)) = self.queue.back_mut() {
+            r.end = end;
+            return;
+        }
+        if self.queue.len() + events.len() > QUEUE {
+            self.queue.clear();
+            self.queue.push_back(FeedEvent::Resync(LogResync {
+                id: id.to_string(),
+                end,
+            }));
+        } else {
+            self.queue.extend(events);
+        }
+    }
+
+    /// Queues the end of the job's log, after whatever waits (a resync stays before it).
+    fn push_end(&mut self, id: &str, end: u64, status: ExecStatus) {
+        if self.queue.len() >= QUEUE {
+            self.queue.clear();
+            self.queue.push_back(FeedEvent::Resync(LogResync {
+                id: id.to_string(),
+                end,
+            }));
+        }
+        self.queue.push_back(FeedEvent::End(LogEnd {
+            id: id.to_string(),
+            end,
+            status,
+        }));
+    }
+
+    /// The bytes from `next` to END of the log at PATH, as chunks queued (each at its time AT_MS, or the log's own note
+    /// of it when AT_MS is 0); `last`: the job ended, so a character cut at the end is sent as it is.
+    fn take(&mut self, id: &str, path: &Path, end: u64, at_ms: u64, last: bool) {
+        if self.next >= end {
+            return;
+        }
+        if matches!(self.queue.back(), Some(FeedEvent::Resync(_))) {
+            // still behind: the client reads the gap itself
+            self.push(id, vec![], end);
+            self.next = end;
+            return;
+        }
+        let bytes = super::logbytes::read_range(path, self.next, end);
+        let mut events = Vec::new();
+        let mut at = self.next;
+        for len in pieces(&bytes, last) {
+            let piece = &bytes[(at - self.next) as usize..][..len];
+            events.push(FeedEvent::Chunk(LogChunk {
+                id: id.to_string(),
+                attempt: self.attempt,
+                from: at,
+                to: at + len as u64,
+                at_ms: if at_ms == 0 {
+                    super::logbytes::time_of(path, at)
+                } else {
+                    at_ms
+                },
+                text: String::from_utf8_lossy(piece).into_owned(),
+            }));
+            at += len as u64;
+        }
+        self.push(id, events, at);
+        self.next = at;
+    }
+}
+
+/// The lengths of the chunks BYTES is cut into: each at most [`CHUNK`], cut after the last `\n` of its window when it
+/// has one, else before a character; the end, unless LAST, stays out when it is the start of a character not all there.
+fn pieces(bytes: &[u8], last: bool) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let rest = bytes.len() - pos;
+        let end = if rest <= CHUNK {
+            let tail = &bytes[pos..];
+            match std::str::from_utf8(tail) {
+                Err(e) if !last && e.error_len().is_none() => pos + e.valid_up_to(),
+                _ => bytes.len(),
+            }
+        } else {
+            let window = &bytes[pos..pos + CHUNK];
+            match window.iter().rposition(|b| *b == b'\n') {
+                Some(i) => pos + i + 1,
+                None => {
+                    let mut e = pos + CHUNK;
+                    while e > pos && (0x80..0xc0).contains(&bytes[e]) {
+                        e -= 1;
+                    }
+                    if e == pos { pos + CHUNK } else { e }
+                }
+            }
+        };
+        if end == pos {
+            break;
+        }
+        out.push(end - pos);
+        pos = end;
+    }
+    out
 }
 
 /// The subscribers of every job's log, by connection and job id.
@@ -60,51 +183,91 @@ pub struct LogFeed {
 
 impl LogFeed {
     /// The log of JOB (attempt ATTEMPT), kept at PATH, now ends at TO; the runner read the new bytes at AT_MS.
-    pub fn wrote(&self, _job: &str, _attempt: u32, _path: &Path, _to: u64, _at_ms: u64) {}
+    pub fn wrote(&self, job: &str, attempt: u32, path: &Path, to: u64, at_ms: u64) {
+        let mut subs = saman::lock(&self.subs);
+        let mut gone = Vec::new();
+        for (key, sub) in subs.iter_mut().filter(|(k, _)| k.1 == job) {
+            let alive = sub.drain();
+            sub.attempt = attempt;
+            sub.take(job, path, to, at_ms, false);
+            if !(alive && sub.drain()) {
+                gone.push(key.clone());
+            }
+        }
+        for key in gone {
+            subs.remove(&key);
+        }
+    }
 
-    /// Connection CONN follows job JOB's log, kept at PATH, from byte AT. ENDED: how the job ended, when it did.
+    /// Connection CONN follows job JOB's log, kept at PATH, from byte AT: the bytes so far are queued first, then each
+    /// write follows ([`LogFeed::wrote`]). ENDED: how the job ended, when it did: the rest and the end go at once and no
+    /// subscription is kept. A start below the first byte the hub holds starts there and says so.
     pub fn subscribe(
         &self,
         conn: u64,
         job: &str,
-        _path: &Path,
+        path: &Path,
         at: u64,
-        _ended: Option<ExecStatus>,
+        ended: Option<ExecStatus>,
         sink: Sink,
     ) -> Result<Subscribed, villa::Error> {
-        saman::lock(&self.subs).insert(
-            (conn, job.to_string()),
-            Sub {
-                sink,
-                next: at,
-                queue: VecDeque::new(),
-            },
-        );
-        Ok(Subscribed {
-            from: at,
-            pruned: None,
-        })
+        let len = std::fs::metadata(path).map_or(0, |m| m.len());
+        let first = super::logbytes::first_of(path);
+        let (from, pruned) = if at < first {
+            (first, Some(first))
+        } else {
+            (at, None)
+        };
+        let from = from.min(len);
+        let mut sub = Sub {
+            sink,
+            next: from,
+            attempt: 0,
+            queue: VecDeque::new(),
+        };
+        // the read of the bytes and the entry in the map are one step under the lock, so no write falls between them
+        let mut subs = saman::lock(&self.subs);
+        sub.take(job, path, len, 0, ended.is_some());
+        if let Some(status) = ended {
+            sub.push_end(job, len, status);
+            // an end that the client could not take now is not kept: it reads the job's row
+            sub.drain();
+            return Ok(Subscribed { from, pruned });
+        }
+        if sub.drain() {
+            subs.insert((conn, job.to_string()), sub);
+        }
+        Ok(Subscribed { from, pruned })
     }
 
     /// Connection CONN no longer follows job JOB; whether it did.
     pub fn unsubscribe(&self, conn: u64, job: &str) -> bool {
         saman::lock(&self.subs)
-            .get(&(conn, job.to_string()))
-            .is_some_and(|s| {
-                s.next == u64::MAX
-                    && s.queue.is_empty()
-                    && (s.sink)(&FeedEvent::Resync(LogResync {
-                        id: job.to_string(),
-                        end: 0,
-                    })) == Delivery::Gone
-            })
+            .remove(&(conn, job.to_string()))
+            .is_some()
     }
 
-    /// Connection CONN is gone.
-    pub fn closed(&self, _conn: u64) {}
+    /// Connection CONN is gone: none of its subscriptions stays.
+    pub fn closed(&self, conn: u64) {
+        saman::lock(&self.subs).retain(|(c, _), _| *c != conn);
+    }
 
-    /// Job JOB ended with its log at END bytes: its subscribers get what is left and the end, and are done.
-    pub fn ended(&self, _job: &str, _path: &Path, _end: u64, _status: ExecStatus) {}
+    /// Job JOB ended with its log at END bytes (kept at PATH): its subscribers get what is left and the end, and are
+    /// done. What a backed-up connection could not take then is lost with the subscription: it reads the job's row.
+    pub fn ended(&self, job: &str, path: &Path, end: u64, status: ExecStatus) {
+        let mut subs = saman::lock(&self.subs);
+        let keys: Vec<(u64, String)> = subs.keys().filter(|k| k.1 == job).cloned().collect();
+        for key in keys {
+            let Some(mut sub) = subs.remove(&key) else {
+                continue;
+            };
+            if sub.drain() {
+                sub.take(job, path, end, 0, true);
+                sub.push_end(job, end, status);
+                sub.drain();
+            }
+        }
+    }
 
     /// The events queued for CONN's subscription to JOB, not yet taken by its sink.
     #[cfg(test)]

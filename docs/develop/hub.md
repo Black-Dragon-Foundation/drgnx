@@ -4491,6 +4491,34 @@ the map's `JobFact.why`; the Detail of a job's agent says "Runs on r1 · why: �
   the matrix cell) is refused, `invalid-params` at `machine`; an unknown session or job at `target`. A runner that is
   only benched, unreachable or draining is accepted: the job waits for it.
 
+## The log feed
+
+A client never polls a job's log. `exec/log/subscribe {id, at}` (answer `{id, from, pruned}`) makes the caller's
+connection a subscriber (`exec::feed::LogFeed`, one per hub, owned by the `Queue`): the bytes from `at` come first as
+`exec/log-chunk` events (`{id, attempt, from, to, at_ms, text}`), then every write as it is made, then `exec/log-end
+{id, end, status}`. The events go before the answer. The connection must have asked for events (`subscribe`).
+`exec/log/unsubscribe {id}` answers whether it followed the job; a job the hub does not know is refused in both.
+
+- **Chunks.** At most 64 KiB (`CHUNK`), cut after the last `\n` of the window, else at a character start; a character
+  cut by a write is whole in the next chunk. `at_ms` is the time the runner read the bytes (its clock; the hub's for a
+  job that ran here).
+- **Writers.** A runner's `log` frame (`QRoute::write_log`), a keyed local job's pump (`keys::pump`, after the
+  redactor) and the job's end (`Inner::finish` → `LogFeed::ended`) tell the feed. A plain local job's log is written by
+  its process, so it is pushed at the job's end (no file watcher is a dependency of the hub). A late attempt's log
+  (`log.N`) is followed by no one.
+- **Slow clients.** A subscriber has a queue of at most 256 events and its events go through `send_to_lossy`. When the
+  queue is full the feed drops it for one `exec/log-resync {id, end}`: the client reads the gap with `exec/log` (`at`,
+  `max_bytes`) and the next chunk starts at `end`. An end the connection could not take is lost with the subscription;
+  the client asks the job's row when it hears nothing for 30 s.
+- **Pruned.** `log.first` beside `log` holds the first byte the hub still keeps; a subscribe below it starts there and
+  answers `pruned`. `exec/log` by bytes answers `at`, `next_at`, `first`, `text` and `times` (the time of each line
+  start, from `log.at`: one 16-byte `(to, at_ms)` record per appended chunk, written only by `link::note_time`).
+- **Close.** `Front::gone` calls `LogFeed::closed`, so no subscription outlives its connection.
+
+Tests: `exec::feed::tests::`, `exec::logbytes::tests::`, `exec::tests::log_push::`, `runners::link::tests::`
+`the_hubs_copy_keeps_a_time_for_each_chunk`, `runners::queue::tests::link_health::a_runner_jobs_log_is_pushed`,
+`jobs_log::tests::`, conformance `exec/log-subscribe-*`.
+
 ## Runners: the transport
 
 `leidangr/src/runners/` reaches the user's other machines (runners) over the user's own OpenSSH
@@ -5389,6 +5417,16 @@ whole-machine drain's limit) after the drain's first tick, with the attempts sti
 naming them (`attempts still running: x1.1; its bundle is kept`), and the runner takes jobs again on its old bundle,
 never half swapped. Drained, it copies and links as `connect` does and the new bundle is unproven. The drain ends with
 the call however it ends (`UpgradeEnds`), so a stopped upgrade puts the runner back in rotation.
+
+**The link's health (`runners/list`'s `link`).** The queue keeps, per runner, the hub's time of the last event of its
+link (`Remote.heard_at`, seconds; set in `link_in` for every `LinkEvent`: a frame, a log position, a clock reading, a
+loss) beside the last clock reading (`Remote.skew`). `Core::link_health` gives `LinkHealth {ping_ms, skew_ms,
+skew_within_ms, heard_at}`: `ping_ms` is twice the reading's `within` (half the round trip), and the value is `None`
+until both a frame and a reading came. Neither is kept over a restart. `runners/list` always writes `link` (`null` for
+none) and `at`, the `runners` store's cursor on the bus (`Volatile::cursor`), read before the rows so a client that
+follows the store from it misses nothing. `runner list` prints a line `ping 24 ms · skew -0.35 s (±12 ms) · heard 5 s
+ago` (minutes after 120 s). Tests: `runners::queue::tests::link_health::` [D], `runner_cli::tests::`
+`runner_list_prints_ping_skew_and_last_heard`, conformance `runners/list-carries-link-health`.
 
 Tests: `runners::health::` [D] (the strike table, two in an hour, the check's parts); `runners::queue::tests::`
 `an_added_runner_gets_no_job_before_its_canary_passes`, `an_unproven_runner_that_fails_its_check_stays_out_across_a_restart`,

@@ -1433,16 +1433,30 @@ impl Runner {
     /// end ([`feed::LogFeed`]). A job that ended gets the rest and the end at once. The job must exist.
     pub async fn follow_log(
         &self,
-        _conn: u64,
-        _id: &str,
+        conn: u64,
+        id: &str,
         at: u64,
         sink: feed::Sink,
     ) -> Result<feed::Subscribed, Error> {
-        drop(sink);
-        Ok(feed::Subscribed {
-            from: at,
-            pruned: None,
-        })
+        let (Some(i), Some(row)) = (self.inner.get(), self.get(id).await) else {
+            return Err(no_job(id));
+        };
+        let path = i.dir(id).join("log");
+        let ended = |s: ExecStatus| !matches!(s, ExecStatus::Queued | ExecStatus::Running);
+        let feed = i.queue.feed();
+        let status = ended(row.status).then_some(row.status);
+        let subscribed = feed
+            .subscribe(conn, id, &path, at, status, sink)
+            .map_err(|e| error(ErrorCode::Internal, e.message()))?;
+        // the job may have ended between the row and the registration: its end was told to no one then
+        if status.is_none()
+            && let Some(now) = self.get(id).await
+            && ended(now.status)
+        {
+            let len = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
+            feed.ended(id, &path, len, now.status);
+        }
+        Ok(subscribed)
     }
 
     /// The end of the job's log, at most BYTES of it, as lines (the first may be cut); read from the file's end, a

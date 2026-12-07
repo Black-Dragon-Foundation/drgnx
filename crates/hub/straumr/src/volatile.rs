@@ -29,6 +29,16 @@ impl Volatile {
         }
     }
 
+    /// The place of the store now: its instance and the version of its last change. A reader that takes this before it
+    /// reads the state, and follows the store from it, misses no change.
+    pub fn cursor(&self) -> crate::Cursor {
+        crate::Cursor {
+            store: self.store.clone(),
+            instance_id: self.instance.clone(),
+            version: *saman::lock(&self.version),
+        }
+    }
+
     /// One more version: DELTA is published as the change of it, after the owner's state is in place. Never waits for a
     /// subscriber.
     pub fn transition(&self, delta: Delta) {

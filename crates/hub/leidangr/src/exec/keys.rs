@@ -236,16 +236,18 @@ async fn one(s: tokio::net::UnixStream, keys: &JobKeys) {
 }
 
 /// Copies a keyed job's output OUT into its LOG (appended: a relay's lines may be there already), each chunk through
-/// REDACT, and what it held back at the end.
+/// REDACT, and what it held back at the end. WROTE is told the log's length after each write (the log feed's tell).
 pub async fn pump(
     mut out: impl tokio::io::AsyncRead + Unpin,
     log: PathBuf,
     redact: Arc<Mutex<Redactor>>,
+    wrote: impl Fn(u64),
 ) {
     use zeroize::Zeroize;
     let Ok(mut f) = eitri::fs::append(&log, true).map(tokio::fs::File::from_std) else {
         return;
     };
+    let mut len = f.metadata().await.map_or(0, |m| m.len());
     let mut buf = vec![0u8; 16 << 10];
     loop {
         let n = match out.read(&mut buf).await {
@@ -257,10 +259,15 @@ pub async fn pump(
         if f.write_all(&masked).await.is_err() || f.flush().await.is_err() {
             break;
         }
+        len += masked.len() as u64;
+        wrote(len);
     }
     let rest = lock(&redact).finish();
     annall::done(f.write_all(&rest).await, "keys");
     annall::done(f.flush().await, "keys");
+    if !rest.is_empty() {
+        wrote(len + rest.len() as u64);
+    }
 }
 
 /// The argv that runs ARGV with each of KEYS in the variable of its name, through `drgnx-key` at BIN.

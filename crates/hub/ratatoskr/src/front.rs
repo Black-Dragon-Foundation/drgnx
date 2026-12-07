@@ -380,6 +380,10 @@ impl Front {
         self.core.terms.gone(conn);
         self.extensions.gone(conn);
         self.notebooks.gone(conn);
+        // the job logs it followed (no queue yet: none was followed)
+        if let Some(q) = self.core.exec.queue() {
+            q.feed().closed(conn);
+        }
     }
 
     /// EVENT with DATA to every subscribed connection: queued for each before any is written (a queue never waits),

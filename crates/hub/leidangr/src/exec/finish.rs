@@ -288,6 +288,13 @@ impl Inner {
         let status = status_of(store_end);
         let exit = exit_of(&stored);
         let text = tail_of(&dir.join("log"));
+        // the connections that follow its log get what is left, and the end
+        let log_len = tokio::fs::metadata(dir.join("log"))
+            .await
+            .map_or(0, |m| m.len());
+        self.queue
+            .feed()
+            .ended(id, &dir.join("log"), log_len, status);
         let mut summary = summary::summarise(
             CheckKind::from_name(&meta.kind),
             exit,
