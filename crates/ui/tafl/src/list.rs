@@ -39,6 +39,45 @@ impl<T> Clone for List<T> {
 }
 impl<T> Copy for List<T> {}
 
+/// A collection whose item type is known by name only; [`AnyList::downcast`] gives the typed handle back.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct AnyList {
+    r: ModelRef,
+    ty: &'static str,
+}
+
+impl AnyList {
+    /// The items' type name.
+    pub fn ty(self) -> &'static str {
+        self.ty
+    }
+
+    /// The typed handle, when the items are Ts.
+    pub fn downcast<T: Model>(self) -> Option<List<T>> {
+        (self.ty == T::TYPE).then(|| List::new(self.r))
+    }
+
+    /// The collection's length now, read outside a formula (nothing records the read): the layout's look.
+    pub fn len_now(self, e: &crate::engine::Engine) -> usize {
+        e.core.lists.borrow()[self.r.aux as usize].len()
+    }
+
+    /// The row of the item with key K now, read outside a formula, when it is held (a scroll anchor's place).
+    pub fn index_now(self, e: &crate::engine::Engine, k: Key) -> Option<usize> {
+        let lists = e.core.lists.borrow();
+        let l = &lists[self.r.aux as usize];
+        l.position(k).map(|p| p + l.from)
+    }
+
+    /// The key of the item at ROW now, read outside a formula, when it is held (a list key's move).
+    pub fn key_now(self, e: &crate::engine::Engine, row: usize) -> Option<Key> {
+        let lists = e.core.lists.borrow();
+        let l = &lists[self.r.aux as usize];
+        let i = row.checked_sub(l.from)?;
+        l.items.get(i).map(|c| Key::of(*c))
+    }
+}
+
 /// The items of a range of a collection, as read by a formula.
 pub struct Window<T: Model> {
     pub start: usize,
@@ -75,6 +114,8 @@ pub(crate) struct ListData {
     pub(crate) busy: bool,
     /// A pool job's result, waiting for its operator's next run.
     pub(crate) landed: Option<Vec<bool>>,
+    /// A remote collection's resyncs: the breaker that holds them back.
+    pub(crate) breaker: crate::wire::Breaker,
 }
 
 /// What a reader at version SEEN has to do to follow a collection.
@@ -99,6 +140,7 @@ impl ListData {
             log_items: 0,
             busy: false,
             landed: None,
+            breaker: crate::wire::Breaker::default(),
         }
     }
 
@@ -256,6 +298,20 @@ impl<T: Model> List<T> {
     pub fn version(self, r: &Rd) -> Version {
         r.e.core.touch(r.e, self.0.cell);
         Version(r.e.core.lists.borrow()[self.0.aux as usize].version)
+    }
+    /// The row of the item with key K, when it is held (a scroll anchor's place).
+    pub fn index_of(self, r: &Rd, k: Key) -> Option<usize> {
+        r.e.core.touch(r.e, self.0.cell);
+        let lists = r.e.core.lists.borrow();
+        let l = &lists[self.0.aux as usize];
+        l.position(k).map(|p| p + l.from)
+    }
+    /// The collection with its item type as a name.
+    pub fn erase(self) -> AnyList {
+        AnyList {
+            r: self.0,
+            ty: T::TYPE,
+        }
     }
     /// Whether a new result is being computed on the pool (the old one is shown meanwhile).
     pub fn busy(self, r: &Rd) -> bool {

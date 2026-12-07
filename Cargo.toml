@@ -9,7 +9,6 @@ exclude = [
     "crates/hub/plugins",
     "crates/hub/protocol",
     "crates/ui/glitnir-fuzz",
-    "crates/ui/sja-fuzz",
     "crates/ui/smidja-fuzz",
 ]
 resolver = "3"
@@ -177,6 +176,10 @@ mlua = { version = "0.12", features = ["luau"] }
 wit-parser = "=0.254.2"
 # sattr's tests wrap a core module into a component (a real guest that calls the API's imports)
 wit-component = "=0.254.2"
+# greidi's accessibility tree (the Living Document UI's Task 7): AccessKit's tree types only, pinned exactly (0.x,
+# moved on purpose). MIT OR Apache-2.0, MSRV 1.87. Not accesskit_unix 0.24: its atspi pulls zbus 5 with async-io (a
+# second async runtime; deny bans it); the AT-SPI adapter is Task 7b
+accesskit = "=0.25.2"
 
 # kvardi's compile-fail test: Glitnir takes pixels, never a logical length
 trybuild = "1"

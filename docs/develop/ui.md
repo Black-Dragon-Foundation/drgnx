@@ -1,0 +1,135 @@
+# The UI's documents (`mynd`)
+
+`mynd` builds the editor's UI as documents over models. A document is a plain Rust function that runs **once** per
+instance and builds blocks through a `Ui`; after that, only its formulas re-run (the reactive engine, `tafl`:
+[the engine](engine.md)). There is no tree diff and no re-render of the function.
+
+## The builder
+
+```rust
+pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
+    let all = args.list::<File>(0)?;
+    let query = ui.state("query", String::new());
+    let shown = ui.filter(all, move |f, r| f.name(r).contains(query.get(r).as_str()));
+    ui.heading(move |r| format!("{} of {} files", shown.len(r), all.len(r)));
+    ui.input(query).hint("Filter files");
+    ui.list(shown, |ui, f| {
+        ui.show(f);
+    });
+    Ok(())
+}
+```
+
+- `Documents::register(name, f)` names a document; `Documents::open(e, name, args, at)` runs it once on its arguments
+  (`Args::with_obj`, `with_list`; `args.obj::<T>(i)?` and `args.list::<T>(i)?` fail the open on a wrong type) and
+  returns an `InstanceId`. `close` drops its blocks and its cells; its named states stay, by name.
+- Content takes a formula: `ui.text(move |r| …)`, `heading`, `icon`. Static text is `ui.label("…")`. (Rust infers a
+  closure's argument only from an `Fn` bound, so a formula and a plain value cannot share one parameter type.)
+- Controls: `icon_button(icon, label, cmd)`, `button(cmd, obj)`, `input(state)`. Tracks and cards: `row`, `column`,
+  `card(level, …)`, `spacer`.
+- Modifiers on the returned `BlockRef`: `width`, `height` (`Size::Fixed`, `Fit`, `Fill`, `Percent`), `style`, `role`,
+  `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`.
+- `ui.state(name, init)` is a state found by its name and the instance's key path: a list item scrolled out and back,
+  or a document closed and opened again, finds it.
+- Structure: `when(cond, f)` builds F's blocks when COND becomes true and drops them, with their own slab of cells,
+  when it becomes false. `switch(v, arms)` builds the arm for V's value. `each(l, f)` builds every item; `list(l, f)`
+  builds the rows in view and one screen of overscan above and below (`Documents::set_window`, which the layout
+  writes). Each item has its own slab, and its key path names the object, so an item keeps its blocks while its object
+  stays in the rows.
+- `Documents::sync(e)` brings these structure blocks to their formulas, in document order; the frame runs it.
+
+## Presentations and typed commands
+
+A model type has one presentation everywhere it is shown, and a menu:
+
+```rust
+impl Present for File {
+    fn present(ui: &mut Ui, it: Obj<Self>) { ui.text(move |r| it.name(r).to_string()); }
+    fn commands(c: &mut Commands<Self>) { c.default("file.open").add("file.rename"); }
+}
+```
+
+- `Documents::present::<T>()` takes T's `Present` impl; `present_with` registers a form and a menu directly. A later
+  registration of a type replaces the earlier one (a Luau overlay wins while it is loaded).
+- `ui.show(it)` and `ui.show_as(it, Form::Row)` build the object's presentation in a slab of its own. `Form` is
+  `Default`, `Row`, `Tab`, `Chip`, `Field`, `Gutter` or `Inline`; `Level` (`InBuffer`, `Raised`, `Overlay`) is the
+  look's elevation of a card.
+- `Documents::command::<T>(id, f)` is a typed command taking an `Obj<T>`; `command2::<T, U>` takes a T and a U (what
+  a T dropped on a U runs). `Documents::run(e, id, args, origin)` runs one in a write transaction of its own.
+- For any block, `object(b)` is the object it shows (it or a block above it is a presentation or a list item),
+  `default_command(b)` is the default of that object's type and `menu(b)` its menu, default first.
+- `Documents::text(e, b)` is a block's text projection: its texts, labels and field values in document order, joined
+  by spaces. Assistive technologies and agents read it.
+
+## The frame: layout, items and damage
+
+`Documents::frame(WindowFrame { engine, window, scale, fonts, cache, atlases, theme }, roots)` draws a window's
+instances. The host runs the engine's own frame (`tafl::Engine::frame`) first. The frame:
+
+1. syncs the structure blocks (`Documents::sync`);
+2. lays the blocks out (`layout::pass`). Lengths are logical px (`Lp`). A device pixel comes from `LpRect::to_px`,
+   which rounds each edge on its own through `kvardi` (half away from zero), so the parts of a track sum to the track;
+3. places them, emits their display items (`items.rs`) and diffs them with the window's last items (`damage.rs`);
+4. gives one `Content` layer commit. Its scene is `Some` only when an item changed, and its damage is exact.
+
+**Sizes.** A block's `width` and `height` are `Size::Fixed(lp)`, `Fit` (the content's), `Fill(share)` (a share of
+what its track has left) or `Percent(p)` (of its parent). Widths flow down and heights flow up:
+- A **row** lays its fixed, percent and content widths first. While they do not fit, it hides the blocks of the lowest
+  `drop_order` (all of one rank together). The fills then share what is left. A hidden block is not placed, so
+  `placed(b)` is `None`. The row's height is its tallest block's. A block without a width takes its content's width.
+- A **column** stretches its blocks to its width unless they say otherwise. It lays the content heights first, and its
+  fills share what is left of a height it was given. A card, a branch, a list item, a presentation and an instance's
+  root are columns. The root's size is its `Placement`'s rectangle.
+- A spacer fills the main axis of its track.
+- A text is one line, shaped through `stafr` (the one shaped-line cache). A field, a button and an icon have the
+  look's fixed paddings.
+
+**What is laid out again.** Each block keeps its last layout, keyed by its input (the width and height its parent gave
+it). An entry for another input is a miss, never a stale answer. Before each pass, each built block is compared with its
+entry: its text, its children, and for a list its anchor and length. A block that differs is laid out again. So are the
+blocks above it, up to the first one whose width and height are both fixed (a relayout boundary). The blocks above the
+boundary only pass the pass down to it. A new scale lays out everything again. `layouts_of(b)` and
+`counters().layouts` count the layouts; `counters().measures` counts the texts shaped because the cache did not have
+them.
+
+**Lists.** A `ui.list` is placed from its `Anchor { key, offset }`: the anchor item's top is `offset` below the list's
+top. Rows below the anchor go down from it, and rows above it go up from it, so inserts above the anchor and rows that
+change height do not move it. Without an anchor, row 0 is at offset 0. Built rows are measured; the others take
+`Heights`' estimate (the first row measured). When the rows in view are not the ones built, the list writes its new
+window (`set_window`), and the frame syncs and lays out again (at most 4 passes). Only the rows in view and one screen of
+overscan each side are built. `scroll_to(b, anchor)` moves a list; `item_block(b, key)` is a row's block.
+
+**Display items.** Each block's prims have stable ids, `BlockName::item(sub)`: the instance, the block's part number
+and a sub-part. A raised card is its shadow, its surface and its `sh-card-ring` ring; a text is one run; a button is its
+surface and its label or icon; a field is its ring and its value or hint. A card and a list clip what is inside them.
+
+**Damage** is the old and the new bounds of every item that changed, came or went, inside the frame. A shadow's bounds
+hold its reach. A rectangle that another one holds is dropped. An equal re-run, and a hide and a show between two frames,
+give no damage. The first frame of a window damages all of its instances' rectangles.
+
+## Input, focus and the meaning
+
+- **Pointer** (`Documents::pointer`). A press notes the block it hits and closes an open menu. A primary click focuses
+  the first focusable block from the innermost out, then gives a picked argument, presses a button (its command with
+  its argument), or runs the object's default command. A secondary click opens the object's menu (`menu_open()`),
+  default first. A press moved more than 4 logical px with the primary button starts a drag.
+- **Drag and drop** (`drag()`, `lit()`). A drag carries the object's type and reference and its text projection. Every
+  visible presentation of a type U with a command taking (T, U) is lit. A drop on a lit block runs its one command, or
+  opens a menu of its commands.
+- **Picking** (`pick(ty)`, `picked()`). A command that asks for an argument of a type lights every visible
+  presentation of it; a primary click on one gives it.
+- **Focus** (`set_focus`, `focused`, `focus`). One focused block per window. Fields, buttons, lists and presentations
+  with a default command take the focus. Tab and Shift+Tab walk them in document order, wrapping.
+- **Keys** (`Documents::key`). Tab first, then the focused list (Down, Up, Home, End, Page Down, Page Up move the
+  selection in the event, with no frame) or field (Backspace), then the keymap. `context_terms` gives the keymap's
+  `when` the terms `focus` (the focus's object type) and `doc` (the document's name). A typed command runs with the
+  focus's object.
+- **Selection** (`select`, `selection`). A list's selection is an item key, so a resync keeps it. Lists of one
+  `.group()` share one. An item that left the list is selected no more.
+- **Fields** (`text_input`). A preedit is kept aside (`preedit(b)`) and never written to the state; a commit appends to
+  the state; a surrounding delete removes chars before the cursor (at the field's end).
+- **Meaning** (`meaning(e, tree)`). See [the accessibility standard](standards/accessibility.md).
+
+**Hits.** `hit(window, at)` walks the last frame's places from the last instance opened down. At each level it takes
+the last child that holds the point (a child drawn later lies over an earlier one). It gives the chain of blocks from
+the innermost out and the innermost object and type.

@@ -99,6 +99,43 @@ impl<T: Model> Obj<T> {
     pub fn update(self, w: &mut Wr, f: impl FnOnce(&mut T)) {
         w.patch::<T>(self.model_ref().cell, f);
     }
+
+    /// The object with its type as a name: what a document's arguments, a presentation table or a drag carry.
+    pub fn erase(self) -> AnyObj {
+        AnyObj {
+            r: self.model_ref(),
+            ty: T::TYPE,
+        }
+    }
+}
+
+/// A model object whose type is known by name only. [`AnyObj::downcast`] gives the typed handle back for the type it was
+/// made from, and nothing for another.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct AnyObj {
+    r: ModelRef,
+    ty: &'static str,
+}
+
+impl AnyObj {
+    /// The object's type name (`"File"`).
+    pub fn ty(self) -> &'static str {
+        self.ty
+    }
+
+    pub fn model_ref(self) -> ModelRef {
+        self.r
+    }
+
+    /// The object's stable key in collections.
+    pub fn key(self) -> Key {
+        Key::of(self.r.cell)
+    }
+
+    /// The typed handle, when the object is a T.
+    pub fn downcast<T: Model>(self) -> Option<Obj<T>> {
+        (self.ty == T::TYPE).then(|| Obj::from_ref(self.r))
+    }
 }
 
 /// Declares a model type: an ordinary struct. It gets `Clone` and `PartialEq`, the [`Model`] impl and its schema,

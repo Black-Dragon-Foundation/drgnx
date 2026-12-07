@@ -32,7 +32,8 @@ documents. Call `Excerpts::rebase` after each batch of edits, as for views.
 
 `TextProjection` (`text(rows)`, `len_rows()`) is what search, copy, selection and the accessibility tree read. A
 `Document`, an `ExcerptsView` (excerpts with their documents) and an `Output` (live lines) each implement it. A list
-that is not a document's text is not a view here: it is a document over a model (the UI plan).
+that is not a document's text is not a view here: it is a document over a model, built by `mynd` ([the UI's
+documents](ui.md); its sample is the file list there, at most 25 lines of plain Rust).
 
 ## Settings scopes, key contexts and features
 

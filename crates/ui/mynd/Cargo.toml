@@ -1,0 +1,30 @@
+[package]
+name = "mynd"
+description = "The UI's documents: the Ui builder, presentations of model types, typed commands, layout, text, display items and exact damage, input and focus, typed drag and drop, and the meaning (accessibility) cells"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+serde.workspace = true
+tracing.workspace = true
+bod.workspace = true
+lykill = { path = "../../std/lykill", version = "0.1.0" }
+kvardi.workspace = true
+tafl = { path = "../tafl", version = "0.1.0" }
+mot = { path = "../../std/mot", version = "0.1.0" }
+glitnir = { path = "../glitnir", version = "0.1.0" }
+stafr = { path = "../stafr", version = "0.1.0" }
+unicode-segmentation.workspace = true
+greidi = { path = "../greidi", version = "0.1.0" }
+
+[dev-dependencies]
+raun.workspace = true
+saman.workspace = true
+stund = { workspace = true, features = ["test-hooks"] }
+
+[lints]
+workspace = true

@@ -251,10 +251,17 @@ pub(crate) struct Core {
     pub(crate) timing: Cell<bool>,
     pub(crate) pool: Arc<saman::Executor>,
     pub(crate) jobs: RefCell<Vec<Job>>,
+    /// Landed loads by resource cell: the load's number and its `villa::Result<T>`, until the resource's next run.
+    pub(crate) loads: RefCell<HashMap<u32, Landed>>,
+    /// While a reaction runs: the cell it watches (a write to it is refused) and whether one was tried.
+    pub(crate) guard: Cell<Option<(u32, bool)>>,
     pub(crate) wire_ids: RefCell<HashMap<Arc<str>, CellId>>,
     pub(crate) slabs: RefCell<Slabs>,
     pub(crate) model_slab: Cell<u32>,
 }
+
+/// A landed load: its number and its `villa::Result<T>`, boxed.
+pub(crate) type Landed = (u64, Box<dyn Any>);
 
 fn panic_message(p: &(dyn Any + Send)) -> String {
     if let Some(s) = p.downcast_ref::<&str>() {
@@ -286,6 +293,8 @@ impl Core {
             timing: Cell::new(false),
             pool,
             jobs: RefCell::new(Vec::new()),
+            loads: RefCell::new(HashMap::new()),
+            guard: Cell::new(None),
             wire_ids: RefCell::new(HashMap::new()),
             slabs: RefCell::new(Slabs::default()),
             model_slab: Cell::new(0),
@@ -812,6 +821,9 @@ impl Core {
 
     /// Write V into cell C; an equal value is a no-op.
     pub(crate) fn set<T: Value>(&self, c: CellId, v: T) {
+        if self.refused(c) {
+            return;
+        }
         let u = self.live(c);
         let mut g = self.g.borrow_mut();
         let slot = g.node[u]
@@ -828,6 +840,9 @@ impl Core {
 
     /// Change model object C in place with F; only the fields that differ are marked.
     pub(crate) fn patch<T: crate::model::Model>(&self, c: CellId, f: impl FnOnce(&mut T)) {
+        if self.refused(c) {
+            return;
+        }
         let u = self.live(c);
         let mut g = self.g.borrow_mut();
         let slot = g.node[u]
@@ -840,6 +855,17 @@ impl Core {
         let mask = T::diff(&old, slot);
         if mask != 0 {
             self.changed(&mut g, c.idx, mask);
+        }
+    }
+
+    /// Whether a write to C is refused: a running reaction writes the cell it watches (the refusal is noted).
+    fn refused(&self, c: CellId) -> bool {
+        match self.guard.get() {
+            Some((w, _)) if w == c.idx => {
+                self.guard.set(Some((w, true)));
+                true
+            }
+            _ => false,
         }
     }
 

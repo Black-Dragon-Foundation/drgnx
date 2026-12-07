@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+ --> tests/compile/reaction_reads.rs:9:25
+  |
+9 |         let old = b.get(w);
+  |                     --- ^ expected `&Rd<'_>`, found `&mut Wr<'_>`
+  |                     |
+  |                     arguments to this method are incorrect
+  |
+  = note:      expected reference `&Rd<'_>`
+          found mutable reference `&mut Wr<'_>`
+note: method defined here
+ --> src/cell.rs
+  |
+  |     pub fn get(self, r: &Rd) -> T {
+  |            ^^^

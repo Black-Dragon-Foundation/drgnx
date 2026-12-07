@@ -91,8 +91,8 @@ pub fn tile_row(body: Rect, widths: &[Option<Lp>], scale: &Scale) -> Vec<Rect> {
     out
 }
 
-/// COLOUR as `0xAARRGGBB`, premultiplied by its own alpha.
-fn premultiplied(colour: Rgba) -> u32 {
+/// COLOUR as `0xAARRGGBB`, premultiplied by its own alpha (what a prim's translucent colour is).
+pub fn premultiplied(colour: Rgba) -> u32 {
     let a = u32::from(colour.a);
     let c = |v: u8| (u32::from(v) * a + 127) / 255;
     (a << 24) | (c(colour.r) << 16) | (c(colour.g) << 8) | c(colour.b)
@@ -145,17 +145,19 @@ pub fn build(
             radius,
             fill: theme.colour(Token::Panel).to_argb(),
         });
+        // the look's `.card` edge is `--sh-card`'s ring layer (`0 0 0 1px`): the `sh-card-ring` colour over the surface
+        // (in high contrast a clear #8c909a); the focused card's is the focus colour
         let edge = if focused == Some(id) {
-            Token::Focus
+            theme.colour(Token::Focus).to_argb()
         } else {
-            Token::BorderSubtle
+            premultiplied(theme.colour(Token::ShCardRing))
         };
         out.push(Prim::Ring {
             id: part(id, 2),
             rect,
             radius,
             width: hairline,
-            argb: theme.colour(edge).to_argb(),
+            argb: edge,
         });
     }
     out

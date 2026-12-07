@@ -173,8 +173,7 @@ fn links(v: Option<&Value>, what: &str) -> R<Vec<(String, String)>> {
             out.push((k.clone(), t));
         }
     }
-    // sorted by key: a `Map` iterates in insertion order when another crate of the build turns on `preserve_order`,
-    // and the typed decode (typed.rs) is sorted
+    // sorted by key: a `Map` iterates in insertion order when another crate of the build turns on `preserve_order`
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
@@ -350,21 +349,13 @@ fn op(v: &Value) -> R<Op> {
     })
 }
 
-/// Decode one model patch: typed, or, for what the typed decode can't read, through `Value`.
+/// Decode one model patch.
 pub fn decode(text: &str) -> R<Vec<Op>> {
-    if let Some(ops) = decode_typed(text) {
-        return Ok(ops);
-    }
     let v: Value = serde_json::from_str(text).map_err(|e| Bad(format!("json: {e}")))?;
     decode_value(&v)
 }
 
-/// Decode one model patch straight into ops (`typed.rs`); `None` for what only the `Value` decode reads (or refuses).
-pub fn decode_typed(text: &str) -> Option<Vec<Op>> {
-    crate::typed::patch(text)
-}
-
-/// Decode one model patch already parsed: the reference the typed decode matches.
+/// Decode one model patch already parsed.
 pub fn decode_value(v: &Value) -> R<Vec<Op>> {
     let o = obj(v, "patch")?;
     let ops = o.get("ops").ok_or_else(|| Bad("patch: no ops".into()))?;
