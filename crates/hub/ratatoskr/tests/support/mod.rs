@@ -88,8 +88,17 @@ impl Root {
 
     /// The first line of the stall file that says a stall (`stalled: …`), if the hub wrote one.
     pub fn stalled(&self) -> Option<String> {
-        None
+        stalled_in(&self.stall_file())
     }
+}
+
+/// The first line of the stall file FILE that says a stall (it holds `stalled:`; the others are details).
+fn stalled_in(file: &Path) -> Option<String> {
+    eitri::fs::read_to_string(file)
+        .ok()?
+        .lines()
+        .find(|l| l.contains("stalled:"))
+        .map(str::to_owned)
 }
 
 /// How long a wait for the hub may take before it is called failed. Never what makes anything pass.
@@ -101,6 +110,8 @@ pub struct Hub {
     ended: std::sync::mpsc::Receiver<ExitStatus>,
     stderr: PathBuf,
     status: Option<ExitStatus>,
+    /// The root's stall file: the hub's end fails the test when it holds a stall.
+    stalls: PathBuf,
 }
 
 impl Hub {
@@ -143,6 +154,7 @@ impl Hub {
             ended,
             stderr,
             status: None,
+            stalls: root.stall_file(),
         }
     }
 
@@ -205,6 +217,12 @@ impl Drop for Hub {
             // it ignored SIGTERM: a failure of its own, and no process is left behind
             unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
             annall::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
+        }
+        // a task held a thread of the hub's runtime: the test fails (a test that failed already keeps its own message)
+        if let Some(said) = stalled_in(&self.stalls)
+            && !std::thread::panicking()
+        {
+            panic!("the hub stalled: {said}");
         }
     }
 }

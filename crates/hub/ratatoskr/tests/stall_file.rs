@@ -1,10 +1,8 @@
 //! The test harness's stall check: a hub that said "stalled:" in its stall file fails the test that started it. Pattern C
 //! (handshake): the file's content is the only input.
 
-mod support;
-
+use crate::support::{Hub, Root};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use support::{Hub, Root};
 
 const LINE: &str = "late 12 ms; nothing\nstalled: late 300 ms; `the-task` held worker-0\n";
 
@@ -16,8 +14,11 @@ fn the_root_reads_a_stall_from_the_stall_file() {
     eitri::fs::write(root.stall_file(), "late 12 ms; nothing\n").unwrap();
     assert_eq!(root.stalled(), None, "a detail is no stall");
     eitri::fs::write(root.stall_file(), LINE).unwrap();
-    let said = root.stalled().expect("the stall line");
-    assert!(said.contains("the-task"), "{said}");
+    let said = root.stalled();
+    assert!(
+        said.as_deref().is_some_and(|s| s.contains("the-task")),
+        "{said:?}"
+    );
 }
 
 // the test fails when its hub ends: the hub's drop names the stall

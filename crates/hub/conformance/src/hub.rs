@@ -174,8 +174,12 @@ impl Root {
 
 /// The first line of ROOT's stall file that says a stall (`stalled: …`): a hub of this root held a runtime thread with a
 /// task. None when no hub wrote one.
-pub fn stalls(_root: &Root) -> Option<String> {
-    None
+pub fn stalls(root: &Root) -> Option<String> {
+    eitri::fs::read_to_string(root.path().join("stalls"))
+        .ok()?
+        .lines()
+        .find(|l| l.contains("stalled:"))
+        .map(str::to_owned)
 }
 
 /// The variables of ROOT's paths (`$ROOT $SOCKET $CAP $LOCK …`): what a hub started there would use, whether or not
@@ -1105,8 +1109,11 @@ mod tests {
             "1.000 pid 7 late 12 ms; nothing\n2.000 pid 7 stalled: late 300 ms; the-task\n",
         )
         .unwrap();
-        let said = stalls(&root).expect("the stall line");
-        assert!(said.contains("the-task"), "{said}");
+        let said = stalls(&root);
+        assert!(
+            said.as_deref().is_some_and(|s| s.contains("the-task")),
+            "{said:?}"
+        );
     }
 
     #[test]
