@@ -1,0 +1,254 @@
+//! The agent's edited files against a real store in a temporary folder: the session's writes through the port, then the
+//! counts, the diffs and the files at a step that `work/files`, `work/hunks` and `work/file-at` answer.
+
+use super::*;
+use crate::streams::Service;
+use crate::streams::edit::whole_text_events;
+use crate::streams::revert::user_writer;
+use einherjar::history::EditHistory;
+use spor::{Cause, TakeFrom};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+fn run<F: std::future::Future>(f: F) -> F::Output {
+    saman::Executor::new(2).unwrap().block_on(f)
+}
+
+struct Fx {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    svc: Arc<Service>,
+    /// What the base commit holds.
+    base: BTreeMap<String, String>,
+}
+
+fn cause(step: &str) -> Cause {
+    Cause {
+        session: Some("s1".into()),
+        step: Some(step.into()),
+        ..Cause::default()
+    }
+}
+
+/// A checkout on `main` whose disk holds `files` (the base commit's files too), and the service over it.
+async fn fx(files: &[(&str, &str)]) -> Fx {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    for (p, t) in files {
+        let f = root.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::write(f, t).unwrap();
+    }
+    let svc = Arc::new(
+        Service::open(
+            &dir.path().join("streams"),
+            straumr::Bus::new(straumr::Limits::default()),
+        )
+        .unwrap(),
+    );
+    svc.open_project(&root, "main").await.unwrap();
+    Fx {
+        _dir: dir,
+        root,
+        svc,
+        base: files
+            .iter()
+            .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
+            .collect(),
+    }
+}
+
+impl Fx {
+    /// The agent `s1` writes `rel` at step `step`: the file on disk and the take, as the handler serves it.
+    fn write(&self, rel: &str, text: &str, step: &str) {
+        let tree = crate::streams::Sessions::new(self.svc.clone(), Arc::new(|_| false))
+            .of_tree(&self.root)
+            .expect("a checkout the editor opened");
+        tree.on_agent_write(rel, text.as_bytes(), "s1", cause(step), 1.0)
+            .unwrap();
+        let p = self.root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::write(p, text).unwrap();
+    }
+
+    async fn on<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Store, &BTreeMap<String, String>) -> villa::Result<T> + Send + 'static,
+    ) -> T {
+        let base = self.base.clone();
+        self.svc
+            .call(move |st| f(st, &base))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+fn counts(v: Vec<Edit>) -> Vec<(String, u32, u32, bool)> {
+    v.into_iter()
+        .map(|c| (c.path, c.plus, c.minus, c.untracked))
+        .collect()
+}
+
+/// The counts are what git's numstat says of the file against the base, a file that did not change is not listed, the diff
+/// of one file is its hunks against the base, and a file at a step is the text after that step's take.
+#[test]
+fn work_files_and_hunks_read_the_agents_stream() {
+    run(async {
+        let f = fx(&[("a.txt", "one\ntwo\nthree\n"), ("same.txt", "x\n")]).await;
+        f.write("a.txt", "one\n2\nthree\nfour\n", "1");
+        f.write("a.txt", "one\n2\nthree\nfour\nfive\n", "2");
+        let (edits, diff) = f
+            .on(|st, base| {
+                let in_base = |p: &str| base.contains_key(p);
+                Ok((
+                    own_edits(st, "main", "s1", &in_base)?,
+                    own_diff(st, "main", "s1", "a.txt")?,
+                ))
+            })
+            .await;
+        assert_eq!(counts(edits), [("a.txt".to_string(), 3, 1, false)]);
+        assert!(diff.starts_with("diff --git a/a.txt b/a.txt\n"), "{diff}");
+        assert!(diff.contains("-two\n+2\n"), "{diff}");
+        assert!(diff.contains("+five\n"), "{diff}");
+        let at = |rel: &'static str, seq: u64| {
+            f.on(move |st, base| {
+                let from_base = || base.get(rel).map(|t| t.clone().into_bytes());
+                file_at(st, "main", "s1", rel, seq, &from_base)
+            })
+        };
+        assert_eq!(
+            at("a.txt", 1).await,
+            Some((b"one\n2\nthree\nfour\n".to_vec(), 1))
+        );
+        assert_eq!(at("a.txt", 1000).await.map(|a| a.1), Some(2));
+        // a file nothing touched is the base's, at the newest step
+        assert_eq!(at("same.txt", 5).await, Some((b"x\n".to_vec(), 2)));
+        assert_eq!(at("none.txt", 5).await, None);
+        // before the session's first take: the base's file, step 0
+        assert_eq!(
+            at("a.txt", 0).await,
+            Some((b"one\ntwo\nthree\n".to_vec(), 0))
+        );
+    })
+}
+
+/// A tree shared with the user: their uncommitted change and their untracked file are never the session's edits, and a
+/// file you both changed shows only the session's lines (yours stay context).
+#[test]
+fn a_shared_tree_lists_only_the_sessions_own_lines() {
+    run(async {
+        // yours before the session: the disk holds a changed line (the base commit has `one\ntwo\n`) and an untracked file
+        let f = fx(&[("a.txt", "one\ntwo\nmine\n"), ("NOTES.txt", "new\n")]).await;
+        let mut base = f.base.clone();
+        base.insert("a.txt".into(), "one\ntwo\n".into());
+        base.remove("NOTES.txt");
+        let b2 = base.clone();
+        f.write("a.txt", "one\ntwo\nmine\nagent\n", "1");
+        let (edits, diff, notes) = f
+            .svc
+            .call(move |st| -> villa::Result<_> {
+                let in_base = |p: &str| b2.contains_key(p);
+                Ok((
+                    own_edits(st, "main", "s1", &in_base)?,
+                    own_diff(st, "main", "s1", "a.txt")?,
+                    own_diff(st, "main", "s1", "NOTES.txt")?,
+                ))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(counts(edits), [("a.txt".to_string(), 1, 0, false)]);
+        assert!(
+            diff.contains("+agent\n") && diff.contains(" mine\n"),
+            "{diff}"
+        );
+        assert!(!diff.contains("+mine"), "{diff}");
+        assert!(notes.is_empty(), "{notes}");
+    })
+}
+
+/// A file the agent made after the base is listed, marked new, and counted by its lines.
+#[test]
+fn untracked_counts_from_the_stream() {
+    run(async {
+        let f = fx(&[("a.txt", "one\n")]).await;
+        f.write("sub/new.txt", "a\nb\nc\n", "1");
+        let edits = f
+            .on(|st, base| {
+                let in_base = |p: &str| base.contains_key(p);
+                own_edits(st, "main", "s1", &in_base)
+            })
+            .await;
+        assert_eq!(counts(edits), [("sub/new.txt".to_string(), 3, 0, true)]);
+    })
+}
+
+/// The branch against its base counts every writer's text: the session's line and the user's.
+#[test]
+fn the_branch_against_its_base_counts_whoever_wrote() {
+    run(async {
+        let f = fx(&[("a.txt", "one\ntwo\n")]).await;
+        f.write("a.txt", "one\ntwo\nagent\n", "1");
+        // the user types a line below it, as the hub writes for the user
+        f.svc
+            .call(|st| -> villa::Result<()> {
+                let user = user_writer(st)?;
+                let s = st.trunk("main")?;
+                let evs = whole_text_events(
+                    st,
+                    s,
+                    user,
+                    None,
+                    Path::new("a.txt"),
+                    Some("one\ntwo\nagent\nmine\n"),
+                )?;
+                st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                Ok(())
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let edits = f
+            .on(|st, base| {
+                let text = |p: &str| base.get(p).cloned();
+                branch_edits(st, "main", &text)
+            })
+            .await;
+        assert_eq!(counts(edits), [("a.txt".to_string(), 2, 0, false)]);
+    })
+}
+
+/// Shared is text that is not the session's: the user's typing or another session's writes, never the disk's text before
+/// the session's first write.
+#[test]
+fn shared_means_text_that_is_not_the_sessions() {
+    run(async {
+        let f = fx(&[("a.txt", "one\n")]).await;
+        f.write("a.txt", "one\ntwo\n", "1");
+        let own = f.on(|st, _| shared(st, "main", "s1")).await;
+        assert!(!own, "the agent alone wrote there");
+        f.svc
+            .call(|st| -> villa::Result<()> {
+                let user = user_writer(st)?;
+                let s = st.trunk("main")?;
+                let evs = whole_text_events(
+                    st,
+                    s,
+                    user,
+                    None,
+                    Path::new("a.txt"),
+                    Some("one\ntwo\nmine\n"),
+                )?;
+                st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                Ok(())
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(f.on(|st, _| shared(st, "main", "s1")).await);
+        assert!(f.on(|st, _| shared(st, "main", "s2")).await);
+    })
+}

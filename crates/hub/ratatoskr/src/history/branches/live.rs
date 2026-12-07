@@ -6,7 +6,9 @@
 use super::*;
 use crate::agents::session::attach_tests::Fx;
 use crate::history::revert::apply;
-use crate::history::revert::live::{FIVE, Live, git, prompted, row_acp, turn, turn_end, user};
+use crate::history::revert::live::{
+    FIVE, Live, git, prompted, row_acp, streams_on, turn, turn_end, user,
+};
 use runstav::methods::agents::StartParams;
 use runstav::methods::history::RestoreLevel;
 use serde_json::json;
@@ -30,8 +32,9 @@ async fn start_in(fx: &Fx, profile: &str, role: Option<&str>) -> String {
         .id
 }
 
-/// A repository with `a.txt` at its first commit.
+/// A repository with `a.txt` at its first commit, and the fixture's streams started (the sessions write into them).
 fn repo(fx: &Fx) {
+    streams_on(fx);
     let wt = fx.work();
     git(&wt, &["init", "-q", "-b", "main"]);
     eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
@@ -68,20 +71,50 @@ async fn steps(fx: &Fx, sid: &str) -> Vec<(i64, Option<String>, f64, Option<f64>
         .collect()
 }
 
-/// The records of KIND in every project's history.
-fn records(fx: &Fx, kind: verdandi::Kind) -> Vec<verdandi::OpRecord> {
-    let mut out = Vec::new();
-    for hub in fx.front.core.history.all(&fx.front.dirs.get().unwrap().hub) {
-        hub.with(|h| {
-            for id in 1..=h.count("op").unwrap() {
-                let r = h.op(verdandi::OpId(id)).unwrap();
-                if r.kind == kind {
-                    out.push(r);
-                }
+/// The takes of the trunk of `branch` that session `sid` caused (not the undo's), as `(list index, step, writer name)`;
+/// none while the branch has no stream.
+fn takes_of(fx: &Fx, branch: &str, sid: &str) -> Vec<(usize, Option<String>, String)> {
+    let svc = crate::streams::service_of(&fx.front).unwrap();
+    let (branch, sid) = (branch.to_owned(), sid.to_owned());
+    svc.call_sync(move |st| -> villa::Result<_> {
+        let Some(s) = st
+            .streams()?
+            .into_iter()
+            .find(|s| s.branch.as_deref() == Some(branch.as_str()))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for t in st.takes(s.id)? {
+            if t.cause.session.as_deref() == Some(sid.as_str())
+                && t.cause.step.as_deref() != Some("undo")
+            {
+                let who = st
+                    .writer_at(s.id, t.index)?
+                    .and_then(|w| st.writer_of(w))
+                    .map(|spec| spec.name)
+                    .unwrap_or_default();
+                out.push((t.index, t.cause.step, who));
             }
-        });
-    }
-    out
+        }
+        Ok(out)
+    })
+    .unwrap()
+    .unwrap()
+}
+
+/// The text of `rel` in the trunk of `branch`.
+fn stream_text(fx: &Fx, branch: &str, rel: &str) -> Option<String> {
+    let svc = crate::streams::service_of(&fx.front).unwrap();
+    let (branch, rel) = (branch.to_owned(), rel.to_owned());
+    svc.call_sync(move |st| -> villa::Result<_> {
+        let s = st.trunk(&branch)?;
+        Ok(st
+            .text(s, Path::new(&rel))?
+            .map(|b| String::from_utf8_lossy(&b).into_owned()))
+    })
+    .unwrap()
+    .unwrap()
 }
 
 /// The second agent starts from the step: its tree is the step's checkpoint, its conversation is the source's forked
@@ -128,7 +161,21 @@ fn second_agent_runs_from_the_checkpoint() {
             row_acp(&l.fx, &l.sid).await.as_deref(),
             Some(src_acp.as_str())
         );
-        assert_eq!(records(&l.fx, verdandi::Kind::Fork).len(), 1);
+        // the history of the fork: its branch has a stream of its own
+        let svc = crate::streams::service_of(&l.fx.front).unwrap();
+        let known = svc
+            .call_sync({
+                let branch = f.branch.clone();
+                move |st| -> villa::Result<bool> {
+                    Ok(st
+                        .streams()?
+                        .iter()
+                        .any(|s| s.branch.as_deref() == Some(branch.as_str())))
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert!(known, "the fork's branch {} has a stream", f.branch);
     })
 }
 
@@ -240,30 +287,19 @@ async fn two() -> Two {
     Two { fx, sid, f }
 }
 
-/// Every write the handler serves is in the history before the file is written: one `agent_step` record per write,
-/// by the agent's peer, caused by its session, the document's text the written text.
+/// Every write the handler serves is in the streams before the file is written: one take per write, by the agent's
+/// writer, caused by its session, the document's text the written text.
 #[test]
 fn the_handlers_writes_are_the_agents_records() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let t = two().await;
-        let mine: Vec<_> = records(&t.fx, verdandi::Kind::AgentStep)
-            .into_iter()
-            .filter(|r| r.cause.session.as_deref() == Some(t.sid.as_str()))
-            .collect();
+        let mine = takes_of(&t.fx, "main", &t.sid);
         assert_eq!(mine.len(), 2, "{mine:?}");
-        let dirs = t.fx.front.dirs.get().unwrap();
-        let (hub, tree) =
-            t.fx.front
-                .core
-                .history
-                .of_tree(&dirs.hub, &t.fx.work())
-                .unwrap();
         assert_eq!(
-            hub.text(&tree, "b.txt").unwrap().as_deref(),
+            stream_text(&t.fx, "main", "b.txt").as_deref(),
             Some("one\ntwo\n")
         );
-        let author = hub.with(|h| h.author_of(mine[0].author).unwrap().unwrap());
-        assert_eq!(author, json!({"kind": "agent", "session": t.sid}));
+        assert_eq!(mine[0].2, t.sid, "the writer is the agent's session");
     })
 }
 
@@ -333,10 +369,11 @@ fn drop_frees_the_tree_and_keeps_compare() {
         let listed = git(&t.fx.work(), &["worktree", "list", "--porcelain"]);
         assert!(!listed.contains(&t.f.path), "{listed}");
         assert_eq!(compared(&t, &t.f.source_branch, &t.f.branch).await, before);
-        let frozen = records_pins(&t.fx)
-            .into_iter()
-            .any(|p| p.name == t.f.branch && p.kind == verdandi::PinKind::Frozen);
-        assert!(frozen, "the fork's branch is frozen");
+        assert_eq!(
+            stream_text(&t.fx, &t.f.branch, "b.txt").as_deref(),
+            Some("one\nthree\n"),
+            "the fork's stream is kept for compare"
+        );
         assert!(
             !t.fx
                 .front
@@ -355,16 +392,6 @@ fn drop_frees_the_tree_and_keeps_compare() {
         .await;
         assert!(r.is_err(), "{r:?}");
     })
-}
-
-fn records_pins(fx: &Fx) -> Vec<verdandi::Pin> {
-    fx.front
-        .core
-        .history
-        .all(&fx.front.dirs.get().unwrap().hub)
-        .iter()
-        .flat_map(|h| h.with(|h| h.pins().unwrap()))
-        .collect()
 }
 
 /// Take across: a whole hunk of the fork into the source's tree as the user's new text; part of a hunk is refused,
@@ -400,8 +427,20 @@ fn take_writes_whole_hunks_into_the_worktree() {
             .unwrap();
         assert_eq!(r.written, ["b.txt"]);
         assert_eq!(t.fx.read("b.txt"), "one\nthree\n");
-        let merges = records(&t.fx, verdandi::Kind::Merge);
-        assert!(merges.iter().any(|m| m.id.0 == r.op), "{merges:?}");
+        // the take is one take of the user in the source's trunk, named by the branch it came from, at the record `r.op`
+        let svc = crate::streams::service_of(&t.fx.front).unwrap();
+        let (op, from) = (usize::try_from(r.op).unwrap(), t.f.branch.clone());
+        let found = svc
+            .call_sync(move |st| -> villa::Result<bool> {
+                let s = st.trunk("main")?;
+                Ok(st.takes(s)?.iter().any(|k| {
+                    k.index == op
+                        && k.cause.step.as_deref() == Some(format!("take:{from}").as_str())
+                }))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(found, "no take {op} of the trunk is the take across");
     })
 }
 

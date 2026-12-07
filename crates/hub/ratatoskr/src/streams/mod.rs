@@ -9,6 +9,8 @@
 //! - **Nothing is published before a commit**, and the change is the store's (`bus/change` of store `streams`): the
 //!   service sends no event of its own.
 
+#[allow(dead_code)] // stubs until the code step of 7a-3; removed with it
+pub(crate) mod branches;
 mod disk;
 mod edit;
 mod intake;
@@ -18,6 +20,8 @@ pub(crate) mod revert;
 pub mod sessions;
 pub mod views;
 mod watch;
+#[allow(dead_code)] // stubs until the code step of 7a-3; removed with it
+pub(crate) mod work;
 mod worktrees;
 
 pub use disk::StreamsSource;
