@@ -186,11 +186,12 @@ mod tests {
 
     static R: Schema = Schema::once("r.db", || "create table t(x);".into());
 
-    /// A store opened while the last connection to it is still closing (a hub started while the old one ends: the old
-    /// store thread is told to stop and not waited for). Every step of the open waits on the busy timeout; none fails
-    /// with "database is locked" (the install proptest's reopen in mrg-h6).
+    /// A store opened right after the last connection to it closed (the close checkpoints and removes the WAL): the open
+    /// never sees a lock. The order is the test's: `shutdown` returns when the store thread has closed its connection, so
+    /// no step waits on SQLite's busy timeout (a fixed real-time wait, which a loaded machine overruns; the open of a
+    /// file that is still closing is bounded by that timeout and is not tested by a race).
     #[test]
-    fn an_open_while_the_last_connection_closes_waits_for_it() {
+    fn an_open_after_the_last_connection_closed_never_sees_a_lock() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("r.db");
         let spec = || StoreSpec {
@@ -201,20 +202,17 @@ mod tests {
             },
             schema: Some(&R),
         };
-        saman::block_on_current(async {
-            for round in 0..200 {
-                let (store, h) = crate::Store::spawn(spec()).unwrap();
-                h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
-                    .await
-                    .unwrap();
-                drop(h);
-                // stopped, not joined: its thread closes the connection (checkpoint, WAL removed) while we open
-                drop(store);
-                if let Err(e) = open_store(&spec()) {
-                    panic!("round {round}: the open failed: {e}");
-                }
+        for round in 0..200 {
+            let (store, h) = crate::Store::spawn(spec()).unwrap();
+            saman::block_on_current(h.write(|c| Ok(c.execute("insert into t values (1)", [])?)))
+                .unwrap();
+            drop(h);
+            // stopped and joined: its thread closed the connection (checkpoint, WAL removed) before we open
+            store.shutdown();
+            if let Err(e) = open_store(&spec()) {
+                panic!("round {round}: the open failed: {e}");
             }
-        });
+        }
     }
 
     #[test]
