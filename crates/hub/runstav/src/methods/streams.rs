@@ -243,7 +243,7 @@ pub struct Journal {
 pub struct SettingSetParams {
     pub stream: u64,
     pub key: String,
-    pub value: Value,
+    pub value: super::config::SettingValue,
     pub req: Req,
 }
 

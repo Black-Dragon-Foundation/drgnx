@@ -4,8 +4,10 @@
 //! never does. The entity is a pointer into the stream store, never a second copy of the stream's state.
 
 use crate::store::{CoordError, WTx};
-use serde_json::Value;
+use serde_json::{Value, json};
+use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::guard::{self, Guard};
+use urdr::graph::link;
 use urdr::graph::tx::Class;
 
 /// The refusal text for a write of a stream record by anyone else.
@@ -24,14 +26,60 @@ pub fn put(
     branch: Option<&str>,
     task: Option<i64>,
 ) -> Result<String, CoordError> {
-    let _: (&mut WTx<'_>, Option<&str>, Option<i64>) = (tx, branch, task);
-    Ok(format!("stream-not-written:{id}"))
+    let eid = format!("stream:{id}");
+    if entity::by_id(tx.sql(), &eid)?.is_some() {
+        return Ok(eid);
+    }
+    let task = match task {
+        Some(n) => Some(
+            entity::by_n(tx.sql(), n)?
+                .ok_or_else(|| CoordError::Refused(format!("there is no task entity {n}")))?,
+        ),
+        None => None,
+    };
+    let mut data = json!({ "store_id": id });
+    if let Some(b) = branch {
+        data["branch"] = json!(b);
+    }
+    if let Some(t) = &task {
+        data["task"] = json!(t.id);
+    }
+    let created = entity::create(
+        tx,
+        EntityNew {
+            id: eid.clone(),
+            kind: "stream".into(),
+            project: task.as_ref().and_then(|t| t.project),
+            title: Some(match branch {
+                Some(b) => format!("trunk of {b}"),
+                None => format!("stream {id}"),
+            }),
+            status: None,
+            body: None,
+            priority: None,
+            assignee: None,
+            data,
+            origin: Origin::Recorded,
+            source: None,
+        },
+    )?;
+    if let Some(t) = task {
+        link::add(
+            tx,
+            created.n,
+            "stream_of",
+            t.n,
+            None,
+            Origin::Recorded,
+            None,
+        )?;
+    }
+    Ok(eid)
 }
 
 /// The data of the record `stream:ID`, if there is one.
 pub fn get(tx: &mut WTx<'_>, id: u64) -> Result<Option<Value>, CoordError> {
-    let _: (&mut WTx<'_>, u64) = (tx, id);
-    Ok(None)
+    Ok(entity::by_id(tx.sql(), &format!("stream:{id}"))?.map(|e| e.data))
 }
 
 #[cfg(test)]

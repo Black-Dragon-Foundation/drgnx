@@ -429,6 +429,8 @@ pub async fn run(args: ServeArgs) -> Exit {
     crate::exec::ensure_open(&front);
     // the records' backups and the recordings join the disk register
     crate::records::disk::add_sources(&front, &paths::data_dir(&env));
+    // the streams: the editors' journals taken into the store, the edit tools, the worktrees, and their bytes in the register
+    crate::streams::start(&front);
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
     crate::work::machines::seed(&front).await;

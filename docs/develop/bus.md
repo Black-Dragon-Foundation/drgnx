@@ -25,7 +25,9 @@ A subscriber reads the owner for the rest. Nothing on the bus is state.
 | `records` | urdr's graph writer (`graph::publish`, `WriterOpts.bus`) | the write's `tx` id | `kv.instance` of work.db |
 | `streams` | spor's `Store` (`stream_state::transition`, then `Store::publish`) | `urdr::version` `streams` in streams.db | the store's `instance` row |
 
-A stream's change names the streams it moved (`Delta::Streams`); a subscriber reads the store for the rest.
+A stream's change names the streams it moved (`Delta::Streams`); a subscriber reads the store for the rest. The hub's journal
+intake is one take and so one change: an editor that types with the hub running sees the change after the hub read its
+journal (`streams/events` after the version it knows).
 
 The graph writer reads what a write changed from SQLite's update hook on its own connection, so no writer names rows by
 hand: entities by id, every other row as `row:<table>:<rowid>`. A write that touched over 2,000 rows names none; the

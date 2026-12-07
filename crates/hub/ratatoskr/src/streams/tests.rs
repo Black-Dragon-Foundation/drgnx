@@ -277,7 +277,7 @@ fn status_names_a_coarse_budget_fallback() {
             SettingSetParams {
                 stream: trunk.0,
                 key: "merge.coarse-above".into(),
-                value: serde_json::json!(1024),
+                value: runstav::methods::config::SettingValue(serde_json::json!(1024)),
                 req: runstav::types::Bounded("r1".into()),
             },
         )

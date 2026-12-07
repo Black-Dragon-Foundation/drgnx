@@ -50008,6 +50008,1166 @@
     },
     {
       "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "an agent's edit of a file in its task's stream (stream_edit, stream_write): its own writer, only the task's declared paths",
+      "name": "streams/edit",
+      "params": {
+        "$defs": {
+          "Edit": {
+            "additionalProperties": false,
+            "description": "One change of a text: `del` chars at `at` are replaced by `ins` (positions are chars of the text at `seen`).",
+            "properties": {
+              "at": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "del": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ins": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "at"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "An outside agent's edit (`stream_edit`, `stream_write`): the events are the agent's own writer's, and the paths must be\nthe task's declared ones.",
+        "properties": {
+          "edits": {
+            "default": [],
+            "description": "Changes against the text at `seen`; empty with `text` set for a whole new text.",
+            "items": {
+              "$ref": "#/$defs/Edit"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "seen": {
+            "default": [],
+            "description": "The version the agent read (`streams/text`'s `version`); empty for the stream's version now.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "stream": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The whole new text of the file (made when the path has no document).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "stream",
+          "path"
+        ],
+        "title": "EditParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "added": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "added",
+          "version"
+        ],
+        "title": "Edited",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "the events of a stream (of one document) after a version: what a bus/change of the streams store names",
+      "name": "streams/events",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "doc": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "from": {
+            "default": [],
+            "description": "The version the client has (a list of event ids); empty for everything.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "stream": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stream"
+        ],
+        "title": "EventsParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "description": "The events after `from`, each the hex of its `skra` record.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "version": {
+            "description": "The stream's version now.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "events",
+          "version"
+        ],
+        "title": "Events",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "a task's stream: a fork of a stream at its version, with no copy; refused unless the task exists; a repeat of the same req is the first fork",
+      "name": "streams/fork",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "req": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "task": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from",
+          "task",
+          "req"
+        ],
+        "title": "ForkParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "A stream as the hub's store has it.",
+        "properties": {
+          "branch": {
+            "description": "The git branch of a trunk.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "into": {
+            "description": "The stream a merged one went into.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "parent": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`open`, `merged` or `closed`.",
+            "type": "string"
+          },
+          "task": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "why": {
+            "description": "Why a closed one ended: `task-done`, `task-dropped` or `user`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "title": "StreamView",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the folder of the editor's journals for a project, and how far the hub has read each document's journal",
+      "name": "streams/journal",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "title": "JournalParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "Taken": {
+            "additionalProperties": false,
+            "description": "How far the hub has read one document's journal.",
+            "properties": {
+              "doc": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "offset": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "segment": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "doc",
+              "segment",
+              "offset"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "description": "The folder of the editor's journals for the project (the editor is its one writer).",
+            "type": "string"
+          },
+          "taken": {
+            "items": {
+              "$ref": "#/$defs/Taken"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "folder",
+          "taken"
+        ],
+        "title": "Journal",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "the streams of a project's open branches",
+      "name": "streams/list",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "title": "ListParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "StreamView": {
+            "additionalProperties": false,
+            "description": "A stream as the hub's store has it.",
+            "properties": {
+              "branch": {
+                "description": "The git branch of a trunk.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "into": {
+                "description": "The stream a merged one went into.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "parent": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "task": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "why": {
+                "description": "Why a closed one ended: `task-done`, `task-dropped` or `user`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "streams": {
+            "items": {
+              "$ref": "#/$defs/StreamView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "streams"
+        ],
+        "title": "Listed",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "merge one stream into another (the user's act): the events the target lacks come in, and each overlap is a conflict event",
+      "name": "streams/merge",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "into": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "req": {
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "into",
+          "from",
+          "req"
+        ],
+        "title": "MergeParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "StreamView": {
+            "additionalProperties": false,
+            "description": "A stream as the hub's store has it.",
+            "properties": {
+              "branch": {
+                "description": "The git branch of a trunk.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "into": {
+                "description": "The stream a merged one went into.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "parent": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "task": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "why": {
+                "description": "Why a closed one ended: `task-done`, `task-dropped` or `user`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "What a merge did.",
+        "properties": {
+          "conflicts": {
+            "description": "The `Conflict` events the merge wrote (empty for a repeat of a request).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "into": {
+            "$ref": "#/$defs/StreamView",
+            "description": "The stream that took the other's events, as it is now."
+          }
+        },
+        "required": [
+          "into",
+          "conflicts"
+        ],
+        "title": "Merged",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the editor opens a project's streams: the trunk of its branch (made once), the stream edits with no task go to, and the bus cursor to follow the streams store from",
+      "name": "streams/open",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "description": "The git branch whose trunk the editor follows.",
+            "type": "string"
+          },
+          "root": {
+            "description": "The project's folder.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "root",
+          "branch"
+        ],
+        "title": "OpenParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "Cursor": {
+            "additionalProperties": false,
+            "description": "A subscriber's place in one store: every change after `version` of `instance_id` is still to come.",
+            "properties": {
+              "instance_id": {
+                "type": "string"
+              },
+              "store": {
+                "$ref": "#/$defs/StoreId"
+              },
+              "version": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "store",
+              "instance_id",
+              "version"
+            ],
+            "type": "object"
+          },
+          "StoreId": {
+            "description": "A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "description": "The stream an edit with no task goes to now (the trunk).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cursor": {
+            "$ref": "#/$defs/Cursor",
+            "description": "Where to follow the `streams` store on the bus from."
+          },
+          "trunk": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "trunk",
+          "current",
+          "cursor"
+        ],
+        "title": "Opened",
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "answer a conflict with the text of the kept events: one event, and the conflict is cleared",
+      "name": "streams/resolve",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "conflict": {
+            "type": "string"
+          },
+          "keep": {
+            "description": "The events whose text the resolution keeps.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "req": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "stream": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stream",
+          "conflict",
+          "keep",
+          "req"
+        ],
+        "title": "ResolveParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "event": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event"
+        ],
+        "title": "Resolved",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "a stream's settings and the store version they are read at",
+      "name": "streams/settings",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "stream": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stream"
+        ],
+        "title": "StreamRef",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "SettingRow": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "value": true
+            },
+            "required": [
+              "key",
+              "value"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "values": {
+            "items": {
+              "$ref": "#/$defs/SettingRow"
+            },
+            "type": "array"
+          },
+          "version": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "values"
+        ],
+        "title": "Settings",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "set one setting of a stream (it travels with the stream to every writer, and to its forks)",
+      "name": "streams/settings-set",
+      "params": {
+        "$defs": {
+          "SettingValue": {
+            "description": "JSON of the setting's runtime type (an alist is an object): at most 64 KiB (65536 bytes as JSON)",
+            "type": [
+              "object",
+              "array",
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "req": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "stream": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "value": {
+            "$ref": "#/$defs/SettingValue"
+          }
+        },
+        "required": [
+          "stream",
+          "key",
+          "value",
+          "req"
+        ],
+        "title": "SettingSetParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "The store's version after the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "SettingSet",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "a stream's state, version, writers, open conflicts, and the documents a merge judges by lines (with why)",
+      "name": "streams/status",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "stream": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stream"
+        ],
+        "title": "StreamRef",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "CoarseRow": {
+            "additionalProperties": false,
+            "description": "A document the next merge judges by lines, and why.",
+            "properties": {
+              "doc": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "limit": {
+                "description": "The bytes the setting allows (`above-setting`), or the largest file the budget holds (`above-budget`).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "why": {
+                "description": "`above-setting` (the file is larger than `merge.coarse-above`) or `above-budget` (the merge's memory cannot hold it).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "why",
+              "limit"
+            ],
+            "type": "object"
+          },
+          "ConflictRow": {
+            "additionalProperties": false,
+            "description": "A conflict no `Resolve` event answers yet.",
+            "properties": {
+              "doc": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_line": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "first_line": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "texts": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "writers": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "doc",
+              "first_line",
+              "end_line",
+              "writers",
+              "texts"
+            ],
+            "type": "object"
+          },
+          "StreamView": {
+            "additionalProperties": false,
+            "description": "A stream as the hub's store has it.",
+            "properties": {
+              "branch": {
+                "description": "The git branch of a trunk.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "into": {
+                "description": "The stream a merged one went into.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "parent": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "task": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "why": {
+                "description": "Why a closed one ended: `task-done`, `task-dropped` or `user`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "coarse": {
+            "items": {
+              "$ref": "#/$defs/CoarseRow"
+            },
+            "type": "array"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/$defs/ConflictRow"
+            },
+            "type": "array"
+          },
+          "stream": {
+            "$ref": "#/$defs/StreamView"
+          },
+          "version": {
+            "description": "The store's version this was read at.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "writers": {
+            "description": "The writers that have events in the stream (their ids).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "stream",
+          "version",
+          "writers",
+          "conflicts",
+          "coarse"
+        ],
+        "title": "Status",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "the text of the document at a path in a stream now, with the version it is at",
+      "name": "streams/text",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "The path in the stream, relative to its root.",
+            "type": "string"
+          },
+          "stream": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stream",
+          "path"
+        ],
+        "title": "TextParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "description": "The text, or none when no document is at the path.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "The stream's version the text is at: what an edit names as `seen`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "Text",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "undo one writer's last change (or named events) in a stream, by character identity; the result comes back as events on the bus",
+      "name": "streams/undo",
+      "params": {
+        "$defs": {
+          "UndoWhat": {
+            "additionalProperties": false,
+            "description": "What an undo takes back: the writer's last change, or these events.",
+            "properties": {
+              "group": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "req": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/$defs/UndoWhat",
+            "default": {}
+          },
+          "stream": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "writer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stream",
+          "writer",
+          "req"
+        ],
+        "title": "UndoParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "description": "The events the undo wrote.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "title": "Undone",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
         "user"
       ],
       "doc": "this connection receives the events from now on",

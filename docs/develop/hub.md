@@ -1747,6 +1747,19 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `shutdown` | user | `{}` | `boolean` | no |
 | `spend` | user, agent, service | `{agent?: AgentName, job?: Id, task?: TaskRef}` | `{cost: number, input: natnum, output: natnum, requests: natnum}` | no |
 | `status` | user, agent, service | `{}` | `HubStatus` | no |
+| `streams/edit` | user, agent | `{edits?: [{at: natnum, del?: natnum, ins?: string}], path: string, seen?: [string], stream: natnum, text?: string}` | `{added: natnum, version: [string]}` | no |
+| `streams/events` | user, agent | `{doc?: natnum, from?: [string], stream: natnum}` | `{events: [string], version: [string]}` | no |
+| `streams/fork` | user, agent | `{from: natnum, req: string, task: natnum}` | `StreamView` | yes |
+| `streams/journal` | user | `{root: string}` | `{folder: string, taken: [Taken]}` | no |
+| `streams/list` | user, agent | `{root: string}` | `{streams: [StreamView]}` | no |
+| `streams/merge` | user | `{from: natnum, into: natnum, req: string}` | `{conflicts: [string], into: StreamView}` | no |
+| `streams/open` | user | `{branch: string, root: string}` | `{current: natnum, cursor: Cursor, trunk: natnum}` | yes |
+| `streams/resolve` | user | `{conflict: string, keep: [string], req: string, stream: natnum}` | `{event: string}` | no |
+| `streams/settings` | user, agent | `{stream: natnum}` | `{values: [SettingRow], version: natnum}` | no |
+| `streams/settings-set` | user | `{key: string, req: string, stream: natnum, value: SettingValue}` | `{version: natnum}` | no |
+| `streams/status` | user, agent | `{stream: natnum}` | `{coarse: [CoarseRow], conflicts: [ConflictRow], stream: StreamView, version: natnum, writers: [string]}` | no |
+| `streams/text` | user, agent | `{path: string, stream: natnum}` | `{text?: string, version: [string]}` | no |
+| `streams/undo` | user | `{req: string, scope?: {group?: [string]}, stream: natnum, writer: string}` | `{events: natnum}` | no |
 | `subscribe` | user | `{}` | `boolean` | no |
 | `tasks/find` | user | `{assignee?: string, cursor?: natnum, labels?: [string], project?: string, query?: Text, status?: Status}` | `{cursor?: natnum, tasks?: [any]}` | no |
 | `tasks/ready` | user | `{labels?: [string], limit?: natnum, project?: string}` | `{cursor?: natnum, tasks?: [any]}` | no |
@@ -5410,6 +5423,32 @@ Tests: `runners::disk::` [D] (reports and orders, pins, every eviction recorded,
 its source after `live`, a report-only item never ordered); `runners::local::` [D] (light jobs only, the 2 GiB and the
 app gate, the ladder, the local pass never removing what is in use); `runner_cli::runner_disk_prints_classes_sizes_and_states`
 [D]; conformance `runners/disk-user-only` [B]; `fleet_drills::drill::fleet_guard_evicts_an_idle_build_dir_on_order` [C].
+
+## Streams (`ratatoskr::streams`)
+
+The hub owns the machine's store of streams (`spor`, [Streams](streams.md)) through one service on one OS thread
+(`saman::owner`): nothing else opens `streams.db` or a segment file for writing. `streams::start` runs at hub start; it
+starts the service in `<state>/hub/streams`, gives it the hooks that read the graph (the task's `files` list, and a note
+on the task for a write outside it) and adds `StreamsSource` to the disk register.
+
+- **Methods.** `streams/open` makes the branch's trunk once and answers the bus cursor to follow; `streams/fork`,
+  `merge`, `undo`, `resolve` and `settings-set` take a request key `req`, which the store keeps with the change, so a repeat
+  of the same `(caller, req)` answers the first outcome and changes nothing. `streams/list`, `status`, `events`, `text`,
+  `settings` and `journal` read. `streams/edit` is the edit tools' door (below). A fork of a task the graph does not have, and
+  a merge of a stream that is not there, are `invalid-params`. `merge`, `undo`, `resolve`, `settings-set`, `journal` and
+  `open` are the user's alone (the registry's classes). Each stream has a record `stream:<id>` in the graph (`norn::write::streams`,
+  written only by the hub; a link `stream_of` to its task): a pointer, never a second copy of the stream.
+- **Journal intake.** The editor is the one writer of its journal under `streams/journals/<key>/<doc>/`, where `<key>` is a
+  hash of the project folder (`streams/journal` answers the folder). The hub follows the folder with the OS (`notify`, no
+  timer), reads each document's journal from the position in the store (`journal_pos`), groups the events by task, takes each
+  group into its stream, and records the new position in the same commit as the events. A hub that ended between two groups
+  reads the earlier group again, and the store drops what it has. The hub never writes a journal.
+- **Edit tools.** `stream_read`, `stream_edit` and `stream_write` (outside agents' tools, and the sessions') call
+  `streams/text` and `streams/edit` as the agent: the events are the events of the agent's own writer (kind `outside` for an
+  `ext:` session, `agent` otherwise, machine `hub`) with the task of the stream, taken as `TakeFrom::Tool`. A path that the
+  task's `files` do not name is refused (`not-allowed`) and writes no event. `OUTSIDE_STREAM_TOOLS` and
+  `OUTSIDE_STREAM_METHODS` are the streams' slices of the outside lists.
+- **Worktrees and the disk.** See [Streams](streams.md#worktrees-and-the-disk).
 
 ## Extensions
 
