@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use super::cred::{self, OriginCred};
 use super::git::{Git, run, set_env, spawn};
+use super::register::Register;
 use super::{Result, refused};
 
 /// A bare mirror under the runner folder.
@@ -84,6 +85,12 @@ pub fn check_url(url: &str) -> Result<()> {
         return Ok(());
     }
     bad("an origin is an https or ssh URL")
+}
+
+/// Mirror REPO_ID in REG's register, kind `mirror` (`mirror:<id>`, at `git/<id>`), used at NOW: the disk engine keeps
+/// it by its value, and holds it while a slot of the repository is in use.
+pub fn register(_reg: &mut Register, _repo_id: &str, _now: u64) -> villa::Result<()> {
+    Ok(())
 }
 
 impl Mirror {

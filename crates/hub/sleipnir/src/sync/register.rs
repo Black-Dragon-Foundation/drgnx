@@ -13,9 +13,36 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use forseti::disk::plan::Ratios;
+use forseti::disk::policy::DiskPolicy;
+use forseti::disk::state::{Event, ItemState};
+use forseti::disk::value::{self, Borrow, PartitionCost};
 use forseti::disk::{DiskItem, ItemKind};
 use rustix::fs::FlockOperation;
 use serde::{Deserialize, Serialize};
+
+/// One change of a register entry: the only way an entry changes ([`Register::transition`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    /// The item is (or is again) at REL under the runner folder (an image: an empty REL); MAKING: it is being made
+    /// (`Making` until `State(Event::Made)`), else it is `Kept`. An item already there keeps its creation time, its
+    /// numbers and its state.
+    Add {
+        item: DiskItem,
+        rel: PathBuf,
+        making: bool,
+    },
+    /// A job used it: its last use and its use count.
+    Used,
+    /// A walk measured it at these bytes.
+    Sized(u64),
+    /// Making it again costs this many seconds (`max(cpu_s, wall_s)` of the job that made it).
+    Cost(f64),
+    /// Its state changes (`forseti::disk::state::transition`); `Gone` drops the entry.
+    State(Event),
+    /// The register forgets it: its folder went outside a removal, or it was never there.
+    Forget,
+}
 
 /// The register's file under the runner folder.
 pub const FILE: &str = "register.json";
@@ -188,6 +215,82 @@ impl Register {
             r.entries.remove(id);
             Ok(())
         })
+    }
+
+    /// The one change of an entry (runner disk spec §6.1): C to item ID at NOW, read again from disk, written back after,
+    /// under the register's lock. Returns the item's state after it (none when the entry is gone: forgotten, or
+    /// `Gone`, whose record is the `evicted` frame's).
+    pub fn transition(
+        &mut self,
+        _id: &str,
+        _c: Change,
+        _now: u64,
+    ) -> villa::Result<Option<ItemState>> {
+        Ok(None)
+    }
+
+    /// Item ID's state.
+    pub fn state(&self, _id: &str) -> Option<ItemState> {
+        None
+    }
+
+    /// Every item with the numbers its value reads, as the plan takes them.
+    pub fn entries(&self) -> Vec<value::Entry> {
+        self.entries
+            .values()
+            .map(|e| value::Entry {
+                item: e.item.clone(),
+                cost_s: None,
+                uses: 1.0,
+                decayed_at: 0,
+            })
+            .collect()
+    }
+
+    /// The policy the hub sent last (none: the runner resolves the built-in one).
+    pub fn policy(&self) -> Option<DiskPolicy> {
+        None
+    }
+
+    /// The policy the passes keep on a disk of TOTAL bytes under PROFILE: the hub's last one, else the built-in one
+    /// resolved here, so a runner that never heard from a hub keeps its disk (runner disk spec §9, Review Focus 1).
+    pub fn policy_or_builtin(&self, _total: u64, _profile: forseti::Profile) -> DiskPolicy {
+        DiskPolicy::default()
+    }
+
+    /// Keeps POLICY (the hub's `disk-policy`) for the passes, across restarts.
+    pub fn set_policy(&mut self, _policy: &DiskPolicy) -> villa::Result<()> {
+        Ok(())
+    }
+
+    /// What removals really gave back, per kind, kept across restarts.
+    pub fn ratios(&self) -> Ratios {
+        Ratios::default()
+    }
+
+    /// A removal of an item of KIND measured at MEASURED bytes gave back FREED.
+    pub fn observe(&mut self, _kind: ItemKind, _measured: u64, _freed: u64) -> villa::Result<()> {
+        Ok(())
+    }
+
+    /// The cost record of pool partition PART (its path under the runner folder).
+    pub fn partition(&self, _part: &str) -> PartitionCost {
+        PartitionCost::default()
+    }
+
+    /// A job on a folder of pool partition PART, borrowed BORROW, cost COST_S.
+    pub fn record_borrow(
+        &mut self,
+        _part: &str,
+        _borrow: Borrow,
+        _cost_s: f64,
+    ) -> villa::Result<()> {
+        Ok(())
+    }
+
+    /// A trash folder name no removal has used: `trash/<n>`.
+    pub fn next_trash(&mut self) -> villa::Result<String> {
+        Ok(String::new())
     }
 
     /// Every item, by id.
@@ -535,6 +638,173 @@ mod tests {
         // a second pass reports it again and adds nothing new
         assert_eq!(r.reconcile().len(), 2);
         assert_eq!(r.items().len(), 4);
+    }
+
+    /// [D] tmpfs root (runner disk spec §6.1): a version 1 register is read forward: every entry `Kept` in budget, one
+    /// use as of its last use, no cost; the next write is version 2.
+    #[test]
+    fn a_version_1_register_migrates_forward() {
+        let t = tempfile::tempdir().unwrap();
+        let mut old = item("jobs/a.1", ItemKind::JobFolder);
+        old.bytes = 4096;
+        let v1 = serde_json::json!({
+            "version": 1,
+            "round": 3,
+            "items": [{"item": old, "rel": "jobs/a.1", "measured": 2}],
+        });
+        eitri::replace_file(
+            &t.path().join(FILE),
+            serde_json::to_vec(&v1).unwrap().as_slice(),
+        )
+        .unwrap();
+        let mut r = Register::open(t.path()).unwrap();
+        assert_eq!(r.items(), [old.clone()]);
+        assert_eq!(
+            r.state("jobs/a.1"),
+            Some(ItemState::Kept {
+                why: forseti::disk::state::KeptWhy::InBudget
+            })
+        );
+        let e = &r.entries()[0];
+        assert_eq!((e.uses, e.decayed_at, e.cost_s), (1.0, 100, None));
+        r.touch("jobs/a.1", 200).unwrap();
+        let text = eitri::read_string(&t.path().join(FILE), eitri::SMALL_FILE).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["version"], 2);
+        assert_eq!(v["round"], 3);
+    }
+
+    /// [D] the source (runner disk spec §6.1, "one writer"): no code of the register but its one `apply` (the inside of
+    /// `transition`) and `load` changes `entries`; every other change goes through them.
+    #[test]
+    fn only_transition_changes_an_entry() {
+        let src = include_str!("register.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap();
+        let lines: Vec<&str> = code.lines().collect();
+        let body = |head: &str| -> std::ops::Range<usize> {
+            let start = lines
+                .iter()
+                .position(|l| l.trim_start().starts_with(head))
+                .unwrap_or_else(|| panic!("no `{head}` in the register"));
+            let end = (start..lines.len())
+                .find(|i| lines[*i] == "    }")
+                .unwrap_or(lines.len());
+            start..end
+        };
+        let allowed = [body("fn apply("), body("fn load(")];
+        let writes = [
+            "entries.insert(",
+            "entries.remove(",
+            "entries.get_mut(",
+            "entries.entry(",
+            "entries.clear(",
+            "entries.retain(",
+            "entries = ",
+            "entries.values_mut(",
+            "entries.iter_mut(",
+        ];
+        let strays: Vec<String> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| writes.iter().any(|w| l.contains(w)))
+            .filter(|(i, _)| !allowed.iter().any(|r| r.contains(i)))
+            .map(|(i, l)| format!("{}: {}", i + 1, l.trim()))
+            .collect();
+        assert!(
+            strays.is_empty(),
+            "entries changed outside `apply`: {strays:#?}"
+        );
+    }
+
+    /// [D] tmpfs root (F7): the policy the hub sent, what removals gave back and each pool partition's costs survive a
+    /// restart of the runner.
+    #[test]
+    fn the_policy_and_ratios_survive_a_restart() {
+        let t = tempfile::tempdir().unwrap();
+        let (policy, _) = forseti::disk::policy::resolve(
+            500 * 1_000_000_000,
+            forseti::Profile::Dedicated,
+            &Default::default(),
+            Default::default(),
+        );
+        {
+            let mut r = Register::open(t.path()).unwrap();
+            r.set_policy(&policy).unwrap();
+            r.observe(ItemKind::Cache, 100, 50).unwrap();
+            r.record_borrow("pool/p/private/author/tc/target", Borrow::Cold, 30.0)
+                .unwrap();
+            r.record_borrow("pool/p/private/author/tc/target", Borrow::Warm, 5.0)
+                .unwrap();
+        }
+        let again = Register::open(t.path()).unwrap();
+        assert_eq!(again.policy(), Some(policy));
+        assert_eq!(again.ratios().expected(ItemKind::Cache, 100), 50);
+        let c = again.partition("pool/p/private/author/tc/target");
+        assert_eq!((c.cold, c.warm), (vec![30.0], vec![5.0]));
+    }
+
+    /// [D] tmpfs root (F9): mirrors, runner bundles and telemetry day files are items of their own kinds; a stray
+    /// folder under `git/`, `bin/` or `pool/` is reported `unknown` and kept.
+    #[test]
+    fn mirrors_bundles_and_telemetry_are_registered() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        for d in [
+            "git/repo1",
+            "git/stray",
+            "bin/v1",
+            "bin/v2",
+            "pool/q/private/author/tc/target/o9",
+            "telemetry",
+        ] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        eitri::replace_file(&root.join("telemetry/2026-12-01.bin"), b"x").unwrap();
+        let mut r = Register::open(root).unwrap();
+        crate::sync::mirror::register(&mut r, "repo1", 500).unwrap();
+        let bundle = |name: &str, at: u64| crate::serve::cleanup::Bundle {
+            name: name.into(),
+            in_use: false,
+            mtime: std::time::UNIX_EPOCH + Duration::from_secs(at),
+        };
+        crate::serve::cleanup::register_bundles(&mut r, &[bundle("v1", 10), bundle("v2", 20)])
+            .unwrap();
+        let days = crate::serve::telemetry_store::Store::at(&root.join("telemetry"))
+            .register_days(&mut r)
+            .unwrap();
+        assert_eq!(days, 1);
+        let kind = |id: &str| r.get(id).map(|(i, rel)| (i.kind, rel));
+        assert_eq!(
+            kind("mirror:repo1"),
+            Some((ItemKind::Mirror, PathBuf::from("git/repo1")))
+        );
+        assert_eq!(
+            kind("version:v2"),
+            Some((ItemKind::Version, PathBuf::from("bin/v2")))
+        );
+        assert_eq!(r.get("version:v1").unwrap().0.created, 10);
+        assert_eq!(
+            kind("telemetry:2026-12-01.bin"),
+            Some((
+                ItemKind::Telemetry,
+                PathBuf::from("telemetry/2026-12-01.bin")
+            ))
+        );
+        let unknown = r.reconcile();
+        assert!(unknown.contains(&PathBuf::from("git/stray")), "{unknown:?}");
+        assert!(
+            unknown.contains(&PathBuf::from("pool/q/private/author/tc/target/o9")),
+            "{unknown:?}"
+        );
+        assert!(
+            !unknown.contains(&PathBuf::from("telemetry/2026-12-01.bin")),
+            "{unknown:?}"
+        );
+        assert!(
+            !unknown.contains(&PathBuf::from("git/repo1")),
+            "{unknown:?}"
+        );
+        assert!(!unknown.contains(&PathBuf::from("bin/v1")), "{unknown:?}");
     }
 
     /// A clock that moves 1 s at every reading.

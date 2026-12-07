@@ -261,6 +261,15 @@ pub fn bundles(root: &Path) -> Vec<Bundle> {
     out
 }
 
+/// Each bundle of BUNDLES in REG's register, kind `version` (`version:<name>`, at `bin/<name>`), made at its mtime: the
+/// disk engine removes the older ones ([`forseti::disk::plan::versions_to_drop`]).
+pub fn register_bundles(
+    _reg: &mut crate::sync::register::Register,
+    _bundles: &[Bundle],
+) -> villa::Result<()> {
+    Ok(())
+}
+
 /// Carries out PLAN; what can't be removed is reported on stderr and left.
 pub fn apply(root: &Path, plan: &[Remove]) {
     for r in plan {
@@ -408,9 +417,6 @@ mod tests {
                 Remove::Container("run-a2".into()),
                 Remove::Container("run-px-a2".into()),
                 Remove::Unit("run-a2-1".into()),
-                Remove::Folder("/r/jobs/hubA-a2.1".into()),
-                Remove::Folder("/r/jobs/hubA-a4.1".into()),
-                Remove::Bundle("v2".into()),
             ]
         );
         // hub B, same prefix and root: only B's
@@ -425,31 +431,87 @@ mod tests {
                 Remove::Container("run-a3".into()),
                 Remove::Container("run-b1".into()),
                 Remove::Unit("run-b1-1".into()),
-                Remove::Folder("/r/jobs/hubB-b1.1".into()),
-                Remove::Folder("/r/jobs/hubB-b2.1".into()),
-                Remove::Bundle("v2".into()),
             ]
         );
-        // another prefix of the same hub sees none of these containers or units; serving from v1, it removes no
-        // bundle: v0 is in use, and every other one came after v1
+        // another prefix of the same hub sees none of these containers or units
         let other = Owner {
             hub_id: "hubA",
             prefix: "flt",
             own_bundle: "v1",
         };
-        let p = plan(&other, &seen);
-        assert!(p.iter().all(|r| matches!(r, Remove::Folder(_))), "{p:?}");
-        // a serve outside a bundle removes no bundle at all
-        let loose = Owner {
+        assert_eq!(plan(&other, &seen), vec![]);
+    }
+
+    // [D] pure (runner disk spec §12): job folders and bundles are the disk engine's now: the cleanup removes neither,
+    // however old or collected (containers and units stay its)
+    #[test]
+    fn cleanup_no_longer_removes_job_folders_or_bundles() {
+        let seen = Seen {
+            folders: vec![
+                folder("hubA", "a2", AttemptState::Finished, true, 10),
+                folder("hubA", "a4", AttemptState::Finished, false, 9 * 86_400),
+            ],
+            bundles: vec![bundle("v1", false, 1), bundle("v3", false, 3)],
+            ..Seen::default()
+        };
+        let owner = Owner {
             hub_id: "hubA",
             prefix: "run",
-            own_bundle: "",
+            own_bundle: "v3",
         };
-        assert!(
-            !plan(&loose, &seen)
-                .iter()
-                .any(|r| matches!(r, Remove::Bundle(_)))
-        );
+        assert_eq!(plan(&owner, &seen), vec![]);
+    }
+
+    // [D] pure (spec §12): an uncollected job folder is a queued job's pin until `keep-uncollected` (3 days); then only
+    // its kind's rules hold it; a collected one goes by `keep`; a running one is active
+    #[test]
+    fn an_uncollected_job_folder_stays_until_keep_uncollected() {
+        let keep = 3 * 86_400;
+        let folders = [
+            folder("hubA", "a1", AttemptState::Running, false, 9 * 86_400),
+            folder("hubA", "a2", AttemptState::Finished, false, 2 * 86_400),
+            folder("hubA", "a3", AttemptState::Finished, false, 4 * 86_400),
+            folder("hubA", "a4", AttemptState::Finished, true, 10),
+        ];
+        let (active, queued) =
+            crate::serve::disk::job_folder_holds(Path::new("/r"), &folders, keep);
+        assert_eq!(active.into_iter().collect::<Vec<_>>(), ["jobs/hubA-a1.1"]);
+        assert_eq!(queued.into_iter().collect::<Vec<_>>(), ["jobs/hubA-a2.1"]);
+    }
+
+    // [D] pure (spec §12, two hubs on one root as in `cleanup_matches_prefix_and_label_only`): the disk is the runner's,
+    // so another hub's uncollected folder is held the same way, read from its own attempt record; its collected one is not
+    #[test]
+    fn another_hubs_uncollected_folder_stays() {
+        let folders = [
+            folder("hubB", "b1", AttemptState::Finished, true, 10),
+            folder("hubB", "b2", AttemptState::Lost, false, 10),
+        ];
+        let (active, queued) =
+            crate::serve::disk::job_folder_holds(Path::new("/r"), &folders, 3 * 86_400);
+        assert!(active.is_empty());
+        assert_eq!(queued.into_iter().collect::<Vec<_>>(), ["jobs/hubB-b2.1"]);
+    }
+
+    // [D] pure (spec §12, kind `version`): the bundle `serve` runs from, every newer one, one a process runs from and one a
+    // running attempt started from stay; of the older ones the newest stays; the rest go, oldest first
+    #[test]
+    fn a_newer_bundle_and_a_held_bundle_stay() {
+        let bundles = [
+            bundle("v0", true, 0),
+            bundle("v1", false, 1),
+            bundle("v2", false, 2),
+            bundle("v2b", false, 3),
+            bundle("v3", false, 4),
+            bundle("v5", false, 5),
+            bundle("v6", false, 6),
+        ];
+        // a running attempt of another hub started from v1
+        let mut running = folder("hubB", "b1", AttemptState::Running, false, 10);
+        running.meta.bundle = "v1".into();
+        let drop = crate::serve::disk::old_bundles("v5", &bundles, &[running], 1);
+        assert_eq!(drop, ["v2", "v2b"]);
+        assert!(crate::serve::disk::old_bundles("", &bundles, &[], 1).is_empty());
     }
 
     fn running_a1() -> Seen {

@@ -83,6 +83,9 @@ pub enum Why {
     Age,
     /// Past the kind's `keep` after its owner ended it.
     Keep,
+    /// Named outside the six steps: the user's `reclaim`, an older version ([`versions_to_drop`]), a build dir from
+    /// before the output pool. The words say which.
+    Ordered(String),
 }
 
 impl Why {
@@ -95,6 +98,7 @@ impl Why {
             Why::Total => "over total".into(),
             Why::Age => "past max-age".into(),
             Why::Keep => "past keep".into(),
+            Why::Ordered(why) => why.clone(),
         }
     }
 }

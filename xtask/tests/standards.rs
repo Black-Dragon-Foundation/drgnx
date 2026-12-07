@@ -583,6 +583,22 @@ fn colour_literal_fails() {
 }
 
 #[test]
+fn a_second_tree_walk_is_refused() {
+    let ws = fixture();
+    let (code, out) = run(ws.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    // `st_blocks` read in a file that brings `MetadataExt` in: a walk of its own, not eitri's `tree_blocks`
+    let hits = lines(&out, "crates/bad/src/tree_walk.rs", "[files/no-tree-walk]");
+    let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+    assert_eq!(at, ["5"], "{out}");
+    assert!(
+        !out.lines()
+            .any(|l| l.starts_with("crates/villa/") && l.contains("no-tree-walk")),
+        "{out}"
+    );
+}
+
+#[test]
 fn hand_written_luau_binding_fails() {
     let ws = fixture();
     let (code, out) = run(ws.path(), &[]);

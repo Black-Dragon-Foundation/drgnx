@@ -182,7 +182,8 @@ pub(super) fn attempt_ended(
         id: attempt,
         outputs_dir: &outputs_dir,
     };
-    cache::remove_private(&job, &suite_caches(spec))
+    let mut reg = Register::open(root)?;
+    cache::remove_private(&mut reg, &job, &suite_caches(spec))
 }
 
 /// The command line of a `files` download (a fetch with no steps): the runner's own `EXE files-fetch`, which reads the
@@ -610,6 +611,7 @@ fn image_job(
         inside: BUILD_CACHE_INSIDE.into(),
         sharing: forseti::Sharing::Shared,
         budget_bytes: None,
+        size_env: None,
     }];
     let mounts = cache::mounts_for(&job, &[], &specs);
     let host = &mounts[0].host;
@@ -935,6 +937,7 @@ mod tests {
             budget_gib: None,
             env: vec![],
             readonly_env: vec![],
+            size_env: None,
         }];
         spec.derived.outputs = vec![decl("target")];
         let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];

@@ -390,6 +390,7 @@ fn caches_of(c: &Canon) -> Vec<CacheSpec> {
                     .map(|(k, v)| (k, expand(&v)))
                     .collect(),
                 readonly_env: vec![],
+                size_env: None,
                 name,
             })
         })

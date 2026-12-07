@@ -91,6 +91,12 @@ pub fn below_floor(probe: &Probe) -> io::Result<bool> {
     Ok(d.free_gb < forseti::disk::DiskRules::standard().stop_below_gb)
 }
 
+/// The stop floor `S` of the runner folder ROOT on a disk of TOTAL bytes: the register's policy (the hub's), else the
+/// built-in one for that disk.
+pub fn stop_floor(_root: &Path, _total: u64) -> u64 {
+    20 * 1_000_000_000
+}
+
 /// One reading: below the floor, and DIR's job grew most, it is stopped (its reason first, then its container).
 /// True when it stopped DIR's job.
 pub fn check(probe: &Probe, root: &Path, dir: &Path, container: Option<&str>) -> bool {
@@ -230,6 +236,32 @@ mod tests {
         )
         .unwrap();
         assert!(over_cap(&d), "past its cap");
+    }
+
+    /// [D] tmpfs root (runner disk spec §5.2): the watch's stop floor is the policy's `S`: the hub's when the register
+    /// holds one, else the built-in one for the disk (2 % of a 500 GB disk: 10 GB)
+    #[test]
+    fn the_stop_watch_reads_s_from_the_policy() {
+        const GB: u64 = 1_000_000_000;
+        let t = tempfile::tempdir().unwrap();
+        let builtin = |total| {
+            forseti::disk::policy::resolve(
+                total,
+                forseti::Profile::Dedicated,
+                &Default::default(),
+                Default::default(),
+            )
+            .0
+        };
+        assert_eq!(stop_floor(t.path(), 500 * GB), 10 * GB);
+        assert_eq!(stop_floor(t.path(), 500 * GB), builtin(500 * GB).stop_floor);
+        let mut reg = crate::sync::register::Register::open(t.path()).unwrap();
+        let hubs = forseti::disk::policy::DiskPolicy {
+            stop_floor: 33 * GB,
+            ..builtin(500 * GB)
+        };
+        reg.set_policy(&hubs).unwrap();
+        assert_eq!(stop_floor(t.path(), 500 * GB), 33 * GB);
     }
 
     /// [D] §4.8: below the stop floor (20 GB free; the runner folder's facts file sets the disk) the job that grew most

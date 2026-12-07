@@ -1078,6 +1078,7 @@ fn a_locked_cache_makes_the_second_job_wait_as_state() {
             budget_gib: None,
             env: vec![],
             readonly_env: vec![],
+            size_env: None,
         };
         let with = |id: &str, sharing, role| {
             let mut s = job(id, Priority::P3, 64);
@@ -2562,6 +2563,7 @@ fn on_r1_with_caches(q: &Arc<Queue>) -> JobRef {
         budget_gib: Some(1),
         env: vec![],
         readonly_env: vec![],
+        size_env: None,
     };
     s.spec.derived.caches = vec![
         cache("cargo-home", forseti::Sharing::Shared),
@@ -2873,6 +2875,7 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
         budget_gib: None,
         env: vec![],
         readonly_env: vec![],
+        size_env: None,
     }];
     q.submit_on_owner(s, 100);
     q.tick(100);

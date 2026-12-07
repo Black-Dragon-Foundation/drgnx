@@ -9,6 +9,8 @@
 //! - `write`: writes by a temporary file and a rename, never through a link (`write_regular` beneath a directory fd,
 //!   `replace_file` at an absolute path: the files standard's way to replace a file, docs/develop/standards/files.md);
 //!   a leaf removed or made a link at the parent's held fd.
+//! - `tree`: the one walk that sizes a tree (`tree_blocks`, `st_blocks`, a stop for its time budget) and the one
+//!   removal of a whole tree beneath a root (`remove_tree`): every cleanup uses these two (runner disk spec §12).
 //! - `trusted`: a program that only root can change, found by fixed candidates and never through `PATH`; and
 //!   `root_only_file`, the same checks for a data file without the execute bit.
 
@@ -19,6 +21,7 @@ use std::path::PathBuf;
 pub mod fs;
 mod open;
 mod read;
+mod tree;
 mod trusted;
 mod write;
 
@@ -26,6 +29,7 @@ pub use open::{Kind, Meta, Pinned, open_beneath, open_path, stat_beneath, stat_i
 pub use read::{
     read_file, read_regular, read_regular_meta, read_string, read_under, read_under_string,
 };
+pub use tree::{TreeSize, remove_tree, tree_blocks};
 pub use trusted::{
     TrustedProgram, pin_system_owned_file, root_only_file, system_owned_file, trusted_program,
 };

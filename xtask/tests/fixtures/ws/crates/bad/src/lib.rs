@@ -13,4 +13,5 @@ mod prim;
 mod print;
 mod secret;
 mod strings;
+mod tree_walk;
 mod underscore;

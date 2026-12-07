@@ -236,6 +236,15 @@ impl Store {
         out
     }
 
+    /// Every day file of the folder in REG's register, kind `telemetry` (`telemetry:<name>`), last used at its day's
+    /// end: the disk engine removes it once past `max-age`. Returns how many it added.
+    pub fn register_days(
+        &self,
+        _reg: &mut crate::sync::register::Register,
+    ) -> villa::Result<usize> {
+        Ok(0)
+    }
+
     /// Removes the day files older than KEEP_DAYS before NOW_MS; how many went.
     pub fn prune(&self, now_ms: u64, keep_days: u64) -> usize {
         let Ok(rd) = std::fs::read_dir(&self.dir) else {

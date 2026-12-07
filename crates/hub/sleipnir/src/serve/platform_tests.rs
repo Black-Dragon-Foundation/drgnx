@@ -203,6 +203,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
         budget_gib: Some(1),
         env: vec![],
         readonly_env: vec![],
+        size_env: None,
     };
     let mut spec = tests_spec();
     spec.derived.caches = vec![
@@ -1367,16 +1368,35 @@ fn btrfs_unallocated_is_read_from_sysfs() {
     assert_eq!(unallocated(t.path(), "sdb"), None);
 }
 
-/// [D] `runner.conf` sets the output pool: `[outputs] outputs_max` folders a partition (6 without) and
-/// `output_cap_gb` a folder (80 without); a zero or another table counts for nothing.
+/// [D] pure (runner disk spec §7): the disk policy sets the output pool, not `runner.conf`: `max-folders` folders a
+/// partition (6 by default) and `folder-cap` a folder (a share of `total` by default).
 #[test]
 fn the_runner_conf_sets_the_output_pool() {
-    use super::platform::{output_cap_gb, outputs_max};
-    let conf = "[outputs]\noutputs_max = 3\noutput_cap_gb = 40\n";
-    assert_eq!((outputs_max(conf), output_cap_gb(conf)), (3, 40));
-    assert_eq!((outputs_max(""), output_cap_gb("")), (6, 80));
-    assert_eq!(outputs_max("[outputs]\noutputs_max = 0\n"), 6);
-    assert_eq!(outputs_max("[slots]\noutputs_max = 3\n"), 6);
+    use super::platform::pool_limits;
+    use forseti::disk::policy::{RawPolicy, Size, resolve};
+    const GB: u64 = 1_000_000_000;
+    let raw = RawPolicy {
+        max_folders: Some(3),
+        folder_cap: Some(Size::Bytes(40 * GB)),
+        ..RawPolicy::default()
+    };
+    let set = resolve(
+        1000 * GB,
+        forseti::Profile::Dedicated,
+        &raw,
+        Default::default(),
+    )
+    .0;
+    assert_eq!(pool_limits(&set), (3, 40 * GB));
+    let builtin = resolve(
+        1000 * GB,
+        forseti::Profile::Dedicated,
+        &RawPolicy::default(),
+        Default::default(),
+    )
+    .0;
+    assert_eq!(pool_limits(&builtin), (6, builtin.folder_cap));
+    assert!(builtin.folder_cap > 0);
 }
 
 /// [D] A job whose stage declares an output waits, naming it (`OutputBusy`), while every folder of the output's pool

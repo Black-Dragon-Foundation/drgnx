@@ -141,16 +141,30 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
         ItemKind::JobFolder => 0.05,
         _ => 0.0,
     };
+    // a version goes by `versions_to_drop` (the running one, newer ones and held ones stay), never by value
     let style = match k {
-        ItemKind::StreamLog | ItemKind::RecordsBackup | ItemKind::StoreBackup => Style::Never,
+        ItemKind::StreamLog
+        | ItemKind::RecordsBackup
+        | ItemKind::StoreBackup
+        | ItemKind::Version => Style::Never,
         _ => Style::Value,
+    };
+    let max_age_s = match k {
+        ItemKind::Recording => Some(30 * DAY_S),
+        ItemKind::Telemetry => Some(14 * DAY_S),
+        _ => None,
+    };
+    let keep_newest = match k {
+        ItemKind::Image => Some(2),
+        ItemKind::Version | ItemKind::Model => Some(1),
+        _ => None,
     };
     KindPolicy {
         share,
         max: None,
         style,
-        max_age_s: (k == ItemKind::Recording).then_some(30 * DAY_S),
-        keep_newest: (k == ItemKind::Image).then_some(2),
+        max_age_s,
+        keep_newest,
         keep_s: (k == ItemKind::JobFolder).then_some(DAY_S),
         min_age_s: 15 * 60,
         half_life_s: 3 * DAY_S,
@@ -199,6 +213,8 @@ pub struct RawPolicy {
     pub pace_max_s: Option<u64>,
     pub idle_delay_s: Option<u64>,
     pub check: Option<Check>,
+    pub keep_uncollected_s: Option<u64>,
+    pub max_folders: Option<u32>,
     pub kinds: BTreeMap<ItemKind, RawKind>,
     pub from: BTreeMap<String, String>,
 }
@@ -244,6 +260,11 @@ pub struct DiskPolicy {
     pub pace_max_s: u64,
     pub idle_delay_s: u64,
     pub check: Check,
+    /// A job folder its hub has not collected stays this long; after it, only the stop floor may take it first
+    /// (`keep-uncollected`).
+    pub keep_uncollected_s: u64,
+    /// The most folders one pool partition may have (`max-folders`).
+    pub max_folders: u32,
     pub kinds: BTreeMap<ItemKind, KindPolicy>,
     pub projects: BTreeMap<String, ChildPolicy>,
     /// A hash of every other field: the runner keys its stored policy by it.
@@ -441,6 +462,8 @@ pub fn resolve(
         pace_max_s: parent.pace_max_s.unwrap_or(60),
         idle_delay_s: parent.idle_delay_s.unwrap_or(120),
         check: parent.check.unwrap_or_default(),
+        keep_uncollected_s: parent.keep_uncollected_s.unwrap_or(3 * DAY_S),
+        max_folders: parent.max_folders.unwrap_or(6),
         kinds,
         projects: BTreeMap::new(),
         hash: String::new(),

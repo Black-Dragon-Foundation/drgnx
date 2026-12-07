@@ -23,7 +23,7 @@ use forseti::{ArtifactKey, JobTrust, Role};
 
 use super::key_ok;
 use crate::sync::cache::component;
-use crate::sync::register::Register;
+use crate::sync::register::{Change, Register};
 
 /// The folder of the store under the runner folder.
 pub const DIR: &str = "artifacts";
@@ -46,6 +46,8 @@ pub struct PartDir {
     role: Role,
     key: ArtifactKey,
     committed: bool,
+    /// What the build cost, seconds (`max(cpu_s, wall_s)` of its job): the commit records it (runner disk spec §5.1).
+    cost_s: Option<f64>,
 }
 
 /// What [`Store::begin`] answers: a part to build into, or the folder of the key's committed artifact. A key names the
@@ -139,6 +141,7 @@ impl Store {
             role,
             key: key.clone(),
             committed: false,
+            cost_s: None,
         }))
     }
 
@@ -176,6 +179,7 @@ impl Store {
             role,
             key: key.clone(),
             committed: false,
+            cost_s: None,
         }))
     }
 
@@ -209,6 +213,11 @@ impl PartDir {
         self.part.clone()
     }
 
+    /// What the build cost, seconds: the commit records it with the artifact (none: not measured).
+    pub fn set_cost(&mut self, cost_s: Option<f64>) {
+        self.cost_s = cost_s;
+    }
+
     /// The artifact's committed place (it is not there before [`PartDir::commit`]).
     pub fn done(&self) -> &Path {
         &self.done
@@ -236,9 +245,10 @@ impl PartDir {
             .strip_prefix(reg.root())
             .map_err(|_| villa::Error::refused("an artifact outside the runner folder"))?
             .to_path_buf();
+        let id = item_id(self.role, &self.project, &self.key);
         reg.add(
             DiskItem {
-                id: item_id(self.role, &self.project, &self.key),
+                id: id.clone(),
                 kind: ItemKind::Artifact,
                 owner: self.project.clone(),
                 machine: String::new(),
@@ -251,6 +261,9 @@ impl PartDir {
             },
             &rel,
         )?;
+        if let Some(c) = self.cost_s {
+            reg.transition(&id, Change::Cost(c), now)?;
+        }
         Ok(self.done.clone())
     }
 }
@@ -399,6 +412,31 @@ mod tests {
             matches!(again.resume("p", Role::Gate, "command", &k), Ok(Begun::Present(at)) if at == done)
         );
         assert!(again.resume("p", Role::Gate, "command", &key('8')).is_err());
+    }
+
+    // [D] tmpfs root (runner disk spec §5.1): the commit records what the build cost, so the artifact's value is
+    // measured, not the kind's prior
+    #[test]
+    fn a_commit_records_its_cost() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::at(t.path());
+        let mut reg = Register::open(t.path()).unwrap();
+        let k = key('c');
+        let mut part = store
+            .begin("proj", Role::Gate, "command", &k)
+            .unwrap()
+            .part()
+            .unwrap();
+        part.set_cost(Some(321.5));
+        part.commit(&mut reg, 7).unwrap();
+        let id = item_id(Role::Gate, "proj", &k);
+        let again = Register::open(t.path()).unwrap();
+        let e = again
+            .entries()
+            .into_iter()
+            .find(|e| e.item.id == id)
+            .expect("registered");
+        assert_eq!(e.cost_s, Some(321.5));
     }
 
     // [D] tmpfs root

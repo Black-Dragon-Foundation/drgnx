@@ -8,13 +8,15 @@
 //! - The hub's `pins` are kept in `<root>/pins.json`: without the hub, `serve` goes on with the last ones it had.
 //! - After a pass, and at hello and on the timer, a `disk` frame reports the items changed or gone since the last.
 
-use super::attempts::COLLECTED;
+use super::attempts::{COLLECTED, Found};
+use super::cleanup::Bundle;
 use super::{Event, Next, Serve};
 use crate::proto::Frame;
 use crate::sync::guard::{self as sg, Df, Evict, Evicted, Pins, Why};
 use crate::sync::outputs;
 use crate::sync::register::{Register, blocks_bytes, epoch_s};
 use crate::sync::slot::{self, SlotFamily};
+use forseti::disk::policy::{Check, DiskPolicy};
 use forseti::disk::{DiskItem, DiskReport, DiskRules, ItemKind, classes, owners_quota};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -152,6 +154,62 @@ fn pass_pins(root: &Path, pins: &Pins) -> Pins {
 fn gib(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 30)
 }
+
+/// Whether an event (spec §6.3: a job's end, a commit, a pull, a new slot, an admission that needs NEED more bytes, a
+/// new policy) starts a pass over ITEMS under POLICY with DF: free space under `clean-below` (plus NEED), a class over
+/// its budget, or drgnx over `total`.
+pub fn needs_pass(
+    _items: &[DiskItem],
+    _policy: &DiskPolicy,
+    _df: forseti::disk::plan::Df,
+    _need: u64,
+) -> bool {
+    false
+}
+
+/// When the free-space check reads the disk next (spec §6.3), for writers outside drgnx: `auto` at
+/// `clamp((F - F_low) / fill rate / 4, 1 min, 30 min)` (30 min with no fill rate or a disk that does not fill), `every`
+/// at its own interval, `events` never.
+pub fn check_interval(
+    _check: Check,
+    _free: u64,
+    _clean_below: u64,
+    _fill_rate: Option<f64>,
+) -> Option<Duration> {
+    None
+}
+
+/// The job folders of FOLDERS (every hub's, under ROOT) that a pass must keep (spec §12): a running attempt's is active;
+/// one its hub has not collected stays as a queued job's pin (only the stop floor takes it, last) until it is
+/// `keep-uncollected` (KEEP_UNCOLLECTED_S) old. A collected one goes by its kind's `keep`. Returns (active, queued).
+pub fn job_folder_holds(
+    _root: &Path,
+    _folders: &[Found],
+    _keep_uncollected_s: u64,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    (BTreeSet::new(), BTreeSet::new())
+}
+
+/// The runner bundles (`bin/<name>`) to remove (spec §12, kind `version`): OWN (the one this `serve` runs from), every
+/// newer one, every one a process runs from or a running attempt (any hub's, of FOLDERS) started from stays; of the older
+/// ones, the newest KEEP_NEWEST stay.
+pub fn old_bundles(
+    _own: &str,
+    _bundles: &[Bundle],
+    _folders: &[Found],
+    _keep_newest: u32,
+) -> Vec<String> {
+    Vec::new()
+}
+
+/// The register's sidecar images (named [`PX_NAME`]) to remove: CURRENT (`image:<id>`, the one this `serve` runs its
+/// sidecars from) and every newer one stay; of the older ones, the newest one stays (spec §12, `keep-newest = 1`).
+pub fn old_px(_items: &[DiskItem], _current: &str) -> Vec<String> {
+    Vec::new()
+}
+
+/// The register's name of the relay sidecar's images.
+pub const PX_NAME: &str = "localhost/drgnx-px";
 
 impl<W: Write> Serve<W> {
     /// The rules this runner's passes keep: §4.8's, with the owner's cap from its own `runner.conf` (the hub's own
@@ -747,6 +805,188 @@ mod tests {
             pass_pins(t.path(), &active)
                 .active
                 .contains(&format!("image:{image_id}"))
+        );
+    }
+
+    const GB: u64 = 1_000_000_000;
+
+    fn builtin(total: u64) -> DiskPolicy {
+        forseti::disk::policy::resolve(
+            total,
+            forseti::Profile::Dedicated,
+            &Default::default(),
+            Default::default(),
+        )
+        .0
+    }
+
+    fn df(avail: u64) -> forseti::disk::plan::Df {
+        forseti::disk::plan::Df {
+            total: 500 * GB,
+            avail,
+        }
+    }
+
+    // [D] pure (runner disk spec §6.3): a job's end starts a pass when a class is over its budget or the disk is under
+    // `clean-below` (with an admission's need added); with the disk free and every class in budget, none
+    #[test]
+    fn a_job_end_starts_a_pass_when_a_budget_is_over() {
+        let p = builtin(500 * GB);
+        let budget = p.budget(ItemKind::Cache);
+        assert!(budget > 0);
+        let cache = |bytes| DiskItem {
+            bytes,
+            ..item("cache:c".into(), ItemKind::Cache)
+        };
+        let free = df(400 * GB);
+        assert!(!needs_pass(&[cache(budget / 2)], &p, free, 0));
+        assert!(
+            needs_pass(&[cache(budget + GB)], &p, free, 0),
+            "over its budget"
+        );
+        assert!(
+            needs_pass(&[], &p, df(p.clean_below - 1), 0),
+            "under clean-below"
+        );
+        assert!(
+            needs_pass(&[], &p, df(p.clean_below + GB), 2 * GB),
+            "the admission's need takes it under"
+        );
+    }
+
+    // [D] pure (spec §6.3): `auto` reads the disk at a quarter of the time the fill rate takes to reach `clean-below`,
+    // between one and 30 minutes; a disk that does not fill is read every 30 minutes
+    #[test]
+    fn the_check_interval_follows_the_fill_rate() {
+        let low = 40 * GB;
+        let secs = |free, rate| {
+            check_interval(Check::Auto, free, low, rate).map(|d: Duration| d.as_secs())
+        };
+        // 80 GB above the floor at 100 MB/s: 800 s to fill, read after 200 s
+        assert_eq!(secs(120 * GB, Some(1e8)), Some(200));
+        // a fast fill: one minute at least
+        assert_eq!(secs(41 * GB, Some(1e10)), Some(60));
+        // a slow one, none, or a disk that empties: 30 minutes at most
+        assert_eq!(secs(400 * GB, Some(1e3)), Some(1800));
+        assert_eq!(secs(400 * GB, None), Some(1800));
+        assert_eq!(secs(400 * GB, Some(-5e6)), Some(1800));
+        // already under the floor: the shortest
+        assert_eq!(secs(30 * GB, Some(1e8)), Some(60));
+    }
+
+    // [D] pure (spec §6.3, Q3): `check = "events"` reads no timer; `every` reads its own
+    #[test]
+    fn check_events_reads_no_timer() {
+        assert_eq!(check_interval(Check::Events, GB, 40 * GB, Some(1e9)), None);
+        assert_eq!(
+            check_interval(Check::Every(600), 400 * GB, 40 * GB, Some(1e9)),
+            Some(Duration::from_secs(600))
+        );
+        assert!(check_interval(Check::Auto, 400 * GB, 40 * GB, None).is_some());
+    }
+
+    // [D] tmpfs root (Review Focus 1): a runner that never heard from a hub keeps its disk with the built-in policy for
+    // its size, and a pass under the stop floor plans by it; once the hub sends one, that one stands
+    #[test]
+    fn a_runner_without_a_hub_keeps_the_disk_with_builtin_defaults() {
+        let t = tempfile::tempdir().unwrap();
+        let mut reg = Register::open(t.path()).unwrap();
+        std::fs::create_dir_all(t.path().join("jobs/old.1")).unwrap();
+        reg.add(
+            DiskItem {
+                bytes: GB,
+                last_used: 1,
+                created: 1,
+                ..item("jobs/old.1".into(), ItemKind::JobFolder)
+            },
+            Path::new("jobs/old.1"),
+        )
+        .unwrap();
+        let p = reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated);
+        assert_eq!(p, builtin(500 * GB));
+        let pass = forseti::disk::plan::Pass {
+            df: df(p.stop_floor - 1),
+            trash_pending: 0,
+            idle: false,
+            now: 10 * 86_400,
+        };
+        let plan = sg::plan_pass(&reg, &p, &pass, &Default::default());
+        assert_eq!(
+            plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["jobs/old.1"]
+        );
+        let hubs = DiskPolicy {
+            stop_floor: 33 * GB,
+            ..builtin(500 * GB)
+        };
+        reg.set_policy(&hubs).unwrap();
+        assert_eq!(
+            reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated),
+            hubs
+        );
+    }
+
+    // [D] tmpfs root (spec §12): telemetry day files are `telemetry` items made on their day; one past `max-age` (14
+    // days) goes at any free space, a newer one stays
+    #[test]
+    fn telemetry_day_files_go_by_max_age() {
+        // 2026-11-01 and 2026-12-01, 00:00 UTC; the pass runs on 2026-12-06
+        const NOV1: u64 = 1_793_491_200;
+        const DEC1: u64 = 1_796_083_200;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("telemetry");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["2026-11-01.bin", "2026-12-01.bin"] {
+            eitri::fs::write(dir.join(f), "x").unwrap();
+        }
+        let mut reg = Register::open(t.path()).unwrap();
+        let n = super::super::telemetry_store::Store::at(&dir)
+            .register_days(&mut reg)
+            .unwrap();
+        assert_eq!(n, 2);
+        let (old, rel) = reg.get("telemetry:2026-11-01.bin").expect("registered");
+        // last used at its day's end
+        assert_eq!(
+            (old.kind, old.last_used),
+            (ItemKind::Telemetry, NOV1 + 86_400)
+        );
+        assert_eq!(rel, Path::new("telemetry/2026-11-01.bin"));
+        let pass = forseti::disk::plan::Pass {
+            df: df(400 * GB),
+            trash_pending: 0,
+            idle: true,
+            now: DEC1 + 5 * 86_400,
+        };
+        let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
+        let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["telemetry:2026-11-01.bin"]);
+        assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
+    }
+
+    // [D] pure (spec §12): of the sidecar's images the current one, every newer one and the newest older one stay;
+    // the older ones go, and an image of another name is not one of them
+    #[test]
+    fn an_old_sidecar_image_goes_by_keep_newest() {
+        let px = |hex: &str, created| DiskItem {
+            created,
+            ..sg::image_item(hex, PX_NAME, "", created)
+        };
+        let items = vec![
+            px("aa", 10),
+            px("bb", 20),
+            px("cc", 30),
+            px("dd", 40),
+            px("ee", 50),
+            DiskItem {
+                created: 5,
+                ..sg::image_item("ff", "q.io/other@sha256:00", "p", 5)
+            },
+        ];
+        assert_eq!(old_px(&items, "image:dd"), ["image:aa", "image:bb"]);
+        assert!(old_px(&items, "image:aa").is_empty());
+        assert!(
+            old_px(&items, "image:zz").is_empty(),
+            "an unknown current removes nothing"
         );
     }
 

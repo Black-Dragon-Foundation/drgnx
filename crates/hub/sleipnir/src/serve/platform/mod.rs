@@ -75,6 +75,12 @@ pub fn output_cap_gb(text: &str) -> u64 {
         .unwrap_or(DEFAULT_OUTPUT_CAP_GB)
 }
 
+/// The output pool's limits under POLICY: the most folders a partition may have (`max-folders`) and the bytes above
+/// which one folder is trimmed by its drop order (`folder-cap`).
+pub fn pool_limits(_policy: &forseti::disk::policy::DiskPolicy) -> (u32, u64) {
+    (0, 0)
+}
+
 /// The storage a `runner.conf` names: `ephemeral = true` and `hosted = true` under `[disk]`.
 pub fn storage(text: &str) -> Storage {
     let flag = |key: &str| {

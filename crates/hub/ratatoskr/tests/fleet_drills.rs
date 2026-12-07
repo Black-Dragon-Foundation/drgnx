@@ -1918,6 +1918,7 @@ mod artifact_rows {
             budget_gib: None,
             env: vec![],
             readonly_env: vec![],
+            size_env: None,
         }];
         s
     }

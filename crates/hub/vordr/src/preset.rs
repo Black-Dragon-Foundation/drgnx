@@ -27,6 +27,9 @@ pub struct CacheDecl {
     /// `compiler`, `packages` or `other`.
     pub kind: String,
     pub env: Vec<(String, String)>,
+    /// `size-env`: the variable that sets the tool's own size limit (`SCCACHE_CACHE_SIZE`, `CCACHE_MAXSIZE`); the runner
+    /// sets it to the cache's budget.
+    pub size_env: Option<String>,
 }
 
 /// Where `{jobs}` goes when the stage's argv does not name it.
@@ -233,6 +236,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
                     .get("env")
                     .map(|i| env_pairs(&mut cx, i, "env"))
                     .unwrap_or_default(),
+                size_env: None,
             });
         }
     }

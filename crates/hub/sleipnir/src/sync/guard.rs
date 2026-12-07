@@ -31,6 +31,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 use std::time::Duration;
 
+use forseti::disk::plan::{self as fplan, Pass, PlanPins};
+use forseti::disk::policy::DiskPolicy;
 use forseti::disk::{DiskItem, DiskRules, ItemKind, ItemState, names, state_of};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fchmod, open, openat, statat, unlinkat};
 
@@ -83,6 +85,10 @@ fn step(k: ItemKind) -> u8 {
         | ItemKind::RecordsBackup
         | ItemKind::StoreBackup
         | ItemKind::Recording
+        | ItemKind::Version
+        | ItemKind::Telemetry
+        | ItemKind::Mirror
+        | ItemKind::Model
         | ItemKind::Unknown => 7,
     }
 }
@@ -280,6 +286,64 @@ pub fn plan_with(
         }
     }
     out
+}
+
+/// The plan of one pass over REG's items at rest (`Kept`) under POLICY with PINS: `forseti`'s six steps, with REG's
+/// observed ratios (runner disk spec §5.3).
+pub fn plan_pass(
+    _reg: &Register,
+    _policy: &DiskPolicy,
+    _pass: &Pass,
+    _pins: &PlanPins,
+) -> Vec<fplan::Evict> {
+    Vec::new()
+}
+
+/// Carries out PLAN on REG's runner folder under POLICY (runner disk spec §6.1). Steps 1 and 3 re-read DF (plus the
+/// trash not yet emptied) before each removal and stop once their floor is met; steps 4 to 6 wait while IO_FULL10 is
+/// above `pace-io`, at most `pace-max`. Each item is re-checked first: one not in the register, an `unknown` one, one
+/// LIVE names, one whose lock a job holds or one behind a link is kept, `Refuse` recorded. A folder goes into trash
+/// ([`trash`]) and is emptied ([`empty`]); an image goes by podman. Every outcome goes to LOG and is returned.
+pub fn carry_out(
+    _reg: &mut Register,
+    _plan: &[fplan::Evict],
+    _live: &dyn Fn(&str) -> bool,
+    _df: &mut dyn FnMut() -> villa::Result<Df>,
+    _io_full10: &mut dyn FnMut() -> f64,
+    _policy: &DiskPolicy,
+    _log: &mut dyn FnMut(&Evicted),
+) -> Vec<Evicted> {
+    Vec::new()
+}
+
+/// Removes item ID for EVICT: an image by RM_IMAGE (podman), never through trash; any other item by [`trash`] and
+/// [`empty`]. The outcome's refusal, if any.
+pub fn remove_one(
+    _reg: &mut Register,
+    _id: &str,
+    _evict: &fplan::Evict,
+    _rm_image: &dyn Fn(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    Ok(())
+}
+
+/// The first half of a folder's removal (spec §6.1): `Doomed`, then the intent recorded (`Trashed` with a fresh trash
+/// folder) before any file moves, then each of the item's paths renamed into `<root>/trash/<n>/<i>` (a slot's three
+/// paths together, under its locks; a pool folder under its partition's lock). Returns the trash folder.
+pub fn trash(_reg: &mut Register, _id: &str, _evict: &fplan::Evict) -> io::Result<String> {
+    Err(io::Error::other("not built"))
+}
+
+/// The second half: item ID's trash folder emptied (the podman-unshare fallback for another uid's tree), then `Gone`.
+pub fn empty(_reg: &mut Register, _id: &str) -> io::Result<()> {
+    Ok(())
+}
+
+/// At start (spec §6.4): what each item's state asks, read from the register. `Making` goes into trash, `Doomed` is
+/// `Kept` again, `Trashed` renames what is still outside its trash folder and empties it. Returns how many items it
+/// acted on.
+pub fn restart(_reg: &mut Register) -> usize {
+    0
 }
 
 /// Carries out PLAN on REG's runner folder. Before an eviction for the floor it re-reads DF and skips the rest of
@@ -664,9 +728,11 @@ pub fn pull(reg: &mut Register, reference: &str, allow: &[String], owner: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::register::Change;
     use forseti::JobTrust;
     use std::cell::Cell;
     use std::fs;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -711,71 +777,94 @@ mod tests {
         }
     }
 
-    fn image(id: &str, name: &str, created_ago: u64) -> DiskItem {
-        DiskItem {
-            name: Some(name.into()),
-            ..item(id, ItemKind::Image, created_ago)
-        }
-    }
-
     fn ids(p: &[Evict]) -> Vec<&str> {
         p.iter().map(|e| e.id.as_str()).collect()
     }
 
-    fn mixed() -> Vec<DiskItem> {
-        vec![
-            image("image:a1", "q.io/a", 10),
-            cache("cache:private-old", JobTrust::Private, GB, 4 * DAY),
-            item("slot:fresh", ItemKind::Slot, DAY),
-            item("artifacts/j2.1", ItemKind::Artifact, 4 * DAY),
-            item("jobs/run.1", ItemKind::JobFolder, 10),
-            cache("cache:public-new", JobTrust::Public, GB, 10),
-            image("image:a2", "q.io/a", 20),
-            item("slot:stale", ItemKind::Slot, 4 * DAY),
-            cache("cache:keys-huge", JobTrust::PrivateKeys, 11 * GB, 1),
-            item("artifacts/j1.1", ItemKind::Artifact, 4 * DAY),
-            item("jobs/done.1", ItemKind::JobFolder, 4 * DAY),
-            item("build:old", ItemKind::BuildDir, 2 * DAY),
-            item("build:older", ItemKind::BuildDir, 3 * DAY),
-            item("build:young", ItemKind::BuildDir, 3600),
-            cache("cache:public-old", JobTrust::Public, GB, 5 * DAY),
-            image("image:a3", "q.io/a", 30),
-            item("unknown:jobs/stray", ItemKind::Unknown, 9 * DAY),
-        ]
+    /// The policy of a dedicated 500 GB disk: S 10 GB, F_low 40, F_high 60, total 250, reserve 25; image share 15 %.
+    fn pol() -> DiskPolicy {
+        forseti::disk::policy::resolve(
+            500 * GB,
+            forseti::Profile::Dedicated,
+            &Default::default(),
+            Default::default(),
+        )
+        .0
     }
 
-    fn pins() -> Pins {
-        Pins {
-            active: ["jobs/run.1".to_string()].into(),
-            pinned: ["artifacts/j1.1".to_string()].into(),
-            ..Pins::default()
+    fn pass_at(avail: u64, idle: bool) -> Pass {
+        Pass {
+            df: fplan::Df {
+                total: 500 * GB,
+                avail,
+            },
+            trash_pending: 0,
+            idle,
+            now: NOW,
         }
     }
 
-    // [D] pure
+    fn plan_pins(active: &[&str], queued: &[&str], user: &[&str]) -> PlanPins {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        PlanPins {
+            active: set(active),
+            queued: set(queued),
+            user: set(user),
+        }
+    }
+
+    fn plan_ids(p: &[fplan::Evict]) -> Vec<&str> {
+        p.iter().map(|e| e.id.as_str()).collect()
+    }
+
+    /// Each item of ITEMS with its cost (seconds to make again) in a register of their folders.
+    fn costed(items: &[(DiskItem, f64)]) -> (tempfile::TempDir, Register) {
+        let plain: Vec<DiskItem> = items.iter().map(|(i, _)| i.clone()).collect();
+        let (t, mut reg) = folder(&plain);
+        for (i, c) in items {
+            reg.transition(&i.id, Change::Cost(*c), NOW).unwrap();
+        }
+        (t, reg)
+    }
+
+    fn sized(i: DiskItem, bytes: u64) -> DiskItem {
+        DiskItem { bytes, ..i }
+    }
+
+    // [D] tmpfs root (runner disk spec §5.3 step 1): below the stop floor everything not active or user-pinned goes,
+    // lowest value (cost per gigabyte) first, a queued job's pin after every unpinned item; above the floors with no
+    // idle machine, nothing
     #[test]
     fn below_the_floor_it_evicts_in_the_designs_order() {
-        let r = DiskRules::standard();
-        let p = plan(low(), 0, &mixed(), &pins(), &r, NOW);
+        let (_t, reg) = costed(&[
+            (
+                sized(item("jobs/a.1", ItemKind::JobFolder, 4 * DAY), GB),
+                10.0,
+            ),
+            (
+                sized(item("artifact:c", ItemKind::Artifact, 4 * DAY), 2 * GB),
+                20.0,
+            ),
+            (sized(item("cache:b", ItemKind::Cache, 4 * DAY), GB), 100.0),
+            (sized(item("slot:d", ItemKind::Slot, 4 * DAY), GB), 1.0),
+            (
+                sized(item("jobs/run.1", ItemKind::JobFolder, 4 * DAY), GB),
+                1.0,
+            ),
+        ]);
+        let pins = plan_pins(&["jobs/run.1"], &["slot:d"], &[]);
+        let p = plan_pass(&reg, &pol(), &pass_at(0, false), &pins);
         assert_eq!(
-            ids(&p),
-            [
-                "jobs/done.1",
-                "artifacts/j2.1",
-                "build:older",
-                "build:old",
-                "slot:stale",
-                "cache:keys-huge",
-                "cache:public-old",
-                "cache:private-old",
-                "image:a3",
-            ]
+            plan_ids(&p),
+            ["artifact:c", "jobs/a.1", "cache:b", "slot:d"],
+            "{p:?}"
         );
-        assert!(p.iter().all(|e| e.why == Why::Floor));
-        // above the floor, only a cache over its budget
-        let above = plan(high(), 0, &mixed(), &pins(), &r, NOW);
-        assert_eq!(ids(&above), ["cache:keys-huge"]);
-        assert_eq!(above[0].why, Why::CacheBudget);
+        assert!(
+            p.iter()
+                .all(|e| e.step == 1 && e.why == fplan::Why::Step(1))
+        );
+        // above every floor, with jobs starting: nothing
+        assert!(plan_pass(&reg, &pol(), &pass_at(400 * GB, false), &pins).is_empty());
     }
 
     /// A runner folder with one folder per id, all registered.
@@ -836,76 +925,299 @@ mod tests {
         assert!(again.is_empty());
     }
 
-    // [D] pure
+    // [D] in-memory register (spec §5.3 step 3): the image class over its share below F_low: what the newest two of
+    // each name do not hold goes first, and it is enough here; with the disk free, nothing
     #[test]
     fn images_keep_the_newest_two_per_name() {
-        let r = DiskRules::standard();
-        let items = [
-            image("image:a1", "q.io/a", 10),
-            image("image:a2", "q.io/a", 20),
-            image("image:a3", "q.io/a", 30),
-            image("image:a4", "q.io/a", 40),
-            image("image:b1", "q.io/b", 50),
-            image("image:b2", "q.io/b", 60),
-            image("image:c1", "q.io/c", 70),
-            DiskItem {
-                name: None,
-                ..item("image:loose", ItemKind::Image, 80)
-            },
-        ];
-        let mut pinned = Pins::default();
-        assert_eq!(
-            ids(&plan(low(), 0, &items, &pinned, &r, NOW)),
-            ["image:a4", "image:a3"],
-            "the oldest of a name beyond its newest two, oldest first"
+        let img = |id: &str, name: Option<&str>, created_ago: u64| DiskItem {
+            name: name.map(String::from),
+            bytes: 11 * GB,
+            last_used: NOW - 4 * DAY,
+            created: NOW - created_ago,
+            ..item(id, ItemKind::Image, 4 * DAY)
+        };
+        let t = tempfile::tempdir().unwrap();
+        let mut reg = Register::open(t.path()).unwrap();
+        for i in [
+            img("image:a1", Some("q.io/a"), 10),
+            img("image:a2", Some("q.io/a"), 20),
+            img("image:a3", Some("q.io/a"), 30),
+            img("image:a4", Some("q.io/a"), 40),
+            img("image:b1", Some("q.io/b"), 50),
+            img("image:b2", Some("q.io/b"), 60),
+            img("image:c1", Some("q.io/c"), 70),
+            img("image:loose", None, 80),
+        ] {
+            reg.add(i, Path::new("")).unwrap();
+        }
+        let p = pol();
+        // 1 GB under F_low: 21 GB to F_high; the two images no name's newest two hold give 22
+        let none = PlanPins::default();
+        let plan = plan_pass(&reg, &p, &pass_at(p.clean_below - GB, false), &none);
+        assert_eq!(plan_ids(&plan), ["image:a3", "image:a4"], "{plan:?}");
+        assert!(
+            plan.iter()
+                .all(|e| e.step == 3 && e.why == fplan::Why::Budget(ItemKind::Image))
         );
-        pinned.pinned.insert("image:a4".into());
-        assert_eq!(ids(&plan(low(), 0, &items, &pinned, &r, NOW)), ["image:a3"]);
-        pinned.active.insert("image:a3".into());
-        assert!(plan(low(), 0, &items, &pinned, &r, NOW).is_empty());
-        assert!(plan(high(), 0, &items, &Pins::default(), &r, NOW).is_empty());
+        // a queued job's pin keeps one of them; the free machine takes none
+        let queued = plan_pins(&[], &["image:a4"], &[]);
+        let plan = plan_pass(&reg, &p, &pass_at(p.clean_below - GB, false), &queued);
+        assert!(!plan_ids(&plan).contains(&"image:a4"), "{plan:?}");
+        assert!(plan_pass(&reg, &p, &pass_at(400 * GB, true), &none).is_empty());
     }
 
-    // [D] tmpfs root
+    // [D] tmpfs root (spec §5.3, Task 9): a cache's tool keeps it at its share (`size-env`); only one past twice that
+    // goes whole, between jobs and above the floors; a user's pin keeps it
     #[test]
     fn a_cache_over_its_budget_is_trimmed_above_the_floor() {
-        let r = DiskRules::standard();
         let items = [
-            cache("cache:over", JobTrust::Public, 11 * GB, 10),
-            cache("cache:under", JobTrust::Public, 9 * GB, 9 * DAY),
+            cache("cache:over2", JobTrust::Public, 21 * GB, 4 * DAY),
+            cache("cache:over", JobTrust::Public, 15 * GB, 4 * DAY),
             DiskItem {
                 budget_bytes: None,
-                ..cache("cache:unbudgeted", JobTrust::Public, 90 * GB, 10)
+                ..cache("cache:unbudgeted", JobTrust::Public, 90 * GB, 4 * DAY)
             },
-            cache("cache:over-pinned", JobTrust::Public, 11 * GB, 10),
+            cache("cache:over2-pinned", JobTrust::Public, 21 * GB, 4 * DAY),
         ];
-        let pins = Pins {
-            pinned: ["cache:over-pinned".to_string()].into(),
-            ..Pins::default()
-        };
-        let p = plan(high(), 0, &items, &pins, &r, NOW);
-        assert_eq!(
-            p,
-            [Evict {
-                id: "cache:over".into(),
-                why: Why::CacheBudget
-            }]
-        );
         let (t, mut reg) = folder(&items);
-        // a budget trim goes above the floor too (df is read only to record what it freed)
-        let done = apply(
+        let p = pol();
+        let pins = plan_pins(&[], &[], &["cache:over2-pinned"]);
+        let plan = plan_pass(&reg, &p, &pass_at(400 * GB, true), &pins);
+        assert_eq!(plan_ids(&plan), ["cache:over2"], "{plan:?}");
+        assert_eq!(
+            (plan[0].step, &plan[0].why),
+            (4, &fplan::Why::Budget(ItemKind::Cache))
+        );
+        // jobs start: steps 4 to 6 wait
+        assert!(plan_pass(&reg, &p, &pass_at(400 * GB, false), &pins).is_empty());
+        let done = carry_out(
             &mut reg,
-            &p,
+            &plan,
             &|_| false,
             &mut || Ok(high()),
             &mut calm,
-            &r,
+            &p,
             &mut |_| {},
         );
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].refused, None);
-        assert!(!t.path().join("jobs/cache_over").exists());
-        assert!(t.path().join("jobs/cache_under/x").exists());
+        assert!(!t.path().join("jobs/cache_over2").exists());
+        assert!(t.path().join("jobs/cache_over/x").exists());
+        assert!(reg.get("cache:over2").is_none());
+    }
+
+    fn evict(id: &str, step: u8) -> fplan::Evict {
+        fplan::Evict {
+            id: id.into(),
+            step,
+            why: fplan::Why::Step(step),
+            score: None,
+            rule: "disk.clean-below".into(),
+        }
+    }
+
+    fn trashed(reg: &Register, id: &str) -> Option<String> {
+        match reg.state(id) {
+            Some(forseti::disk::state::ItemState::Trashed { trash, .. }) => Some(trash),
+            _ => None,
+        }
+    }
+
+    // [D] tmpfs root (spec §6.1): a removal records its intent first, then renames the folder into the trash, then
+    // empties the trash; only then is the item gone
+    #[test]
+    fn a_removal_is_a_rename_then_an_empty() {
+        let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
+        let (t, mut reg) = folder(&items);
+        let e = evict("jobs/a.1", 3);
+        let tr = trash(&mut reg, "jobs/a.1", &e).unwrap();
+        assert_eq!(trashed(&reg, "jobs/a.1").as_deref(), Some(tr.as_str()));
+        assert!(tr.starts_with("trash/"), "{tr}");
+        assert!(!t.path().join("jobs/jobs_a.1").exists(), "renamed away");
+        assert!(t.path().join(&tr).join("0/x").exists(), "into the trash");
+        // the record is on disk: another process reads it
+        assert!(trashed(&Register::open(t.path()).unwrap(), "jobs/a.1").is_some());
+        empty(&mut reg, "jobs/a.1").unwrap();
+        assert!(!t.path().join(&tr).exists(), "the trash is emptied");
+        assert!(reg.get("jobs/a.1").is_none(), "and the item is gone");
+    }
+
+    // [D] tmpfs root (spec §6.4): a crash after the record and before the rename: the restart renames again and empties;
+    // a planned item no file of which moved is kept again; one being made goes into the trash
+    #[test]
+    fn a_crash_between_record_and_rename_renames_again() {
+        use forseti::disk::state::{Event, ItemState, KeptWhy};
+        let items = [
+            item("jobs/a.1", ItemKind::JobFolder, 4 * DAY),
+            item("jobs/b.1", ItemKind::JobFolder, 4 * DAY),
+        ];
+        let (t, mut reg) = folder(&items);
+        let e = evict("jobs/a.1", 3);
+        reg.transition("jobs/a.1", Change::State(Event::Plan(e.clone())), NOW)
+            .unwrap();
+        let name = reg.next_trash().unwrap();
+        reg.transition("jobs/a.1", Change::State(Event::Renamed(name.clone())), NOW)
+            .unwrap();
+        reg.transition(
+            "jobs/b.1",
+            Change::State(Event::Plan(evict("jobs/b.1", 3))),
+            NOW,
+        )
+        .unwrap();
+        fs::create_dir_all(t.path().join("jobs/half")).unwrap();
+        reg.transition(
+            "jobs/half",
+            Change::Add {
+                item: item("jobs/half", ItemKind::JobFolder, 0),
+                rel: PathBuf::from("jobs/half"),
+                making: true,
+            },
+            NOW,
+        )
+        .unwrap();
+        // the crash: nothing was renamed
+        assert!(t.path().join("jobs/jobs_a.1/x").exists());
+        let mut again = Register::open(t.path()).unwrap();
+        assert_eq!(restart(&mut again), 3);
+        assert!(!t.path().join("jobs/jobs_a.1").exists());
+        assert!(!t.path().join(&name).exists());
+        assert!(again.get("jobs/a.1").is_none());
+        assert_eq!(
+            again.state("jobs/b.1"),
+            Some(ItemState::Kept {
+                why: KeptWhy::InBudget
+            })
+        );
+        assert!(t.path().join("jobs/jobs_b.1/x").exists());
+        assert!(!t.path().join("jobs/half").exists());
+        assert!(again.get("jobs/half").is_none());
+        // a second restart finds nothing to do
+        assert_eq!(restart(&mut again), 0);
+    }
+
+    // [D] tmpfs root (spec §6.1): an image goes by podman's `image rm`, never through the trash
+    #[test]
+    fn an_image_goes_by_podman_and_never_through_trash() {
+        let t = tempfile::tempdir().unwrap();
+        let mut reg = Register::open(t.path()).unwrap();
+        let hex = "ab".repeat(32);
+        reg.add(
+            image_item(&hex, "q.io/a@sha256:00", "p", NOW - 4 * DAY),
+            Path::new(""),
+        )
+        .unwrap();
+        let id = format!("image:{hex}");
+        let asked = std::cell::RefCell::new(Vec::new());
+        remove_one(&mut reg, &id, &evict(&id, 3), &|i| {
+            asked.borrow_mut().push(i.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*asked.borrow(), std::slice::from_ref(&hex));
+        assert!(reg.get(&id).is_none());
+        assert!(!t.path().join("trash").exists(), "no trash for an image");
+        // podman refuses: the image is kept, with the reason
+        reg.add(
+            image_item(&hex, "q.io/a@sha256:00", "p", NOW - 4 * DAY),
+            Path::new(""),
+        )
+        .unwrap();
+        let r = remove_one(&mut reg, &id, &evict(&id, 3), &|_| {
+            Err(io::Error::other("image is in use by a container"))
+        });
+        assert!(r.is_err());
+        assert!(matches!(
+            reg.state(&id),
+            Some(forseti::disk::state::ItemState::Kept {
+                why: forseti::disk::state::KeptWhy::Refused(_)
+            })
+        ));
+    }
+
+    // [D] tmpfs root, real flocks (spec §6.1): a slot's checkout, git dir and build dir go into one trash folder, its
+    // build dir's item with it
+    #[test]
+    fn a_slot_and_its_git_and_build_dirs_go_together() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let mut reg = Register::open(root).unwrap();
+        for d in ["slots", "slots-git", "slots-target"] {
+            fs::create_dir_all(root.join(d).join("s1").join("x")).unwrap();
+        }
+        reg.add(
+            item("slot:s1", ItemKind::Slot, 4 * DAY),
+            Path::new("slots/s1"),
+        )
+        .unwrap();
+        reg.add(
+            item("build:s1", ItemKind::BuildDir, 4 * DAY),
+            Path::new("slots-target/s1"),
+        )
+        .unwrap();
+        // a job reads the slot: nothing moves
+        let reader = Locks::of(&slot_paths(root, "s1").unwrap()).read().unwrap();
+        assert!(trash(&mut reg, "slot:s1", &evict("slot:s1", 3)).is_err());
+        assert!(root.join("slots/s1/x").exists());
+        drop(reader);
+        let tr = trash(&mut reg, "slot:s1", &evict("slot:s1", 3)).unwrap();
+        for d in ["slots", "slots-git", "slots-target"] {
+            assert!(!root.join(d).join("s1").exists(), "{d}");
+        }
+        let moved: Vec<bool> = (0..3)
+            .map(|i| root.join(&tr).join(i.to_string()).join("x").exists())
+            .collect();
+        assert_eq!(moved, [true, true, true]);
+        empty(&mut reg, "slot:s1").unwrap();
+        assert!(reg.get("slot:s1").is_none());
+        assert!(reg.get("build:s1").is_none());
+        assert!(!root.join(&tr).exists());
+    }
+
+    // [D] tmpfs root, real flocks (spec §6.1): a pool folder may go now, under its partition's lock: a borrow that holds
+    // the lock, or a job that holds the folder, keeps it
+    #[test]
+    fn a_pool_folder_goes_under_its_partition_lock() {
+        use crate::sync::outputs::{Pool, PoolSlot};
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let mut pool = Pool::open(root, 2, 80 * GB).unwrap();
+        let k = PoolSlot {
+            project: "p".into(),
+            trust: JobTrust::Private,
+            role: forseti::Role::Author,
+            toolchain: "tc".into(),
+            output: "target".into(),
+            lock: None,
+        };
+        let decl = forseti::OutputDecl {
+            name: "target".into(),
+            path: "target".into(),
+            point: forseti::Point::Env("OUT".into()),
+            mtime: false,
+            reuse: forseti::Reuse::Always,
+            trim: Default::default(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let lease = pool.borrow(&k, &decl, src.path(), "w", &[]).unwrap();
+        let id = lease.id.clone();
+        let dir = lease.path.parent().unwrap().to_path_buf();
+        // held by a job: kept
+        let mut reg = Register::open(root).unwrap();
+        assert!(trash(&mut reg, &id, &evict(&id, 3)).is_err());
+        assert!(dir.exists());
+        pool.release(lease, "w", &[]).unwrap();
+        // a borrow holds the partition: kept
+        let gate = eitri::open_lock(&dir.parent().unwrap().join("lock"), 0o600).unwrap();
+        rustix::fs::flock(&gate, rustix::fs::FlockOperation::LockExclusive).unwrap();
+        let mut reg = Register::open(root).unwrap();
+        assert!(trash(&mut reg, &id, &evict(&id, 3)).is_err());
+        assert!(dir.exists());
+        drop(gate);
+        let tr = trash(&mut reg, &id, &evict(&id, 3)).unwrap();
+        assert!(!dir.exists());
+        empty(&mut reg, &id).unwrap();
+        assert!(!root.join(&tr).exists());
+        assert!(reg.get(&id).is_none());
     }
 
     // [D] pure (RF2; placement spec §7.2): the quota takes young items, never a pinned or an active one

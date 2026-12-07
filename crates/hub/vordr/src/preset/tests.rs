@@ -110,6 +110,45 @@ fn every_builtin_preset_lints_clean() {
     }
 }
 
+// [D] pure (runner disk spec §5.3): a cache names its tool's size variable; the compiler caches of the built-in presets
+// name theirs, it reaches the key's canon, and a size-env that is no string is refused with its line
+#[test]
+fn a_preset_size_env_parses() {
+    let p = parse(
+        "[caches.objects]\nkind = \"compiler\"\nsize-env = \"SCCACHE_CACHE_SIZE\"\n",
+        "p.toml",
+        "p",
+    )
+    .unwrap();
+    assert_eq!(p.caches[0].size_env.as_deref(), Some("SCCACHE_CACHE_SIZE"));
+    let size_env = |preset: &str, cache: &str| {
+        builtin(preset)
+            .unwrap()
+            .caches
+            .iter()
+            .find(|c| c.name == cache)
+            .and_then(|c| c.size_env.clone())
+    };
+    assert_eq!(
+        size_env("cargo", "sccache").as_deref(),
+        Some("SCCACHE_CACHE_SIZE")
+    );
+    assert_eq!(
+        size_env("cmake", "ccache").as_deref(),
+        Some("CCACHE_MAXSIZE")
+    );
+    assert_eq!(size_env("cargo", "cargo-home"), None);
+    let Some(Canon::List(caches)) = canon(&p).get("caches").cloned() else {
+        panic!("no caches in the canon");
+    };
+    assert_eq!(
+        caches[0].get("size-env"),
+        Some(&Canon::Str("SCCACHE_CACHE_SIZE".into()))
+    );
+    let e = parse("[caches.o]\nsize-env = 3\n", "p.toml", "p").unwrap_err();
+    assert_eq!(e[0].line, 2, "{e:?}");
+}
+
 #[test]
 fn a_preset_with_an_unknown_key_or_reader_is_refused_with_its_line() {
     let e = parse("tools = []\nbogus = 1\n", "p.toml", "p").unwrap_err();

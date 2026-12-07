@@ -97,8 +97,8 @@ impl Default for DiskRules {
     }
 }
 
-/// What an item on a machine's disk is. The kinds the lines need so far are here (B1's streams, urdr's backups and
-/// recordings among them); the disk plan adds `version`, `telemetry`, `mirror` and `model` when the callers move.
+/// What an item on a machine's disk is. The kinds of every line are here (B1's streams, urdr's backups and recordings
+/// among them; the runner's bundle versions, telemetry day files and git mirrors, and the hub's model files).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ItemKind {
@@ -117,13 +117,22 @@ pub enum ItemKind {
     RecordsBackup,
     StoreBackup,
     Recording,
+    /// An installed version of a bundle (a runner's `bin/<name>`, the hub's install): [`plan::versions_to_drop`]
+    /// decides, never the value.
+    Version,
+    /// A day file of resource telemetry.
+    Telemetry,
+    /// A git mirror a slot fetches from (`<root>/git/<id>`).
+    Mirror,
+    /// The files of one revision of a model.
+    Model,
     /// A folder where items live that nothing registered: reported and kept.
     Unknown,
 }
 
 impl ItemKind {
     /// Every kind, in the order a report lists them.
-    pub const ALL: [ItemKind; 13] = [
+    pub const ALL: [ItemKind; 17] = [
         ItemKind::JobFolder,
         ItemKind::Output,
         ItemKind::Artifact,
@@ -136,6 +145,10 @@ impl ItemKind {
         ItemKind::RecordsBackup,
         ItemKind::StoreBackup,
         ItemKind::Recording,
+        ItemKind::Version,
+        ItemKind::Telemetry,
+        ItemKind::Mirror,
+        ItemKind::Model,
         ItemKind::Unknown,
     ];
 
@@ -154,6 +167,10 @@ impl ItemKind {
             ItemKind::RecordsBackup => "records-backup",
             ItemKind::StoreBackup => "store-backup",
             ItemKind::Recording => "recording",
+            ItemKind::Version => "version",
+            ItemKind::Telemetry => "telemetry",
+            ItemKind::Mirror => "mirror",
+            ItemKind::Model => "model",
             ItemKind::Unknown => "unknown",
         }
     }
@@ -177,8 +194,9 @@ pub enum KindRule {
 pub const fn rule_of(k: ItemKind) -> KindRule {
     match k {
         ItemKind::BuildDir | ItemKind::Output => KindRule::BuildAge,
-        ItemKind::StreamLog => KindRule::Pinned,
+        ItemKind::StreamLog | ItemKind::Version => KindRule::Pinned,
         ItemKind::Recording => KindRule::RecordingAge,
+        ItemKind::Telemetry | ItemKind::Mirror | ItemKind::Model => KindRule::OtherAge,
         ItemKind::JobFolder
         | ItemKind::Artifact
         | ItemKind::Slot

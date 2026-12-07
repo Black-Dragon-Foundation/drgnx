@@ -29,6 +29,7 @@ pub const SCAN_RULES: &[&str] = &[
     "no-ui-observer",
     "no-dependency-list-api",
     "prim-outside-owner",
+    "no-tree-walk",
     // the state rules (`state.rs`, data-flow design §5): enforced on a crate marked `state`
     "no-global-state",
     "no-poll",
