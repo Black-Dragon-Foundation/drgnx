@@ -6331,6 +6331,7 @@ dependencies = [
  "dromi",
  "einherjar",
  "eitri",
+ "erindi",
  "eykt",
  "fastwebsockets",
  "flate2",

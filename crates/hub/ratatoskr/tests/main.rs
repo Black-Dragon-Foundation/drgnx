@@ -6,6 +6,7 @@
 mod agents_hook;
 mod agents_setup;
 mod debug_lsp_command;
+mod editor_link;
 mod embed_serve;
 mod gated;
 mod gated_exit;
