@@ -1783,7 +1783,7 @@ fn the_same_job_run_here_and_on_a_runner_ends_the_same() {
             assert!(a.is_some(), "the runner's pass of {u}");
             assert_eq!(a.map(|p| p.0), b.map(|p| p.0), "the same job's pass of {u}");
         }
-        let key = |s: &St| forseti::history_key(&s.store.get("x1").unwrap().spec);
+        let key = |s: &Core| forseti::history_key(&s.store.get("x1").unwrap().spec);
         assert_eq!(sr.history_of(&key(&sr)).len(), 1);
         assert_eq!(sl.history_of(&key(&sl)).len(), 1);
         assert_eq!(

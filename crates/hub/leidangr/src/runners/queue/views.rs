@@ -190,7 +190,7 @@ impl Queue {
     }
 
     /// Job ID's waits, as `jobs why` words them: read off its phase history in the store.
-    fn wait_history(st: &St, id: &str, now: u64) -> Vec<String> {
+    fn wait_history(st: &Core, id: &str, now: u64) -> Vec<String> {
         let steps: Vec<(u64, Option<String>)> = st
             .store
             .events(id)
@@ -202,7 +202,7 @@ impl Queue {
 
     /// What the queue knows now, as the resource graph's facts ([`super::graph`]): who runs where and reserves what,
     /// who waits on whom, the images the jobs use and the disk items each machine holds.
-    fn graph_facts(st: &St) -> super::graph::Facts {
+    fn graph_facts(st: &Core) -> super::graph::Facts {
         use super::graph::{Facts, Kind, Running, WaitOn, Waiting};
         let mut by_machine: BTreeMap<String, Vec<(String, u64, Option<u64>)>> = BTreeMap::new();
         for r in st.local_running_now() {
@@ -360,7 +360,7 @@ impl Queue {
 
     /// The switches as they stand, to this machine's own runner (a `rules` frame: its admission follows them as the
     /// in-place path's does).
-    pub(super) fn send_rules(&self, st: &St) {
+    pub(super) fn send_rules(&self, st: &Core) {
         let (battery_ok, heavy_until, max_job_mib) = self.local.switches();
         if let Some(r) = st.runners.get(LOCAL) {
             r.session.send(Frame::Rules {
@@ -415,7 +415,7 @@ impl Queue {
     /// The lines of `jobs why` for job ID's sizing (design §10): its key's estimate and where it came from, the need,
     /// the probe slot, the warm mode and its record, and the `oom` attempts (with the end when the machine could not
     /// give more). A job the store does not hold has none.
-    pub(super) fn sizing_lines(st: &St, id: &str) -> Vec<String> {
+    pub(super) fn sizing_lines(st: &Core, id: &str) -> Vec<String> {
         use forseti::why;
         let Some(q) = st.store.get(id) else {
             return vec![];

@@ -5,7 +5,7 @@ impl Queue {
     /// refusal), judged once every answer is in or its wait has run out. A pass proves its bundle (the store's
     /// [`Health::Healthy`]), clears its strikes and returns it to rotation; a failure of a proven runner is a strike,
     /// which may bench it, and of an unproven one its [`Health::Failed`] (no strike: it was in no rotation).
-    pub(super) fn health(&self, st: &mut St, name: &str, now: u64) {
+    pub(super) fn health(&self, st: &mut Core, name: &str, now: u64) {
         Self::drain_for_upgrade(st, name, now);
         let Some(r) = st.runners.get_mut(name) else {
             return;
@@ -161,7 +161,7 @@ impl Queue {
     /// Runner NAME's upgrade drain at NOW ([`Queue::upgrade_drain`]): the upgrade told once its attempts (a canary's
     /// aside) have ended, or, past [`forseti::drain::DRAIN_ABANDON_S`] from the drain's first tick, which still run (the
     /// drain then ends). An upgrade that stopped waiting ends the drain.
-    fn drain_for_upgrade(st: &mut St, name: &str, now: u64) {
+    fn drain_for_upgrade(st: &mut Core, name: &str, now: u64) {
         let open: Vec<String> = st
             .attempts
             .attempts()
@@ -195,13 +195,13 @@ impl Queue {
     }
 
     /// Canary JOB's EVENT in the store, its effects carried (its end is told to no job layer: a canary is no job of it).
-    fn canary_event(&self, st: &mut St, job: &str, ev: jb::Event, now: u64) {
+    fn canary_event(&self, st: &mut Core, job: &str, ev: jb::Event, now: u64) {
         let fx = st.apply(job, ev, now);
         self.carry(st, fx, Some(job), now, &mut vec![]);
     }
 
     /// The canary of a check on RUNNER ended: VERDICT, or none when it never ran (refused: offered again).
-    fn canary_ended(st: &mut St, job: &str, verdict: Option<forseti::Verdict>) {
+    fn canary_ended(st: &mut Core, job: &str, verdict: Option<forseti::Verdict>) {
         for r in st.runners.values_mut() {
             if let Some(c) = r.check.as_mut()
                 && c.canary.as_deref() == Some(job)
@@ -216,7 +216,7 @@ impl Queue {
     }
 
     /// The strike a verdict of RUNNER's is, if any: counted, and the runner benched at its second.
-    fn strike_of(st: &mut St, runner: &str, v: &forseti::Verdict, now: u64) {
+    fn strike_of(st: &mut Core, runner: &str, v: &forseti::Verdict, now: u64) {
         let Some(r) = st.runners.get_mut(runner) else {
             return;
         };
@@ -232,7 +232,16 @@ impl Queue {
 
     /// A runner's link event at NOW: frames into the attempt state machine, its effects carried out.
     pub fn on_link(&self, ev: LinkEvent, now: u64) -> Vec<Outcome> {
-        let mut st = self.lock();
+        let out = self
+            .lock()
+            .handle(self, Msg::Link(Box::new(ev)), now)
+            .outcomes;
+        self.heard.notify_waiters();
+        out
+    }
+
+    /// The link event EV of [`Msg::Link`] over ST at NOW: what it ended is the outcomes.
+    pub(super) fn link_in(&self, st: &mut Core, ev: LinkEvent, now: u64) -> Vec<Outcome> {
         let mut out = vec![];
         match ev {
             LinkEvent::Logged { r, upto, .. } => st.attempts.logged(&r, upto),
@@ -244,15 +253,11 @@ impl Queue {
             }
             LinkEvent::Lost { runner, why } => {
                 tracing::info!("runners: {runner}: the link is lost ({why})");
-                self.link_lost(&mut st, &runner, now, &mut out);
+                self.link_lost(st, &runner, now, &mut out);
             }
-            LinkEvent::Bye { runner } => self.link_lost(&mut st, &runner, now, &mut out),
-            LinkEvent::Frame { runner, frame } => {
-                self.frame(&mut st, &runner, frame, now, &mut out)
-            }
+            LinkEvent::Bye { runner } => self.link_lost(st, &runner, now, &mut out),
+            LinkEvent::Frame { runner, frame } => self.frame(st, &runner, frame, now, &mut out),
         }
-        drop(st);
-        self.heard.notify_waiters();
         out
     }
 
@@ -300,13 +305,13 @@ impl Queue {
 
     /// Runner NAME's probe count can change now (an attempt finished there, or its link is new): the jobs it refused
     /// for full probe slots are offered to it again.
-    fn probe_may_end(st: &mut St, name: &str) {
+    fn probe_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.probe_held.clear();
         }
     }
 
-    fn link_lost(&self, st: &mut St, runner: &str, now: u64, out: &mut Vec<Outcome>) {
+    fn link_lost(&self, st: &mut Core, runner: &str, now: u64, out: &mut Vec<Outcome>) {
         st.telemetry.lost(runner);
         Self::probe_may_end(st, runner);
         // a health check the loss cut short is no verdict on the runner: its canary's attempt is no job that ran
@@ -379,7 +384,7 @@ impl Queue {
         }
     }
 
-    fn frame(&self, st: &mut St, runner: &str, f: Frame, now: u64, out: &mut Vec<Outcome>) {
+    fn frame(&self, st: &mut Core, runner: &str, f: Frame, now: u64, out: &mut Vec<Outcome>) {
         self.watch.frame(runner, &f, now);
         let ev = match f {
             Frame::HelloOk {
@@ -775,7 +780,7 @@ impl Queue {
 
     /// What RUNNER's disk must keep: active, what its open attempts use (their folders, slots and build dirs); pinned,
     /// the slots the queued jobs will check out (§4.8), and the user's pins ([`super::disk::DiskRegister::pins_for`]).
-    pub(super) fn disk_pins(st: &mut St, runner: &str) -> forseti::disk::Pins {
+    pub(super) fn disk_pins(st: &mut Core, runner: &str) -> forseti::disk::Pins {
         let mut running = BTreeSet::new();
         let mut needed = BTreeSet::new();
         for j in st.store.live() {
@@ -826,7 +831,7 @@ impl Queue {
     }
 
     /// RUNNER hears its pins.
-    fn send_pins(st: &mut St, runner: &str) {
+    fn send_pins(st: &mut Core, runner: &str) {
         let pins = Self::disk_pins(st, runner);
         if let Some(r) = st.runners.get(runner) {
             r.session.send(Frame::Pins { pins });
@@ -834,7 +839,7 @@ impl Queue {
     }
 
     /// RUNNER hears eviction order ORDER: PLAN's items, with the reasons they go for.
-    fn send_order(st: &St, runner: &str, order: u64, plan: &[forseti::disk::Evict]) {
+    fn send_order(st: &Core, runner: &str, order: u64, plan: &[forseti::disk::Evict]) {
         let mut why: Vec<String> = plan.iter().map(|e| e.why.text()).collect();
         why.sort();
         why.dedup();
@@ -954,7 +959,7 @@ impl Queue {
     /// What JOB's ATTEMPT on RUNNER returned to put back, when it declared `writes` or `outputs`.
     fn back_of(
         &self,
-        st: &St,
+        st: &Core,
         job: &str,
         attempt: u32,
         runner: Option<&str>,
@@ -1041,7 +1046,7 @@ impl Queue {
 
     /// Attempt R on RUNNER sent its result: its log's redactor gives back what it held, and the heuristic's notices
     /// (never a change to the log) go to the user, read off the queue's lock.
-    fn end_redaction(&self, st: &mut St, runner: &str, r: &JobRef) {
+    fn end_redaction(&self, st: &mut Core, runner: &str, r: &JobRef) {
         st.keyed.remove(&(r.job.clone(), r.attempt));
         let Some(late) = st.attempts.frame_ok(runner, r) else {
             return;
@@ -1091,7 +1096,7 @@ impl Queue {
     }
 
     /// Starts admitted attempt R on RUNNER ([`Queue::start_frame`]). A keyed job's log is redacted from its first byte.
-    fn start(&self, st: &St, runner: &str, r: &JobRef) {
+    fn start(&self, st: &Core, runner: &str, r: &JobRef) {
         let j = st.job(&r.job);
         if j.as_ref().is_some_and(|j| !j.place.keys.is_empty()) {
             self.new_redactor(st, r, false);
@@ -1116,7 +1121,7 @@ impl Queue {
     /// none: the job runs whole and records nothing.
     fn units_listed(
         &self,
-        st: &mut St,
+        st: &mut Core,
         runner: &str,
         r: &JobRef,
         text: &str,
@@ -1140,7 +1145,7 @@ impl Queue {
     /// job store holds at the units' keys. A listing that failed (ERR), or that cannot be keyed, answers none: the job
     /// runs whole and leaves no evidence. What the listing and the plan are is kept beside the job, for its end.
     pub(super) fn plan_units(
-        st: &mut St,
+        st: &mut Core,
         job: &str,
         text: &str,
         err: Option<&str>,
@@ -1188,7 +1193,7 @@ impl Queue {
     /// crash, an eviction or an infra stop left rows half written), for a machine that is not the user's (a shared
     /// runner's word is no pass: MACHINE is where it ran, none for here), and for a job that kept no plan.
     pub(super) fn evidence_of(
-        st: &St,
+        st: &Core,
         job: &str,
         result: &Value,
         machine: Option<&str>,
@@ -1249,7 +1254,7 @@ impl Queue {
 
     /// The `start` of attempt R on RUNNER: the job's image (a health check's canary's: the runner's own), the hosts its
     /// network grant reaches (its proxy there allows those), and the row parser of its suite.
-    pub(super) fn start_frame(st: &St, runner: &str, r: &JobRef) -> Frame {
+    pub(super) fn start_frame(st: &Core, runner: &str, r: &JobRef) -> Frame {
         let j = st.job(&r.job);
         let image = if is_canary(&r.job) {
             st.runners.get(runner).and_then(|rr| rr.r.image.clone())
@@ -1287,7 +1292,7 @@ impl Queue {
 
     /// Tells RUNNER what attempt R's inputs F are, with the part of the overlay its trust may get; it answers with
     /// what it lacks (`sync-need`).
-    fn sync_have(st: &mut St, runner: &str, r: &JobRef, f: &Frozen) {
+    fn sync_have(st: &mut Core, runner: &str, r: &JobRef, f: &Frozen) {
         let Some(rr) = st.runners.get(runner) else {
             return;
         };
@@ -1308,7 +1313,7 @@ impl Queue {
     }
 
     /// Attempt R's sync can't go on: RUNNER cancels the attempt (its reservation goes there), and why is logged.
-    fn give_up(st: &mut St, runner: &str, r: &JobRef, why: &str) {
+    fn give_up(st: &mut Core, runner: &str, r: &JobRef, why: &str) {
         tracing::warn!("runners: {}: the sync to {runner} stops: {why}", r.job);
         st.syncs.remove(&(r.job.clone(), r.attempt));
         if let Some(rr) = st.runners.get(runner) {
@@ -1321,7 +1326,7 @@ impl Queue {
     #[allow(clippy::too_many_arguments)]
     fn sync_need(
         &self,
-        st: &mut St,
+        st: &mut Core,
         runner: &str,
         r: &JobRef,
         blobs: &[Sha256],
@@ -1479,7 +1484,7 @@ impl Queue {
     /// attempt's cap and `{jobs}`, what the estimate wants now (the attempt's censored row is in the history already),
     /// and the job's own ceiling. None for any other verdict, and for a job the store no longer holds.
     fn oom_run(
-        st: &St,
+        st: &Core,
         id: &str,
         verdict: &forseti::Verdict,
         result: &Value,
@@ -1505,7 +1510,7 @@ impl Queue {
 
     /// Job ID's attempt on a runner ended as RAN says (its rows merged into the result): the store's end (a job the user
     /// stopped ends cancelled, whatever its runner said), and the job layer is told with that result, the runner named.
-    fn ended_there(&self, st: &mut St, id: &str, ran: Ran, now: u64, out: &mut Vec<Outcome>) {
+    fn ended_there(&self, st: &mut Core, id: &str, ran: Ran, now: u64, out: &mut Vec<Outcome>) {
         st.keep_counts(id, &ran.result);
         let fx = st.apply_ended(id, ran.verdict, &ran.evidence, ran.oom, now);
         // a job that ended before (its stop wait ran out) was told then
@@ -1552,7 +1557,7 @@ impl Queue {
     /// What the attempt protocol's state of job ID's current attempt means for the job's phase, carried to the store:
     /// a runner's `started` is the job's start there, its link lost a detach (for its grace), its `hello` listing it
     /// again a reattach. Verdicts, requeues and losses come as the protocol's effects ([`Queue::apply`]).
-    fn sync_phase(&self, st: &mut St, id: &str, now: u64, out: &mut Vec<Outcome>) {
+    fn sync_phase(&self, st: &mut Core, id: &str, now: u64, out: &mut Vec<Outcome>) {
         if is_canary(id) {
             return;
         }
@@ -1579,7 +1584,7 @@ impl Queue {
     }
 
     /// [`Queue::sync_phase`] for every job on RUNNER.
-    fn sync_runner(&self, st: &mut St, runner: &str, now: u64, out: &mut Vec<Outcome>) {
+    fn sync_runner(&self, st: &mut Core, runner: &str, now: u64, out: &mut Vec<Outcome>) {
         let on: Vec<String> = st
             .store
             .live()
@@ -1596,7 +1601,7 @@ impl Queue {
     /// what the job layer hears into OUT.
     pub(super) fn apply(
         &self,
-        st: &mut St,
+        st: &mut Core,
         effects: Vec<Effect>,
         now: u64,
         out: &mut Vec<Outcome>,
@@ -1834,7 +1839,7 @@ struct Ran {
 }
 
 /// The most memory an `oom` re-run may ask (design §5.6): the job's own `mem.max`, and no more than the machine gives
-/// jobs when the hub knows that figure (MACHINE_MIB, [`St::machine_mib`]).
+/// jobs when the hub knows that figure (MACHINE_MIB, [`Core::machine_mib`]).
 pub(super) fn ceiling_mib(job_max_mib: u64, machine_mib: Option<u64>) -> u64 {
     machine_mib.map_or(job_max_mib, |m| m.min(job_max_mib))
 }

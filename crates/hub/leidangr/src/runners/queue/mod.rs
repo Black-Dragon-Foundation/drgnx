@@ -39,12 +39,14 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+mod core;
 mod frames;
 mod jobs;
 mod place;
 mod views;
 mod watch;
 
+use self::core::{Core, Msg};
 pub use watch::{LockReport, RECENT_FRAMES};
 
 /// How often the queue ticks when nothing happens.
@@ -713,460 +715,6 @@ const ENDED_KEPT_S: u64 = 7 * 24 * 3600;
 /// prune` drops.
 const PASSES_KEPT_S: u64 = forseti::passkey::PRUNE_DAYS * 24 * 3600;
 
-struct St {
-    /// Every job's one truth ([`super::job::Store`]): the queue keeps no job of its own, and reads it at every look.
-    store: jb::Store,
-    /// The ends the store gave outside a tick (a release, a stop), for the job layer at the next tick.
-    outbox: Vec<Outcome>,
-    /// The reader of `jobs.sizing` ([`Queue::read_sizing`]), asked at every sizing; none: the defaults.
-    sizing: Option<SizingRead>,
-    /// When the store last dropped its old ended jobs ([`ENDED_KEPT_S`]).
-    store_pruned: u64,
-    /// The reader of `jobs.wait-limit` ([`Queue::read_wait_limit`]), asked at every transition; none: the default.
-    wait_limit: Option<WaitLimit>,
-    /// What each job here used at this tick's reading of its slice (MiB): an observation keyed by the store's jobs
-    /// here, never what runs here (that is the store's, [`St::local_running`]).
-    measured: BTreeMap<String, u64>,
-    last_local_start: forseti::LastStart,
-    /// The jobs here whose slice couldn't be read, said once each; and how many times that was said.
-    unread: BTreeSet<String>,
-    unread_said: u32,
-    drr: Drr,
-    attempts: attempts::Core,
-    runners: BTreeMap<String, Remote>,
-    syncs: BTreeMap<(String, u32), SyncSt>,
-    /// The started attempts of keyed jobs: the keys sent to each so far.
-    keyed: BTreeMap<(String, u32), Vec<String>>,
-    /// Each job's rows so far, by attempt (`rq_rows`).
-    rows: BTreeMap<String, Rows>,
-    /// Requeued attempts whose rows the next attempt reruns: cancelled when their runner lists them again, so a row
-    /// never runs to its end twice.
-    cancel_late: BTreeSet<(String, u32)>,
-    /// The last runs of each history key on each machine (`rq_history`), and what placement learned from all of them.
-    history: BTreeMap<String, BTreeMap<String, Vec<HistRow>>>,
-    learned: Learned,
-    /// The jobs on runners, as backfill counts them.
-    on: BTreeMap<String, OnMachine>,
-    /// This tick's head reservation (`forseti::backfill`): the head of the highest waiting priority that fits no
-    /// machine now, and where and when it is to start.
-    reservation: Option<forseti::backfill::Reservation>,
-    /// The runner last told it holds the head (its `head` frame), with the head's start and memory need.
-    head_told: Option<(String, u64, u64)>,
-    /// The machine each session's next jobs go to, as the user moved the session (`machines/move`); kept in
-    /// `asession.machine` and restored with the rest ([`Kept`]).
-    prefs: BTreeMap<String, Machine>,
-    /// Every machine's disk as its runner reports it, the pins sent and the orders (editing-model design §4.8).
-    disk: super::disk::DiskRegister,
-    /// What each project allows its jobs to pull or run ([`super::allow`]).
-    allow: super::allow::Allow,
-    /// This machine's opt-in features per project (`drgnx runner feature local FEATURE on --project P`), kept in the
-    /// job store's `local_feature` table ([`Queue::set_local_feature`]).
-    local_enabled: BTreeSet<(Feature, ProjectId)>,
-    /// The artifact jobs a consumer's `enter` made but has not yet put in the queue: their `Building` row is no stale one.
-    entering: BTreeSet<String>,
-    /// Who watches which runner's resource stream and who waits for its history (Task 38).
-    telemetry: super::telemetry::Relay,
-    /// When this machine's next disk pass is due (seconds since the epoch; every ten minutes).
-    local_disk_next: u64,
-    /// This tick's drains (design §5.6): each machine a whole-machine timing run has, while it waits to start there
-    /// or runs; no other job starts on it. The highest P1–P2 priority pending, while that holds every drain back.
-    drains: BTreeMap<String, String>,
-    drain_behind: Option<Priority>,
-    /// When each machine's drain began (`forseti::drain_abandon`'s and `drain_may_evict_p5`'s start); until when a
-    /// drain that gave up stays off; this tick's whole-machine runs whose drain gave up; and the jobs a drain evicted
-    /// (once each).
-    drain_since: BTreeMap<String, u64>,
-    drain_off: BTreeMap<String, u64>,
-    drain_gave_up: BTreeSet<String>,
-    drain_evicted: BTreeSet<String>,
-    /// The checks under way and the jobs in flight by identity ([`super::checks`]); the passes are the job store's.
-    checks: super::checks::Checks,
-    /// What the announcements said last of each waiting job ([`super::waits::Said`]); its waits are the store's.
-    said: super::waits::Said,
-    /// The resource graph at the last look, its events, and when they were last pruned ([`super::graph`]).
-    graph: super::graph::Graph,
-    graph_events: Vec<super::graph::Event>,
-    graph_pruned: u64,
-    /// The disk items each machine holds as last read, and when.
-    graph_stored: Vec<(String, String)>,
-    graph_disk_at: u64,
-    /// The progress guard's stops not yet said ([`Queue::guard_stop`]).
-    stops: Vec<super::checks::Notice>,
-    /// The guard's line of each local job under it (job id to line), as of its last reading.
-    guards: BTreeMap<String, String>,
-}
-
-impl St {
-    /// The queue's state over STORE, nothing else known yet; LOGS: the jobs' folders (`<state>/hub/exec`).
-    fn new(store: jb::Store) -> St {
-        // the allow-lists and this machine's opt-in features are the store's own rows
-        let allow = super::allow::Allow::from_rows(store.allow_rows());
-        let local_enabled = store
-            .local_feature_rows()
-            .into_iter()
-            .flat_map(|(project, names)| {
-                names
-                    .into_iter()
-                    .filter_map(|n| Feature::parse(&n))
-                    .map(move |f| (f, ProjectId(project.clone())))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        St {
-            store,
-            outbox: vec![],
-            sizing: None,
-            store_pruned: 0,
-            wait_limit: None,
-            measured: Default::default(),
-            last_local_start: Default::default(),
-            unread: Default::default(),
-            unread_said: 0,
-            drr: Default::default(),
-            attempts: Default::default(),
-            runners: Default::default(),
-            syncs: Default::default(),
-            keyed: Default::default(),
-            rows: Default::default(),
-            cancel_late: Default::default(),
-            history: Default::default(),
-            learned: Default::default(),
-            on: Default::default(),
-            reservation: None,
-            head_told: None,
-            prefs: Default::default(),
-            disk: Default::default(),
-            allow,
-            local_enabled,
-            entering: Default::default(),
-            telemetry: Default::default(),
-            local_disk_next: 0,
-            drains: Default::default(),
-            drain_behind: None,
-            drain_since: Default::default(),
-            drain_off: Default::default(),
-            drain_gave_up: Default::default(),
-            drain_evicted: Default::default(),
-            checks: Default::default(),
-            said: Default::default(),
-            graph: Default::default(),
-            graph_events: vec![],
-            graph_pruned: 0,
-            graph_stored: vec![],
-            graph_disk_at: 0,
-            stops: vec![],
-            guards: Default::default(),
-        }
-    }
-
-    /// Learns from ROW, then keeps it among the rows of its key on its machine that [`forseti::estimate::keep`] keeps
-    /// (two sets: the newest warm rows, and the newest cold ones). The `at` of every row it dropped is returned: the
-    /// table drops them with the same call ([`Queue::record_run`]).
-    fn learn(&mut self, row: HistRow, settings: &forseti::SizingSettings) -> Vec<u64> {
-        let all = self.history_of(&row.key);
-        self.learned.observe_run(&row, &all);
-        let now = row.at;
-        let runs = self
-            .history
-            .entry(row.key.clone())
-            .or_default()
-            .entry(row.machine.clone())
-            .or_default();
-        runs.push(row);
-        let keep = forseti::estimate::keep(runs, now, settings);
-        let mut dropped = vec![];
-        let mut kept = keep.into_iter();
-        runs.retain(|r| {
-            let k = kept.next().unwrap_or(true);
-            if !k {
-                dropped.push(r.at);
-            }
-            k
-        });
-        dropped
-    }
-
-    /// The runs of KEY on every machine.
-    fn history_of(&self, key: &str) -> Vec<HistRow> {
-        self.history
-            .get(key)
-            .map(|m| m.values().flatten().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// This machine's room in use: the store's jobs running or stopping here, each with the room its placing kept on
-    /// it (a server takes none), lifted to its effective priority in EFF, and its use as this tick measured it. Read
-    /// at every look: a job holds its room until the transition that sees its process exit.
-    fn local_running(&self, eff: &HashMap<JobId, Priority>) -> Vec<RunningJob> {
-        self.store
-            .live()
-            .into_iter()
-            .filter(|j| j.phase.here())
-            .filter_map(|j| {
-                let room = j.room?;
-                let lifted = eff.get(&JobId(j.id.clone())).copied();
-                let mut rj = place::running(
-                    &j.id,
-                    lifted.map_or(room.priority, |p| p.max(room.priority)),
-                    room.since,
-                    room.reserve_mib,
-                    room.cores,
-                );
-                rj.expected.minutes = room.expected_s / 60.0;
-                rj.current_mib = self.measured.get(&j.id).copied().unwrap_or(0);
-                Some(rj)
-            })
-            .collect()
-    }
-
-    /// [`St::local_running`] outside a tick: each job lifted as the store's jobs lift it now.
-    fn local_running_now(&self) -> Vec<RunningJob> {
-        let all: Vec<Job> = self.store.live().iter().map(Queue::forseti_job).collect();
-        self.local_running(&forseti::effective_priorities(&all, &[], &[]))
-    }
-
-    /// Job ID, while it is live (not ended).
-    fn job(&self, id: &str) -> Option<QJob> {
-        self.store.get(id).filter(|j| j.phase.ended().is_none())
-    }
-
-    /// How many jobs are on runner NAME (offered, running, detached or stopping there).
-    fn on_runner(&self, name: &str) -> usize {
-        self.store
-            .live()
-            .iter()
-            .filter(|j| j.phase.runner() == Some(name))
-            .count()
-    }
-
-    /// The store's rule's context at NOW: `jobs.wait-limit` as the settings say now.
-    fn ctx(&self, now: u64) -> jb::Ctx {
-        jb::Ctx {
-            now,
-            wait_limit_s: self
-                .wait_limit
-                .as_ref()
-                .map_or(jb::WAIT_LIMIT_S, |read| read()),
-            stop_wait_s: jb::STOP_WAIT_S,
-        }
-    }
-
-    /// EV happens to job ID at NOW (the store's one writer): what it causes. An event the job's phase can't take (a
-    /// frame that came after its end, a requeue of a job the user stopped) changes nothing.
-    fn apply(&mut self, id: &str, ev: jb::Event, now: u64) -> Vec<(String, jb::Effect)> {
-        let ctx = self.ctx(now);
-        match self.store.apply(id, ev, &ctx) {
-            Ok(fx) => fx,
-            Err(e) => {
-                tracing::debug!("runners: job {id}: {}", e.message());
-                vec![]
-            }
-        }
-    }
-
-    /// Job ID's verdict VERDICT arrives at NOW with the units it ran that passed (EV): its end and their passes, in the
-    /// store's one transaction ([`jb::Store::apply_ended`]).
-    fn apply_ended(
-        &mut self,
-        id: &str,
-        verdict: forseti::Verdict,
-        ev: &jb::Evidence,
-        oom: Option<jb::OomRun>,
-        now: u64,
-    ) -> Vec<(String, jb::Effect)> {
-        let ctx = self.ctx(now);
-        match self.store.apply_ended(id, verdict, ev, oom, &ctx) {
-            Ok(fx) => fx,
-            Err(e) => {
-                tracing::debug!("runners: job {id}: {}", e.message());
-                vec![]
-            }
-        }
-    }
-
-    /// Job ID's test rows RESULT says, kept beside the job in the store (how many ran and how many did not pass) before
-    /// its end, for its stage's row in a check: the store reads them in the transaction that ends the job.
-    fn keep_counts(&mut self, id: &str, result: &Value) {
-        let rows = result.get("rows").and_then(Value::as_array);
-        let ran = rows.map_or(0, Vec::len);
-        let failed = rows.into_iter().flatten().filter(|r| {
-            !matches!(
-                r.get("verdict").and_then(Value::as_str),
-                Some("pass" | "skip" | "skipped")
-            )
-        });
-        let failed = failed.count();
-        let named: Vec<TestRow> = rows
-            .into_iter()
-            .flatten()
-            .filter_map(|r| {
-                let verdict = match r.get("verdict").and_then(Value::as_str)? {
-                    "pass" => TestVerdict::Pass,
-                    "skip" | "skipped" => TestVerdict::Skip,
-                    _ if r.get("class").and_then(Value::as_str) == Some("crash") => {
-                        TestVerdict::Crash
-                    }
-                    _ => TestVerdict::Fail,
-                };
-                Some(TestRow {
-                    name: r.get("name").and_then(Value::as_str)?.to_owned(),
-                    verdict,
-                })
-            })
-            .collect();
-        if ran > 0
-            && let Err(e) = self.store.put_tests(id, ran as u32, failed as u32, &named)
-        {
-            tracing::warn!(
-                "runners: job {id}: its test rows are not kept: {}",
-                e.message()
-            );
-        }
-    }
-
-    /// The store's jobs in flight that carry a stage's identity: what a job of that identity joins.
-    pub(super) fn in_flight(&self) -> Vec<super::checks::InFlight> {
-        self.store
-            .live()
-            .into_iter()
-            .filter_map(|j| {
-                let p = j.place.pack.as_ref()?;
-                Some(super::checks::InFlight {
-                    identity: p.identity.clone(),
-                    role: p.role,
-                    job: super::checks::LiveJob {
-                        id: j.id.clone(),
-                        by: j.session.clone(),
-                        at: j.submitted,
-                    },
-                })
-            })
-            .collect()
-    }
-
-    /// The machine-local paths SPEC holds exclusively: its `state`, and the folders of its `locked` caches
-    /// ([`forseti::caches::locked_state`], from `derived.caches`).
-    fn held_paths(spec: &JobSpec) -> Vec<PathBuf> {
-        let mut paths = spec.state.clone();
-        paths.extend(forseti::caches::locked_state(
-            &spec.project.0,
-            spec.role,
-            &spec.derived.caches,
-        ));
-        paths
-    }
-
-    /// The path of SPEC that a job past the queue holds, and that job: the second job naming a path waits for the first
-    /// and holds nothing (`WaitReason::State`).
-    fn state_holder(&self, id: &str, spec: &JobSpec) -> Option<(PathBuf, JobId)> {
-        let mine = Self::held_paths(spec);
-        if mine.is_empty() {
-            return None;
-        }
-        self.store
-            .live()
-            .into_iter()
-            .filter(|j| !j.phase.queued() && j.id != id)
-            .find_map(|j| {
-                let theirs = Self::held_paths(&j.spec);
-                mine.iter()
-                    .find(|p| theirs.contains(p))
-                    .map(|p| (p.clone(), JobId(j.id.clone())))
-            })
-    }
-
-    /// What SPEC's history expects on MACHINE: its runs there, else its runs elsewhere (`forseti::expected`); unknown
-    /// without any. Admission sizes the grant and the start gap from it.
-    fn expected_on(&self, spec: &JobSpec, machine: &str) -> Expected {
-        let (here, other): (Vec<HistRow>, Vec<HistRow>) = self
-            .history_of(&forseti::history_key(spec))
-            .into_iter()
-            .partition(|r| r.machine == machine);
-        forseti::expected(&here, &other, 1.0, None)
-    }
-
-    /// What MACHINE gives jobs in all, MiB, as its runner reported at its last `ready`: the room it has for a job now
-    /// and what the jobs the hub placed there hold. None: no runner of that name, or none has reported.
-    fn machine_mib(&self, machine: &str) -> Option<u64> {
-        let ready = self.runners.get(machine)?.ready.as_ref()?;
-        let held: u64 = self
-            .on
-            .values()
-            .filter(|o| o.machine == machine)
-            .map(|o| o.reserve_mib)
-            .sum();
-        Some(
-            u64::try_from(ready.budget.mem_mib)
-                .unwrap_or(0)
-                .saturating_add(held),
-        )
-    }
-
-    /// The sizing settings of MACHINE as the settings say now: the user's table, then the machine's own keys over it,
-    /// then PROJECT's table (the job's project, when it sets one) for what makes the rules safer. A table that does not
-    /// decode is said in the log and the defaults hold: sizing never stops for a typo.
-    fn settings_of(&self, machine: &str, project: Option<&Value>) -> forseti::SizingSettings {
-        let user = self.sizing.as_ref().map_or(Value::Null, |read| read());
-        match super::sizing_table::resolve(&user, project, machine) {
-            Ok((s, refused)) => {
-                if !refused.is_empty() {
-                    tracing::warn!(
-                        "runners: a project's jobs.sizing may only make the rules safer; ignored: {}",
-                        refused.join(", ")
-                    );
-                }
-                s
-            }
-            Err(e) => {
-                tracing::warn!("runners: {e}; the sizing defaults hold");
-                forseti::SizingSettings::default()
-            }
-        }
-    }
-
-    /// What the hub knows of SPEC's key for its sizing on MACHINE ([`forseti::Basis`]): the estimate from the key's rows
-    /// there (the other machines' rows when there are none), the warm mode, and the key's settings. A pure read of
-    /// the history: nothing is kept.
-    fn basis_on(&self, spec: &JobSpec, project: Option<&Value>, machine: &str) -> forseti::Basis {
-        let settings = self.settings_of(machine, project);
-        let (here, elsewhere): (Vec<HistRow>, Vec<HistRow>) = self
-            .history_of(&forseti::history_key(spec))
-            .into_iter()
-            .partition(|r| r.machine == machine);
-        let estimate = forseti::estimate::of(
-            &forseti::Rows {
-                here: &here,
-                neighbour: &[],
-                elsewhere: &elsewhere,
-            },
-            &settings,
-        );
-        let mode = forseti::warm::mode(&here, &settings);
-        forseti::Basis {
-            estimate,
-            mode,
-            // no output folder is borrowed yet and no rebuild set is known when a job is offered: it runs cold
-            predicted: forseti::Predicted::Cold,
-            unit_mib: spec.derived.unit_mib,
-            has_jobs: spec.command.iter().any(|a| a.contains("{jobs}")),
-            oom_jobs: None,
-            evictions: 0,
-            settings,
-        }
-    }
-
-    /// The time box SPEC is offered with on MACHINE: its own, capped at three times its p95 wall time there (else
-    /// elsewhere's), design §5.7.
-    fn timeout_on(&self, spec: &JobSpec, machine: &str) -> u64 {
-        let (here, other): (Vec<HistRow>, Vec<HistRow>) = self
-            .history_of(&forseti::history_key(spec))
-            .into_iter()
-            .partition(|r| r.machine == machine);
-        let p95 = forseti::history::wall_p95_s(&here, &other, 1.0);
-        sleipnir::linux::progress::wall_limit(spec.timeout_s, p95)
-    }
-}
-
 /// The spec an attempt of a job runs. With a suite that supports row selection ([`selects_rows`]), its command's
 /// [`ROWS`] becomes the selector of the listed rows that have no result in ROWS (all of them on a first attempt), and
 /// `select` is that selector. Otherwise the spec as it is: a requeue reruns the whole job.
@@ -1476,7 +1024,7 @@ pub struct QueueCfg {
 
 /// The queue.
 pub struct Queue {
-    st: Mutex<St>,
+    st: Mutex<Core>,
     local: LocalRunner,
     hub_id: String,
     exec_root: PathBuf,
@@ -1831,7 +1379,7 @@ impl Queue {
                 e.message()
             ),
         };
-        let mut st = St::new(store);
+        let mut st = Core::new(store);
         // the disk register writes its rows through the queue's store thread
         if let Some(tx) = db.clone() {
             st.disk = super::disk::DiskRegister::new().with_persist(move |op| {
@@ -1857,7 +1405,7 @@ impl Queue {
         (Arc::new(q), rx)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, St> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Core> {
         let g = saman::lock(&self.st);
         self.watch.took();
         g
@@ -1887,7 +1435,7 @@ impl Queue {
     /// The disk notices the register decided (the balance notice, its "cleared"), told to the user's connections as the
     /// hub's `notice` event with a condition's life (the editor takes it away on the clear). A hosted runner has no
     /// user: its notice is a line in the log of the jobs there, and here only a hub-log line.
-    fn tell_disk_notices(&self, st: &mut St) {
+    fn tell_disk_notices(&self, st: &mut Core) {
         for n in st.disk.take_notices() {
             let id = format!("disk-notice:{}", n.machine);
             if n.route == crate::runners::disk::NoticeRoute::JobLog {
@@ -1959,7 +1507,7 @@ impl Queue {
 
     /// Attempt R's redactor, over every key of its job the hub holds; its log is taken in from where the hub's copy
     /// ends (FROM_COPY), or from the start (a new attempt). Where it starts.
-    fn new_redactor(&self, st: &St, r: &JobRef, from_copy: bool) -> u64 {
+    fn new_redactor(&self, st: &Core, r: &JobRef, from_copy: bool) -> u64 {
         let names = st.job(&r.job).map(|j| j.place.keys).unwrap_or_default();
         let values: Vec<secrecy::SecretString> =
             names.iter().filter_map(|n| self.keys.value(n)).collect();
@@ -1983,7 +1531,7 @@ impl Queue {
     }
 
     /// Sends JOB's started attempt ATTEMPT the keys it hasn't had yet (those the hub holds), and masks each in its log.
-    fn send_keys(&self, st: &mut St, job: &str, attempt: u32, now: u64) {
+    fn send_keys(&self, st: &mut Core, job: &str, attempt: u32, now: u64) {
         let Some(q) = st.job(job) else {
             st.keyed.remove(&(job.to_string(), attempt));
             return;
@@ -2459,7 +2007,7 @@ impl Queue {
     }
 
     /// Drops job ID's rows (`rq_rows`): it ended, and its result holds them.
-    fn drop_rows(&self, st: &mut St, id: &str) {
+    fn drop_rows(&self, st: &mut Core, id: &str) {
         st.rows.remove(id);
         let id = id.to_string();
         self.persist(Box::new(move |c| {
@@ -2469,7 +2017,7 @@ impl Queue {
     }
 
     /// Writes JOB's attempts through to the job store as the attempt protocol has them now (a restart reads them back).
-    fn put_attempts(st: &mut St, job: &str) {
+    fn put_attempts(st: &mut Core, job: &str) {
         let rows = st.attempts.of(job);
         if let Err(e) = st.store.put_attempts(job, &rows) {
             tracing::warn!("runners: job {job}: its attempts not kept: {}", e.message());
@@ -2477,7 +2025,7 @@ impl Queue {
     }
 
     /// Attempt R on RUNNER gave ROW the result VERDICT: kept with its job's rows, and in `rq_rows`.
-    fn record_row(&self, st: &mut St, r: &JobRef, row: &str, verdict: &str, runner: &str) {
+    fn record_row(&self, st: &mut Core, r: &JobRef, row: &str, verdict: &str, runner: &str) {
         st.rows
             .entry(r.job.clone())
             .or_default()
@@ -2500,7 +2048,14 @@ impl Queue {
 
     /// The rows the hub's copy of attempt N's log at PATH shows, read with PARSER up to its last whole line, recorded
     /// as that attempt's: a runner sends its `row` frames at an attempt's end, and a lost attempt sends none.
-    fn rows_from_log(&self, st: &mut St, job: &str, n: u32, parser: &str, path: &std::path::Path) {
+    fn rows_from_log(
+        &self,
+        st: &mut Core,
+        job: &str,
+        n: u32,
+        parser: &str,
+        path: &std::path::Path,
+    ) {
         use sleipnir::linux::parse;
         let Some(a) = st.attempts.attempt(job, n) else {
             return;
@@ -2529,7 +2084,7 @@ impl Queue {
 
     /// RESULT, a runner's verdict for a job of SPEC on MACHINE at NOW, as the history placement learns from
     /// (`rq_history`).
-    fn record_run(&self, st: &mut St, spec: &JobSpec, machine: &str, result: &Value, now: u64) {
+    fn record_run(&self, st: &mut Core, spec: &JobSpec, machine: &str, result: &Value, now: u64) {
         let Some(row) = hist_row(spec, machine, result, now) else {
             return;
         };
@@ -2683,7 +2238,7 @@ impl Queue {
     }
 
     /// The machines that are the user's own: this one, and the runners of trust `mine`.
-    fn mine_names(st: &St) -> Vec<String> {
+    fn mine_names(st: &Core) -> Vec<String> {
         st.runners
             .iter()
             .filter(|(_, r)| r.r.trust == RunnerTrust::Mine)
@@ -2724,7 +2279,7 @@ impl Queue {
     /// Each job the store holds here counts what its slice uses now (this tick's reading, keyed by the store's jobs
     /// here, replacing the last): a job whose slice can't be read counts its whole reservation, and the queue says so
     /// once for it.
-    fn count_local_use(&self, st: &mut St) {
+    fn count_local_use(&self, st: &mut Core) {
         let read = saman::lock(&self.local_use);
         let Some(read) = read.as_ref() else { return };
         let here = st.local_running(&HashMap::new());

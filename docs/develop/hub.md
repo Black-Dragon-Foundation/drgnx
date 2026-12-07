@@ -4814,6 +4814,11 @@ honoured on the user's connections only (a session's is `invalid-params`); `job_
 `exec/bump {id}` (classes `[User]`) sets a queued job's priority to 1. `ExecRow` gained `machine`, `attempt`,
 `waiting` and `priority`.
 
+The queue's state is one `Core` (`runners/queue/core.rs`) behind the one mutex of `Queue`. It holds the job store and
+everything the queue keeps beside it. A tick and a runner's link event reach it as messages (`Msg::Tick`,
+`Msg::Link`) through `Core::handle`, which returns the effects for the job layer (starts, evictions, outcomes). `Core`
+and `Msg` are the seam where the queue gets its owner thread; the mutex stays until then.
+
 **Priority** (`priority_of(starter, background, from: Origin)`, design §6.8.1): 1 for the user's request, 2 for the
 splitter's (`Origin::Splitter`), 3 for an agent's `job_start`, 4 for a plan's or gate's bulk (`Origin::Bulk`), 5 for
 `background` and the hub's upkeep (`Origin::Upkeep`); `background` only lowers.

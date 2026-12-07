@@ -7,7 +7,7 @@ impl Queue {
     /// leaves every map keyed by it. A unit here is stopped by the job layer, which asked for the stop.
     pub(super) fn carry(
         &self,
-        st: &mut St,
+        st: &mut Core,
         fx: Vec<(String, jb::Effect)>,
         told: Option<&str>,
         now: u64,
@@ -29,7 +29,7 @@ impl Queue {
     /// One effect E of job ID ([`Queue::carry`]).
     fn carry_one(
         &self,
-        st: &mut St,
+        st: &mut Core,
         id: &str,
         e: jb::Effect,
         told: Option<&str>,
@@ -76,7 +76,7 @@ impl Queue {
 
     /// The start of job ID's current attempt was carried out (launched here, offered to a runner): acknowledged in the
     /// store's outbox, so a restart finds no start it must call lost.
-    pub(super) fn started_ack(st: &mut St, id: &str, site: &jb::Site) {
+    pub(super) fn started_ack(st: &mut Core, id: &str, site: &jb::Site) {
         let Some(j) = st.store.get(id) else { return };
         if let Err(e) = st.store.settle_start(id, j.attempt, site) {
             tracing::warn!(
@@ -88,7 +88,7 @@ impl Queue {
 
     /// Attempt ATTEMPT of job ID left its job (requeued, or the job ended): what the queue kept for it goes. The
     /// attempt protocol keeps a requeued attempt, whose late result is kept as that attempt's.
-    fn forget(&self, st: &mut St, id: &str, attempt: u32) {
+    fn forget(&self, st: &mut Core, id: &str, attempt: u32) {
         let key = (id.to_string(), attempt);
         st.syncs.remove(&key);
         st.keyed.remove(&key);
@@ -98,7 +98,7 @@ impl Queue {
 
     /// The result the job layer is told of END, an end the store gave (a runner's verdict is told with its own
     /// result): its verdict, and for a consumer of an artifact whose build failed, that artifact named.
-    fn end_result(st: &St, end: &End) -> Value {
+    fn end_result(st: &Core, end: &End) -> Value {
         if let How::Need { job, .. } = &end.how
             && let Some((key, role, project)) = st
                 .store
@@ -423,7 +423,7 @@ impl Queue {
     /// Why TO can't take job Q at all (unknown, or one of the placement filters that waiting doesn't change: trust,
     /// the OS, features, the send and accept modes, the matrix cell), in words; none when it can, now or once it is
     /// ready again.
-    pub(super) fn refusal_on(st: &St, q: &QJob, to: &Machine) -> Option<String> {
+    pub(super) fn refusal_on(st: &Core, q: &QJob, to: &Machine) -> Option<String> {
         let name = match to {
             Machine::Auto => return Some("name a machine".into()),
             Machine::Local => LOCAL,
