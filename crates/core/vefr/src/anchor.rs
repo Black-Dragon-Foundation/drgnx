@@ -52,7 +52,7 @@ impl Window {
 
     /// The kept edits from `from` on, oldest first.
     fn since(&self, from: usize) -> Vec<Moved> {
-        self.0.iter().skip(from).copied().take(0).collect()
+        self.0.iter().skip(from).copied().collect()
     }
 
     /// `p` carried through the edits `from..`, counted from the oldest kept one.
