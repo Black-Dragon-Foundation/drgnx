@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -495,17 +494,7 @@ fn children(root: &Path, rel: &Path) -> Vec<PathBuf> {
 
 /// The bytes PATH takes on the disk: `st_blocks` × 512 of it and everything under it, no link followed.
 pub fn blocks_bytes(path: &Path) -> u64 {
-    let Ok(m) = fs::symlink_metadata(path) else {
-        return 0;
-    };
-    let own = m.blocks() * 512;
-    if !m.is_dir() {
-        return own;
-    }
-    let Ok(rd) = fs::read_dir(path) else {
-        return own;
-    };
-    own + rd.flatten().map(|e| blocks_bytes(&e.path())).sum::<u64>()
+    eitri::tree_blocks(path, &|| false).map_or(0, |s| s.bytes)
 }
 
 #[cfg(test)]

@@ -24,8 +24,55 @@ pub struct TreeSize {
 
 /// The blocks the tree at ROOT holds, in bytes (`st_blocks × 512`). No link is followed: a link counts its own blocks.
 /// OUT_OF_TIME is asked between entries; once it says so the walk stops, incomplete. A ROOT that is gone is 0, complete.
-pub fn tree_blocks(_root: &Path, _out_of_time: &dyn Fn() -> bool) -> io::Result<TreeSize> {
-    Ok(TreeSize::default())
+pub fn tree_blocks(root: &Path, out_of_time: &dyn Fn() -> bool) -> io::Result<TreeSize> {
+    let st = match rustix::fs::lstat(root) {
+        Ok(st) => st,
+        Err(e) if e == rustix::io::Errno::NOENT => {
+            return Ok(TreeSize {
+                bytes: 0,
+                complete: true,
+            });
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut size = TreeSize {
+        bytes: blocks(&st),
+        complete: true,
+    };
+    if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
+        let dir = open(root, DIR_NOFOLLOW, Mode::empty())?;
+        walk(&dir, out_of_time, &mut size)?;
+    }
+    Ok(size)
+}
+
+/// The bytes a stat's blocks take.
+fn blocks(st: &rustix::fs::Stat) -> u64 {
+    (st.st_blocks as u64).saturating_mul(512)
+}
+
+/// Adds the blocks of everything under DIR to SIZE, until OUT_OF_TIME says stop. An entry that went meanwhile counts
+/// nothing; a folder that cannot be opened counts its own blocks only.
+fn walk(dir: &OwnedFd, out_of_time: &dyn Fn() -> bool, size: &mut TreeSize) -> io::Result<()> {
+    for n in entries(dir)? {
+        if out_of_time() {
+            size.complete = false;
+            return Ok(());
+        }
+        let Ok(st) = statat(dir, &n, AtFlags::SYMLINK_NOFOLLOW) else {
+            continue;
+        };
+        size.bytes = size.bytes.saturating_add(blocks(&st));
+        if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory
+            && let Ok(sub) = openat(dir, &n, DIR_NOFOLLOW, Mode::empty())
+        {
+            walk(&sub, out_of_time, size)?;
+            if !size.complete {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Removes `root/rel` whole. REL is a plain relative path (no `..`, no root); each folder on the way is opened with
