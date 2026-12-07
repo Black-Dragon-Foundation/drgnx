@@ -1,8 +1,8 @@
 //! lykill (*lykill*, a key): the one key engine (docs/develop/standards/keys.md).
 //!
 //! A [`Keymap`] holds bindings: a chord, a command id, and where it applies (a context expression, [`When`]). A
-//! profile is a file of bindings (`emacs.eld`, `vscode.eld`), read through huginn; [`Profiles::load`] reads a folder
-//! of them. [`Keymap::resolve`] says whether a chord is a command, the start of a longer chord, or nothing. A
+//! profile is a TOML file of bindings (`emacs.toml`, `vscode.toml`: `schema = 1` and one `[[bind]]` row per chord);
+//! [`Profiles::load`] reads a folder of them, and [`Profile::builtin`] the rows the editor ships. [`Keymap::resolve`] says whether a chord is a command, the start of a longer chord, or nothing. A
 //! [`Session`] holds the chord typed so far and drops a prefix that waited too long, on the virtual clock in tests.
 //!
 //! The shell's raw key events are turned into [`KeyEvent`]s at the edge and read nowhere else (`no-raw-key-event`).
@@ -18,12 +18,14 @@ use std::time::Duration;
 pub use key::{KeyCode, KeyEvent, Named, format_chord, parse_chord};
 pub use when::{KeyContext, Term, When};
 
-/// The head of a profile file: `(drgnx-keys :version 1 (COMMAND KEYS)…)`.
-pub const FILE_HEAD: &str = "drgnx-keys";
+/// The schema number of a profile file and of the user's `keys.toml`: any other number is refused.
+pub const SCHEMA: i64 = 1;
 
-/// The head of the user's own level, `keys.eld`: `(drgnx-keys-user :version 1 (COMMAND ("FROM" "TO" "CONTEXT"))…)`. A TO
-/// that is empty unbinds the chord.
-pub const USER_HEAD: &str = "drgnx-keys-user";
+/// The built-in profiles' texts: the rows the editor ships (the zoom keys), by profile name.
+const BUILTIN: &[(&str, &str)] = &[
+    ("emacs", include_str!("../keys/emacs.toml")),
+    ("vscode", include_str!("../keys/vscode.toml")),
+];
 
 /// The chords no extension may bind or start a chord with: cancel, the command key and the palette's keys. A key the user
 /// always has, whatever an extension does.
@@ -66,7 +68,7 @@ pub struct Keymap {
     bindings: Vec<Binding>,
     wanted: Vec<Wanted>,
     overrides: Vec<Override>,
-    /// The user's `keys.eld`: where the overrides are kept, and written after each decision.
+    /// The user's `keys.toml`: where the overrides are kept, and written after each decision.
     user_file: Option<PathBuf>,
 }
 
@@ -226,7 +228,7 @@ impl Keymap {
         &self.wanted
     }
 
-    /// Keep the user's decisions in FILE (the user's `keys.eld`): read now (a missing file is no decisions), and written
+    /// Keep the user's decisions in FILE (the user's `keys.toml`): read now (a missing file is no decisions), and written
     /// atomically after every rebinding or unbinding, so a restart finds them.
     pub fn attach_user_file(&mut self, file: &Path) -> villa::Result<()> {
         self.user_file = Some(file.to_path_buf());
@@ -262,19 +264,21 @@ impl Keymap {
         let Some(file) = &self.user_file else {
             return Ok(());
         };
-        let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
-        let mut text = format!("({USER_HEAD} :version 1\n");
+        let mut doc = toml_edit::DocumentMut::new();
+        doc["schema"] = toml_edit::value(SCHEMA);
+        let mut rows = toml_edit::ArrayOfTables::new();
         for o in &self.overrides {
-            let to = o.to.as_deref().map(format_chord).unwrap_or_default();
-            text.push_str(&format!(
-                " ({} ({} {} {}))\n",
-                o.command,
-                q(&format_chord(&o.from)),
-                q(&to),
-                q(&o.when)
-            ));
+            let mut row = toml_edit::Table::new();
+            row["command"] = toml_edit::value(o.command.as_str());
+            row["from"] = toml_edit::value(format_chord(&o.from));
+            row["to"] = toml_edit::value(o.to.as_deref().map(format_chord).unwrap_or_default());
+            row["when"] = toml_edit::value(o.when.as_str());
+            rows.push(row);
         }
-        text.push_str(")\n");
+        if !rows.is_empty() {
+            doc["override"] = toml_edit::Item::ArrayOfTables(rows);
+        }
+        let text = doc.to_string();
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(villa::Error::from)?;
         }
@@ -499,86 +503,52 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// A profile from the text of a file called NAME.eld. Entries that cannot be read are returned, not fatal.
+    /// A profile from the text of a file called NAME.toml: `schema = 1` and one `[[bind]]` row per chord (`command`,
+    /// `keys`, and `when` where the chord applies). Rows that cannot be read are returned as `file:line: why`, not
+    /// fatal; a file that is not TOML, or of another schema, is an error.
     pub fn parse(name: &str, bytes: &[u8]) -> villa::Result<(Profile, Vec<String>)> {
-        use huginn::value::{Datum, Node};
+        let file = format!("{name}.toml");
         let text = String::from_utf8_lossy(bytes).into_owned();
-        let line_of = |at: usize| huginn::span::line_col(&text, at).0;
-        let file = huginn::form::parse_settings(bytes, FILE_HEAD, huginn::read::Limits::default())
-            .map_err(|r| {
-                villa::Error::invalid(format!("The key profile `{name}` could not be read."))
-                    .with_detail(format!(
-                        "{name}.eld:{}: {}",
-                        line_of(r.span.start),
-                        r.message
-                    ))
-            })?;
-        let mut problems: Vec<String> = file
-            .problems
-            .iter()
-            .map(|p| format!("{name}.eld:{}: {}", line_of(p.span.start), p.message))
-            .collect();
+        let doc = read_document(&text, &file, &format!("The key profile `{name}`"))?;
+        let mut problems = Vec::new();
         let mut bindings = Vec::new();
-        for e in &file.entries {
-            let line = line_of(e.span.start);
-            // KEYS: "chord", or a list whose items are "chord" or ("chord" "when")
-            let items: Vec<&Node> = match &e.value.datum {
-                Datum::Str(_) => vec![&e.value],
-                Datum::List(items) => items.iter().collect(),
-                _ => {
+        for (key, _) in doc.iter() {
+            if key != "schema" && key != "bind" {
+                problems.push(format!(
+                    "{file}:1: the key `{key}` is not a key of a profile"
+                ));
+            }
+        }
+        let rows = doc
+            .get("bind")
+            .and_then(toml_edit::Item::as_array_of_tables);
+        for row in rows.into_iter().flat_map(|r| r.iter()) {
+            let line = row.span().map_or(1, |s| line_of(&text, s.start));
+            let field = |key: &str| row.get(key).and_then(toml_edit::Item::as_str);
+            for (key, _) in row.iter() {
+                if !["command", "keys", "when"].contains(&key) {
                     problems.push(format!(
-                        "{name}.eld:{line}: the keys of `{}` are not text",
-                        e.var
+                        "{file}:{line}: the key `{key}` is not a key of a binding"
                     ));
-                    continue;
                 }
+            }
+            let (Some(command), Some(keys)) = (field("command"), field("keys")) else {
+                problems.push(format!(
+                    "{file}:{line}: a binding needs a `command` and `keys`, both text"
+                ));
+                continue;
             };
-            for item in items {
-                let (chord, when) = match &item.datum {
-                    Datum::Str(c) => (c.clone(), String::new()),
-                    Datum::List(pair) => match pair.as_slice() {
-                        [
-                            Node {
-                                datum: Datum::Str(c),
-                                ..
-                            },
-                            Node {
-                                datum: Datum::Str(w),
-                                ..
-                            },
-                        ] => (c.clone(), w.clone()),
-                        _ => {
-                            problems.push(format!("{name}.eld:{line}: a binding of `{}` is not (\"keys\" \"context\")", e.var));
-                            continue;
-                        }
-                    },
-                    _ => {
-                        problems.push(format!(
-                            "{name}.eld:{line}: a binding of `{}` is not text",
-                            e.var
-                        ));
-                        continue;
-                    }
-                };
-                let one = parse_chord(&chord).and_then(|c| {
-                    let when = if when.trim().is_empty() {
-                        None
-                    } else {
-                        Some(When::parse(&when)?)
-                    };
-                    Ok((c, when))
-                });
-                match one {
-                    Ok((chord, when)) => bindings.push(Binding {
-                        chord,
-                        command: e.var.clone(),
-                        when,
-                        source: Some((format!("{name}.eld"), line)),
-                        by: None,
-                        user: false,
-                    }),
-                    Err(err) => problems.push(format!("{name}.eld:{line}: {err}")),
-                }
+            let when = field("when").unwrap_or_default();
+            match parse_chord(keys).and_then(|c| Ok((c, parse_when(when)?))) {
+                Ok((chord, when)) => bindings.push(Binding {
+                    chord,
+                    command: command.to_string(),
+                    when,
+                    source: Some((file.clone(), line)),
+                    by: None,
+                    user: false,
+                }),
+                Err(err) => problems.push(format!("{file}:{line}: {err}")),
             }
         }
         Ok((
@@ -589,9 +559,44 @@ impl Profile {
             problems,
         ))
     }
+
+    /// The rows the editor ships for profile NAME (`emacs`, `vscode`): the zoom keys. `None`: no such profile.
+    pub fn builtin(name: &str) -> Option<Profile> {
+        let (_, text) = BUILTIN.iter().find(|(n, _)| *n == name)?;
+        // the texts are compiled in and checked by a test: a row that cannot be read is dropped here
+        Profile::parse(name, text.as_bytes()).ok().map(|(p, _)| p)
+    }
 }
 
-/// The profiles of a folder: every `NAME.eld` in it is the profile NAME.
+/// The line (1 based) of byte offset AT in TEXT.
+fn line_of(text: &str, at: usize) -> u32 {
+    let lines = text.as_bytes()[..at.min(text.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count();
+    u32::try_from(lines).map_or(u32::MAX, |n| n.saturating_add(1))
+}
+
+/// TEXT as a TOML document of FILE, whose `schema` is [`SCHEMA`]. WHAT names the file's kind in the error.
+fn read_document(text: &str, file: &str, what: &str) -> villa::Result<toml_edit::Document<String>> {
+    let doc = toml_edit::Document::parse(text.to_string()).map_err(|e| {
+        let line = e.span().map_or(1, |s| line_of(text, s.start));
+        villa::Error::invalid(format!("{what} could not be read."))
+            .with_detail(format!("{file}:{line}: {}", e.message()))
+    })?;
+    match doc.get("schema") {
+        Some(item) if item.as_integer() == Some(SCHEMA) => Ok(doc),
+        other => {
+            let line = other
+                .and_then(|i| i.span())
+                .map_or(1, |s| line_of(text, s.start));
+            Err(villa::Error::invalid(format!("{what} could not be read."))
+                .with_detail(format!("{file}:{line}: `schema` must be {SCHEMA}")))
+        }
+    }
+}
+
+/// The profiles of a folder: every `NAME.toml` in it is the profile NAME.
 #[derive(Clone, Debug, Default)]
 pub struct Profiles {
     profiles: BTreeMap<String, Profile>,
@@ -606,7 +611,7 @@ impl Profiles {
         let mut files: Vec<_> = entries
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "eld"))
+            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
             .collect();
         files.sort();
         for path in files {
@@ -620,7 +625,7 @@ impl Profiles {
                 }
                 Err(e) => out
                     .problems
-                    .push(format!("{name}.eld: {e} {}", e.detail().unwrap_or(""))),
+                    .push(format!("{name}.toml: {e} {}", e.detail().unwrap_or(""))),
             }
         }
         Ok(out)
@@ -635,47 +640,36 @@ impl Profiles {
     }
 }
 
-/// The overrides of the user's `keys.eld`, and the entries that could not be read.
+/// The overrides of the user's `keys.toml` (`schema = 1` and one `[[override]]` row per command: `command`, `from`, `to`
+/// and `when`), and the rows that could not be read. A command named in two rows is a problem naming both lines.
 fn parse_user(bytes: &[u8]) -> villa::Result<(Vec<Override>, Vec<String>)> {
-    use huginn::value::{Datum, Node};
+    const FILE: &str = "keys.toml";
     let text = String::from_utf8_lossy(bytes).into_owned();
-    let line_of = |at: usize| huginn::span::line_col(&text, at).0;
-    let file =
-        huginn::form::parse_settings(bytes, USER_HEAD, huginn::read::Limits::default()).map_err(
-            |r| {
-                villa::Error::invalid("The user's keys file could not be read.")
-                    .with_detail(format!("keys.eld:{}: {}", line_of(r.span.start), r.message))
-            },
-        )?;
-    let mut problems: Vec<String> = file
-        .problems
-        .iter()
-        .map(|p| format!("keys.eld:{}: {}", line_of(p.span.start), p.message))
-        .collect();
-    let mut out = Vec::new();
-    for e in &file.entries {
-        let line = line_of(e.span.start);
-        let Datum::List(items) = &e.value.datum else {
+    let doc = read_document(&text, FILE, "The user's keys file")?;
+    let mut problems = Vec::new();
+    let mut out: Vec<Override> = Vec::new();
+    let mut lines: Vec<u32> = Vec::new();
+    let rows = doc
+        .get("override")
+        .and_then(toml_edit::Item::as_array_of_tables);
+    for row in rows.into_iter().flat_map(|r| r.iter()) {
+        let line = row.span().map_or(1, |s| line_of(&text, s.start));
+        let field = |key: &str| row.get(key).and_then(toml_edit::Item::as_str);
+        let (Some(command), Some(from), Some(to), Some(when)) =
+            (field("command"), field("from"), field("to"), field("when"))
+        else {
             problems.push(format!(
-                "keys.eld:{line}: `{}` is not (\"from\" \"to\" \"context\")",
-                e.var
+                "{FILE}:{line}: an override needs `command`, `from`, `to` and `when`, all text"
             ));
             continue;
         };
-        let strs: Vec<&str> = items
-            .iter()
-            .filter_map(|n: &Node| match &n.datum {
-                Datum::Str(s) => Some(s.as_str()),
-                _ => None,
-            })
-            .collect();
-        let [from, to, when] = strs.as_slice() else {
+        if let Some(at) = out.iter().position(|o| o.command == command) {
             problems.push(format!(
-                "keys.eld:{line}: `{}` is not (\"from\" \"to\" \"context\")",
-                e.var
+                "{FILE}:{line}: `{command}` is named twice, first at {FILE}:{}",
+                lines[at]
             ));
             continue;
-        };
+        }
         match (
             parse_chord(from),
             if to.is_empty() {
@@ -684,13 +678,16 @@ fn parse_user(bytes: &[u8]) -> villa::Result<(Vec<Override>, Vec<String>)> {
                 parse_chord(to).map(Some)
             },
         ) {
-            (Ok(from), Ok(to)) => out.push(Override {
-                command: e.var.clone(),
-                from,
-                to,
-                when: (*when).to_string(),
-            }),
-            (Err(err), _) | (_, Err(err)) => problems.push(format!("keys.eld:{line}: {err}")),
+            (Ok(from), Ok(to)) => {
+                out.push(Override {
+                    command: command.to_string(),
+                    from,
+                    to,
+                    when: when.to_string(),
+                });
+                lines.push(line);
+            }
+            (Err(err), _) | (_, Err(err)) => problems.push(format!("{FILE}:{line}: {err}")),
         }
     }
     Ok((out, problems))

@@ -1,7 +1,10 @@
 //! The edge: skel's raw key event becomes a lykill `KeyEvent`.
 
 use lykill::{KeyCode, KeyEvent, Named};
-use skel::event::{KeyEv, NHSHELL_MOD_ALT, NHSHELL_MOD_CTRL, NHSHELL_MOD_SHIFT, NHSHELL_MOD_SUPER};
+use skel::event::{
+    KeyEv, NHSHELL_MOD_ALT, NHSHELL_MOD_CTRL, NHSHELL_MOD_META, NHSHELL_MOD_SHIFT,
+    NHSHELL_MOD_SUPER,
+};
 
 fn press(keysym: u32, mods: u32) -> KeyEv {
     KeyEv {
@@ -76,6 +79,78 @@ fn a_release_a_modifier_alone_or_an_unknown_key_is_not_a_key() {
         "Shift_L"
     );
     assert_eq!(KeyEvent::from_skel(&press(0xfe50, 0)), None, "a dead key");
+}
+
+#[test]
+fn from_skel_maps_every_modifier() {
+    for (mask, set) in [
+        (NHSHELL_MOD_CTRL, [true, false, false, false]),
+        (NHSHELL_MOD_ALT, [false, true, false, false]),
+        (NHSHELL_MOD_META, [false, true, false, false]),
+        (NHSHELL_MOD_SHIFT, [false, false, true, false]),
+        (NHSHELL_MOD_SUPER, [false, false, false, true]),
+        (
+            NHSHELL_MOD_CTRL | NHSHELL_MOD_ALT | NHSHELL_MOD_SHIFT | NHSHELL_MOD_SUPER,
+            [true, true, true, true],
+        ),
+    ] {
+        let k = KeyEvent::from_skel(&press(0xff52, mask)).expect("an arrow");
+        assert_eq!([k.ctrl, k.alt, k.shift, k.sup], set, "mask {mask:#x}");
+    }
+}
+
+#[test]
+fn ctrl_equals_zooms_the_focused_pane_only() {
+    let k = lykill::Keymap::from_profile(&lykill::Profile::builtin("vscode").expect("shipped"));
+    let cx = lykill::KeyContext::new();
+    let ctrl = |keysym| KeyEvent::from_skel(&press(keysym, NHSHELL_MOD_CTRL)).expect("a key");
+    let ctrl_alt = |keysym| {
+        KeyEvent::from_skel(&press(keysym, NHSHELL_MOD_CTRL | NHSHELL_MOD_ALT)).expect("a key")
+    };
+    for (keysym, pane, window) in [
+        (0x3d, "zoom.pane-in", "zoom.window-in"),
+        (0x2d, "zoom.pane-out", "zoom.window-out"),
+        (0x30, "zoom.pane-reset", "zoom.window-reset"),
+    ] {
+        assert_eq!(
+            k.resolve(&[ctrl(keysym)], &cx),
+            lykill::Resolution::Command(pane.into())
+        );
+        assert_eq!(
+            k.resolve(&[ctrl_alt(keysym)], &cx),
+            lykill::Resolution::Command(window.into())
+        );
+    }
+}
+
+#[test]
+fn c_x_c_equals_zooms_the_pane() {
+    let k = lykill::Keymap::from_profile(&lykill::Profile::builtin("emacs").expect("shipped"));
+    let cx = lykill::KeyContext::new();
+    let mut s = lykill::Session::new(std::time::Duration::from_secs(1));
+    let ctrl = |keysym| KeyEvent::from_skel(&press(keysym, NHSHELL_MOD_CTRL)).expect("a key");
+    assert_eq!(s.feed(&k, ctrl(0x78), &cx), lykill::Resolution::Prefix);
+    assert_eq!(
+        s.feed(&k, ctrl(0x3d), &cx),
+        lykill::Resolution::Command("zoom.pane-in".into())
+    );
+}
+
+#[test]
+fn the_shipped_profiles_read_clean() {
+    for name in ["emacs", "vscode"] {
+        let text = match name {
+            "emacs" => include_str!("../keys/emacs.toml"),
+            _ => include_str!("../keys/vscode.toml"),
+        };
+        let (p, problems) = lykill::Profile::parse(name, text.as_bytes()).expect("parses");
+        assert!(problems.is_empty(), "{name}: {problems:?}");
+        assert_eq!(
+            p.bindings.len(),
+            6,
+            "{name}: three zoom commands for the pane and the window"
+        );
+    }
 }
 
 #[test]

@@ -1102,9 +1102,11 @@ fn a_profile_layered_later_drops_an_extension_binding_that_would_shadow_it_and_s
          assert(drgnx.keys.resolve('C-y', '') == 'ext/vimm/yank')",
     )
     .expect("the binding is allowed when it is made");
-    let (profile, problems) =
-        lykill::Profile::parse("mine", b"(drgnx-keys :version 1\n (paste \"C-y C-z\"))\n")
-            .expect("parses");
+    let (profile, problems) = lykill::Profile::parse(
+        "mine",
+        b"schema = 1\n[[bind]]\ncommand = \"paste\"\nkeys = \"C-y C-z\"\n",
+    )
+    .expect("parses");
     assert!(problems.is_empty());
     saman::lock(&api).layer_profile(&profile);
     run(
