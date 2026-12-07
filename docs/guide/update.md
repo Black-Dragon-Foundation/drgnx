@@ -56,6 +56,13 @@ The steps, in order:
     until `drgnx runner upgrade NAME` works. With `--runners later` each runner gets the bundle at its next link.
 12. Clean up (below) and report. A warning count shows at the end.
 
+## runtime.db step 9
+
+The first update to this step deletes the old eviction events, the repeats of refused evictions and the inputs of ended
+jobs from `runtime.db`. The hub no longer reads them at its start, so its memory use falls at once. The file keeps its
+size: the schema manager has no after-commit action for `VACUUM`. To get the disk space back, stop the hub and run
+`sqlite3 runtime.db vacuum` in the hub folder (the file went from about 2.2 GB to about 0.5 GB in the test case).
+
 ## Going back: `ratatoskr update --back`
 
 `--back` swaps `current` and `previous`, puts back the source stores from `backup/pre-COMMIT/` and starts the older
