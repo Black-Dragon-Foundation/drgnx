@@ -1589,6 +1589,32 @@ mod tests {
         })
     }
 
+    /// A child the supervisor puts down reaches the subscribers as one `notice` event (the hub's sink, installed once).
+    #[test]
+    fn a_child_that_is_down_reaches_the_subscribers_as_a_notice() {
+        use saman::supervise::{INTENSITY, Policy, Supervised};
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = Arc::new(front(dir.path()));
+            crate::server::install_child_notice_sink(&f);
+            let mut s = Session::new(f.next_conn(), Socket::Main);
+            s.class = Class::User;
+            let a = Arc::new(Outbox::new(s.conn));
+            f.line(&mut s, &a, r#"{"id":1,"method":"subscribe"}"#).await;
+            assert_eq!(answers(&a), vec![json!({"id": 1, "result": true})]);
+            let mut child = Supervised::new("t-front-child", Policy::Transient);
+            for _ in 0..=INTENSITY + 1 {
+                child.started();
+                child.ended(false);
+            }
+            let heard = answers(&a);
+            assert_eq!(heard.len(), 1, "one notice: {heard:?}");
+            assert_eq!(heard[0]["event"], "notice");
+            assert_eq!(heard[0]["data"]["key"], "child-down:t-front-child");
+            assert_eq!(heard[0]["data"]["source"], "hub");
+        })
+    }
+
     #[test]
     fn the_front_serves_ping_events_env_jobs_and_shutdown() {
         saman::block_on_current(async move {
