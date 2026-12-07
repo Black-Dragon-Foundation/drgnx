@@ -395,7 +395,7 @@ impl CoordTool for WorkNext {
                         "stage": word,
                         "gate_waiting": waiting_on(&cur, kind, &met, open).map(GateName::word),
                         "last_run": last_run,
-                        "skill": format!("drgnx-{}", word.replace('_', "-")),
+                        "skill": skill_of(&cur),
                         "recap": recap,
                         "brief": proc_::brief(c, &id)?,
                     }))
@@ -409,8 +409,17 @@ impl CoordTool for WorkNext {
 
 /// The skill a task in stage STAGE works with: one of the eight drgnx process skills (`skills/`), or none while the
 /// task waits on someone else.
-pub fn skill_of(_stage: &Stage) -> Option<&'static str> {
-    None
+pub fn skill_of(stage: &Stage) -> Option<&'static str> {
+    Some(match stage {
+        // the spec is the brainstorm's end product: one skill for both
+        Stage::Brainstorm | Stage::Spec => "drgnx-brainstorm",
+        Stage::Plan => "drgnx-plan",
+        Stage::Debug => "drgnx-debug",
+        Stage::Build | Stage::Fix { .. } => "drgnx-build",
+        Stage::Review { .. } | Stage::FinalReview => "drgnx-review",
+        Stage::Finish => "drgnx-finish",
+        Stage::Waiting { .. } => return None,
+    })
 }
 
 /// This file's tools, in the order of the tool table's process rows.
