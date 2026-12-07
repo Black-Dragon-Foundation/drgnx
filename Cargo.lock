@@ -1640,16 +1640,20 @@ name = "drgnx"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "bod",
  "eitri",
  "glitnir",
  "kvardi",
  "mot",
+ "png 0.18.1",
  "raun",
  "saman",
  "serde_json",
  "skel",
+ "skipan",
  "stig",
  "stund",
+ "tafl",
  "tempfile",
  "tracing",
  "vag",
@@ -4753,10 +4757,10 @@ version = "0.1.0"
 dependencies = [
  "bod",
  "eitri",
- "huginn",
  "raun",
  "skel",
  "stund",
+ "toml_edit",
  "villa",
 ]
 
@@ -7749,6 +7753,18 @@ dependencies = [
  "libc",
  "psm",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "stafr"
+version = "0.1.0"
+dependencies = [
+ "eitri",
+ "glitnir",
+ "kvardi",
+ "toml 0.9.12+spec-1.1.0",
+ "vag",
+ "villa",
 ]
 
 [[package]]

@@ -89,7 +89,8 @@ sja = { clean = true, state = true }
 smidja = { clean = true, state = true }
 runstav = { clean = true, state = true }
 tafl = { clean = true, ui = true, state = true }
-drgnx = { clean = true, ui = true, state = true }
+stafr = { clean = true, ui = true, state = true }
+drgnx ={ clean = true, ui = true, state = true }
 skald = { clean = true, state = true }
 verdandi = { clean = true, state = true }
 vag = { clean = true, state = true }
