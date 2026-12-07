@@ -142,10 +142,11 @@ fn a_finished_frame_always_gives_a_ran_job_that_did_not_pass_its_failure() {
     })
 }
 
-// [D] pure (D2, Review focus 2): a job on a runner whose link is lost is detached with the time it was lost, and when
-// the grace ends with no word it ends `runner-lost`
+// [D] pure (D2, Review focus 2): a job on a runner whose link is lost is detached in the store with the time it was lost,
+// and when the grace ends with no word it ends `runner-lost`. (The row's `unreachable` mark is read from this phase by
+// `exec::tests::job_ends::a_detached_job_row_says_its_runner_is_unreachable`.)
 #[test]
-fn a_detached_runner_job_lists_as_runner_unreachable() {
+fn a_detached_runner_job_is_detached_in_the_store_and_ends_runner_lost() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
