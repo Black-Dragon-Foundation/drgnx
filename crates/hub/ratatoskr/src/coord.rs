@@ -434,10 +434,12 @@ impl Hub for ToolHub {
         })
     }
 
-    /// The matrix for a bound outside agent (`crate::outside::who_for`: its binding read now, its caps applied).
+    /// The matrix for a bound outside agent (`crate::outside::who_for`: its binding read now, its caps applied), in the
+    /// role the tool's guard read for this call.
     fn gate(
         &self,
         actor: &str,
+        role: norn::matrix::Role,
         action: norn::matrix::Action,
         own_record: bool,
         change: norn::grants::Change,
@@ -455,9 +457,11 @@ impl Hub for ToolHub {
                 job: None,
                 conn_id: 0,
             };
-            let (who, base) = crate::outside::who_for(&front, &caller)
+            let (mut who, base) = crate::outside::who_for(&front, &caller)
                 .await
                 .map_err(|e| e.message)?;
+            // one role per call: the guard's, so the guard and the matrix never see two
+            who.role = Some(role);
             let ctx = ActionCtx {
                 own_record,
                 change: Some(change),

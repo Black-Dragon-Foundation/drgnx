@@ -545,8 +545,8 @@ fn an_outside_write_is_a_tx_with_its_ext_actor() {
     })
 }
 
-/// The outside methods and tools are the concatenation of each area's slice (the record area's today), and the
-/// tool and method lists name the same four things.
+/// The outside methods are the concatenation of each area's slice (the record area's and the streams'), and the outside
+/// tool names are the tool table's `process` rows.
 #[test]
 fn the_outside_list_is_the_concatenation_of_the_area_slices() {
     assert_eq!(
@@ -555,14 +555,7 @@ fn the_outside_list_is_the_concatenation_of_the_area_slices() {
     );
     assert_eq!(
         norn::tools::outside_tool_names(),
-        [
-            norn::tools::OUTSIDE_RECORD_TOOLS,
-            norn::tools::OUTSIDE_WORK_TOOLS,
-            norn::tools::OUTSIDE_MEMORY_TOOLS,
-            norn::tools::OUTSIDE_PROCESS_TOOLS,
-            norn::tools::OUTSIDE_STREAM_TOOLS
-        ]
-        .concat()
+        norn::tools::table::names_of(norn::tools::ToolTier::Process)
     );
     assert_eq!(
         outside_methods(),

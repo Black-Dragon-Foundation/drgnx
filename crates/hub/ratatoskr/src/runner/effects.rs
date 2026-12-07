@@ -218,6 +218,7 @@ pub(crate) mod tests {
                 base_version: None,
                 path: None,
                 spec: None,
+                mutations: None,
             };
             let p2 = p.clone();
             let (w, deps, ri, status, stale) = db
@@ -252,6 +253,48 @@ pub(crate) mod tests {
             assert_eq!(ri.as_deref(), Some("fn x()"));
             assert_eq!(status, "in-review");
             assert!(stale);
+        })
+    }
+
+    /// [gap 5] `plans/write` carries the plan's mutations table and each task's model tier into the records the process
+    /// gates read (`data.mutations` of the plan, `data.model_tier` of the task); a tier that is no tier is refused.
+    #[test]
+    fn a_plan_write_carries_the_mutations_and_the_model_tier() {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let p: WriteParams = serde_json::from_value(json!({
+                "title": "P",
+                "tasks": [{"number": "3", "title": "t", "model_tier": "capable"}],
+                "mutations": [{"m": "m3", "task": "Task 3", "mutation": "skip the check", "row": "a::catches_it"}],
+            }))
+            .unwrap();
+            let bad: WriteParams = serde_json::from_value(json!({
+                "title": "Q", "tasks": [{"number": "1", "title": "t", "model_tier": "huge"}],
+            }))
+            .unwrap();
+            let (task, plan, refused) = db
+                .write(meta(), move |tx| {
+                    let w = write_plan(tx, &p, &Scope::Anyone)?;
+                    let task = entity::by_id(tx.sql(), &w.tasks[0].id)?.unwrap().data;
+                    let plan = entity::by_id(tx.sql(), &w.plan)?.unwrap().data;
+                    let refused = write_plan(tx, &bad, &Scope::Anyone)
+                        .err()
+                        .map(|e| e.to_string());
+                    Ok((task, plan, refused))
+                })
+                .await
+                .unwrap();
+            assert_eq!(task["model_tier"], "capable", "{task}");
+            assert_eq!(
+                plan["mutations"],
+                json!([{"m": "m3", "task": "Task 3", "mutation": "skip the check", "row": "a::catches_it"}]),
+                "{plan}"
+            );
+            assert!(
+                refused.as_deref().is_some_and(|e| e.contains("model tier")),
+                "{refused:?}"
+            );
         })
     }
 
@@ -369,6 +412,7 @@ pub(crate) mod tests {
                     base_version: None,
                     path: None,
                     spec: None,
+                    mutations: None,
                 };
                 let theirs = write_plan(tx, &plan_in("project:b"), &Scope::Anyone)?;
                 let mine = Scope::Project {
@@ -396,6 +440,7 @@ pub(crate) mod tests {
                     base_version: None,
                     path: None,
                     spec: None,
+                    mutations: None,
                 };
                 assert!(write_plan(tx, &change, &mine).is_err());
                 assert_eq!(
@@ -886,6 +931,7 @@ pub(crate) mod tests {
                     base_version: None,
                     path: None,
                     spec: None,
+                    mutations: None,
                 };
                 let w = write_plan(tx, &first, &Scope::Anyone)?;
                 let set = |number: &str, status: &str| WriteParams {
@@ -899,6 +945,7 @@ pub(crate) mod tests {
                     base_version: None,
                     path: None,
                     spec: None,
+                    mutations: None,
                 };
                 let refused = write_plan(tx, &set("1", "wibble"), &Scope::Anyone).unwrap_err();
                 assert!(

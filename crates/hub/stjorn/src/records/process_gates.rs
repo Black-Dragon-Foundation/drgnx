@@ -181,6 +181,13 @@ pub async fn refresh(db: &CoordDb, task: &str) -> Result<Vec<GateName>, CoordErr
     Ok(names)
 }
 
+/// Build the review package of TASK ([`norn::write::package::build`]): the head is the newest linked run's commit, the
+/// test edits are the test files changed from the red run's tree to that head, read with git in that run's worktree.
+/// None when the runs do not name all three (no red gate yet, a run with no commit or worktree).
+pub async fn review_package(_db: &CoordDb, _task: &str) -> villa::Result<Option<String>> {
+    Ok(None)
+}
+
 /// Refresh every task the run RUN is linked to (`ran_for`).
 pub async fn refresh_linked(db: &CoordDb, run: &str) -> Result<(), CoordError> {
     let run = run.to_owned();

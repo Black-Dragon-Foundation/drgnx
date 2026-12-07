@@ -177,7 +177,20 @@ fn research_and_recall_tools_are_in_the_outside_list_and_recall_needs_the_hub() 
         .iter()
         .map(|t| t.name().to_owned())
         .collect();
-    for n in crate::tools::OUTSIDE_MEMORY_TOOLS {
+    for n in [
+        "memory_write",
+        "memory_forget",
+        "memory_read",
+        "recap_write",
+        "dead_end_add",
+        "entity_write",
+        "memory_recall",
+        "research_recall",
+        "why",
+        "source_add",
+        "research_write",
+        "finding_add",
+    ] {
         assert!(names.iter().any(|x| x == n), "{n} is not served");
     }
     saman::block_on_current(async {

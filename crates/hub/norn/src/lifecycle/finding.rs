@@ -190,6 +190,12 @@ pub fn open_for(conn: &urdr::Connection, task: &str) -> Result<Vec<String>, Refu
         .collect::<Result<_, _>>()?)
 }
 
+/// The open findings of TASK that start a fix round: its critical and important ones, oldest first. A minor finding
+/// stays open as a note (the user, 2026-12-07: "Minors stay notes") for the final review or the user.
+pub fn blocking_for(conn: &urdr::Connection, task: &str) -> Result<Vec<String>, Refused> {
+    open_for(conn, task)
+}
+
 /// A finding made open, of TASK: its id. The same finding (task, place and text) twice is one record.
 pub fn add(tx: &mut Tx<'_>, new: New, _caller: &Caller) -> Result<String, Refused> {
     use sha1::{Digest, Sha1};

@@ -187,10 +187,11 @@ async fn run_checked<T: RichTool>(
 ) -> Result<Answer, String> {
     who.check()?;
     refuse_identity_args(&args, who)?;
+    let who = super::guard::role_checked(coord, who, T::NAME).await?;
     let args = typed::<T::Args>()
         .decode(&args)
         .map_err(|e| e.to_string())?;
-    tool.run(coord, who, args).await
+    tool.run(coord, &who, args).await
 }
 
 /// The actor a caller's notices and writes are under (`agent:SID`, `ext:KIND:PID-HASH`).

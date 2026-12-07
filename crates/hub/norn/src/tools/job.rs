@@ -301,7 +301,8 @@ async fn record_decision(
 ) -> Result<String, String> {
     // a bound outside agent records proposed decisions with their sources, under the matrix (MP-3); an unbound one
     // is told how to be bound
-    let bound = who.outside_role().is_some();
+    let role = who.outside_role();
+    let bound = role.is_some();
     if !bound {
         who.not_outside("record_decision")?;
     }
@@ -356,7 +357,7 @@ async fn record_decision(
     if let Some(s) = &args.sources {
         crate::write::work::check_sources(s).map_err(|e| e.to_string())?;
     }
-    if bound {
+    if let Some(role) = role {
         // it replaces only a decision it recorded itself (another's is the user's or its author's to replace), so
         // what it writes is its own record
         if let Some(n) = args.replaces {
@@ -384,7 +385,7 @@ async fn record_decision(
         let change = crate::grants::Change::of("record_decision", &record, &args);
         coord
             .hub()
-            .gate(&me, crate::matrix::Action::GraphChange, true, change)
+            .gate(&me, role, crate::matrix::Action::GraphChange, true, change)
             .await?;
     }
     let sources = args.sources.clone().filter(|s| !s.is_empty());
@@ -550,10 +551,12 @@ async fn outside_task_gate(
 ) -> Result<(), String> {
     match who {
         Identity::Outside {
-            id, role: Some(_), ..
+            id,
+            role: Some(role),
+            ..
         } => {
             let change = crate::grants::Change::of(tool, task, &(task, what));
-            coord.hub().gate(id, action, false, change).await
+            coord.hub().gate(id, *role, action, false, change).await
         }
         other => other.not_outside(tool),
     }

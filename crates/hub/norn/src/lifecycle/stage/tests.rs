@@ -362,3 +362,105 @@ proptest! {
         prop_assert_eq!(send(&mut fx, &user, &id, Event::Stop, 1000.0), Ok(Stage::Finish));
     }
 }
+
+fn settled(fx: &mut Fx, id: &str) -> Stage {
+    let hub = super::super::hub();
+    as_(fx, &hub, |tx| settle(tx, id, &hub)).unwrap()
+}
+
+/// [gap 1] The stages that only gates decide move on by themselves once their gates are met, and rest at the first
+/// gate that is not: a design rests in brainstorm until the spec is approved, then goes through spec to plan, and on
+/// to build once the plan is approved; a bugfix leaves debug at its red; a final review finishes at a green branch.
+/// Build, review and fix never move here.
+#[test]
+fn settle_moves_the_gate_stages_on_and_rests_at_a_missing_gate() {
+    let mut fx = Fx::new();
+    let user = fx.user(fx.a);
+    let design = task_of(&mut fx, WorkKind::Design);
+    assert_eq!(settled(&mut fx, &design), Stage::Brainstorm);
+    let approve = |gate| Event::Approved {
+        by_user: "user".into(),
+        gate,
+    };
+    send(
+        &mut fx,
+        &user,
+        &design,
+        approve(GateName::SpecApproved),
+        1.0,
+    )
+    .unwrap();
+    assert_eq!(settled(&mut fx, &design), Stage::Plan);
+    assert_eq!(read(&fx.c, &design).unwrap(), Stage::Plan);
+    send(
+        &mut fx,
+        &user,
+        &design,
+        approve(GateName::PlanApproved),
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(settled(&mut fx, &design), Stage::Build);
+    // build moves by the implementer's report, not by its gates alone
+    for g in [GateName::Red, GateName::Green, GateName::Mutations] {
+        met(&mut fx, &design, g);
+    }
+    assert_eq!(settled(&mut fx, &design), Stage::Build);
+    // a bugfix leaves debug at its red
+    let bug = task_of(&mut fx, WorkKind::Bugfix);
+    assert_eq!(settled(&mut fx, &bug), Stage::Debug);
+    met(&mut fx, &bug, GateName::Red);
+    assert_eq!(settled(&mut fx, &bug), Stage::Build);
+    // a final review finishes at a green branch, with no finding open
+    let feat = task_of(&mut fx, WorkKind::Feature);
+    met(&mut fx, &feat, GateName::PlanApproved);
+    assert_eq!(settled(&mut fx, &feat), Stage::Build);
+    for g in [
+        GateName::Red,
+        GateName::Green,
+        GateName::Mutations,
+        GateName::ReviewClean,
+    ] {
+        met(&mut fx, &feat, g);
+    }
+    send(&mut fx, &user, &feat, Event::Advance, 3.0).unwrap();
+    send(&mut fx, &user, &feat, Event::Advance, 4.0).unwrap();
+    assert_eq!(read(&fx.c, &feat).unwrap(), Stage::FinalReview);
+    assert_eq!(settled(&mut fx, &feat), Stage::FinalReview);
+    met(&mut fx, &feat, GateName::BranchGreen);
+    assert_eq!(settled(&mut fx, &feat), Stage::Finish);
+}
+
+/// [gap 1] Only the user approves, and only a spec or a plan: the hub, an agent, and an approval of a run's gate are
+/// refused, and nothing is recorded.
+#[test]
+fn only_the_user_approves_a_spec_or_a_plan() {
+    let mut fx = Fx::new();
+    let user = fx.user(fx.a);
+    let agent = fx.agent("a");
+    let hub = super::super::hub();
+    let design = task_of(&mut fx, WorkKind::Design);
+    let approve = |gate| Event::Approved {
+        by_user: "user".into(),
+        gate,
+    };
+    for who in [&agent, &hub] {
+        let got = send(&mut fx, who, &design, approve(GateName::SpecApproved), 1.0);
+        assert!(matches!(got, Err(Refused::UserOnly { .. })), "{got:?}");
+    }
+    let got = send(&mut fx, &user, &design, approve(GateName::Green), 2.0);
+    assert!(got.is_err(), "{got:?}");
+    assert!(gates_met(&fx.c, &design).unwrap().is_empty());
+    send(
+        &mut fx,
+        &user,
+        &design,
+        approve(GateName::SpecApproved),
+        3.0,
+    )
+    .unwrap();
+    assert_eq!(
+        gates_met(&fx.c, &design).unwrap(),
+        [(GateName::SpecApproved, "approved by user".to_owned())]
+    );
+}

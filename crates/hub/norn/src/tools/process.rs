@@ -407,7 +407,13 @@ impl CoordTool for WorkNext {
     }
 }
 
-/// This file's tools, in the order of [`super::OUTSIDE_PROCESS_TOOLS`].
+/// The skill a task in stage STAGE works with: one of the eight drgnx process skills (`skills/`), or none while the
+/// task waits on someone else.
+pub fn skill_of(_stage: &Stage) -> Option<&'static str> {
+    None
+}
+
+/// This file's tools, in the order of the tool table's process rows.
 pub fn tools() -> Vec<Box<dyn Tool<super::Ctx>>> {
     vec![
         guarded(WorkNext),
