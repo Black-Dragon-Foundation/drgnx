@@ -141,26 +141,64 @@ fn refused(why: impl Into<String>) -> villa::Error {
     villa::Error::invalid(why.into())
 }
 
+/// What a job that ran and did not pass ended with: the failure the attempt told, else one made from the verdict, so a
+/// ran job's end always has it. Other ends (a stop, a lost runner, a wait) have none: their [`How`] says it.
+fn failure_of_end(
+    job: &Job,
+    verdict: &Verdict,
+    how: &How,
+    given: Option<Failure>,
+) -> Option<Failure> {
+    if given.is_some() || !matches!(how, How::Ran(_)) || passed(verdict) {
+        return given;
+    }
+    Some(match verdict {
+        Verdict::Timeout => Failure::TimedOut {
+            limit_s: job.spec.timeout_s,
+        },
+        Verdict::Infra(text) => {
+            let class = text
+                .split([' ', ':', '('])
+                .next()
+                .filter(|c| !c.is_empty())
+                .unwrap_or("infra");
+            Failure::Infra {
+                class: class.into(),
+                detail: text.clone(),
+            }
+        }
+        _ => Failure::Step {
+            step: 1,
+            steps: 1,
+            exit: None,
+            signal: None,
+            tail: vec![],
+        },
+    })
+}
+
 /// JOB's next phase after EV at CTX, and what to carry out; an error for an event its phase can't take (the job is then
 /// unchanged).
 pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec<Effect>)> {
     let now = ctx.now;
     let attempt = job.attempt;
-    let end = |verdict: Verdict, how: How| -> (Phase, Vec<Effect>) {
+    let end_with = |verdict: Verdict, how: How, given: Option<Failure>| -> (Phase, Vec<Effect>) {
         let mut fx = vec![Effect::Ended(verdict.clone())];
         if attempt > 0 {
             fx.push(Effect::Forget { attempt });
         }
+        let failure = failure_of_end(job, &verdict, &how, given);
         (
             Phase::Ended(End {
                 verdict,
                 at: now,
                 how,
-                failure: None,
+                failure,
             }),
             fx,
         )
     };
+    let end = |verdict: Verdict, how: How| end_with(verdict, how, None);
     let requeue = |r: Requeue| -> (Phase, Vec<Effect>) {
         (
             ready(job, Why::New(Some(r)), ctx),
@@ -396,13 +434,26 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 },
             )
         }
-        (Phase::Running { site, .. }, Event::Verdict { verdict, .. }) => {
-            Ok(end(verdict.clone(), How::Ran(site.clone())))
-        }
+        (
+            Phase::Running { site, .. },
+            Event::Verdict {
+                verdict, failure, ..
+            },
+        ) => Ok(end_with(
+            verdict.clone(),
+            How::Ran(site.clone()),
+            failure.clone(),
+        )),
         (
             Phase::Offered { runner, .. } | Phase::Detached { runner, .. },
-            Event::Verdict { verdict, .. },
-        ) => Ok(end(verdict.clone(), How::Ran(Site::Runner(runner.clone())))),
+            Event::Verdict {
+                verdict, failure, ..
+            },
+        ) => Ok(end_with(
+            verdict.clone(),
+            How::Ran(Site::Runner(runner.clone())),
+            failure.clone(),
+        )),
         (Phase::Stopping { stop, .. }, Event::Verdict { .. }) => {
             Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
         }

@@ -41,6 +41,7 @@ use tokio::sync::mpsc;
 
 mod asks;
 mod core;
+mod failure;
 mod frames;
 #[cfg(any(test, feature = "test-support"))]
 mod hand;

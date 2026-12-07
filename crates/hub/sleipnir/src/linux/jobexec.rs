@@ -544,6 +544,50 @@ fn end_peaks(_w: Option<PeakWatch>) -> Vec<super::result::Peak> {
     vec![]
 }
 
+/// The word a command artifact's steps script writes to the log before each step, when it has more than one
+/// (`drgnx-step N of M`): [`crate::artifact::command::container_argv`].
+const STEP_MARK: &str = "drgnx-step ";
+/// The most lines, and the most bytes, of output a [`StepEnd`] keeps.
+const TAIL_LINES: usize = 20;
+const TAIL_BYTES: usize = 4096;
+
+/// The step a failed attempt ended in, from its LOG: the last step mark names it (step 1 of 1 when there is none), and
+/// what follows the mark, less the marks themselves, is its output: the last [`TAIL_LINES`] lines that fit in
+/// [`TAIL_BYTES`].
+fn step_end(log: &[u8], exit: Option<i32>, signal: Option<i32>) -> super::result::StepEnd {
+    let text = String::from_utf8_lossy(log);
+    let (mut index, mut of) = (1, 1);
+    let mut lines: Vec<&str> = vec![];
+    for l in text.lines() {
+        if let Some(rest) = l.strip_prefix(STEP_MARK)
+            && let Some((n, m)) = rest.split_once(" of ")
+            && let (Ok(n), Ok(m)) = (n.trim().parse::<u32>(), m.trim().parse::<u32>())
+        {
+            (index, of) = (n, m);
+            lines.clear();
+            continue;
+        }
+        lines.push(l);
+    }
+    let mut tail: Vec<String> = vec![];
+    let mut bytes = 0;
+    for l in lines.iter().rev().take(TAIL_LINES) {
+        if bytes + l.len() > TAIL_BYTES {
+            break;
+        }
+        bytes += l.len();
+        tail.push((*l).to_string());
+    }
+    tail.reverse();
+    super::result::StepEnd {
+        index,
+        of,
+        exit,
+        signal,
+        tail,
+    }
+}
+
 fn judge_run(
     dir: &Path,
     spec: &JobExec,
@@ -606,10 +650,11 @@ fn judge_run(
         .iter()
         .map(|r| RowResult::of(r, spec.attempt, &spec.machine))
         .collect();
+    let step = (!matches!(verdict, Verdict::Pass | Verdict::Cached(_)))
+        .then(|| step_end(&read_log(&spec.log), seen.exit_code, seen.signal));
     ResultJson {
         verdict,
-        // stub: the failed step comes with the code
-        step: None,
+        step,
         infra,
         counts: parsed.counts,
         failing: parsed.failing(),

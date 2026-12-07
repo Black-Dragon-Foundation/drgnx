@@ -251,8 +251,22 @@ impl Inner {
                 _ => forseti::Verdict::Infra(LOST.into()),
             };
             let wall_s = (now() - meta.started).max(0.0);
+            // a red here failed its one step: its exit and the last lines of its log (a time out or an infra end is
+            // filled from its verdict by the store)
+            let failure = (verdict == forseti::Verdict::Red).then(|| {
+                let log = eitri::fs::read_to_string(dir.join("log")).unwrap_or_default();
+                let lines: Vec<String> = log.lines().map(String::from).collect();
+                crate::runners::job::Failure::Step {
+                    step: 1,
+                    steps: 1,
+                    exit,
+                    signal: None,
+                    tail: crate::runners::job::tail_of(&lines),
+                }
+            });
             let ended = queue::Exited {
                 exit,
+                failure,
                 ..queue::Exited::new(verdict, wall_s)
             };
             annall::done(
@@ -584,8 +598,14 @@ impl Inner {
     /// that stopped between the store's end and [`Inner::finish`] left. Returns how many it recorded; a second call, with
     /// nothing left, returns 0.
     pub(super) async fn finish_unrecorded(&self) -> usize {
-        // stub: the real sweep comes with the code
-        0
+        let mut recorded = 0;
+        for id in self.unrecorded_ends() {
+            self.finish(&id).await;
+            if self.end(&id).await.is_some() {
+                recorded += 1;
+            }
+        }
+        recorded
     }
 
     /// Watch every job a hub before this one left without a record of its end (its folder has no summary), as the job

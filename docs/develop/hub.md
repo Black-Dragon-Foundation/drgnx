@@ -4871,6 +4871,27 @@ Tests: `runners::job::tests` (one case per finding of the queue's review, and
 over random event sequences with restarts, twice, and at the end of each sequence the eighth: with the clock past
 every bound and the jobs ahead ended, every job has ended or waits only on the user) [D].
 
+**The typed end of a job** (jobs panel, D1 and D2; `runners/job/phase.rs`, `reason.rs`, `queue/failure.rs`):
+
+- **The failure.** An `End` has `failure: Option<Failure>`: `Step`, `Fetch` (for a fetch artifact's download, with the
+  hosts its network reaches), `Tests`, `Infra` or `TimedOut`. The runner's `finished` result says the failed step
+  (`result.json` `step`, [sleipnir](sleipnir.md)); `queue::failure::failure_of` reads it, the failing tests and the spec
+  into the failure, and it travels in `Evidence`. A local job's red gets its step and the tail of its log in
+  `exec/finish.rs`. The transition fills a missing one from the verdict for every end that ran and did not pass, so
+  the invariant is one: a ran end that did not pass has a failure (the ninth invariant of `runners::job::props`). A
+  row an older hub wrote has none, and `end_reason` reads it from its verdict.
+- **The reason.** `job::end_reason(&End)` is the one map to the wire's `EndReason` (`jobs/why`'s `end.reason`, the
+  row's `end_reason`); text is made from it by the readers. `Runner::job_end` adds the time and the last 20 lines (4 KiB)
+  of the job's log.
+- **One list.** A job's status in `exec/list`, `exec/get` and `jobs/status` is its phase in the job store, never
+  whether its folder holds `summary.json`; the record only gives the summary. A restart writes the record of every
+  job the store ended without one (`Inner::finish_unrecorded`, after the restore). An artifact's build (kind `build`,
+  no start request) is a row of kind `input` with the artifact's name.
+- **Unreachable.** `Phase::Detached` keeps `since`, when the runner was lost; the row's `unreachable` names the runner
+  and the time while the attempt runs on in its grace.
+- **The cursor.** `jobs/status` has `at`, the job store's `(instance, version)` read before the rows, so a client that
+  applies the bus's changes above it never misses one and re-applies at worst one the rows already hold.
+
 ## Runners: the queue
 
 One queue holds every job but the user's servers (`runners/queue.rs`), for this machine and the runners alike. The
