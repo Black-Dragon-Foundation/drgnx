@@ -81,7 +81,13 @@ pub fn mirror(
         }
     }
     let id = commit_of(repo, tree, parent, &format!("stream {task_slug}"))?;
-    repo.reference(name.as_str(), id, PreviousValue::Any, "bru: mirror")
+    // the ref's log needs a committer: the repository's own, or git's generic one when it has none
+    let mut with_committer = repo.clone();
+    with_committer
+        .committer_or_set_generic_fallback()
+        .map_err(io_err("finding a committer failed"))?;
+    with_committer
+        .reference(name.as_str(), id, PreviousValue::Any, "bru: mirror")
         .map_err(io_err("updating the mirror ref failed"))?;
     Ok(id)
 }
