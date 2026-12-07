@@ -408,6 +408,7 @@ params! {
     GitCheckout(scm::Checkout),
     GitDeleteBranch(scm::DeleteBranch),
     GitStash(scm::Stash),
+    SearchFiles(search::FilesParams),
     SearchSymbolAt(search::SymbolAtParams),
     SearchSymbols(search::SymbolsParams),
     SearchOutline(search::OutlineParams),

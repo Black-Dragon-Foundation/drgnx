@@ -325,6 +325,7 @@
   "search/saved/put": ["user"],
   "search/saved/delete": ["user"],
   "search/saved/share": ["user"],
+  "search/files": ["user"],
   "search/scope-bases": ["user"],
   "search/typing": ["user"],
   "search/list": ["user"],

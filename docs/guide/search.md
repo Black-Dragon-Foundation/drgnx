@@ -5,9 +5,9 @@ indexes on the CPU unless you say so.
 
 ## Agents that work in a worktree
 
-An agent's search tools (`search`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`, `why`,
-`symbol_at`, `scope_bases`, `searches`) answer for the project folder the
-agent started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
+An agent's search tools (`search`, `files`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`,
+`index_list`, `index_status`, `why`, `symbol_at`, `scope_bases`, `searches`) answer for the project folder the agent
+started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
 to get answers from the worktree: its uncommitted and branch changes over the base, and the last line says "worktree: N
 files differ from the base". Only a worktree that `git worktree list` names for the project is accepted; any other path
 is refused, so an agent cannot search another project. With `base: true` the answer comes from the base (the main
@@ -27,10 +27,13 @@ current branch, its upstream and the recent branches. The globs and the git scop
 100 of the fused list, cut to the files in scope, then to `k`. A `git_base` without `git_scope: branch`, and a base
 that is no branch, are refused on `git_base`.
 
-Four more read-only tools: `why` says which layer (built-in, repo, user) and which rule decide whether a file is indexed;
+More read-only tools: `files` finds a file by its name (the paths that hold every word of `query`, a name that starts
+with the first word first, at most 100; the same files and ignore rules as the Explorer, with no dot path and no
+secret-looking name); `why` says which layer (built-in, repo, user) and which rule decide whether a file is indexed;
 `symbol_at` names the definition around a line of a file (read from disk, up to 2 MB); `scope_bases`, above; `searches`
-lists the searches you ran (`recent`) or saved (`kind: saved`, with the project's own) in the Search view. No tool saves,
-deletes or runs a replacement, and none pauses, stops or deletes an index: those stay yours.
+lists the searches you ran (`recent`) or saved (`kind: saved`, with the project's own) in the Search view;
+`index_list` and `index_status` show the state of the indexes. No tool saves, deletes or runs a replacement, and none
+pauses, stops or deletes an index: those stay yours.
 
 ## Symbols need the language grammars
 

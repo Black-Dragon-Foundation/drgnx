@@ -1188,6 +1188,7 @@ impl Front {
             | Params::SearchSavedDelete(_)
             | Params::SearchSavedShare(_)
             | Params::SearchScopeBases(_)
+            | Params::SearchFiles(_)
             | Params::SearchExport(_)
             | Params::SearchImport(_)
             | Params::SearchList(_)

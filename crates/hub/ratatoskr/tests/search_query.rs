@@ -229,6 +229,7 @@ fn mcp_search_answers_with_lag_line() {
             [
                 "commit",
                 "commits",
+                "files",
                 "find_usages",
                 "index_list",
                 "index_status",
