@@ -11,6 +11,7 @@ use runstav::methods::runners::EndReason;
 fn fetch_on_r1(q: &Arc<Queue>) -> JobRef {
     add(q, "r1", 600);
     hello(q, "r1", true, 100);
+    ready(q, "r1", 8000, &[], &[], 100);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.restartable = false;
     s.spec.derived.hosts = vec!["github.com:443".into()];
