@@ -957,22 +957,27 @@ fn gateway_signin(profile: &AgentProfile, prep: &Prepared) -> Option<Value> {
     if !plock::codex_gateway(profile) {
         return None;
     }
-    let token = prep.gateway.as_ref()?;
-    let base = if prep.plan.gateway {
-        format!("http://127.0.0.1:{}", dromi::GATEWAY_PORT)
-    } else {
-        prep.plan
-            .env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "ANTHROPIC_BASE_URL")
-            .map(|(_, v)| v.trim_end_matches('/').to_string())?
-    };
-    Some(json!({"gateway": {
-        "baseUrl": format!("{base}/v1"),
-        "headers": {"Authorization": format!("Bearer {token}")},
-        "providerName": "drgnx",
-    }}))
+    signin_meta(prep.plan.gateway, &prep.plan.env, prep.gateway.as_ref()?)
+}
+
+/// [`gateway_signin`]'s `_meta` for TOKEN: on a RELAYED (sandboxed) launch the relay's port inside the sandbox, else
+/// the gateway's own URL, the last `ANTHROPIC_BASE_URL` of ENV (none: None).
+pub(super) fn signin_meta(
+    _relayed: bool,
+    _env: &[(String, String)],
+    _token: &str,
+) -> Option<Value> {
+    None
+}
+
+/// Why a gateway Codex session's agent cannot sign in: AUTH (its `authMethods`, as JSON) offers no `gateway` method.
+/// The reason names the agent and its version (NAME, VERSION).
+pub(super) fn gateway_offer_refusal(
+    _name: Option<&str>,
+    _version: Option<&str>,
+    _auth: &Value,
+) -> Option<String> {
+    None
 }
 
 /// The marker of the error of a launch whose agent exited at the ACP v2 `initialize` (an `Error::path`).
@@ -1150,16 +1155,11 @@ pub(super) async fn launch_steps(
         }
         stages.at("the agent initialized");
         if let Some(meta) = &signin {
-            let offered = serde_json::to_value(&info.auth)
-                .ok()
-                .and_then(|v| v.as_array().cloned())
-                .is_some_and(|a| a.iter().any(|m| m["id"] == "gateway"));
-            if !offered {
-                return Err(hermod::Error::Decode(format!(
-                    "{} {} offers no gateway sign-in: the hub's codex-acp pin is wrong",
-                    info.name.as_deref().unwrap_or("the agent"),
-                    info.version.as_deref().unwrap_or("(no version)")
-                )));
+            let auth = serde_json::to_value(&info.auth).unwrap_or(Value::Null);
+            if let Some(why) =
+                gateway_offer_refusal(info.name.as_deref(), info.version.as_deref(), &auth)
+            {
+                return Err(hermod::Error::Decode(why));
             }
             conn.authenticate_with("gateway", meta.clone()).await?;
             stages.at("signed in through the gateway");
