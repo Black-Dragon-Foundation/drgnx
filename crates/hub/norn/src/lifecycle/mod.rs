@@ -127,8 +127,8 @@ pub fn caller_of(tx: &urdr::graph::Tx<'_>) -> Caller {
     }
 }
 
-/// The hub's own caller (its timer, its watchers).
-pub(crate) fn hub() -> Caller {
+/// The hub's own caller (its timer, its watchers, the stage moves that follow a gate).
+pub fn hub() -> Caller {
     Caller {
         class: urdr::graph::Class::System,
         actor: "hub".into(),
