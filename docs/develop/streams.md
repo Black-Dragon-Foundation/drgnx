@@ -95,5 +95,32 @@ Text Editing with Eg-walker", EuroSys 2025); no code of another engine is in it.
   be above it, so two replicas with different checkpoints refuse the same bad event. A `from_len` that leaves a real
   length of 2^32 chars or more, or that does not fit a merge from the start of time, is an error.
 
+## A stream's life (`spor::Store`)
+
+`spor::Store` is the one owner of the streams. A stream is a trunk or a fork of a task; its events are in segment files
+(`events.NNNN.seg`), and `streams.db` holds the rest: the state, the seals, the causes, the sequence floors and the index
+of documents. `stream_state::transition` is the one writer of that state: one SQL transaction bumps the version, writes the
+effects (the outbox) and keeps the request key. The change goes on the bus after the commit.
+
+- **Fork.** A fork copies nothing: its list is its parent's events that are in the past of the fork's base, then its own.
+- **Take.** `stage` checks and seals a batch (Ed25519 over the SHA-256 of its encoded events); `commit` writes it. A batch
+  never crosses a segment. The commit is the segment number and length in the stream's row; a restart cuts the files to it.
+- **Reads.** One engine per stream and document follows the list and answers `text`, `paths` and `transform_pos`; it takes
+  the events it lacks before it answers.
+- **Merge.** `merge` joins a stream into another by its engine. A conflict is a line cluster of the base, ours and theirs
+  (over `similar`); it is an `Op::Conflict` event of the hub writer until `resolve` keeps one side. Above
+  `merge.coarse-above` bytes a file is judged by lines only (`MergeMode::Lines`); the report and the notice say so.
+- **Undo.** `undo_cause` and `undo_writer` write the inverse of a cause's or a writer's events: an insert is deleted, a
+  delete is inserted again from the event's `text`, from the end of the text to its start.
+- **Compaction.** `compact_step` folds whole segments from the start of the log into a snapshot, at most a limit of events
+  a step. It keeps every version to keep and the base of every fork, never folds an open conflict, and never splits what an
+  event after the fold sees of a document.
+- **Redaction.** `redact` zeroes the text of one event in every event record that holds it (the later deletes' copies, the
+  forks' logs) and replaces it in every snapshot; the touched batches are sealed again. The secret is read from a record
+  that is still in a log.
+
+A crash between the file fold and the database commit leaves seals that do not match; `verify` fails, no event is lost.
+`streams.retention-days` (90) is the age of a merged or closed stream's log before its compaction.
+
 The trace tests replay the concurrent traces `friendsforever` and `clownschool` of `github.com/josephg/editing-traces`
 (CC BY 4.0, attribution in `crates/hub/spor/tests/traces/SOURCE.md`).

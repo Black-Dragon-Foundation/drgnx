@@ -218,10 +218,10 @@ fn scene() -> Scene {
         writer(&mut st, "hub"),
     );
     let mut a = Author::new(wa);
+    // batch 1 is exactly one segment (4 events): the compaction folds it into a snapshot that holds the secret
     let (doc, mut evs) = a.create("s.txt", "pre ");
-    let ins = a.insert(doc, 4, SECRET);
-    let insert = ins.id;
-    evs.push(ins);
+    evs.push(a.insert(doc, 4, SECRET));
+    evs.push(a.insert(doc, 4 + SECRET.len(), " end"));
     take(&mut st, parent, &evs);
     let alive = st.stream_version(parent).expect("a version");
     let child = st.fork(parent, TaskId(1)).expect("a fork");
@@ -230,6 +230,8 @@ fn scene() -> Scene {
     let cdel = b.delete(doc, 4, SECRET.len(), SECRET);
     take(&mut st, child, &[cdel]);
     let pdel = a.delete(doc, 4, SECRET.len(), SECRET);
+    // the insert is folded into the snapshot; the parent's delete keeps a live copy of the text, and names the secret
+    let insert = pdel.id;
     take(&mut st, parent, &[pdel]);
     for i in 0..12 {
         let e = a.insert(doc, 4, &format!("{i}"));
@@ -260,7 +262,7 @@ fn redaction_leaves_no_trace_on_disk() {
         "the secret is on disk before"
     );
     let r = redact(&mut sc.st, sc.parent, sc.insert, sc.hub).expect("redacted");
-    assert!(r.events >= 2, "the insert and the delete copies: {r:?}");
+    assert!(r.events >= 1, "the parent's delete copy: {r:?}");
     assert_eq!(hits(sc.d.path(), SECRET), 0, "no copy is left");
     drop(sc.st);
     assert_eq!(hits(sc.d.path(), SECRET), 0, "none after a restart either");
@@ -302,7 +304,7 @@ fn redaction_keeps_later_events_valid() {
 fn redaction_reaches_delete_copies_snapshots_and_forks() {
     let mut sc = scene();
     let r = redact(&mut sc.st, sc.parent, sc.insert, sc.hub).expect("redacted");
-    assert!(r.events >= 2, "the insert and the parent's delete: {r:?}");
+    assert!(r.events >= 1, "the parent's delete: {r:?}");
     assert!(
         r.snapshots >= 1,
         "the snapshot at the version where it was alive: {r:?}"
@@ -311,7 +313,7 @@ fn redaction_reaches_delete_copies_snapshots_and_forks() {
     assert_eq!(hits(sc.d.path(), SECRET), 0, "0 hits under the store root");
     let child = text_of(&mut sc.st, sc.child, "s.txt");
     assert_eq!(
-        child, "pre ",
+        child, "pre  end",
         "the child's text is valid (the secret was deleted there)"
     );
     sc.st.verify(sc.parent).expect("the parent verifies");
