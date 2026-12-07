@@ -21,6 +21,7 @@ fn fetch_on_r1(q: &Arc<Queue>) -> JobRef {
     ready(q, "r1", 8000, &[], &[], 100);
     let k = forseti::ArtifactKey("f".repeat(64));
     let mut b = blank_spec("build");
+    b.restartable = false;
     b.derived.hosts = vec!["github.com:443".into()];
     b.derived.build = Some(forseti::ArtifactBuild {
         kind: "fetch".into(),
