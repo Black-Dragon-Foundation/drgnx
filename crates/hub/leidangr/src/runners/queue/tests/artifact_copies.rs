@@ -214,8 +214,8 @@ fn a_stale_session_frame_changes_nothing() {
 }
 
 // [D] pure (spec §12): at a runner's hello its inventory is the truth: a copy it lists with the digest stays present, one
-// it does not list is gone (not held at hello), one listed with another digest is gone (mismatch), and one the hub never
-// knew becomes a row and a present copy with the listed digest
+// it does not list is gone (not held at hello), one listed with another digest is present with that digest (the runner
+// verified what it holds), and one the hub never knew becomes a row and a present copy with the listed digest
 #[test]
 fn a_hello_lists_held_copies_and_ends_the_rest() {
     saman::block_on_current(async move {
@@ -272,10 +272,7 @@ fn a_hello_lists_held_copies_and_ends_the_rest() {
         assert!(
             matches!(
                 copy_on(&q, 'c', Variant::Gate, "r1"),
-                Some(CopyState::Gone {
-                    why: GoneWhy::DigestMismatch { .. },
-                    ..
-                })
+                Some(CopyState::Present { ref digest, .. }) if digest == "sha256:other"
             ),
             "c: {:?}",
             copies(&q, 'c', Variant::Gate)
@@ -772,8 +769,8 @@ fn no_text_says_different_machines() {
 }
 
 // [D] pure (spec §5.3 step 5, §8): an input no machine may make (an image built from the tree needs build-net, which
-// this machine lacks for the project, and there is no other) holds the stage with a typed reason whose class names the
-// consent; no build job is made
+// this machine lacks for the project, and there is no other) refuses the stage with a typed reason whose class names
+// the consent; no build job is made
 #[test]
 fn an_input_no_machine_may_make_names_the_consent() {
     saman::block_on_current(async move {
@@ -797,11 +794,12 @@ fn an_input_no_machine_may_make_names_the_consent() {
         s.spec.artifacts[0].use_ = "toolchain".into();
         q.submit_on_owner(s, 100);
         q.tick(100);
+        // no machine is transient: it ends at once, as any job no machine can take, and its end names the consent
         let refusals = match phase(&q, "x1") {
-            Phase::Ready {
-                why: Why::Machines(each),
+            Phase::Ended(End {
+                how: How::NoMachine(each),
                 ..
-            } => each,
+            }) => each,
             p => panic!("{p:?}"),
         };
         let local = refusals

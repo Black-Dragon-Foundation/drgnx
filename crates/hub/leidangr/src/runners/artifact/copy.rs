@@ -59,6 +59,12 @@ pub struct Relay {
     pub digest: String,
     /// The offset the next chunk must have; none until the target said what it has.
     offset: Option<u64>,
+    /// The current stream: the offset and the time its `export` went, the time of its last chunk.
+    stream: (u64, u64, u64),
+    /// The offset and the time the store last heard.
+    told: (u64, u64),
+    /// The copy was stopped: both ends were told, and the target's `imported` (or its lost link) ends it.
+    stopped: bool,
 }
 
 impl Relay {
@@ -73,20 +79,36 @@ impl Relay {
         digest: &str,
         now_ms: u64,
     ) -> (Relay, Vec<Out>) {
-        // stub (red run): asks nothing
-        let _stub = now_ms;
-        (
-            Relay {
-                copy: copy.into(),
-                from: from.into(),
-                to: to.into(),
-                item,
-                total,
-                digest: digest.into(),
-                offset: None,
+        let r = Relay {
+            copy: copy.into(),
+            from: from.into(),
+            to: to.into(),
+            item,
+            total,
+            digest: digest.into(),
+            offset: None,
+            stream: (0, now_ms, now_ms),
+            told: (0, now_ms),
+            stopped: false,
+        };
+        let out = vec![r.begin()];
+        (r, out)
+    }
+
+    /// The `import-begin` the target hears.
+    fn begin(&self) -> Out {
+        Out::Send {
+            to: self.to.clone(),
+            frame: Frame::ImportBegin {
+                copy: self.copy.clone(),
+                project: self.item.project.clone(),
+                key: self.item.key.clone(),
+                variant: self.item.variant,
+                kind: self.item.kind.clone(),
+                total: self.total,
+                digest: self.digest.clone(),
             },
-            vec![],
-        )
+        }
     }
 
     /// The offset the next chunk must have.
@@ -94,32 +116,138 @@ impl Relay {
         self.offset
     }
 
+    /// The rate samples of the current stream at its end, NOW_MS: each end that is a link, in its own direction.
+    fn samples(&self, now_ms: u64) -> Vec<Out> {
+        let (from_off, began, last_chunk) = self.stream;
+        let bytes = self.offset.unwrap_or(from_off).saturating_sub(from_off);
+        let mut out = vec![];
+        for (machine, dir, until) in [
+            (&self.from, Dir::FromRunner, last_chunk),
+            (&self.to, Dir::ToRunner, now_ms),
+        ] {
+            let secs = until.saturating_sub(began) as f64 / 1000.0;
+            if machine != forseti::place::inputs::HUB && bytes > 0 && secs > 0.0 {
+                out.push(Out::Sample {
+                    machine: machine.clone(),
+                    dir,
+                    bytes,
+                    secs,
+                });
+            }
+        }
+        out
+    }
+
     /// Frame F of runner MACHINE about this copy, at NOW_MS.
     pub fn on_frame(&mut self, machine: &str, f: &Frame, now_ms: u64) -> Vec<Out> {
-        // stub (red run): nothing
-        let _stub = (machine, f, now_ms);
-        vec![]
+        match f {
+            Frame::ImportPart { copy, have } if *copy == self.copy && machine == self.to => {
+                self.offset = Some(*have);
+                self.stream = (*have, now_ms, now_ms);
+                self.told = (*have, now_ms);
+                vec![Out::Send {
+                    to: self.from.clone(),
+                    frame: Frame::Export {
+                        copy: self.copy.clone(),
+                        project: self.item.project.clone(),
+                        key: self.item.key.clone(),
+                        variant: self.item.variant,
+                        kind: self.item.kind.clone(),
+                        offset: *have,
+                    },
+                }]
+            }
+            Frame::ExportChunk {
+                copy,
+                offset,
+                total,
+                error,
+                bytes,
+                ..
+            } if *copy == self.copy && machine == self.from => {
+                if error.is_some() {
+                    return vec![Out::End(Err(CopyFailure::SourceGone))];
+                }
+                if self.offset != Some(*offset) {
+                    return vec![];
+                }
+                let next = offset + bytes.len() as u64;
+                self.offset = Some(next);
+                self.stream.2 = now_ms;
+                let mut out = vec![Out::Send {
+                    to: self.to.clone(),
+                    frame: Frame::ImportChunk {
+                        copy: self.copy.clone(),
+                        offset: *offset,
+                        total: *total,
+                        bytes: bytes.clone(),
+                    },
+                }];
+                let (at, when) = self.told;
+                if next - at >= PROGRESS_BYTES || now_ms.saturating_sub(when) >= PROGRESS_MS {
+                    self.told = (next, now_ms);
+                    out.push(Out::Progress { offset: next });
+                }
+                out
+            }
+            Frame::Imported {
+                copy,
+                digest,
+                error,
+            } if *copy == self.copy && machine == self.to => {
+                let mut out = self.samples(now_ms);
+                out.push(Out::End(match (digest, error) {
+                    (Some(d), None) => Ok(d.clone()),
+                    (_, Some(e)) if e.contains("no room") || e.contains("disk full") => {
+                        Err(CopyFailure::TargetDiskFull)
+                    }
+                    (_, Some(e)) => Err(CopyFailure::LoadFailed(e.clone())),
+                    (None, None) => Err(CopyFailure::LoadFailed("no digest".into())),
+                }));
+                out
+            }
+            _ => vec![],
+        }
     }
 
     /// Runner MACHINE's link was lost: a lost source ends the copy (the next plan finds another way); a lost target
-    /// waits for its new link.
+    /// waits for its new link, unless the copy was stopped (no answer will come).
     pub fn lost(&mut self, machine: &str) -> Vec<Out> {
-        // stub (red run): nothing
-        let _stub = machine;
+        if machine == self.to && self.stopped {
+            return vec![Out::End(Err(CopyFailure::Stopped))];
+        }
+        if machine == self.from {
+            return vec![Out::End(Err(CopyFailure::LinkLost))];
+        }
+        if machine == self.to {
+            self.offset = None;
+        }
         vec![]
     }
 
     /// Runner MACHINE has a new link at NOW_MS: a target is asked again what it has.
     pub fn relinked(&mut self, machine: &str, now_ms: u64) -> Vec<Out> {
-        // stub (red run): nothing
-        let _stub = (machine, now_ms);
-        vec![]
+        if machine != self.to {
+            return vec![];
+        }
+        self.offset = None;
+        self.stream = (0, now_ms, now_ms);
+        vec![self.begin()]
     }
 
     /// The copy is stopped: both ends are told.
     pub fn stop(&mut self) -> Vec<Out> {
-        // stub (red run): nothing
-        vec![]
+        self.offset = None;
+        self.stopped = true;
+        [&self.from, &self.to]
+            .into_iter()
+            .map(|m| Out::Send {
+                to: m.clone(),
+                frame: Frame::CopyCancel {
+                    copy: self.copy.clone(),
+                },
+            })
+            .collect()
     }
 }
 
