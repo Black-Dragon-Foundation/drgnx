@@ -67,7 +67,7 @@ impl From<&forseti::CacheSpec> for SuiteCache {
             inside: c.inside.clone(),
             sharing: c.sharing,
             budget_bytes: c.budget_bytes(),
-            size_env: None,
+            size_env: c.size_env.clone(),
         }
     }
 }
@@ -75,8 +75,15 @@ impl From<&forseti::CacheSpec> for SuiteCache {
 /// The variables that give each of SUITE_CACHES with a `size-env` and a budget its share, in MiB (`<n>M`, the form
 /// sccache and ccache read): the tool trims at write time in its own order, and the guard removes the whole cache only
 /// when it is far over (runner disk spec §5.3).
-pub fn size_vars(_suite_caches: &[SuiteCache]) -> Vec<(String, String)> {
-    Vec::new()
+pub fn size_vars(suite_caches: &[SuiteCache]) -> Vec<(String, String)> {
+    suite_caches
+        .iter()
+        .filter_map(|c| {
+            let var = c.size_env.as_ref()?;
+            let mib = c.budget_bytes? >> 20;
+            Some((var.clone(), format!("{mib}M")))
+        })
+        .collect()
 }
 
 /// What `mounts_for` needs to know of a job.
@@ -179,7 +186,7 @@ pub fn for_network(caches: Vec<SuiteCache>) -> Vec<SuiteCache> {
 /// Removes the private caches of JOB's attempt (those of SUITE_CACHES that are `private`; every one for a networked job)
 /// with their items in REG: a private cache's `keep` is `0s`, so it is gone with its job, never kept for another.
 pub fn remove_private(
-    _reg: &mut Register,
+    reg: &mut Register,
     job: &CacheJob,
     suite_caches: &[SuiteCache],
 ) -> villa::Result<()> {
@@ -188,17 +195,34 @@ pub fn remove_private(
         .filter(|c| c.sharing == Sharing::Private)
         .cloned()
         .collect();
+    let failed = |m: &Mount, e: std::io::Error| {
+        villa::Error::io(format!("the private cache {}: {e}", m.host.display()))
+    };
     for m in mounts_for(job, &[], &private) {
-        match std::fs::remove_dir_all(&m.host) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(villa::Error::io(format!(
-                    "the private cache {}: {e}",
-                    m.host.display()
-                )));
+        let rel = m
+            .host
+            .strip_prefix(reg.root())
+            .map_err(|_| villa::Error::refused("a cache outside the runner folder"))?
+            .to_path_buf();
+        let id = format!("cache:{}", rel.display());
+        if reg.state(&id).is_none() {
+            // never registered (the job ended before its caches were): only its folder, if any
+            match super::guard::remove_beneath(reg.root(), &rel) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&m, e)),
+                _ => continue,
             }
         }
+        // the item goes as every removal does: the intent recorded, the folder renamed into trash, the trash emptied
+        let evict = forseti::disk::plan::Evict {
+            id: id.clone(),
+            step: 0,
+            why: forseti::disk::plan::Why::Ordered("a private cache ends with its job".into()),
+            score: None,
+            rule: "disk.kinds.cache.keep".into(),
+        };
+        super::guard::trash(reg, &id, &evict)
+            .and_then(|_| super::guard::empty(reg, &id))
+            .map_err(|e| failed(&m, e))?;
     }
     Ok(())
 }

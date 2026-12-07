@@ -390,7 +390,7 @@ fn caches_of(c: &Canon) -> Vec<CacheSpec> {
                     .map(|(k, v)| (k, expand(&v)))
                     .collect(),
                 readonly_env: vec![],
-                size_env: None,
+                size_env: str_of(x, "size-env"),
                 name,
             })
         })
@@ -764,6 +764,15 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     };
     // the stage's own `unit-mib`, else its preset's (a rustc of the `cargo` preset peaks near 2.5 GiB)
     let preset_unit_mib = preset.as_ref().and_then(|p| p.unit_mib);
+    // a cache the preset declares too keeps the preset's `size-env` (the tool's own size limit; the key has it in the
+    // preset's canon)
+    let mut caches = caches_of(&canon);
+    for c in caches.iter_mut().filter(|c| c.size_env.is_none()) {
+        c.size_env = preset
+            .as_ref()
+            .and_then(|p| p.caches.iter().find(|d| d.name == c.name))
+            .and_then(|d| d.size_env.clone());
+    }
     let mut derived = Derived {
         outputs: preset
             .as_ref()
@@ -772,7 +781,7 @@ fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
         unpooled: !e.outputs_pool,
         report: preset.and_then(|p| p.results.report),
         toolchain: tc.as_ref().map(|t| t.identity.clone()),
-        caches: caches_of(&canon),
+        caches,
         expand: true,
         io_heavy: class == Class::IoHeavy,
         host: e.host,

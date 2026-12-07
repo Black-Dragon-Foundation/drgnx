@@ -21,6 +21,8 @@ env = { CARGO_HOME = "{cache:cargo-home}" }
 [caches.sccache]
 kind = "compiler"
 env = { RUSTC_WRAPPER = "sccache", SCCACHE_DIR = "{cache:sccache}" }
+# sccache keeps itself at the cache's share (the runner sets it, `<MiB>M`) and trims at write time
+size-env = "SCCACHE_CACHE_SIZE"
 
 [units]
 # the workspace members, one unit a line: NAME DIR DEP… (the deps are the members it names by path, of any kind)

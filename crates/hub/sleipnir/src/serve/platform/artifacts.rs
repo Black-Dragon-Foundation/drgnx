@@ -162,15 +162,19 @@ fn suite_caches(spec: &JobSpec) -> Vec<SuiteCache> {
     }
 }
 
-/// An attempt of SPEC (id ATTEMPT, `<job>.<attempt>`) in DIR ended: a networked job's private caches go with it, so
-/// what its network brought is never read by another job.
+/// An attempt of SPEC (id ATTEMPT, `<job>.<attempt>`) in DIR ended: its private caches go with it (a private cache's
+/// `keep` is `0s`; every cache of a networked job is private, so what its network brought is never read by another job).
 pub(super) fn attempt_ended(
     root: &Path,
     dir: &Path,
     spec: &JobSpec,
     attempt: &str,
 ) -> villa::Result<()> {
-    if spec.derived.hosts.is_empty() {
+    let caches = suite_caches(spec);
+    if !caches
+        .iter()
+        .any(|c| c.sharing == forseti::Sharing::Private)
+    {
         return Ok(());
     }
     let outputs_dir = dir.join(OUTPUTS_DIR);
@@ -183,7 +187,7 @@ pub(super) fn attempt_ended(
         outputs_dir: &outputs_dir,
     };
     let mut reg = Register::open(root)?;
-    cache::remove_private(&mut reg, &job, &suite_caches(spec))
+    cache::remove_private(&mut reg, &job, &caches)
 }
 
 /// The command line of a `files` download (a fetch with no steps): the runner's own `EXE files-fetch`, which reads the
@@ -381,6 +385,8 @@ pub(super) fn prepare(
             pairs.extend(c.readonly_env.iter().cloned());
         }
     }
+    // each cache whose tool keeps its own size gets its share (`size-env`): the tool trims at write time
+    pairs.extend(cache::size_vars(&specs));
     pairs.extend(spec.derived.env.iter().cloned());
     let (env, key_vars) = if spec.derived.expand || !pairs.is_empty() {
         let e = expand::expand_env(&pairs, &ctx)?;

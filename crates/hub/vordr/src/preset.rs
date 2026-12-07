@@ -150,7 +150,7 @@ const FETCH_USE: &[&str] = &["mode", "at"];
 const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
 const POINT: &[&str] = &["env", "flag", "mount"];
 const TRIM: &[&str] = &["unread-days", "dirs", "drop-order"];
-const CACHE: &[&str] = &["kind", "env"];
+const CACHE: &[&str] = &["kind", "env", "size-env"];
 const UNITS: &[&str] = &["command", "reader", "dialect", "name"];
 const RESULTS: &[&str] = &["parser", "report", "pass-exits", "unit"];
 const CACHE_KINDS: &[&str] = &["compiler", "packages", "other"];
@@ -229,6 +229,15 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
                     "`kind` is compiler, packages or other",
                 );
             }
+            let size_env = c.get("size-env");
+            if let Some(s) = size_env
+                && s.as_str().is_none()
+            {
+                cx.err(
+                    s.span(),
+                    "`size-env` is the name of the variable that sets the tool's own size limit",
+                );
+            }
             p.caches.push(CacheDecl {
                 name: n.to_string(),
                 kind: kind.to_string(),
@@ -236,7 +245,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
                     .get("env")
                     .map(|i| env_pairs(&mut cx, i, "env"))
                     .unwrap_or_default(),
-                size_env: None,
+                size_env: size_env.and_then(|s| s.as_str()).map(String::from),
             });
         }
     }
@@ -581,11 +590,15 @@ fn canon(p: &Preset) -> Canon {
                 p.caches
                     .iter()
                     .map(|c| {
-                        Canon::Plist(vec![
+                        let mut kv = vec![
                             ("name".into(), Canon::Str(c.name.clone())),
                             ("kind".into(), Canon::Str(c.kind.clone())),
                             ("env".into(), kvs(&c.env)),
-                        ])
+                        ];
+                        if let Some(s) = &c.size_env {
+                            kv.push(("size-env".into(), Canon::Str(s.clone())));
+                        }
+                        Canon::Plist(kv)
                     })
                     .collect(),
             ),
