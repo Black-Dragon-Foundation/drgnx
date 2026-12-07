@@ -657,7 +657,7 @@ fn hidden_ranges_keep_their_names_through_edits() {
     let text: String = (0..10).map(|i| format!("{i:02}\n")).collect();
     let mut p = Pair::new(&text);
     // lines 1–2 hidden after line 0 (unnamed), lines 5–7 after line 4 as "body"
-    p.m.set_hidden_named(&[(17, 26, Some("body")), (5, 11, None)]);
+    p.m.set_hidden_named(&[(14, 23, Some("body")), (2, 8, None)]);
     let got = p.m.hidden_in(0, 30);
     assert_eq!(
         got,
@@ -672,8 +672,8 @@ fn hidden_ranges_keep_their_names_through_edits() {
         [(1, 2, None), (5, 3, Some("body".into()))]
     );
     // the unnamed range's text deleted: it goes, the name stays with its range
-    p.edit(6, 9, "");
-    assert_eq!(p.m.hidden_in(0, 39), [(2, 3, Some("body".into()))]);
+    p.edit(5, 6, "");
+    assert_eq!(p.m.hidden_in(0, 39), [(3, 3, Some("body".into()))]);
     p.check();
 }
 

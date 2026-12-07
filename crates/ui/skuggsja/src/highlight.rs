@@ -249,14 +249,8 @@ impl Highlighter {
         let old = self.live.as_ref().map(|l| (l.tree.clone(), l.rope.clone()));
         let (compiled, source) = (self.compiled.clone(), self.source);
         let task = self.pool.spawn("highlight:parse", async move {
-            let job = saman::spawn_blocking("highlight:parse-job", move || {
-                parse_job(&grammar, compiled, source, old, rope, version)
-            })
-            .await;
-            let result = match job {
-                Ok(r) => r,
-                Err(e) => Err(e.to_string()),
-            };
+            // the parse runs on the pool's own worker, in one poll: dropping the task before it runs cancels it
+            let result = parse_job(&grammar, compiled, source, old, rope, version);
             saman::delivered(tx.send(result), "the highlight parse");
         });
         self.pending = Some(Pending {
