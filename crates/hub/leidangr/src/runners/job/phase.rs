@@ -155,12 +155,68 @@ pub enum How {
     Oom(forseti::OomEnd),
 }
 
+/// What a job that ran and did not pass failed with, as data: the step, the exit, the words it left. Kept in its [`End`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Failure {
+    /// Step STEP of STEPS ended with EXIT (none: a signal, or none left), or SIGNAL. TAIL: the last lines of its output.
+    Step {
+        step: u32,
+        steps: u32,
+        exit: Option<i32>,
+        signal: Option<i32>,
+        tail: Vec<String>,
+    },
+    /// The same for a fetch artifact's download; HOSTS are the hosts its network reaches.
+    Fetch {
+        hosts: Vec<String>,
+        step: u32,
+        steps: u32,
+        exit: Option<i32>,
+        tail: Vec<String>,
+    },
+    /// Its tests ran: RAN of them, FAILED did not pass, FIRST names the first failing ones.
+    Tests {
+        ran: u32,
+        failed: u32,
+        first: Vec<String>,
+    },
+    /// The machine or the hub failed it: a short CLASS (`setup`, `proxy`, `stuck`) and the DETAIL in words.
+    Infra { class: String, detail: String },
+    /// It ran past its time box.
+    TimedOut { limit_s: u64 },
+}
+
+/// The most lines, and the most bytes, of output a [`Failure`] keeps.
+pub const TAIL_LINES: usize = 20;
+pub const TAIL_BYTES: usize = 4096;
+
+/// The last [`TAIL_LINES`] lines of LINES that fit in [`TAIL_BYTES`] together (the first line that does not fit ends the
+/// tail, so a line is never cut).
+pub fn tail_of(lines: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = vec![];
+    let mut bytes = 0;
+    for l in lines.iter().rev().take(TAIL_LINES) {
+        if bytes + l.len() > TAIL_BYTES {
+            break;
+        }
+        bytes += l.len();
+        kept.push(l.clone());
+    }
+    kept.reverse();
+    kept
+}
+
 /// A job's end: kept in the store for `jobs.ended-days`, never changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct End {
     pub verdict: Verdict,
     pub at: u64,
     pub how: How,
+    /// What a job that ran and did not pass failed with. Always set for `How::Ran` and a verdict that is not a pass (the
+    /// store's transition fills a missing one from the verdict); none for every other end, and for a row an older hub
+    /// wrote.
+    #[serde(default)]
+    pub failure: Option<Failure>,
 }
 
 /// A job's phase: the only state a job has.
@@ -187,6 +243,9 @@ pub enum Phase {
         runner: String,
         attempt: u32,
         grace_until: u64,
+        /// When it could not be heard any more (seconds since the epoch; 0 in a row an older hub wrote).
+        #[serde(default)]
+        since: u64,
     },
     /// Stopped on SITE; the attempt's end is awaited until SINCE + the stop wait.
     Stopping {

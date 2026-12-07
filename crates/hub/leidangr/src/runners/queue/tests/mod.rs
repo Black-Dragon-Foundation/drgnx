@@ -2,6 +2,7 @@ use super::*;
 
 mod canary_hold;
 mod cross_path;
+mod jobs_end;
 mod local_child;
 mod local_runner;
 mod old_protocol;
@@ -2472,7 +2473,7 @@ fn with_artifacts(rows: Vec<(jb::ArtifactRow, String)>) -> (tempfile::TempDir, A
             for ev in [
                 crate::runners::job::testkit::placed(site, 1, ctx.now),
                 jb::Event::Accepted,
-                jb::Event::Verdict(forseti::Verdict::Pass),
+                jb::Event::verdict(forseti::Verdict::Pass),
             ] {
                 st.store.apply(&row.builder, ev, &ctx).unwrap();
             }

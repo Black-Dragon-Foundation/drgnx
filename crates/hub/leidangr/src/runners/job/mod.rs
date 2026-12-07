@@ -8,6 +8,7 @@ pub mod passes;
 pub mod phase;
 pub mod presence;
 pub mod publish;
+pub mod reason;
 pub mod render;
 pub mod store;
 pub mod tables;
@@ -15,10 +16,11 @@ pub mod transition;
 
 pub use passes::{Evidence, StageRef, UnitResult};
 pub use phase::{
-    Class, End, Held, How, Job, Kind, Phase, Proc, Refusal, Requeue, Room, Site, Stop, Why,
+    Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Refusal, Requeue, Room, Site, Stop, Why,
 };
 pub use presence::Holding;
 pub use publish::{Cmd, Outcome, STORE};
+pub use reason::end_reason;
 pub use store::{Artifact, ArtifactRow, JobReader, Store, Write, serving};
 pub use transition::{Ctx, Effect, Event, OomRun, STOP_WAIT_S, WAIT_LIMIT_S, transition};
 

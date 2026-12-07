@@ -695,6 +695,9 @@ pub struct JobsStatus {
     /// Each waiting job's place.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub waiters: Vec<WaiterLine>,
+    /// The `jobs` store's place when the rows were read: a client that applies bus changes drops each change at or
+    /// below `at.version`.
+    pub at: straumr::Cursor,
 }
 
 /// `runners/graph`'s params: the resource graph now, or as it was at a time; or the subgraph around a node.
@@ -815,12 +818,76 @@ pub struct WhyStep {
     pub eta_s: Option<u64>,
 }
 
-/// `jobs/why`'s answer: the job, then what it waits for, to the end of the chain.
+/// Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job
+/// store's end is `leidangr::runners::job::end_reason`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum EndReason {
+    /// It ran to its end and passed.
+    Passed,
+    /// Step STEP of STEPS ended with EXIT (or SIGNAL).
+    StepFailed {
+        step: u32,
+        steps: u32,
+        exit: Option<i32>,
+        signal: Option<i32>,
+    },
+    /// The download step of a fetch artifact failed; HOSTS are the hosts its network reaches.
+    FetchFailed {
+        hosts: Vec<String>,
+        step: u32,
+        steps: u32,
+        exit: Option<i32>,
+    },
+    /// Its tests ran and FAILED of RAN did not pass; FIRST names the first failing tests.
+    TestsFailed {
+        ran: u32,
+        failed: u32,
+        first: Vec<String>,
+    },
+    /// The machine or the hub failed it, not the job: CLASS is the short name (`setup`, `proxy`, `stuck`), DETAIL the words.
+    Infra { class: String, detail: String },
+    /// It ran past its time box of LIMIT_S seconds.
+    TimedOut { limit_s: u64 },
+    /// BY stopped it.
+    Stopped { by: String },
+    /// A job it needs ended VERDICT, not passed.
+    NeedFailed { job: String, verdict: String },
+    /// No machine can take it.
+    NoMachine,
+    /// It waited past its limit of LIMIT_S seconds.
+    WaitedPast { limit_s: u64 },
+    /// The user denied its card.
+    Denied,
+    /// Its runner went, and it could not run again.
+    RunnerLost { runner: String },
+    /// The hub restarted while it ran here, and its unit was gone.
+    HubRestarted,
+    /// It ran out of memory, and no larger attempt was left.
+    Oom,
+}
+
+/// How an ended job ended: the typed reason, when, and the last lines of its log.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobEnd {
+    pub reason: EndReason,
+    /// Seconds since the epoch.
+    pub at: u64,
+    /// The last lines of its log (at most 20, at most 4 KiB).
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub log_tail: Vec<String>,
+}
+
+/// `jobs/why`'s answer: the job, then what it waits for, to the end of the chain; for a job that ended, its end.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Why {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub steps: Vec<WhyStep>,
+    /// How the job ended; none while it waits or runs, and for a job the hub does not know.
+    #[serde(default)]
+    pub end: Option<JobEnd>,
 }
 
 /// `jobs/history`'s params: a job name (a stage's), as its history key says it.

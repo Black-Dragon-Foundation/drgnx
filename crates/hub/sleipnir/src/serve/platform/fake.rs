@@ -200,6 +200,7 @@ impl Platform for Fake {
         .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
         ResultJson {
             verdict: Verdict::Pass,
+            step: None,
             infra: None,
             counts: Default::default(),
             rows: self

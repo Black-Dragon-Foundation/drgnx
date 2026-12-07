@@ -1,7 +1,7 @@
 //! The store's cases: one per finding of the queue's review (ORG review 2026-11-28) the store's rules answer, and the
 //! rules a wait follows (every machine named, an end when only the user can help, the deadline, the card).
 
-use super::phase::{Class, End, Held, How, Phase, Site, Stop, Why};
+use super::phase::{Class, End, Failure, Held, How, Phase, Site, Stop, Why};
 use super::render;
 use super::store::{Artifact, Store};
 use super::testkit::*;
@@ -63,7 +63,7 @@ fn built_on(s: &mut Store, id: &str, key: &str, runner: &str) {
     s.put_artifact(&row).unwrap();
     s.submit(b, &ctx(100)).unwrap();
     running_on(s, id, runner, 101);
-    s.apply(id, Event::Verdict(Verdict::Pass), &ctx(102))
+    s.apply(id, Event::verdict(Verdict::Pass), &ctx(102))
         .unwrap();
 }
 
@@ -91,7 +91,7 @@ fn a_restart_keeps_a_builds_artifact_and_its_pass_makes_it_present() {
         Artifact::Building("xb".into())
     );
     s.apply("xb", Event::Reattached, &ctx(201)).unwrap();
-    s.apply("xb", Event::Verdict(Verdict::Pass), &ctx(202))
+    s.apply("xb", Event::verdict(Verdict::Pass), &ctx(202))
         .unwrap();
     assert_eq!(s.artifact(p, "kkk", author), Artifact::Present("r1".into()));
 }
@@ -106,7 +106,7 @@ fn a_need_that_fails_ends_its_consumer_in_the_same_write() {
     assert_eq!(phase(&s, "xc"), Phase::Held(Held::Needs(vec!["xa".into()])));
     s.take_writes();
     placed(&mut s, "xa", Site::Local, 101);
-    s.apply("xa", Event::Verdict(Verdict::Red), &ctx(102))
+    s.apply("xa", Event::verdict(Verdict::Red), &ctx(102))
         .unwrap();
     match phase(&s, "xc") {
         Phase::Ended(End {
@@ -145,7 +145,7 @@ fn an_ended_need_is_read_after_a_restart() {
     let mut s = store(t.path());
     s.submit(job("xa", &[]), &ctx(100)).unwrap();
     placed(&mut s, "xa", Site::Local, 101);
-    s.apply("xa", Event::Verdict(Verdict::Pass), &ctx(102))
+    s.apply("xa", Event::verdict(Verdict::Pass), &ctx(102))
         .unwrap();
     let mut s = reload(t.path());
     s.restart(&|_| false, &ctx(200)).unwrap();
@@ -187,7 +187,7 @@ fn a_stop_on_a_runner_cancels_it_there() {
         "{:?}",
         s.get("xb")
     );
-    s.apply("xb", Event::Verdict(Verdict::Cancelled), &ctx(103))
+    s.apply("xb", Event::verdict(Verdict::Cancelled), &ctx(103))
         .unwrap();
     assert!(matches!(
         phase(&s, "xb"),
@@ -279,7 +279,7 @@ fn an_ended_runner_job_keeps_its_machine() {
     s.submit(job("xr", &[]), &ctx(100)).unwrap();
     running_on(&mut s, "xr", "r1", 101);
     let fx = s
-        .apply("xr", Event::Verdict(Verdict::Pass), &ctx(150))
+        .apply("xr", Event::verdict(Verdict::Pass), &ctx(150))
         .unwrap();
     let j = s.get("xr").unwrap();
     assert_eq!(j.phase.site(), Some(Site::Runner("r1".into())));
@@ -332,7 +332,7 @@ fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
     assert_eq!(rows(&s), 20);
     for n in 0..20u64 {
         let id = format!("xi{n}");
-        s.apply(&id, Event::Verdict(Verdict::Pass), &ctx(150))
+        s.apply(&id, Event::verdict(Verdict::Pass), &ctx(150))
             .unwrap();
         assert!(s.input(&id).is_none(), "{id}: its inputs went with its end");
     }
@@ -348,7 +348,7 @@ fn a_job_submitted_again_never_reuses_an_attempt_number() {
     let mut s = store(t.path());
     s.submit(job("xs", &[]), &ctx(100)).unwrap();
     running_on(&mut s, "xs", "r1", 101);
-    s.apply("xs", Event::Verdict(Verdict::Pass), &ctx(150))
+    s.apply("xs", Event::verdict(Verdict::Pass), &ctx(150))
         .unwrap();
     assert_eq!(s.get("xs").unwrap().attempt, 1);
     s.submit(job("xs", &[]), &ctx(200)).unwrap();
@@ -453,7 +453,7 @@ fn a_job_behind_a_long_one_waits_past_the_limit_and_runs() {
         "{:?}",
         phase(&s, "xq")
     );
-    s.apply("xlong", Event::Verdict(Verdict::Pass), &ctx(late))
+    s.apply("xlong", Event::verdict(Verdict::Pass), &ctx(late))
         .unwrap();
     placed(&mut s, "xq", Site::Local, late + 1);
     assert!(phase(&s, "xq").here(), "{:?}", phase(&s, "xq"));
@@ -698,4 +698,53 @@ fn an_oom_that_cannot_grow_ends_with_its_reason() {
             ..
         })
     ));
+}
+
+// [D] pure (a file; D1): the typed failure of a fetch job is kept in its end and read back after a restart
+#[test]
+fn a_failed_fetch_job_keeps_its_typed_reason() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    let (b, row) = build("xf", "fff");
+    s.put_artifact(&row).unwrap();
+    s.submit(b, &ctx(100)).unwrap();
+    running_on(&mut s, "xf", "r1", 101);
+    let failure = Failure::Fetch {
+        hosts: vec!["github.com:443".into()],
+        step: 1,
+        steps: 1,
+        exit: Some(6),
+        tail: vec!["curl: (6) could not resolve host".into()],
+    };
+    s.apply(
+        "xf",
+        Event::Verdict {
+            verdict: Verdict::Red,
+            failure: Some(failure.clone()),
+        },
+        &ctx(102),
+    )
+    .unwrap();
+    let r = reload(t.path());
+    let end = r
+        .get("xf")
+        .and_then(|j| j.phase.ended().cloned())
+        .expect("the job ended");
+    assert_eq!(end.failure, Some(failure));
+}
+
+// [D] pure (D1): a phase row an older hub wrote, with no `failure`, still decodes, and its end has none
+#[test]
+fn an_old_end_row_without_a_failure_still_reads() {
+    let old = r#"{"Ended":{"verdict":"Red","at":5,"how":{"Ran":"Local"}}}"#;
+    let phase: Phase = serde_json::from_str(old).expect("the old row decodes");
+    let end = phase.ended().expect("ended");
+    assert_eq!((end.at, end.failure.as_ref()), (5, None));
+    // a detached row of an older hub has no `since`
+    let old = r#"{"Detached":{"runner":"r1","attempt":1,"grace_until":9}}"#;
+    let phase: Phase = serde_json::from_str(old).expect("the old detached row decodes");
+    assert!(
+        matches!(phase, Phase::Detached { since: 0, .. }),
+        "{phase:?}"
+    );
 }

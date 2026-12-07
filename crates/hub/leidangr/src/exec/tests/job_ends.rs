@@ -1,0 +1,180 @@
+//! One job list, and every job readable (jobs panel, D1 and D2): the rows are the job store's, an ended job is never
+//! listed as running, and an input job (an artifact's build) has a row, a log and an end like any other.
+//!
+//! test-pattern: [D] pure: a runner over a temporary folder; the store's end is made by hand, the job layer's record is not.
+
+use super::*;
+use crate::runners::job::{Failure, Phase};
+use runstav::methods::runners::EndReason;
+
+/// A job that runs `sleep` for the test, ended in the store with VERDICT and its record not written (the job layer's
+/// `finish` is held off): what a hub that stopped between the store's end and its record leaves.
+async fn ended_unrecorded(r: &Runner, d: &Path, verdict: forseti::Verdict) -> String {
+    let id = r
+        .start(spec(Starter::User, d, "sleep 30", Duration::from_secs(30)))
+        .await
+        .unwrap();
+    let inner = r.inner.get().unwrap().clone();
+    // nothing records the end while the id is marked
+    saman::lock(&inner.finishing).insert(id.clone());
+    let q = r.queue().unwrap();
+    q.ended(
+        &id,
+        crate::runners::queue::Exited::new(verdict, 1.0),
+        now() as u64,
+    )
+    .await
+    .unwrap();
+    q.release(&id).await.unwrap();
+    id
+}
+
+/// [D] (D2, the spec's red) A job the store ended is never a running row, whether or not the job layer recorded its end:
+/// the list takes its status from the store's phase, and `get` says how it ended.
+#[test]
+fn ghost_rows_do_not_survive_a_hub_restart() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = open(d.path());
+        let id = ended_unrecorded(&r, d.path(), forseti::Verdict::Red).await;
+        let running = r.list(None, true).await;
+        assert!(
+            running.iter().all(|row| row.id != id),
+            "the ended job is no running row: {running:?}"
+        );
+        let row = r.get(&id).await.expect("the job");
+        assert!(
+            !matches!(row.status, ExecStatus::Running | ExecStatus::Queued),
+            "{row:?}"
+        );
+        assert!(
+            matches!(row.end_reason, Some(EndReason::StepFailed { .. })),
+            "{row:?}"
+        );
+    })
+}
+
+/// [D] (D2) The start settles what the last hub left: every job the store ended whose folder has no record gets its
+/// record from `finish_unrecorded`, and a second call has nothing to do.
+#[test]
+fn ended_jobs_never_list_as_running_after_a_restart() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = open(d.path());
+        let id = ended_unrecorded(&r, d.path(), forseti::Verdict::Pass).await;
+        let inner = r.inner.get().unwrap().clone();
+        saman::lock(&inner.finishing).remove(&id);
+        let record = inner.dir(&id).join(RECORDED);
+        assert!(!record.exists(), "no record yet");
+        assert_eq!(inner.finish_unrecorded().await, 1);
+        assert!(record.exists(), "the job layer recorded the end");
+        assert_eq!(inner.finish_unrecorded().await, 0, "a second call");
+        let row = r.get(&id).await.expect("the job");
+        assert_eq!(row.status, ExecStatus::Done, "{row:?}");
+        assert!(row.summary.is_some(), "the record gave its summary");
+    })
+}
+
+/// [D] (D1) An input job (a fetch artifact's download that failed on a runner) has a row of kind `input` naming the
+/// artifact, its log reads, and `job_end` gives the typed reason with the last lines of the log.
+#[test]
+fn an_input_job_is_readable_after_it_failed() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = open(d.path());
+        let q = r.queue().unwrap();
+        let mut spec = crate::runners::queue::blank_spec("xin1");
+        spec.derived.hosts = vec!["github.com:443".into()];
+        spec.derived.build = Some(forseti::ArtifactBuild {
+            kind: "fetch".into(),
+            key: forseti::ArtifactKey("f".repeat(64)),
+            name: "deny-data".into(),
+            steps: vec![],
+            keep: None,
+            image: None,
+        });
+        q.submit_on_owner(
+            crate::runners::queue::Submit {
+                id: "xin1".into(),
+                session: None,
+                own: forseti::Priority::P3,
+                spec,
+                place: Default::default(),
+                pending: serde_json::Value::Null,
+                inputs: None,
+            },
+            now() as u64,
+        );
+        let dir = r.inner.get().unwrap().dir("xin1");
+        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::write(dir.join("log"), "start\ncurl: (6) could not resolve host\n").unwrap();
+        let failure = Failure::Fetch {
+            hosts: vec!["github.com:443".into()],
+            step: 1,
+            steps: 1,
+            exit: Some(6),
+            tail: vec!["curl: (6) could not resolve host".into()],
+        };
+        q.ended_on_runner_with(
+            "xin1",
+            "r1",
+            forseti::Verdict::Red,
+            Some(failure),
+            now() as u64,
+        );
+        let row = r.get("xin1").await.expect("an input job has a row");
+        assert_eq!(row.kind, ExecKind::Input, "{row:?}");
+        assert_eq!(row.artifact.as_deref(), Some("deny-data"), "{row:?}");
+        assert!(
+            !matches!(row.status, ExecStatus::Running | ExecStatus::Queued),
+            "{row:?}"
+        );
+        assert_eq!(
+            row.end_reason,
+            Some(EndReason::FetchFailed {
+                hosts: vec!["github.com:443".into()],
+                step: 1,
+                steps: 1,
+                exit: Some(6),
+            })
+        );
+        assert_eq!(
+            r.log_tail("xin1", 4096).last().map(String::as_str),
+            Some("curl: (6) could not resolve host")
+        );
+        let end = r.job_end("xin1").await.expect("its end");
+        assert_eq!(
+            end.log_tail.last().map(String::as_str),
+            Some("curl: (6) could not resolve host")
+        );
+        assert!(
+            matches!(end.reason, EndReason::FetchFailed { .. }),
+            "{end:?}"
+        );
+    })
+}
+
+/// [D] (D2) A job whose runner is not heard (detached) says so on its row, with the runner and since when; any other
+/// phase says nothing.
+#[test]
+fn a_detached_job_row_says_its_runner_is_unreachable() {
+    let mut j = crate::runners::job::testkit::job("xa", &[]);
+    j.phase = Phase::Detached {
+        runner: "r1".into(),
+        attempt: 1,
+        grace_until: 900,
+        since: 300,
+    };
+    assert_eq!(
+        queued::unreachable_of(&j),
+        Some(runstav::methods::exec::Unreachable {
+            runner: "r1".into(),
+            since: 300
+        })
+    );
+    j.phase = Phase::Running {
+        site: crate::runners::job::Site::Runner("r1".into()),
+        attempt: 1,
+    };
+    assert_eq!(queued::unreachable_of(&j), None);
+}

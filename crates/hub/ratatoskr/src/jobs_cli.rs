@@ -1502,6 +1502,9 @@ mod tests {
             waiting: waiting.map(String::from),
             priority: Some(3),
             placed_why: None,
+            end_reason: None,
+            artifact: None,
+            unreachable: None,
         }
     }
 
@@ -1518,6 +1521,11 @@ mod tests {
         }
     }
 
+    /// The jobs store's place, as `jobs/status` gives it.
+    fn at() -> straumr::Cursor {
+        straumr::Cursor::start(straumr::StoreId::from("jobs"))
+    }
+
     /// [D] pure
     #[test]
     fn the_empty_frame_says_no_jobs_and_shows_the_machines() {
@@ -1525,6 +1533,7 @@ mod tests {
             jobs: vec![],
             machines: vec![machine("local", None)],
             waiters: vec![],
+            at: at(),
         };
         assert_eq!(
             render_status(&s),
@@ -1557,6 +1566,7 @@ mod tests {
             ],
             machines: vec![machine("r1", Some("j9"))],
             waiters: vec![],
+            at: at(),
         };
         assert_eq!(
             render_status(&s),
@@ -1600,6 +1610,7 @@ mod tests {
                     head_need_mib: Some(8000),
                 },
             ],
+            at: at(),
         };
         assert_eq!(
             render_status(&s),
@@ -1632,15 +1643,64 @@ mod tests {
                     eta_s: None,
                 },
             ],
+            end: None,
         };
         assert_eq!(
             render_why(&w),
             "c: waits for job b (about 2 min)\n  b: joined job a (started by you at 13:46 UTC)\n"
         );
         assert_eq!(
-            render_why(&Why { steps: vec![] }),
+            render_why(&Why {
+                steps: vec![],
+                end: None
+            }),
             "no such job, or it has ended\n"
         );
+    }
+
+    /// [D] pure (D1): an ended job's reason and the last lines of its log, never "no such job".
+    #[test]
+    fn render_why_prints_an_ended_jobs_reason_and_tail() {
+        use runstav::methods::runners::{EndReason, JobEnd};
+        let w = Why {
+            steps: vec![],
+            end: Some(JobEnd {
+                reason: EndReason::FetchFailed {
+                    hosts: vec!["github.com:443".into()],
+                    step: 1,
+                    steps: 1,
+                    exit: Some(6),
+                },
+                at: 100,
+                log_tail: vec!["curl: (6) could not resolve host".into()],
+            }),
+        };
+        let text = render_why(&w);
+        assert!(
+            text.contains("ended red: fetch failed (step 1 of 1, exit 6; hosts github.com:443)"),
+            "{text}"
+        );
+        assert!(text.contains("curl: (6) could not resolve host"), "{text}");
+        assert!(!text.contains("no such job"), "{text}");
+    }
+
+    /// [D] pure (D2): a job whose runner is not heard is marked, with since when.
+    #[test]
+    fn the_frame_marks_an_unreachable_runners_job() {
+        use runstav::methods::exec::Unreachable;
+        let mut r = row("j1", ExecStatus::Running, Some("r1"), None);
+        r.unreachable = Some(Unreachable {
+            runner: "r1".into(),
+            since: 3600,
+        });
+        let s = JobsStatus {
+            jobs: vec![r],
+            machines: vec![],
+            waiters: vec![],
+            at: at(),
+        };
+        let text = render_status(&s);
+        assert!(text.contains("runner unreachable since"), "{text}");
     }
 
     fn state(stages: &[(&str, &str, Option<&str>)]) -> CheckState {

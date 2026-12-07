@@ -129,6 +129,9 @@ impl Inner {
             waiting: q.as_ref().and_then(|q| q.waiting.clone()),
             priority: job.as_ref().map(|j| j.own.number()),
             placed_why: q.as_ref().and_then(|q| q.placed_why.clone()),
+            end_reason: None,
+            artifact: None,
+            unreachable: job.as_ref().and_then(unreachable_of),
         })
     }
 
@@ -881,6 +884,15 @@ fn meta_of(j: &crate::runners::job::Job, p: &Pending) -> Meta {
         relay: proc.and_then(|p| p.relay.clone()),
         keyed: proc.is_some_and(|p| p.keyed),
     }
+}
+
+/// Job J's runner when it cannot be heard (detached: the attempt keeps running there until the grace ends), and since
+/// when.
+pub(super) fn unreachable_of(
+    _j: &crate::runners::job::Job,
+) -> Option<runstav::methods::exec::Unreachable> {
+    // stub: the real mark comes with the code
+    None
 }
 
 /// The exit code of job J: the process's own, else the one its verdict stands for (a runner's result carries a verdict,

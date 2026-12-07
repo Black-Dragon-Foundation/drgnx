@@ -433,7 +433,20 @@ impl Queue {
         verdict: forseti::Verdict,
         now: u64,
     ) {
+        self.ended_on_runner_with(id, runner, verdict, None, now)
+    }
+
+    /// [`Queue::ended_on_runner`] with the failure the runner's result gave.
+    #[cfg(test)]
+    pub(crate) fn ended_on_runner_with(
+        &self,
+        id: &str,
+        runner: &str,
+        verdict: forseti::Verdict,
+        failure: Option<jb::Failure>,
+        now: u64,
+    ) {
         let (id, runner) = (id.to_string(), runner.to_string());
-        self.hand(move |q, st| q.ended_on_runner_in(st, &id, &runner, verdict, now))
+        self.hand(move |q, st| q.ended_on_runner_in(st, &id, &runner, verdict, failure, now))
     }
 }

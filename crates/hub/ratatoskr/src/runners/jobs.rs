@@ -100,6 +100,8 @@ pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error
         jobs,
         machines: q.machine_block(now).await.map_err(owner_error)?,
         waiters,
+        // stub: the real cursor comes with the code
+        at: straumr::Cursor::start(straumr::StoreId::from("")),
     })
 }
 
@@ -108,6 +110,7 @@ pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
     let q = crate::exec::queue(f)?;
     Ok(Why {
         steps: q.why(p.id.as_str()).await.map_err(owner_error)?,
+        end: None,
     })
 }
 

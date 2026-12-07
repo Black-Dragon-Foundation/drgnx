@@ -1123,6 +1123,13 @@ impl Runner {
             .is_some_and(|j| j.phase.queued() || j.phase.runner().is_some())
     }
 
+    /// How job ID ended, as `jobs/why` gives it: the typed reason, when, and the last lines of its log; none while it
+    /// waits or runs, and for a job the store does not hold.
+    pub async fn job_end(&self, _id: &str) -> Option<runstav::methods::runners::JobEnd> {
+        // stub: the real end comes with the code
+        None
+    }
+
     pub async fn get(&self, id: &str) -> Option<ExecRow> {
         self.inner.get()?.row(id).await
     }
@@ -1735,6 +1742,9 @@ fn stopped_row(id: &str) -> ExecRow {
         waiting: None,
         priority: None,
         placed_why: None,
+        end_reason: None,
+        artifact: None,
+        unreachable: None,
     }
 }
 

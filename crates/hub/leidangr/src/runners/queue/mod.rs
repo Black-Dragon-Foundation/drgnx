@@ -374,6 +374,8 @@ pub struct Exited {
     pub wall_s: f64,
     /// The rows of its log that ran (`vordr::rows`, as a runner's result carries them).
     pub rows: Vec<Value>,
+    /// What it failed with, for a verdict that is not a pass.
+    pub failure: Option<jb::Failure>,
 }
 
 impl Exited {
@@ -384,6 +386,7 @@ impl Exited {
             exit: None,
             wall_s,
             rows: vec![],
+            failure: None,
         }
     }
 
@@ -403,6 +406,7 @@ impl Exited {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default(),
+            failure: None,
         })
     }
 }
@@ -2560,6 +2564,7 @@ impl Queue {
                                         by: format!("the hub: {text}"),
                                         at: now,
                                     }),
+                                    failure: None,
                                 };
                                 match st.store.submit_ended(b, end) {
                                     Ok(fx) => self.carry(st, fx, None, now, &mut out),

@@ -608,6 +608,8 @@ fn judge_run(
         .collect();
     ResultJson {
         verdict,
+        // stub: the failed step comes with the code
+        step: None,
         infra,
         counts: parsed.counts,
         failing: parsed.failing(),
@@ -659,6 +661,43 @@ mod tests {
             unit_from_argv: None,
             helper: None,
         }
+    }
+
+    /// [D] (D1) A failed attempt says which step ended it: the number and the count the steps' script wrote in the log
+    /// before each step (`drgnx-step N of M`), the exit, and the last lines of the output after the marks. A job of one
+    /// command, with no marks, is step 1 of 1; a pass has no step.
+    #[test]
+    fn a_failed_step_writes_its_number_exit_and_tail() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("a3f.1.log");
+        let said = "drgnx-step 1 of 3\nfine\ndrgnx-step 2 of 3\nboom\n";
+        eitri::replace_file(std::path::Path::new(&log), said.as_bytes()).unwrap();
+        let s = spec(&log);
+        let st = CgroupStat::default();
+        let exited = |c: i32| Seen {
+            exit_code: Some(c),
+            ..Default::default()
+        };
+        let r = judge_run(d.path(), &s, &exited(7), &st, &st, Duration::from_secs(1));
+        let step = r.step.expect("a red attempt names its step");
+        assert_eq!(
+            (step.index, step.of, step.exit, step.signal),
+            (2, 3, Some(7), None)
+        );
+        assert_eq!(step.tail.last().map(String::as_str), Some("boom"));
+        assert!(
+            step.tail.iter().all(|l| !l.starts_with("drgnx-step")),
+            "the marks are not output: {:?}",
+            step.tail
+        );
+        // one command, no marks
+        eitri::replace_file(std::path::Path::new(&log), "oops\n".as_bytes()).unwrap();
+        let r = judge_run(d.path(), &s, &exited(1), &st, &st, Duration::from_secs(1));
+        let step = r.step.expect("step 1 of 1");
+        assert_eq!((step.index, step.of), (1, 1));
+        // a pass has none
+        let r = judge_run(d.path(), &s, &exited(0), &st, &st, Duration::from_secs(1));
+        assert_eq!(r.step, None);
     }
 
     /// [D] The helper's record of a key request that timed out makes the attempt `infra: key not delivered`, whatever

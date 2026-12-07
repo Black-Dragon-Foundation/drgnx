@@ -20,6 +20,7 @@
 //!
 //! 12. a process and an exit are kept only for a job that ran here: [`Event::Launched`] and [`Event::Exited`] are taken
 //!     while an attempt runs here and refused otherwise, and a restart reads them back.
+//! 13. a job that ran (`How::Ran`) and did not pass has a failure in its end, whoever ended it (D1).
 //!
 //! And at the end of every sequence (8): with the clock past every bound and the jobs ahead ended, every job has
 //! ended or waits only on the user (a card, or the job it needs waits on one).
@@ -251,7 +252,7 @@ impl Run {
             Op::Accept(i) => self.apply(IDS[*i], Event::Accepted),
             Op::Verdict(i, pass) => {
                 let v = if *pass { Verdict::Pass } else { Verdict::Red };
-                self.apply(IDS[*i], Event::Verdict(v));
+                self.apply(IDS[*i], Event::verdict(v));
             }
             Op::Lost(i, grace) => {
                 let until = grace.then_some(self.now + 600);
@@ -352,7 +353,25 @@ impl Run {
         }
     }
 
+    /// Invariant 13: an attempt that ran and did not pass says what it failed with (a sequence ends jobs with a verdict that
+    /// names none: the store fills it).
+    fn failures(&self) {
+        for j in self.store.jobs() {
+            if let Some(e) = j.phase.ended()
+                && matches!(e.how, super::phase::How::Ran(_))
+                && !matches!(e.verdict, Verdict::Pass | Verdict::Cached(_))
+            {
+                assert!(
+                    e.failure.is_some(),
+                    "invariant 13: {}'s end {e:?} has no failure",
+                    j.id
+                );
+            }
+        }
+    }
+
     fn check(&mut self) {
+        self.failures();
         for j in self.store.jobs() {
             if j.phase.here() {
                 self.ran_here.insert(j.id.clone());
@@ -490,6 +509,25 @@ proptest! {
         }
         run.settle();
     }
+
+    // [D] property (temp runtime.db per case): over the same sequences, every job that ran and did not pass has its
+    // failure, restarts included (D1)
+    #[test]
+    fn every_ended_ran_job_that_did_not_pass_has_a_failure(ops in proptest::collection::vec(op(), 1..40)) {
+        let t = tempfile::tempdir().unwrap();
+        let mut run = Run {
+            store: store(t.path()),
+            dir: t,
+            now: 100,
+            ends: BTreeMap::new(),
+            stopped: BTreeSet::new(),
+            ran_here: BTreeSet::new(),
+        };
+        for op in &ops {
+            run.step(op);
+            run.failures();
+        }
+    }
 }
 
 impl Run {
@@ -503,7 +541,7 @@ impl Run {
                     Phase::Offered { .. }
                     | Phase::Running { .. }
                     | Phase::Detached { .. }
-                    | Phase::Stopping { .. } => self.apply(&j.id, Event::Verdict(Verdict::Pass)),
+                    | Phase::Stopping { .. } => self.apply(&j.id, Event::verdict(Verdict::Pass)),
                     Phase::Ready {
                         why: Why::Card(_), ..
                     } => {}

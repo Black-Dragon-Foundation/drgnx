@@ -154,7 +154,7 @@ impl Queue {
             self.canary_event(
                 st,
                 &job,
-                jb::Event::Verdict(forseti::Verdict::Cancelled),
+                jb::Event::verdict(forseti::Verdict::Cancelled),
                 now,
             );
             st.attempts.forget(&job);
@@ -390,7 +390,7 @@ impl Queue {
             self.canary_event(
                 st,
                 &job,
-                jb::Event::Verdict(forseti::Verdict::Cancelled),
+                jb::Event::verdict(forseti::Verdict::Cancelled),
                 now,
             );
             st.attempts.forget(&job);
@@ -1280,6 +1280,7 @@ impl Queue {
                     tests,
                 })
                 .collect(),
+            failure: None,
         }
     }
 
@@ -1666,7 +1667,7 @@ impl Queue {
                     let verdict = verdict_of(&result)
                         .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
                     if is_canary(&job) {
-                        self.canary_event(st, &job, jb::Event::Verdict(verdict.clone()), now);
+                        self.canary_event(st, &job, jb::Event::verdict(verdict.clone()), now);
                         Self::canary_ended(st, &job, Some(verdict), None, now);
                         continue;
                     }
@@ -1714,7 +1715,7 @@ impl Queue {
                     self.canary_event(
                         st,
                         &job,
-                        jb::Event::Verdict(forseti::Verdict::Cancelled),
+                        jb::Event::verdict(forseti::Verdict::Cancelled),
                         now,
                     );
                 }

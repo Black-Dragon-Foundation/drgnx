@@ -1982,6 +1982,7 @@ impl<W: Write> Serve<W> {
         };
         let r = ResultJson {
             verdict,
+            step: None,
             infra,
             counts: Default::default(),
             rows: vec![],

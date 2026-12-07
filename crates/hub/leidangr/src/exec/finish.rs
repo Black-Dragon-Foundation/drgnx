@@ -580,6 +580,14 @@ impl Inner {
             .collect()
     }
 
+    /// Records the end of every job the store ended whose folder has no record: the one place that settles what a hub
+    /// that stopped between the store's end and [`Inner::finish`] left. Returns how many it recorded; a second call, with
+    /// nothing left, returns 0.
+    pub(super) async fn finish_unrecorded(&self) -> usize {
+        // stub: the real sweep comes with the code
+        0
+    }
+
     /// Watch every job a hub before this one left without a record of its end (its folder has no summary), as the job
     /// store says where each is and what its process is (`Job.proc`): one queued or on a runner is the store's restart's
     /// (below); one that runs here is adopted while its process lives (the store's restart ends it when not, and its end
@@ -695,6 +703,7 @@ impl Inner {
         crate::clock::spawn("exec:queue-restore", async move {
             me.clone().restore(alive).await;
             me.restored.send_replace(true);
+            me.finish_unrecorded().await;
             // the folders of jobs the store no longer holds: read from the store once the owner answers
             me.prune().await;
         });

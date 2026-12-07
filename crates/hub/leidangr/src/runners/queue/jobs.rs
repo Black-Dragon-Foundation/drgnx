@@ -267,6 +267,7 @@ impl Queue {
         id: &str,
         runner: &str,
         verdict: forseti::Verdict,
+        failure: Option<jb::Failure>,
         now: u64,
     ) {
         let mut fx = st.apply(
@@ -278,7 +279,7 @@ impl Queue {
             },
             now,
         );
-        fx.extend(st.apply(id, jb::Event::Verdict(verdict), now));
+        fx.extend(st.apply(id, jb::Event::Verdict { verdict, failure }, now));
         let mut out = vec![];
         self.carry(st, fx, Some(id), now, &mut out);
     }
@@ -300,7 +301,7 @@ impl Queue {
         Self::started_ack(st, id, &jb::Site::Local);
         let fx = match st.job(id).map(|j| j.phase) {
             Some(p) if p.here() => {
-                st.apply(id, jb::Event::Verdict(forseti::Verdict::Cancelled), now)
+                st.apply(id, jb::Event::verdict(forseti::Verdict::Cancelled), now)
             }
             Some(p) if p.queued() => st.apply(
                 id,

@@ -594,6 +594,7 @@ impl Store {
                 verdict: forseti::Verdict::Infra(text),
                 at: ctx.now,
                 how: How::Need { job: need, verdict },
+                failure: None,
             })
         } else if left.is_empty() {
             transition::ready(&job, super::phase::Why::New(None), ctx)

@@ -1,7 +1,9 @@
 //! The job's one writer's rule: [`transition`], pure. The store ([`super::store`]) applies its result in one
 //! transaction; nothing else changes a job's phase.
 
-use super::phase::{Class, End, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop, Why};
+use super::phase::{
+    Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop, Why,
+};
 use forseti::Verdict;
 
 /// What a transition needs besides the job and the event.
@@ -61,8 +63,12 @@ pub enum Event {
     Accepted,
     /// Its attempt went back to the queue, for REQUEUE.
     Requeued(Requeue),
-    /// Its current attempt's verdict.
-    Verdict(Verdict),
+    /// Its current attempt's verdict, and for one that is not a pass what it failed with (a missing one is filled from
+    /// the verdict, so a ran job's end always has it).
+    Verdict {
+        verdict: Verdict,
+        failure: Option<Failure>,
+    },
     /// Its current attempt ended `oom` ([`OomRun`]): it goes back to the queue larger, or it ends `oom` for its reason.
     Oom(OomRun),
     /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
@@ -85,6 +91,16 @@ pub enum Event {
     /// Its process here exited with this code (none: a signal, or never started): kept as [`Job::exit`] before the
     /// verdict that ends the job. Its phase doesn't change.
     Exited(Option<i32>),
+}
+
+impl Event {
+    /// A verdict with no failure of its own: a pass, or an end whose reason the store fills from the verdict.
+    pub fn verdict(verdict: Verdict) -> Event {
+        Event::Verdict {
+            verdict,
+            failure: None,
+        }
+    }
 }
 
 /// What the caller carries out once the transition is stored.
@@ -140,6 +156,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 verdict,
                 at: now,
                 how,
+                failure: None,
             }),
             fx,
         )
@@ -379,13 +396,14 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 },
             )
         }
-        (Phase::Running { site, .. }, Event::Verdict(v)) => {
-            Ok(end(v.clone(), How::Ran(site.clone())))
+        (Phase::Running { site, .. }, Event::Verdict { verdict, .. }) => {
+            Ok(end(verdict.clone(), How::Ran(site.clone())))
         }
-        (Phase::Offered { runner, .. } | Phase::Detached { runner, .. }, Event::Verdict(v)) => {
-            Ok(end(v.clone(), How::Ran(Site::Runner(runner.clone()))))
-        }
-        (Phase::Stopping { stop, .. }, Event::Verdict(_)) => {
+        (
+            Phase::Offered { runner, .. } | Phase::Detached { runner, .. },
+            Event::Verdict { verdict, .. },
+        ) => Ok(end(verdict.clone(), How::Ran(Site::Runner(runner.clone())))),
+        (Phase::Stopping { stop, .. }, Event::Verdict { .. }) => {
             Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
         }
         (
@@ -401,6 +419,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                     runner: runner.clone(),
                     attempt: *attempt,
                     grace_until: *g,
+                    since: now,
                 },
                 vec![],
             ),
@@ -491,6 +510,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 runner: runner.clone(),
                 attempt: *attempt,
                 grace_until: now + RESTART_GRACE_S,
+                since: now,
             },
             vec![],
         )),

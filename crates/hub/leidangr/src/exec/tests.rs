@@ -5,6 +5,7 @@ use runstav::methods::exec::{ExecKind, StartParams};
 
 mod freeze;
 mod guard_job;
+mod job_ends;
 mod rebuild;
 mod start_params;
 
