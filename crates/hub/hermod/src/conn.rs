@@ -354,6 +354,9 @@ impl Conn {
         {
             capabilities["_meta"] = m;
         }
+        if self.opts.gateway_auth {
+            capabilities["auth"] = json!({"_meta": {"gateway": true}});
+        }
         let params = json!({
             "protocolVersion": 2,
             "info": {"name": "hermod", "version": env!("CARGO_PKG_VERSION")},
@@ -402,11 +405,14 @@ impl Conn {
     }
 
     async fn initialize_v1(&self, caps: ClientCaps, version: Value) -> Result<AgentInfo, Error> {
-        let params = json!({
+        let mut params = json!({
             "protocolVersion": version,
             "clientCapabilities": caps,
             "clientInfo": {"name": "hermod", "version": env!("CARGO_PKG_VERSION")},
         });
+        if self.opts.gateway_auth {
+            params["clientCapabilities"]["auth"] = json!({"_meta": {"gateway": true}});
+        }
         // read as the agent sent it first: the schema crate in use may not know `systemPrompt`
         let v: Value = self.typed("initialize", params).await?;
         self.note_style_support(v.pointer("/agentCapabilities/sessionCapabilities/systemPrompt"));

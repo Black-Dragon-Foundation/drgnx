@@ -950,6 +950,31 @@ pub async fn launch(
     }
 }
 
+/// The `_meta` of a gateway Codex session's `authenticate` (codex-acp's `gateway` method): the session's gateway URL
+/// with `/v1` (the relay's port inside the sandbox, else the gateway's own URL), its token as the provider's
+/// `Authorization`, and `drgnx` as the provider's name.  None for any other session, or one without a token.
+fn gateway_signin(profile: &AgentProfile, prep: &Prepared) -> Option<Value> {
+    if !plock::codex_gateway(profile) {
+        return None;
+    }
+    let token = prep.gateway.as_ref()?;
+    let base = if prep.plan.gateway {
+        format!("http://127.0.0.1:{}", dromi::GATEWAY_PORT)
+    } else {
+        prep.plan
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "ANTHROPIC_BASE_URL")
+            .map(|(_, v)| v.trim_end_matches('/').to_string())?
+    };
+    Some(json!({"gateway": {
+        "baseUrl": format!("{base}/v1"),
+        "headers": {"Authorization": format!("Bearer {token}")},
+        "providerName": "drgnx",
+    }}))
+}
+
 /// The marker of the error of a launch whose agent exited at the ACP v2 `initialize` (an `Error::path`).
 pub(super) const V2_EXITED: &str = "acp-v2-exited";
 
@@ -1057,11 +1082,14 @@ pub(super) async fn launch_steps(
         .traces()
         .open(front, sid, cwd, &run, prep.trace.clone())
         .map_err(|e| internal(format!("the session's trace socket: {e}")))?;
+    // a gateway Codex session signs in through the gateway with its own token (`gateway_signin`)
+    let signin = gateway_signin(profile, &prep);
     // while recording, the connection's lines, MCP calls and worktree changes go into the run (in spawn order)
     let opts = ConnOpts {
         tap: crate::recording::acp_tap(sid, job, &profile.name, &prep.spec, cwd),
         // ACP v2 is a draft: only a profile that asks for it (`:acp-v2 auto`, the default of claude and codex) does
         v2,
+        gateway_auth: signin.is_some(),
         ..ConnOpts::default()
     };
     let (conn, rx) = Conn::spawn(prep.spec, opts)
@@ -1121,9 +1149,25 @@ pub(super) async fn launch_steps(
             conn.set_style(text, *fallback);
         }
         stages.at("the agent initialized");
+        if let Some(meta) = &signin {
+            let offered = serde_json::to_value(&info.auth)
+                .ok()
+                .and_then(|v| v.as_array().cloned())
+                .is_some_and(|a| a.iter().any(|m| m["id"] == "gateway"));
+            if !offered {
+                return Err(hermod::Error::Decode(format!(
+                    "{} {} offers no gateway sign-in: the hub's codex-acp pin is wrong",
+                    info.name.as_deref().unwrap_or("the agent"),
+                    info.version.as_deref().unwrap_or("(no version)")
+                )));
+            }
+            conn.authenticate_with("gateway", meta.clone()).await?;
+            stages.at("signed in through the gateway");
+        }
         let caps = serde_json::to_value(&info.caps).ok();
-        // who the agent said it is, and how it may be signed in (`authMethods`, as it listed them; the hub never calls
-        // `authenticate`: the agent uses its own login or the environment)
+        // who the agent said it is, and how it may be signed in (`authMethods`, as it listed them; the hub calls
+        // `authenticate` only for a gateway Codex session, with its own token; else the agent uses its own login or
+        // the environment)
         let agent = Some(json!({
             "name": info.name,
             "version": info.version,
