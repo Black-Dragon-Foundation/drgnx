@@ -80,7 +80,9 @@ fn colour_emoji_paints_colr_v1_layers() {
         .get(&g.key)
         .expect("the glyph is in the colour atlas");
     assert!(slot.w > 8 && slot.h > 8, "{slot:?}");
-    let mut hues = BTreeSet::new();
+    // the opaque colours, each channel in 8 steps: a face has its skin, its eyes and its mouth; one flat colour (a
+    // monochrome glyph) has one
+    let (mut colours, mut saturated) = (BTreeSet::new(), 0);
     for y in 0..slot.h {
         for x in 0..slot.w {
             let p = at.bgra.texel(&slot, x, y);
@@ -90,23 +92,15 @@ fn colour_emoji_paints_colr_v1_layers() {
             }
             // un-premultiplied channels
             let c = |s: u32| ((p >> s) & 0xff) * 255 / a;
-            let (r, gr, b) = (c(16) as i32, c(8) as i32, c(0) as i32);
-            let (hi, lo) = (r.max(gr).max(b), r.min(gr).min(b));
-            if hi - lo < 60 {
-                continue;
+            let (r, gr, b) = (c(16), c(8), c(0));
+            colours.insert((r >> 5, gr >> 5, b >> 5));
+            if r.max(gr).max(b) - r.min(gr).min(b) >= 60 {
+                saturated += 1;
             }
-            // the hue in sixths of the circle
-            let h = if hi == r {
-                (gr - b) as f32 / (hi - lo) as f32
-            } else if hi == gr {
-                2.0 + (b - r) as f32 / (hi - lo) as f32
-            } else {
-                4.0 + (r - gr) as f32 / (hi - lo) as f32
-            };
-            hues.insert(h.rem_euclid(6.0).floor() as i32);
         }
     }
-    assert!(hues.len() >= 2, "one hue only: {hues:?}");
+    assert!(colours.len() >= 4, "{} colours: {colours:?}", colours.len());
+    assert!(saturated > 20, "only {saturated} saturated pixels");
 }
 
 #[test]
@@ -208,7 +202,7 @@ fn metrics_are_in_device_pixels() {
 /// The names under `[dependencies]` and `[dev-dependencies]` of the manifest at PATH.
 fn deps_of(path: &std::path::Path) -> BTreeSet<String> {
     let text = eitri::read_string(path, 1 << 20).unwrap();
-    let v: toml::Value = text.parse().unwrap();
+    let v: toml::Value = toml::from_str(&text).unwrap();
     ["dependencies", "dev-dependencies", "build-dependencies"]
         .iter()
         .filter_map(|k| v.get(*k).and_then(toml::Value::as_table))
@@ -226,7 +220,7 @@ fn stafr_takes_no_editor_dependency() {
     }
     // and the standards table says so, so that `cargo xtask standards` fails the build that adds one
     let table = eitri::read_string(&root.join("../../../standards.toml"), 1 << 22).unwrap();
-    let v: toml::Value = table.parse().unwrap();
+    let v: toml::Value = toml::from_str(&table).unwrap();
     let layers = v["layer"].as_array().unwrap();
     let rows: Vec<&toml::Value> = layers
         .iter()
