@@ -172,7 +172,7 @@ fn parse_blame(out: &[u8]) -> Option<(Vec<w::BlameCommit>, Vec<u32>)> {
 
 /// OLD against NEW as hunks with OLD's replaced lines, numbered as `git diff --unified=0` numbers them (an empty side
 /// by the line before it).
-fn head_hunks(old: &str, new: &str) -> Vec<w::HeadHunk> {
+pub(crate) fn head_hunks(old: &str, new: &str) -> Vec<w::HeadHunk> {
     use similar::{DiffOp, TextDiff};
     let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
     let lines: Vec<&str> = old.split_inclusive('\n').collect();

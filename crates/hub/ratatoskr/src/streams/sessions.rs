@@ -45,7 +45,7 @@ impl EditHistory for Sessions {
 
 /// The branch the folder's `.git/HEAD` names (read through `eitri`: no link followed, no git run there); none for a
 /// detached head, a linked worktree or a name that is not a plain branch name.
-fn head_branch(root: &Path) -> Option<String> {
+pub(super) fn head_branch(root: &Path) -> Option<String> {
     use std::os::fd::AsFd;
     let dir = std::fs::File::open(root).ok()?;
     let head = eitri::read_regular(dir.as_fd(), Path::new(".git/HEAD"), 4096).ok()?;

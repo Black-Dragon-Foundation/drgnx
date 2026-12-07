@@ -15,6 +15,7 @@ mod intake;
 pub(crate) mod methods;
 pub mod paths;
 pub mod sessions;
+pub mod views;
 mod watch;
 mod worktrees;
 

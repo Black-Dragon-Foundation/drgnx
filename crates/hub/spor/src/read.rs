@@ -82,6 +82,28 @@ impl Store {
         Ok(out)
     }
 
+    /// The writer of the event at list index `at` of stream `s` (the writer of the take that starts there).
+    pub fn writer_at(&mut self, s: StreamId, at: usize) -> villa::Result<Option<skra::WriterId>> {
+        Ok(self.list(s)?.get(at).map(|e| e.id.writer))
+    }
+
+    /// The take of stream `s` (its first list index) that holds each of the events `ids`; none for an event the stream's
+    /// list does not hold, or one from a parent's prefix that no take of this stream added.
+    pub fn takes_of(&mut self, s: StreamId, ids: &[EventId]) -> villa::Result<Vec<Option<usize>>> {
+        let takes = self.takes(s)?;
+        let list = self.list(s)?;
+        let place: std::collections::HashMap<EventId, usize> =
+            list.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+        Ok(ids
+            .iter()
+            .map(|id| {
+                let at = *place.get(id)?;
+                let i = takes.partition_point(|t| t.index <= at).checked_sub(1)?;
+                (at < takes[i].index + takes[i].count).then_some(takes[i].index)
+            })
+            .collect())
+    }
+
     /// The event that wrote each char of the document at `path` now (none for a char of a snapshot's base text); none when
     /// no document is there.
     pub fn char_authors(

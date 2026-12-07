@@ -135,6 +135,26 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
 A crash between the file fold and the database commit leaves seals that do not match; `verify` fails, no event is lost.
 `streams.retention-days` (90) is the age of a merged or closed stream's log before its compaction.
 
+## Views of a stream (`ratatoskr::streams::views`)
+
+The history's methods read the streams; the old per-file history is not read by them. A **record** is a take, named by the list
+index of its first event, and its cause is the take's cause. The stream a request reads is the trunk of the branch the checkout
+follows (the branch the editor opened, else the one `.git/HEAD` names), or, when a record or a session names one, the open fork
+of a task that holds it. The text the editor holds of a file is the stream's text of it.
+
+- `history/blame`: one span for each run of one take in the document's chars (`char_authors` and `takes_of`); text no take
+  wrote (the base) is left out. An author is `{kind: user}`, `{kind: agent, session}` or `{kind: external, source}`, from the
+  writer's registry row; a session's writer is named by its session id.
+- `history/hunks`: what a stream changed since its first `since` events, as `git diff --unified=0` numbers the hunks. `branch`
+  is a trunk's git branch or `stream:<id>`.
+- `history/op/hunks`, `history/provenance`: `take_hunks` of a record (or of every record of a session), each with its cause and
+  the takes that took it back; provenance finds the take that wrote a line and names the session, task and conclusion.
+- `history/revert/hunk`: the inverse of the hunk's events as the user's new take (`undo_group`), then the file written from
+  the stream. Refused as stale when the disk is not what the stream holds; a conflict when a later writer's change met the
+  chars. A buffer an editor holds open is the editor's: its undo is `streams/undo`, so the answer has no `in-buffer` state.
+- `git/blame`, `git/blame/line`, `git/stage-hunk`, `history/hunks/head`, `history/eol-fit`, `history/line-positions` take the
+  trunk's text of the file; the git side is `git_actions::views::Checkout`.
+
 ## Worktrees and the disk
 
 A stream's worktree is its text as files under `<streams folder>/worktrees/<stream id>`, made on need (a build, a test, an

@@ -176,11 +176,13 @@ impl einherjar::host::Host for Front {
         &self.tool_hub.cell
     }
     fn edit_history(&self) -> Option<Arc<dyn einherjar::history::EditHistory>> {
-        let state = self.dirs.get()?.hub.clone();
-        Some(Arc::new(crate::history::wire::Histories {
-            hubs: self.core.history.clone(),
-            state,
-        }))
+        // the sessions write into the streams only; the old history is fed by its own watcher until it is deleted
+        let svc = self.streams.get()?.clone();
+        Some(Arc::new(crate::streams::Sessions::new(
+            svc,
+            // a session's tool call reaches the history only while its process runs, so no row says "ended" here
+            Arc::new(|_| false),
+        )))
     }
     fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
         Box::pin(crate::history::wire::watch_folder(self, root))

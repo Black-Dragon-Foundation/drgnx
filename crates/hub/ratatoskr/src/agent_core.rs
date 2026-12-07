@@ -288,28 +288,28 @@ pub async fn serve(
             arm!(answer(crate::history::branches::drop_fork(f, c, p).await))
         }
         Params::HistoryCompare(p) => arm!(answer(crate::history::branches::compare(f, c, p).await)),
-        Params::HistoryBlame(p) => arm!(answer(crate::history::views::blame(f, c, p).await)),
-        Params::HistoryHunks(p) => arm!(answer(crate::history::views::hunks(f, c, p).await)),
-        Params::GitBlame(p) => arm!(answer(crate::history::views::git_blame(f, c, p).await)),
+        Params::HistoryBlame(p) => arm!(answer(crate::streams::views::blame(f, c, p).await)),
+        Params::HistoryHunks(p) => arm!(answer(crate::streams::views::hunks(f, c, p).await)),
+        Params::GitBlame(p) => arm!(answer(crate::streams::views::git_blame(f, c, p).await)),
         Params::GitBlameLine(p) => {
-            arm!(answer(crate::history::views::git_blame_line(f, c, p).await))
+            arm!(answer(crate::streams::views::git_blame_line(f, c, p).await))
         }
-        Params::HistoryEolFit(p) => arm!(answer(crate::history::views::eol_fit(f, c, p).await)),
+        Params::HistoryEolFit(p) => arm!(answer(crate::streams::views::eol_fit(f, c, p).await)),
         Params::HistoryLinePositions(p) => {
-            arm!(answer(crate::history::views::line_positions(f, c, p).await))
+            arm!(answer(crate::streams::views::line_positions(f, c, p).await))
         }
-        Params::GitStageHunk(p) => arm!(answer(crate::history::views::stage_hunk(f, c, p).await)),
+        Params::GitStageHunk(p) => arm!(answer(crate::streams::views::stage_hunk(f, c, p).await)),
         Params::HistoryHunksHead(p) => {
-            arm!(answer(crate::history::views::hunks_head(f, c, p).await))
+            arm!(answer(crate::streams::views::hunks_head(f, c, p).await))
         }
         Params::HistoryTake(p) => arm!(answer(crate::history::branches::take(f, c, p).await)),
         Params::HistoryRedo(p) => arm!(answer(crate::history::branches::redo(f, c, p).await)),
-        Params::HistoryOpHunks(p) => arm!(answer(crate::history::hunk::op_hunks(f, c, p).await)),
+        Params::HistoryOpHunks(p) => arm!(answer(crate::streams::views::op_hunks(f, c, p).await)),
         Params::HistoryProvenance(p) => {
-            arm!(answer(crate::history::hunk::provenance(f, c, p).await))
+            arm!(answer(crate::streams::views::provenance(f, c, p).await))
         }
         Params::HistoryRevertHunk(p) => {
-            arm!(answer(crate::history::hunk::revert_hunk(f, c, p).await))
+            arm!(answer(crate::streams::views::revert_hunk(f, c, p).await))
         }
         Params::RunnersUnbench(p) => arm!(answer(runners::methods::unbench(f, c, p).await)),
         Params::RunnersFeature(p) => arm!(answer(runners::methods::feature(f, c, p).await)),

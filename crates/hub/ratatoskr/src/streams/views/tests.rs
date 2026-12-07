@@ -1,0 +1,154 @@
+//! The history's views against a real store in a temporary folder: a session's writes through the port, then who wrote
+//! what, the hunks of a record, why a line is there and the revert of one hunk.
+
+use super::*;
+use einherjar::history::EditHistory;
+use spor::Cause;
+use std::sync::Arc;
+
+fn run<F: std::future::Future>(f: F) -> F::Output {
+    saman::Executor::new(2).unwrap().block_on(f)
+}
+
+struct Fx {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    svc: Arc<Service>,
+}
+
+fn cause(step: &str) -> Cause {
+    Cause {
+        session: Some("a1".into()),
+        step: Some(step.into()),
+        ..Cause::default()
+    }
+}
+
+/// A checkout on branch `main`, and the service with the session `a1`'s two writes of `b.txt`: `one\n`, then `one\ntwo\n`.
+async fn fx() -> Fx {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    let svc = Arc::new(
+        Service::open(
+            &dir.path().join("streams"),
+            straumr::Bus::new(straumr::Limits::default()),
+        )
+        .unwrap(),
+    );
+    svc.open_project(&root, "main").await.unwrap();
+    let tree = super::super::Sessions::new(svc.clone(), Arc::new(|_| false))
+        .of_tree(&root)
+        .expect("a checkout the editor opened");
+    tree.on_agent_write("b.txt", b"one\n", "a1", cause("1"), 1.0)
+        .unwrap();
+    tree.on_agent_write("b.txt", b"one\ntwo\n", "a1", cause("2"), 2.0)
+        .unwrap();
+    Fx {
+        _dir: dir,
+        root,
+        svc,
+    }
+}
+
+/// A run of one take is one span: the author is the agent, the record is the take, the cause names session and step.
+#[test]
+fn blame_names_the_take_and_the_agent_of_each_run() {
+    run(async {
+        let f = fx().await;
+        let spans = on(&f.svc, |st| {
+            let s = st.trunk("main")?;
+            spans_of(st, s, Path::new("b.txt"), 0..100)
+        })
+        .await
+        .unwrap();
+        assert_eq!(spans.len(), 2, "one span for each take: {spans:?}");
+        assert_eq!((spans[0].start, spans[0].end), (0, 4));
+        assert_eq!((spans[1].start, spans[1].end), (4, 8));
+        assert_ne!(spans[0].record, spans[1].record);
+        assert_eq!(spans[0].step.as_deref(), Some("1"));
+        assert_eq!(spans[1].step.as_deref(), Some("2"));
+        assert_eq!(spans[1].session.as_deref(), Some("a1"));
+        assert_eq!(
+            spans[1].author,
+            Some(json!({"kind": "agent", "session": "a1"}))
+        );
+    })
+}
+
+/// The hunks of a session's records, and the record and hunk that wrote a line.
+#[test]
+fn hunks_and_provenance_name_the_record_that_wrote_a_line() {
+    run(async {
+        let f = fx().await;
+        let hunks = on(&f.svc, |st| hunks_of(st, "main", None, Some("a1")))
+            .await
+            .unwrap();
+        assert_eq!(hunks.len(), 2, "{hunks:?}");
+        assert_eq!(hunks[1].cause.step.as_deref(), Some("2"));
+        assert_eq!(
+            (
+                hunks[1].start_line,
+                hunks[1].end_line,
+                hunks[1].text.as_str()
+            ),
+            (2, 2, "two\n")
+        );
+        assert_eq!(hunks[1].state, w::HunkState::Live);
+        let at = on(&f.svc, |st| hunk_at(st, "main", Path::new("b.txt"), 2))
+            .await
+            .unwrap();
+        let index = usize::try_from(hunks[1].index).unwrap();
+        assert_eq!(at, Some((hunks[1].op, index)));
+        let none = on(&f.svc, |st| hunk_at(st, "main", Path::new("b.txt"), 9))
+            .await
+            .unwrap();
+        assert_eq!(none, None, "a line past the text has no record");
+    })
+}
+
+/// Reverting a hunk puts the old text back in the stream and in the file, refuses a file the history does not hold as it
+/// is, and a hunk reverted already answers undone.
+#[test]
+fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
+    run(async {
+        let f = fx().await;
+        let (root, r2) = (f.root.clone(), f.root.clone());
+        let hunks = on(&f.svc, |st| hunks_of(st, "main", None, Some("a1")))
+            .await
+            .unwrap();
+        let (op, index) = (
+            usize::try_from(hunks[1].op).unwrap(),
+            usize::try_from(hunks[1].index).unwrap(),
+        );
+        // the disk does not hold what the history holds: stale, nothing written
+        eitri::fs::write(root.join("b.txt"), "other\n").unwrap();
+        let stale = on(&f.svc, move |st| {
+            revert_in(st, &r2, "main", op, Path::new("b.txt"), index).map(|_| ())
+        })
+        .await;
+        assert!(
+            stale.unwrap_err().message.contains("stale"),
+            "a file the history does not hold is refused"
+        );
+        eitri::fs::write(root.join("b.txt"), "one\ntwo\n").unwrap();
+        let r3 = root.clone();
+        let done = on(&f.svc, move |st| {
+            revert_in(st, &r3, "main", op, Path::new("b.txt"), index)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(done, Outcome::Applied(_)));
+        assert_eq!(
+            eitri::fs::read_to_string(root.join("b.txt")).unwrap(),
+            "one\n"
+        );
+        let r4 = root.clone();
+        let again = on(&f.svc, move |st| {
+            revert_in(st, &r4, "main", op, Path::new("b.txt"), index)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(again, Outcome::Undone(_)), "undone already");
+    })
+}

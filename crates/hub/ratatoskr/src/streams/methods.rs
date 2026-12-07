@@ -425,7 +425,7 @@ impl Service {
 // ---- the front's handlers ----
 
 /// A store's or the service's error as the wire says it.
-fn wire(e: villa::Error) -> Error {
+pub(super) fn wire(e: villa::Error) -> Error {
     let code = match e.kind() {
         villa::Kind::Refused => ErrorCode::NotAllowed,
         villa::Kind::NotFound | villa::Kind::Invalid | villa::Kind::Conflict => {
@@ -440,7 +440,7 @@ fn wire(e: villa::Error) -> Error {
     }
 }
 
-fn invalid(path: &str, message: impl ToString) -> Error {
+pub(super) fn invalid(path: &str, message: impl ToString) -> Error {
     Error {
         code: ErrorCode::InvalidParams,
         message: message.to_string(),
@@ -456,7 +456,7 @@ fn unavailable() -> Error {
     }
 }
 
-fn service(f: &Front) -> Result<&Arc<Service>, Error> {
+pub(super) fn service(f: &Front) -> Result<&Arc<Service>, Error> {
     f.streams.get().ok_or_else(unavailable)
 }
 
