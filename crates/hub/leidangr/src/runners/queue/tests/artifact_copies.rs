@@ -638,8 +638,9 @@ fn a_failed_way_replans() {
     })
 }
 
-// [D] pure (spec §6.3 verify, Review Focus 5): a copy from r1 to r2 whose target computes another digest is gone (a
-// mismatch); the stage stays held, and the next plan rebuilds on r2: r1 is never its source again, though it is cheaper
+// [D] pure (spec §6.3 verify, Review Focus 5; the manager's ruling, 2026-12-08): a copy from r1 to r2 whose target
+// computes another digest is gone (a mismatch); r1's copy is marked in the store. The hub restarts; the stage stays
+// held, and the next plan rebuilds on r2: r1 is never its source again, though it is cheaper
 #[test]
 fn a_digest_mismatch_rebuilds_and_never_copies_from_that_source_again() {
     saman::block_on_current(async move {
@@ -678,6 +679,19 @@ fn a_digest_mismatch_rebuilds_and_never_copies_from_that_source_again() {
             "{:?}",
             copies(&q, 'c', v)
         );
+        assert!(
+            copy_on(&q, 'c', v, "r1").is_some_and(|c| c.suspect()),
+            "{:?}",
+            copies(&q, 'c', v)
+        );
+        // the hub restarts: the mark is the store's, so it stays
+        drop(q);
+        let (q, _rx) = test_queue_unrestored(dir.path(), None, true);
+        assert!(
+            super::super::hand::block(q.restore_owned(Kept::default(), Default::default())).is_ok()
+        );
+        up(&q, "r1");
+        up(&q, "r2");
         for now in [111, 112] {
             q.tick(now);
             assert!(

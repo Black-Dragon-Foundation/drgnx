@@ -93,7 +93,7 @@ impl Queue {
 
     /// The inputs of a job of SPEC as machine M reads them: for each artifact, the variant that serves it (the first
     /// that is present on a machine that is up, else the one the job builds), and the copies of it on machines that are
-    /// up, but a source that gave a wrong digest before.
+    /// up, but a source whose copy gave a wrong digest (its row's `suspect` mark).
     pub(super) fn inputs_on(st: &Core, spec: &JobSpec, m: &str) -> Vec<Input> {
         let p = &spec.project.0;
         spec.artifacts
@@ -103,16 +103,7 @@ impl Queue {
                 let copies_of = |v: Variant| -> Vec<(String, CopyState)> {
                     astore::copies(&st.store, p, &u.key.0, v)
                         .into_iter()
-                        .filter(|(at, _)| {
-                            Self::is_up(st, at)
-                                && (at == m
-                                    || !st.suspects.contains(&(
-                                        p.clone(),
-                                        u.key.0.clone(),
-                                        v,
-                                        at.clone(),
-                                    )))
-                        })
+                        .filter(|(at, c)| Self::is_up(st, at) && (at == m || !c.suspect()))
                         .collect()
                 };
                 let variant = forseti::artifact::serving(&u.kind, spec.role)
@@ -615,13 +606,14 @@ impl Queue {
                         if mismatch
                             && matches!(c, CopyState::Copying { .. })
                             && let Some(f) = &from
+                            && let Ok(got) = &result
                         {
-                            st.suspects.insert((
-                                k.project.clone(),
-                                k.key.clone(),
-                                k.variant,
-                                f.clone(),
-                            ));
+                            let src = CopyId {
+                                machine: f.clone(),
+                                ..k.clone()
+                            };
+                            let ev = CEvent::SourceMismatch { got: got.clone() };
+                            self.copy_apply(st, &src, ev, now);
                         }
                     }
                 }

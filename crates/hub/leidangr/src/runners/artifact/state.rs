@@ -42,19 +42,24 @@ pub enum CopyState {
         digest: String,
         by: BTreeSet<JobId>,
     },
-    /// Here, with its content digest.
+    /// Here, with its content digest. `suspect`: the digest a copy from here gave instead of `digest`; such a copy is
+    /// never a source again while it holds this content (a restart keeps the row, and so the mark).
     Present {
         since: u64,
         verified: u64,
         digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspect: Option<String>,
     },
     /// The runner's guard planned it. `wanted`: consumers that asked for it while it was going; they get a new way when
-    /// it is gone, or keep it if the removal is refused.
+    /// it is gone, or keep it if the removal is refused. `suspect` as in `Present`.
     Evicting {
         why: Why,
         since: u64,
         digest: String,
         wanted: BTreeSet<JobId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspect: Option<String>,
     },
     /// The last consumer left; the build or copy job was asked to stop. No new way starts for this copy until the
     /// job's end event comes. `expect`: the digest a copy must have; `made`: the digest a commit reported meanwhile.
@@ -155,6 +160,10 @@ pub enum Event {
     Evicted {
         why: Why,
     },
+    /// A copy from here gave the digest `got`, not this copy's own (the hub checked it at the target).
+    SourceMismatch {
+        got: String,
+    },
     RunnerRemoved,
     Restart,
 }
@@ -219,6 +228,20 @@ impl CopyState {
         }
     }
 
+    /// Whether a copy from here gave another digest than this copy's own (it is no source).
+    pub fn suspect(&self) -> bool {
+        matches!(
+            self,
+            CopyState::Present {
+                suspect: Some(_),
+                ..
+            } | CopyState::Evicting {
+                suspect: Some(_),
+                ..
+            }
+        )
+    }
+
     /// The state's name, as `jobs why` and the logs show it.
     pub fn name(&self) -> &'static str {
         match self {
@@ -262,6 +285,15 @@ pub fn transition(
         since: now,
         verified: now,
         digest: digest.to_string(),
+        suspect: None,
+    };
+    // the mark stays while the content does: new content clears it
+    let keep_mark = |have: &str, digest: &str, suspect: &Option<String>| {
+        if have == digest {
+            suspect.clone()
+        } else {
+            None
+        }
     };
     // a copy that settles (present or gone) wakes the consumers that waited on it
     let wake = |by: &BTreeSet<JobId>| -> Vec<Effect> {
@@ -518,6 +550,7 @@ pub fn transition(
             S::Present {
                 since,
                 digest: have,
+                suspect,
                 ..
             },
             Event::Held { digest },
@@ -528,6 +561,7 @@ pub fn transition(
                     since,
                     verified: now,
                     digest: digest.clone(),
+                    suspect: keep_mark(have, digest, suspect),
                 },
                 vec![],
             )
@@ -536,6 +570,7 @@ pub fn transition(
             S::Present {
                 since,
                 digest: have,
+                suspect,
                 ..
             },
             Event::Committed { built },
@@ -546,16 +581,43 @@ pub fn transition(
                     since,
                     verified: now,
                     digest: built.digest.clone(),
+                    suspect: keep_mark(have, &built.digest, suspect),
                 },
                 anchor(built),
             )
         }
-        (S::Present { since, digest, .. }, Event::EvictPlanned { why }) => (
+        (
+            S::Present {
+                since,
+                verified,
+                digest,
+                ..
+            },
+            Event::SourceMismatch { got },
+        ) => (
+            S::Present {
+                since: *since,
+                verified: *verified,
+                digest: digest.clone(),
+                suspect: Some(got.clone()),
+            },
+            vec![],
+        ),
+        (
+            S::Present {
+                since,
+                digest,
+                suspect,
+                ..
+            },
+            Event::EvictPlanned { why },
+        ) => (
             S::Evicting {
                 why: why.clone(),
                 since: *since,
                 digest: digest.clone(),
                 wanted: BTreeSet::new(),
+                suspect: suspect.clone(),
             },
             vec![],
         ),
@@ -570,6 +632,7 @@ pub fn transition(
                 since,
                 digest,
                 wanted,
+                suspect,
             },
             Event::Want { consumer } | Event::Unwant { consumer },
         ) => {
@@ -585,6 +648,7 @@ pub fn transition(
                     since: *since,
                     digest: digest.clone(),
                     wanted: with(wanted, consumer, add),
+                    suspect: suspect.clone(),
                 },
                 fx,
             )
@@ -592,9 +656,29 @@ pub fn transition(
         (S::Evicting { .. }, Event::EvictPlanned { .. }) => (s.clone(), vec![]),
         (
             S::Evicting {
+                why,
                 since,
                 digest,
                 wanted,
+                ..
+            },
+            Event::SourceMismatch { got },
+        ) => (
+            S::Evicting {
+                why: why.clone(),
+                since: *since,
+                digest: digest.clone(),
+                wanted: wanted.clone(),
+                suspect: Some(got.clone()),
+            },
+            vec![],
+        ),
+        (
+            S::Evicting {
+                since,
+                digest,
+                wanted,
+                suspect,
                 ..
             },
             Event::EvictRefused { .. },
@@ -603,6 +687,7 @@ pub fn transition(
                 since: *since,
                 verified: now,
                 digest: digest.clone(),
+                suspect: suspect.clone(),
             },
             wake(wanted),
         ),
@@ -611,6 +696,7 @@ pub fn transition(
                 since,
                 digest: have,
                 wanted,
+                suspect,
                 ..
             },
             Event::Held { digest },
@@ -619,6 +705,7 @@ pub fn transition(
                 since: if have == digest { *since } else { now },
                 verified: now,
                 digest: digest.clone(),
+                suspect: keep_mark(have, digest, suspect),
             },
             wake(wanted),
         ),
