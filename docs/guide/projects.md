@@ -48,6 +48,9 @@ says why: no project is open, or the hub link is not ready and says what it wait
 | `index.stop` | Stops the index until the next change of a file. |
 | `index.delete` | Asks, then deletes the index. The files of the project stay. |
 
+The editor starts a hub when none runs. `drgnx --no-ensure` does not: the editor then uses a hub that already runs, and
+waits for one while none does.
+
 The four are in the palette. An agent cannot run them. `index.delete` asks you first and sends the delete only when you
 say yes. Until the editor has a window for questions, it answers every question with its default, so `index.delete` keeps
 the index.
