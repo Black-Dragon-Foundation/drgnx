@@ -12,6 +12,8 @@ pub enum Trace {
     FirstPresented,
     /// Nothing is left to do: the UI thread waits for an event.
     Idle,
+    /// A window's scale changed (its display, a zoom): one layout.
+    Scaled,
 }
 
 impl Trace {
@@ -22,6 +24,7 @@ impl Trace {
             Trace::FirstCommit => "first-commit",
             Trace::FirstPresented => "first-presented",
             Trace::Idle => "idle",
+            Trace::Scaled => "scaled",
         }
     }
 }

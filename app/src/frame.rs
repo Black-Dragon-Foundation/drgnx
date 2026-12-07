@@ -121,6 +121,7 @@ impl App {
         let mut out = Changed::Nothing;
         for c in changes {
             if let Some(w) = self.windows.get_mut(&c.window) {
+                trace(Trace::Scaled);
                 w.dirty = true;
                 out = Changed::Redraw;
             }
