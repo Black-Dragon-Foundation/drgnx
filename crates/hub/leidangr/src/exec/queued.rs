@@ -40,7 +40,7 @@ impl Inner {
     }
 
     /// The jobs SESSION started that run or wait, with what each is, read straight from the job store with no ask (the
-    /// session code reads them where it holds a lock and cannot wait): a job is one of them until its end is recorded.
+    /// session code reads them where it holds a lock and cannot wait): a job is one of them until the store ends it.
     /// The same set as [`Inner::list`] with RUNNING. Read from the job store's file by a connection of its own
     /// ([`Queue::read_jobs`]): no ask, no cache, no lock of the queue's.
     pub(super) fn live_of(&self, session: &str) -> Vec<(crate::runners::job::Job, Meta)> {
@@ -49,9 +49,8 @@ impl Inner {
             .into_iter()
             .filter_map(|j| {
                 let m = Self::meta_from(&j)?;
-                (m.session.as_deref() == Some(session)
-                    && !(j.phase.ended().is_some() && self.dir(&j.id).join(RECORDED).exists()))
-                .then_some((j, m))
+                (m.session.as_deref() == Some(session) && j.phase.ended().is_none())
+                    .then_some((j, m))
             })
             .collect()
     }
@@ -89,16 +88,40 @@ impl Inner {
 
     /// The row of job J as the store holds it ([`Inner::row`]).
     async fn row_of(&self, j: crate::runners::job::Job) -> Option<ExecRow> {
+        use crate::runners::job::Kind;
         let id = j.id.clone();
-        let m = {
-            let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
-            meta_of(&j, &p)
+        // a job with a start request is a command or a stage; one with none is an artifact's build (an input job), which
+        // the hub makes for a stage and the store alone describes
+        let input = j.kind == Kind::Build && matches!(j.pending, serde_json::Value::Null);
+        let m = match serde_json::from_value::<Pending>(j.pending.clone()) {
+            Ok(p) => meta_of(&j, &p),
+            Err(_) if input => input_meta_of(&j),
+            Err(_) => return None,
         };
+        // the status is the store's phase, never whether the job layer wrote its record: the record only gives the
+        // summary and the rows
+        let store_end = j.phase.ended().cloned();
         let end = self.end_from(&j);
+        let status = match &store_end {
+            Some(e) => status_of(e),
+            None if j.phase.queued() => ExecStatus::Queued,
+            None => ExecStatus::Running,
+        };
+        let ended = store_end
+            .as_ref()
+            .map(|e| end.as_ref().map_or(e.at as f64, |r| r.ended));
+        let artifact = if input {
+            j.spec.derived.build.as_ref().map(|b| b.name.clone())
+        } else {
+            None
+        };
         let job = Some(j);
         let q = self.queue.row(&id).await.ok().flatten();
-        let queued = job.as_ref().is_some_and(|j| j.phase.queued());
-        let kind = kind::exec_kind(&m.kind);
+        let kind = if input {
+            runstav::methods::exec::ExecKind::Input
+        } else {
+            kind::exec_kind(&m.kind)
+        };
         Some(ExecRow {
             id: m.id,
             session: m.session,
@@ -108,16 +131,9 @@ impl Inner {
             cwd: m.cwd,
             image: m.image,
             name: m.name,
-            status: end.as_ref().map_or(
-                if queued {
-                    ExecStatus::Queued
-                } else {
-                    ExecStatus::Running
-                },
-                |e| e.status,
-            ),
+            status,
             started: m.started,
-            ended: end.as_ref().map(|e| e.ended),
+            ended,
             timebox_s: m.timebox_s,
             unit: m.unit,
             summary: end.map(|e| e.summary),
@@ -129,35 +145,17 @@ impl Inner {
             waiting: q.as_ref().and_then(|q| q.waiting.clone()),
             priority: job.as_ref().map(|j| j.own.number()),
             placed_why: q.as_ref().and_then(|q| q.placed_why.clone()),
+            end_reason: store_end.as_ref().map(crate::runners::job::end_reason),
+            artifact,
+            unreachable: job.as_ref().and_then(unreachable_of),
         })
     }
 
-    /// The jobs, newest first, as the job store holds them: RUNNING only those the job layer has not recorded the end of
-    /// (the store's live jobs, and the ones it ended whose record is not written yet).
+    /// The jobs, newest first, as the job store holds them: RUNNING only those the store has not ended.
     pub(super) async fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
-        let mut jobs = self.queue.jobs(running).await.unwrap_or_default();
-        if running {
-            // ended in the store, not recorded yet: its folder has no record
-            let root = self.root.clone();
-            let ids: Vec<String> = crate::clock::blocking(move || {
-                std::fs::read_dir(&root)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter(|e| !e.path().join(RECORDED).exists())
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .await
-            .unwrap_or_default();
-            for id in ids {
-                if !jobs.iter().any(|j| j.id == id)
-                    && let Ok(Some(j)) = self.queue.job(&id).await
-                {
-                    jobs.push(j);
-                }
-            }
-        }
+        // the store's phase is the only truth of a job's status: a job it ended is no running row, whether or not its record
+        // (the summary) is written ([`Inner::finish_unrecorded`] writes the ones a restart left)
+        let jobs = self.queue.jobs(running).await.unwrap_or_default();
         // newest first by when the job entered the store, then by its id (a start's ms and counter), never by the start of
         // its process: a queued job has none, and a whole-second submit time must not sort it behind the job ahead of it
         let mut all: Vec<(u64, ExecRow)> = vec![];
@@ -878,6 +876,46 @@ fn meta_of(j: &crate::runners::job::Job, p: &Pending) -> Meta {
         entity: proc.and_then(|p| p.entity.clone()),
         image: p.container.as_ref().map(|c| c.image.clone()),
         name: p.user.name.clone(),
+        relay: proc.and_then(|p| p.relay.clone()),
+        keyed: proc.is_some_and(|p| p.keyed),
+    }
+}
+
+/// Job J's runner when it cannot be heard (detached: the attempt keeps running there until the grace ends), and since
+/// when.
+pub(super) fn unreachable_of(
+    j: &crate::runners::job::Job,
+) -> Option<runstav::methods::exec::Unreachable> {
+    match &j.phase {
+        crate::runners::job::Phase::Detached { runner, since, .. } => {
+            Some(runstav::methods::exec::Unreachable {
+                runner: runner.clone(),
+                since: *since,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Job J, an artifact's build, as `Meta` has it: the store's row alone (it has no start request).
+fn input_meta_of(j: &crate::runners::job::Job) -> Meta {
+    let proc = j.proc.as_ref();
+    let started = proc.map_or(j.submitted as f64, |p| p.at);
+    Meta {
+        id: j.id.clone(),
+        session: j.session.clone(),
+        kind: "input".into(),
+        argv: j.spec.command.clone(),
+        cwd: j.spec.tree.display().to_string(),
+        started,
+        timebox_s: Some(j.spec.timeout_s),
+        deadline: None,
+        unit: proc.and_then(|p| p.unit.clone()),
+        pid: proc.map(|p| p.pid),
+        start_time: proc.map(|p| p.start_time),
+        entity: proc.and_then(|p| p.entity.clone()),
+        image: None,
+        name: j.spec.derived.build.as_ref().map(|b| b.name.clone()),
         relay: proc.and_then(|p| p.relay.clone()),
         keyed: proc.is_some_and(|p| p.keyed),
     }

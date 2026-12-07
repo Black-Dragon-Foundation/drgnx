@@ -154,7 +154,7 @@ impl Queue {
             self.canary_event(
                 st,
                 &job,
-                jb::Event::Verdict(forseti::Verdict::Cancelled),
+                jb::Event::verdict(forseti::Verdict::Cancelled),
                 now,
             );
             st.attempts.forget(&job);
@@ -390,7 +390,7 @@ impl Queue {
             self.canary_event(
                 st,
                 &job,
-                jb::Event::Verdict(forseti::Verdict::Cancelled),
+                jb::Event::verdict(forseti::Verdict::Cancelled),
                 now,
             );
             st.attempts.forget(&job);
@@ -1280,6 +1280,7 @@ impl Queue {
                     tests,
                 })
                 .collect(),
+            failure: None,
         }
     }
 
@@ -1666,7 +1667,7 @@ impl Queue {
                     let verdict = verdict_of(&result)
                         .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
                     if is_canary(&job) {
-                        self.canary_event(st, &job, jb::Event::Verdict(verdict.clone()), now);
+                        self.canary_event(st, &job, jb::Event::verdict(verdict.clone()), now);
                         Self::canary_ended(st, &job, Some(verdict), None, now);
                         continue;
                     }
@@ -1694,7 +1695,12 @@ impl Queue {
                         result = merged(&result, &rows, &spec, suite.as_ref());
                     }
                     // the units it ran that passed go with its end, in the store's one transaction
-                    let evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
+                    let mut evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
+                    // what it failed with, from the runner's result (a verdict it says nothing of is filled by the
+                    // store's transition)
+                    if let Some(j) = st.job(&job) {
+                        evidence.failure = super::failure::failure_of(&j.spec, &verdict, &result);
+                    }
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
                     let oom = Self::oom_run(st, &job, &verdict, &result, runner.as_deref());
                     let ran = Ran {
@@ -1714,7 +1720,7 @@ impl Queue {
                     self.canary_event(
                         st,
                         &job,
-                        jb::Event::Verdict(forseti::Verdict::Cancelled),
+                        jb::Event::verdict(forseti::Verdict::Cancelled),
                         now,
                     );
                 }

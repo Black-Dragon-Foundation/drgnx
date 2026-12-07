@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc f7d6aaf7af9463e6fc524afa1d0eab7239ab2c3f6cbe937602ea66c6d4bf30e9 # shrinks to ops = [Submit(5), Lost(5, false)]
+cc 5eeff074bd6d2d82ae58c9ff35d0e5993e360672d83e45f96aa6f410de79aaf3 # shrinks to ops = [Submit(5), Verdict(5, false)]

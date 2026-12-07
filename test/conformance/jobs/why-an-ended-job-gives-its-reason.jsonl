@@ -1,0 +1,12 @@
+{"scenario": "jobs/why-an-ended-job-gives-its-reason", "requires": ["v1"], "doc": "jobs/why of a job that ended says how it ended as data: the typed reason (its step and exit) and the last lines of its log, never an empty answer."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/start", "params": {"argv": ["sh", "-c", "echo last words; exit 3"], "cwd": "$ROOT"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 10000}
+{"do": "expect", "conn": "e", "json": {"event": "exec-done", "data": {"id": "$job", "status": "done"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/why", "params": {"id": "$job"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"steps": [], "end": {"reason": {"kind": "step-failed", "step": 1, "steps": 1, "exit": 3}, "log_tail": {"$contains": ["last words"]}}}}, "within_ms": 10000}

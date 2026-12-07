@@ -5,6 +5,7 @@ use runstav::methods::exec::{ExecKind, StartParams};
 
 mod freeze;
 mod guard_job;
+mod job_ends;
 mod rebuild;
 mod start_params;
 
@@ -120,15 +121,18 @@ fn a_runner_is_told_the_jobs_folder_inside_its_tree() {
     assert_eq!((f.tree, f.cwd), ("/p/proj".into(), "crates/x".into()));
 }
 
-/// The row of job `id` once it has ended. A job's result is written before the runner says `Done`, so: subscribe, look,
-/// and while it has not ended wait for the next event (any job's) and look again. An end between the look and the wait
-/// is an event the subscription already holds. The deadline only bounds a failure.
+/// The row of job `id` once it has ended and the job layer recorded its summary (the store's end shows at once, the
+/// record a moment later; a job with no start request has no record). Subscribe, look, and while it has not ended wait
+/// for the next event (any job's) and look again. An end between the look and the wait is an event the subscription
+/// already holds. The deadline only bounds a failure.
 async fn ended(r: &Runner, id: &str) -> ExecRow {
     let mut events = r.subscribe();
     stund::real::timeout(Duration::from_secs(30), async {
         loop {
             let row = r.get(id).await.expect("the job");
-            if !matches!(row.status, ExecStatus::Running | ExecStatus::Queued) {
+            if !matches!(row.status, ExecStatus::Running | ExecStatus::Queued)
+                && (row.summary.is_some() || r.meta(id).await.is_none())
+            {
                 return row;
             }
             match events.recv().await {

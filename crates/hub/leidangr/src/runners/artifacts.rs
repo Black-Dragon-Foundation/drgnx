@@ -220,7 +220,7 @@ mod tests {
         };
         s.apply(&job_.0, placed, &ctx(101)).unwrap();
         s.apply(&job_.0, Event::Accepted, &ctx(101)).unwrap();
-        s.apply(&job_.0, Event::Verdict(v), &ctx(102)).unwrap();
+        s.apply(&job_.0, Event::verdict(v), &ctx(102)).unwrap();
     }
 
     fn none() -> BTreeSet<String> {

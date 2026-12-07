@@ -70,6 +70,11 @@ impl Queue {
         self.ask_owner(move |q, st| q.why_in(st, &id)).await
     }
 
+    /// The job store's place on the change bus now: what `jobs/status` gives with its rows, read before them.
+    pub async fn jobs_cursor(&self) -> villa::Result<straumr::Cursor> {
+        self.ask_owner(|q, st| q.jobs_cursor_in(st)).await
+    }
+
     /// `jobs/status`'s machine block at NOW.
     pub async fn machine_block(&self, now: u64) -> villa::Result<Vec<wire::MachineLine>> {
         self.ask_owner(move |q, st| q.machine_block_in(st, now))
