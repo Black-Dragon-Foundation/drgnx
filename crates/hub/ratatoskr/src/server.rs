@@ -289,6 +289,13 @@ pub async fn run(args: ServeArgs) -> Exit {
             }
         });
     }
+    // a child process the supervisor put down (its restarts in the window are used) reaches the clients as a notice too
+    let f = Arc::downgrade(&front);
+    saman::supervise::set_notice_sink(Arc::new(move |child, text| {
+        if let Some(f) = f.upgrade() {
+            f.broadcast("notice", serde_json::json!({"source": "hub", "level": "warn", "key": format!("child-down:{child}"), "life": "condition", "text": format!("{child}: {text}")}));
+        }
+    }));
     {
         let (f, p) = (front.clone(), published.clone());
         crate::clock::spawn("control:publish", async move {
