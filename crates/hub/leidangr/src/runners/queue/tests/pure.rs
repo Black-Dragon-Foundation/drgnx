@@ -796,9 +796,9 @@ fn this_machine_alone_builds_an_image_artifact_when_granted_then_runs_its_stage(
     })
 }
 
-// [D] pure: with build-net not granted here, an image build never runs here: while its runner is away the consumer
-// waits naming every machine (the grant here, the runner away); once the runner is ready the consumer is held there
-// and its image is built there
+// [D] pure: with build-net not granted here (r1 has its own grant for the project), an image build never runs here: while
+// its runner is away the consumer waits naming every machine (the project's consent here, the runner away); once the
+// runner is ready the consumer is held there and its image is built there
 #[test]
 fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
     saman::block_on_current(async move {
@@ -806,6 +806,7 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &["podman"]);
         add(&q, "r1", 600);
+        enable(&q, &[(Feature::BuildNet, "p")]);
         let (s, _) = image_consumer("use", 'b');
         q.submit_on_owner(s, 100);
         assert!(
@@ -815,7 +816,7 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
         let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
         assert!(
             w.contains("build-net")
-                && w.contains("runner feature local build-net on")
+                && w.contains("drgnx jobs allow p build-net mine")
                 && w.contains("r1: its runner can't be reached"),
             "{w}"
         );
@@ -1023,7 +1024,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         q.submit_on_owner(s, 100);
         let end = end_of(&q.tick(100), "use").unwrap_or_default();
         assert!(
-            end.contains("runner feature local build-net on") && end.contains("runner add"),
+            end.contains("drgnx jobs allow p build-net mine") && end.contains("runner add"),
             "{end:?}"
         );
         // its one runner benched
@@ -1040,7 +1041,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         q.submit_on_owner(s, 101);
         let end = end_of(&q.tick(101), "use").unwrap_or_default();
         assert!(
-            end.contains("runner feature local build-net on")
+            end.contains("drgnx jobs allow p build-net mine")
                 && end.contains("r1: its runner is benched (`ratatoskr runner unbench r1`)"),
             "{end:?}"
         );

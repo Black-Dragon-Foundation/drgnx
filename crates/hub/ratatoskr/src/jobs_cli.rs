@@ -14,7 +14,7 @@
 //! - `jobs records prune`: the pass records unused for 14 days go now.
 //! - `jobs project add PATH [--name N]`, `jobs project list`, `jobs project remove ID`: register a repository (prints
 //!   its id), list them, forget one.
-//! - `jobs allow PROJECT CLASS [VALUE] [--rm]`: add (or remove) an image, tool, host or net entry of a project's
+//! - `jobs allow PROJECT CLASS [VALUE] [--rm]`: add (or remove) an image, tool, host, net or build-net entry of a project's
 //!   allow-list; without VALUE, list it.
 //! - `jobs retire NAME…`: `git worktree remove` (never `--force`), then the hub lets go of what it held for each.
 //!

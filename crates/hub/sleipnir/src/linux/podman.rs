@@ -632,11 +632,12 @@ pub fn allowed_for(
     project: &str,
     rows: &[(String, Feature)],
     kvm_projects: &[String],
-    _build_net_off: bool,
+    build_net_off: bool,
 ) -> Vec<Feature> {
     let mut out: Vec<Feature> = vec![];
     for (p, f) in rows {
         let ok = match (p.as_str(), f) {
+            (_, Feature::BuildNet) if build_net_off => false,
             ("*", _) => true,
             (p, Feature::Kvm) => p == project && kvm_projects.iter().any(|k| k == project),
             (p, _) => p == project,
@@ -1068,7 +1069,8 @@ pub struct BuildReq {
     pub from: Option<String>,
 }
 
-/// The `podman build` arguments (without the program) for B on RA: `--pull=never` (the base is the runner's own),
+/// The `podman build` arguments (without the program) for B on RA: `--pull=never` (the base is the runner's own: its
+/// base input's `--from` when it has one),
 /// `--layers`, the artifact's label, this build's dnf cache, no network unless `build-net` is allowed for the project.
 pub fn build_argv(b: &BuildReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
     if !(b.key.0.len() == 64
@@ -1092,6 +1094,12 @@ pub fn build_argv(b: &BuildReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusa
         .map(OsString::from)
         .collect();
     a.push(format!("org.drgnx.artifact={}", b.key.0).into());
+    if let Some(id) = &b.from {
+        if !(12..=64).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(refuse(format!("a base is an image ID, not {id:?}")));
+        }
+        a.push(format!("--from={id}").into());
+    }
     if !b.net {
         a.push("--network=none".into());
     }

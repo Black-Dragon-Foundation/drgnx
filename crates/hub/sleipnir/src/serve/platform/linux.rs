@@ -215,6 +215,10 @@ impl Platform for LinuxPlatform {
         features.extend(self.probe.devices(Path::new("/dev")));
         // the projects its own config lets use kvm, for the hub to read with the device (D2)
         features.extend(self.kvm_projects.iter().map(|p| format!("kvm-for:{p}")));
+        // its own config keeps image builds off the network: the hub sends it none from the tree (placement decision 2)
+        if self.build_net_off {
+            features.push("build-net-off".into());
+        }
         // an administrator's login is taken as any other; the runner list shows what that exposes
         if probe::is_admin(&probe::own_groups()) {
             features.push("account:admin".into());

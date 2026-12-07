@@ -93,8 +93,22 @@ pub fn storage(text: &str) -> Storage {
 /// Whether the machine's owner keeps image builds here off the network: `build-net = "off"` under `[features]` of its
 /// `runner.conf` (placement spec, decision 2). It wins over every grant: the hub's for a project and the project's
 /// consent for every `mine` runner.
-pub fn build_net_off(_text: &str) -> bool {
-    false
+pub fn build_net_off(text: &str) -> bool {
+    let mut inside = false;
+    let mut off = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == "[features]";
+        } else if inside
+            && let Some(v) = line
+                .strip_prefix("build-net")
+                .map(str::trim_start)
+                .and_then(|r| r.strip_prefix('='))
+        {
+            off = v.trim().trim_matches('"') == "off";
+        }
+    }
+    off
 }
 
 /// What the runner's disk can move, MiB/s: `device_mbps = N` under `[io]` of its `runner.conf`; none: unknown (admission

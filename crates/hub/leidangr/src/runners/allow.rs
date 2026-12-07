@@ -56,7 +56,13 @@ impl Allow {
     ) -> villa::Result<Vec<String>> {
         if !CLASSES.contains(&class) {
             return Err(villa::Error::invalid(format!(
-                "{class:?} is not an allow class: image, tool, host or net"
+                "{class:?} is not an allow class: image, tool, host, net or build-net"
+            )));
+        }
+        if class == "build-net" && on && value != "mine" {
+            return Err(villa::Error::invalid(format!(
+                "{value:?} is not a build-net entry: its one value is `mine` (every `mine` runner may build the \
+                 project's images from the tree with the network)"
             )));
         }
         if value.is_empty() || value.contains(['\0', '\n']) {

@@ -41,7 +41,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | retire NAME...\n\
     \x20      ratatoskr jobs pack show [--json] [--overlay DIR] [WORKTREE] | pack lint FILE   (the project file)\n\
     \x20      ratatoskr jobs project add PATH [--name N] | project list | project remove ID   (the registered repositories)\n\
-    \x20      ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host or net allow-list)\n\
+    \x20      ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host, net or build-net allow-list)\n\
     \x20      ratatoskr packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
     \x20      ratatoskr packs sync --plan FILE [--out FILE] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
     \x20      ratatoskr packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\

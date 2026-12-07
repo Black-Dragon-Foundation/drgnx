@@ -826,7 +826,7 @@ fn an_input_no_machine_may_make_names_the_consent() {
         );
         assert_eq!(
             local.class,
-            Class::NeedsUser("ratatoskr runner feature local build-net on --project p".into())
+            Class::NeedsUser("drgnx jobs allow p build-net mine".into())
         );
         let builds = q.core(|st| {
             st.store

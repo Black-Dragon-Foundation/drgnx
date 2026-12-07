@@ -173,7 +173,9 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
         reserve_mib: None,
         io_pct: None,
         island: None,
-        features: vec![],
+        // this machine is the user's own: its image builds from the tree may reach the network when the hub sends them,
+        // which it does only with the project's consent or this machine's grant (placement spec decision 2)
+        features: vec!["*:build-net".into()],
         exe,
         scheduler: Some(SCHEDULER.into()),
         light: true,
