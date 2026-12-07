@@ -21,6 +21,12 @@ use crate::git_actions::run::{As, LOCAL, git};
 /// (no record wrote it).
 pub(super) const DISK_BASE: &str = "disk";
 
+/// Whether writer `spec` is the disk's outside writer (the registry names an outside tool `outside:<tool>`).
+pub(super) fn is_disk_base(spec: &spor::WriterSpec) -> bool {
+    matches!(spec.kind, spor::WriterKind::Outside)
+        && (spec.name == DISK_BASE || spec.name.strip_prefix("outside:") == Some(DISK_BASE))
+}
+
 /// Whether session `sid` has ended (its `Life` is `Ended`): read from the session's row, never written here.
 pub type Ended = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -44,16 +50,36 @@ impl EditHistory for Sessions {
             ended: self.ended.clone(),
             root: root.to_path_buf(),
             branch,
+            born: crate::clock::wall_secs(),
         }))
     }
 }
 
-/// The branch the folder's `.git/HEAD` names (read through `eitri`: no link followed, no git run there); none for a
-/// detached head, a linked worktree or a name that is not a plain branch name.
-pub(crate) fn head_branch(root: &Path) -> Option<String> {
+/// The text of the `HEAD` file of the checkout `root`: its `.git/HEAD`, or, in a linked worktree (its `.git` is a file that
+/// names the git folder, one of the repository's `worktrees/` folders), that folder's `HEAD`.
+fn head_file(root: &Path) -> Option<Vec<u8>> {
     use std::os::fd::AsFd;
     let dir = std::fs::File::open(root).ok()?;
-    let head = eitri::read_regular(dir.as_fd(), Path::new(".git/HEAD"), 4096).ok()?;
+    if let Ok(head) = eitri::read_regular(dir.as_fd(), Path::new(".git/HEAD"), 4096) {
+        return Some(head);
+    }
+    let link = eitri::read_regular(dir.as_fd(), Path::new(".git"), 4096).ok()?;
+    let link = String::from_utf8(link).ok()?;
+    let target = Path::new(link.trim().strip_prefix("gitdir: ")?);
+    let target = root.join(target);
+    // only a linked worktree's folder of a repository: `<repo>/.git/worktrees/<name>`
+    let in_worktrees = target.parent().and_then(|p| p.file_name()) == Some("worktrees".as_ref());
+    if !in_worktrees {
+        return None;
+    }
+    let git = std::fs::File::open(&target).ok()?;
+    eitri::read_regular(git.as_fd(), Path::new("HEAD"), 4096).ok()
+}
+
+/// The branch the folder's `HEAD` names (read through `eitri`: no link followed, no git run there); none for a detached
+/// head or a name that is not a plain branch name.
+pub(crate) fn head_branch(root: &Path) -> Option<String> {
+    let head = head_file(root)?;
     let name = String::from_utf8(head)
         .ok()?
         .trim_end()
@@ -114,9 +140,35 @@ struct InTree {
     ended: Ended,
     root: PathBuf,
     branch: String,
+    /// The hub's time this checkout's port was made: a session's step loop makes it once, when the session starts, so a file
+    /// older than this was not made by the session.
+    born: f64,
 }
 
 impl InTree {
+    /// Whether the file `rel` was last changed before the session started (an unreadable file: no).
+    fn older_than_session(&self, rel: &Path) -> bool {
+        std::fs::symlink_metadata(self.root.join(rel))
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|d| d.as_secs_f64() < self.born)
+    }
+
+    /// `rel`'s text in the head commit, when git is asked at all (the tree is plain git) and the head holds it.
+    fn head_text(&self, rel: &Path) -> Option<String> {
+        let out = git(
+            &self.root,
+            As::Reader,
+            &["show", &format!("HEAD:{}", rel.display())],
+            None,
+            Some(LOCAL),
+            None,
+        )
+        .ok()?;
+        String::from_utf8(out).ok()
+    }
+
     fn live(&self, sid: &str) -> villa::Result<()> {
         if (self.ended)(sid) {
             return Err(villa::Error::refused(format!(
@@ -154,6 +206,16 @@ impl TreeHistory for InTree {
         if paths.is_empty() {
             return Ok(());
         }
+        // a file the stream lacks has a text the agent's change is measured from: the disk's own when it is older than the
+        // session (the user's, never the agent's), else the head's (git) when the tree is plain git
+        let bases: Vec<(PathBuf, Option<String>, bool)> = paths
+            .iter()
+            .map(|p| {
+                let before = self.older_than_session(p);
+                let head = (plain_git && !before).then(|| self.head_text(p)).flatten();
+                (p.clone(), head, before)
+            })
+            .collect();
         let (branch, root, who) = (
             self.branch.clone(),
             self.root.clone(),
@@ -165,8 +227,33 @@ impl TreeHistory for InTree {
         self.svc.call_sync(move |st| -> villa::Result<()> {
             let s = st.stream_for(task, &branch)?;
             let w = agent_writer(st, &who)?;
+            let mut rest = Vec::new();
+            for (p, head, before) in bases {
+                if !st.paths(s)?.contains_key(&p) {
+                    let base = if before {
+                        std::fs::File::open(&root).ok().and_then(|dir| {
+                            eitri::read_regular(dir.as_fd(), &p, 64 << 20)
+                                .ok()
+                                .and_then(|b| String::from_utf8(b).ok())
+                        })
+                    } else {
+                        head
+                    };
+                    if let Some(base) = base.filter(|b| !b.is_empty()) {
+                        let disk = bru::outside_writer(st, DISK_BASE)?;
+                        let evs = whole_text_events(st, s, disk, None, &p, Some(&base))?;
+                        if !evs.is_empty() {
+                            st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                        }
+                    }
+                    if before {
+                        continue;
+                    }
+                }
+                rest.push(p);
+            }
             let seen = st.stream_version(s)?;
-            bru::ingest_dir(st, s, &root, &paths, w, &seen, &cause)?;
+            bru::ingest_dir(st, s, &root, &rest, w, &seen, &cause)?;
             Ok(())
         })?
     }

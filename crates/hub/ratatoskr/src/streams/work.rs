@@ -13,11 +13,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use skra::{EventId, StreamId};
-use spor::{Store, WriterKind};
+use spor::Store;
 
 use super::revert::user_writer;
-use super::sessions::DISK_BASE;
+use super::sessions::is_disk_base;
 use super::views::candidates;
+use super::views::spans_of;
 
 /// One file changed, with the lines added and removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,15 +230,36 @@ pub(crate) fn shared(st: &mut Store, branch: &str, sid: &str) -> villa::Result<b
             let disk = st
                 .writer_at(s, t.index)?
                 .and_then(|w| st.writer_of(w))
-                .is_some_and(|spec| {
-                    matches!(spec.kind, WriterKind::Outside) && spec.name == DISK_BASE
-                });
+                .is_some_and(|spec| is_disk_base(&spec));
             if !disk {
                 return Ok(true);
             }
         }
     }
     Ok(false)
+}
+
+/// The newest take (its list index) of session `sid` among the chars of `rel` in `branch`'s streams: the record that wrote
+/// the file last, for the comment steer. None when the session wrote none of its text.
+pub(crate) fn newest_write(
+    st: &mut Store,
+    branch: &str,
+    rel: &str,
+    sid: &str,
+) -> villa::Result<Option<i64>> {
+    let mut newest: Option<i64> = None;
+    for s in streams_of(st, branch)? {
+        let Some(text) = st.text(s, Path::new(rel))? else {
+            continue;
+        };
+        let len = String::from_utf8_lossy(&text).chars().count();
+        for span in spans_of(st, s, Path::new(rel), 0..len)? {
+            if span.session.as_deref() == Some(sid) {
+                newest = Some(newest.map_or(span.record, |n| n.max(span.record)));
+            }
+        }
+    }
+    Ok(newest)
 }
 
 #[cfg(test)]

@@ -160,9 +160,8 @@ pub(super) fn spans_of(
     ids.dedup();
     // the text the disk held before a session's first write is no record's: it has no span
     ids.retain(|id| {
-        st.writer_of(id.writer).is_none_or(|spec| {
-            !(matches!(spec.kind, WriterKind::Outside) && spec.name == super::sessions::DISK_BASE)
-        })
+        st.writer_of(id.writer)
+            .is_none_or(|spec| !super::sessions::is_disk_base(&spec))
     });
     let found = st.takes_of(s, &ids)?;
     let take_of: HashMap<EventId, usize> = ids
@@ -241,6 +240,13 @@ pub async fn blame(f: &Front, c: &Caller, p: w::BlameParams) -> Result<w::Blamed
 
 /// What stream `s` changed since its first `since` events, as the files' hunks numbered as git numbers them.
 fn hunks_since(st: &mut Store, s: StreamId, since: usize) -> villa::Result<Vec<w::FileHunks>> {
+    // a place inside a take is the end of that take: a take is one record, never half of one
+    let mut since = since;
+    for t in st.takes(s)? {
+        if t.index < since && since < t.index + t.count {
+            since = t.index + t.count;
+        }
+    }
     let (then, now) = (st.version_at(s, since)?, st.stream_version(s)?);
     let mut files = Vec::new();
     for (path, doc) in st.paths(s)? {
