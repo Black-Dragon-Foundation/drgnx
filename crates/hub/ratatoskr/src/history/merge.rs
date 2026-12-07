@@ -75,16 +75,23 @@ pub(crate) async fn record(
     let Some(new) = new.filter(|n| *n != old) else {
         return;
     };
-    let (hub, to) = match hubs.of_tree(state, target) {
+    let (hub, to) = match hubs.of_tree_async(state, target).await {
         Ok(x) => x,
         Err(e) => {
             tracing::info!(target = %target.display(), "the merge is not recorded: {}", e.message);
             return;
         }
     };
-    let common = |p: &Path| git_dirs(p).map(|(_, c)| c);
-    let from = match (common(target), common(&s)) {
-        (Some(a), Some(b)) if a == b => hubs.of_tree(state, &s).ok().map(|(_, t)| t),
+    let (t2, s2) = (target.to_path_buf(), s.clone());
+    let commons = saman::blocking::FS
+        .run("history-merge-trees", move || {
+            let common = |p: &Path| git_dirs(p).map(|(_, c)| c);
+            (common(&t2), common(&s2))
+        })
+        .await
+        .unwrap_or((None, None));
+    let from = match commons {
+        (Some(a), Some(b)) if a == b => hubs.of_tree_async(state, &s).await.ok().map(|(_, t)| t),
         _ => None,
     };
     let now = crate::clock::wall_secs();

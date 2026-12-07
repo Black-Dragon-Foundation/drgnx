@@ -316,6 +316,43 @@ impl Rig {
     }
 }
 
+static LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn left() {
+    LEFT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+// [C] handshake: loading plugins (a first load reads, hashes and compiles) is work of the CPU class, which a task awaits;
+// no worker of the runtime is told to hand its core over by blocking in place. With the class held, the load waits as a
+// task and the pool's only worker runs another task meanwhile
+#[test]
+fn loading_plugins_waits_for_the_cpu_class_without_blocking_a_worker() {
+    use saman::blocking::CPU;
+    saman::wait::set_leave(left);
+    let rt = saman::Executor::new(1).unwrap();
+    let r = Arc::new(rt.block_on(rig()));
+    let held = raun::hold(&rt.handle(), &CPU);
+    let loading = {
+        let r = r.clone();
+        rt.spawn("test:load", async move { load(&r.plugins, &[]).await })
+    };
+    assert!(
+        raun::wait_for(std::time::Duration::from_secs(10), || CPU.now().waiting
+            >= 1),
+        "the load waits for a CPU thread: {:?}",
+        CPU.now()
+    );
+    let probe = rt.spawn("test:probe", async { 1 });
+    assert!(
+        raun::wait_for(std::time::Duration::from_secs(10), || probe.is_finished()),
+        "another task ran on the pool's only worker"
+    );
+    held.release();
+    let (ok, failed) = rt.block_on(loading).unwrap();
+    assert!(ok.is_empty() && failed.is_empty());
+    assert_eq!(LEFT.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 fn site(project: Option<&str>) -> Site {
     Site {
         at: At::Seam,

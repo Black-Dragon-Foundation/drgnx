@@ -73,6 +73,29 @@ impl FrozenFiles {
         })
     }
 
+    /// [`FrozenFiles::new`] for a caller on a runtime worker: git runs in the git class, and the caller's task waits
+    /// for it without holding its worker.
+    pub async fn open(frozen: &Frozen) -> villa::Result<std::sync::Arc<FrozenFiles>> {
+        let frozen = frozen.clone();
+        saman::blocking::GIT
+            .run("frozen-open", move || FrozenFiles::new(&frozen))
+            .await?
+            .map(std::sync::Arc::new)
+    }
+
+    /// The texts of PATHS (`None` for a path the tree lacks), read in the git class.
+    pub async fn texts(
+        self: &std::sync::Arc<Self>,
+        paths: Vec<String>,
+    ) -> villa::Result<Vec<Option<String>>> {
+        let files = self.clone();
+        saman::blocking::GIT
+            .run("frozen-texts", move || {
+                paths.iter().map(|p| files.text(p)).collect()
+            })
+            .await
+    }
+
     /// `(path, git blob id)` of the tree's files: what an artifact's `inputs` globs are matched on.
     pub fn listing(&self) -> &[(String, String)] {
         &self.listing
@@ -242,6 +265,50 @@ mod tests {
         let files = FrozenFiles::new(&after);
         assert!(files.is_ok(), "the tree reads: {:?}", files.err());
         assert_eq!(after.input_key, before.input_key, "the key ignores it");
+    }
+
+    /// [C] handshake (temp repo, real git, the git class held): opening a frozen tree and reading its texts wait for a
+    /// git thread as tasks. The class counts each as waiting while the pool's only worker runs another task.
+    #[test]
+    fn check_inputs_run_git_in_the_git_class() {
+        use saman::blocking::GIT;
+        use std::time::Duration;
+        let t = tempfile::tempdir().unwrap();
+        let (_, frozen) = frozen_repo(t.path());
+        let rt = saman::Executor::new(1).unwrap();
+        let held = raun::hold(&rt.handle(), &GIT);
+        let opening = {
+            let frozen = frozen.clone();
+            rt.spawn("test:open", async move { FrozenFiles::open(&frozen).await })
+        };
+        assert!(
+            raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1),
+            "opening waits for a git thread: {:?}",
+            GIT.now()
+        );
+        let probe = rt.spawn("test:probe", async { 1 });
+        assert!(
+            raun::wait_for(Duration::from_secs(10), || probe.is_finished()),
+            "another task ran on the pool's only worker"
+        );
+        assert!(!opening.is_finished(), "opening went on without git");
+        held.release();
+        let files = rt.block_on(opening).unwrap().unwrap();
+        let held = raun::hold(&rt.handle(), &GIT);
+        let reading = {
+            let files = files.clone();
+            rt.spawn("test:texts", async move {
+                files.texts(vec!["a".into(), "missing".into()]).await
+            })
+        };
+        assert!(
+            raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1),
+            "reading waits for a git thread: {:?}",
+            GIT.now()
+        );
+        held.release();
+        let got = rt.block_on(reading).unwrap().unwrap();
+        assert_eq!(got, vec![Some("two\n".to_string()), None]);
     }
 
     /// [D] pure (temp repo, real git): folders and listings as `TreeFiles` has them

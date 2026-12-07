@@ -175,6 +175,7 @@ saman = { workspace = true, features = ["test-util"] }  # block_on_paused: the t
 vor = { path = "../vor", version = "0.1.0", features = ["mock"] }  # the mock adapter for the debug sessions' tests
 erindi = { path = "../../core/erindi", version = "0.1.0" }  # the editor's link: tests/editor_link.rs drives the real hub through it
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests; every order of a pure core (the connection's, a session's turn)
+raun.workspace = true  # a full blocking class (`raun::hold`): the editor's and the history's waits for git and SQLite
 rmcp = { workspace = true, features = ["client", "transport-async-rw"] }  # the MCP client of tests/search_query.rs (as mimir's interop test)
 tempfile.workspace = true
 proptest.workspace = true  # the shell-command parser never panics and is deterministic (work::shell_read)

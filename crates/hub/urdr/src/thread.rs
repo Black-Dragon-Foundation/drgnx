@@ -31,7 +31,18 @@ pub struct Store {
     thread: Option<std::thread::JoinHandle<()>>,
     /// Set by the thread as it ends (what [`Stopper::ended`] reads).
     ended: Arc<AtomicBool>,
+    /// The thread's heartbeat (see [`Store::beat`]).
+    beat: Arc<saman::beat::Beat>,
 }
+
+/// A thread's beat named NAME: not critical (the thread does not know its place in the hub). The owner that opened the
+/// store and knows its stall stops the hub's work says so: `store.beat().set_critical(true)`.
+pub(crate) fn beat_of(name: &'static str) -> Arc<saman::beat::Beat> {
+    saman::beat::Beat::new(name, &["request"], BUDGET, false)
+}
+
+/// How long a store's request may run before the watchdog counts the thread as stalled.
+const BUDGET: Duration = Duration::from_secs(5);
 
 /// A cheap, cloneable way to send closures to the store thread.
 #[derive(Clone)]
@@ -51,10 +62,16 @@ impl Store {
         let seen = running.clone();
         let ended = Arc::new(AtomicBool::new(false));
         let done = ended.clone();
+        let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file));
+        let mine = beat.clone();
         let thread = saman::spawn_thread("urdr", move || {
+            // a panic of a request reads as `Dead`, a quiet end as `Idle`
+            let _alive = mine.guard();
             while let Some(Job::Run(at, job)) = rx.blocking_recv() {
                 *saman::lock(&seen) = Some((at, Instant::now()));
+                mine.busy(0);
                 job(&conn);
+                mine.idle();
                 *saman::lock(&seen) = None;
             }
             // the connection closes with this thread; the stop is seen only after that
@@ -72,9 +89,16 @@ impl Store {
                 tx,
                 thread: Some(thread),
                 ended,
+                beat,
             },
             handle,
         ))
+    }
+
+    /// The thread's heartbeat: `Busy` with label `request` while a request runs, `Idle` between them, `Dead` when the
+    /// thread panics. The hub's control thread reads it (`saman::beat`).
+    pub fn beat(&self) -> Arc<saman::beat::Beat> {
+        self.beat.clone()
     }
 
     /// A handle that asks the thread to stop, and says when it has, with no runtime ([`Stopper`]): the hub's forced end.

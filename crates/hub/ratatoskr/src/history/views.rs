@@ -764,7 +764,8 @@ pub async fn blame(f: &Front, c: &Caller, p: w::BlameParams) -> Result<w::Blamed
     let (hub, tree) = f
         .core
         .history
-        .of_tree(&hub_dir(f)?, Path::new(&p.worktree_root))?;
+        .of_tree_async(&hub_dir(f)?, Path::new(&p.worktree_root))
+        .await?;
     let spans = crate::clock::blocking(move || hub.blame(&tree, &p.path, start..end))
         .await
         .map_err(|e| internal(e.to_string()))?
@@ -801,7 +802,8 @@ pub async fn git_blame(f: &Front, c: &Caller, p: w::GitBlameParams) -> Result<w:
     let (hub, tree) = f
         .core
         .history
-        .of_tree(&hub_dir(f)?, Path::new(&p.worktree_root))?;
+        .of_tree_async(&hub_dir(f)?, Path::new(&p.worktree_root))
+        .await?;
     crate::clock::blocking(move || hub.git_blame(&tree, &p.path))
         .await
         .map_err(|e| internal(e.to_string()))?
@@ -814,7 +816,8 @@ pub async fn eol_fit(f: &Front, c: &Caller, p: w::EolFitParams) -> Result<w::Eol
     let (hub, tree) = f
         .core
         .history
-        .of_tree(&hub_dir(f)?, Path::new(&p.worktree_root))?;
+        .of_tree_async(&hub_dir(f)?, Path::new(&p.worktree_root))
+        .await?;
     let (width, tab) = (p.width as usize, p.tab_width);
     let found = crate::clock::blocking(move || hub.eol_fit(&tree, &p.path, width, tab, &p.items))
         .await
@@ -842,7 +845,8 @@ pub async fn line_positions(
     let (hub, tree) = f
         .core
         .history
-        .of_tree(&hub_dir(f)?, Path::new(&p.worktree_root))?;
+        .of_tree_async(&hub_dir(f)?, Path::new(&p.worktree_root))
+        .await?;
     let found = crate::clock::blocking(move || hub.line_positions(&tree, &p.path, &p.lines))
         .await
         .map_err(|e| internal(e.to_string()))?
@@ -869,7 +873,8 @@ pub async fn git_blame_line(
     let (hub, tree) = f
         .core
         .history
-        .of_tree(&hub_dir(f)?, Path::new(&p.worktree_root))?;
+        .of_tree_async(&hub_dir(f)?, Path::new(&p.worktree_root))
+        .await?;
     let width = usize::try_from(p.width).unwrap_or(0);
     let now = crate::clock::wall_secs();
     crate::clock::blocking(move || hub.blame_line(&tree, &p.path, p.pos, width, now))
@@ -884,7 +889,8 @@ pub async fn stage_hunk(f: &Front, c: &Caller, p: w::StageHunkParams) -> Result<
     let (hub, tree) = f
         .core
         .history
-        .of_tree(&hub_dir(f)?, Path::new(&p.worktree_root))?;
+        .of_tree_async(&hub_dir(f)?, Path::new(&p.worktree_root))
+        .await?;
     let staged = crate::clock::blocking(move || hub.stage_hunk(&tree, &p.path, p.new_start))
         .await
         .map_err(|e| internal(e.to_string()))?
@@ -902,7 +908,8 @@ pub async fn hunks_head(
     let (hub, tree) = f
         .core
         .history
-        .of_tree(&hub_dir(f)?, Path::new(&p.worktree_root))?;
+        .of_tree_async(&hub_dir(f)?, Path::new(&p.worktree_root))
+        .await?;
     let found = crate::clock::blocking(move || hub.hunks_marked(&tree, &p.path))
         .await
         .map_err(|e| internal(e.to_string()))?

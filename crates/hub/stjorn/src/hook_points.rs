@@ -352,14 +352,19 @@ impl hooks::HookHost for NoPlugins {
 type Loaded = (Vec<Arc<brokkr::Plugin>>, Vec<(Arc<Plugin>, String)>);
 
 /// PLUGINS loaded into the host (compiled once per approved hash; a first load reads, hashes and compiles off the
-/// hub's workers when they are a pool), and the ones that would not load, with why.
-pub fn load(plugins: &Plugins, list: &[Arc<Plugin>]) -> Loaded {
-    let multi = tokio::runtime::Handle::try_current()
-        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-    let loaded = if multi {
-        saman::block_in_place(|| plugins.loaded(list))
-    } else {
-        plugins.loaded(list)
+/// hub's workers: in the CPU class), and the ones that would not load, with why.
+pub async fn load(plugins: &Plugins, list: &[Arc<Plugin>]) -> Loaded {
+    let (loader, owned) = (plugins.loader(), list.to_vec());
+    let loaded = match saman::blocking::CPU
+        .run("plugins-load", move || loader.loaded(&owned))
+        .await
+    {
+        Ok(l) => l,
+        // the class refused: every plugin of the call is named with why
+        Err(e) => list
+            .iter()
+            .map(|p| Err((p.manifest.name.as_str().to_owned(), e.message().to_owned())))
+            .collect(),
     };
     let (mut ok, mut failed) = (Vec::new(), Vec::new());
     for (p, l) in list.iter().zip(loaded) {
@@ -386,7 +391,7 @@ pub async fn run(
     let input = hook_input(site, call, cell);
     let budget = Duration::from_millis(u64::from(Point::BeforeTool.budget_ms()));
     let accepts = site.at.accepts_change();
-    let (loaded, mut failed) = load(front.plugins(), &prepared.plugins);
+    let (loaded, mut failed) = load(front.plugins(), &prepared.plugins).await;
     let mut records = if loaded.is_empty() {
         hooks::run(&input, budget, accepts, &prepared.rules, &[], &NoPlugins).await
     } else {
@@ -981,7 +986,7 @@ pub async fn run_after_edit(
         Ok(h) => h,
         Err(e) => return proceed(vec![format!("hooks did not run: {e}")]),
     };
-    let (plugs, failed) = load(plugins, &installed);
+    let (plugs, failed) = load(plugins, &installed).await;
     let failed: Vec<String> = failed
         .into_iter()
         .map(|(p, why)| format!("hook {} not loaded: {why}", p.manifest.name.as_str()))
@@ -1091,7 +1096,7 @@ pub async fn ask_job_point(
         return None;
     }
     let budget = Duration::from_millis(u64::from(point.budget_ms()));
-    let (loaded, mut failed) = load(plugins, &installed);
+    let (loaded, mut failed) = load(plugins, &installed).await;
     let mut records = match (plugins.host(), io) {
         (Ok(host), Ok(io)) if !loaded.is_empty() => {
             let h = hooks::PluginHooks {

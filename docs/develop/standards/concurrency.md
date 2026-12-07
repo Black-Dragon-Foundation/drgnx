@@ -22,7 +22,8 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
   waits for every blocking thread's answer; see `docs/develop/hub.md`, "The sequencer and the barrier").
 - `saman::block_in_place(f)` runs F on this thread from sync code in a task on a multi-thread runtime (the runtime moves
   the worker's other work to a new thread). `saman::wait::set_leave` gives the hook it tells first: this thread may not be
-  a worker after it (the hub's test clock stops counting it).
+  a worker after it (the hub's test clock stops counting it). The hub's own code does not call it: work that blocks goes
+  through a blocking class (below).
 - A cancel only asks: the task's future, and what it holds, is dropped later on the runtime. Code that needs what the
   task held (a connection, a permit) calls `task.abort()` and then awaits the task, which returns once the future is
   gone. The hub's `clock::Spawned::stop()` does both.
@@ -30,6 +31,22 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
 - The UI loop runs posted closures with `UiLoop::run_pending`, never waiting, each under the `Watchdog`: over 8 ms is
   a warning, over 100 ms an error event with the handler's name.
 - `lock` recovers a poisoned mutex: the next caller sees what the panicking holder left, and the editor keeps going.
+
+**Blocking classes** (`saman::blocking`). Work that blocks a thread (git, a file walk, SQLite, a long computation) runs
+through a `Class`, never on a runtime worker: `saman::blocking::GIT.run("task-name", move || …).await`.
+
+- A class has its own threads (permits) and a bound on the callers that wait for one. The statics are `GIT` (4 threads,
+  256 may wait), `FS` (8, 1024), `SQLITE` (4, 256) and `CPU` (the cores less one, at least one; 256). These are start
+  values: change them from measured numbers (`status` and the stacks dump show each class's `running`, `waiting` and
+  `refused`).
+- A full class does not take the threads of another: a flood of git calls leaves the file class free.
+- A caller past the bound is refused at once with `villa::Kind::Unavailable` naming the class, so a flood cannot queue
+  without limit. A caller that waits is a task: its worker runs other tasks, and the wait is counted in `waiting`.
+- The call runs F through `saman::spawn_blocking`, so the test clock's wait hook holds as for any blocking thread. F must
+  be `Send + 'static`: give it owned copies of what it reads (a loader that holds `Arc`s, not a `&self`).
+- Pick the class by what F waits for: git runs and repository reads, `GIT`; walks, reads and appends, `FS`; opening a
+  store and reads that are not a store thread's, `SQLITE`; a computation, `CPU`. A store thread of `urdr` is its own
+  thread and needs no class.
 
 **Owner threads.** State that a thread must own (a store connection, a queue) gets one owner thread and a mailbox,
 `saman::owner::Mailbox` (the pattern of urdr's writer):
@@ -54,6 +71,10 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
   time of the last change). The loop sets it busy with a label before work and idle after, and bumps the counter. The
   owner's `DeadOnPanic` guard sets it dead when the thread panics. A reader (the hub's control thread) holds `Weak`
   beats, takes no lock and waits for nothing. The `Mailbox` owner has one (`OwnerReport::beat`), so a stuck tick shows.
+  A store thread of `urdr` (and its graph writer) has one too (`Store::beat`, `Writer::beat`): busy with the label
+  `request` while a request or a batch runs, with a 5 s budget. A thread does not know its place in the hub; the code
+  that opened the store says so with `beat.set_critical(true)` (for `runtime.db` and the work graph), and the control
+  thread counts only a critical beat as a stall of the hub.
 
 **Enforced by:** clippy's `disallowed-methods` on `std::thread::spawn`, `std::thread::Builder::spawn`, `tokio::spawn`,
 `tokio::task::spawn`, `tokio::task::spawn_blocking`, `tokio::runtime::Builder::new_*` and `std::sync::Mutex::lock`, and

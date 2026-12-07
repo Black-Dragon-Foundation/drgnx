@@ -341,7 +341,7 @@ pub async fn drop_fork(f: &Front, c: &Caller, p: w::ForkDropParams) -> Result<w:
         tracing::warn!(sid = id, "the fork's agent is not stopped: {}", e.message);
     }
     if cwd.is_dir() {
-        if let Ok((hub, tree)) = f.core.history.of_tree(&hubdir, &cwd) {
+        if let Ok((hub, tree)) = f.core.history.of_tree_async(&hubdir, &cwd).await {
             freeze(&hub, &tree.branch_name()).await;
         }
         if ours {
@@ -431,7 +431,8 @@ pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, E
     let (hub, tree) = f
         .core
         .history
-        .of_tree(&hub_dir(f)?, Path::new(&p.worktree))?;
+        .of_tree_async(&hub_dir(f)?, Path::new(&p.worktree))
+        .await?;
     let Some(_held) = f.core.history.reverts.hold(&tree.root) else {
         return Err(refused(
             "busy",
@@ -593,7 +594,7 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
     let sid = p.session.trim_start_matches("session:").to_owned();
     let hubdir = hub_dir(f)?;
     let (_, cwd, _) = rewind::source_of(&f.core.agents, f, &sid).await?;
-    let (hub, tree) = f.core.history.of_tree(&hubdir, &cwd)?;
+    let (hub, tree) = f.core.history.of_tree_async(&hubdir, &cwd).await?;
     let (h2, s2, op) = (hub.clone(), sid.clone(), p.op);
     let seq = blocking(move || {
         let g = h2.lock();

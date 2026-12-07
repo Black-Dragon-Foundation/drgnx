@@ -52,6 +52,13 @@ this command, or one that is stopped by the system). Then stop it with `ratatosk
   see. This part is only in Linux builds. A part that does not answer in 2
   seconds is named "no answer within N ms", and the other parts are still written.
 
+## When the hub stays stalled on macOS
+
+launchd has no watchdog. A hub that runs under it (`--supervisor launchd`) and stays stalled for 60 seconds ends
+itself with exit code 75, so launchd starts it again. It does this once for each stall. It does not do it when the hub
+has reached its hang limit (the same count that stops the restarts under systemd): it then only writes the file and
+tells you.
+
 ## Notes
 
 - The file is in the hub's log folder. Old files stay until you remove them.

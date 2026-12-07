@@ -38,6 +38,7 @@ mod search_tools;
 mod server;
 mod session_life;
 mod skills;
+mod stall_file;
 mod support;
 mod update;
 mod wheel;

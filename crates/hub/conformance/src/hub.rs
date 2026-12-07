@@ -116,7 +116,6 @@ impl Root {
         for k in [
             "PATH",
             "DBUS_SESSION_BUS_ADDRESS",
-            "DRGNX_RATATOSKR_STALL_FILE",
             "DRGNX_PACK_LOCK",
             "DRGNX_PACK_GRAMMARS",
         ] {
@@ -145,6 +144,8 @@ impl Root {
             ("TMPDIR", dir("tmp")),
             ("RATATOSKR_SUPERVISOR", "none".to_string()),
             ("DRGNX_TEST_POWER_ROOT", dir("q")),
+            // the hubs' stall detector writes here: [`stalls`] reads it, and a scenario whose hub stalled fails
+            ("DRGNX_RATATOSKR_STALL_FILE", dir("stalls")),
         ] {
             vars.insert(k.into(), v);
         }
@@ -189,6 +190,16 @@ impl Root {
             "write the hub's quiet machine facts",
         );
     }
+}
+
+/// The first line of ROOT's stall file that says a stall (`stalled: …`): a hub of this root held a runtime thread with a
+/// task. None when no hub wrote one.
+pub fn stalls(root: &Root) -> Option<String> {
+    eitri::fs::read_to_string(root.path().join("stalls"))
+        .ok()?
+        .lines()
+        .find(|l| l.contains("stalled:"))
+        .map(str::to_owned)
 }
 
 /// The variables of ROOT's paths (`$ROOT $SOCKET $CAP $LOCK …`): what a hub started there would use, whether or not
@@ -1097,6 +1108,31 @@ mod tests {
                 Some(&"/packs/drgnx.lock.eld".to_owned()),
                 Some(&"/packs/grammars".to_owned())
             )
+        );
+    }
+
+    // the hubs of a root write their stalls to a file of the root (not the caller's), and a `stalled:` line in it is read
+    #[test]
+    fn a_stall_in_a_roots_stall_file_is_read() {
+        let root = Root::new().unwrap();
+        let env = root.base_env_from(vec![], |_| Some("/elsewhere".to_owned()));
+        let file = root.path().join("stalls");
+        assert_eq!(
+            env.get("DRGNX_RATATOSKR_STALL_FILE").map(String::as_str),
+            file.to_str()
+        );
+        assert_eq!(stalls(&root), None, "no file, no stall");
+        eitri::fs::write(&file, "1.000 pid 7 late 12 ms; nothing\n").unwrap();
+        assert_eq!(stalls(&root), None, "a detail is no stall");
+        eitri::fs::write(
+            &file,
+            "1.000 pid 7 late 12 ms; nothing\n2.000 pid 7 stalled: late 300 ms; the-task\n",
+        )
+        .unwrap();
+        let said = stalls(&root);
+        assert!(
+            said.as_deref().is_some_and(|s| s.contains("the-task")),
+            "{said:?}"
         );
     }
 

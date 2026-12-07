@@ -55,6 +55,8 @@ impl Root {
             ("TMPDIR".into(), p("t")),
             ("RATATOSKR_SUPERVISOR".into(), "none".into()),
             ("DRGNX_TEST_POWER_ROOT".into(), p("q")),
+            // the hub's stall detector says here when it found a task that held a runtime thread (`Hub`'s end reads it)
+            ("DRGNX_RATATOSKR_STALL_FILE".into(), p("stalls")),
         ];
         if let Ok(path) = std::env::var("PATH") {
             v.push(("PATH".into(), path));
@@ -78,6 +80,25 @@ impl Root {
     pub fn log_dir(&self) -> PathBuf {
         self.dir.path().join("s/drgnx/hub/log")
     }
+
+    /// Where the hub's stall detector writes (`DRGNX_RATATOSKR_STALL_FILE`).
+    pub fn stall_file(&self) -> PathBuf {
+        self.dir.path().join("stalls")
+    }
+
+    /// The first line of the stall file that says a stall (`stalled: …`), if the hub wrote one.
+    pub fn stalled(&self) -> Option<String> {
+        stalled_in(&self.stall_file())
+    }
+}
+
+/// The first line of the stall file FILE that says a stall (it holds `stalled:`; the others are details).
+fn stalled_in(file: &Path) -> Option<String> {
+    eitri::fs::read_to_string(file)
+        .ok()?
+        .lines()
+        .find(|l| l.contains("stalled:"))
+        .map(str::to_owned)
 }
 
 /// How long a wait for the hub may take before it is called failed. Never what makes anything pass.
@@ -89,6 +110,9 @@ pub struct Hub {
     ended: std::sync::mpsc::Receiver<ExitStatus>,
     stderr: PathBuf,
     status: Option<ExitStatus>,
+    /// The root's stall file: the hub's end fails the test when it holds a stall.
+    stalls: PathBuf,
+    stalls_expected: bool,
 }
 
 impl Hub {
@@ -131,7 +155,14 @@ impl Hub {
             ended,
             stderr,
             status: None,
+            stalls: root.stall_file(),
+            stalls_expected: false,
         }
+    }
+
+    /// This hub's test blocks its workers on purpose: its end does not fail the test for the stall line.
+    pub fn stall_expected(&mut self) {
+        self.stalls_expected = true;
     }
 
     pub fn pid(&self) -> u32 {
@@ -193,6 +224,13 @@ impl Drop for Hub {
             // it ignored SIGTERM: a failure of its own, and no process is left behind
             unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
             annall::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
+        }
+        // a task held a thread of the hub's runtime: the test fails (a test that failed already keeps its own message)
+        if let Some(said) = stalled_in(&self.stalls)
+            && !self.stalls_expected
+            && !std::thread::panicking()
+        {
+            panic!("the hub stalled: {said}");
         }
     }
 }

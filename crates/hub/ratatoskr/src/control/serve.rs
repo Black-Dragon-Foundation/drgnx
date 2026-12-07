@@ -114,6 +114,7 @@ pub(super) fn start(
     state_dir: &Path,
     stop: Arc<Stop>,
     published: Arc<Published>,
+    launchd: bool,
 ) -> villa::Result<Control> {
     let path = runstav::paths::ctl_path(socket);
     published.fd_limit.store(raise_nofile(), Ordering::Relaxed);
@@ -143,10 +144,13 @@ pub(super) fn start(
         beat_rx: saman::beat::listen(),
         beats: Vec::new(),
         own: own.clone(),
-        watch: Watch::new(
-            notifier.ping_every().unwrap_or(Duration::from_secs(30)),
-            at_limit,
-        ),
+        watch: {
+            let watch = Watch::new(
+                notifier.ping_every().unwrap_or(Duration::from_secs(30)),
+                at_limit,
+            );
+            if launchd { watch.launchd() } else { watch }
+        },
         hangs,
         drains: Vec::new(),
         drain_rx,
@@ -461,6 +465,11 @@ impl Server {
                 Act::UncountHang => {
                     self.hangs.remove_last();
                     self.log.info("the stall ended: the hang is not counted".into());
+                }
+                Act::ForcedEnd(exit) => {
+                    self.log
+                        .error("the stall lasts: launchd has no watchdog, so the hub ends and restarts".into());
+                    forced::end(&self.drains, exit == crate::Exit::Restart, &self.log);
                 }
             }
         }

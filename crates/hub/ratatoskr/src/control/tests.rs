@@ -198,6 +198,87 @@ fn hang_restarts_stop_after_three_in_an_hour() {
     assert_eq!(hangs.recent(now), 0);
 }
 
+// launchd has no watchdog: a hub under it that stays stalled for 60 s ends itself with 75 (once), so launchd starts it
+// again. At the hang limit it only dumps and tells, as under systemd; a watch not in the launchd form never ends it
+#[test]
+fn macos_hang_ends_with_75_at_the_hang_limit() {
+    let stuck = |_| vec![beat("accept", State::Busy, 5, true)];
+    let ended = |a: &Act| matches!(a, Act::ForcedEnd(_));
+    let t0 = stund::real::instant();
+
+    let mut w = Watch::new(Duration::from_secs(30), false).launchd();
+    let acts = looks(&mut w, t0, 700, stuck);
+    let at = acts.iter().find(|(_, a)| ended(a)).map(|(k, _)| *k);
+    assert_eq!(count(&acts, ended), 1, "{acts:?}");
+    assert!(
+        acts.contains(&(at.unwrap(), Act::ForcedEnd(crate::Exit::Restart))),
+        "{acts:?}"
+    );
+    // 60 s of stall, and the stall was found at its third look
+    assert!((600..=610).contains(&at.unwrap()), "ended at look {at:?}");
+
+    // the stall clears before the limit: nothing ends
+    let mut w = Watch::new(Duration::from_secs(30), false).launchd();
+    let cleared = looks(&mut w, t0, 700, |k| {
+        vec![beat(
+            "accept",
+            State::Busy,
+            if k < 300 { 5 } else { u64::from(k) },
+            true,
+        )]
+    });
+    assert_eq!(count(&cleared, ended), 0, "{cleared:?}");
+
+    // the hang count is full: dump and tell, never end
+    let mut w = Watch::new(Duration::from_secs(30), true).launchd();
+    let full = looks(&mut w, t0, 700, stuck);
+    assert_eq!(count(&full, |a| *a == Act::Dump), 1);
+    assert_eq!(count(&full, ended), 0, "{full:?}");
+
+    // not under launchd: systemd's own watchdog ends it
+    let mut w = Watch::new(Duration::from_secs(30), false);
+    let systemd = looks(&mut w, t0, 700, stuck);
+    assert_eq!(count(&systemd, ended), 0, "{systemd:?}");
+}
+
+// the store thread of `runtime.db` is a critical beat (its opener says so): a request that runs past its 5 s budget is a
+// stall, which makes one dump, and the beat is `Busy` with the label `request` while it runs
+#[test]
+fn a_store_thread_past_its_budget_makes_one_dump() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, h) = vitni::runtime_db::open(dir.path()).unwrap();
+        let beat = store.beat();
+        assert_eq!(beat.now().state, State::Idle, "idle until a request runs");
+        let (held, holding) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let job = saman::spawn("control-test", async move {
+            h.read(move |_| {
+                saman::delivered(held.send(()), "test: the request started");
+                released.recv().expect("the test releases the request");
+                Ok(())
+            })
+            .await
+        });
+        saman::spawn_blocking("control-test", move || holding.recv().unwrap())
+            .await
+            .unwrap();
+        let now = beat.now();
+        assert_eq!(
+            (now.state, now.label, now.critical),
+            (State::Busy, "request", true)
+        );
+        let mut w = Watch::new(Duration::from_secs(30), false);
+        let acts = looks(&mut w, stund::real::instant(), 100, |_| vec![beat.now()]);
+        assert_eq!(count(&acts, |a| *a == Act::Dump), 1, "{acts:?}");
+        release.send(()).unwrap();
+        job.await.unwrap().unwrap();
+        saman::spawn_blocking("control-test", move || store.shutdown())
+            .await
+            .unwrap();
+    })
+}
+
 // the datagrams of sd_notify: to a path, only with a socket named, and a watchdog meant for another pid is none
 #[test]
 fn a_notifier_sends_to_the_socket_it_is_given() {
@@ -232,7 +313,7 @@ fn running() -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
     let socket = dir.path().join("hub.sock");
     let stop = Arc::new(Stop::new());
     let published = Published::new("test-build");
-    super::start(&socket, dir.path(), stop.clone(), published).unwrap();
+    super::start(&socket, dir.path(), stop.clone(), published, false).unwrap();
     (dir, runstav::paths::ctl_path(&socket), stop)
 }
 

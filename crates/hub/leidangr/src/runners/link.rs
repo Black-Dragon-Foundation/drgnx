@@ -249,25 +249,35 @@ async fn read_loop(
                 annall::done(events.send(LinkEvent::Bye { runner }), "events send");
                 return;
             }
-            Frame::Log { r, offset, bytes } => match route.write_log(&runner, &r, offset, &bytes) {
-                None => tracing::info!(
-                    "runners: {runner}: a log frame about {} attempt {} ({:?}), which the hub never gave it: ignored",
-                    r.job,
-                    r.attempt,
-                    r.nonce
-                ),
-                Some(Ok(upto)) => {
-                    annall::done(
-                        events.send(LinkEvent::Logged {
-                            runner: runner.clone(),
-                            r,
-                            upto,
-                        }),
-                        "events send",
-                    );
+            Frame::Log { r, offset, bytes } => {
+                // the append is a file thread's work: the reader gives its worker back while it waits (frames stay in order)
+                let (route, who, at) = (route.clone(), runner.clone(), r.clone());
+                let written = saman::blocking::FS
+                    .run("link-log", move || {
+                        route.write_log(&who, &at, offset, &bytes)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Some(Err(std::io::Error::other(e.to_string()))));
+                match written {
+                    None => tracing::info!(
+                        "runners: {runner}: a log frame about {} attempt {} ({:?}), which the hub never gave it: ignored",
+                        r.job,
+                        r.attempt,
+                        r.nonce
+                    ),
+                    Some(Ok(upto)) => {
+                        annall::done(
+                            events.send(LinkEvent::Logged {
+                                runner: runner.clone(),
+                                r,
+                                upto,
+                            }),
+                            "events send",
+                        );
+                    }
+                    Some(Err(e)) => tracing::warn!("runners: {runner}: {} log: {e}", r.job),
                 }
-                Some(Err(e)) => tracing::warn!("runners: {runner}: {} log: {e}", r.job),
-            },
+            }
             frame => {
                 annall::done(
                     events.send(LinkEvent::Frame {
@@ -476,6 +486,75 @@ pub(super) mod tests {
             assert_eq!(s.ms, -(s.within_ms as i64), "{s:?}");
             assert!(s.within_ms < 60_000, "{s:?}");
         })
+    }
+
+    struct AtPath(PathBuf);
+
+    impl Route for AtPath {
+        fn log_path(&self, _: &str, _: &JobRef) -> Option<PathBuf> {
+            Some(self.0.clone())
+        }
+    }
+
+    // [C] handshake (a temp log, the file class held): a log frame is written in the file class. The write waits for a
+    // thread as a task, so the link's reader gives its worker back; the frame is logged once the class is free
+    #[test]
+    fn log_frames_are_written_in_the_fs_class() {
+        use saman::blocking::FS;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let rt = saman::Executor::new(1).unwrap();
+        let held = raun::hold(&rt.handle(), &FS);
+        let (hub_rx, mut answer) = tokio::io::duplex(1 << 16);
+        let (events, mut heard) = mpsc::unbounded_channel();
+        let _s = rt.block_on(async {
+            let c = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
+            let channels = Channels {
+                control: Channel::new(Box::new(tokio::io::sink()), Box::new(hub_rx)),
+                bulk_in: c(),
+                bulk_out: c(),
+            };
+            Session::start("r1", channels, Arc::new(AtPath(log.clone())), events)
+        });
+        let r = JobRef {
+            job: "j1".into(),
+            attempt: 1,
+            nonce: sleipnir::proto::Nonce([7; 16]),
+        };
+        let mut w = FrameWriter::new(Vec::new());
+        w.write(&Frame::Log {
+            r,
+            offset: 0,
+            bytes: b"hello".to_vec(),
+        })
+        .unwrap();
+        rt.block_on(async {
+            AsyncWriteExt::write_all(&mut answer, &w.into_inner())
+                .await
+                .unwrap();
+        });
+        assert!(
+            raun::wait_for(Duration::from_secs(10), || FS.now().waiting >= 1),
+            "the write waits for a file thread: {:?}",
+            FS.now()
+        );
+        assert!(
+            !log.exists() && heard.try_recv().is_err(),
+            "the write went on without the class"
+        );
+        held.release();
+        let mut upto = None;
+        assert!(
+            raun::wait_for(Duration::from_secs(10), || {
+                if let Ok(LinkEvent::Logged { upto: u, .. }) = heard.try_recv() {
+                    upto = Some(u);
+                }
+                upto.is_some()
+            }),
+            "the frame was logged once the class was free"
+        );
+        assert_eq!(upto, Some(5));
+        assert_eq!(std::fs::read(&log).unwrap(), b"hello");
     }
 
     // [D] pure (a file): a chunk sent again is not doubled, a gap is refused, the rest is appended

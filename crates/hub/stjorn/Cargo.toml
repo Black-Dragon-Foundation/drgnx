@@ -75,6 +75,7 @@ brokkr = { path = "../brokkr", version = "0.1.0", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 saman = { workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }
+raun.workspace = true  # a full blocking class (`raun::hold`): the forecast's simulation waits for the CPU class
 tempfile.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 

@@ -573,12 +573,12 @@ impl Live {
 
     /// The project the checkout with top folder TOP is in: the table's answer (read, nothing cached here), and a
     /// checkout the table has not seen is asked of git once, which records its place. None before the door is bound,
-    /// when git cannot answer, or for a folder that matches two projects. Blocking.
-    pub fn repo_of(&self, top: &Path) -> Option<String> {
+    /// when git cannot answer, or for a folder that matches two projects.
+    pub async fn repo_of(&self, top: &Path) -> Option<String> {
         let door = self.door.get()?;
-        match door.holding_blocking(top) {
+        match door.holding(top).await {
             Ok(Some(id)) => Some(id),
-            _ => door.identify_blocking(top).ok().map(|who| who.id),
+            _ => door.identify(top).await.ok().map(|who| who.id),
         }
     }
 
@@ -628,13 +628,13 @@ impl Live {
             let me = self.clone();
             crate::clock::spawn("presence:flush", async move {
                 crate::clock::sleep(COALESCE).await;
-                me.flush();
+                me.flush().await;
             });
         }
     }
 
     /// The waiting files' entries, each to the connections that asked for it.
-    fn flush(&self) {
+    async fn flush(&self) {
         // a change from here on arms the next flush
         self.armed.store(false, Ordering::SeqCst);
         let files = std::mem::take(&mut *lock(&self.pending));
@@ -651,7 +651,7 @@ impl Live {
             if conns.is_empty() {
                 continue;
             }
-            let data = json!(self.file(&file, at));
+            let data = json!(self.file(&file, at).await);
             for conn in conns {
                 if !editors.send_to(conn, "agent-presence", data.clone()) {
                     lock(&self.subs).remove(&conn);
@@ -662,15 +662,15 @@ impl Live {
 
     /// Who is in the file a caller named ASKED: looked up by its true name ([`true_name`]), the answer naming it as
     /// asked.
-    fn file_asked(&self, asked: &str, at: f64) -> FilePresence {
+    async fn file_asked(&self, asked: &str, at: f64) -> FilePresence {
         FilePresence {
             file: asked.to_string(),
-            ..self.file(&true_name(asked), at)
+            ..self.file(&true_name(asked), at).await
         }
     }
 
-    fn file(&self, file: &str, at: f64) -> FilePresence {
-        let (rel, repo) = self.rel_and_repo(file).unzip();
+    async fn file(&self, file: &str, at: f64) -> FilePresence {
+        let (rel, repo) = self.rel_and_repo(file).await.unzip();
         FilePresence {
             file: file.to_string(),
             rel,
@@ -685,14 +685,19 @@ impl Live {
 
     /// FILE (a true name) relative to its checkout's top, and the checkout's project id (norn's table's: the same
     /// whatever folder the checkout is in); none outside git or before the door is bound.
-    pub fn rel_and_repo(&self, file: &str) -> Option<(String, String)> {
+    pub async fn rel_and_repo(&self, file: &str) -> Option<(String, String)> {
         let path = Path::new(file);
         let dir = path.parent()?.to_path_buf();
         let known = lock(&self.checkouts).get(&dir).cloned();
         let found = match known {
             Some(f) => f,
             None => {
-                let f = checkout_top(path);
+                // the `.git` entries are read on a file thread, never on the caller's worker
+                let at = path.to_path_buf();
+                let f = saman::blocking::FS
+                    .run("presence:checkout", move || checkout_top(&at))
+                    .await
+                    .ok()?;
                 let mut all = lock(&self.checkouts);
                 if all.len() >= CHECKOUTS_MAX {
                     all.clear();
@@ -703,7 +708,7 @@ impl Live {
         };
         let top = found?;
         let rel = path.strip_prefix(&top).ok()?.to_string_lossy().into_owned();
-        Some((rel, self.repo_of(&top)?))
+        Some((rel, self.repo_of(&top).await?))
     }
 
     /// SESSION's running tool call TOOL_CALL is where UPDATE says; the files it changed, as [`Live::apply`].
@@ -835,7 +840,14 @@ pub async fn subscribe(
     let at = crate::clock::wall_secs();
     // the names asked, by their true names (the model's keys): a root's files are named as the model has them, a
     // single file as it was asked
-    let files: Vec<FilePresence> = {
+    // the subscription is kept under the lock, and the lock is let go before the names are looked up (a lookup waits for
+    // the project table and for git)
+    enum Ask {
+        Files(BTreeSet<RepoPath>),
+        One(String),
+        None,
+    }
+    let ask = {
         let mut subs = lock(&live.subs);
         let s = subs.entry(c.conn_id).or_default();
         match (&p.workspace, &p.file) {
@@ -853,14 +865,25 @@ pub async fn subscribe(
                         all.extend(model.files_under(r, at));
                     }
                 }
-                all.iter().map(|file| live.file(file, at)).collect()
+                Ask::Files(all)
             }
             (None, Some(file)) => {
                 s.files.insert(true_name(file));
-                vec![live.file_asked(file, at)]
+                Ask::One(file.clone())
             }
-            (None, None) => Vec::new(),
+            (None, None) => Ask::None,
         }
+    };
+    let files: Vec<FilePresence> = match ask {
+        Ask::Files(all) => {
+            let mut out = Vec::with_capacity(all.len());
+            for file in &all {
+                out.push(live.file(file, at).await);
+            }
+            out
+        }
+        Ask::One(file) => vec![live.file_asked(&file, at).await],
+        Ask::None => Vec::new(),
     };
     Ok(PresenceFiles {
         files: files
@@ -876,7 +899,9 @@ pub async fn get(
     _: &Caller,
     p: PresenceGet,
 ) -> Result<FilePresence, runstav::wire::Error> {
-    Ok(f.presence().file_asked(&p.file, crate::clock::wall_secs()))
+    Ok(f.presence()
+        .file_asked(&p.file, crate::clock::wall_secs())
+        .await)
 }
 
 #[cfg(test)]

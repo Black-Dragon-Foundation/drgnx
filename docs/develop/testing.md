@@ -12,6 +12,24 @@ changed crates and skips a package with a pass record at its content hash; `full
 killed run records nothing, so the next run runs the package again. `tooling/drgnx-green.sh` exits 0 only when every
 stage has a record at the tree's keys; it is the gate for `main`. A `=FILTER` stage is never cached or recorded.
 
+## The stall checks
+
+A test fails when a task held a thread of a hub's runtime for too long, and the failure names the task. Every harness
+has one:
+
+- **In-process tests.** `raun::Sandbox` starts a `raun::StallCheck` (250 ms). It looks every 50 ms of real time at
+  `saman::stall::holders`, which names the task each runtime thread polls now and reads no clock, so it works under the
+  virtual clock. It fails the test, when the sandbox ends, after two looks in a row that named a holder: one late look
+  is a thread that was not scheduled, two are a poll that held the thread. A suite that must be strict starts its own
+  `StallCheck`.
+- **Spawned hubs.** `crates/hub/ratatoskr/tests/support` and `crates/hub/conformance` give each hub root a stall file
+  (`DRGNX_RATATOSKR_STALL_FILE`). The hub's detector (`eykt::stall`) writes there. A line with `stalled:` fails the test
+  when its hub ends (`support::Hub` drop) or the scenario ends (conformance).
+- **Blocking work.** To prove that a call waits for a blocking class as a task, hold the class with
+  `raun::hold(&handle, &GIT)`, start the call on a one-worker `saman::Executor`, wait with `raun::wait_for` until
+  `GIT.now().waiting >= 1`, and check that a probe task on the same pool still runs. `saman::wait::set_leave` with a
+  counter shows that nothing blocked in place.
+
 ## Pass records for job packs
 
 The hub's equal of `tooling/drgnx-cache-lib.sh` ("the same test never runs twice on the same code") for any toolchain,
