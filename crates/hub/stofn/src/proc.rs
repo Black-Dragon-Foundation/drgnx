@@ -195,9 +195,38 @@ impl Command {
             .map_err(|_| io::Error::other("the thread running the child panicked"))?
     }
 
-    /// Run to the end and give its status (its output is kept and dropped).
+    /// Run to the end and give its status, as `std`'s `status` does: the child's stdout and stderr are this process's own
+    /// streams (a job's log keeps them), its stdin is closed, and its group is ended when the deadline passes.
     pub fn status(&mut self) -> io::Result<ExitStatus> {
-        self.output().map(|o| o.status)
+        let spec = draugr::Spec {
+            program: self.program.clone().into(),
+            args: self.args.clone(),
+            env: self.environment(),
+            cwd: self.cwd.clone(),
+            stdin_null: true,
+            pass_fds: Vec::new(),
+            new_session: self.new_session,
+        };
+        let deadline = self.deadline;
+        // on a thread of its own: the wait needs a runtime, which a caller already inside one cannot start
+        saman::spawn_thread("proc-status", move || {
+            let exec = saman::Executor::new(1).map_err(io::Error::other)?;
+            exec.block_on(async {
+                let opts = draugr::Opts {
+                    stdout: draugr::Redirect::Inherit,
+                    stderr: draugr::Redirect::Inherit,
+                    ..draugr::Opts::default()
+                };
+                let mut child = draugr::spawn_with(spec, &opts).await?;
+                child
+                    .wait_deadline(deadline)
+                    .await?
+                    .ok_or_else(|| io::Error::other("the child was already waited for"))
+            })
+        })
+        .map_err(io::Error::other)?
+        .join()
+        .map_err(|_| io::Error::other("the thread running the child panicked"))?
     }
 
     /// [`Command::output`] for an async caller: the child runs on a thread of its own, and the caller awaits it.
@@ -253,7 +282,14 @@ impl Command {
 
     /// [`Command::status`] for an async caller.
     pub async fn status_async(&mut self) -> io::Result<ExitStatus> {
-        self.output_async().await.map(|o| o.status)
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut me = self.clone();
+        saman::spawn_thread("proc-run", move || {
+            saman::delivered(tx.send(me.status()), "a child's status");
+        })
+        .map_err(io::Error::other)?;
+        rx.await
+            .map_err(|_| io::Error::other("the thread running the child ended without an answer"))?
     }
 }
 
@@ -322,6 +358,48 @@ mod tests {
         assert_eq!(out.stderr, b"err");
         assert_eq!(out.status.code(), Some(3));
         assert!(Command::new("true").status().unwrap().success());
+    }
+
+    const STATUS_HELPER: &str = "STOFN_STATUS_HELPER";
+
+    /// [D] the child of this test: it runs only when the next test starts it, and `status()` is all it calls.
+    #[test]
+    fn status_helper_runs_a_child_with_status() {
+        if std::env::var_os(STATUS_HELPER).is_none() {
+            return;
+        }
+        let st = Command::new("sh")
+            .args(["-c", "echo to-out; echo to-err >&2; exit 3"])
+            .status()
+            .unwrap();
+        assert_eq!(st.code(), Some(3));
+    }
+
+    /// [D] `status()` lets the child's stdout and stderr go to this process's own streams, as `std`'s does: a job's log is
+    /// those streams, and the switch proof of 2026-12-07 lost every line domr's re-run wrote because `status()` dropped them.
+    #[test]
+    fn status_lets_the_childs_output_reach_our_streams() {
+        let me = std::env::current_exe().unwrap();
+        let out = Command::new(me)
+            .args([
+                "--exact",
+                "proc::tests::status_helper_runs_a_child_with_status",
+                "--nocapture",
+            ])
+            .env(STATUS_HELPER, "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", out.stderr_text());
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("to-out"),
+            "stdout: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            out.stderr_text().contains("to-err"),
+            "{}",
+            out.stderr_text()
+        );
     }
 
     #[test]

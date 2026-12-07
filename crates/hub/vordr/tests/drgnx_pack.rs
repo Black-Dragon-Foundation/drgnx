@@ -205,6 +205,55 @@ fn drgnx_fetches_its_crates_advisory_data_models_and_grammar_sources() {
     }
 }
 
+/// The script of an entry's one `sh -c` step (the words after `-c`).
+fn step_script(p: &JobPack, entry: &str) -> String {
+    let steps = p.resolve(entry).unwrap().get("steps").cloned();
+    let Some(forseti::Canon::List(all)) = steps else {
+        panic!("{entry}: no steps");
+    };
+    let Some(forseti::Canon::List(words)) = all.first() else {
+        panic!("{entry}: a step is a list of words");
+    };
+    match words.get(2) {
+        Some(forseti::Canon::Str(s)) => s.clone(),
+        other => panic!("{entry}: no script in {other:?}"),
+    }
+}
+
+/// [D] pure: the `deny-data` step runs in a fetch job's tree, which holds only `deny.toml`, so `cargo deny` finds no
+/// `Cargo.toml` there ("the directory /work doesn't contain a Cargo.toml file": the switch proof of 2026-12-07, where the
+/// `deny` stage ended "infra: needed job failed"). The step must write a manifest of its own, name it with `--manifest-path`,
+/// and take it away again, so `advisory-dbs` is all that `{out}` keeps.
+#[test]
+fn the_deny_data_step_names_its_own_manifest_and_removes_it() {
+    let script = step_script(&pack(), "deny-data");
+    let at = |needle: &str| {
+        script
+            .find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {script}"))
+    };
+    let (made, used, gone) = (
+        at("/Cargo.toml"),
+        at("cargo deny --manifest-path"),
+        script.rfind("rm -r").expect("the stub is removed"),
+    );
+    assert!(made < used, "the manifest is written before cargo deny reads it: {script}");
+    assert!(used < gone, "and removed after: {script}");
+    assert!(
+        script.contains("--manifest-path \"$0/stub/Cargo.toml\""),
+        "{script}"
+    );
+}
+
+/// [D] pure: `domr` writes no JUnit report: the `conformance` stage takes the `cargo` preset for its build, whose report is
+/// nextest's file, so it names the `exit` parser as `deny` does (the switch proof of 2026-12-07 ended with the missing
+/// `target/nextest/ci/junit.xml` as the only line the stage said).
+#[test]
+fn the_conformance_stage_reads_the_exit_code_not_a_nextest_report() {
+    let p = pack();
+    assert_eq!(p.entry("conformance").unwrap().parser.as_deref(), Some("exit"));
+}
+
 /// [D] pure (pack fetch Task 11): `.gitlinks` is the `:name`, `:repo` and `:commit` of every grammar of the built-in packs,
 /// line for line (PATH is `NAME/COMMIT`, as `packs sync --sources` reads it), so a pin change that skips it fails here.
 #[test]

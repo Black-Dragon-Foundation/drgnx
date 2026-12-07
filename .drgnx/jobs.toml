@@ -273,6 +273,14 @@ cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+[[stage]]
+name = "spa"
+toolchain = "ci-rust"
+run = ["sh", "-c", 'id; ls -la "$0" | head -30; ls -la "$0/rust" "$0/json" | head; find "$0" -maxdepth 3 | head -40; cat "$0/fetch.json" | head -30', "{art:grammar-sources}"]
+uses = [{ artifact = "grammar-sources", use = "ro" }]
+class = "light"
+mem = [256, 1024]
+
 [gate]
 stages = ["fmt", "clippy", "build", "nextest", "deny"]
 max-age = { deny = "24h" }

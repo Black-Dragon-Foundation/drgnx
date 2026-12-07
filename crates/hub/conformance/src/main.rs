@@ -26,7 +26,8 @@ const USAGE: &str = "usage: domr --hub-bin PATH --scenarios DIR [--only GLOB] [-
 struct Args {
     hub_bin: PathBuf,
     scenarios: PathBuf,
-    only: Option<String>,
+    /// Every `--only GLOB` (or `--only=GLOB`): a row runs when any of them matches its name.
+    only: Vec<String>,
     only_tag: Option<String>,
     require_all: bool,
     perf: Option<PathBuf>,
@@ -46,8 +47,8 @@ fn parse_shard(v: &str) -> Result<(usize, usize), String> {
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
-    let (mut hub_bin, mut scenarios, mut only, mut only_tag, mut perf) =
-        (None, None, None, None, None);
+    let (mut hub_bin, mut scenarios, mut only_tag, mut perf) = (None, None, None, None);
+    let mut only: Vec<String> = Vec::new();
     let mut require_all = false;
     let mut shard = None;
     let mut it = argv.iter();
@@ -60,7 +61,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         match a.as_str() {
             "--hub-bin" => hub_bin = Some(PathBuf::from(value("--hub-bin")?)),
             "--scenarios" => scenarios = Some(PathBuf::from(value("--scenarios")?)),
-            "--only" => only = Some(value("--only")?),
+            "--only" => only.push(value("--only")?),
             "--only-tag" => only_tag = Some(value("--only-tag")?),
             "--perf" => perf = Some(PathBuf::from(value("--perf")?)),
             "--require-all" => require_all = true,
@@ -197,6 +198,11 @@ fn connect_as(argv: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// A row runs when no `--only` was given, or any of the globs matches its name.
+fn selected_by(only: &[String], name: &str) -> bool {
+    only.is_empty() || only.iter().any(|g| scenario::glob(g, name))
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == "connect-as") {
@@ -243,11 +249,7 @@ fn main() -> ExitCode {
     let selected_need = |tag: &str| {
         scenarios
             .iter()
-            .filter(|s| {
-                args.only
-                    .as_deref()
-                    .is_none_or(|g| scenario::glob(g, &s.name))
-            })
+            .filter(|s| selected_by(&args.only, &s.name))
             .any(|s| s.requires.iter().any(|t| t == tag))
     };
     let on = |name: &str| std::env::var(name).as_deref() == Ok("1");
@@ -286,10 +288,7 @@ fn main() -> ExitCode {
     let mut report = Report::default();
     let mut selected = 0usize;
     for s in &scenarios {
-        if args
-            .only
-            .as_deref()
-            .is_some_and(|g| !scenario::glob(g, &s.name))
+        if !selected_by(&args.only, &s.name)
             || args
                 .only_tag
                 .as_deref()
@@ -326,6 +325,31 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(a: &[&str]) -> Vec<String> {
+        a.iter().map(ToString::to_string).collect()
+    }
+
+    /// [D] the stage's selector gives one `--only=GLOB` item a unit (`args:--only={name}/*`), and a run of several units
+    /// gives several: all of them select, in either spelling.
+    #[test]
+    fn only_takes_the_equals_form_and_may_repeat() {
+        let a = parse_args(&words(&[
+            "--hub-bin",
+            "/bin/true",
+            "--scenarios",
+            "/tmp",
+            "--only=records/*",
+            "--only",
+            "hooks/*",
+        ]))
+        .unwrap_or_else(|e| panic!("refused: {e}"));
+        assert_eq!(a.only, ["records/*", "hooks/*"]);
+        assert!(selected_by(&a.only, "hooks/x"));
+        assert!(selected_by(&a.only, "records/y"));
+        assert!(!selected_by(&a.only, "mcp/z"));
+        assert!(selected_by(&[], "mcp/z"));
+    }
 
     #[test]
     fn a_shard_is_k_of_n() {
