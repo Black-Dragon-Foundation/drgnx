@@ -173,11 +173,62 @@ pub const MANAGERS_ONLY: &str = "is the manager's: the user binds an agent as ma
 /// an outside agent's from the user's binding for its kind and folder, read now. The answer is WHO with that role,
 /// which the body and the matrix use; a refusal names the role and the rule (an unbound agent: the bind command).
 pub(crate) async fn role_checked(
-    _coord: &Coord,
+    coord: &Coord,
     who: &Identity,
-    _tool: &str,
+    tool: &str,
 ) -> Result<Identity, String> {
-    Ok(who.clone())
+    use super::table::Writes;
+    use crate::matrix::Role;
+    let writes = super::table::row_of(tool).map_or(Writes::None, |r| r.writes);
+    // the role, read once for this call
+    let (who, role) = match who {
+        // a hub session the hub does not name a role for is a worker
+        Identity::Session { sid, .. } => (
+            who.clone(),
+            Some(coord.hub().session_role(sid).unwrap_or(Role::Worker)),
+        ),
+        Identity::Outside {
+            kind,
+            home: Some(home),
+            ..
+        } => {
+            let (kind, home) = (kind.clone(), home.clone());
+            let role = coord
+                .db()
+                .read(move |c| Ok(crate::bindings::role_at(c, &kind, &home)?))
+                .await
+                .map_err(|e| e.to_string())?;
+            (who.clone().with_role(role), role)
+        }
+        Identity::Outside { .. } => (who.clone().with_role(None), None),
+        // a caller with no identity only reads: the body says so, but it is never a manager
+        Identity::None if writes == Writes::Manager => {
+            return Err(format!("{tool} {MANAGERS_ONLY}"));
+        }
+        Identity::None => return Ok(who.clone()),
+    };
+    let outside = matches!(who, Identity::Outside { .. });
+    let word = |r: Role| match r {
+        Role::Manager => "manager",
+        Role::Worker => "worker",
+        Role::Chat => "chat",
+    };
+    match (writes, role) {
+        (Writes::None | Writes::Any, _) => Ok(who),
+        // an outside agent the user did not bind: the bind command to ask for
+        (Writes::Bound | Writes::BoundNotChat | Writes::Manager, None) if outside => {
+            Err(super::identity::outside_refusal(tool, &who))
+        }
+        (Writes::BoundNotChat, Some(Role::Chat)) => Err(format!(
+            "{tool}: you act as chat here, and {CHAT_CHANGES_NO_RECORD}; read it, or tell the user (note_add, \
+             ask_user, send_message)"
+        )),
+        (Writes::Manager, Some(r)) if r != Role::Manager => Err(format!(
+            "{tool} {MANAGERS_ONLY}; you act as {} here",
+            word(r)
+        )),
+        _ => Ok(who),
+    }
 }
 
 // ---- the report limit ----
