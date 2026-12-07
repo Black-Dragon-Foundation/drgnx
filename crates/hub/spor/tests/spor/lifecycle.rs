@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::common::{Author, bus, open, take, writer};
+use super::common::{Author, bus, fresh_writer, open, take, writer};
 use proptest::prelude::*;
 use skra::{StreamId, TaskId, Version};
 use spor::{CloseWhy, Store, StreamEvent, StreamState, transition};
@@ -181,6 +181,47 @@ fn a_restart_after_the_commit_republishes_nothing_twice_and_loses_nothing() {
     );
 }
 
+/// The case that the property test shrank to (`proptest-regressions/lifecycle.txt`): a stream merges another stream's
+/// events, and a new author (a new writer) then writes to it. A writer is its registered name, so the new author must
+/// have a name of its own: under a name that a merged event already carries, its first events repeat that event's ids
+/// and the take adds none of them.
+#[test]
+fn a_new_author_on_a_stream_that_merged_older_events_has_all_its_events_taken() {
+    let d = tempfile::tempdir().expect("a folder");
+    let b = bus();
+    let mut st = open(d.path(), &b);
+    let trunk = st.trunk("main").expect("a trunk");
+    let fork = st.fork(trunk, TaskId(1)).expect("a fork");
+    let mut named = 0u64;
+    let first = fresh_writer(&mut st, &mut named);
+    let (_, evs) = Author::new(first).create("a.txt", "x");
+    let t = take(&mut st, trunk, &evs);
+    assert_eq!(
+        t.added as usize,
+        evs.len(),
+        "the first author's events are new"
+    );
+    st.merge(fork, trunk)
+        .expect("the fork takes the trunk's events");
+    assert!(
+        matches!(
+            st.stream(trunk).expect("a stream").state,
+            StreamState::Merged { .. }
+        ),
+        "the trunk is merged and takes no edit"
+    );
+    let second = fresh_writer(&mut st, &mut named);
+    assert_ne!(first, second, "a new author is a new writer");
+    let (_, evs) = Author::new(second).create("b.txt", "y");
+    let t = take(&mut st, fork, &evs);
+    assert_eq!(
+        t.added as usize,
+        evs.len(),
+        "all of the new author's events are taken"
+    );
+    assert_eq!(t.duplicates, 0, "none of them was in the stream already");
+}
+
 #[derive(Clone, Debug)]
 enum Cmd {
     Fork(usize),
@@ -236,6 +277,8 @@ proptest! {
         let mut version = st.version().expect("a version");
         // one author and one document for each stream: no two streams write the same document, so no merge conflicts
         let mut authors: BTreeMap<StreamId, (Author, Option<skra::DocId>)> = BTreeMap::new();
+        // a writer is its name: an author that starts again after a refused take needs a name no other author had
+        let mut named = 0u64;
         for cmd in cmds {
             let committed = match cmd {
                 Cmd::Fork(i) => {
@@ -256,7 +299,7 @@ proptest! {
                     let s = ids[i % ids.len()];
                     let n = authors.len();
                     let (au, doc) = authors.entry(s).or_insert_with(|| {
-                        (Author::new(writer(&mut st, &format!("w{n}"))), None)
+                        (Author::new(fresh_writer(&mut st, &mut named)), None)
                     });
                     let evs = match *doc {
                         None => {
