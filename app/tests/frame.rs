@@ -25,7 +25,7 @@ fn frame_done() -> Record {
 
 /// An app with one window that has drawn its first frame and seen it shown.
 fn shown() -> App {
-    let mut app = App::new();
+    let mut app = App::new().unwrap();
     app.add_window(W, (1024, 768), 120);
     assert_eq!(app.step(configure(1, 0)).unwrap(), Changed::Redraw);
     assert!(app.commit().is_some());
@@ -45,7 +45,7 @@ fn a_frame_done_without_a_change_commits_nothing() {
 
 #[test]
 fn a_frame_waits_for_the_last_one_to_be_shown() {
-    let mut app = App::new();
+    let mut app = App::new().unwrap();
     app.add_window(W, (1024, 768), 120);
     app.step(configure(1, 0)).unwrap();
     let f = app.commit().unwrap();

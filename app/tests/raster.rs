@@ -105,7 +105,7 @@ fn gated() -> (Raster, Probe) {
 #[test]
 fn the_ui_thread_never_waits_on_the_raster() {
     let (raster, mut probe) = gated();
-    let mut app = App::new();
+    let mut app = App::new().unwrap();
     app.add_window(W, (64, 48), 120);
     let mut took = Vec::with_capacity(600);
     for n in 0..600u32 {

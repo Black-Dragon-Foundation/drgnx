@@ -20,6 +20,9 @@ const DEFAULT_SIZE: (i32, i32) = (1024, 768);
 
 /// Run the editor: open the window, draw its first frame, then follow events until the last window closes.
 pub fn run(args: Args) -> villa::Result<ExitCode> {
+    if let Some(scene) = &args.scene {
+        return crate::scene::run(scene);
+    }
     if let Some(p) = &args.profile {
         stig::use_profile(p)?;
     }
@@ -32,7 +35,7 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     let shell = skel::wayland::WaylandShell::open(None)
         .map_err(|e| skel::shell::error(e, "connect to the display"))?;
     let mut shell = Native::new(shell);
-    let mut app = App::new();
+    let mut app = App::new()?;
     let id = shell.window(&WindowDesc {
         w: DEFAULT_SIZE.0,
         h: DEFAULT_SIZE.1,
@@ -58,8 +61,10 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
         }
+        // a setting that changed (`ui.zoom`) shows with the next frame
+        app.poll_settings()?;
         while let Some(frame) = app.commit() {
-            if let Some(size) = app.window(frame.window).map(|w| w.size_px()) {
+            if let Some(size) = app.size_px(frame.window) {
                 raster.submit(frame, size);
             }
         }
