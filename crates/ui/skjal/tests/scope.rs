@@ -102,6 +102,52 @@ fn an_older_stream_settings_version_is_ignored() {
 }
 
 #[test]
+fn a_newer_stream_version_drops_the_keys_it_no_longer_lists() {
+    let sb = raun::Sandbox::new();
+    let s = settings();
+    s.define("editor.theme", Kind::Str, json!("light"))
+        .expect("define");
+    let a = open(&sb, "a.rs", Some(StreamId(5)));
+    let theme = |s: &Settings| -> String {
+        s.snapshot()
+            .get_in("editor.theme", &scope_of(&a, PANE, None))
+            .expect("read")
+    };
+    load_stream_level(
+        &s,
+        StreamId(5),
+        &[
+            ("editor.tab-width".to_string(), json!(2)),
+            ("editor.theme".to_string(), json!("dark")),
+        ],
+        1,
+    )
+    .expect("load");
+    assert_eq!(theme(&s), "dark");
+    load_stream_level(
+        &s,
+        StreamId(5),
+        &[("editor.tab-width".to_string(), json!(3))],
+        2,
+    )
+    .expect("load");
+    assert_eq!(tab_width(&s, &a), 3);
+    assert_eq!(
+        theme(&s),
+        "light",
+        "the key the new version drops falls back"
+    );
+    load_stream_level(
+        &s,
+        StreamId(5),
+        &[("editor.theme".to_string(), json!("dark"))],
+        1,
+    )
+    .expect("load");
+    assert_eq!(tab_width(&s, &a), 3, "an older version changes nothing");
+}
+
+#[test]
 fn language_rust_and_excerpts_view_matches_a_binding() {
     let sb = raun::Sandbox::new();
     let mut d = open(&sb, "a.rs", None);

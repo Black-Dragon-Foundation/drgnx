@@ -27,7 +27,8 @@ pub fn scope_of(doc: &Document, pane: PaneId, project: Option<&str>) -> Scope {
 
 /// Loads the settings of `stream` at `version` into skipan's in-memory stream level (write-through, on each `streams`
 /// change). Never a local file. A version that is not newer than the one loaded is ignored, so an old answer never
-/// overwrites a newer one. The version is written last: a load that fails half way is tried again.
+/// overwrites a newer one. A key that the earlier version set and this one no longer lists is cleared, so the value falls
+/// back to the levels below. The version is written last: a load that fails half way is tried again.
 pub fn load_stream_level(
     s: &Settings,
     stream: StreamId,
@@ -52,6 +53,11 @@ pub fn load_stream_level(
     }
     for (key, value) in values {
         s.set_scoped(key, value.clone(), Level::Stream, &id)?;
+    }
+    for key in s.scoped_keys(Level::Stream, &id)? {
+        if key != STREAM_VERSION_KEY && !values.iter().any(|(k, _)| *k == key) {
+            s.clear_scoped(&key, Level::Stream, &id)?;
+        }
     }
     s.set_scoped(STREAM_VERSION_KEY, json!(new), Level::Stream, &id)
 }
