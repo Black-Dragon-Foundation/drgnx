@@ -584,6 +584,10 @@ enum Reply {
 struct Pending {
     waiting: HashMap<u64, oneshot::Sender<Reply>>,
     dead: bool,
+    /// The worker said it is leaving (its idle time is over): its end is no crash.
+    left: bool,
+    /// The supervisor was told how this worker ended.
+    told: bool,
 }
 
 /// A running worker: its stdin, and the answers its reader thread hands out.
@@ -610,6 +614,10 @@ pub struct WorkerEmbedder {
     live: tokio::sync::Mutex<Option<Live>>,
     facts: Arc<Mutex<WorkerFacts>>,
     next: AtomicU64,
+    /// The worker's process under the supervisor (transient: an idle exit is no crash). Each crash is one restart; the
+    /// retry of a request once stays as it is. Its state is written by [`WorkerEmbedder::spawned`] and
+    /// [`WorkerEmbedder::ended`] only.
+    sup: Arc<Mutex<saman::supervise::Supervised>>,
 }
 
 impl WorkerEmbedder {
@@ -619,11 +627,30 @@ impl WorkerEmbedder {
             live: tokio::sync::Mutex::new(None),
             facts: Arc::new(Mutex::new(WorkerFacts::default())),
             next: AtomicU64::new(1),
+            sup: Arc::new(Mutex::new(saman::supervise::Supervised::new(
+                "embed-worker",
+                saman::supervise::Policy::Transient,
+            ))),
         }
+    }
+
+    /// A worker process was started.
+    fn spawned(&self) {
+        saman::lock(&self.sup).started();
+    }
+
+    /// The supervisor is told how the worker of PENDING ended: [`tell_end`].
+    fn ended(&self, pending: &Mutex<Pending>) {
+        tell_end(&self.sup, pending);
     }
 
     pub fn model(&self) -> &str {
         &self.spec.model
+    }
+
+    /// The worker's place under the supervisor (`saman::supervise`).
+    pub fn child_state(&self) -> saman::supervise::ChildState {
+        saman::lock(&self.sup).state()
     }
 
     pub fn facts(&self) -> WorkerFacts {
@@ -658,13 +685,18 @@ impl WorkerEmbedder {
         #[cfg(feature = "test-hooks")]
         cmd.arg("--test-power-root").arg(&s.power_root);
         cmd.args(&s.test_args);
+        self.spawned();
         let mut child = cmd
             .spawn(
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Inherit,
             )
-            .map_err(|e| EmbedError(format!("the embed worker did not start: {e}")))?;
+            .map_err(|e| {
+                // a start that gave no process is a crash of the child
+                saman::lock(&self.sup).ended(false);
+                EmbedError(format!("the embed worker did not start: {e}"))
+            })?;
         {
             let mut f = saman::lock(&self.facts);
             f.spawns += 1;
@@ -674,7 +706,7 @@ impl WorkerEmbedder {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("piped");
         let pending = Arc::new(Mutex::new(Pending::default()));
-        let (theirs, facts) = (pending.clone(), self.facts.clone());
+        let (theirs, facts, sup) = (pending.clone(), self.facts.clone(), self.sup.clone());
         // A thread, not a task: it waits on the child's pipe, outside the hub's clock, and ends with the child.
         annall::done(
             saman::spawn_thread("ratatoskr:worker", move || {
@@ -685,14 +717,23 @@ impl WorkerEmbedder {
                     };
                     answer(&theirs, &facts, v);
                 }
+                // its pipe is closed: it is going or gone. Its status says how: 0 is its own end (the idle time), anything
+                // else (a signal, a code) a crash. The supervisor is told before any waiting request hears of it.
+                let status = child.wait();
+                let clean = status.as_ref().is_ok_and(|s| s.success());
+                annall::done(status, "worker");
                 {
                     let mut p = saman::lock(&theirs);
                     p.dead = true;
+                    p.left |= clean;
+                }
+                tell_end(&sup, &theirs);
+                {
+                    let mut p = saman::lock(&theirs);
                     for (_, w) in p.waiting.drain() {
                         annall::done(w.send(Reply::Crashed), "w send");
                     }
                 }
-                annall::done(child.wait(), "worker");
             }),
             "thread",
         );
@@ -723,9 +764,16 @@ impl WorkerEmbedder {
                     .as_ref()
                     .is_some_and(|l| l.dead() || mode.is_some_and(|m| m != l.mode))
                 {
+                    if let Some(l) = live.as_ref() {
+                        self.ended(&l.pending);
+                    }
                     *live = None; // its stdin closes: that worker exits after what it is doing
                 }
                 if live.is_none() {
+                    // down for its crashes: no start until the hub restarts, and the request has the reason
+                    if let Some(why) = saman::lock(&self.sup).refusal() {
+                        return Err(EmbedError(why));
+                    }
                     *live = Some(self.spawn(mode.unwrap_or_else(|| self.power_mode()))?);
                 }
                 let l = live.as_mut().expect("started");
@@ -746,8 +794,9 @@ impl WorkerEmbedder {
                         annall::done(w.send(Reply::Crashed), "w send");
                     }
                 }
-                rx
+                (rx, l.pending.clone())
             };
+            let (reply, pending) = reply;
             match crate::clock::real(reply).await {
                 Ok(Reply::Vectors(v)) => return Ok(v),
                 Ok(Reply::Error(e)) => return Err(EmbedError(e)),
@@ -756,6 +805,8 @@ impl WorkerEmbedder {
                         let mut f = saman::lock(&self.facts);
                         f.crashes += 1;
                     }
+                    // a crash is one restart of the supervised child, told when it happens
+                    self.ended(&pending);
                     tracing::warn!(
                         "search: the embed worker of {} crashed in a request",
                         self.spec.model
@@ -798,8 +849,26 @@ impl WorkerEmbedder {
 
     /// Ends the worker (its stdin closes): a power change, or the project's end.
     pub async fn close(&self) {
-        *self.live.lock().await = None;
+        let mut live = self.live.lock().await;
+        if let Some(l) = live.as_ref() {
+            self.ended(&l.pending);
+        }
+        *live = None;
     }
+}
+
+/// The supervisor is told how the worker of PENDING ended, once: on purpose when it said it is leaving or left with
+/// status 0 (its idle time), or when it still lives and is replaced or closed; else a crash.
+fn tell_end(sup: &Mutex<saman::supervise::Supervised>, pending: &Mutex<Pending>) {
+    let normal = {
+        let mut p = saman::lock(pending);
+        if p.told {
+            return;
+        }
+        p.told = true;
+        p.left || !p.dead
+    };
+    saman::lock(sup).ended(normal);
 }
 
 fn answer(pending: &Mutex<Pending>, facts: &Mutex<WorkerFacts>, v: Value) {
@@ -822,8 +891,12 @@ fn answer(pending: &Mutex<Pending>, facts: &Mutex<WorkerFacts>, v: Value) {
         return;
     };
     if v.get("exit").and_then(Value::as_bool) == Some(true) {
-        // the worker is leaving: the next request starts another
-        saman::lock(pending).dead = true;
+        // the worker is leaving (on purpose): the next request starts another
+        {
+            let mut p = saman::lock(pending);
+            p.dead = true;
+            p.left = true;
+        }
     }
     let reply = match (v.get("vectors"), v.get("error")) {
         (Some(vs), _) => serde_json::from_value::<Vec<Vec<f32>>>(vs.clone()).map_or_else(

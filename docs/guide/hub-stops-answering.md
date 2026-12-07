@@ -59,6 +59,14 @@ itself with exit code 75, so launchd starts it again. It does this once for each
 has reached its hang limit (the same count that stops the restarts under systemd): it then only writes the file and
 tells you.
 
+## A part of the hub that is down
+
+The hub keeps some programs as children: the runner of your own machine, the search engine, the embedding worker and
+the parse workers. If one of them stops by itself, the hub starts it again after a short wait. If it stops 4 times
+inside 60 seconds, the hub gives up on it until the hub restarts. You see one notice, `child-down:NAME`, and one line
+in the hub's log. Search then answers with the reason, and the runner `local` takes no jobs. Run `ratatoskr restart` to
+give the child its restarts again. A search engine that stops after its idle time is not a crash and does not count.
+
 ## Notes
 
 - The file is in the hub's log folder. Old files stay until you remove them.

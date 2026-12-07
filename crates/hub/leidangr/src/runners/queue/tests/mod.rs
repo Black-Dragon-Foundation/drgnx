@@ -2,6 +2,7 @@ use super::*;
 
 mod canary_hold;
 mod cross_path;
+mod local_child;
 mod local_runner;
 mod old_protocol;
 mod owner_end;

@@ -19,7 +19,7 @@
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: sleipnir serve --root DIR --prefix P --hub-id H --profile dedicated|workstation \
-                     [--watchdog DIR] [--allow-own-account] [--allow-admin]\n       \
+                     [--watchdog DIR] [--allow-own-account] [--allow-admin] [--name N] [--scheduler S] [--light]\n       \
                      sleipnir job-exec <attempt folder>\n       \
                      sleipnir watchdog --provider aws|gcp --idle S --lifetime S --unattended S --root DIR --dir DIR\n       \
                      sleipnir job-helper --dir D [--hub-allow FILE]\n       \

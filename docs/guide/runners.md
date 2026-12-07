@@ -173,7 +173,7 @@ projects; an agent's connection is refused.
 Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`; `ptrace` and the others are only for a
 `mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|fetch VALUE`: what a project's jobs may pull
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
-id. Budgets, caches and fairness do too. This machine is the runner `local`: `ratatoskr runner feature local build-net
+id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub keeps: if it stops, the hub starts it again, and after 4 stops inside 60 seconds it stays down until the hub restarts, with a notice (see [When the hub stops answering](hub-stops-answering.md)). `ratatoskr runner feature local build-net
 on --project P` lets it build P's images from the tree (a stage's toolchain image), with the network; without it, and
 without podman, an image build waits saying so, or goes to a runner. A stage then runs where its image was made. A job's
 project comes

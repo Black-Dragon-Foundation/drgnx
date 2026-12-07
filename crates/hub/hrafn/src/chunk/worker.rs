@@ -724,12 +724,15 @@ pub enum DeadWhy {
     Launcher(String),
     /// [`MAX_FAILURES`] runs failed with no answer between; the last one.
     CrashLoop { last: Failure },
+    /// The supervisor ([`saman::supervise`]) put the worker down: it crashed again after its restarts in the window,
+    /// answers between them or not. The text is the supervisor's.
+    Down(String),
 }
 
 impl std::fmt::Display for DeadWhy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DeadWhy::Launcher(e) => write!(f, "{e}"),
+            DeadWhy::Launcher(e) | DeadWhy::Down(e) => write!(f, "{e}"),
             DeadWhy::CrashLoop { last } => {
                 write!(
                     f,
@@ -770,6 +773,8 @@ enum Event {
     Answered,
     /// Ends the process, for good.
     Stop(StopWhy),
+    /// A process is about to be started (the supervisor's child starts).
+    Launching,
 }
 
 /// What a transition tells its caller.
@@ -788,6 +793,9 @@ pub struct Worker {
     init: Init,
     launch: Arc<dyn Launch>,
     state: WorkerState,
+    /// The process under the supervisor (transient). Written by [`Worker::transition`] alone, in the same step that moves
+    /// `state`: the strikes in a row stay the worker's own, and the supervisor adds the restarts inside its window.
+    sup: saman::supervise::Supervised,
     next_id: u64,
     pub request_deadline: Duration,
     pub start_deadline: Duration,
@@ -799,6 +807,10 @@ impl Worker {
             spec,
             init,
             launch,
+            sup: saman::supervise::Supervised::new(
+                "hrafn-parse",
+                saman::supervise::Policy::Transient,
+            ),
             state: WorkerState::Idle {
                 strikes: 0,
                 why: IdleWhy::NotStarted,
@@ -833,6 +845,11 @@ impl Worker {
         }
     }
 
+    /// The worker's place under the supervisor (`saman::supervise`).
+    pub fn child_state(&self) -> saman::supervise::ChildState {
+        self.sup.state()
+    }
+
     /// Why the worker was stopped, once it was.
     pub fn stopped(&self) -> Option<&StopWhy> {
         match &self.state {
@@ -856,6 +873,24 @@ impl Worker {
     ///
     /// Plain: nothing here waits, reads or writes a pipe.
     fn transition(&mut self, ev: Event) -> Step {
+        let ended = matches!(
+            self.state,
+            WorkerState::Dead { .. } | WorkerState::Stopped { .. }
+        );
+        // the supervisor's child: a start begins a run; a failed run is a crash, counted; the end on purpose is not
+        match &ev {
+            Event::Launching => {
+                if !ended {
+                    self.sup.started();
+                }
+                return Step::Moved;
+            }
+            Event::Stop(_) | Event::Refused(_) => self.sup.stop(),
+            Event::Failed(_) if !ended => {
+                self.sup.ended(false);
+            }
+            _ => {}
+        }
         let was = std::mem::replace(
             &mut self.state,
             WorkerState::Idle {
@@ -897,6 +932,17 @@ impl Worker {
             }
             // an event the state cannot take (a `Ready` while live, an answer while idle) changes nothing
             (other, _) => (other, Step::Moved),
+        };
+        // a worker the supervisor put down (a crash past its restarts in the window) is dead for its set, whatever its
+        // strikes in a row say: the pack reads as text
+        let (next, step) = match self.sup.refusal() {
+            Some(why) if matches!(next, WorkerState::Idle { .. }) => (
+                WorkerState::Dead {
+                    why: DeadWhy::Down(why.clone()),
+                },
+                Step::Error(WorkerError::Dead(why)),
+            ),
+            _ => (next, step),
         };
         self.state = next;
         step
@@ -953,6 +999,7 @@ impl Worker {
         if self.running() {
             return Ok(());
         }
+        self.transition(Event::Launching);
         let started = match self.launch.start(&self.spec) {
             Ok(s) => s,
             // a launcher that cannot start (the reduced tier, no sandbox) is final: nothing here runs unconfined
@@ -1777,19 +1824,16 @@ mod tests {
             w.ensure().expect("a worker that says ready starts");
             w.fail_with(FailWhy::Unasked)
         };
-        for _ in 0..50 {
-            for _ in 0..MAX_FAILURES - 1 {
-                assert!(matches!(strike(&mut w), WorkerError::File(_)));
-            }
-            w.ensure().expect("starts");
-            w.transition(Event::Answered);
-        }
+        // each failure is a crash for the supervisor, which allows 3 restarts in 60 s: one run of failures, an answer, and
+        // one more failure stay inside it (a third in a row would be the pack's, `three_failures_make_the_pack_text…`)
         for _ in 0..MAX_FAILURES - 1 {
             assert!(matches!(strike(&mut w), WorkerError::File(_)));
         }
+        w.ensure().expect("starts");
+        w.transition(Event::Answered);
         assert!(
-            matches!(strike(&mut w), WorkerError::Dead(_)),
-            "the last failure of a run is the one the pack takes"
+            matches!(strike(&mut w), WorkerError::File(_)),
+            "an answer ended the run: this is the first failure of a new one"
         );
     }
 
@@ -1843,6 +1887,72 @@ mod tests {
             WorkerError::Dead("the sandbox is on its reduced tier".into())
         );
         assert!(w.dead().is_some());
+    }
+
+    // under the supervisor: a worker that answers once and then crashes is a restart each time (the strikes in a row
+    // never reach three, an answer ends them); the fourth crash inside 60 s puts the pack down
+    #[test]
+    fn the_parse_worker_runs_under_the_supervisor() {
+        use saman::supervise::{ChildState, DownReason, INTENSITY, WINDOW};
+        let (mut w, starts, _) = worker_with(|r, wr| {
+            if !ready(r, wr) {
+                return;
+            }
+            if let Some(id) = id_of(r) {
+                drop(send(wr, &empty_chunked(id)));
+            }
+            // the second request is read, and the worker ends: a crash
+            let _second = id_of(r);
+        });
+        let mut calls = 0;
+        while w.dead().is_none() && calls < 16 {
+            drop(w.chunk("a.x", false, "t", 100));
+            calls += 1;
+        }
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            (INTENSITY + 1) as usize,
+            "the first start and three restarts, after {calls} calls"
+        );
+        assert_eq!(
+            w.child_state(),
+            ChildState::Down {
+                reason: DownReason::Intensity {
+                    restarts: INTENSITY,
+                    within: WINDOW
+                }
+            }
+        );
+        let why = w.dead().expect("the pack reads as text");
+        assert!(why.contains("60 s"), "{why}");
+        let n = starts.load(Ordering::SeqCst);
+        assert!(matches!(
+            w.chunk("a.x", false, "t", 100),
+            Err(WorkerError::Dead(_))
+        ));
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            n,
+            "a down worker starts nothing"
+        );
+    }
+
+    // a worker that the hub stops ends on purpose: down as stopped, no crash
+    #[test]
+    fn a_stopped_worker_is_down_as_stopped_and_counts_nothing() {
+        use saman::supervise::{ChildState, DownReason};
+        let (mut w, _, _) = worker_with(|r, wr| {
+            if ready(r, wr) {
+                while id_of(r).is_some() {}
+            }
+        });
+        w.stop();
+        assert_eq!(
+            w.child_state(),
+            ChildState::Down {
+                reason: DownReason::Stopped
+            }
+        );
     }
 
     #[test]

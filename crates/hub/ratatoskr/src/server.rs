@@ -291,6 +291,7 @@ pub async fn run(args: ServeArgs) -> Exit {
             }
         });
     }
+    install_child_notice_sink(&front);
     {
         let (f, p) = (front.clone(), published.clone());
         crate::clock::spawn("control:publish", async move {
@@ -775,6 +776,26 @@ pub fn harden() -> villa::Result<()> {
         tracing::warn!("{why}: provider keys are refused");
     }
     r
+}
+
+/// A child process the supervisor put down (its restarts in the window are used) reaches the clients as a `notice`
+/// event too, once.
+pub(crate) fn install_child_notice_sink(front: &Arc<Front>) {
+    let front = Arc::downgrade(front);
+    saman::supervise::set_notice_sink(Arc::new(move |child, text| {
+        if let Some(f) = front.upgrade() {
+            f.broadcast(
+                "notice",
+                serde_json::json!({
+                    "source": "hub",
+                    "level": "warn",
+                    "key": format!("child-down:{child}"),
+                    "life": "condition",
+                    "text": format!("{child}: {text}"),
+                }),
+            );
+        }
+    }));
 }
 
 /// Every process group `runtime.db` recorded (a crashed hub's, or an older hub's Lisp backend, purpose `backend`)

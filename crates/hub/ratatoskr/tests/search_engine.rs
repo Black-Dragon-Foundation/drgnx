@@ -844,6 +844,93 @@ fn crash_mid_request_restarts_once() {
     });
 }
 
+/// A folder with a `llama-server` that logs its start and ends at once: a process that dies while it starts.
+fn dying_rig() -> Rig {
+    let dir = TempDir::new().unwrap();
+    let (exe, log) = (dir.path().join("llama-server"), dir.path().join("mock.log"));
+    eitri::fs::write(
+        &exe,
+        format!(
+            "#!/bin/sh\necho started >> '{}'\nexit 3\n",
+            dir.path().join("starts").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Rig { dir, exe, log }
+}
+
+/// The supervisor counts each start that ends in a crash: the fourth inside 60 s puts the engine down, and a down
+/// engine starts nothing (its requests have the reason).
+#[test]
+fn the_engine_runs_under_the_supervisor() {
+    use saman::supervise::{ChildState, DownReason, INTENSITY, WINDOW};
+    on_hub_runtime(async {
+        let r = dying_rig();
+        let e = r.engine();
+        for n in 0..=INTENSITY {
+            let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
+            assert!(err.0.contains("exited"), "start {n}: {err:?}");
+        }
+        assert_eq!(
+            e.child_state(),
+            ChildState::Down {
+                reason: DownReason::Intensity {
+                    restarts: INTENSITY,
+                    within: WINDOW
+                }
+            }
+        );
+        let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
+        assert!(err.0.contains("60 s"), "{err:?}");
+        let starts = eitri::fs::read_to_string(r.dir.path().join("starts")).unwrap();
+        assert_eq!(
+            starts.lines().count(),
+            (INTENSITY + 1) as usize,
+            "the first start and three restarts, no more"
+        );
+        e.close().await;
+    });
+}
+
+/// The engine that ends after its idle time is not a crash: any number of idle stops leaves it startable and counts
+/// none of them.
+#[test]
+fn an_idle_stop_is_not_a_crash() {
+    use saman::supervise::{ChildState, DownReason, INTENSITY};
+    on_hub_runtime(async {
+        let r = Rig::new(&[]);
+        let mut spec = r.spec();
+        spec.idle = Duration::from_secs(1);
+        spec.keep_warm = KeepWarm::OnDemand;
+        let e = LocalEngine::new(spec);
+        let rounds = INTENSITY + 2;
+        for round in 0..rounds {
+            e.embed_docs(&texts(&["a"])).await.unwrap();
+            let pid = e.pid().expect("running");
+            assert_eq!(e.child_state(), ChildState::Running, "round {round}");
+            clock::advance(Duration::from_secs(1)).await;
+            skuld::wait_until("the engine exits after its idle time", 30, || {
+                (!alive(pid)).then_some(())
+            });
+            assert_eq!(
+                e.child_state(),
+                ChildState::Down {
+                    reason: DownReason::Stopped
+                },
+                "round {round}: an idle stop, not a crash"
+            );
+        }
+        e.embed_docs(&texts(&["again"])).await.unwrap();
+        assert_eq!(
+            r.starts().len(),
+            (rounds + 1) as usize,
+            "started again each time"
+        );
+        e.close().await;
+    });
+}
+
 #[test]
 fn batches_sorted_by_length() {
     on_hub_runtime(async {

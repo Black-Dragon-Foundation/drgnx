@@ -371,6 +371,72 @@ fn worker_crash_is_reported_and_retried_once() {
     })
 }
 
+/// The embed worker runs under the supervisor: every crash is one restart, and the fourth inside 60 s puts it down; a
+/// down worker starts nothing (the request has the reason).
+#[test]
+fn the_embed_worker_runs_under_the_supervisor() {
+    use saman::supervise::{ChildState, DownReason, INTENSITY, WINDOW};
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (cache, ac) = (tempfile::tempdir().unwrap(), power(true));
+        let always = WorkerEmbedder::new(spec(
+            cache.path(),
+            ac.path(),
+            &["--device", "cpu", "--test-crash-always"],
+        ));
+        let texts = ["(defun a () 1)".to_string()];
+        // each request starts a worker twice (the first crash is retried once)
+        for _ in 0..2 {
+            always.embed_docs(&texts, false).await.unwrap_err();
+        }
+        let err = always.embed_docs(&texts, false).await.unwrap_err();
+        assert!(err.0.contains("60 s"), "{err:?}");
+        assert_eq!(
+            always.child_state(),
+            ChildState::Down {
+                reason: DownReason::Intensity {
+                    restarts: INTENSITY,
+                    within: WINDOW
+                }
+            }
+        );
+        assert_eq!(
+            always.facts().spawns,
+            INTENSITY + 1,
+            "no start past the third restart"
+        );
+    })
+}
+
+/// A worker that ends after its idle time (status 0, no word) is no crash: any number of idle exits leaves the child
+/// down as stopped, counts nothing, and the next request starts another.
+#[test]
+fn an_idle_exit_of_the_embed_worker_is_not_a_crash() {
+    use saman::supervise::{ChildState, DownReason, INTENSITY};
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (cache, ac) = (tempfile::tempdir().unwrap(), power(true));
+        let mut s = spec(cache.path(), ac.path(), &["--device", "cpu"]);
+        s.idle_ms = Some(300);
+        let e = WorkerEmbedder::new(s);
+        let texts = ["(defun a () 1)".to_string()];
+        let rounds = INTENSITY + 2;
+        for round in 0..rounds {
+            e.embed_docs(&texts, false).await.unwrap();
+            skuld::wait_until_async("the worker exits after its idle time", 60, || async {
+                (e.child_state()
+                    == ChildState::Down {
+                        reason: DownReason::Stopped,
+                    })
+                .then_some(())
+            })
+            .await;
+            assert_eq!(e.facts().crashes, 0, "round {round}");
+        }
+        e.embed_docs(&texts, false).await.unwrap();
+        assert_eq!(e.facts().spawns, rounds + 1, "started again each time");
+        assert_eq!(e.child_state(), ChildState::Running);
+    })
+}
+
 fn git(dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
