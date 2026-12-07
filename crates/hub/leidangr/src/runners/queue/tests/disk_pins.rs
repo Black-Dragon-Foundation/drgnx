@@ -43,9 +43,25 @@ fn pins_name(f: &Value, id: &str) -> bool {
         .is_some_and(|a| a.iter().any(|v| v == id))
 }
 
+/// Job `x1` on `r1`, using the command artifact of key `c…`.
+fn consumer() -> Submit {
+    let mut s = job("x1", Priority::P3, 64);
+    s.place.machine = Machine::Runner("r1".into());
+    s.spec.artifacts = vec![forseti::ArtifactUse {
+        name: "tool".into(),
+        kind: "command".into(),
+        use_: "ro".into(),
+        at: None,
+        key: forseti::ArtifactKey("c".repeat(64)),
+        route: None,
+        build: None,
+    }];
+    s
+}
+
 /// [D] pure (links fed by hand; placement spec §7.2): a runner hears its pins at every change, never only after a
-/// disk report: when it commits an artifact, when a consumer of that artifact enters the queue (its artifact ids are
-/// pinned) and when that consumer ends (they are let go); no `disk` frame comes in between
+/// disk report: when it commits an artifact, and when a consumer of that artifact enters the queue (its artifact ids
+/// are pinned); no `disk` frame comes in between
 #[test]
 fn pins_go_out_when_a_job_enters_and_on_commit() {
     saman::block_on_current(async move {
@@ -55,18 +71,8 @@ fn pins_go_out_when_a_job_enters_and_on_commit() {
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
         frames_heard(&q, "r1", &mut heard, 1, "pins").await;
-        let mut s = job("x1", Priority::P3, 64);
-        s.place.machine = Machine::Runner("r1".into());
-        let key = forseti::ArtifactKey("c".repeat(64));
-        s.spec.artifacts = vec![forseti::ArtifactUse {
-            name: "tool".into(),
-            kind: "command".into(),
-            use_: "ro".into(),
-            at: None,
-            key: key.clone(),
-            route: None,
-            build: None,
-        }];
+        let s = consumer();
+        let key = s.spec.artifacts[0].key.clone();
         let project = s.spec.project.0.clone();
         let role = s.spec.role;
         let ids = forseti::artifact::item_ids(&project, &key);
@@ -90,9 +96,38 @@ fn pins_go_out_when_a_job_enters_and_on_commit() {
             .last()
             .expect("no pins after the consumer entered");
         assert!(ids.iter().any(|id| pins_name(last, id)), "{last}");
-        // the consumer ends: the runner hears it let go
+    })
+}
+
+/// [D] pure (links fed by hand; placement spec §7.2): a queued consumer of an artifact ends (the user stops it): the
+/// runner hears its pins at once, and they no longer name the artifact
+#[test]
+fn pins_let_go_when_a_job_ends() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        let (mut heard, _answer) = add_heard(&q, "r1");
+        hello(&q, "r1", true, 100);
+        ready(&q, "r1", 8000, &[], &[], 100);
+        let s = consumer();
+        let key = s.spec.artifacts[0].key.clone();
+        let project = s.spec.project.0.clone();
+        let role = s.spec.role;
+        let ids = forseti::artifact::item_ids(&project, &key);
+        frame(
+            &q,
+            "r1",
+            Frame::Committed {
+                project,
+                key: key.0.clone(),
+                role,
+            },
+            101,
+        );
+        q.submit_on_owner(s, 102);
+        frames_heard(&q, "r1", &mut heard, 1, "pins").await;
         q.stop_on_owner("x1", "test", 103).unwrap();
-        let after_end = frames_heard(&q, "r1", &mut heard, 4, "pins").await;
+        let after_end = frames_heard(&q, "r1", &mut heard, 2, "pins").await;
         let last = after_end.last().expect("no pins after the consumer ended");
         assert!(ids.iter().all(|id| !pins_name(last, id)), "{last}");
     })

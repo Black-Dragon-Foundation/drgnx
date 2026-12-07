@@ -1090,20 +1090,13 @@ fn without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor() {
     assert!(root.join("artifacts/keep").exists(), "pinned");
 }
 
-/// [D] placement spec §7.2, §7.3: the hub pins an image artifact; its podman image (10 GB, the only other item) is
-/// over the owner's 1 GB quota, yet the timer's pass plans nothing and removes nothing: the pass reads the pins with
-/// the artifact's image. When the hub says the artifact is in use, the image is in use too (`live_ids`).
-#[test]
-fn a_pass_keeps_the_image_of_a_pinned_image_artifact() {
+/// In the runner folder of D: the image artifact of key `d…` (project `p`, gate) whose record names podman's image
+/// `36ed…`, and that image's item of 10 GB. The artifact's register id and the image's.
+fn image_artifact(d: &Path) -> (String, String) {
     use crate::artifact::image::{RECORD, Recorded};
     use crate::artifact::store::Store;
     use forseti::{ArtifactKey, Role};
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path().join("root");
-    let (mut s, out, calls, _) = serve(d.path());
-    calls.borrow_mut().quota_gb = Some(1);
-    hello(&mut s);
-    out.take();
+    let root = d.join("root");
     let k = ArtifactKey("d".repeat(64));
     let image_id = format!("36ed{}", "1".repeat(60));
     let mut reg = Register::open(&root).unwrap();
@@ -1131,16 +1124,30 @@ fn a_pass_keeps_the_image_of_a_pinned_image_artifact() {
         Path::new(""),
     )
     .unwrap();
-    drop(reg);
-    let art = forseti::artifact::item_id(Role::Gate, "p", &k);
+    (
+        forseti::artifact::item_id(Role::Gate, "p", &k),
+        format!("image:{image_id}"),
+    )
+}
+
+/// [D] placement spec §7.2, §7.3: the hub pins an image artifact; its podman image (10 GB, the only other item) is
+/// over the owner's 1 GB quota, yet the timer's pass plans nothing and removes nothing: the pass reads the pins with
+/// the artifact's image.
+#[test]
+fn a_pass_keeps_the_image_of_a_pinned_image_artifact() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, calls, _) = serve(d.path());
+    calls.borrow_mut().quota_gb = Some(1);
+    hello(&mut s);
+    out.take();
+    let (art, image) = image_artifact(d.path());
     s.handle(Frame::Pins {
         pins: forseti::disk::Pins {
-            pinned: [art.clone()].into(),
+            pinned: [art].into(),
             ..Default::default()
         },
     });
     assert!(s.guard_pass(None) == Next::Go);
-    let image = format!("image:{image_id}");
     let named: Vec<String> = out
         .take()
         .into_iter()
@@ -1155,14 +1162,30 @@ fn a_pass_keeps_the_image_of_a_pinned_image_artifact() {
         !named.contains(&image),
         "the pass took the image: {named:?}"
     );
-    assert!(Register::open(&root).unwrap().get(&image).is_some());
+    assert!(
+        Register::open(&d.path().join("root"))
+            .unwrap()
+            .get(&image)
+            .is_some()
+    );
+}
+
+/// [D] placement spec §7.2: when the hub says an image artifact is in use, its podman image is in use too: `live_ids`
+/// (what `apply` re-checks before each removal) names it.
+#[test]
+fn an_active_image_artifacts_image_is_live() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _out, _calls, _) = serve(d.path());
+    hello(&mut s);
+    let (art, image) = image_artifact(d.path());
+    assert!(!s.live_ids().contains(&image));
     s.handle(Frame::Pins {
         pins: forseti::disk::Pins {
             active: [art].into(),
             ..Default::default()
         },
     });
-    assert!(s.live_ids().contains(&image));
+    assert!(s.live_ids().contains(&image), "{:?}", s.live_ids());
 }
 
 /// [D] The `disk` frame at hello carries the disk (free, total, the quota, btrfs's unallocated), the use per kind and
