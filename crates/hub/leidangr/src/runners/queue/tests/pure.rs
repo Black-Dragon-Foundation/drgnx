@@ -828,6 +828,115 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
     })
 }
 
+/// Whether the build of `p`'s image of key C entered on MACHINE.
+fn image_build_entered(q: &Queue, c: char, machine: &str) -> bool {
+    q.row_on_owner(&image_build_on(c, machine)).is_some()
+}
+
+/// A queue whose machine here is busy, with runner `r9` added but never heard (a refusal that passes: the consumers
+/// wait, never end) and the runners NAMES linked and ready, their probes finding podman.
+fn build_net_queue(dir: &std::path::Path, names: &[&str]) -> Arc<Queue> {
+    let (q, _rx) = test_queue(dir, None, true);
+    add(&q, "r9", 600);
+    for n in names {
+        add(&q, n, 600);
+        hello(&q, n, true, 100);
+        ready(&q, n, 8000, &[], &[], 100);
+        q.set_features_on_owner(n, vec!["podman".into()]);
+    }
+    q
+}
+
+// [D] pure (placement spec decision 2, §11 M3): `drgnx jobs allow p build-net mine` is the one consent for every `mine`
+// runner. Before it no runner builds the project's image from the tree, and the wait names that command for each; after
+// it a mine runner builds it. The class's one value is `mine`.
+#[test]
+fn one_allow_covers_every_mine_runner() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let q = build_net_queue(dir.path(), &["r1", "r2"]);
+        let (s, _) = image_consumer("use", 'n');
+        q.submit_on_owner(s, 100);
+        q.tick(100);
+        assert!(
+            !image_build_entered(&q, 'n', "r1") && !image_build_entered(&q, 'n', "r2"),
+            "built without the consent"
+        );
+        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
+        for m in ["r1", "r2"] {
+            assert!(
+                w.split("; ")
+                    .any(|r| r.starts_with(m) && r.contains("`drgnx jobs allow p build-net mine`")),
+                "{m}: {w}"
+            );
+        }
+        let p = ProjectId::from("p");
+        assert!(
+            q.set_allow_on_owner(&p, "build-net", "all", true).is_err(),
+            "the value is `mine`"
+        );
+        q.set_allow_on_owner(&p, "build-net", "mine", true).unwrap();
+        q.tick(101);
+        assert!(
+            image_build_entered(&q, 'n', "r1") || image_build_entered(&q, 'n', "r2"),
+            "{:?}",
+            q.row_on_owner("use").unwrap().waiting
+        );
+    })
+}
+
+// [D] pure (placement spec decision 2): the project's consent covers `mine` runners only: a my-cloud runner builds the
+// project's image from the tree only with its own grant for the project (`runner feature r1 build-net on --project p`),
+// which the wait names
+#[test]
+fn a_shared_runner_never_gets_build_net_from_the_allow() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let q = build_net_queue(dir.path(), &["r1"]);
+        q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
+        q.set_allow_on_owner(&ProjectId::from("p"), "build-net", "mine", true)
+            .unwrap();
+        let (s, _) = image_consumer("use", 'q');
+        q.submit_on_owner(s, 100);
+        q.tick(100);
+        assert!(
+            !image_build_entered(&q, 'q', "r1"),
+            "the allow reached a my-cloud runner"
+        );
+        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
+        assert!(
+            w.contains("ratatoskr runner feature r1 build-net on --project p"),
+            "{w}"
+        );
+        enable(&q, &[(Feature::BuildNet, "p")]);
+        q.tick(101);
+        assert!(image_build_entered(&q, 'q', "r1"), "its own grant");
+    })
+}
+
+// [D] pure (placement spec decision 2): a runner whose own `runner.conf` says `build-net = "off"` (its probe lists
+// `build-net-off`) builds no image from the tree, whatever the project allows; the wait says it is that runner's choice
+#[test]
+fn a_runner_may_opt_out_in_its_conf() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let q = build_net_queue(dir.path(), &["r1"]);
+        q.set_features_on_owner("r1", vec!["podman".into(), "build-net-off".into()]);
+        q.set_allow_on_owner(&ProjectId::from("p"), "build-net", "mine", true)
+            .unwrap();
+        enable(&q, &[(Feature::BuildNet, "p")]);
+        let (s, _) = image_consumer("use", 's');
+        q.submit_on_owner(s, 100);
+        q.tick(100);
+        assert!(
+            !image_build_entered(&q, 's', "r1"),
+            "built against its own conf"
+        );
+        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
+        assert!(w.contains("r1") && w.contains("runner.conf"), "{w}");
+    })
+}
+
 // [D] pure: a build's id is fixed per key, variant and machine, so a rebuild after a failed build reuses it: entering
 // it clears the old end, and the rebuild's commit makes the artifact present here
 #[test]

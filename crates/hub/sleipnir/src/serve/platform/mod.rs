@@ -90,6 +90,13 @@ pub fn storage(text: &str) -> Storage {
     }
 }
 
+/// Whether the machine's owner keeps image builds here off the network: `build-net = "off"` under `[features]` of its
+/// `runner.conf` (placement spec, decision 2). It wins over every grant: the hub's for a project and the project's
+/// consent for every `mine` runner.
+pub fn build_net_off(_text: &str) -> bool {
+    false
+}
+
 /// What the runner's disk can move, MiB/s: `device_mbps = N` under `[io]` of its `runner.conf`; none: unknown (admission
 /// counts no IO and the machine's state says so).
 pub fn io_device_mbps(text: &str) -> Option<f64> {

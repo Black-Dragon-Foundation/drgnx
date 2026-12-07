@@ -1004,6 +1004,11 @@ impl Registry {
         saman::lock(&self.stale).get(name).cloned()
     }
 
+    /// Each runner whose last bundle copy failed (its row's stale mark) given the hub's bundle again, one at a time: the
+    /// copy resumes from its parts, and a runner it reached is linked again from the new bundle (placement spec §11 M8).
+    /// [`Registry::redial_lost`] runs it every ten minutes; `runner upgrade` stays the override.
+    pub async fn retry_stale(&self) {}
+
     /// NAME given the hub's bundle now. It drains first: no new job goes there, and the upgrade waits for its jobs to
     /// end, at most [`forseti::drain::DRAIN_ABANDON_S`] (the whole-machine drain's limit); past it the upgrade is refused
     /// naming the attempts still running, and the runner keeps its bundle and takes jobs again (never half swapped).
@@ -2032,10 +2037,15 @@ mod tests {
         budget: Arc<tokio::sync::Semaphore>,
         /// Each command it opened, in order (`serve`'s argv, or `sh -c SCRIPT`).
         opened: Arc<Mutex<Vec<Vec<String>>>>,
-        /// What every `sh -c` prints before it fails (exit 1); none: each one passes.
-        sh_fail: Option<String>,
-        /// Each `sh -c` answers only once it takes a place here (a copy that is still running): none: at once.
+        /// What every `sh -c` prints before it fails (exit 1); none: each one passes. A test may change it meanwhile.
+        sh_fail: Arc<Mutex<Option<String>>>,
+        /// Each copy's `sh -c` answers only once it takes a place here (a copy that is still running): none: at once. A
+        /// question of a part's size (`wc -c`) is no copy: it answers at once.
         gate: Option<Arc<tokio::sync::Semaphore>>,
+        /// The size of every `.part` file the runner holds, as its `wc -c` answers (none: no part).
+        part: Arc<Mutex<Option<u64>>>,
+        /// Each `sh -c`'s script and the bytes of its input, in order.
+        inputs: Arc<Mutex<Vec<(String, usize)>>>,
     }
 
     impl Transport for Budgeted {
@@ -2050,16 +2060,22 @@ mod tests {
                 let (mut serve_tx, hub_rx) = tokio::io::duplex(1 << 16);
                 if r.remote.control.first().is_some_and(|c| c == "sh") {
                     // a shell: it reads its input to the end, then prints its exit code as `wrapped` has it print
-                    let fail = self.sh_fail.clone();
-                    let gate = self.gate.clone();
+                    let fail = saman::lock(&self.sh_fail).clone();
+                    let script = r.remote.control.get(2).cloned().unwrap_or_default();
+                    let size = script.contains("wc -c");
+                    let gate = self.gate.clone().filter(|_| !size);
+                    let part = *saman::lock(&self.part);
+                    let inputs = self.inputs.clone();
                     drop(crate::clock::spawn("test:sh", async move {
                         let mut input = vec![];
                         annall::done(serve_rx.read_to_end(&mut input).await, "test sh");
+                        saman::lock(&inputs).push((script, input.len()));
                         if let Some(g) = gate {
                             annall::done(g.acquire().await.map(|p| p.forget()), "test sh gate");
                         }
                         let text = match fail {
                             Some(why) => format!("{why}\n{EXIT}1\n"),
+                            None if size => format!("{}\n{EXIT}0\n", part.unwrap_or(0)),
                             None => format!("\n{EXIT}0\n"),
                         };
                         annall::done(serve_tx.write_all(text.as_bytes()).await, "test sh");
@@ -2162,6 +2178,10 @@ mod tests {
         rec: Record,
         store: Arc<MemStore>,
         opened: Arc<Mutex<Vec<Vec<String>>>>,
+        /// The transport's [`Budgeted::sh_fail`], [`Budgeted::part`] and [`Budgeted::inputs`].
+        sh_fail: Arc<Mutex<Option<String>>>,
+        part: Arc<Mutex<Option<u64>>>,
+        inputs: Arc<Mutex<Vec<(String, usize)>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
     }
@@ -2214,12 +2234,17 @@ mod tests {
         q.proven("r1", 5);
         let store = Arc::new(MemStore::default());
         store.put(&rec).await.unwrap();
+        let sh_fail = Arc::new(Mutex::new(sh_fail.map(str::to_string)));
+        let part = Arc::new(Mutex::new(None));
+        let inputs = Arc::new(Mutex::new(vec![]));
         let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
                 opened: opened.clone(),
-                sh_fail: sh_fail.map(str::to_string),
+                sh_fail: sh_fail.clone(),
                 gate,
+                part: part.clone(),
+                inputs: inputs.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2237,6 +2262,9 @@ mod tests {
             rec,
             store,
             opened,
+            sh_fail,
+            part,
+            inputs,
             _pump: pump,
             _dir: dir,
         }
@@ -2316,7 +2344,7 @@ mod tests {
     }
 
     /// START (the hub's start task) polled, a count of executor turns and never a clock, until the copy has opened its
-    /// N-th command (each holds the runner's sessions until its gate place comes).
+    /// N-th copy command (each holds the runner's sessions until its gate place comes; a part's size question is none).
     async fn until_copy_command<S: std::future::Future<Output = ()> + Unpin>(
         start: &mut S,
         r: &Rig,
@@ -2325,7 +2353,7 @@ mod tests {
         for _ in 0..10_000 {
             if saman::lock(&r.opened)
                 .iter()
-                .filter(|c| c[0] == "sh")
+                .filter(|c| c[0] == "sh" && !c[2].contains("wc -c"))
                 .count()
                 >= n
             {
@@ -2463,6 +2491,58 @@ mod tests {
             assert_eq!(row.state, "ready");
             let why = row.stale_bundle.unwrap_or_default();
             assert!(why.contains("No space left on device"), "{why}");
+        })
+    }
+
+    // [D] (placement spec §11 M8): a bundle copy that failed is tried again by the hub itself, no `runner upgrade` asked:
+    // the runner keeps the bundle it has meanwhile, and once a copy goes through it is recorded, `serve` starts from it
+    // and the row's stale mark is gone
+    #[test]
+    fn a_failed_bundle_copy_retries_by_itself() {
+        saman::block_on_current(async move {
+            let r = rig_with(Some(b"the new sleipnir"), Some("No space left on device")).await;
+            let rec = with_choices(&r).await;
+            r.reg.connect(&rec).await.unwrap();
+            assert_eq!(stored(&r).await.bundle, "b");
+            // the disk has room again
+            *saman::lock(&r.sh_fail) = None;
+            r.reg.retry_stale().await;
+            let v = bundle_version(b"the new sleipnir");
+            assert_eq!(stored(&r).await.bundle, v, "recorded");
+            assert_eq!(
+                serves(&r).last(),
+                Some(&format!("/r/bin/{v}/sleipnir")),
+                "serve starts from it"
+            );
+            until_ready(&r.q).await;
+            assert_eq!(r.reg.list().await.unwrap().remove(0).stale_bundle, None);
+        })
+    }
+
+    // [D] (placement spec §11 M8): a copy cut off part way leaves its `.part` file; the next copy sends only the rest,
+    // appended to it, and the whole file is checked against its sum before it takes its name
+    #[test]
+    fn a_bundle_copy_resumes_from_its_part() {
+        saman::block_on_current(async move {
+            let sleipnir = vec![7u8; 2_000_000];
+            let r = rig_with(Some(&sleipnir[..]), None).await;
+            *saman::lock(&r.part) = Some(1_500_000);
+            let rec = with_choices(&r).await;
+            r.reg.connect(&rec).await.unwrap();
+            let writes: Vec<(String, usize)> = saman::lock(&r.inputs)
+                .iter()
+                .filter(|(s, _)| s.contains("sleipnir.part") && !s.contains("wc -c"))
+                .cloned()
+                .collect();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert_eq!(writes[0].1, 500_000, "only the rest is sent");
+            assert!(writes[0].0.contains(">>"), "appended: {}", writes[0].0);
+            assert!(
+                writes[0].0.contains("sha256sum -c"),
+                "checked: {}",
+                writes[0].0
+            );
+            assert_eq!(stored(&r).await.bundle, bundle_version(&sleipnir));
         })
     }
 

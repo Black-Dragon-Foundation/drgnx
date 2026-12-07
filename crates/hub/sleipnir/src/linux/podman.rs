@@ -627,10 +627,12 @@ impl Feature {
 /// What a runner allows a job of PROJECT: the hub's `--feature` rows for PROJECT or for every project (`*`, a `mine`
 /// runner's `kvm` fact), except that a `kvm` row for PROJECT alone also needs the runner's own opt-in, `KVM_PROJECTS`
 /// (its `runner.conf`, [`kvm_projects`]): a shared or my-cloud machine's owner says which projects may have `/dev/kvm`.
+/// BUILD_NET_OFF (the same file's `build-net = "off"`) drops `build-net` whatever the rows say.
 pub fn allowed_for(
     project: &str,
     rows: &[(String, Feature)],
     kvm_projects: &[String],
+    _build_net_off: bool,
 ) -> Vec<Feature> {
     let mut out: Vec<Feature> = vec![];
     for (p, f) in rows {
@@ -1062,6 +1064,8 @@ pub struct BuildReq {
     pub net: bool,
     /// The proxy a networked build goes through (`HTTP_PROXY` and the like, as build arguments); none: no proxy variable.
     pub proxy: Option<String>,
+    /// The image ID of its base input (`--from`): the base made present here; none: the Containerfile's own `FROM`.
+    pub from: Option<String>,
 }
 
 /// The `podman build` arguments (without the program) for B on RA: `--pull=never` (the base is the runner's own),
@@ -1836,16 +1840,16 @@ mod tests {
             ("b", Feature::Sandbox),
             ("a", Feature::Kvm),
         ]);
-        assert_eq!(allowed_for("a", &r, &[]), [Feature::Render]);
-        assert_eq!(allowed_for("a", &r, &own(&["b"])), [Feature::Render]);
+        assert_eq!(allowed_for("a", &r, &[], false), [Feature::Render]);
+        assert_eq!(allowed_for("a", &r, &own(&["b"]), false), [Feature::Render]);
         assert_eq!(
-            allowed_for("a", &r, &own(&["a"])),
+            allowed_for("a", &r, &own(&["a"]), false),
             [Feature::Render, Feature::Kvm]
         );
-        assert_eq!(allowed_for("c", &r, &own(&["c"])), []);
+        assert_eq!(allowed_for("c", &r, &own(&["c"]), false), []);
         // a `mine` runner's kvm for every project needs nothing of the runner's
         assert_eq!(
-            allowed_for("c", &rows(&[("*", Feature::Kvm)]), &[]),
+            allowed_for("c", &rows(&[("*", Feature::Kvm)]), &[], false),
             [Feature::Kvm]
         );
     }
@@ -2770,6 +2774,7 @@ mod tests {
             iidfile: "/r/jobs/x/image.id".into(),
             net,
             proxy: None,
+            from: None,
         };
         let plain = RunnerArgs::runner("drgnx-run", "hub1", "s.slice");
         assert!(
@@ -2802,6 +2807,7 @@ mod tests {
             iidfile: "/r/jobs/x/image.id".into(),
             net: false,
             proxy: None,
+            from: None,
         };
         let a = strs(build_argv(&b, &RunnerArgs::runner("drgnx-run", "hub1", "s.slice")).unwrap());
         assert!(
@@ -2809,6 +2815,27 @@ mod tests {
                 .any(|s| s == "/r/cache/p/private/gate/image-build:/var/cache/drgnx-build:Z"),
             "{a:?}"
         );
+    }
+
+    /// [D] (placement spec §11 M2): the base input made present here (pulled, or copied without its repository digest)
+    /// is the build's `--from`, by image ID; an ID that is not one is refused.
+    #[test]
+    fn a_base_input_is_the_builds_from() {
+        let mut b = BuildReq {
+            key: key(),
+            containerfile: "/w/Containerfile".into(),
+            context: "/w".into(),
+            cache: "/r/c".into(),
+            iidfile: "/r/jobs/x/image.id".into(),
+            net: false,
+            proxy: None,
+            from: Some(IMG_ID.into()),
+        };
+        let ra = RunnerArgs::runner("drgnx-run", "hub1", "s.slice");
+        let a = strs(build_argv(&b, &ra).unwrap());
+        assert!(a.contains(&format!("--from={IMG_ID}")), "{a:?}");
+        b.from = Some("--privileged".into());
+        assert!(build_argv(&b, &ra).is_err());
     }
 
     /// [D] A pull is by digest only.

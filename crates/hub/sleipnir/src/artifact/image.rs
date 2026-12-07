@@ -421,6 +421,7 @@ pub fn job_argv(
                 iidfile: dir.join(IIDFILE),
                 net: ra.allowed.contains(&podman::Feature::BuildNet),
                 proxy: None,
+                from: None,
             };
             std::fs::create_dir_all(&req.cache)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", req.cache.display())))?;

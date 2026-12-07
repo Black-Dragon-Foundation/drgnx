@@ -38,6 +38,8 @@ pub struct LinuxPlatform {
     features: Vec<(String, podman::Feature)>,
     /// The projects its own `runner.conf` lets use `/dev/kvm`.
     kvm_projects: Vec<String>,
+    /// Its own `runner.conf` keeps image builds off the network (`[features] build-net = "off"`).
+    build_net_off: bool,
     /// The owner's disk cap its own `runner.conf` sets, GB (`[disk] quota_gb`).
     disk_quota_gb: Option<u64>,
     /// The most instances one slot family may have (`[slots] max_slots`).
@@ -81,6 +83,7 @@ impl LinuxPlatform {
                 })
                 .collect(),
             kvm_projects: podman::kvm_projects(&conf),
+            build_net_off: super::build_net_off(&conf),
             disk_quota_gb: super::disk_quota_gb(&conf),
             max_slots: super::max_slots(&conf),
             storage: super::storage(&conf),
@@ -102,6 +105,7 @@ impl LinuxPlatform {
             hub_id: "hubA".into(),
             exe: PathBuf::from("/nonexistent/sleipnir"),
             kvm_projects: vec![],
+            build_net_off: false,
             disk_quota_gb: None,
             max_slots: crate::sync::slot::DEFAULT_MAX_SLOTS,
             storage: super::Storage::default(),
@@ -246,6 +250,7 @@ impl Platform for LinuxPlatform {
             meta.spec.project.as_str(),
             &self.features,
             &self.kvm_projects,
+            self.build_net_off,
         );
         // a `files` download is the runner's own command, with a proxy of its own: no container, no relay
         let files = super::artifacts::files_job(
@@ -345,6 +350,7 @@ impl Platform for LinuxPlatform {
             meta.spec.project.as_str(),
             &self.features,
             &self.kvm_projects,
+            self.build_net_off,
         );
         ra.render_node = self.probe.render_node(Path::new("/dev"));
         // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it
@@ -530,6 +536,7 @@ impl Platform for LinuxPlatform {
             meta.spec.project.as_str(),
             &self.features,
             &self.kvm_projects,
+            self.build_net_off,
         );
         let plan = super::artifacts::prepare(
             &self.root,

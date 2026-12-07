@@ -537,6 +537,12 @@ fn artifact(
             cx.tags,
             cx.allow.clone(),
         )?;
+        // built from the tree: the bases its Containerfile names by digest are inputs of the build, made present on its
+        // machine by a copy or a pull (the key's tag rule reads the Containerfile, so the bases are in the key already)
+        if image.digest.is_none() {
+            let text = cx.facts.tree.text(&entry.containerfile).unwrap_or_default();
+            uses.extend(bases(&text, cx.req.role, cx.req.fresh, &cx.allow));
+        }
         (
             key.clone(),
             ArtifactBuild {
@@ -632,6 +638,18 @@ fn artifact(
     };
     cx.memo.insert(name.to_string(), used.clone());
     Ok(used)
+}
+
+/// The base images CONTAINERFILE names by digest (`FROM [--flag…] REPO@sha256:<64 hex>`), each once, in its order: an
+/// `image` input used as `base` (placement spec §11 M2), its key the digest's hex and its build a pull of that digest
+/// for ROLE, checked against the project's `image` list ALLOW. A `FROM` by tag or by a stage name is no input.
+pub(crate) fn bases(
+    _containerfile: &str,
+    _role: Role,
+    _fresh: bool,
+    _allow: &[String],
+) -> Vec<ArtifactUse> {
+    vec![]
 }
 
 /// The network of the entry E of FOUND's pack: its hosts (each read by the one parser, `gleipnir`'s `parse_allow`, and
@@ -1223,6 +1241,101 @@ full = ["after", "unit", "perf"]
         );
         let e = plan_image(&f, "ci-x:latest", &["unit"]).unwrap_err();
         assert!(e.to_string().contains("@sha256:"), "{e}");
+    }
+
+    /// A pack whose stage `lint` runs in the image artifact `ci`, built from `.drgnx/Containerfile`.
+    const IMAGE_PACK: &str = r#"jobs = 1
+project = "hello"
+
+[toolchains.ci]
+image = { artifact = "ci" }
+
+[[artifact]]
+name = "ci"
+kind = "image"
+dir = ".drgnx"
+path = ".drgnx/Containerfile"
+inputs = [".drgnx/Containerfile"]
+
+[[stage]]
+name = "lint"
+toolchain = "ci"
+run = ["true"]
+"#;
+
+    /// [D] pure (placement spec §11 M2): a `FROM` that names its base by digest makes the base an input of the image's
+    /// build: an `image` artifact used as `base`, keyed by the digest, whose build is a pull of that digest checked against
+    /// the project's list. A `FROM` by tag or by a stage name is no input.
+    #[test]
+    fn a_from_digest_is_a_pull_input() {
+        let f = jobpack::discover(Role::Author, &Text(IMAGE_PACK.into()))
+            .unwrap()
+            .unwrap();
+        let cf = format!(
+            "FROM --platform=linux/amd64 registry.example/fedora@sha256:{D} AS base\nRUN true\nFROM base\n\
+             from registry.example/fedora:45\n"
+        );
+        let tree = MapTree(BTreeMap::from([(
+            ".drgnx/Containerfile".to_string(),
+            cf.into_bytes(),
+        )]));
+        let listing = vec![(".drgnx/Containerfile".to_string(), "b1".to_string())];
+        let facts = TreeFacts {
+            tree_key: "tree-1",
+            listing: &listing,
+            base_listing: None,
+            now: 0,
+            overlay: &[],
+            env_stamp: "s",
+            project: "p",
+            arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
+            tree: &tree,
+        };
+        let ws = words(&["lint"]);
+        let allow = vec![format!("sha256:{E}")];
+        let p = graph(
+            &f,
+            &Request {
+                check: "c1",
+                role: Role::Author,
+                fresh: false,
+                words: &ws,
+                image: None,
+            },
+            &facts,
+            &NoRegistry,
+            &mut TagDigests::default(),
+            allow.clone(),
+        )
+        .unwrap();
+        let image = &p[0].job.artifacts[0];
+        let build = image.build.as_ref().expect("the image's build");
+        let bases: Vec<&ArtifactUse> = build
+            .artifacts
+            .iter()
+            .filter(|u| u.use_ == "base")
+            .collect();
+        assert_eq!(
+            bases.len(),
+            1,
+            "one FROM names a digest: {:?}",
+            build.artifacts
+        );
+        assert_eq!(
+            (bases[0].kind.as_str(), bases[0].key.0.as_str()),
+            ("image", D)
+        );
+        let pull = bases[0]
+            .build
+            .as_ref()
+            .and_then(|s| s.derived.build.as_ref())
+            .and_then(|b| b.image.as_ref())
+            .expect("a pull");
+        let digest = format!("sha256:{D}");
+        assert_eq!(
+            (pull.repo.as_str(), pull.digest.as_deref(), &pull.allow),
+            ("registry.example/fedora", Some(digest.as_str()), &allow)
+        );
     }
 
     /// [D] pure (runners rebuild, item 1; the latent bug of the old whole-stage reuse: a stage's `env` was in no
