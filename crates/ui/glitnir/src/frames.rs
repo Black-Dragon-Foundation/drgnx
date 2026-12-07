@@ -1,0 +1,113 @@
+//! The window's base layer: the cards (the panes' surfaces) on the gap. Radius, gap, hairline and shadow are the
+//! approved look's (`docs/specs/.../the-look`, `.card`): a card has the `r-card` radius, sits 6 logical px from the next
+//! one and from the window's edge, has a hairline edge and a soft shadow, and the focused card's hairline is the focus
+//! colour. Every length is logical and becomes pixels through `Lp::to_px`; every colour is a theme token.
+//!
+//! The panes' content is drawn over the cards by the views; the focus ring inside a card is theirs too.
+
+use crate::geom::Rect;
+use crate::prim::Prim;
+use kvardi::{Lp, Px, Scale};
+use mot::{Rgba, Theme, Token};
+
+/// The gap between cards, and between a card and the window's edge.
+pub const GAP: Lp = Lp(6.0);
+
+/// The width of a card's hairline.
+pub const HAIRLINE: Lp = Lp(1.0);
+
+/// The soft shadow under a card: blur, and how far down it falls (the look's `0 1px 3px`).
+const SHADOW_BLUR: Lp = Lp(3.0);
+const SHADOW_DROP: Lp = Lp(1.0);
+/// Its strength, 45 % of 255.
+const SHADOW_ALPHA: u8 = 115;
+
+/// The gap in device pixels at SCALE.
+pub fn gap_px(scale: &Scale) -> i32 {
+    GAP.to_px(scale).0
+}
+
+/// BODY cut into a row of cards: each width in WIDTHS is fixed (`Some`, logical) or takes the rest (`None`; more than
+/// one `None` share it equally). A gap lies between the cards and at both ends of the row.
+pub fn tile_row(body: Rect, widths: &[Option<Lp>], scale: &Scale) -> Vec<Rect> {
+    let gap = gap_px(scale);
+    let n = widths.len() as i32;
+    let fixed: Vec<Option<i32>> = widths.iter().map(|w| w.map(|l| l.to_px(scale).0)).collect();
+    let fixed_sum: i32 = fixed.iter().flatten().sum();
+    let flex = fixed.iter().filter(|w| w.is_none()).count() as i32;
+    let free = (body.w - gap * (n + 1) - fixed_sum).max(0);
+    let mut x = body.x + gap;
+    let mut left = free;
+    let mut seen = 0;
+    let mut out = Vec::with_capacity(widths.len());
+    for w in &fixed {
+        let w = match w {
+            Some(w) => *w,
+            None => {
+                seen += 1;
+                // the last flexible card takes what the division left
+                let share = if seen == flex { left } else { free / flex };
+                left -= share;
+                share
+            }
+        };
+        out.push(Rect::new(Px(x), Px(body.y), Px(w), Px(body.h)));
+        x += w + gap;
+    }
+    out
+}
+
+/// COLOUR as `0xAARRGGBB`, premultiplied, with alpha A.
+fn premultiplied(colour: Rgba, a: u8) -> u32 {
+    let c = |v: u8| (u32::from(v) * u32::from(a) + 127) / 255;
+    (u32::from(a) << 24) | (c(colour.r) << 16) | (c(colour.g) << 8) | c(colour.b)
+}
+
+/// A primitive's id: the card's, and which part of the card it is.
+fn part(card: u64, part: u8) -> u64 {
+    (card << 8) | u64::from(part)
+}
+
+/// The base layer's primitives for CARDS (an id and a rectangle each, in device pixels): per card its shadow, its
+/// surface and its hairline, in that order. The ids are stable: the same card makes the same ids at any size.
+pub fn build(
+    cards: &[(u64, Rect)],
+    focused: Option<u64>,
+    theme: &Theme,
+    scale: &Scale,
+) -> Vec<Prim> {
+    let radius = theme.metric(Token::RCard).to_px_f32(scale);
+    let hairline = u32::try_from(HAIRLINE.to_px(scale).0.max(1)).unwrap_or(1);
+    let shadow = premultiplied(theme.colour(Token::Gap), SHADOW_ALPHA);
+    let mut out = Vec::with_capacity(cards.len() * 3);
+    for &(id, rect) in cards {
+        out.push(Prim::Shadow {
+            id: part(id, 0),
+            rect,
+            radius,
+            blur: SHADOW_BLUR.to_px_f32(scale),
+            offset: (0.0, SHADOW_DROP.to_px_f32(scale)),
+            spread: 0.0,
+            argb: shadow,
+        });
+        out.push(Prim::Quad {
+            id: part(id, 1),
+            rect,
+            radius,
+            fill: theme.colour(Token::Panel).to_argb(),
+        });
+        let edge = if focused == Some(id) {
+            Token::Focus
+        } else {
+            Token::BorderSubtle
+        };
+        out.push(Prim::Ring {
+            id: part(id, 2),
+            rect,
+            radius,
+            width: hairline,
+            argb: theme.colour(edge).to_argb(),
+        });
+    }
+    out
+}

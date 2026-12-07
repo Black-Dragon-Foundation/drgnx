@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod caps;
+pub mod csd;
 pub mod dnd_map;
 pub mod event;
 pub mod ime;
@@ -28,6 +29,7 @@ pub mod vars;
 pub mod wait;
 #[cfg(feature = "wayland")]
 pub mod wayland;
+pub mod wheel;
 
 use api::{ShellBackend, ShellResult};
 use std::ffi::CStr;

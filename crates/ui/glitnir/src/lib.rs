@@ -18,6 +18,7 @@ pub mod damage;
 pub mod decor;
 pub mod ease;
 pub mod edge;
+pub mod frames;
 pub mod geom;
 pub mod history;
 pub mod icon;

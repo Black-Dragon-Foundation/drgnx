@@ -15,6 +15,8 @@ saman.workspace = true
 annall.workspace = true
 # The unit types: a length reaches this crate as `kvardi::Px` (the scale-zoom standard)
 kvardi = { path = "../../std/kvardi", version = "0.1.0" }
+# The window frames' colours and radius are theme tokens (`frames`)
+mot = { path = "../../std/mot", version = "0.1.0" }
 # The image decoders (feature `images`, README "Image decoders"): exact pins, no default features (gif: only
 # `std`, without which the crate is empty).
 png = { version = "=0.18.1", default-features = false, optional = true }
@@ -31,7 +33,6 @@ annall.workspace = true
 
 [dev-dependencies]
 eitri.workspace = true
-mot ={ path = "../../std/mot", version = "0.1.0" }
 
 [features]
 default = ["images"]
