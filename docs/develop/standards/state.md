@@ -23,6 +23,9 @@ restart = "queued jobs are kept, running ones end as `lost`"
 
 - A new table has a `[[store]]` row first; a statement that writes it sits in its writer's file. The same table name in
   two databases is two stores, each with its `db`.
+- A store that takes over the tables of an older one lists them in `retired = [...]`: only a step of its `migrations`
+  modules may write them (the step that moves their rows and drops them), and no other store of the same `db` may own
+  one.
 - A raw graph write (`entity::create`, `link::add`, `EntityNew`) is made only from the paths in `[raw_graph]`, and a
   lifecycle kind (`kinds`) only from its store's writer.
 - A transition is a plain `fn transition(…)` taking the transaction. It does not wait, send blocking or `.await`; a

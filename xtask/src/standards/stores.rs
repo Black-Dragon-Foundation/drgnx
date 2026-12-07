@@ -34,6 +34,10 @@ pub struct Store {
     /// Paths of the modules that create its schema (the one schema, and while migrations exist, those).
     #[serde(default)]
     pub migrations: Vec<String>,
+    /// Tables the store took over and a step of its migrations drops: no store owns them, and only those modules may
+    /// change their schema (the drop).
+    #[serde(default)]
+    pub retired: Vec<String>,
     /// Who allocates the store's version (data-flow design §8.5).
     pub version: String,
     /// What a restart restores or ends, read from the store.
@@ -255,6 +259,14 @@ pub fn check(
                 out.push(table_finding(format!(
                     "the table `{t}` of store `{}` is named by another store too: each names its `db`, so two databases' tables of one name are told apart",
                     s.name
+                )));
+            }
+        }
+        for t in &s.retired {
+            if let Some(o) = stores.iter().find(|o| o.db == s.db && o.tables.contains(t)) {
+                out.push(table_finding(format!(
+                    "the table `{t}` is retired by store `{}` and owned by store `{}`: a retired table has no owner",
+                    s.name, o.name
                 )));
             }
         }

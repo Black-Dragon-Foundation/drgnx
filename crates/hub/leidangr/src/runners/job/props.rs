@@ -9,7 +9,8 @@
 //!    without passing has ended its consumer;
 //! 4. a stopped job is never ready, held or offered again;
 //! 5. a restart reads back what was written, and a second restart changes nothing;
-//! 6. a job is never placed where one of its artifacts is not;
+//! 6. (retired: artifacts move between machines, so the job store keeps no presence; the artifact store's own property
+//!    test holds the copies' rules, `runners::artifact`);
 //! 7. an end never changes;
 //! 9. a server (the user's, [`Kind::Server`]) only runs here, stops or has ended: a stop takes it from any of its
 //!    phases, and a restart ends it unless its process lives;
@@ -214,11 +215,7 @@ impl Run {
                 }
                 let j = match *i {
                     1 => job(id, &["xj0"]),
-                    2 => {
-                        let (b, row) = build(id, "k0");
-                        self.store.put_artifact(&row).unwrap();
-                        b
-                    }
+                    2 => build(id, "k0"),
                     3 => consumer(id, &["k0"]),
                     _ => job(id, &[]),
                 };
@@ -236,18 +233,7 @@ impl Run {
                 let Some(j) = self.store.get(id) else {
                     return;
                 };
-                let off = self
-                    .store
-                    .hosts_of(&j)
-                    .is_some_and(|hosts| !hosts.contains(site.name()));
-                let before = snapshot(&self.store);
-                let r = self
-                    .store
-                    .apply(id, placed(site, j.attempt + 1, self.now), &ctx(self.now));
-                if off {
-                    assert!(r.is_err(), "invariant 6: {id} placed off its artifacts");
-                    assert_eq!(snapshot(&self.store), before);
-                }
+                self.apply(id, placed(site, j.attempt + 1, self.now));
             }
             Op::Accept(i) => self.apply(IDS[*i], Event::Accepted),
             Op::Verdict(i, pass) => {

@@ -304,6 +304,21 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         (Phase::Held(Held::StatePath { .. }), Event::HolderGone) => {
             Ok((ready(job, Why::New(None), ctx), vec![]))
         }
+        // placement chose a machine and its inputs are made present there first (artifact placement spec §5.3)
+        (
+            Phase::Ready { .. } | Phase::Held(Held::Inputs { .. }),
+            Event::HoldInputs { machine, waits },
+        ) => Ok((
+            Phase::Held(Held::Inputs {
+                machine: machine.clone(),
+                waits: waits.clone(),
+            }),
+            vec![],
+        )),
+        (Phase::Held(Held::Inputs { .. }), Event::InputsReady) => {
+            Ok((ready(job, Why::New(None), ctx), vec![]))
+        }
+        (Phase::Ready { .. }, Event::InputsReady) => same(),
 
         (
             Phase::Ready {

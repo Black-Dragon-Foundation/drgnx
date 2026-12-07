@@ -6,7 +6,6 @@ pub mod check;
 pub mod due;
 pub mod passes;
 pub mod phase;
-pub mod presence;
 pub mod publish;
 pub mod reason;
 pub mod render;
@@ -19,10 +18,9 @@ pub use phase::{
     Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Refusal, Requeue, Room, Site, Stop,
     Why, tail_of,
 };
-pub use presence::Holding;
 pub use publish::{Cmd, Outcome, STORE};
 pub use reason::end_reason;
-pub use store::{Artifact, ArtifactRow, JobReader, Store, Write, serving};
+pub use store::{JobReader, Store, Write};
 pub use transition::{Ctx, Effect, Event, OomRun, STOP_WAIT_S, WAIT_LIMIT_S, passed, transition};
 
 #[cfg(test)]
