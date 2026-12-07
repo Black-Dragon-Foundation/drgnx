@@ -1070,9 +1070,9 @@ mod telemetry_rows {
             let (slots, slot_batches) = keeping();
             let (machine, machine_batches) = keeping();
             let watches = [
-                q.telemetry_watch("r1", Level::Job, vec![], 50, jobs),
-                q.telemetry_watch("r1", Level::Slot, vec![], 50, slots),
-                q.telemetry_watch("r1", Level::Runner, vec![], 50, machine),
+                q.telemetry_watch_on_owner("r1", Level::Job, vec![], 50, jobs),
+                q.telemetry_watch_on_owner("r1", Level::Slot, vec![], 50, slots),
+                q.telemetry_watch_on_owner("r1", Level::Runner, vec![], 50, machine),
             ]
             .map(|w| w.expect("watch"));
             q.submit(job("xtop", "sleep 20", p.freeze(false), &img), now());
@@ -1108,7 +1108,7 @@ mod telemetry_rows {
                 .unwrap()
                 .as_millis() as u64;
             let mut rx = q
-                .telemetry_range(
+                .telemetry_range_on_owner(
                     "r1",
                     sleipnir::proto::telemetry::Range {
                         level: Level::Job,

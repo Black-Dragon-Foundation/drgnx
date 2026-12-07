@@ -360,7 +360,7 @@ async fn result(
 }
 
 fn hold(q: &Queue, pairs: &[(&str, &str)]) {
-    q.take_keys(
+    q.take_keys_on_owner(
         pairs
             .iter()
             .map(|(n, v)| (n.to_string(), SecretString::from(v.to_string()))),

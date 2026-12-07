@@ -973,10 +973,10 @@ fn an_image_not_on_the_list_waits_not_allowed_with_a_card() {
             why.contains(&plat) && why.contains(&format!("drgnx jobs allow drgnx image {plat}")),
             "{why}"
         );
-        q.set_allow(&ProjectId::from("other"), "image", &idx, true)
+        q.set_allow_on_owner(&ProjectId::from("other"), "image", &idx, true)
             .unwrap();
         assert_eq!(placed(&q, 101), None, "another project's list");
-        q.set_allow(&ProjectId::from("drgnx"), "image", &idx, true)
+        q.set_allow_on_owner(&ProjectId::from("drgnx"), "image", &idx, true)
             .unwrap();
         assert_eq!(
             placed(&q, 102).as_deref(),
@@ -1009,13 +1009,13 @@ fn a_host_stage_without_the_allow_waits_not_allowed() {
             why.contains(&format!("drgnx jobs allow drgnx host {value}")),
             "{why}"
         );
-        q.set_allow(&ProjectId::from("drgnx"), "host", "bench", true)
+        q.set_allow_on_owner(&ProjectId::from("drgnx"), "host", "bench", true)
             .unwrap();
         assert_eq!(placed(&q, 100), None, "a bare stage name allows nothing");
-        q.set_allow(&ProjectId::from("other"), "host", &value, true)
+        q.set_allow_on_owner(&ProjectId::from("other"), "host", &value, true)
             .unwrap();
         assert_eq!(placed(&q, 101), None, "another project's list");
-        q.set_allow(&ProjectId::from("drgnx"), "host", &value, true)
+        q.set_allow_on_owner(&ProjectId::from("drgnx"), "host", &value, true)
             .unwrap();
         q.set_runner("r1", RunnerTrust::MyCloud, Accept::All);
         assert_eq!(placed(&q, 102), None, "not a `mine` runner");
@@ -1609,24 +1609,24 @@ fn a_second_gate_check_at_the_same_tree_reuses_the_first_gates_passes() {
         )
         .await;
         assert_eq!(
-            q.reusable(&gate, "t1", &unit_files(), false, false),
+            q.reusable_on_owner(&gate, "t1", &unit_files(), false, false),
             None,
             "listed, not run"
         );
         passed(&q, &r, &["u1::t", "u2::t"]);
-        let hit = q.reusable(&gate, "t1", &unit_files(), false, false);
+        let hit = q.reusable_on_owner(&gate, "t1", &unit_files(), false, false);
         assert_eq!(
             hit.as_ref().map(|(job, _)| job.as_str()),
             Some(r.job.as_str()),
             "the gate's own job answers"
         );
         assert_eq!(
-            q.reusable(&gate, "t1", &unit_files(), true, false),
+            q.reusable_on_owner(&gate, "t1", &unit_files(), true, false),
             None,
             "a fresh check runs"
         );
         assert_eq!(
-            q.reusable(&gate, "t1", &unit_files(), false, true),
+            q.reusable_on_owner(&gate, "t1", &unit_files(), false, true),
             None,
             "a timing job runs"
         );
@@ -1653,24 +1653,24 @@ fn an_authors_pass_is_not_reused_by_a_gate_check() {
         passed(&q, &a, &["u1::t", "u2::t"]);
         let job = |hit: Option<(String, u64)>| hit.map(|(j, _)| j);
         assert_eq!(
-            job(q.reusable(&author, "t1", &unit_files(), false, false)),
+            job(q.reusable_on_owner(&author, "t1", &unit_files(), false, false)),
             Some(a.job.clone()),
             "the author's check is answered"
         );
         assert_eq!(
-            job(q.reusable(&gate, "t1", &unit_files(), false, false)),
+            job(q.reusable_on_owner(&gate, "t1", &unit_files(), false, false)),
             None,
             "the author's pass is no gate's"
         );
         let (g, _) = listed_plan_as(&q, &mut heard, "x2", forseti::Role::Gate, text, None, 2).await;
         passed(&q, &g, &["u1::t", "u2::t"]);
         assert_eq!(
-            job(q.reusable(&gate, "t1", &unit_files(), false, false)),
+            job(q.reusable_on_owner(&gate, "t1", &unit_files(), false, false)),
             Some(g.job.clone()),
             "the gate's check is answered by the gate's job"
         );
         assert_eq!(
-            job(q.reusable(&author, "t1", &unit_files(), false, false)),
+            job(q.reusable_on_owner(&author, "t1", &unit_files(), false, false)),
             Some(a.job.clone()),
             "and the author's still by its own"
         );
@@ -2426,7 +2426,7 @@ fn artifacts_lists_key_kind_size_holder() {
         present(&a, "image", "box", 3 << 20),
         present(&b, "command", "laptop", 5),
     ]);
-    let all = q.artifact_lines(None);
+    let all = q.artifact_lines_on_owner(None);
     assert_eq!(all.len(), 2);
     let img = all.iter().find(|l| l.key == a).unwrap();
     assert_eq!(
@@ -2439,7 +2439,7 @@ fn artifacts_lists_key_kind_size_holder() {
         ),
         ("image", 3 << 20, "box", 2, false)
     );
-    let only = q.artifact_lines(Some("command"));
+    let only = q.artifact_lines_on_owner(Some("command"));
     assert_eq!(only.len(), 1);
     assert_eq!(only[0].key, b);
 }
@@ -2449,19 +2449,19 @@ fn artifacts_lists_key_kind_size_holder() {
 fn pin_add_keeps_an_item_through_the_guard() {
     let a = "a".repeat(64);
     let (_d, q) = with_artifacts(vec![present(&a, "image", "box", 9)]);
-    assert!(q.pins().is_empty());
+    assert!(q.pins_on_owner().is_empty());
     // a key prefix of 6 digits pins it; a short or non-hex id matches nothing
-    assert!(!q.pin_artifact("aaa", true).unwrap());
-    assert!(!q.pin_artifact("zzzzzz", true).unwrap());
-    assert!(q.pin_artifact("aaaaaa", true).unwrap());
-    assert_eq!(q.pins(), vec![a.clone()]);
+    assert!(!q.pin_artifact_on_owner("aaa", true).unwrap());
+    assert!(!q.pin_artifact_on_owner("zzzzzz", true).unwrap());
+    assert!(q.pin_artifact_on_owner("aaaaaa", true).unwrap());
+    assert_eq!(q.pins_on_owner(), vec![a.clone()]);
     assert!(
-        q.artifact_lines(None)[0].pinned,
+        q.artifact_lines_on_owner(None)[0].pinned,
         "the row the guard reads is pinned"
     );
-    assert!(q.pin_artifact("aaaaaa", false).unwrap());
-    assert!(q.pins().is_empty());
-    assert!(!q.artifact_lines(None)[0].pinned);
+    assert!(q.pin_artifact_on_owner("aaaaaa", false).unwrap());
+    assert!(q.pins_on_owner().is_empty());
+    assert!(!q.artifact_lines_on_owner(None)[0].pinned);
 }
 
 /// [D] pure: a retired worktree's pins go, the user's stay
@@ -2474,9 +2474,9 @@ fn retire_lets_go_of_the_pins_a_worktree_held() {
         artifacts::pin(&mut st.store, &a, "/w/one", true);
         artifacts::pin(&mut st.store, &a, "user", true);
     }
-    assert_eq!(q.retire(&["/w/two".into()]), 0);
-    assert_eq!(q.retire(&["/w/one".into()]), 1);
-    assert_eq!(q.pins(), vec![a], "the user's pin stays");
+    assert_eq!(q.retire_on_owner(&["/w/two".into()]), 0);
+    assert_eq!(q.retire_on_owner(&["/w/one".into()]), 1);
+    assert_eq!(q.pins_on_owner(), vec![a], "the user's pin stays");
 }
 
 /// A job `x1` on runner `r1`, started, whose spec mounts the caches `cargo-home` (shared) and `dnf` (private).
@@ -2701,7 +2701,7 @@ fn the_machine_block_shows_the_guard_view_of_a_local_job() {
         assert_eq!(line, "guard x1: silent 3 min, cpu 25%, 60 min left");
         q.set_guard_line("x1", Some(line.clone()));
         let notes = |q: &Queue| {
-            q.machine_block(100)
+            q.machine_block_on_owner(100)
                 .into_iter()
                 .find(|l| l.name == LOCAL)
                 .unwrap()
@@ -2721,7 +2721,7 @@ fn the_machine_block_names_this_machine_once() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         local_runner(&q, &[]);
-        let block = q.machine_block(100);
+        let block = q.machine_block_on_owner(100);
         let names: Vec<&str> = block.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(
             names.iter().filter(|n| **n == LOCAL).count(),
@@ -2767,7 +2767,7 @@ fn the_machine_block_shows_the_pool_and_the_ladder() {
         },
         100,
     );
-    let block = q.machine_block(100 + 3600);
+    let block = q.machine_block_on_owner(100 + 3600);
     let local = block.iter().find(|l| l.name == LOCAL).unwrap();
     assert!(
         local
@@ -2867,7 +2867,7 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
         assert!(order.is_some(), "the machine is below its floor");
     }
     q.graph_tick(now);
-    let g = q.graph_at(None);
+    let g = q.graph_at_on_owner(None);
     let edge = |from: &str, rel: super::super::graph::Rel, to: &str| {
         g.edges
             .iter()

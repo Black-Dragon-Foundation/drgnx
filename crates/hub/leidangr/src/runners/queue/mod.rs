@@ -39,15 +39,18 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+mod asks;
 mod core;
 mod frames;
 mod jobs;
 mod owner;
 mod place;
+mod routes;
 mod views;
 mod watch;
 
 use self::core::{Core, Msg};
+use self::routes::{QRoute, Routes};
 pub use owner::Out;
 pub use watch::{LockReport, RECENT_FRAMES};
 
@@ -1064,6 +1067,8 @@ pub struct Queue {
     held: std::sync::atomic::AtomicUsize,
     /// Which `Core` the slots belong to: a release from an older one is ignored ([`Slot`]).
     generation: std::sync::atomic::AtomicU64,
+    /// Where a runner's log frames go, written by the owner and read by every link's read loop (`routes.rs`).
+    routes: Arc<Routes>,
 }
 
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
@@ -1088,75 +1093,6 @@ fn log_file(root: &std::path::Path, r: &JobRef, late: bool) -> PathBuf {
         dir.join(format!("log.{}", r.attempt))
     } else {
         dir.join("log")
-    }
-}
-
-/// The queue's [`Route`]: a frame counts only for an attempt placed on that runner with that nonce.
-struct QRoute(Weak<Queue>);
-
-impl Route for QRoute {
-    fn log_path(&self, runner: &str, r: &JobRef) -> Option<PathBuf> {
-        let q = self.0.upgrade()?;
-        let late = q.lock().attempts.frame_ok(runner, r)?;
-        let path = log_file(&q.exec_root, r, late);
-        if let Some(dir) = path.parent()
-            && let Err(e) = std::fs::create_dir_all(dir)
-        {
-            tracing::warn!("runners: {}: {e}", dir.display());
-            return None;
-        }
-        Some(path)
-    }
-
-    /// A keyed job's log goes through its attempt's redactor: every key sent to it masked before the hub's copy holds
-    /// it. One with no redactor (a hub restarted before its keys came back) keeps none of it.
-    fn write_log(
-        &self,
-        runner: &str,
-        r: &JobRef,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Option<std::io::Result<u64>> {
-        let q = self.0.upgrade()?;
-        let keyed = q
-            .lock()
-            .store
-            .get(&r.job)
-            .is_some_and(|j| !j.place.keys.is_empty());
-        if !keyed {
-            let path = self.log_path(runner, r)?;
-            return Some(super::link::append_at(&path, offset, bytes));
-        }
-        // the path first: the queue's lock is never taken under the redactors' (the queue takes them in that order)
-        let path = self.log_path(runner, r)?;
-        let key = (r.job.clone(), r.attempt);
-        let mut red = saman::lock(&q.redact);
-        let Some(rd) = red.get_mut(&key) else {
-            tracing::info!(
-                "runners: {runner}: the log of keyed job {} attempt {} is not kept: its keys aren't back yet",
-                r.job,
-                r.attempt
-            );
-            return None;
-        };
-        if offset > rd.consumed {
-            return Some(Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "a log chunk at {offset}, past the copy's end at {}",
-                    rd.consumed
-                ),
-            )));
-        }
-        let skip = (rd.consumed - offset) as usize;
-        if skip < bytes.len() {
-            let out = rd.r.redact(&bytes[skip..]);
-            rd.consumed += (bytes.len() - skip) as u64;
-            if let Err(e) = append_end(&path, &out) {
-                return Some(Err(e));
-            }
-        }
-        Some(Ok(rd.consumed))
     }
 }
 
@@ -1405,6 +1341,7 @@ impl Queue {
                 annall::done(tx.send(Db::Op(op)), "db send");
             });
         }
+        let routes = st.routes.clone();
         let q = Queue {
             st: Mutex::new(st),
             local: cfg.local,
@@ -1425,6 +1362,7 @@ impl Queue {
             tick_pending: Default::default(),
             held: Default::default(),
             generation: std::sync::atomic::AtomicU64::new(1),
+            routes,
         };
         let q = Arc::new(q);
         let weak = Arc::downgrade(&q);
@@ -1491,7 +1429,8 @@ impl Queue {
     /// `runners/keys`: PAIRS held from now on. Started attempts still waiting for one get it now; a keyed attempt
     /// whose log waited for its keys (a hub restart) is attached again from where the hub's copy ends. The names now
     /// held.
-    pub fn take_keys(
+    #[doc(hidden)]
+    pub fn take_keys_on_owner(
         &self,
         pairs: impl IntoIterator<Item = (String, secrecy::SecretString)>,
         now: u64,
@@ -1852,7 +1791,8 @@ impl Queue {
 
     /// VALUE added to (ON) or removed from PROJECT's CLASS allow-list, kept in the job store (`runner_allow`); the list
     /// after.
-    pub fn set_allow(
+    #[doc(hidden)]
+    pub fn set_allow_on_owner(
         &self,
         project: &ProjectId,
         class: &str,
@@ -1866,7 +1806,7 @@ impl Queue {
     }
 
     /// PROJECT's CLASS allow-list.
-    pub fn allow_list(&self, project: &ProjectId, class: &str) -> Vec<String> {
+    pub(super) fn allow_list_on_owner(&self, project: &ProjectId, class: &str) -> Vec<String> {
         self.lock().allow.list(project, class)
     }
 
@@ -2203,7 +2143,7 @@ impl Queue {
 
     /// The units of stage ID at TREE_KEY (its files FILES) that `jobs green` finds no pass for within MAX_AGE of NOW
     /// ([`jb::Store::green`]); none: the stage's units were never listed at this tree.
-    pub fn green_missing(
+    pub(super) fn green_missing_on_owner(
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
@@ -2215,7 +2155,7 @@ impl Queue {
     }
 
     /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse`]).
-    pub fn reuse(
+    pub(super) fn reuse(
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
@@ -2227,7 +2167,7 @@ impl Queue {
     /// The pass that answers a check's job in place of a run: [`Queue::reuse`], unless the check asks for a fresh run
     /// (FRESH) or the job is a timing job (TIMING), which a pass never answers. Whose pass it is lies in the stage's
     /// identity (its role): a gate's stage is answered by a gate's passes and an author's by an author's.
-    pub fn reusable(
+    pub(super) fn reusable_on_owner(
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
@@ -2245,19 +2185,26 @@ impl Queue {
     /// a `host` stage's is this machine's, any other's is its first runner's (the runners are the fleet; none: this
     /// machine, which is then the only one to run it). The plan makes it the stage's identity and the job's placement
     /// constraint, so a pass is of the machine kind that ran it and the hub's own arch decides nothing for a runner's job.
-    pub fn target_arch(&self, declared: Option<&str>, host: bool) -> String {
-        if let Some(a) = declared.filter(|a| !a.is_empty()) {
-            return a.to_string();
-        }
-        if host {
-            return LOCAL_ARCH.to_string();
-        }
+    /// The architecture the fleet's first runner has: the one placement takes for a stage that names none.
+    pub(super) fn fleet_arch_on_owner(&self) -> String {
         self.lock()
             .runners
             .values()
             .map(|r| r.r.arch.clone())
             .find(|a| !a.is_empty())
             .unwrap_or_else(|| LOCAL_ARCH.to_string())
+    }
+
+    /// [`Self::target_arch_on_owner`] with the fleet's architecture FLEET read before (a plan reads it once, then asks
+    /// for every stage with no wait).
+    pub fn target_arch_with(declared: Option<&str>, host: bool, fleet: &str) -> String {
+        if let Some(a) = declared.filter(|a| !a.is_empty()) {
+            return a.to_string();
+        }
+        if host {
+            return LOCAL_ARCH.to_string();
+        }
+        fleet.to_string()
     }
 
     /// The machines that are the user's own: this one, and the runners of trust `mine`.
@@ -2271,7 +2218,7 @@ impl Queue {
 
     /// `jobs records prune`: the passes go with their jobs, so this drops the jobs ended for [`PASSES_KEPT_S`] (14
     /// days); how many went.
-    pub fn prune_records(&self, now: u64) -> usize {
+    pub(super) fn prune_records_on_owner(&self, now: u64) -> usize {
         self.lock()
             .store
             .prune(now.saturating_sub(PASSES_KEPT_S))

@@ -5,9 +5,10 @@
 
 use super::*;
 
-/// What `jobs/status` asks of the queue: the waiters and the machine block. B4 turns these into asks.
-fn status_of(q: &Queue, now: u64) -> usize {
-    q.waiter_lines().len() + q.machine_block(now).len()
+/// What `jobs/status` asks of the queue: the waiters and the machine block, each an ask to the owner.
+async fn status_of(q: &Queue, now: u64) -> usize {
+    q.waiter_lines().await.unwrap_or_default().len()
+        + q.machine_block(now).await.unwrap_or_default().len()
 }
 
 // a long tick holds the queue's state; `ping` and every method that does not use the queue still answer, and no
@@ -17,16 +18,14 @@ fn ping_answers_during_a_long_tick() {
     saman::stall::enable();
     let rt = saman::Executor::new(2).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = rt.block_on(async { test_queue(dir.path(), None, false) });
+    let (q, _out) = owned(&rt, dir.path(), false);
     let gate = q.tick_gate();
+    let base = gate.ticks();
     gate.hold();
-    // the long tick: it has the queue's state, and waits at its start
-    let ticking = q.clone();
-    let _tick = rt.spawn("test:tick", async move {
-        ticking.tick(100);
-    });
+    // the long tick, a `Tick` message: the owner has the queue's state, and waits at its start
+    q.tick_soon();
     skuld::wait_until("the tick holds the queue", 30, || {
-        (gate.ticks() == 1).then_some(())
+        (gate.ticks() == base + 1).then_some(())
     });
     // more `jobs/status` calls than the runtime has workers
     let (status_tx, status_rx) = std::sync::mpsc::channel();
@@ -34,7 +33,7 @@ fn ping_answers_during_a_long_tick() {
         .map(|_| {
             let (q, tx) = (q.clone(), status_tx.clone());
             rt.spawn("test:status", async move {
-                status_of(&q, 100);
+                status_of(&q, 100).await;
                 annall::done(tx.send(()), "status answered");
             })
         })

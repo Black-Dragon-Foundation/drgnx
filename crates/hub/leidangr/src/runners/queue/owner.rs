@@ -282,6 +282,12 @@ impl Queue {
             .await
     }
 
+    /// F run on the owner thread, with no answer and no permit: a registration made where nothing can wait (at the hub's
+    /// start, in a `Drop`).
+    pub fn tell_owner(&self, f: impl FnOnce(&Queue) + Send + 'static) {
+        self.mail.tell(Msg::Ask(Box::new(f)));
+    }
+
     /// The job layer carried out the ends of CHECKS: the store acknowledges them.
     pub fn told(&self, checks: Vec<String>) {
         self.mail.tell(Msg::Told(checks));

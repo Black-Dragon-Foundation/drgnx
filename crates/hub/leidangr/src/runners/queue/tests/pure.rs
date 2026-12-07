@@ -1022,7 +1022,7 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.submit(here_job("x1", Priority::P3, 64), 100);
     assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-    q.open_check(
+    q.open_check_on_owner(
         super::super::checks::CheckRec {
             check: "c1".into(),
             project: "p".into(),
@@ -1046,7 +1046,7 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
     q.ended("x1", Exited::new(Verdict::Timeout, 3.0), 104);
     q.release("x1");
     q.take_check_ends();
-    let s = q.check_state("c1").expect("the check");
+    let s = q.check_state_on_owner("c1").expect("the check");
     let stage = &s.stages[0];
     assert!(stage.log.is_some(), "{stage:?}");
     assert!(stage.state.contains("timeout"), "{stage:?}");
@@ -1131,10 +1131,10 @@ fn a_host_off_the_list_waits_with_one_line_per_host() {
                 "{why}"
             );
         }
-        q.set_allow(&ProjectId::from("other"), "net", "crates.io:443", true)
+        q.set_allow_on_owner(&ProjectId::from("other"), "net", "crates.io:443", true)
             .unwrap();
         assert_eq!(placed(&q, 101), None, "another project's list");
-        q.set_allow(&ProjectId::from("drgnx"), "net", "crates.io:443", true)
+        q.set_allow_on_owner(&ProjectId::from("drgnx"), "net", "crates.io:443", true)
             .unwrap();
         assert_eq!(placed(&q, 102), None, "one host is still off the list");
         let why = q.row("x1").unwrap().waiting.unwrap();
@@ -1142,7 +1142,7 @@ fn a_host_off_the_list_waits_with_one_line_per_host() {
             !why.contains("net crates.io:443") && why.contains("net *.crates.io:443"),
             "{why}"
         );
-        q.set_allow(&ProjectId::from("drgnx"), "net", "*.crates.io:443", true)
+        q.set_allow_on_owner(&ProjectId::from("drgnx"), "net", "*.crates.io:443", true)
             .unwrap();
         assert_eq!(placed(&q, 103).as_deref(), Some("r1"));
     })
@@ -1180,7 +1180,8 @@ fn an_authors_changed_networked_entry_waits_for_name_at_hash() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         let p = ProjectId::from("drgnx");
-        q.set_allow(&p, "net", "crates.io:443", true).unwrap();
+        q.set_allow_on_owner(&p, "net", "crates.io:443", true)
+            .unwrap();
         q.submit(networked(&["crates.io:443"], 'b', Some('a')), 100);
         assert_eq!(placed(&q, 100), None);
         let value = format!("lint@{}", "b".repeat(64));
@@ -1189,9 +1190,12 @@ fn an_authors_changed_networked_entry_waits_for_name_at_hash() {
             why.contains(&format!("drgnx jobs allow drgnx net {value}")),
             "{why}"
         );
-        assert!(q.set_allow(&p, "net", "lint", true).is_err(), "a bare name");
+        assert!(
+            q.set_allow_on_owner(&p, "net", "lint", true).is_err(),
+            "a bare name"
+        );
         assert_eq!(placed(&q, 101), None);
-        q.set_allow(&p, "net", &value, true).unwrap();
+        q.set_allow_on_owner(&p, "net", &value, true).unwrap();
         assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
     })
 }
@@ -1204,7 +1208,7 @@ fn an_unchanged_entry_with_a_new_lock_does_not_wait() {
         let (q, _rx) = test_queue(dir.path(), None, true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
-        q.set_allow(&ProjectId::from("drgnx"), "net", "crates.io:443", true)
+        q.set_allow_on_owner(&ProjectId::from("drgnx"), "net", "crates.io:443", true)
             .unwrap();
         q.submit(networked(&["crates.io:443"], 'a', Some('a')), 100);
         assert_eq!(placed(&q, 100).as_deref(), Some("r1"));

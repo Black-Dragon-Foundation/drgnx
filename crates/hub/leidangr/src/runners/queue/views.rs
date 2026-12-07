@@ -79,13 +79,17 @@ impl Queue {
     }
 
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
-    pub fn find_live(&self, identity: &str, role: forseti::Role) -> Option<super::checks::LiveJob> {
+    pub(super) fn find_live_on_owner(
+        &self,
+        identity: &str,
+        role: forseti::Role,
+    ) -> Option<super::checks::LiveJob> {
         super::checks::join(&self.lock().in_flight(), identity, role)
     }
 
     /// A check under way. REUSED are the stages a reused pass answered; the rest end as their jobs do in the store (a
     /// fast one may have ended already): a check with none left ends at once, and the store tells it from its outbox.
-    pub fn open_check(
+    pub(super) fn open_check_on_owner(
         &self,
         rec: super::checks::CheckRec,
         reused: BTreeMap<String, super::checks::JobEnd>,
@@ -98,7 +102,10 @@ impl Queue {
     }
 
     /// `jobs/check-state`: where CHECK stands.
-    pub fn check_state(&self, check: &str) -> Option<runstav::methods::runners::CheckState> {
+    pub(super) fn check_state_on_owner(
+        &self,
+        check: &str,
+    ) -> Option<runstav::methods::runners::CheckState> {
         use runstav::methods::runners::{CheckState, StageState, Verdict};
         let st = self.lock();
         // the stage's word: a red that was its time box running out says so
@@ -363,7 +370,7 @@ impl Queue {
 
     /// This machine's switches ([`LocalRunner`]): the ones given are set (`heavy_for_min` 0 and `max_job_mib` 0 clear
     /// theirs), then all three are returned as they stand at NOW. Nothing given only reads.
-    pub fn switches(
+    pub(super) fn switches_on_owner(
         &self,
         battery_ok: Option<bool>,
         heavy_for_min: Option<u32>,
@@ -401,7 +408,7 @@ impl Queue {
     }
 
     /// The graph now, or as it was at AT (replayed from the kept events).
-    pub fn graph_at(&self, at: Option<u64>) -> super::graph::Graph {
+    pub(super) fn graph_at_on_owner(&self, at: Option<u64>) -> super::graph::Graph {
         let st = self.lock();
         match at {
             None => st.graph.clone(),
@@ -490,7 +497,7 @@ impl Queue {
     }
 
     /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
-    pub fn why(&self, id: &str) -> Vec<runstav::methods::runners::WhyStep> {
+    pub(super) fn why_on_owner(&self, id: &str) -> Vec<runstav::methods::runners::WhyStep> {
         let st = self.lock();
         let view = |j: &str| -> Option<super::checks::JobView> {
             let q = st.job(j)?;
@@ -532,9 +539,12 @@ impl Queue {
     }
 
     /// `jobs/status`'s machine block: each machine's memory, reservations, pressure, island and disk.
-    pub fn machine_block(&self, now: u64) -> Vec<runstav::methods::runners::MachineLine> {
+    pub(super) fn machine_block_on_owner(
+        &self,
+        now: u64,
+    ) -> Vec<runstav::methods::runners::MachineLine> {
         use runstav::methods::runners::MachineLine;
-        let disks = self.disk_view(None, now);
+        let disks = self.disk_view_on_owner(None, now);
         let disk_of = |name: &str| -> Vec<(String, u64)> {
             disks
                 .iter()
@@ -632,7 +642,7 @@ impl Queue {
     }
 
     /// `jobs/status`'s waiters: each queued job's place, oldest first, and what the head needs.
-    pub fn waiter_lines(&self) -> Vec<runstav::methods::runners::WaiterLine> {
+    pub(super) fn waiter_lines_on_owner(&self) -> Vec<runstav::methods::runners::WaiterLine> {
         let st = self.lock();
         let queued: Vec<QJob> = st
             .store
@@ -665,7 +675,10 @@ impl Queue {
     }
 
     /// `jobs/history`: the runs of the job named NAME on each machine: how many, how long, the p95 of its memory.
-    pub fn history_by_name(&self, name: &str) -> Vec<runstav::methods::runners::HistoryLine> {
+    pub(super) fn history_by_name_on_owner(
+        &self,
+        name: &str,
+    ) -> Vec<runstav::methods::runners::HistoryLine> {
         let st = self.lock();
         let mut by_machine: BTreeMap<String, Vec<&HistRow>> = BTreeMap::new();
         for (key, machines) in &st.history {
@@ -700,7 +713,7 @@ impl Queue {
     }
 
     /// `jobs/artifacts`: the artifacts the queue knows, of KIND when given.
-    pub fn artifact_lines(
+    pub(super) fn artifact_lines_on_owner(
         &self,
         kind: Option<&str>,
     ) -> Vec<runstav::methods::runners::ArtifactLine> {
@@ -734,7 +747,7 @@ impl Queue {
 
     /// `jobs pin add|rm ID`: the user's pin on the artifacts whose key starts with ID (at least 6 digits), kept through the
     /// disk guard. False: no artifact has that key (the caller tries the disk's items).
-    pub fn pin_artifact(&self, id: &str, on: bool) -> villa::Result<bool> {
+    pub(super) fn pin_artifact_on_owner(&self, id: &str, on: bool) -> villa::Result<bool> {
         if id.len() < 6 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
             return Ok(false);
         }
@@ -758,7 +771,7 @@ impl Queue {
     }
 
     /// The user's pins now: artifact keys.
-    pub fn pins(&self) -> Vec<String> {
+    pub(super) fn pins_on_owner(&self) -> Vec<String> {
         let st = self.lock();
         let keys: BTreeSet<String> = super::artifacts::listed(&st.store)
             .into_iter()
@@ -770,7 +783,7 @@ impl Queue {
 
     /// `jobs retire`: the queue lets go of what the retired worktrees held (a task's pins on its evidence, named by the
     /// worktree's path); how many pins went.
-    pub fn retire(&self, paths: &[String]) -> u32 {
+    pub(super) fn retire_on_owner(&self, paths: &[String]) -> u32 {
         let mut st = self.lock();
         super::artifacts::unpin_where(&mut st.store, |why| {
             paths

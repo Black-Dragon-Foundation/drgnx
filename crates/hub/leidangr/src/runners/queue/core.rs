@@ -117,6 +117,8 @@ pub(super) struct Core {
     pub(super) guards: BTreeMap<String, String>,
     /// The frozen inputs of the live jobs, by their input key.
     pub(super) inputs: HashMap<String, Arc<Frozen>>,
+    /// The log routes of the attempts ([`Routes`]): this state is their one writer.
+    pub(super) routes: Arc<Routes>,
 }
 
 impl Core {
@@ -203,6 +205,7 @@ impl Core {
             stops: vec![],
             guards: Default::default(),
             inputs: Default::default(),
+            routes: Default::default(),
         }
     }
 

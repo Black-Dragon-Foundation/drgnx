@@ -2818,17 +2818,19 @@ fn the_guard_line_shows_while_a_local_job_runs_and_goes_at_its_end() {
             Hooks {
                 guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
                 guard_read: Some(Arc::new(move |_id| {
-                    let notes = q2
-                        .get()
-                        .and_then(|q| {
-                            q.machine_block(0)
-                                .into_iter()
-                                .find(|l| l.name == queue::LOCAL)
-                        })
-                        .map(|l| l.notes)
-                        .unwrap_or_default();
-                    saman::lock(&seen2).push(notes);
-                    Box::pin(async {})
+                    let (q2, seen2) = (q2.clone(), seen2.clone());
+                    Box::pin(async move {
+                        let block = match q2.get() {
+                            Some(q) => q.machine_block(0).await.unwrap_or_default(),
+                            None => vec![],
+                        };
+                        let notes = block
+                            .into_iter()
+                            .find(|l| l.name == queue::LOCAL)
+                            .map(|l| l.notes)
+                            .unwrap_or_default();
+                        saman::lock(&seen2).push(notes);
+                    })
                 })),
                 ..hooks()
             },
@@ -2842,7 +2844,7 @@ fn the_guard_line_shows_while_a_local_job_runs_and_goes_at_its_end() {
             mid.iter().any(|n| n.iter().any(|l| l.starts_with(&guard))),
             "the reading shows mid-job: {mid:?}"
         );
-        let after = qcell.get().unwrap().machine_block(0);
+        let after = qcell.get().unwrap().machine_block(0).await.unwrap();
         let local = after.into_iter().find(|l| l.name == queue::LOCAL).unwrap();
         assert!(
             !local.notes.iter().any(|l| l.starts_with(&guard)),

@@ -71,7 +71,7 @@ impl Queue {
             st.attempts.step(
                 now,
                 AEvent::Placed {
-                    job: id,
+                    job: id.clone(),
                     attempt: 1,
                     nonce: r.nonce,
                     runner: name.into(),
@@ -79,6 +79,7 @@ impl Queue {
                     restartable: false,
                 },
             );
+            st.refresh_routes(&id);
             if let Some(rr) = st.runners.get(name) {
                 rr.session.send(Frame::Offer {
                     r,
@@ -155,6 +156,7 @@ impl Queue {
                 now,
             );
             st.attempts.forget(&job);
+            st.refresh_routes(&job);
         }
     }
 
@@ -370,6 +372,7 @@ impl Queue {
                 now,
             );
             st.attempts.forget(&job);
+            st.refresh_routes(&job);
         }
         self.sync_runner(st, runner, now, out);
         let on: BTreeSet<String> = st
@@ -483,6 +486,7 @@ impl Queue {
                 if is_canary(&job) {
                     // a check's canary refused (the runner busy): offered again
                     st.attempts.forget(&job);
+                    st.refresh_routes(&job);
                     Self::canary_ended(st, &job, None);
                 }
                 return;
@@ -852,7 +856,8 @@ impl Queue {
 
     /// A viewer for RUNNER's LEVEL samples (IDS, none: all) every EVERY_MS at most: its batches go to SINK, which says
     /// false once the viewer is gone. The watch's id.
-    pub fn telemetry_watch(
+    #[doc(hidden)]
+    pub fn telemetry_watch_on_owner(
         &self,
         runner: &str,
         level: sleipnir::proto::telemetry::Level,
@@ -891,7 +896,8 @@ impl Queue {
     }
 
     /// RUNNER's stored history RANGE asks for: the receiver of the answer (it closes when the link is lost).
-    pub fn telemetry_range(
+    #[doc(hidden)]
+    pub fn telemetry_range_on_owner(
         &self,
         runner: &str,
         range: sleipnir::proto::telemetry::Range,
@@ -913,12 +919,18 @@ impl Queue {
     }
 
     /// Every machine's disk, or MACHINE's, as `runners/disk` shows it.
-    pub fn disk_view(&self, machine: Option<&str>, now: u64) -> Vec<super::disk::DiskView> {
+    #[doc(hidden)]
+    pub fn disk_view_on_owner(
+        &self,
+        machine: Option<&str>,
+        now: u64,
+    ) -> Vec<super::disk::DiskView> {
         self.lock().disk.view(machine, now)
     }
 
     /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.
-    pub fn disk_pin(&self, machine: &str, id: &str, on: bool) -> villa::Result<()> {
+    #[doc(hidden)]
+    pub fn disk_pin_on_owner(&self, machine: &str, id: &str, on: bool) -> villa::Result<()> {
         let mut st = self.lock();
         st.disk.user_pin(machine, id, on)?;
         Self::send_pins(&mut st, machine);
@@ -927,7 +939,8 @@ impl Queue {
 
     /// The user's `runner reclaim`: MACHINE's items past their age and not pinned or in use, ordered removed (DRY_RUN:
     /// only listed). What goes, in order.
-    pub fn disk_reclaim(
+    #[doc(hidden)]
+    pub fn disk_reclaim_on_owner(
         &self,
         machine: &str,
         dry_run: bool,
@@ -950,7 +963,7 @@ impl Queue {
     }
 
     /// A hub-side producer's items join the disk register (`R/server.rs`, one line per source).
-    pub fn add_disk_source(&self, s: Arc<dyn super::disk::DiskSource>) {
+    pub(super) fn add_disk_source_on_owner(&self, s: Arc<dyn super::disk::DiskSource>) {
         self.lock().disk.add_source(s);
     }
 

@@ -39,6 +39,7 @@ impl Queue {
         match e {
             jb::Effect::Ended(v) => {
                 st.attempts.forget(id);
+                st.refresh_routes(id);
                 Self::put_attempts(st, id);
                 st.on.remove(id);
                 self.drop_rows(st, id);
@@ -164,6 +165,7 @@ impl Queue {
             .map(|((j, _), _)| j.clone())
             .collect();
         for j in jobs {
+            st.refresh_routes(&j);
             Self::put_attempts(&mut st, &j);
         }
         drop(st);

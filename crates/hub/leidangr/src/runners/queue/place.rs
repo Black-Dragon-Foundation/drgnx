@@ -1078,6 +1078,8 @@ impl Queue {
                 restartable: job.spec.restartable,
             },
         );
+        // the route of its log, before the offer that leads to its start: no log comes before it
+        st.refresh_routes(&id);
         if let Some(rr) = st.runners.get(name) {
             // a requeue of a job whose suite selects rows runs only the rows without a result
             let mut spec = attempt_spec(&job.spec, q.place.suite.as_ref(), st.rows.get(&id));

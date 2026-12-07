@@ -545,7 +545,7 @@ impl Drill {
     }
 
     fn hold(&self, value: &str) {
-        self.q.take_keys(
+        self.q.take_keys_on_owner(
             [(KEY.to_string(), SecretString::from(value.to_string()))],
             self.now(),
         );
@@ -1190,20 +1190,20 @@ mod drill {
             );
             d.link().await;
             d.drive("r1's disk report", |q, _, _| {
-                q.disk_view(Some("r1"), 0)
+                q.disk_view_on_owner(Some("r1"), 0)
                     .first()
                     .filter(|v| v.items.len() >= 2)
                     .map(|_| ())
             })
             .await;
-            d.q.disk_pin("r1", "build:sy", true).unwrap();
-            let plan = d.q.disk_reclaim("r1", false, d.now()).unwrap();
+            d.q.disk_pin_on_owner("r1", "build:sy", true).unwrap();
+            let plan = d.q.disk_reclaim_on_owner("r1", false, d.now()).unwrap();
             assert_eq!(
                 plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
                 vec!["build:sx"]
             );
             d.drive("build:sx evicted", |q, _, _| {
-                let v = q.disk_view(Some("r1"), 0);
+                let v = q.disk_view_on_owner(Some("r1"), 0);
                 (!v[0].items.iter().any(|(i, _)| i.id == "build:sx")).then_some(())
             })
             .await;
@@ -2080,7 +2080,8 @@ mod artifact_rows {
                 .await;
             assert!(why.contains(&digest), "{why}");
             assert_eq!(d.q.row(&build).unwrap().machine, None);
-            d.q.set_allow(&"p".into(), "image", &digest, true).unwrap();
+            d.q.set_allow_on_owner(&"p".into(), "image", &digest, true)
+                .unwrap();
             let (_, result) = d.done("xal1").await;
             assert!(result["verdict"].get("Infra").is_some(), "{result}");
             d.end().await;
