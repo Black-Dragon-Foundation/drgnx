@@ -808,6 +808,26 @@ impl Settings {
         Ok(())
     }
 
+    /// The keys that [`Settings::set_scoped`] put at the stream, language, document or pane level LEVEL for the id
+    /// SCOPE_ID, sorted. An extension's value is not listed (it is the extension's to clear). The owner of a scope uses it
+    /// with [`Settings::clear_scoped`] to drop the keys that a newer version of its data no longer lists. A file level
+    /// or an override is refused.
+    pub fn scoped_keys(&self, level: Level, scope_id: &str) -> villa::Result<Vec<String>> {
+        if !level.is_scoped() {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level holds no scoped values to list."
+            )));
+        }
+        check_id(scope_id)?;
+        let g = self.lock();
+        Ok(g.cur
+            .entries
+            .iter()
+            .filter(|((_, l, t), e)| *l == level && t == scope_id && e.source == Source::Runtime)
+            .map(|((k, _, _), _)| k.clone())
+            .collect())
+    }
+
     /// An override of KEY for the project PROJECT, or for every project (None). It is in memory; ORIGIN says who
     /// asked (shown as `override (editor: ORIGIN)`).
     pub fn set_override(

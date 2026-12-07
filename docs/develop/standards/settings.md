@@ -44,6 +44,9 @@ settings.set_scoped("editor.tab-width", json!(2), skipan::Level::Language, "rust
   watchers hear of the key. An owner that reloads its data (a stream's settings from a newer version) calls it for a key
   the new version no longer lists. A value an extension set stays, and nothing changes (and nothing is announced) for a
   key that is not set there.
+- `scoped_keys(level, scope_id)` lists, sorted, the keys `set_scoped` put at a stream, language, document or pane level
+  for one id (not an extension's). Together with `clear_scoped` it lets an owner drop the keys a newer version of its
+  data no longer lists: `skjal::load_stream_level` does it for a stream's settings.
 - `project-local` wins over `project`: it is where a user's private "not for this project" choices go, so they never
   land in a commit.
 - The project, project-local and override levels are scoped by project id (`Scope::project`), so one hub serves many

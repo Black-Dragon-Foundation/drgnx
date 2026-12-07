@@ -238,6 +238,43 @@ fn clear_scoped_removes_what_set_scoped_put_and_tells_the_watchers() {
 }
 
 #[test]
+fn scoped_keys_lists_what_set_scoped_put_for_one_scope() {
+    let s = settings();
+    s.set_scoped("editor.theme", json!("dark"), Level::Stream, "task-7")
+        .expect("stream");
+    s.set_scoped("editor.tab-width", json!(4), Level::Stream, "task-7")
+        .expect("stream");
+    s.set_scoped("editor.wrap", json!(true), Level::Stream, "task-8")
+        .expect("another stream");
+    s.set_scoped("editor.wrap", json!(true), Level::Language, "task-7")
+        .expect("another level, the same id");
+    s.set_by_extension("ext", "editor.ruler", json!(2.5), Level::Stream, "task-7")
+        .expect("extension");
+    assert_eq!(
+        s.scoped_keys(Level::Stream, "task-7").expect("keys"),
+        vec!["editor.tab-width".to_string(), "editor.theme".to_string()],
+        "sorted, with no other scope's key and no extension's key"
+    );
+    s.clear_scoped("editor.theme", Level::Stream, "task-7")
+        .expect("clear");
+    assert_eq!(
+        s.scoped_keys(Level::Stream, "task-7").expect("keys"),
+        vec!["editor.tab-width".to_string()]
+    );
+    assert_eq!(
+        s.scoped_keys(Level::Stream, "nobody").expect("keys"),
+        Vec::<String>::new()
+    );
+    for level in [Level::User, Level::Project, Level::Override] {
+        assert_eq!(
+            s.scoped_keys(level, "x").expect_err("refused").kind(),
+            villa::Kind::Invalid,
+            "{level}"
+        );
+    }
+}
+
+#[test]
 fn the_levels_stack_most_specific_last() {
     let s = settings();
     let key = "editor.tab-width";
