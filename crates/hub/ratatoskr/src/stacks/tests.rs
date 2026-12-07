@@ -41,6 +41,7 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
         "threads",
         "accept loop",
         "runners queue lock",
+        "runners queue: owner thread",
         "runners queue: last frames",
         "runtime workers",
         "runtime tasks",
@@ -60,6 +61,33 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
         std::fs::read_dir(dir.path()).unwrap().count(),
         1,
         "the file is made whole (no temporary file left)"
+    );
+}
+
+// [D] the queue owner's part names what the thread does and for how long, and the mailbox's depth and waits
+#[test]
+fn the_owner_part_names_the_phase_and_how_long_it_lasts() {
+    use saman::owner::{Phase, ReportNow};
+    let tick = ReportNow {
+        phase: Phase::Tick,
+        since_ms: 10,
+        age_ms: 4200,
+        depth: 3,
+        oldest_wait_ms: 7,
+        last_batch_ms: 15,
+        batches: 9,
+    };
+    let text = owner_text(&tick);
+    assert!(text.contains("running a tick, for 4200 ms"), "{text}");
+    assert!(text.contains("messages waiting: 3"), "{text}");
+    assert!(text.contains("batches taken: 9"), "{text}");
+    let idle = owner_text(&ReportNow {
+        phase: Phase::Idle,
+        ..tick
+    });
+    assert!(
+        idle.contains("idle (waiting for a message), for 4200 ms"),
+        "{idle}"
     );
 }
 

@@ -262,6 +262,10 @@ that does not answer is named ("no answer within N ms"), and the other parts are
 - the accept loops: the time of the last accept and the connections being served (both the main socket's loop and the
   agent sockets' loops count each connection through `stacks::counted`, from its accept until its serving ends);
 - the runners queue's lock: whether it is free, which thread holds it and for how long (a 500 ms probe);
+- the queue's owner thread (`Queue::owner_report`, atomics, so it answers while the thread works): its phase (idle,
+  handling a batch's messages, running a tick) and its age, the mailbox's depth, how long the first message of the last
+  batch waited, how long that batch took, and the batches taken. The times are on the hub's clock (`stund`'s, which a
+  test's virtual clock replaces): the thread reads the clock its maker read, so a test moves them by advancing it;
 - the last 64 frames the queue handled (the runner and the frame; a key's value is never in the ring);
 - the runtime workers: each thread that is inside a task's poll now, with the task's name and the time in that poll
   (`saman::stall::holders`), the longest first. A worker stuck in a poll shows here; the task dump cannot show it,
@@ -4833,6 +4837,21 @@ loop answers `Ping` and writes logs first; `exec:queue-links` sends `Logged` and
 event with none. A `Slot` carries the queue's generation, so a release after a rebuild is ignored. Until every public
 method of `Queue` is a message, the state stays behind its mutex: the owner takes it for each message, and readers still
 take it briefly.
+
+A panic in a batch (`catch_unwind` around the batch) does not end the thread. The asker of the message that panicked gets
+an error (its reply is dropped). `Queue::rebuild` opens the job store again and makes a new `Core` over it: what is not
+job state carries over (the readers of `jobs.sizing` and `jobs.wait-limit`, the store's bus, the runners' links, each of
+which says `hello` again and is ready at its `hello-ok`, as at a new link), and the redactors of keyed logs go, as at a
+hub restart. The generation grows, so the release of a `Slot` of the old state is ignored. The owner then holds every
+message until a new `Restore` has run, and sends one `Out` with `rebuilt`: `exec:queue-out` runs the restart story again
+(`Inner::rebuilt`: it flushes the queue's database writes, then `restore` with `Inner::live_units` as `alive`, the jobs
+whose process still lives). So no running job ends. The ends of checks that the job layer was given and did not
+acknowledge are given again. If the store does not open, the old state stays and the error is logged.
+
+The owner ends on `Stop` (`Queue::stop_soon`; `Queue::shutdown` also joins the thread, and `Drop` does that unless it
+runs on the owner thread itself). A `Stop` in a batch ends the batch's work: no tick runs, a submit that waited for its
+tick, and every ask behind the stop, gets `Cancelled`, and so does an ask made after the end. A `Stop` is taken before
+the restore too, so a queue that never restored leaves no thread.
 
 A tick reads the live jobs once. `Msg::Tick` opens a view of them (`Store::begin_view`: one `live_all`) and drops it
 at its end, after the look at the resource graph (`Queue::graph_in`). While it is open, `Store::live` and

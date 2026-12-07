@@ -13,8 +13,9 @@
 //!    itself; Linux);
 //! 2. the accept loop: when it last accepted, and how many connections are being served;
 //! 3. the runners queue's lock: free, or held, by which thread and for how long;
-//! 4. the last frames the queue was given;
-//! 5. the runtime's tasks (tokio's task dump through `saman::Handle::task_dump`, Linux x86-64 and arm64 builds with
+//! 4. the queue's owner thread: its phase and for how long, the mailbox's depth, the last batch (from atomics);
+//! 5. the last frames the queue was given;
+//! 6. the runtime's tasks (tokio's task dump through `saman::Handle::task_dump`, Linux x86-64 and arm64 builds with
 //!    `tokio_unstable`; else it says "not built in").
 //!
 //! No secret is in any part: threads, counters and a lock's holder are not secret, and a frame is its text without bytes,
@@ -150,6 +151,10 @@ pub fn parts() -> Vec<Part> {
                 }
             }
         }),
+        Part::new("runners queue: owner thread", || match queue() {
+            None => "no runners queue yet".to_string(),
+            Some(q) => owner_text(&q.owner_report()),
+        }),
         Part::new("runners queue: last frames", || match queue() {
             None => "no runners queue yet".to_string(),
             Some(q) => q.recent_frames().join("\n"),
@@ -159,6 +164,21 @@ pub fn parts() -> Vec<Part> {
         }),
         Part::new("runtime tasks", tasks_text),
     ]
+}
+
+/// What the runners queue's owner thread does, from its report (atomics, so it reads while the thread is busy): its
+/// phase and for how long, the mailbox's depth and the first waiting message's wait, the last batch, and the batches taken.
+pub fn owner_text(r: &saman::owner::ReportNow) -> String {
+    use saman::owner::Phase;
+    let phase = match r.phase {
+        Phase::Idle => "idle (waiting for a message)",
+        Phase::Message => "handling the messages of a batch",
+        Phase::Tick => "running a tick",
+    };
+    format!(
+        "{phase}, for {} ms\nmessages waiting: {}; the first of the last batch waited {} ms\nthe last batch took {} ms; batches taken: {}",
+        r.age_ms, r.depth, r.oldest_wait_ms, r.last_batch_ms, r.batches
+    )
 }
 
 /// Each thread that is inside a task's poll now (`saman::stall::holders`: thread, id, task, ms), the longest first: a
