@@ -2342,27 +2342,6 @@
                 "type": "object"
               },
               {
-                "description": "history.db: documents whose history grew.",
-                "properties": {
-                  "docs": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array",
-                    "uniqueItems": true
-                  },
-                  "kind": {
-                    "const": "history",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind",
-                  "docs"
-                ],
-                "type": "object"
-              },
-              {
                 "description": "work.db's coordination tables (cards, messages, events, spend, lanes, agents, review marks): rows written, named\n`table:id`.",
                 "properties": {
                   "kind": {
@@ -25751,35 +25730,6 @@
         "type": "object"
       },
       "result": {
-        "$defs": {
-          "HistoryCopy": {
-            "additionalProperties": false,
-            "description": "One project's `history.db` copy.",
-            "properties": {
-              "bytes": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "ok": {
-                "type": "boolean"
-              },
-              "path": {
-                "type": "string"
-              },
-              "project": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "project",
-              "path",
-              "ok",
-              "bytes"
-            ],
-            "type": "object"
-          }
-        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "description": "What a backup did: the checked copy, and the old copies rotation removed.",
@@ -25794,14 +25744,6 @@
               "string",
               "null"
             ]
-          },
-          "history": {
-            "default": [],
-            "description": "The copy of each project's edit history (`history.db`) made beside `work.db`: one per project, replaced each\nnight.  A failed one never fails the `work.db` copy.",
-            "items": {
-              "$ref": "#/$defs/HistoryCopy"
-            },
-            "type": "array"
           },
           "ms": {
             "format": "double",
@@ -28206,105 +28148,6 @@
       "classes": [
         "user"
       ],
-      "doc": "the changes of a tracked buffer as the user's (or a merged-in agent's) operations; resync when the hash differs",
-      "name": "history/batch",
-      "params": {
-        "$defs": {
-          "BatchChange": {
-            "additionalProperties": false,
-            "description": "One change of a batch: OLD_LEN characters at START (offsets in the document's LF text) replaced by INSERTED.",
-            "properties": {
-              "inserted": {
-                "type": "string"
-              },
-              "old_len": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "origin": {
-                "description": "`user` (the default) or `agent:<session>#<step>` for a change merged in from an agent (its step's record).",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "start": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "start",
-              "old_len",
-              "inserted"
-            ],
-            "type": "object"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "buffer_id": {
-            "type": "string"
-          },
-          "changes": {
-            "description": "At most 1 MiB of inserted text; more is refused as `split-required` and the editor splits it.",
-            "items": {
-              "$ref": "#/$defs/BatchChange"
-            },
-            "type": "array"
-          },
-          "region_hash": {
-            "description": "SHA-256 in hex of the buffer's whole text after the batch, sent only for a text of at most 256 KiB; without it\nthe hub checks nothing.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "version": {
-            "description": "The buffer's version once the batch is in: the editor's count of its drains (a resync is one of them). The\nframes of its file name it as `doc_version`.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "buffer_id",
-          "changes",
-          "version"
-        ],
-        "title": "BatchParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "description": "`{ok: true}`, or `{resync: true}` when the buffer and the document disagree (send `history/resync`).",
-        "properties": {
-          "ok": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "resync": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        },
-        "title": "BatchResult",
-        "type": "object"
-      },
-      "writes": true
-    },
-    {
-      "classes": [
-        "user"
-      ],
       "doc": "who wrote a range of a tracked file's text and in which record and step, from the edit history (not git's blame)",
       "name": "history/blame",
       "params": {
@@ -29447,116 +29290,6 @@
       "classes": [
         "user"
       ],
-      "doc": "the editor tracks a buffer's file: its document, or why it is not tracked (ignored, secret, personal)",
-      "name": "history/register",
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "description": "A buffer the editor starts tracking.",
-        "properties": {
-          "buffer_id": {
-            "description": "The editor's name for the buffer, used by every later call.",
-            "type": "string"
-          },
-          "path": {
-            "description": "The file's path, relative to the worktree.",
-            "type": "string"
-          },
-          "worktree_root": {
-            "description": "The worktree's folder.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "path",
-          "worktree_root",
-          "buffer_id"
-        ],
-        "title": "RegisterParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "doc": {
-            "description": "The file's document (0 when untracked).",
-            "format": "int64",
-            "type": "integer"
-          },
-          "reason": {
-            "description": "Why not: `ignored`, `secret`, `personal` or `agent-tree`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "tracked": {
-            "description": "False for a gitignored file, a credentials file and the personal-notes deny-list: the editor sends no batches.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "doc",
-          "tracked"
-        ],
-        "title": "Registered",
-        "type": "object"
-      },
-      "writes": true
-    },
-    {
-      "classes": [
-        "user"
-      ],
-      "doc": "a tracked buffer's whole text, as the user's change to its document",
-      "name": "history/resync",
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "buffer_id": {
-            "type": "string"
-          },
-          "text": {
-            "description": "The buffer's whole text (LF line ends).",
-            "type": "string"
-          },
-          "version": {
-            "description": "The buffer's version once the text is in, as for `history/batch`.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "buffer_id",
-          "text",
-          "version"
-        ],
-        "title": "ResyncParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "title": "Done",
-        "type": "object"
-      },
-      "writes": true
-    },
-    {
-      "classes": [
-        "user"
-      ],
       "doc": "apply a revert preview: the files, the steps and conclusions after it, the conversation and one forward commit, as one record; the user's later edits are kept or merged",
       "name": "history/revert/apply",
       "params": {
@@ -29831,7 +29564,7 @@
         "$defs": {
           "BatchChange": {
             "additionalProperties": false,
-            "description": "One change of a batch: OLD_LEN characters at START (offsets in the document's LF text) replaced by INSERTED.",
+            "description": "One change of a text: OLD_LEN characters at START (offsets in the document's LF text) replaced by INSERTED.",
             "properties": {
               "inserted": {
                 "type": "string"
@@ -30446,42 +30179,6 @@
           "skipped"
         ],
         "title": "Taken",
-        "type": "object"
-      },
-      "writes": true
-    },
-    {
-      "classes": [
-        "user"
-      ],
-      "doc": "the editor stops tracking a buffer",
-      "name": "history/unregister",
-      "params": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "buffer_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "buffer_id"
-        ],
-        "title": "UnregisterParams",
-        "type": "object"
-      },
-      "result": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "title": "Done",
         "type": "object"
       },
       "writes": true
@@ -53175,7 +52872,7 @@
                 ]
               },
               "file": {
-                "description": "The file kind (`work.db`, `runtime.db`, `history/<project>/history.db`).",
+                "description": "The file kind (`work.db`, `runtime.db`, `streams/streams.db`).",
                 "type": "string"
               },
               "from": {
@@ -53236,13 +52933,6 @@
                 "description": "Why the file could not be made (it is not tried again until the hub restarts).",
                 "type": [
                   "string",
-                  "null"
-                ]
-              },
-              "history_backup": {
-                "description": "Whether the last night's copies of the edit histories (`history.db`, one per project) were all good (none: no\ncopy was made since the hub started).",
-                "type": [
-                  "boolean",
                   "null"
                 ]
               },
