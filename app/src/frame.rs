@@ -3,6 +3,7 @@
 //! (`run.rs`) feeds the events and presents the frames.
 
 use crate::displays::{Displays, ScaleChange};
+use crate::draw;
 use crate::fonts;
 use crate::inbox::{self, Inbox};
 use crate::index::{self, Index, Missing};
@@ -11,10 +12,12 @@ use crate::project::{Open, Project, Recent};
 use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
+use glitnir::committed::Committed;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps};
 use kvardi::{Level, Lp, Px, Scale};
 use skel::event::{NHSHELL_STATE_SUSPENDED, Record, ShellEvent};
+use skipan::{THEME_KEY, ThemeSwitch};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -23,6 +26,9 @@ use tidindi::Notices;
 
 /// The root layer of every window.
 pub const ROOT: LayerId = LayerId(0);
+
+/// The title of a window with no project open.
+pub const UNTITLED: &str = "drgnx";
 
 /// What an event did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +56,8 @@ pub struct Win {
     pub in_flight: bool,
     /// The compositor configured it: it may draw.
     pub configured: bool,
+    /// The scene of its last frame: the next frame's damage is what differs from it (none: the whole window).
+    pub drawn: Option<Arc<Committed>>,
 }
 
 impl Win {
@@ -95,7 +103,14 @@ pub struct App {
     ask: Option<spurn::Ask>,
     /// The open project's index: a read model of the hub's state; `open_path` replaces it.
     index: Index,
+    /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
+    theme: ThemeSwitch,
+    /// The shaped lines of the windows' text (the title).
+    lines: stafr::LineCache,
 }
+
+/// How many shaped lines the windows' text keeps.
+const LINES: usize = 256;
 
 impl App {
     /// An app with no hub and no settings file: the shipped defaults, and every change in memory.
@@ -139,6 +154,15 @@ impl App {
     ) -> villa::Result<App> {
         let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
         let changes = settings.skipan().watch();
+        let theme = ThemeSwitch::new(settings.shared(), mot::Theme::builtin())?;
+        if let Ok(asked) = settings.skipan().get::<String>(THEME_KEY)
+            && asked != theme.current().name()
+        {
+            tracing::warn!(
+                "There is no theme called `{asked}`: the theme is {}.",
+                theme.current().name()
+            );
+        }
         Ok(App {
             windows: BTreeMap::new(),
             commits: 0,
@@ -155,6 +179,8 @@ impl App {
             link,
             ask: None,
             index: Index::none(),
+            theme,
+            lines: stafr::LineCache::new(LINES),
         })
     }
 
@@ -216,7 +242,7 @@ impl App {
     pub fn title(&self) -> String {
         self.project
             .as_ref()
-            .map_or_else(|| "drgnx".into(), Project::name)
+            .map_or_else(|| UNTITLED.into(), Project::name)
     }
 
     /// Open PATH, a folder or a file (a file opens its project). It reads the file system only: it never waits for the
@@ -365,7 +391,18 @@ impl App {
                 out = Changed::Redraw;
             }
         }
+        // a new theme draws every window again at once; a name that is no theme keeps the current one
+        match self.theme.poll() {
+            Ok(true) if self.all_dirty() == Changed::Redraw => out = Changed::Redraw,
+            Ok(_) => {}
+            Err(e) => tracing::warn!("ui.theme: {e}"),
+        }
         Ok(out)
+    }
+
+    /// The theme the windows draw in (read only: `poll_settings` applies a change).
+    pub fn theme(&self) -> &mot::Theme {
+        self.theme.current()
     }
 
     /// Window `id` was made, `size` logical pixels (until the compositor says otherwise) at scale `scale120`; it draws
@@ -381,6 +418,7 @@ impl App {
                 dirty: false,
                 in_flight: false,
                 configured: false,
+                drawn: None,
             },
         );
     }
@@ -438,15 +476,43 @@ impl App {
     }
 
     /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame;
-    /// `None`: nothing to draw. The root's damage is the whole window (a scene diff comes with the documents).
+    /// `None`: nothing to draw. The root layer carries the window's scene ([`draw::window_scene`], the one `drgnx scene`
+    /// draws) and, as damage, what differs from its last frame's scene. A change that draws the same scene is no frame,
+    /// unless a configure waits for its ack.
     pub fn commit(&mut self) -> Option<Frame> {
-        let (&id, w) = self
+        let ready: Vec<u64> = self
             .windows
-            .iter_mut()
-            .find(|(_, w)| w.dirty && w.configured && !w.suspended && !w.in_flight)?;
+            .iter()
+            .filter(|(_, w)| w.dirty && w.configured && !w.suspended && !w.in_flight)
+            .map(|(&id, _)| id)
+            .collect();
+        ready.into_iter().find_map(|id| self.draw(id))
+    }
+
+    /// Window ID's frame, when its scene changed (or a configure waits for its ack).
+    fn draw(&mut self, id: u64) -> Option<Frame> {
+        let scale = self.displays.scale(id).unwrap_or_default();
+        let title = self.title();
+        let w = self.windows.get_mut(&id)?;
         w.dirty = false;
+        let size = w.size_px(scale.output);
+        let (theme, fonts, lines) = (self.theme.current(), &self.fonts, &mut self.lines);
+        let scene = match glitnir::atlas::with_shared(|a| {
+            draw::window_scene(size, &title, theme, &scale, fonts, lines, a)
+        }) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("window {id} could not be drawn: {e}");
+                return None;
+            }
+        };
+        let full = Rect::new(Px(0), Px(0), Px(size.0), Px(size.1));
+        let damage = draw::damage(w.drawn.as_deref(), &scene, full);
+        if damage.is_empty() && w.ack.is_none() {
+            return None;
+        }
+        w.drawn = Some(Arc::clone(&scene));
         w.in_flight = true;
-        let (dw, dh) = w.size_px(self.displays.scale(id).map_or(1.0, |s| s.output));
         self.commits += 1;
         if self.commits == 1 {
             trace(Trace::FirstCommit);
@@ -457,18 +523,20 @@ impl App {
             layers: vec![LayerCommit {
                 id: ROOT,
                 kind: LayerKind::Root,
-                scene: None,
-                damage: vec![Rect::new(Px(0), Px(0), Px(dw), Px(dh))],
+                scene: Some(scene),
+                damage,
                 props: LayerProps::default(),
             }],
         })
     }
 
-    /// Window `id`'s frame could not be shown (no buffer free): it is drawn again at the next chance.
+    /// Window `id`'s frame could not be shown (no buffer free): it is drawn again at the next chance, all of it (the
+    /// compositor never saw that frame's damage).
     pub fn uncommitted(&mut self, id: u64) {
         if let Some(w) = self.windows.get_mut(&id) {
             w.dirty = true;
             w.in_flight = false;
+            w.drawn = None;
         }
     }
 

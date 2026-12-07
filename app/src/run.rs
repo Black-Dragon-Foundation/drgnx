@@ -10,7 +10,9 @@ use crate::frame::{App, Changed, ROOT};
 use crate::raster::{Composed, Raster, Scenes};
 use crate::settings::Files;
 use crate::trace::{Trace, trace};
+use glitnir::geom::Rect;
 use glitnir::layer::LayerKind;
+use kvardi::Px;
 use skel::api::{NHSHELL_ACK_CONTENT, NhShellBuffer, ShellBackend, WindowDesc};
 use skel::shell::{Native, Shell};
 use std::os::fd::BorrowedFd;
@@ -139,7 +141,10 @@ fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<(
             return Ok(());
         }
     };
-    copy(&buf, pic);
+    // a buffer that shows the last frame takes the damage; any other (new, or older) takes the whole picture
+    let whole = [Rect::new(Px(0), Px(0), Px(w), Px(h))];
+    let fill: &[Rect] = if buf.age == 1 { &pic.damage } else { &whole };
+    copy(&buf, pic, fill);
     win.set_buffer(ROOT, b, &pic.damage)?;
     win.commit()
 }
@@ -151,8 +156,8 @@ fn premultiplied(colour: mot::Rgba) -> u32 {
     (a << 24) | (pre(colour.r) << 16) | (pre(colour.g) << 8) | pre(colour.b)
 }
 
-/// Copy PIC's damage (clipped to the buffer and the picture) into BUF.
-fn copy(buf: &NhShellBuffer, pic: &Composed) {
+/// Copy PIC's pixels in RECTS (clipped to the buffer and the picture) into BUF.
+fn copy(buf: &NhShellBuffer, pic: &Composed, rects: &[Rect]) {
     let (Ok(stride), Ok(h)) = (usize::try_from(buf.stride), usize::try_from(buf.h)) else {
         return;
     };
@@ -160,7 +165,7 @@ fn copy(buf: &NhShellBuffer, pic: &Composed) {
     let src_stride = pw.max(0) as usize;
     // SAFETY: the shell hands out `stride * h` writable bytes, which nothing else touches until the commit.
     let bytes = unsafe { std::slice::from_raw_parts_mut(buf.pixels, stride * h) };
-    for r in &pic.damage {
+    for r in rects {
         let x0 = r.x.clamp(0, buf.w.min(pw)) as usize;
         let x1 = r.x.saturating_add(r.w).clamp(0, buf.w.min(pw)) as usize;
         let y0 = r.y.clamp(0, buf.h.min(ph)) as usize;

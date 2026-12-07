@@ -1,0 +1,386 @@
+//! The first visible frame: the live window draws its cards and the title text through the app's own frame path
+//! (`App::commit`), the same function `drgnx scene` draws with.
+//! test-pattern: the `App` rows drive the app with records and read the frame it commits; the `live_frame_path` rows run
+//! the editor's binary against `ritari` (nh-recorder) and read the output's pixels with its `snapshot` command.
+
+use drgnx::frame::{App, Changed};
+use drgnx::frames::{CARD_AGENT, CARD_EDITOR, CARD_EXPLORER, cards};
+use glitnir::geom::Rect;
+use glitnir::layer::Frame;
+use glitnir::prim::Prim;
+use kvardi::{Lp, Scale};
+use mot::{Theme, Token};
+use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
+
+const W: u64 = 7;
+
+fn theme(name: &str) -> Theme {
+    Theme::builtin()
+        .into_iter()
+        .find(|t| t.name() == name)
+        .unwrap()
+}
+
+fn configure(serial: u32, size: (i32, i32)) -> Record {
+    Record::new(
+        ShellEvent::Configure(ConfigureEv {
+            w: size.0,
+            h: size.1,
+            states: 0,
+            serial,
+        }),
+        W,
+        0,
+    )
+}
+
+fn frame_done() -> Record {
+    Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0)
+}
+
+/// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
+fn shown(size: (i32, i32)) -> App {
+    let mut app = App::new().unwrap();
+    app.add_window(W, size, 120);
+    assert_eq!(app.step(configure(1, size)).unwrap(), Changed::Redraw);
+    assert!(app.commit().is_some(), "the first frame");
+    app.step(frame_done()).unwrap();
+    app
+}
+
+/// Every primitive of the root layer's committed scene in FRAME.
+fn prims(f: &Frame) -> Vec<Prim> {
+    let scene = f.layers[0].scene.as_ref();
+    assert!(scene.is_some(), "the live frame carries no scene");
+    scene
+        .into_iter()
+        .flat_map(|s| s.layers.iter())
+        .flat_map(|p| p.prims.iter().cloned())
+        .collect()
+}
+
+/// The card part a primitive id names: `card << 8 | part` (part 1 is the surface).
+fn surface(prims: &[Prim], card: u64) -> Option<Rect> {
+    prims
+        .iter()
+        .find(|p| p.id() == (card << 8 | 1))
+        .map(|p| p.bounds())
+}
+
+#[test]
+fn a_resize_redraws_the_cards_at_the_new_size() {
+    let mut app = shown((1440, 900));
+    assert_eq!(
+        app.step(configure(2, (1000, 700))).unwrap(),
+        Changed::Redraw
+    );
+    let f = app.commit().expect("a frame for the new size");
+    let agent = surface(&prims(&f), CARD_AGENT);
+    assert!(agent.is_some(), "no agent card in the frame");
+    let agent = agent.unwrap_or_default();
+    // the agent card's right edge is a gap from the window's new right edge
+    assert_eq!(agent.x + agent.w, 1000 - 6);
+    assert_eq!(app.commits, 2, "one frame for the resize");
+    assert!(app.commit().is_none());
+}
+
+#[test]
+fn a_theme_change_redraws_the_live_window_at_once() {
+    let mut app = shown((1440, 900));
+    app.settings()
+        .set_override("ui.theme", serde_json::json!("light"), None, "test")
+        .unwrap();
+    assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+    let f = app.commit().expect("a frame for the new theme");
+    assert!(
+        f.layers[0].damage.iter().map(Rect::area).sum::<u64>() > 0,
+        "no damage"
+    );
+    // the editor card is drawn again, in the light theme's panel colour (the dark one's differs)
+    assert_ne!(
+        theme("light").colour(Token::Panel).to_argb(),
+        theme("dark").colour(Token::Panel).to_argb()
+    );
+    let editor = prims(&f)
+        .into_iter()
+        .find(|p| p.id() == (CARD_EDITOR << 8 | 1));
+    assert!(editor.is_some(), "no editor card in the frame");
+    assert_ne!(
+        editor,
+        shown_in("dark"),
+        "the editor card is still the dark theme's"
+    );
+    assert_eq!(
+        editor,
+        shown_in("light"),
+        "the editor card is not the light theme's"
+    );
+}
+
+/// The editor card's surface in the first frame of a window drawn in THEME from the start.
+fn shown_in(theme: &str) -> Option<Prim> {
+    let mut app = App::new().unwrap();
+    app.settings()
+        .set_override("ui.theme", serde_json::json!(theme), None, "test")
+        .unwrap();
+    app.poll_settings().unwrap();
+    app.add_window(W, (1440, 900), 120);
+    app.step(configure(1, (1440, 900))).unwrap();
+    let f = app.commit().expect("the first frame");
+    prims(&f)
+        .into_iter()
+        .find(|p| p.id() == (CARD_EDITOR << 8 | 1))
+}
+
+#[test]
+fn an_unchanged_window_commits_no_frame() {
+    let mut app = shown((1440, 900));
+    assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
+    assert!(app.commit().is_none());
+    // the next real change (the title: a project opens) damages its own bounds, not the whole window
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("orchard");
+    std::fs::create_dir(&project).unwrap();
+    assert_eq!(app.open_path(&project).unwrap(), Changed::Redraw);
+    let f = app.commit().expect("a frame for the new title");
+    let damage = &f.layers[0].damage;
+    assert!(!damage.is_empty(), "the title changed: no damage");
+    let title_h = theme("dark")
+        .metric(Token::TitleH)
+        .to_px(&Scale::default())
+        .0;
+    for r in damage {
+        assert!(
+            r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64,
+            "damage {r:?} is outside the title row"
+        );
+    }
+}
+
+/// The scene `drgnx scene window-dark` draws at scale M: its pixels.
+fn scene_px(m: u32) -> Vec<u32> {
+    drgnx::scene::render("window-dark", m, None).unwrap().px
+}
+
+mod live_frame_path {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+    use stund::Instant;
+
+    /// A recorder (nh-recorder) on a manual clock with one output of `w` x `h` device px at `scale120`.
+    struct Recorder {
+        _child: raun::proc::TestChild,
+        dir: tempfile::TempDir,
+    }
+
+    impl Recorder {
+        fn start(w: i32, h: i32, scale120: u32) -> Recorder {
+            let bin = std::env::var_os("NH_RECORDER")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/nh-recorder")
+                });
+            let dir = tempfile::tempdir().unwrap();
+            let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../crates/ui/ritari/profiles/mutter.json");
+            let control = dir.path().join("control");
+            let output = format!("{w}x{h}@{scale120}");
+            let mut child = raun::proc::TestChild::start(
+                &bin,
+                &[
+                    "--socket".as_ref(),
+                    "wl".as_ref(),
+                    "--clock".as_ref(),
+                    "manual".as_ref(),
+                    "--control".as_ref(),
+                    control.as_ref(),
+                    "--profile".as_ref(),
+                    profile.as_ref(),
+                    "--output".as_ref(),
+                    output.as_ref(),
+                ],
+                &[(stig::SYSTEM_RUNTIME_VAR, dir.path().as_os_str())],
+            )
+            .expect("spawn nh-recorder");
+            assert_eq!(child.read_line().unwrap(), "READY\n");
+            Recorder { _child: child, dir }
+        }
+
+        fn control(&self, req: &str) -> String {
+            let mut s = UnixStream::connect(self.dir.path().join("control")).unwrap();
+            writeln!(s, "{req}").unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            assert!(line.contains("\"ok\":true"), "{req}: {line}");
+            line
+        }
+
+        /// The toplevel commits that attached a buffer, so far.
+        fn buffer_commits(&self) -> Vec<serde_json::Value> {
+            let mut log: serde_json::Value =
+                serde_json::from_str(&self.control(r#"{"cmd":"log"}"#)).unwrap();
+            let serde_json::Value::Array(all) = log["commits"].take() else {
+                panic!("a log without commits");
+            };
+            all.into_iter()
+                .filter(|c| c["role"] == "toplevel" && !c["buffer"].is_null())
+                .collect()
+        }
+
+        /// Present frames until the newest toplevel buffer is `w` x `h` device px (5 s at most); that commit.
+        fn wait_buffer(&self, w: i64, h: i64) -> serde_json::Value {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(c) = self.buffer_commits().pop()
+                    && c["buffer"]["w"] == w
+                    && c["buffer"]["h"] == h
+                {
+                    return c;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the editor never committed a {w}x{h} frame"
+                );
+                self.control(r#"{"cmd":"present","advance_ns":16666667}"#);
+                stund::sleep_blocking(Duration::from_millis(10));
+            }
+        }
+
+        /// The output's pixels now: premultiplied ARGB, rows packed.
+        fn snapshot(&self) -> Vec<u32> {
+            let path = self.dir.path().join("snap.bgra");
+            self.control(&format!(
+                r#"{{"cmd":"snapshot","path":"{}","format":"bgra"}}"#,
+                path.display()
+            ));
+            std::fs::read(&path)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| u32::from_le_bytes(*p))
+                .collect()
+        }
+    }
+
+    /// The editor on REC with a temporary HOME, a 1440 x 900 window, opened on PATH when given; its last frame's
+    /// commit once it is `1440·M` x `900·M` device px, and the output's pixels then.
+    fn live(m: u32, path: Option<&Path>) -> (serde_json::Value, Vec<u32>) {
+        let (w, h) = (1440 * m as i32, 900 * m as i32);
+        let rec = Recorder::start(w, h, 120 * m);
+        let home = tempfile::tempdir().unwrap();
+        let display = rec.dir.path().join("wl");
+        let env: [(&str, &OsStr); 2] = [
+            (stig::HOME_VAR, home.path().as_os_str()),
+            ("WAYLAND_DISPLAY", display.as_os_str()),
+        ];
+        let mut args: Vec<&OsStr> = vec![OsStr::new("--no-ensure")];
+        if let Some(p) = path {
+            args.push(p.as_os_str());
+        }
+        let ed = raun::proc::TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &args, &env)
+            .expect("spawn drgnx");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rec.buffer_commits().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the editor never committed a frame"
+            );
+            stund::sleep_blocking(Duration::from_millis(10));
+        }
+        rec.control(r#"{"cmd":"configure","surface":"focused","size":[1440,900],"states":[]}"#);
+        let commit = rec.wait_buffer(i64::from(w), i64::from(h));
+        let px = rec.snapshot();
+        drop(ed);
+        (commit, px)
+    }
+
+    #[test]
+    fn the_live_frame_path_shows_three_cards_on_the_gap() {
+        let dark = theme("dark");
+        let (panel, gap) = (
+            dark.colour(Token::Panel).to_argb(),
+            dark.colour(Token::Gap).to_argb(),
+        );
+        for m in [1u32, 2] {
+            let s = Scale {
+                output: m as f32,
+                ..Scale::default()
+            };
+            let (w, h) = (1440 * m as i32, 900 * m as i32);
+            let (_, px) = live(m, None);
+            assert_eq!(px.len(), (w * h) as usize, "s{m}: the output's size");
+            let at = |x: i32, y: i32| px[(y * w + x) as usize];
+            let all = cards((w, h), &dark, &s);
+            for (id, r) in &all {
+                assert_eq!(
+                    at(r.x + r.w / 2, r.y + r.h / 2),
+                    panel,
+                    "s{m}: card {id}'s centre is not the panel colour"
+                );
+                // the corner is rounded (radius 10 lp): its outermost pixel is not the card's
+                assert_ne!(at(r.x, r.y), panel, "s{m}: card {id}'s corner is square");
+            }
+            // between the cards: not a card (the gap, under the cards' soft shadow)
+            let (ex, ed) = (all[0].1, all[1].1);
+            assert_eq!(all[0].0, CARD_EXPLORER);
+            let mid = (ex.x + ex.w + (ed.x - ex.x - ex.w) / 2, ex.y + ex.h / 2);
+            assert_ne!(at(mid.0, mid.1), panel, "s{m}: no gap between the cards");
+            // the title row's middle, far from the cards' shadows and the title text: the gap colour
+            let title_h = dark.metric(Token::TitleH).to_px(&s).0;
+            assert_eq!(
+                at(w / 2, title_h / 2),
+                gap,
+                "s{m}: the title row is not on the gap"
+            );
+        }
+    }
+
+    #[test]
+    fn the_live_frame_path_equals_the_scene() {
+        for m in [1u32, 2] {
+            let (_, px) = live(m, None);
+            let scene = scene_px(m);
+            assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
+            let diff = px.iter().zip(&scene).filter(|(a, b)| a != b).count();
+            assert_eq!(
+                diff, 0,
+                "s{m}: {diff} pixels of the live window differ from the scene"
+            );
+        }
+    }
+
+    #[test]
+    fn the_title_row_shows_the_project_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("orchard");
+        std::fs::create_dir(&project).unwrap();
+        let (commit, px) = live(1, Some(&project));
+        assert_eq!(commit["title"], "orchard", "the window's title");
+        let dark = theme("dark");
+        let gap = dark.colour(Token::Gap).to_argb();
+        let s = Scale::default();
+        let title_h = dark.metric(Token::TitleH).to_px(&s).0;
+        let text_x = Lp(40.0).to_px(&s).0;
+        // text pixels: in the title row (above the reach of the cards' shadows), from the text's start, and nowhere
+        // left of it
+        let lit: Vec<(i32, i32)> = (0..title_h - 12)
+            .flat_map(|y| (0..1440).map(move |x| (x, y)))
+            .filter(|&(x, y)| px[(y * 1440 + x) as usize] != gap)
+            .collect();
+        assert!(
+            lit.len() > 20,
+            "no text in the title row: {} pixels",
+            lit.len()
+        );
+        assert!(
+            lit.iter().all(|&(x, _)| x >= text_x - 1 && x < 400),
+            "title pixels outside the name's place: {:?}",
+            lit.iter().map(|p| p.0).min()
+        );
+    }
+}

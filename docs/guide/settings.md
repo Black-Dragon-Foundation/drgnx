@@ -183,6 +183,9 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   at most **`agents.relaunch-limit`** (default `3`) times in ten minutes; past that it waits as `wait` does.
   **`agents.ended-days`** (default `7`) is how long an ended session's row is kept; older ones go at the hub's start.
 
+- **`ui.theme`** (default `"dark"`): the editor's theme, `dark`, `light` or `high-contrast`. A change shows at once in
+  every window. A name that is no theme keeps the theme you have (at the start: `dark`), and the editor's log says so.
+
 ## Moving from `settings.el`
 
 An earlier install kept its settings in `settings.el`. At its first start the hub converts that file to `settings.toml`

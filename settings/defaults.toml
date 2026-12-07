@@ -384,6 +384,12 @@ max = 2.0
 doc = "The app's zoom: 1.0 is 100 %, up to 2.0."
 
 [[setting]]
+name = "ui.theme"
+kind = "str"
+default = "dark"
+doc = "The theme: dark, light or high-contrast. A change shows at once."
+
+[[setting]]
 name = "font.ui.family"
 kind = "str"
 default = "Adwaita Sans"

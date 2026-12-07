@@ -24,6 +24,16 @@ layer's committed scene (when it changed), its damage and its properties, and th
 it was laid out at. A window gets a frame only when its state changed, it is configured and not suspended, and the
 compositor has shown its last frame (`FrameDone`). A frame callback with nothing changed commits nothing.
 
+What the window draws is `draw::window_scene`: the gap, the three cards and the project's name in the title row, as
+`glitnir` primitives committed into a scene. `drgnx scene` calls the same function and composes it the same way
+(`glitnir::backing`), so a scene is the live window's picture (`the_live_frame_path_equals_the_scene`, at scale 1 and 2
+against `ritari`). The root layer's damage is what differs from the window's last frame (`draw::damage`: the old and new
+bounds of each primitive that changed, by id; all of the window for its first frame). A change that draws the same scene
+is no frame, unless a configure waits for its ack. A theme change (`ui.theme`, through `skipan::ThemeSwitch`)
+draws every window again at once. When the shell hands out a buffer that does not show the last frame (its `age` is not
+1), the whole picture is copied into it; the damage sent to the compositor stays the frame's own. A frame that could not
+be shown is drawn again whole.
+
 Every window has one `Root` layer for now. `skel::shell::Window` gives the layer a buffer (`buffer`), shows it at the
 next commit (`set_buffer`) and commits every layer at once (`commit`: one `wl_surface.commit` of the root). The other
 layer kinds, positions, crops and opacity come on the same traits.
@@ -70,6 +80,9 @@ source or direction) or pixel deltas.
 the next and from the window's edge (`tile_row` lays a row out so), has a hairline edge (`border-subtle`, the focused card's
 is the `focus` colour) and a soft shadow. Every length goes through `Lp::to_px`, every colour is a `mot` token. The primitive
 ids are stable (`card << 8 | part`). `app::frames` holds the look's window (explorer 248 lp, editor, agent panel 392 lp).
+The live window draws them (`App::commit`), with `frames::background` (the gap under everything) and `frames::title_text`
+(the project's name in `ui-strong`, `fg`, 40 lp from the left: the look's padding, the project's mark and its gap) until
+the title row is a document.
 
 `skel::csd::Csd` is the decoration's geometry: an 8 lp shadow margin, a resize band of that margin and 4 lp inside the
 content's edge, corners 16 lp long, and the cursor each grab shows (`cursor`). It draws nothing; the window's buttons are
@@ -79,8 +92,9 @@ commands of the title-row document.
 
 `drgnx scene NAME --out DIR [--scale 1|2] [--theme dark|light|hc]` draws a scene off screen at 1440 by 900 lp and writes
 `NAME.png` and `NAME-facts.json` (the scene's size, the gap and the radius in pixels, and each card's rectangle). The scenes
-are `window-dark`, `window-light` and `window-hc`: the frames only. The title row, the status bar and their scenes come with
-the documents that draw them.
+are `window-dark`, `window-light` and `window-hc`: the frames and the title text of a window with no project (`drgnx`),
+drawn by the live window's own `draw::window_scene`. The title row's other parts, the status bar and their scenes come
+with the documents that draw them.
 
 ## Trace points
 
@@ -98,4 +112,7 @@ the documents that draw them.
 (`nh-recorder`) with a temporary HOME and read the compositor's commit log. `app/tests/raster.rs`: the raster thread
 with a gated compose. The backing's rows are in `crates/ui/glitnir/src/backing.rs`. `app/tests/displays.rs`: the scale and
 zoom rows, driven with records on two outputs at 1.0 and 1.5. `app/tests/scene.rs`: every scene at scale 1 and 2.
+`app/tests/first_frame.rs`: the live window's frame (resize, theme, damage) and, against `ritari` with an output of
+1440×900 at scale 1 and 2, the output's pixels (`snapshot`): three cards on the gap, the title text, and byte-equal to the
+scene. `app/tests/kwin.rs`: the real window under KWin presents and idles (KWin has no screen grab in the GUI image).
 `crates/ui/glitnir/tests/frames.rs` and `crates/ui/skel/tests/csd.rs`: the cards' pixels and the resize bands.

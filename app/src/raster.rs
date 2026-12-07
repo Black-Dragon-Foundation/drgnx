@@ -106,7 +106,7 @@ impl Raster {
     pub fn submit(&self, frame: Frame, size: (i32, i32)) {
         let (m, cv) = &*self.queue;
         let mut q = saman::lock(m);
-        // the replaced frame's damage stays owed: the newer frame's covers it, as the app damages whole windows
+        // the replaced frame's damage stays owed: the newer frame takes it over (a frame damages only what changed)
         let replaced = q.waiting.insert(frame.window, (frame, size));
         if let Some((old, _)) = replaced
             && let Some((new, _)) = q.waiting.get_mut(&old.window)
