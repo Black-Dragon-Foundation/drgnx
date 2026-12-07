@@ -73,16 +73,24 @@ impl Editor {
             writer: self.w,
             seq: self.seq,
         };
+        // a text event has the document's text events as parents; the path event (Create) is no parent of one
+        let text = matches!(op, Op::Insert { .. } | Op::Delete { .. });
         let ev = Event {
             id,
-            parents: Version::of(self.last.into_iter().collect()),
+            parents: Version::of(if text {
+                self.last.into_iter().collect()
+            } else {
+                Vec::new()
+            }),
             task: self.task,
             time_ms: self.seq * 10,
             op,
         };
         self.journal.append(&ev).unwrap();
         self.seq += 1;
-        self.last = Some(id);
+        if text {
+            self.last = Some(id);
+        }
     }
 
     /// Types `text` at the end.

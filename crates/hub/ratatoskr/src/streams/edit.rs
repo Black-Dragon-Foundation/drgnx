@@ -115,11 +115,11 @@ pub(super) fn whole_text_events(
                     bytes: false,
                 },
             );
-            let after = create.id;
             evs.push(create);
             if !text.is_empty() {
+                // a text event's parents are the document's text events: a new document has none (the Create is a path event)
                 evs.push(mk.make(
-                    vec![after],
+                    Vec::new(),
                     Op::Insert {
                         doc,
                         pos: 0,
@@ -237,7 +237,7 @@ fn edit_inner(st: &mut Store, hooks: &Hooks, who: &Agent, p: EditParams) -> vill
     let s = StreamId(p.stream);
     let Some(task) = st.stream(s)?.task else {
         return Err(villa::Error::refused(format!(
-            "stream {} is no task's: an agent edits the stream of its task, on the files the task's plan declares",
+            "stream {} is no task's: an agent edits the stream of its task, on the paths its task has declared",
             s.0
         )));
     };

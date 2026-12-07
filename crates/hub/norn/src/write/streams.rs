@@ -1,7 +1,7 @@
 //! The stream records (editing model §5; docs/develop/streams.md): `stream:<id>`, one entity for each stream of the hub's
 //! stream store, whose data names the store's id, the branch of a trunk and the task of a fork, and a `stream_of` link from
-//! the stream to its task. Only the hub writes them, as `("hub", Class::System)`; an agent, a user connection or the scan
-//! never does. The entity is a pointer into the stream store, never a second copy of the stream's state.
+//! the stream to its task. Only the system class writes them (the guard's rule is by class, as `always` and `huddle`), and
+//! the hub is the only code that calls [`put`] as that class; an agent, a user or an outside connection never does. The entity is a pointer into the stream store, never a second copy of the stream's state.
 
 use crate::store::{CoordError, WTx};
 use serde_json::{Value, json};
@@ -155,7 +155,6 @@ mod tests {
             (Class::Agent, "agent:s1"),
             (Class::User, "user"),
             (Class::Ext, "ext:s2"),
-            (Class::System, "scan:/w"),
         ] {
             let mut g = Guard::default();
             crate::grants::register(&mut g);

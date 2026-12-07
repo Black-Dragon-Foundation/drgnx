@@ -153,13 +153,14 @@ pub fn outside_tools() -> Vec<Box<dyn Tool<Ctx>>> {
     pick(super::outside_tool_names())
 }
 
-/// The area slices a hub session gets too (work, memory and process; the plan and record tools it has already).
+/// The area slices a hub session gets too (work, memory, process and streams; the plan and record tools it has already).
 pub fn session_area_tools() -> Vec<Box<dyn Tool<Ctx>>> {
     pick(
         super::OUTSIDE_WORK_TOOLS
             .iter()
             .chain(super::OUTSIDE_MEMORY_TOOLS)
             .chain(super::OUTSIDE_PROCESS_TOOLS)
+            .chain(super::OUTSIDE_STREAM_TOOLS)
             .copied(),
     )
 }
