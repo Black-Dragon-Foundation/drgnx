@@ -71,10 +71,7 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
         .window_mut(id)
         .ok_or_else(|| villa::Error::internal("The new window is gone."))?
         .layer(LayerKind::Root, None)?;
-    let raster = Raster::start(Scenes {
-        bg: premultiplied(fill),
-        scenes: Default::default(),
-    })?;
+    let raster = Raster::start(Scenes::new(premultiplied(fill)))?;
     let mut idle_said = false;
     loop {
         while let Some(rec) = shell.next_event() {

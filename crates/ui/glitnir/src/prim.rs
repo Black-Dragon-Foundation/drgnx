@@ -293,6 +293,7 @@ fn draw_run(run: &TextRun, atlases: &mut Atlases, clip: Rect, t: &mut Target) {
         let slot = match g.kind {
             AtlasKind::A8 => atlases.a8.get(&g.key),
             AtlasKind::Bgra => atlases.bgra.get(&g.key),
+            AtlasKind::Lcd => atlases.lcd.get(&g.key),
         };
         let Some(s) = slot else { continue };
         let (gx, gy) = (run.x + g.x + s.bearing_x, run.baseline - s.bearing_y);
@@ -307,6 +308,7 @@ fn draw_run(run: &TextRun, atlases: &mut Atlases, clip: Rect, t: &mut Target) {
                 let c = atlases.bgra.texel(&s, (x - gx) as u32, (y - gy) as u32);
                 t.px[i] = over(t.px[i], c, 255);
             }),
+            AtlasKind::Lcd => {}
         }
     }
 }

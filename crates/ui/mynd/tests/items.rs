@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use common::{at, content_damage, content_prims, engine, files, frame, scale, win};
 use glitnir::geom::Rect;
+use glitnir::layer::{LayerCommit, LayerKind};
 use kvardi::{Lp, Px};
 use mynd::layout::bar::{Center, Cut, Cutting, Fit, Placed, Seg, Spec, fit};
 use mynd::{Args, BlockId, Documents, Level, Size};
@@ -183,6 +184,61 @@ fn a_shadows_extent_is_in_the_damage() {
     assert!(
         d.h > c.h && d.w > c.w,
         "{d:?} is no bigger than the card {c:?}"
+    );
+}
+
+#[test]
+fn an_overlay_card_is_a_floating_layer_of_its_own() {
+    let (_sb, mut e) = engine();
+    let s = slab(&mut e);
+    let n = e.state(s, 0u32);
+    let mut w = win("dark");
+    let mut docs = Documents::new();
+    docs.register("float", move |ui, _| {
+        ui.text(move |r| format!("count {}", n.get(r)));
+        ui.card(Level::Overlay, |ui| {
+            ui.label("palette");
+        })
+        .width(Lp(160.0))
+        .height(Lp(80.0));
+        Ok(())
+    });
+    let i = docs
+        .open(&mut e, "float", Args::new(), at(400.0, 300.0))
+        .expect("open");
+    let first = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    let floating = |c: &[LayerCommit]| -> Vec<LayerCommit> {
+        c.iter()
+            .filter(|l| l.kind == LayerKind::Floating)
+            .cloned()
+            .collect()
+    };
+    let f0 = floating(&first);
+    assert_eq!(f0.len(), 1, "the overlay card has no layer of its own");
+    let card_ids: Vec<u64> = f0[0]
+        .scene
+        .iter()
+        .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter().map(|p| p.id())))
+        .collect();
+    assert!(!card_ids.is_empty(), "the floating layer draws nothing");
+    assert!(
+        content_prims(&first)
+            .iter()
+            .all(|p| !card_ids.contains(&p.id())),
+        "the card is drawn into the content layer too"
+    );
+    e.write(Origin::User, |wr| n.set(wr, 1));
+    let next = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    assert!(
+        !content_damage(&next).is_empty(),
+        "the text did not damage its layer"
+    );
+    let f1 = floating(&next);
+    assert_eq!(f1.len(), 1);
+    assert_eq!(f1[0].id, f0[0].id, "the card's layer is the same layer");
+    assert!(
+        f1[0].damage.is_empty(),
+        "a change under the card damaged the card's layer"
     );
 }
 

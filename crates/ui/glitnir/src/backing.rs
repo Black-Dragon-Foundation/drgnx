@@ -5,8 +5,12 @@
 
 use crate::committed::Committed;
 use crate::geom::Rect;
+use crate::prim::{Prim, Target};
 use kvardi::Px;
 use std::collections::BTreeMap;
+
+/// What draws a damaged part of a list on the GPU: its prims into the target of that part; false when it did not.
+pub type GpuDraw<'a> = dyn FnMut(&[Prim], &mut Target) -> bool + 'a;
 
 /// One window's picture: premultiplied ARGB, `w` x `h` device pixels, rows packed.
 #[derive(Debug, Clone, Default)]
@@ -91,6 +95,18 @@ impl Backing {
 
     /// Compose SCENE's layers over BG into the damage, which is then gone; the area composed.
     pub fn compose(&mut self, scene: Option<&Committed>, bg: u32) -> u64 {
+        self.compose_layers(scene.as_slice(), bg, None)
+    }
+
+    /// Compose SCENES (bottom first) over BG into the damage, which is then gone; the area composed. GPU, when given,
+    /// draws each damaged part of a list first (its prims, and a target of that part, the composed pixels under it
+    /// in place); where it answers false the CPU draws the part.
+    pub fn compose_layers(
+        &mut self,
+        scenes: &[&Committed],
+        bg: u32,
+        mut gpu: Option<&mut GpuDraw<'_>>,
+    ) -> u64 {
         let clips = std::mem::take(&mut self.damage);
         let stride = self.w as usize;
         for c in &clips {
@@ -99,21 +115,38 @@ impl Backing {
                 self.px[row + c.x as usize..row + (c.x + c.w) as usize].fill(bg);
             }
         }
-        if let Some(scene) = scene {
-            let mut t = crate::prim::Target {
-                px: &mut self.px,
-                w: self.w,
-                h: self.h,
-                stride,
-                origin: (0, 0),
-            };
-            crate::atlas::with_shared(|a| {
-                for p in scene.layers.iter().filter(|p| !p.prims.is_empty()) {
-                    for c in &clips {
-                        crate::prim::compose(&p.prims, a, c.intersect(&p.rect), &mut t);
+        let lists = scenes
+            .iter()
+            .flat_map(|s| s.layers.iter())
+            .filter(|p| !p.prims.is_empty());
+        for p in lists {
+            for c in &clips {
+                let part = c.intersect(&p.rect);
+                if part.is_empty() {
+                    continue;
+                }
+                if let Some(g) = gpu.as_mut() {
+                    let start = part.y as usize * stride + part.x as usize;
+                    let mut t = Target {
+                        px: &mut self.px[start..],
+                        w: part.w,
+                        h: part.h,
+                        stride,
+                        origin: (part.x, part.y),
+                    };
+                    if g(&p.prims, &mut t) {
+                        continue;
                     }
                 }
-            });
+                let mut t = Target {
+                    px: &mut self.px,
+                    w: self.w,
+                    h: self.h,
+                    stride,
+                    origin: (0, 0),
+                };
+                crate::atlas::with_shared(|a| crate::prim::compose(&p.prims, a, part, &mut t));
+            }
         }
         clips.iter().map(Rect::area).sum()
     }

@@ -1674,6 +1674,7 @@ dependencies = [
  "glitnir",
  "hlidskjalf",
  "kvardi",
+ "logi",
  "mot",
  "png 0.18.1",
  "raun",
@@ -3438,6 +3439,7 @@ dependencies = [
  "png 0.18.1",
  "saman",
  "stund",
+ "vag",
  "villa",
 ]
 

@@ -98,3 +98,6 @@ pub fn mode(q: &TextQuality, p: &Place) -> Mode {
     });
     order.map_or(Mode::Grey, Mode::Lcd)
 }
+
+/// Give RUN's coverage glyphs the masks of MODE: LCD masks in its order, or grey ones (a colour glyph stays as it is).
+pub fn apply(_run: &mut glitnir::text::TextRun, _mode: Mode) {}

@@ -3,7 +3,7 @@
 //! (`saman::ui::wait_readable`), as the UI thread does.
 
 use drgnx::frame::App;
-use drgnx::raster::{Compose, Composed, Raster};
+use drgnx::raster::{Compose, Composed, Raster, Scenes, Units};
 use glitnir::backing::Backings;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps};
@@ -126,6 +126,73 @@ fn the_ui_thread_never_waits_on_the_raster() {
     took.sort();
     let p99 = took[took.len() * 99 / 100];
     assert!(p99 < Duration::from_millis(2), "p99 {p99:?}");
+}
+
+/// A frame of window W that draws PRIMS over the whole of a 64 x 32 window.
+fn quads_frame(prims: Vec<glitnir::prim::Prim>) -> Frame {
+    let all = Rect::new(Px(0), Px(0), Px(64), Px(32));
+    Frame {
+        window: W,
+        scale_gen: 0,
+        layers: vec![LayerCommit {
+            id: LayerId(0),
+            kind: LayerKind::Root,
+            scene: Some(glitnir::committed::Committed::one(all, prims)),
+            damage: vec![all],
+            props: LayerProps::default(),
+        }],
+    }
+}
+
+/// The raster thread's `Unit::Gpu` arm (lavapipe in the check image): with `render.gpu = always` and the device awake,
+/// a change is drawn on the GPU, and its pixels are the CPU's.
+#[test]
+fn a_gpu_unit_change_rasters_on_the_device_and_matches_the_cpu() {
+    const BG: u32 = 0xff20_2020;
+    let clock = stund::Manual::default();
+    let mut gpu = logi::Gpu::new(
+        Arc::new(saman::Executor::new(1).unwrap()),
+        Arc::new(clock.clone()),
+        Arc::new(tidindi::Notices::new()),
+    );
+    gpu.wake();
+    assert!(gpu.wait_ready(Duration::from_secs(20)), "no device");
+    let model = glitnir::plan::CostModel {
+        a: 0.5,
+        b: 400.0,
+        c: 2.0,
+        d: 2_000.0,
+        u: 0.05,
+        wake_cost: 30_000_000.0,
+    };
+    let mut plan = glitnir::plan::Plan::new(model, Arc::new(clock.clone()));
+    plan.set_mode(glitnir::plan::GpuMode::Always);
+    let prims = glitnir::plan::flash::prims(
+        &[Rect::new(Px(4), Px(4), Px(40), Px(20))],
+        glitnir::plan::Unit::Gpu,
+        &mot::Theme::builtin()[0],
+    );
+    let size = (64, 32);
+    let mut on_gpu = Scenes::with_units(BG, Units::new(plan, gpu));
+    let mut on_cpu = Scenes::new(BG);
+    let g = on_gpu.compose(&mut Backings::default(), &quads_frame(prims.clone()), size);
+    let c = on_cpu.compose(&mut Backings::default(), &quads_frame(prims), size);
+    assert_eq!(
+        on_gpu.units().map(Units::gpu_rasters),
+        Some(1),
+        "the change was not drawn on the GPU"
+    );
+    let off = g
+        .pixels
+        .iter()
+        .zip(c.pixels.iter())
+        .flat_map(|(a, b)| a.to_le_bytes().into_iter().zip(b.to_le_bytes()))
+        .map(|(a, b)| a.abs_diff(b))
+        .max();
+    assert!(
+        off.is_some_and(|d| d <= 2),
+        "the GPU's pixels are off the CPU's by {off:?}"
+    );
 }
 
 #[test]

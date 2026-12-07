@@ -7,13 +7,16 @@
 use glitnir::backing::Backings;
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
-use glitnir::layer::Frame;
+use glitnir::layer::{Frame, LayerId};
+use glitnir::plan::{Change, Device, Plan, Unit};
+use glitnir::prim::Prim;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 /// A window's picture as the raster left it: its pixels (premultiplied ARGB, rows packed), its size and the damage
 /// the compose covered.
@@ -32,12 +35,99 @@ pub trait Compose: Send + 'static {
     fn compose(&mut self, backings: &mut Backings, frame: &Frame, size: (i32, i32)) -> Composed;
 }
 
+/// The render plan and the transient GPU: the raster's `Unit::Gpu` arm (docs/develop/render-plan.md).
+pub struct Units {
+    plan: Plan,
+    gpu: logi::Gpu,
+    /// Changes the GPU drew.
+    gpu_rasters: u64,
+}
+
+impl Units {
+    pub fn new(plan: Plan, gpu: logi::Gpu) -> Units {
+        Units {
+            plan,
+            gpu,
+            gpu_rasters: 0,
+        }
+    }
+
+    /// How many changes the GPU drew.
+    pub fn gpu_rasters(&self) -> u64 {
+        self.gpu_rasters
+    }
+
+    /// The unit for a change of DAMAGE over LAYERS. A wake the plan asks for starts the device on the work pool; until
+    /// it is ready the CPU draws.
+    fn decide(&mut self, layers: &[&Committed], damage: &[Rect]) -> Unit {
+        let off = matches!(self.gpu.state(), logi::State::Off { .. });
+        self.plan.set_device(Device {
+            awake: self.gpu.ready(),
+            available: !off,
+        });
+        let prims = layers
+            .iter()
+            .flat_map(|c| c.layers.iter().flat_map(|l| l.prims.iter()));
+        let (mut count, mut glyphs) = (0u32, 0u32);
+        for p in prims {
+            count += 1;
+            if let Prim::Text { run, .. } = p {
+                glyphs += u32::try_from(run.glyphs.len()).unwrap_or(u32::MAX);
+            }
+        }
+        let change = Change {
+            layer: LayerId(0),
+            props_only: false,
+            damaged_px: damage.iter().map(Rect::area).sum(),
+            glyphs,
+            path_px: 0,
+            prims: count,
+            effect: None,
+            animated: false,
+        };
+        let asked = self.plan.wakes();
+        let unit = self.plan.decide(&change, FRAME);
+        if self.plan.wakes() > asked {
+            self.gpu.wake();
+        }
+        unit
+    }
+}
+
+/// The frame budget the plan weighs a change against (120 Hz).
+const FRAME: Duration = Duration::from_micros(8_333);
+
 /// The editor's compose: the background, then each layer's committed scene, into the damage.
 pub struct Scenes {
     /// The background, premultiplied ARGB.
-    pub bg: u32,
-    /// Each window's last scene, kept while a frame does not change it.
-    pub scenes: BTreeMap<u64, Arc<Committed>>,
+    bg: u32,
+    /// Each window's layers' last scenes, kept while a frame does not change them.
+    scenes: BTreeMap<(u64, LayerId), Arc<Committed>>,
+    /// The plan and the GPU; `None`: every change on the CPU.
+    units: Option<Units>,
+}
+
+impl Scenes {
+    /// Every change on the CPU, over BG (premultiplied ARGB).
+    pub fn new(bg: u32) -> Scenes {
+        Scenes {
+            bg,
+            scenes: BTreeMap::new(),
+            units: None,
+        }
+    }
+
+    /// Each change on the unit U's plan gives it.
+    pub fn with_units(bg: u32, u: Units) -> Scenes {
+        Scenes {
+            units: Some(u),
+            ..Scenes::new(bg)
+        }
+    }
+
+    pub fn units(&self) -> Option<&Units> {
+        self.units.as_ref()
+    }
 }
 
 impl Compose for Scenes {
@@ -45,14 +135,28 @@ impl Compose for Scenes {
         let b = backings.ensure(frame.window, size.0, size.1);
         for l in &frame.layers {
             if let Some(s) = &l.scene {
-                self.scenes.insert(frame.window, Arc::clone(s));
+                self.scenes.insert((frame.window, l.id), Arc::clone(s));
             }
             for r in &l.damage {
                 b.damage(*r);
             }
         }
         let damage = b.pending().to_vec();
-        b.compose(self.scenes.get(&frame.window).map(|s| &**s), self.bg);
+        let layers: Vec<&Committed> = self
+            .scenes
+            .range((frame.window, LayerId(0))..=(frame.window, LayerId(u32::MAX)))
+            .map(|(_, s)| &**s)
+            .collect();
+        if !damage.is_empty()
+            && let Some(u) = &mut self.units
+        {
+            let t0 = stund::Instant::now();
+            let unit = u.decide(&layers, &damage);
+            b.compose_layers(&layers, self.bg, None);
+            u.plan.observe(unit, t0.elapsed());
+        } else {
+            b.compose_layers(&layers, self.bg, None);
+        }
         Composed {
             window: frame.window,
             scale_gen: frame.scale_gen,
