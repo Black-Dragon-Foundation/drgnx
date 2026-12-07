@@ -263,8 +263,11 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
     let _on = clock.on_this_thread();
     // the socket's folder is private to this user (the link refuses another); the fake `ratatoskr` is run from the build's
     // own folder, where programs may run (a temp folder may be `noexec`)
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("ensure.log");
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("drgnx");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let log = dir.join("ensure.log");
     let bins = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let bin = bins.path().join("ratatoskr");
     eitri::fs::write(
@@ -274,7 +277,7 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
     .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let hub = Hub::open_at(
-        dir.path().join("none.sock"),
+        dir.join("none.sock"),
         Opts {
             ensure: Some(bin),
             ..opts()
