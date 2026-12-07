@@ -20,6 +20,8 @@ pub enum ExecKind {
     Domr,
     Other,
     Container,
+    /// An input of a stage: a fetch, image or command artifact's build (`artifact` names it).
+    Input,
 }
 
 /// The OS a job needs: `linux` (the default; this machine and Linux runners) or `macos` (a Mac runner's host job: it
@@ -124,6 +126,23 @@ pub struct ExecRow {
     /// you"); absent while it waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_why: Option<String>,
+    /// How an ended job ended, as data (the same reason `jobs/why` gives); none while it waits or runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<super::runners::EndReason>,
+    /// The artifact an input job builds (the pack's name for it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
+    /// Its runner is not heard, and the attempt keeps running there until the grace ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreachable: Option<Unreachable>,
+}
+
+/// A runner that cannot be heard: its name, and since when (seconds since the epoch).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Unreachable {
+    pub runner: String,
+    pub since: u64,
 }
 
 /// One argument: at most 4096 characters.
@@ -425,6 +444,10 @@ fn check_start(p: &StartParams) -> Result<(), Error> {
         }
     }
     match (p.kind, &p.image) {
+        (Some(ExecKind::Input), _) => Err(invalid(
+            "kind",
+            "an input job is made by the hub for a stage's artifact, never started",
+        )),
         (Some(ExecKind::Container), None) => {
             Err(invalid("image", "a container job names an image"))
         }

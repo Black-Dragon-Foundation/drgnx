@@ -1,0 +1,5 @@
+{"scenario": "jobs/status-carries-its-cursor", "requires": ["v1"], "doc": "jobs/status names the jobs store's place on the change bus (`at`), read with its rows, so a client that applies bus changes drops each change at or below it."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/status", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"jobs": [], "at": {"store": "jobs", "instance_id": "$any", "version": "$any"}}}, "within_ms": 5000}

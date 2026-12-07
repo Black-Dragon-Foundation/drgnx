@@ -485,6 +485,8 @@ async fn start_as(
         ExecKind::Domr => CheckKind::Domr,
         ExecKind::Other => CheckKind::Other,
         ExecKind::Container => CheckKind::Container,
+        // refused at the registry's check (`exec/start` makes no input job)
+        ExecKind::Input => CheckKind::Other,
     };
     let user = user_job(&c.sid, kind, &ask)?;
     // a provider's key variable is refused as a key-like name is (the registry's check knows only the names)

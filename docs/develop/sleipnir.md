@@ -492,9 +492,15 @@ arrives; `jobs/peaks` reads those files (no migration). The pattern travels as `
 
 ### `result.json` (`linux::result`)
 
-`ResultJson { verdict, infra, counts { ran, passed, failed, skipped, crashed }, rows [{ name, verdict, attempt,
+`ResultJson { verdict, step?, infra, counts { ran, passed, failed, skipped, crashed }, rows [{ name, verdict, attempt,
 machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, disturbed, log }`. The CPU time and the memory peak
 are the job slice's (`cpu.stat`, `memory.peak`).
+
+`step { index, of, exit, signal, tail }` is there for an attempt that did not pass: the step that ended it, the exit or
+the signal, and the last 20 lines (4 KiB) of its output. A command or a fetch artifact with more than one step runs a
+script that writes `drgnx-step N of M` to stderr before each step (`artifact::command::container_argv`); `judge_run`
+takes the last mark in the log as the step (1 of 1 where there is none) and leaves the marks out of the tail. The hub
+reads it into the job's typed failure (`docs/develop/hub.md`, "Runners: the job store").
 
 ### Row parsers (`linux::parse`)
 

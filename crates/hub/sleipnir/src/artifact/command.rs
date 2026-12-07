@@ -31,8 +31,17 @@ pub fn container_argv(steps: &[Vec<String>], ctx: &Ctx) -> villa::Result<Vec<Str
         ));
     }
     let mut script = String::new();
-    for s in steps {
+    for (i, s) in steps.iter().enumerate() {
         let argv = expand(s, ctx)?;
+        // with more than one step, the script names each as it begins: a failed attempt's result says which one ended it
+        // (`drgnx-step N of M`, read by the runner's judge of the run)
+        if steps.len() > 1 {
+            script.push_str(&format!(
+                "echo 'drgnx-step {} of {}' >&2\n",
+                i + 1,
+                steps.len()
+            ));
+        }
         script.push_str(&argv.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "));
         script.push('\n');
     }

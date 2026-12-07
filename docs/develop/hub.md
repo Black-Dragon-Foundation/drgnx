@@ -1584,7 +1584,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `exec/get` | user | `{id: Id}` | `ExecRow` | no |
 | `exec/list` | user | `{running?: boolean, session?: Id}` | `{jobs?: [ExecRow]}` | no |
 | `exec/log` | user | `{from?: natnum, id: Id, n?: natnum, tail_bytes?: natnum}` | `{from?: natnum, id: string, lines?: [string], next?: natnum, running: boolean}` | no |
-| `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], features?: [string], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, mem_mib?: natnum, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {dialect?: string, listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
+| `exec/start` | user | `{argv: [string], background?: boolean, cwd?: AbsPath, env?: [{name: EnvName, value: string}], features?: [string], heavy?: boolean, image?: string, keys?: [string], kind?: "cargo" \| "ert" \| "domr" \| "other" \| "container" \| "input", lane?: "work" \| "timing", local_only?: boolean, machine?: Id, mem_mib?: natnum, memory_max?: string, name?: string, needs?: [Id], network?: boolean, nice?: integer, no_timebox?: boolean, os?: "linux" \| "macos", priority?: natnum, rows?: {dialect?: string, listed: [string], parser: string}, silent_s?: natnum, stall_s?: natnum, timebox_s?: natnum, whole_machine?: boolean, writes?: [string]}` | `{id: string, text: string}` | yes |
 | `exec/stop` | user | `{id: Id}` | `ExecRow` | yes |
 | `extensions/details` | user, agent | `{id: string}` | `DetailsResult` | no |
 | `extensions/modules` | user | `{modules: [{doc?: string, flags?: [string], name: string, packages?: [string], state: "on" \| "off" \| "needs-package" \| "failed", summaries?: [[string]]}]}` | `{}` | no |
@@ -1684,8 +1684,8 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/project-remove` | user | `{id: string}` | `boolean` | yes |
 | `jobs/records-prune` | user | `{}` | `{pruned: natnum}` | no |
 | `jobs/retire` | user | `{paths: [AbsPath]}` | `{released: natnum}` | no |
-| `jobs/status` | user, agent | `{}` | `{jobs?: [ExecRow], machines?: [MachineLine], waiters?: [WaiterLine]}` | no |
-| `jobs/why` | user, agent | `{id: Id}` | `{steps?: [WhyStep]}` | no |
+| `jobs/status` | user, agent | `{}` | `{at: Cursor, jobs?: [ExecRow], machines?: [MachineLine], waiters?: [WaiterLine]}` | no |
+| `jobs/why` | user, agent | `{id: Id}` | `{end?: JobEnd, steps?: [WhyStep]}` | no |
 | `lanes/brief` | user | `{lane: string}` | `{brief: string}` | no |
 | `lanes/list` | user | `{plan?: string}` | `{lanes?: [LaneRow]}` | no |
 | `machines/list` | user | `{}` | `{machines?: [Machine]}` | no |
@@ -4870,6 +4870,27 @@ Tests: `runners::job::tests` (one case per finding of the queue's review, and
 `a_job_behind_a_long_one_waits_past_the_limit_and_runs`) and `runners::job::props` (proptest: the seven invariants
 over random event sequences with restarts, twice, and at the end of each sequence the eighth: with the clock past
 every bound and the jobs ahead ended, every job has ended or waits only on the user) [D].
+
+**The typed end of a job** (jobs panel, D1 and D2; `runners/job/phase.rs`, `reason.rs`, `queue/failure.rs`):
+
+- **The failure.** An `End` has `failure: Option<Failure>`: `Step`, `Fetch` (for a fetch artifact's download, with the
+  hosts its network reaches), `Tests`, `Infra` or `TimedOut`. The runner's `finished` result says the failed step
+  (`result.json` `step`, [sleipnir](sleipnir.md)); `queue::failure::failure_of` reads it, the failing tests and the spec
+  into the failure, and it travels in `Evidence`. A local job's red gets its step and the tail of its log in
+  `exec/finish.rs`. The transition fills a missing one from the verdict for every end that ran and did not pass, so
+  the invariant is one: a ran end that did not pass has a failure (the ninth invariant of `runners::job::props`). A
+  row an older hub wrote has none, and `end_reason` reads it from its verdict.
+- **The reason.** `job::end_reason(&End)` is the one map to the wire's `EndReason` (`jobs/why`'s `end.reason`, the
+  row's `end_reason`); text is made from it by the readers. `Runner::job_end` adds the time and the last 20 lines (4 KiB)
+  of the job's log.
+- **One list.** A job's status in `exec/list`, `exec/get` and `jobs/status` is its phase in the job store, never
+  whether its folder holds `summary.json`; the record only gives the summary. A restart writes the record of every
+  job the store ended without one (`Inner::finish_unrecorded`, after the restore). An artifact's build (kind `build`,
+  no start request) is a row of kind `input` with the artifact's name.
+- **Unreachable.** `Phase::Detached` keeps `since`, when the runner was lost; the row's `unreachable` names the runner
+  and the time while the attempt runs on in its grace.
+- **The cursor.** `jobs/status` has `at`, the job store's `(instance, version)` read before the rows, so a client that
+  applies the bus's changes above it never misses one and re-applies at worst one the rows already hold.
 
 ## Runners: the queue
 

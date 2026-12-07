@@ -301,6 +301,7 @@ fn job_setup_failed(dir: &std::path::Path, why: &str) -> ExitCode {
     }
     let r = ResultJson {
         verdict: Verdict::Infra(infra::SETUP.into()),
+        step: None,
         infra: Some(format!("infra: {}", infra::SETUP)),
         counts: Default::default(),
         rows: vec![],

@@ -40,10 +40,27 @@ pub struct Peak {
     pub peak_mib: u64,
 }
 
+/// The step a failed attempt ended in: its number, how many there were, how it ended and the last lines of its output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepEnd {
+    /// 1-based.
+    pub index: u32,
+    /// How many steps the job has (1 for a job of one command).
+    pub of: u32,
+    /// Its exit code; none: a signal, or it never started.
+    pub exit: Option<i32>,
+    pub signal: Option<i32>,
+    /// The last lines of its output: at most 20, at most 4 KiB.
+    pub tail: Vec<String>,
+}
+
 /// An attempt's result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResultJson {
     pub verdict: Verdict,
+    /// The step a verdict that is not a pass ended in; none for a pass, and for a result an older runner wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<StepEnd>,
     /// The named reason of an `infra` verdict, with its prefix (`infra: setup`); none otherwise.
     pub infra: Option<String>,
     pub counts: Counts,
@@ -99,6 +116,7 @@ mod tests {
     fn result_json_shape() {
         let r = ResultJson {
             verdict: Verdict::Infra("setup".into()),
+            step: None,
             infra: Some("infra: setup".into()),
             counts: Counts {
                 ran: 2,

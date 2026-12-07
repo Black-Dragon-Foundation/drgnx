@@ -251,8 +251,22 @@ impl Inner {
                 _ => forseti::Verdict::Infra(LOST.into()),
             };
             let wall_s = (now() - meta.started).max(0.0);
+            // a red here failed its one step: its exit and the last lines of its log (a time out or an infra end is
+            // filled from its verdict by the store)
+            let failure = (verdict == forseti::Verdict::Red).then(|| {
+                let log = eitri::fs::read_to_string(dir.join("log")).unwrap_or_default();
+                let lines: Vec<String> = log.lines().map(String::from).collect();
+                crate::runners::job::Failure::Step {
+                    step: 1,
+                    steps: 1,
+                    exit,
+                    signal: None,
+                    tail: crate::runners::job::tail_of(&lines),
+                }
+            });
             let ended = queue::Exited {
                 exit,
+                failure,
                 ..queue::Exited::new(verdict, wall_s)
             };
             annall::done(
@@ -580,6 +594,20 @@ impl Inner {
             .collect()
     }
 
+    /// Records the end of every job the store ended whose folder has no record: the one place that settles what a hub
+    /// that stopped between the store's end and [`Inner::finish`] left. Returns how many it recorded; a second call, with
+    /// nothing left, returns 0.
+    pub(super) async fn finish_unrecorded(&self) -> usize {
+        let mut recorded = 0;
+        for id in self.unrecorded_ends() {
+            self.finish(&id).await;
+            if self.end(&id).await.is_some() {
+                recorded += 1;
+            }
+        }
+        recorded
+    }
+
     /// Watch every job a hub before this one left without a record of its end (its folder has no summary), as the job
     /// store says where each is and what its process is (`Job.proc`): one queued or on a runner is the store's restart's
     /// (below); one that runs here is adopted while its process lives (the store's restart ends it when not, and its end
@@ -695,6 +723,7 @@ impl Inner {
         crate::clock::spawn("exec:queue-restore", async move {
             me.clone().restore(alive).await;
             me.restored.send_replace(true);
+            me.finish_unrecorded().await;
             // the folders of jobs the store no longer holds: read from the store once the owner answers
             me.prune().await;
         });

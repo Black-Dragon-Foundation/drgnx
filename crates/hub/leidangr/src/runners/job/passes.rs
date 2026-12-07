@@ -37,11 +37,13 @@ pub struct UnitResult {
     pub tests: u32,
 }
 
-/// What a job's end carries to the pass index: the units it ran. Empty for a job that is no stage's, and for one whose
-/// machine is not the user's own (a shared runner's word is no pass).
+/// What a job's end carries to the store: the units it ran for the pass index (empty for a job that is no stage's, and
+/// for one whose machine is not the user's own: a shared runner's word is no pass), and what it failed with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Evidence {
     pub units: Vec<UnitResult>,
+    /// What the attempt failed with, for a verdict that is not a pass ([`Event::Verdict`]).
+    pub failure: Option<super::phase::Failure>,
 }
 
 /// The passes of EV's units that passed, written for job JOB of stage STAGE, ended at AT (in the transaction that ends it).
@@ -78,7 +80,10 @@ impl Store {
         // an `oom` with its re-run facts is the re-run rule's event: back to the queue larger, or ended for its reason
         let event = match (&verdict, oom) {
             (Verdict::Oom, Some(run)) => Event::Oom(run),
-            _ => Event::Verdict(verdict),
+            _ => Event::Verdict {
+                verdict,
+                failure: ev.failure.clone(),
+            },
         };
         Ok(self
             .apply_cmd(id, event, ctx, None, None, Some(ev))?
@@ -300,6 +305,7 @@ mod tests {
                     tests: 4,
                 },
             ],
+            ..Evidence::default()
         };
         s.apply_ended(j, verdict, &ev, None, &ctx(now)).unwrap();
     }
@@ -340,6 +346,7 @@ mod tests {
                 passed: true,
                 tests: 1,
             }],
+            ..Evidence::default()
         };
         assert!(
             s.apply_ended("xj0", Verdict::Pass, &ev, None, &ctx(300))

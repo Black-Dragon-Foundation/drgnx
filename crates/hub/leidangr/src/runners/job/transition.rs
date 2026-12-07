@@ -1,7 +1,9 @@
 //! The job's one writer's rule: [`transition`], pure. The store ([`super::store`]) applies its result in one
 //! transaction; nothing else changes a job's phase.
 
-use super::phase::{Class, End, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop, Why};
+use super::phase::{
+    Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop, Why,
+};
 use forseti::Verdict;
 
 /// What a transition needs besides the job and the event.
@@ -61,8 +63,12 @@ pub enum Event {
     Accepted,
     /// Its attempt went back to the queue, for REQUEUE.
     Requeued(Requeue),
-    /// Its current attempt's verdict.
-    Verdict(Verdict),
+    /// Its current attempt's verdict, and for one that is not a pass what it failed with (a missing one is filled from
+    /// the verdict, so a ran job's end always has it).
+    Verdict {
+        verdict: Verdict,
+        failure: Option<Failure>,
+    },
     /// Its current attempt ended `oom` ([`OomRun`]): it goes back to the queue larger, or it ends `oom` for its reason.
     Oom(OomRun),
     /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
@@ -85,6 +91,16 @@ pub enum Event {
     /// Its process here exited with this code (none: a signal, or never started): kept as [`Job::exit`] before the
     /// verdict that ends the job. Its phase doesn't change.
     Exited(Option<i32>),
+}
+
+impl Event {
+    /// A verdict with no failure of its own: a pass, or an end whose reason the store fills from the verdict.
+    pub fn verdict(verdict: Verdict) -> Event {
+        Event::Verdict {
+            verdict,
+            failure: None,
+        }
+    }
 }
 
 /// What the caller carries out once the transition is stored.
@@ -125,25 +141,64 @@ fn refused(why: impl Into<String>) -> villa::Error {
     villa::Error::invalid(why.into())
 }
 
+/// What a job that ran and did not pass ended with: the failure the attempt told, else one made from the verdict, so a
+/// ran job's end always has it. Other ends (a stop, a lost runner, a wait) have none: their [`How`] says it.
+fn failure_of_end(
+    job: &Job,
+    verdict: &Verdict,
+    how: &How,
+    given: Option<Failure>,
+) -> Option<Failure> {
+    if given.is_some() || !matches!(how, How::Ran(_)) || passed(verdict) {
+        return given;
+    }
+    Some(match verdict {
+        Verdict::Timeout => Failure::TimedOut {
+            limit_s: job.spec.timeout_s,
+        },
+        Verdict::Infra(text) => {
+            let class = text
+                .split([' ', ':', '('])
+                .next()
+                .filter(|c| !c.is_empty())
+                .unwrap_or("infra");
+            Failure::Infra {
+                class: class.into(),
+                detail: text.clone(),
+            }
+        }
+        _ => Failure::Step {
+            step: 1,
+            steps: 1,
+            exit: None,
+            signal: None,
+            tail: vec![],
+        },
+    })
+}
+
 /// JOB's next phase after EV at CTX, and what to carry out; an error for an event its phase can't take (the job is then
 /// unchanged).
 pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec<Effect>)> {
     let now = ctx.now;
     let attempt = job.attempt;
-    let end = |verdict: Verdict, how: How| -> (Phase, Vec<Effect>) {
+    let end_with = |verdict: Verdict, how: How, given: Option<Failure>| -> (Phase, Vec<Effect>) {
         let mut fx = vec![Effect::Ended(verdict.clone())];
         if attempt > 0 {
             fx.push(Effect::Forget { attempt });
         }
+        let failure = failure_of_end(job, &verdict, &how, given);
         (
             Phase::Ended(End {
                 verdict,
                 at: now,
                 how,
+                failure,
             }),
             fx,
         )
     };
+    let end = |verdict: Verdict, how: How| end_with(verdict, how, None);
     let requeue = |r: Requeue| -> (Phase, Vec<Effect>) {
         (
             ready(job, Why::New(Some(r)), ctx),
@@ -379,13 +434,27 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 },
             )
         }
-        (Phase::Running { site, .. }, Event::Verdict(v)) => {
-            Ok(end(v.clone(), How::Ran(site.clone())))
-        }
-        (Phase::Offered { runner, .. } | Phase::Detached { runner, .. }, Event::Verdict(v)) => {
-            Ok(end(v.clone(), How::Ran(Site::Runner(runner.clone()))))
-        }
-        (Phase::Stopping { stop, .. }, Event::Verdict(_)) => {
+        (
+            Phase::Running { site, .. },
+            Event::Verdict {
+                verdict, failure, ..
+            },
+        ) => Ok(end_with(
+            verdict.clone(),
+            How::Ran(site.clone()),
+            failure.clone(),
+        )),
+        (
+            Phase::Offered { runner, .. } | Phase::Detached { runner, .. },
+            Event::Verdict {
+                verdict, failure, ..
+            },
+        ) => Ok(end_with(
+            verdict.clone(),
+            How::Ran(Site::Runner(runner.clone())),
+            failure.clone(),
+        )),
+        (Phase::Stopping { stop, .. }, Event::Verdict { .. }) => {
             Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
         }
         (
@@ -401,6 +470,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                     runner: runner.clone(),
                     attempt: *attempt,
                     grace_until: *g,
+                    since: now,
                 },
                 vec![],
             ),
@@ -491,6 +561,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 runner: runner.clone(),
                 attempt: *attempt,
                 grace_until: now + RESTART_GRACE_S,
+                since: now,
             },
             vec![],
         )),

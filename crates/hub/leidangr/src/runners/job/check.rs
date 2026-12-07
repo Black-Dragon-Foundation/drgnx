@@ -345,7 +345,7 @@ mod tests {
     }
 
     fn end(s: &mut Store, id: &str, v: Verdict, at: u64) {
-        s.apply(id, Event::Verdict(v), &ctx(at)).unwrap();
+        s.apply(id, Event::verdict(v), &ctx(at)).unwrap();
     }
 
     fn waiting(s: &Store, check: &str) -> Option<Vec<String>> {
@@ -534,7 +534,7 @@ mod tests {
         s.apply("xj1", stop(110), &ctx(110)).unwrap();
         assert_eq!(waiting(&s, "c1"), Some(vec!["xj0".to_string()]));
         s.apply("xj0", stop(111), &ctx(111)).unwrap();
-        s.apply("xj0", Event::Verdict(Verdict::Cancelled), &ctx(112))
+        s.apply("xj0", Event::verdict(Verdict::Cancelled), &ctx(112))
             .unwrap();
         let CheckState::Ended(done) = s.check("c1").unwrap().1 else {
             panic!("both stages ended");
@@ -592,7 +592,7 @@ mod tests {
                     }
                     Op::Verdict(i, v) => {
                         let v = match v { 0 => Verdict::Pass, 1 => Verdict::Red, 2 => Verdict::Infra("x".into()), _ => Verdict::Cancelled };
-                        tried(&mut s, ids[i], Event::Verdict(v), &ctx(now));
+                        tried(&mut s, ids[i], Event::verdict(v), &ctx(now));
                     }
                     Op::Stop(i) => {
                         let stop = Event::Stop(super::super::phase::Stop { by: "you".into(), at: now });
@@ -645,7 +645,7 @@ mod tests {
                     let stop = Event::Stop(super::super::phase::Stop { by: "you".into(), at: now });
                     tried(&mut s, id, stop, &ctx(now));
                     // a stop here ends at its process's exit
-                    tried(&mut s, id, Event::Verdict(Verdict::Cancelled), &ctx(now));
+                    tried(&mut s, id, Event::verdict(Verdict::Cancelled), &ctx(now));
                 }
             }
             for i in 0..2 {

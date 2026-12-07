@@ -430,7 +430,7 @@ mod tests {
         s.apply("xj0", placed(Site::Local, 1, 110), &ctx(110))
             .unwrap();
         assert_eq!(heard(&mut sub), vec![(3, vec!["xj0".to_string()])]);
-        s.apply("xj0", Event::Verdict(forseti::Verdict::Pass), &ctx(120))
+        s.apply("xj0", Event::verdict(forseti::Verdict::Pass), &ctx(120))
             .unwrap();
         assert_eq!(s.version(), 4, "the bus carries the store's own version");
         let got = heard(&mut sub);

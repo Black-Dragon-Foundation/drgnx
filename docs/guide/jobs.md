@@ -82,6 +82,15 @@ take none of its job slots. They are jobs like any other: they show in the jobs 
 user stops it"), and `stop` ends them. After a hub restart a server whose process still runs is watched again; one
 whose process is gone ends as infra (`hub restarted: the server … was gone`), so you know to start it again.
 
+A job that ended always says how. `jobs why J` names the reason and prints the last lines of the job's log, for a job
+that failed on a step (`ended red: step 2 of 3 failed, exit 7`), a fetch artifact's download that did not reach its
+hosts (`ended red: fetch failed (step 1 of 1, exit 6; hosts github.com:443)`), a time out, a stop, a lost runner, an
+infra end and the rest. The download of a fetch or an image artifact is a job of its own, kind `input`, in the list and
+for `jobs why` like any job. The list never shows a job as running once the hub has ended it, even in the moment before
+its summary is written, and a hub that starts again writes the summary of every job the last hub left ended without
+one. A job whose runner cannot be heard shows `runner unreachable since 14:02Z`: its attempt runs on until the
+runner's grace ends, then the job ends as `runner lost`.
+
 ### This machine's switches
 
 ```

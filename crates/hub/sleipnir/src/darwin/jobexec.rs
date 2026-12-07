@@ -396,6 +396,7 @@ fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
     .max(seen.peak);
     ResultJson {
         verdict,
+        step: None,
         infra,
         counts: parsed.counts,
         failing: parsed.failing(),
