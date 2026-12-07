@@ -12,9 +12,8 @@ use std::sync::Arc;
 /// Minimap rows in one tile.
 pub const TILE_ROWS: usize = 256;
 
-/// A window layer's minimap as the scene draws it ([`crate::scene::Scene::set_minimap`]), over the frame's pixels
-/// inside the window: the surface, the tiles and the bands, all clipped to the part revealed.  Root device px;
-/// colours premultiplied ARGB.
+/// A window layer's minimap as a view draws it, over the window's pixels: the surface, the tiles and the bands, all
+/// clipped to the part revealed.  Root device px; colours premultiplied ARGB.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Minimap {
     /// The whole minimap when open: over the text's right edge (or left, with `left`).

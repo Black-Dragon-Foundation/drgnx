@@ -10,6 +10,7 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::utils::Transform;
 use smithay::wayland::compositor::{self, with_states};
 use smithay::wayland::fractional_scale::{with_fractional_scale, FractionalScaleHandler};
+use std::time::Duration;
 
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
@@ -62,9 +63,10 @@ pub fn scale(state: &mut State, req: &Value) -> Value {
     json!({"ok": true})
 }
 
-/// `{"cmd":"output","op":"add"|"remove"|"scale","name":"N","size":[W,H],"scale120":S}`: adds a wl_output global
-/// (to the right of the others), removes one, or changes one's scale (the first output also moves the surfaces'
-/// scale, as `scale` does).
+/// `{"cmd":"output","op":"add"|"remove"|"scale","name":"N","size":[W,H],"scale120":S,"refresh_mhz":R}`: adds a
+/// wl_output global (to the right of the others), removes one, or changes one's scale (the first output also moves the
+/// surfaces' scale, as `scale` does).  An output added with `refresh_mhz` runs a frame clock of its own: a surface that
+/// entered it (`enter`), and that surface's subsurfaces, get callbacks and feedback only at its vblanks.
 pub fn output(state: &mut State, req: &Value) -> Value {
     let Some(name) = req.get("name").and_then(Value::as_str) else {
         return err("\"name\" is required");
@@ -101,10 +103,26 @@ pub fn output(state: &mut State, req: &Value) -> Value {
                     model: "recorder".into(),
                 },
             );
+            let own = req
+                .get("refresh_mhz")
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+                .filter(|&n| n > 0);
             let mode = Mode {
                 size: (w, h).into(),
-                refresh: state.pacing.refresh_mhz,
+                refresh: own.unwrap_or(state.pacing.refresh_mhz),
             };
+            if let Some(mhz) = own {
+                let now = state.mono_base + Duration::from_nanos(state.manual_ns);
+                let period = crate::clock::period(mhz);
+                state.pacing.own_rates.insert(
+                    name.into(),
+                    crate::clock::OutputClock {
+                        period,
+                        next: now + period,
+                    },
+                );
+            }
             let ceil = scale120.unwrap_or(120).div_ceil(120) as i32;
             out.change_current_state(
                 Some(mode),
@@ -121,6 +139,8 @@ pub fn output(state: &mut State, req: &Value) -> Value {
             Some(i) => {
                 let (_, global) = state.outputs.remove(i);
                 state.display.remove_global::<State>(global);
+                state.pacing.own_rates.remove(name);
+                state.pacing.entered.retain(|_, n| n != name);
                 json!({"ok": true})
             }
             None => err("no such output"),
@@ -152,8 +172,12 @@ pub fn output(state: &mut State, req: &Value) -> Value {
             };
             if op == "enter" {
                 state.outputs[i].0.enter(&surface);
+                state.pacing.entered.insert(surface.id(), name.into());
             } else {
                 state.outputs[i].0.leave(&surface);
+                if state.pacing.entered.get(&surface.id()).map(String::as_str) == Some(name) {
+                    state.pacing.entered.remove(&surface.id());
+                }
             }
             json!({"ok": true})
         }

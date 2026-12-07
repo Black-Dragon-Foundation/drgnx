@@ -90,6 +90,7 @@ bru = { clean = true, state = true }
 ritari = { clean = true, state = true }
 skel = { clean = true, state = true }
 glitnir = { clean = true, state = true }
+logi = { clean = true, state = true }
 sja = { clean = true, state = true }
 smidja = { clean = true, state = true }
 runstav = { clean = true, state = true }

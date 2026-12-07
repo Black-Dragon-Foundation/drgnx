@@ -8,7 +8,7 @@ use crate::geom::Rect;
 use kvardi::Px;
 use std::sync::Arc;
 
-/// One edge ([`crate::scene::Scene::set_edges`]).  Colours are premultiplied ARGB.
+/// One edge.  Colours are premultiplied ARGB.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Edge {
     /// The start, the bends and the end, root device px (the centre of each pixel is at +0.5).

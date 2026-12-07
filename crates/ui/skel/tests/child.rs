@@ -222,10 +222,17 @@ fn commit(shell: &mut WaylandShell, id: u64) {
     shell.flush().unwrap();
 }
 
-/// Present root `id`'s tree: the recorded state goes out with its commits.
+/// Present root `id`'s tree: each child that owes a commit commits bare, deepest first, then the root, so the recorded
+/// state goes out.
 fn present(shell: &mut WaylandShell, id: u64) {
-    shell.present_tree(id).unwrap();
-    shell.flush().unwrap();
+    let mut kids = shell.window_stacking(id).unwrap();
+    kids.reverse();
+    for k in kids {
+        if shell.window_ready(k).unwrap() & NHSHELL_READY_OWED != 0 {
+            shell.present_bare(k).unwrap();
+        }
+    }
+    shell.present_bare(id).unwrap();
 }
 
 /// The recorder's next commit number.
@@ -329,25 +336,6 @@ mod child {
         // a grandchild comes right after its parent
         let g = child(&mut shell, a, 0, 0);
         assert_eq!(shell.window_stacking(parent).unwrap(), [b, a, g]);
-    }
-
-    #[test]
-    fn draw_count_counts_what_showed() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let c = child(&mut shell, parent, 0, 0);
-        commit(&mut shell, parent);
-        let drawn = shell.draw_count(parent).unwrap();
-        assert!(drawn >= 1, "the first buffer counts");
-        shell.set_position(c, 5, 6).unwrap();
-        present(&mut shell, parent);
-        assert_eq!(
-            shell.draw_count(parent).unwrap(),
-            drawn + 1,
-            "a bare commit that moves a child"
-        );
-        assert_eq!(shell.draw_count(c).unwrap(), 0, "a child paces nothing");
     }
 
     #[test]
@@ -760,110 +748,10 @@ mod child {
         shell.flush().unwrap();
         still(&shell, &rec, c, |n| n.contains("\"position\":[40,30]"));
         assert!(commits_since(&rec, seq).is_empty(), "recorded, not sent");
-        assert!(!shell.present_tree(root).unwrap(), "bare commits only");
-        shell.flush().unwrap();
+        present(&mut shell, root);
         rec.wait_window(&shell, c, |n| n.contains("\"position\":[70,10]"));
         assert_eq!(commits_of(&rec, seq, c).len(), 1, "the child's commit");
         assert!(!commits_of(&rec, seq, root).is_empty(), "the root's");
-    }
-
-    /// Moves, raises, regions, hides and alpha send nothing on their own: every commit of the tree is
-    /// `present_tree`'s, and it applies all of them.
-    #[test]
-    fn no_commit_outside_present_tree() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let root = window(&mut shell);
-        let a = child(&mut shell, root, 0, 0);
-        let b = child(&mut shell, root, 10, 10);
-        draw(&mut shell, a, 100, 60);
-        draw(&mut shell, b, 100, 60);
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, b, |n| n.contains("\"mapped\":true"));
-        rec.wait_window(&shell, root, |n| {
-            n.contains(&format!("\"children\":[{a},{b}]"))
-        });
-        // the setup's own commits went through the host-driven calls
-        let off = shell.commits_off_presenter();
-        let seq = next_seq(&rec);
-        shell.set_position(a, 30, 20).unwrap();
-        shell.stack(a, b, true).unwrap();
-        shell
-            .set_input_region(b, &[Rect::new(Px(5), Px(5), Px(9), Px(9))])
-            .unwrap();
-        shell.set_mapped(b, false).unwrap();
-        shell.set_alpha(a, u32::MAX / 2).unwrap();
-        shell.set_alpha(root, u32::MAX / 2).unwrap();
-        shell
-            .set_input_region(root, &[Rect::new(Px(0), Px(0), Px(150), Px(80))])
-            .unwrap();
-        shell.set_geometry(root, 0, 0, 200, 100).unwrap();
-        shell.set_mapped(root, true).unwrap();
-        shell.flush().unwrap();
-        drain(&mut shell);
-        assert!(commits_since(&rec, seq).is_empty(), "recorded, not sent");
-        assert_eq!(shell.commits_off_presenter(), off);
-        assert!(!shell.present_tree(root).unwrap());
-        shell.flush().unwrap();
-        rec.wait_window(&shell, a, |n| n.contains("\"position\":[30,20]"));
-        rec.wait_window(&shell, root, |n| {
-            n.contains(&format!("\"children\":[{b},{a}]"))
-                && n.contains("\"input_region\":[[0,0,150,80]]")
-        });
-        rec.wait_window(&shell, b, |n| {
-            n.contains("\"mapped\":false") && n.contains("\"input_region\":[[5,5,9,9]]")
-        });
-        assert_eq!(shell.commits_off_presenter(), off, "all present_tree's");
-        assert!(shell.next_event().is_ok(), "no protocol error");
-    }
-
-    /// Review Focus 4: a destroy takes the tree's mutex.  While another thread holds it (as a presenter between its
-    /// decision and its commit), destroying a child waits for that thread only; nothing is committed on the destroyed
-    /// surfaces after, though their state was recorded, and the root's record that names them is skipped.
-    #[test]
-    fn destroy_under_the_tree_lock() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let root = window(&mut shell);
-        let c = child(&mut shell, root, 0, 0);
-        let g = child(&mut shell, c, 5, 5);
-        draw(&mut shell, g, 40, 30);
-        draw(&mut shell, c, 100, 60);
-        shell.present_bare(root).unwrap();
-        rec.wait_window(&shell, g, |n| n.contains("\"mapped\":true"));
-        shell.set_position(g, 9, 9).unwrap();
-        shell
-            .set_input_region(c, &[Rect::new(Px(1), Px(1), Px(10), Px(10))])
-            .unwrap();
-        shell.stack(c, 0, false).unwrap();
-        shell.flush().unwrap();
-        let seq = next_seq(&rec);
-        let held = shell.hold_tree(c, 200).expect("the tree");
-        let t0 = Instant::now();
-        shell.window_destroy(c).unwrap();
-        let waited = t0.elapsed();
-        held.join().unwrap();
-        assert!(
-            waited >= Duration::from_millis(150),
-            "the destroy waited for the hook: {waited:?}"
-        );
-        assert!(
-            waited < Duration::from_millis(600),
-            "and for nothing else: {waited:?}"
-        );
-        assert!(!shell.present_tree(root).unwrap());
-        shell.flush().unwrap();
-        rec.wait_surfaces(1);
-        drain(&mut shell);
-        for id in [c, g] {
-            assert!(
-                commits_of(&rec, seq, id).is_empty(),
-                "a commit on destroyed {id}: {:?}",
-                commits_since(&rec, seq)
-            );
-        }
-        assert!(!commits_of(&rec, seq, root).is_empty(), "the root's");
-        assert!(matches!(shell.present_bare(c), Err(ShellError::State)));
     }
 }
 
@@ -881,7 +769,7 @@ mod alpha {
         shell.set_alpha(root, u32::MAX / 2).unwrap();
         sync(&shell);
         assert!(commits_since(&rec, seq).is_empty(), "recorded, not sent");
-        assert!(!shell.present_tree(root).unwrap(), "a bare commit");
+        shell.present_bare(root).unwrap();
         sync(&shell);
         let first = commits_of(&rec, seq, root)
             .into_iter()

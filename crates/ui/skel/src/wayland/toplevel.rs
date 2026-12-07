@@ -15,8 +15,6 @@ use crate::wayland::MainState;
 use crate::wayland::WaylandShell;
 use crate::wayland::serial::SerialKind;
 use glitnir::geom::Rect;
-use glitnir::layout::LayoutLeg;
-use glitnir::motion::MotionSpec;
 use kvardi::Px;
 use std::sync::atomic::Ordering;
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -365,44 +363,9 @@ impl ShellBackend for WaylandShell {
         self.window_set_input_region(id, rects)
     }
 
-    fn set_child_place(
-        &mut self,
-        id: WindowId,
-        pos: Option<(i32, i32)>,
-        input: Option<&[Rect]>,
-    ) -> ShellResult {
-        self.live()?;
-        self.window_set_child_place(id, pos, input)
-    }
-
     fn set_mapped(&mut self, id: WindowId, on: bool) -> ShellResult {
         self.live()?;
         self.window_set_mapped(id, on)
-    }
-
-    fn set_motion(&mut self, id: WindowId, spec: Option<MotionSpec>) -> ShellResult {
-        self.live()?;
-        self.window_set_motion(id, spec)
-    }
-
-    fn set_backdrop(&mut self, id: WindowId, blur_px: f32) -> ShellResult {
-        self.live()?;
-        self.window_set_backdrop(id, blur_px)
-    }
-
-    fn layout_capture(&mut self, root: WindowId, key: u64, n: u64, rect: Rect) -> ShellResult {
-        self.live()?;
-        self.publish_capture(root, key, n, rect)
-    }
-
-    fn layout_leg(&mut self, root: WindowId, key: u64, leg: Option<LayoutLeg>) -> ShellResult {
-        self.live()?;
-        self.publish_leg(root, key, leg)
-    }
-
-    fn layout_captured(&self, root: WindowId, key: u64) -> ShellResult<LayoutAck> {
-        self.live()?;
-        self.publish_ack(root, key)
     }
 
     fn window_grabbed(&self, id: WindowId) -> ShellResult<bool> {
@@ -603,39 +566,9 @@ impl ShellBackend for WaylandShell {
         self.window_set_alpha(id, factor)
     }
 
-    fn publish(
-        &mut self,
-        root: WindowId,
-        frames: &[SurfaceFrame],
-        t_key_ns: u64,
-    ) -> ShellResult<bool> {
-        self.live()?;
-        self.publish_impl(root, frames, t_key_ns)
-    }
-
-    fn present_tree(&mut self, root: WindowId) -> ShellResult<bool> {
-        self.live()?;
-        self.present_tree_impl(root)
-    }
-
-    fn set_presenter_thread(&mut self, on: bool) -> ShellResult {
-        self.live()?;
-        self.set_presenter_thread_impl(on)
-    }
-
-    fn presenter_stats(&self) -> ShellResult<NhShellPresenterStats> {
-        self.live()?;
-        Ok(self.presenter_stats_impl())
-    }
-
     fn window_stacking(&self, root: WindowId) -> ShellResult<Vec<WindowId>> {
         self.live()?;
         Ok(self.main.stacked_under(root))
-    }
-
-    fn draw_count(&self, root: WindowId) -> ShellResult<u64> {
-        self.live()?;
-        self.main.present_draws(root).ok_or(ShellError::State)
     }
 
     /// A `wl_display.sync` on the reader's queue: the reader handles its answer after every event before it, so
@@ -651,24 +584,9 @@ impl ShellBackend for WaylandShell {
         rx.recv_timeout(timeout).map_err(|_| ShellError::Timeout)
     }
 
-    fn tree_snapshot(
-        &self,
-        root: WindowId,
-        frames: &[SurfaceFrame],
-        composed: bool,
-    ) -> ShellResult<Vec<u32>> {
-        self.live()?;
-        self.tree_snapshot_impl(root, frames, composed)
-    }
-
     /// Works on a lost connection too: it touches nothing.
     fn abandon(&self) -> Abandon {
         self.abandon_impl()
-    }
-
-    fn presenter_timing(&self) -> ShellResult<PresenterTiming> {
-        self.live()?;
-        Ok(self.presenting.stats.timing())
     }
 
     fn text_input_enable(&mut self, w: WindowId, on: bool) -> ShellResult {
@@ -749,8 +667,8 @@ impl ShellBackend for WaylandShell {
     }
 }
 
-/// The host-driven presenter, which the host no longer uses (it publishes, and `present_tree` presents): kept outside
-/// `ShellBackend` for the T1 tests that drive a window's pacer and buffers directly.
+/// The host-driven presenter: what [`crate::shell::Native`] presents a window's root layer with, outside
+/// `ShellBackend`.
 impl WaylandShell {
     /// The host drew something: `FRAME_READY` follows when the window's pacer lets it present.
     pub fn window_dirty(&mut self, id: WindowId) -> ShellResult {

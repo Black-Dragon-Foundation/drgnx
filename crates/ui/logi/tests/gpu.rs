@@ -1,0 +1,205 @@
+//! The transient GPU path on lavapipe (the check image's software Vulkan): no device until the plan promotes a layer,
+//! none 2 s after the last work, the blur equal to the CPU kernel's, and a failure that turns the GPU off once.
+//! test-pattern: real device (lavapipe); time is a `stund::Manual` the test moves.
+
+use glitnir::blur::Backdrop;
+use glitnir::geom::Rect;
+use glitnir::layer::LayerId;
+use glitnir::plan::{Change, CostModel, Device, Plan, Unit};
+use glitnir::prim::{Prim, Target};
+use kvardi::Px;
+use logi::{Gpu, State};
+use std::sync::Arc;
+use std::time::Duration;
+
+const FRAME: Duration = Duration::from_micros(8_333);
+
+fn gpu() -> (Gpu, stund::Manual, Arc<tidindi::Notices>) {
+    let clock = stund::Manual::default();
+    let notices = Arc::new(tidindi::Notices::new());
+    let g = Gpu::new(
+        Arc::new(saman::Executor::new(1).unwrap()),
+        Arc::new(clock.clone()),
+        notices.clone(),
+    );
+    (g, clock, notices)
+}
+
+fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect::new(Px(x), Px(y), Px(w), Px(h))
+}
+
+/// Quads to draw: the flash-damage tint's (glitnir builds them; no primitive is built outside the view layer).
+fn quad() -> Vec<Prim> {
+    glitnir::plan::flash::prims(&[rect(4, 4, 56, 24)], Unit::Gpu, &mot::Theme::builtin()[0])
+}
+
+fn draw(g: &mut Gpu) -> villa::Result<Vec<u32>> {
+    let mut px = vec![0u32; 64 * 32];
+    let mut t = Target {
+        px: &mut px,
+        w: 64,
+        h: 32,
+        stride: 64,
+        origin: (0, 0),
+    };
+    g.raster(&quad(), &mut t)?;
+    Ok(px)
+}
+
+#[test]
+fn no_device_until_the_first_promotion() {
+    let (mut g, clock, _) = gpu();
+    let model = CostModel {
+        a: 0.5,
+        b: 400.0,
+        c: 2.0,
+        d: 2_000.0,
+        u: 0.05,
+        wake_cost: 30_000_000.0,
+    };
+    let mut plan = Plan::new(model, Arc::new(clock.clone()));
+    let change = Change {
+        layer: LayerId(1),
+        props_only: false,
+        damaged_px: 400 * 300,
+        glyphs: 0,
+        path_px: 0,
+        prims: 4,
+        effect: None,
+        animated: true,
+    };
+    let mut woke_at = None;
+    for frame in 1..=4 {
+        plan.set_device(Device {
+            awake: g.ready(),
+            available: true,
+        });
+        let before = plan.wakes();
+        let u = plan.decide(&change, FRAME);
+        if plan.wakes() > before {
+            g.wake();
+            woke_at.get_or_insert(frame);
+        }
+        if frame < 3 {
+            assert_eq!(*g.state(), State::Asleep, "a device at frame {frame}");
+            assert_ne!(u, Unit::Gpu);
+        }
+        g.tick();
+        clock.advance(FRAME);
+    }
+    assert_eq!(
+        woke_at,
+        Some(3),
+        "the device was not asked for at the promotion"
+    );
+    assert_ne!(*g.state(), State::Asleep);
+}
+
+#[test]
+fn the_device_is_gone_2s_after_the_last_gpu_work() {
+    let (mut g, clock, _) = gpu();
+    g.wake();
+    assert!(
+        g.wait_ready(Duration::from_secs(30)),
+        "no device: {:?}",
+        g.state()
+    );
+    draw(&mut g).unwrap();
+    clock.advance(Duration::from_millis(1_900));
+    g.tick();
+    assert_eq!(*g.state(), State::Ready, "gone before 2 s");
+    draw(&mut g).unwrap();
+    clock.advance(Duration::from_millis(1_999));
+    g.tick();
+    assert_eq!(*g.state(), State::Ready, "the last work did not count");
+    clock.advance(Duration::from_millis(2));
+    g.tick();
+    assert_eq!(
+        *g.state(),
+        State::Asleep,
+        "still there 2 s after the last work"
+    );
+}
+
+#[test]
+fn gpu_blur_matches_the_cpu_kernel_within_2_levels() {
+    // a page of text, 256 x 200, blurred under the palette (σ 12 device px)
+    let (w, h) = (256i32, 200i32);
+    let mut src = vec![0xffff_ffffu32; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            if y % 18 < 10 && (x / 3 + y / 18) % 7 < 4 {
+                src[(y * w + x) as usize] = 0xff20_2428;
+            }
+        }
+    }
+    let region = rect(40, 30, 176, 140);
+    let mut cpu = Backdrop::new();
+    cpu.update(&src, w as usize, (w, h), region, 12.0, 1.0, &[]);
+    let mut want = vec![0u32; (region.w * region.h) as usize];
+    for r in 0..region.h {
+        let row = &mut want[(r * region.w) as usize..][..region.w as usize];
+        cpu.sample_row(region.y + r, region.x, row);
+    }
+    let (mut g, _, _) = gpu();
+    g.wake();
+    assert!(
+        g.wait_ready(Duration::from_secs(30)),
+        "no device: {:?}",
+        g.state()
+    );
+    let mut got = vec![0u32; want.len()];
+    g.blur(&src, w as usize, (w, h), region, 12.0, &mut got)
+        .unwrap();
+    let worst = want
+        .iter()
+        .zip(&got)
+        .flat_map(|(a, b)| {
+            (0..4).map(move |c| ((a >> (c * 8)) & 0xff).abs_diff((b >> (c * 8)) & 0xff))
+        })
+        .max()
+        .unwrap();
+    assert!(worst <= 2, "the GPU blur is {worst} levels off the CPU's");
+}
+
+#[test]
+fn a_device_failure_disables_the_gpu_with_one_notice() {
+    let (mut g, _, notices) = gpu();
+    g.wake();
+    assert!(
+        g.wait_ready(Duration::from_secs(30)),
+        "no device: {:?}",
+        g.state()
+    );
+    g.lose_device();
+    assert!(draw(&mut g).is_err(), "a lost device drew");
+    assert!(matches!(g.state(), State::Off { .. }), "{:?}", g.state());
+    // the GPU stays off: no new device, no second notice
+    g.wake();
+    assert!(draw(&mut g).is_err());
+    assert!(matches!(g.state(), State::Off { .. }));
+    assert_eq!(notices.len(), 1);
+    let rows = notices.rows();
+    assert!(
+        !format!("{rows:?}").contains('\u{d7}'),
+        "the notice was posted again"
+    );
+}
+
+#[test]
+fn the_first_frame_never_waits_for_the_device() {
+    let (mut g, _, _) = gpu();
+    let t0 = stund::Instant::now();
+    g.wake();
+    let ready_now = g.ready();
+    let took = t0.elapsed();
+    assert!(
+        took < Duration::from_millis(2),
+        "waking took {took:?} on the caller's thread"
+    );
+    assert!(!ready_now, "a device made inside wake");
+    assert_eq!(*g.state(), State::Waking);
+    // until it is ready, a raster is refused and the CPU draws
+    assert!(draw(&mut g).is_err());
+}

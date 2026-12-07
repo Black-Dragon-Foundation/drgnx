@@ -5,10 +5,8 @@
 
 use std::collections::HashSet;
 
-use glitnir::damage::Frames;
 use glitnir::geom::Rect;
 use glitnir::layer::{LayerCommit, LayerId, LayerKind, LayerProps};
-use glitnir::scene::{LayerDesc, Scene};
 use kvardi::{Lp, Scale};
 use tafl::{Engine, Key};
 
@@ -41,10 +39,8 @@ pub struct Counters {
     pub frames: u64,
 }
 
-/// The content layer's id in a window's frame, and its scene's two layers (the root and the one that holds the items).
+/// The content layer's id in a window's frame.
 const CONTENT: LayerId = LayerId(1);
-const SCENE_ROOT: u64 = 1;
-const SCENE_ITEMS: u64 = 2;
 
 impl Documents {
     /// The frame of window W.window for the instances ROOTS: one `Content` layer, its scene when an item changed (else
@@ -125,7 +121,7 @@ impl Documents {
             None
         } else {
             self.lay.counters.frames += 1;
-            Some(scene_of(&prims, full, &scale)?)
+            Some(scene_of(&prims, full))
         };
         self.lay.drawn.insert(window, prims);
         self.lay.counters.measures += cache.misses() - misses;
@@ -217,30 +213,10 @@ impl Documents {
     }
 }
 
-/// The content layer's scene: PRIMS on one window layer over FULL (device px) at SCALE.
+/// The content layer's picture: PRIMS over FULL (device px).
 fn scene_of(
     prims: &[glitnir::prim::Prim],
     full: Rect,
-    scale: &Scale,
-) -> villa::Result<std::sync::Arc<glitnir::committed::Committed>> {
-    let layer = |id, parent, kind| LayerDesc {
-        id,
-        parent,
-        kind,
-        rect: full,
-        scale: f64::from(scale.effective()),
-        visible: 1,
-    };
-    let refused = |code: i32| {
-        villa::Error::internal("The documents' scene refused a layer.")
-            .with_detail(code.to_string())
-    };
-    let mut s = Scene::default();
-    s.upsert(&layer(SCENE_ROOT, 0, 1)).map_err(refused)?;
-    s.upsert(&layer(SCENE_ITEMS, SCENE_ROOT, 2))
-        .map_err(refused)?;
-    s.set_prims(SCENE_ITEMS, prims.to_vec().into())
-        .map_err(refused)?;
-    s.commit(SCENE_ROOT, &mut Frames::new());
-    Ok(s.snapshot())
+) -> std::sync::Arc<glitnir::committed::Committed> {
+    glitnir::committed::Committed::one(full, prims.to_vec())
 }

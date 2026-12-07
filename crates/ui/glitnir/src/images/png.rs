@@ -694,7 +694,7 @@ mod tests {
             let mut out = Out::empty();
             let r =
                 unsafe { glitnir_img_decode(GLITNIR_IMG_PNG, b.as_ptr(), b.len(), &p, &mut out) };
-            assert_ne!(r, crate::status::GLITNIR_E_PANIC, "run {run}: {b:?}");
+            assert_ne!(r, crate::images::GLITNIR_E_PANIC, "run {run}: {b:?}");
             assert_eq!(r, out.err);
             if r == 0 {
                 ok += 1;
