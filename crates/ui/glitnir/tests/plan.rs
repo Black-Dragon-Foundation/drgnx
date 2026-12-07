@@ -75,6 +75,29 @@ fn small_text_damage_stays_on_the_cpu() {
 }
 
 #[test]
+fn a_costly_change_never_wakes_the_device() {
+    // spec §14.4: the device is made on the first promotion only. A change that the awake GPU would draw faster
+    // (a whole 4K window at 40 ns a pixel, more than the wake) is the CPU's while the device sleeps.
+    let mut p = Plan::new(
+        CostModel { a: 40.0, ..model() },
+        Arc::new(stund::Manual::default()),
+    );
+    p.set_device(Device {
+        awake: false,
+        available: true,
+    });
+    let whole = change(3_840 * 2_160, 0);
+    assert_eq!(p.decide(&whole, FRAME), Unit::Cpu);
+    assert_eq!(p.wakes(), 0, "a one-off change woke the device");
+    // an awake device takes it on the cost path
+    p.set_device(Device {
+        awake: true,
+        available: true,
+    });
+    assert_eq!(p.decide(&whole, FRAME), Unit::Gpu);
+}
+
+#[test]
 fn promotion_after_three_frames_demotion_after_500ms() {
     let (mut p, clock) = plan();
     p.set_device(Device {

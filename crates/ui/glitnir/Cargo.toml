@@ -12,7 +12,6 @@ publish = false
 [dependencies]
 stund.workspace = true
 saman.workspace = true
-annall.workspace = true
 # The unit types: a length reaches this crate as `kvardi::Px` (the scale-zoom standard)
 kvardi = { path = "../../std/kvardi", version = "0.1.0" }
 # The window frames' colours and radius are theme tokens (`frames`)
@@ -31,7 +30,8 @@ annall.workspace = true
 
 [dev-dependencies]
 eitri.workspace = true
-vag = { path = "../../std/vag", version = "0.1.0" }
+annall.workspace = true
+vag ={ path = "../../std/vag", version = "0.1.0" }
 
 # The measured gates (spec §17): each writes a vag::Report and exits 1 on a missed bar
 [[bench]]

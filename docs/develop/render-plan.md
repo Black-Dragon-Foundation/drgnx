@@ -18,8 +18,10 @@ The design is in the Living Document UI spec, section 14.
   - `gpu < cpu` and `cpu` is over half the frame budget.
 - `render.gpu = never` keeps every change off the GPU and never asks for the device; `always` sends every rastered
   change to it once it is ready.
-- When the GPU is wanted and the device sleeps, the plan asks for a wake once (`Plan::wakes`) and the CPU does the work
-  until the device is ready. The first frame never waits for the device.
+- Only an effect, a promotion or `always` wakes a sleeping device: the plan asks for a wake once (`Plan::wakes`) and the
+  CPU does the work until the device is ready. The cost rule (the third case) takes a device that is awake, and never
+  wakes one: a costly change that comes once (the first frame) is the CPU's, and the editor stays at zero wakeups
+  when idle. The first frame never waits for the device.
 - An effect that cannot hold the frame rate on the unit at hand is not run: the change lands at once, without it
   (`Plan::effects_dropped`). On the CPU a blur costs about 12 pixel writes per damaged pixel (the backdrop blur's
   passes).
