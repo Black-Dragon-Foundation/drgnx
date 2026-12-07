@@ -1303,19 +1303,21 @@ pub struct ScopeDone {
     pub needs_base: Option<String>,
 }
 
-/// `search/files`: rank ROOT's file names for QUERY and send VIEW the N best as rows (the event `view-patch`), one row
-/// per file, keyed by its path relative to ROOT, the query's words marked. A repository's names are what git lists
-/// (nothing is read), elsewhere a walk that follows no link and applies `.gitignore` files; binary, large and linked
-/// files are listed. A newer query of the same view stops this one, and its rows are never sent.
+/// `search/files`: rank ROOT's file names for QUERY and answer the N best as paths relative to ROOT, best first
+/// ([`FilesAnswer`]). A repository's names are what git lists (nothing is read), elsewhere a walk that follows no link
+/// and applies `.gitignore` files; binary, large and linked files are listed. Dot paths and secret-looking names are
+/// left out, as in every agent's search. A call with VIEW (rows sent to a hub-fed view as `view-patch`) is refused
+/// until the Living Document UI feeds views again.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FilesParams {
-    /// The hub-fed view that shows the rows (`view/env`).
-    pub view: String,
+    /// The hub-fed view that shows the rows (`view/env`); absent: the answer has the paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
     pub root: AbsPath,
     /// Words, each of which a path must hold (case-insensitive); empty: every file.
     pub query: String,
-    /// How many rows, 1 to 1000; default 100.
+    /// How many paths, 1 to 200; default 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<u32>,
     /// Default: the setting `search.ignore-rules`.
@@ -1789,11 +1791,18 @@ pub struct CommitAnswer {
     pub hunks: Vec<CommitHunk>,
 }
 
-/// `search/files`'s answer: QUERY numbers the query.
+/// `search/files`' answer with a view (the view path, switched off with the views): QUERY numbers the query.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FilesStarted {
     pub query: u64,
+}
+
+/// `search/files`' answer: the paths, relative to the root, best first.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FilesAnswer {
+    pub files: Vec<String>,
 }
 
 /// `explorer/subscribe`: list ROOTS, and inside them the folders of EXPANDED, for the Explorer's hub-fed VIEW: its
@@ -2179,6 +2188,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "search/saved/share", SearchSavedShare(SavedNameParams) -> SavedShared,
             classes: [User], writes: true,
             doc: "write a saved search into the project's .drgnx/searches.eld (atomically: a temporary file, then a rename; the rest of the file kept as it was), on the user's click",
+        ),
+        method!(
+            "search/files", SearchFiles(FilesParams) -> FilesAnswer,
+            classes: [User], writes: false,
+            doc: "rank a folder's file names for a query and answer the best as paths (at most 200): git's list in a repository, a walk that follows no link elsewhere; the agents' files tool; a call that names a view is refused until the Living Document UI feeds views",
         ),
         method!(
             "search/scope-bases", SearchScopeBases(RootParams) -> ScopeBases,

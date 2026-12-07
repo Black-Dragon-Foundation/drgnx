@@ -1251,11 +1251,23 @@ mod tests {
                 None,
             )
             .await;
+            // bound as a worker by the user (an unbound one is refused before the body: Doc A F1)
+            let root = w.home.clone();
+            w.db.write(TxMeta::new("user", Class::User, "test"), move |tx| {
+                Ok(crate::bindings::bind(
+                    tx,
+                    "claude",
+                    &root,
+                    crate::matrix::Role::Worker,
+                )?)
+            })
+            .await
+            .unwrap();
             let outside = Identity::Outside {
                 id: "ext:claude:1-ab".into(),
                 kind: "claude".into(),
                 home: Some(w.home.clone()),
-                role: None,
+                role: Some(crate::matrix::Role::Worker),
             };
             let out = w
                 .call(

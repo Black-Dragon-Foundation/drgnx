@@ -123,6 +123,7 @@ impl CoordTool for ImplReport {
                 runs: a.runs.unwrap_or_default(),
             };
             let now = coord.now();
+            let task = r.task.clone();
             let (id, after) = coord
                 .db()
                 .write(hub_meta("mcp:impl_report"), move |tx| {
@@ -131,8 +132,16 @@ impl CoordTool for ImplReport {
                 })
                 .await
                 .map_err(fail)?;
+            // a task that goes into its review gets its package from the hub's runs (git reads it, so the hub builds it)
+            let mut answer = json!({"id": id, "stage": after.word()});
+            if matches!(after, Stage::Review { .. }) {
+                match coord.hub().review_package(task).await {
+                    Ok(p) => answer["package"] = json!(p),
+                    Err(e) => answer["package_error"] = json!(e),
+                }
+            }
             coord.hub().notify();
-            Ok(text(&json!({"id": id, "stage": after.word()})))
+            Ok(text(&answer))
         })
     }
 }
@@ -365,7 +374,7 @@ impl CoordTool for WorkNext {
                         .into_iter()
                         .map(|(g, _)| g)
                         .collect();
-                    let open = !finding::open_for(c, &id)?.is_empty();
+                    let open = !finding::blocking_for(c, &id)?.is_empty();
                     let last_run: Option<String> = c
                         .query_row(
                             "select r.id from link l join entity r on r.n = l.src join entity t on t.n = l.dst \
@@ -383,6 +392,20 @@ impl CoordTool for WorkNext {
                         Stage::Review { round } | Stage::Fix { round, .. } => Some(*round),
                         _ => None,
                     };
+                    // the reviewer's package: the newest one built for the task
+                    let package: Option<Value> = match &cur {
+                        Stage::Review { .. } | Stage::FinalReview => c
+                            .query_row(
+                                "select p.data from link l join entity p on p.n = l.src join entity t on t.n = l.dst \
+                                 where t.id = ?1 and l.kind = 'package_of' and l.tx_to = ?2 \
+                                 and p.kind = 'review_package' and p.retired_tx is null order by p.n desc limit 1",
+                                (&id, urdr::graph::schema::SENTINEL),
+                                |r| r.get::<_, String>(0),
+                            )
+                            .ok()
+                            .and_then(|d| serde_json::from_str(&d).ok()),
+                        _ => None,
+                    };
                     let word = cur.word();
                     let recap = format!(
                         "{}: {word}{}, kind {}",
@@ -395,7 +418,8 @@ impl CoordTool for WorkNext {
                         "stage": word,
                         "gate_waiting": waiting_on(&cur, kind, &met, open).map(GateName::word),
                         "last_run": last_run,
-                        "skill": format!("drgnx-{}", word.replace('_', "-")),
+                        "skill": skill_of(&cur),
+                        "package": package,
                         "recap": recap,
                         "brief": proc_::brief(c, &id)?,
                     }))
@@ -407,7 +431,22 @@ impl CoordTool for WorkNext {
     }
 }
 
-/// This file's tools, in the order of [`super::OUTSIDE_PROCESS_TOOLS`].
+/// The skill a task in stage STAGE works with: one of the eight drgnx process skills (`skills/`), or none while the
+/// task waits on someone else.
+pub fn skill_of(stage: &Stage) -> Option<&'static str> {
+    Some(match stage {
+        // the spec is the brainstorm's end product: one skill for both
+        Stage::Brainstorm | Stage::Spec => "drgnx-brainstorm",
+        Stage::Plan => "drgnx-plan",
+        Stage::Debug => "drgnx-debug",
+        Stage::Build | Stage::Fix { .. } => "drgnx-build",
+        Stage::Review { .. } | Stage::FinalReview => "drgnx-review",
+        Stage::Finish => "drgnx-finish",
+        Stage::Waiting { .. } => return None,
+    })
+}
+
+/// This file's tools, in the order of the tool table's process rows.
 pub fn tools() -> Vec<Box<dyn Tool<super::Ctx>>> {
     vec![
         guarded(WorkNext),

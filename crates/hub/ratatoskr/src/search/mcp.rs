@@ -22,11 +22,12 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-/// The hub methods an MCP tool may call: reading the index, and `search/list` and `search/status`. Pausing, resuming,
-/// stopping and deleting an index are the user's (Hrafn redesign §11A): no tool names them, and both backends refuse
-/// any method not listed here.
+/// The hub methods an MCP tool may call: reading the index, `search/list` and `search/status`, and `search/files` (file
+/// names ranked, answered with no view). Pausing, resuming, stopping and deleting an index are the user's (Hrafn
+/// redesign §11A): no tool names them, and both backends refuse any method not listed here.
 pub const MCP_METHODS: &[&str] = &[
     "search/query",
+    "search/files",
     "search/symbols",
     "search/outline",
     "search/map",
@@ -108,6 +109,10 @@ impl HubBackend {
             "search/symbol-at" => {
                 let p = serde_json::from_value(params).map_err(|e| e.to_string())?;
                 s.symbol_at(p).await.map(|a| json!(a))
+            }
+            "search/files" => {
+                let p = serde_json::from_value(params).map_err(|e| e.to_string())?;
+                super::methods::files(p).await.map(|a| json!(a))
             }
             "search/scope-bases" => {
                 let p: w::RootParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
@@ -1712,6 +1717,86 @@ impl Tool<SearchCtx> for SymbolAt {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilesArgs {
+    query: String,
+    #[serde(default)]
+    worktree: Option<String>,
+}
+
+fn decode_files(args: &Value) -> Result<FilesArgs, ArgsError> {
+    let a: FilesArgs = decode_as(args)?;
+    let n = a.query.chars().count();
+    if n == 0 || n > 200 {
+        return Err(arg_err("query", "1 to 200 characters"));
+    }
+    worktree_ok(&a.worktree)?;
+    Ok(a)
+}
+
+/// `search/files` for an agent (MCP tiers design §5): the project's file names ranked for the words, with no view.
+struct FilesTool;
+
+impl Tool<SearchCtx> for FilesTool {
+    fn name(&self) -> &'static str {
+        "files"
+    }
+
+    fn description(&self) -> &'static str {
+        "Where a file is by its name: the project's file paths that hold every word (case-insensitive), a name that \
+         starts with the first word first, at most 100. The same files and ignore rules as the Explorer. Pass your \
+         worktree when you work in one."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 200, "description": "words of the path"},
+                "worktree": worktree_schema()
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        })
+    }
+
+    fn check(&self, args: &Value) -> Result<(), ArgsError> {
+        decode_files(args).map(drop)
+    }
+
+    fn call<'a>(&'a self, ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
+        Box::pin(async move {
+            let a = match decode_files(&args) {
+                Ok(a) => a,
+                Err(e) => return ToolResult::Err(e.to_string()),
+            };
+            let root = match view_root(ctx, a.worktree.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => return ToolResult::Err(e),
+            };
+            let params = json!({"root": root, "query": a.query});
+            match ctx.backend.call("search/files", params).await {
+                Ok(v) => match serde_json::from_value::<w::FilesAnswer>(v.clone()) {
+                    Ok(answer) => {
+                        let mut text: String =
+                            answer.files.iter().map(|p| format!("{p}\n")).collect();
+                        if text.is_empty() {
+                            text.push_str("no file name matches\n");
+                        }
+                        ToolResult::Ok {
+                            text,
+                            structured: Some(v),
+                        }
+                    }
+                    Err(e) => ToolResult::Err(e.to_string()),
+                },
+                Err(e) => ToolResult::Err(e),
+            }
+        })
+    }
+}
+
 /// `search/scope-bases`' text: the branch menu of the `branch` git scope.
 pub fn render_scope_bases(a: &w::ScopeBases) -> String {
     let mut out = String::new();
@@ -1913,12 +1998,13 @@ impl Tool<SearchCtx> for Searches {
     }
 }
 
-/// The tools of a search socket: `search`, `symbols`, `outline`, `repo_map`, `find_usages`, the history's `commits`
-/// and `commit`, the index's `index_list` and `index_status` (read only: no tool pauses, stops or deletes an
+/// The tools of a search socket: `search`, `files`, `symbols`, `outline`, `repo_map`, `find_usages`, the history's
+/// `commits` and `commit`, the index's `index_list` and `index_status` (read only: no tool pauses, stops or deletes an
 /// index), and `why`, `symbol_at`, `scope_bases` and `searches`.
 pub fn tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
     let list: Vec<Box<dyn Tool<SearchCtx>>> = vec![
         Box::new(Search),
+        Box::new(FilesTool),
         Box::new(Symbols),
         Box::new(OutlineTool),
         Box::new(RepoMap),

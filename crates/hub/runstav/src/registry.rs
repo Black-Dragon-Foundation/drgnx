@@ -499,7 +499,7 @@ mod tests {
     }
 
     /// The methods the front writes work.db for: the editor's five and the graph store's.
-    const FRONT_WRITES: [&str; 19] = [
+    const FRONT_WRITES: [&str; 20] = [
         "cards/settle",
         "messages/send",
         "messages/mark",
@@ -519,6 +519,7 @@ mod tests {
         "graph/settings",
         "graph/privacy",
         "tasks/write",
+        "tasks/approve",
         // the settings' history (unified-settings Task 24)
         "settings/record",
         // the editor's answer to an agent's settings change (unified-settings Task 32)

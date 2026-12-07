@@ -2407,6 +2407,66 @@ async fn symbol_at(
     Ok(w::SymbolAt { name })
 }
 
+/// The paths `search/files` answers when the call does not say, and the most it answers.
+const FILES_N: u32 = 100;
+const FILES_MAX: u32 = 200;
+
+/// `search/files` (MCP tiers design §5): ROOT's names ranked for QUERY off the runtime's threads, as an agent sees them
+/// (no dot path, no secret-looking name), less the `ignore` globs of ROOT's `.drgnx/search.toml`. The view path's
+/// fields (`view`, `exclude`, `ignore`) are refused: no compiled view takes rows.
+pub(crate) async fn files(p: w::FilesParams) -> Result<w::FilesAnswer, Error> {
+    let refused = |path: &str| {
+        Err(error(
+            ErrorCode::InvalidParams,
+            "rows for a view come back with the Living Document UI: leave it out for the paths",
+            Some(path),
+        ))
+    };
+    if p.view.is_some() {
+        return refused("view");
+    }
+    if p.exclude.is_some() {
+        return refused("exclude");
+    }
+    if p.ignore.is_some() {
+        return refused("ignore");
+    }
+    let n = p.n.unwrap_or(FILES_N);
+    if !(1..=FILES_MAX).contains(&n) {
+        return Err(error(ErrorCode::InvalidParams, "1 to 200", Some("n")));
+    }
+    let root = PathBuf::from(p.root.as_str());
+    if !root.is_dir() {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "an existing folder",
+            Some("root"),
+        ));
+    }
+    let (query, by_name) = (p.query, p.name.unwrap_or(false));
+    crate::clock::blocking(move || {
+        let exclude = config_file(&root).map(|c| c.ignore).unwrap_or_default();
+        let list = hrafn::rank::names(&root, false, hrafn::files::Caller::Agent, &exclude)
+            .map_err(internal)?;
+        let list = hrafn::rank::NameList::new(list);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let top = if by_name {
+            list.top_names(&query, n as usize, &cancel)
+        } else {
+            list.top(&query, n as usize, &cancel)
+        };
+        Ok(w::FilesAnswer {
+            files: top
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| r.path)
+                .collect(),
+        })
+    })
+    .await
+    .map_err(internal)?
+}
+
 /// How many places `search/usages` reads of a name when a glob cuts the list.
 const USAGES_READ_ALL: usize = 5_000;
 
@@ -2552,6 +2612,7 @@ pub async fn serve(
             }
         }
         Params::SearchScopeBases(r) => hub.scope_bases(&r).await.map(|b| json!(b)),
+        Params::SearchFiles(p) => files(p).await.map(|a| json!(a)),
         Params::SearchExport(p) => hub.export(front, p).await.map(|a| json!(a)),
         Params::SearchImport(p) => hub.import(front, p).await.map(|a| json!(a)),
         Params::SearchTyping(_) => {

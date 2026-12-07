@@ -873,3 +873,207 @@ fn compaction_keeps_the_rows_an_open_task_needs() {
         assert_eq!(w.data(&dropped_id).await["stages_dropped"], true);
     })
 }
+
+/// A task ID of KIND, of the worktree WT, whose body is BODY, with its stage started.
+async fn staged_task(
+    w: &W,
+    id: &str,
+    wt: &str,
+    body: &str,
+    kind: norn::lifecycle::stage::WorkKind,
+) {
+    let (id, wt, body) = (id.to_owned(), wt.to_owned(), body.to_owned());
+    w.db.write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+        entity::create(
+            tx,
+            EntityNew {
+                id: id.clone(),
+                kind: "task".into(),
+                project: None,
+                title: Some("a task".into()),
+                status: Some("open".into()),
+                body: Some(body),
+                priority: None,
+                assignee: None,
+                data: json!({"worktree": wt}),
+                origin: Origin::Recorded,
+                source: None,
+            },
+        )?;
+        let hub = norn::lifecycle::caller_of(tx);
+        norn::lifecycle::stage::start(tx, &id, kind, &hub)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+/// TASK after the hub's EVENTS, in one tx.
+async fn hub_sends(w: &W, task: &str, events: Vec<norn::lifecycle::stage::Event>) {
+    let task = task.to_owned();
+    w.db.write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+        let hub = norn::lifecycle::caller_of(tx);
+        for e in events {
+            norn::lifecycle::stage::transition(tx, &task, e, &hub, 1.0)?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+/// A gate check of WT whose every stage passed, at COMMIT.
+fn green_run(key: &str, wt: &str, tree: &str, commit: &str, rows: &[&str]) -> RunRecord {
+    let rows: Vec<(&str, TestVerdict)> = rows.iter().map(|r| (*r, TestVerdict::Pass)).collect();
+    let mut r = run_of_rows(key, wt, tree, &rows);
+    for s in &mut r.stages {
+        s.verdict = Verdict::Pass;
+    }
+    r.verdict = Some("pass".into());
+    r.commit = Some(commit.into());
+    r
+}
+
+async fn stage_now(w: &W, task: &'static str) -> norn::lifecycle::stage::Stage {
+    w.db.read(move |c| Ok(norn::lifecycle::stage::read(c, task).unwrap()))
+        .await
+        .unwrap()
+}
+
+// [D] a temp work.db
+/// [gap 1] The hub's runs move a task on from the stages only gates decide: a bugfix leaves debug at its red, and a
+/// final review finishes at a green branch.
+#[test]
+fn the_run_gates_move_debug_and_final_review_on() {
+    use norn::lifecycle::stage::{Event, GateName, Stage, WorkKind};
+    saman::block_on_current(async {
+        let w = W::new().await;
+        staged_task(&w, "task:bug", "/wt/bug", TWO_RED_ROWS, WorkKind::Bugfix).await;
+        assert_eq!(stage_now(&w, "task:bug").await, Stage::Debug);
+        let red = run_of_rows(
+            "chk-bug",
+            "/wt/bug",
+            "tree1",
+            &[
+                ("a::fails_one", TestVerdict::Fail),
+                ("c::fails_two", TestVerdict::Fail),
+            ],
+        );
+        record_run(&w.db, &red).await.unwrap();
+        process_gates::refresh(&w.db, "task:bug").await.unwrap();
+        assert_eq!(stage_now(&w, "task:bug").await, Stage::Build);
+        // a feature in its final review, every finding closed
+        staged_task(&w, "task:fin", "/wt/fin", "", WorkKind::Feature).await;
+        let met = |g| Event::GateMet(g, "run:rec-0".into());
+        hub_sends(
+            &w,
+            "task:fin",
+            vec![
+                met(GateName::PlanApproved),
+                Event::Advance,
+                met(GateName::Red),
+                met(GateName::Green),
+                met(GateName::Mutations),
+                Event::Advance,
+                met(GateName::ReviewClean),
+                Event::Advance,
+            ],
+        )
+        .await;
+        assert_eq!(stage_now(&w, "task:fin").await, Stage::FinalReview);
+        let green = green_run("chk-fin", "/wt/fin", "tree3", "c0ffee", &["a::b"]);
+        record_run(&w.db, &green).await.unwrap();
+        let got = process_gates::refresh(&w.db, "task:fin").await.unwrap();
+        assert!(got.contains(&GateName::BranchGreen), "{got:?}");
+        assert_eq!(stage_now(&w, "task:fin").await, Stage::Finish);
+    })
+}
+
+/// [gap 3] The review package of a task is built from its runs: the head is the newest run's commit, and the test edits
+/// are the test files changed after the red run's tree, read with git in the run's worktree.
+#[test]
+fn the_review_package_is_built_from_the_red_tree_to_the_head() {
+    use norn::lifecycle::stage::{Event, GateName, WorkKind};
+    let git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let out = crate::proc::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let repo = tempfile::tempdir().unwrap();
+    let put = |file: &str, text: &str| {
+        let p = repo.path().join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::write(p, text).unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-q", "-m", file]);
+    };
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    put("src/a.rs", "pub fn a() {}\n");
+    put("test/a.rs", "fn t() {\n    assert_eq!(f(), 3);\n}\n");
+    let red_tree = git(repo.path(), &["rev-parse", "HEAD^{tree}"]);
+    put("src/a.rs", "pub fn a() { 1 }\n");
+    put("test/a.rs", "fn t() {\n}\n");
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    let wt = repo.path().to_string_lossy().into_owned();
+    saman::block_on_current(async {
+        let w = W::new().await;
+        // no runs yet: no package
+        staged_task(&w, "task:pk", &wt, TWO_RED_ROWS, WorkKind::Feature).await;
+        assert_eq!(
+            process_gates::review_package(&w.db, "task:pk")
+                .await
+                .unwrap(),
+            None
+        );
+        let red = run_of_rows(
+            "chk-red",
+            &wt,
+            &red_tree,
+            &[
+                ("a::fails_one", TestVerdict::Fail),
+                ("c::fails_two", TestVerdict::Fail),
+            ],
+        );
+        record_run(&w.db, &red).await.unwrap();
+        let green = green_run(
+            "chk-green",
+            &wt,
+            "tree9",
+            &head,
+            &["a::fails_one", "c::fails_two"],
+        );
+        record_run(&w.db, &green).await.unwrap();
+        hub_sends(
+            &w,
+            "task:pk",
+            vec![Event::GateMet(GateName::PlanApproved, "x".into())],
+        )
+        .await;
+        process_gates::refresh(&w.db, "task:pk").await.unwrap();
+        let id = process_gates::review_package(&w.db, "task:pk")
+            .await
+            .unwrap()
+            .expect("a package");
+        let data = w.data(&id).await;
+        assert_eq!(data["head"], json!(head), "{data}");
+        assert_eq!(data["test_edits"][0]["path"], "test/a.rs", "{data}");
+        assert_eq!(
+            data["test_edits"].as_array().map(Vec::len),
+            Some(1),
+            "only the test file: {data}"
+        );
+        assert_eq!(w.live_links("package_of", &id, "task:pk").await, 1);
+    })
+}

@@ -88,7 +88,7 @@ fn checks(name: &str, args: Value) -> Result<(), ArgsError> {
 }
 
 #[test]
-fn the_tools_are_the_thirteen() {
+fn the_tools_are_the_fourteen() {
     let all = tools();
     let mut names: Vec<&str> = all.iter().map(|t| t.name()).collect();
     names.sort_unstable();
@@ -97,6 +97,7 @@ fn the_tools_are_the_thirteen() {
         [
             "commit",
             "commits",
+            "files",
             "find_usages",
             "index_list",
             "index_status",
@@ -330,4 +331,62 @@ fn searches_reads_the_recent_and_the_saved() {
         "todo (pinned): text: needle  [changed; include src/]\nrefused: searches.eld: line 3 is not a search\n"
     );
     assert!(checks("searches", json!({"kind": "all"})).is_err());
+}
+
+/// [Doc A §5] `files` asks `search/files` with the pinned root and the typed name, and no `view` (the answer mode):
+/// the hub's rows come back as paths, one a line, in its rank order.
+#[test]
+fn the_files_tool_ranks_names_without_a_view() {
+    let b = Rec::new(vec![(
+        "search/files",
+        json!({"files": ["src/main.rs", "main.c", "x/domain.rs"]}),
+    )]);
+    let t = text(run(&b, "files", json!({"query": "main"})));
+    let (method, params) = only(&b);
+    assert_eq!(method, "search/files");
+    assert_eq!(params["root"], json!("/p"), "{params}");
+    assert_eq!(params["query"], json!("main"), "{params}");
+    assert!(params.get("view").is_none(), "no view: {params}");
+    assert_eq!(t, "src/main.rs\nmain.c\nx/domain.rs\n");
+    let b = Rec::new(vec![("search/files", json!({"files": []}))]);
+    assert_eq!(
+        text(run(&b, "files", json!({"query": "zzz"}))),
+        "no file name matches\n"
+    );
+    assert!(checks("files", json!({"query": ""})).is_err());
+    assert!(checks("files", json!({"query": "x", "view": "explorer"})).is_err());
+}
+
+/// [Doc A §5, R1] `search/files` is a method an MCP tool may call, and the only one Doc A adds.
+#[test]
+fn search_files_is_an_mcp_method() {
+    assert!(mcp_may_call("search/files"));
+    assert_eq!(MCP_METHODS.len(), 15, "{MCP_METHODS:?}");
+}
+
+/// [Doc A §5] `files` answers for the pinned root or a worktree that `git worktree list` names for it: any other path
+/// is refused before the hub is asked, and a path with `..` is refused by the check.
+#[test]
+fn files_keeps_to_the_pinned_root_and_its_worktrees() {
+    let b = Rec::new(vec![("search/files", json!({"files": []}))]);
+    let r = run(&b, "files", json!({"query": "x", "worktree": "/elsewhere"}));
+    assert!(matches!(r, ToolResult::Err(_)), "another folder is refused");
+    assert!(saman::lock(&b.seen).is_empty(), "the hub was not asked");
+    assert!(checks("files", json!({"query": "x", "worktree": "/p/../q"})).is_err());
+    assert!(checks("files", json!({"query": "x", "worktree": "rel"})).is_err());
+}
+
+/// [Doc A §7] Every tool of the search server is named in the guide's search page.
+#[test]
+fn the_search_tools_are_the_guides_search_list() {
+    let guide = include_str!("../../../../../../docs/guide/search.md");
+    let all = tools();
+    assert_eq!(all.len(), 14);
+    for t in all.iter() {
+        assert!(
+            guide.contains(&format!("`{}`", t.name())),
+            "docs/guide/search.md does not name {}",
+            t.name()
+        );
+    }
 }

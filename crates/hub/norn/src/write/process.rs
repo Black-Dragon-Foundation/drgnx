@@ -274,7 +274,8 @@ pub fn impl_report(
             .ok_or(Refused::Gate(GateName::Green))?;
         after = stage::transition(tx, &r.task, Event::Advance, &hub, now)?;
         if let Stage::Fix { round, .. } = cur {
-            for f in finding::open_for(tx.sql(), &r.task)? {
+            // the round fixed what it was for; a minor finding stays open as a note
+            for f in finding::blocking_for(tx.sql(), &r.task)? {
                 finding::transition(
                     tx,
                     &f,
@@ -335,12 +336,13 @@ pub fn finding_added(
     if rejected && finding::read(tx.sql(), &id)?.is_open() {
         finding::transition(tx, &id, finding::Event::Reject, &hub, now)?;
     }
-    let after =
-        if matches!(cur, Stage::Review { .. }) && !finding::open_for(tx.sql(), &task)?.is_empty() {
-            stage::transition(tx, &task, Event::Advance, &hub, now)?
-        } else {
-            cur
-        };
+    let after = if matches!(cur, Stage::Review { .. })
+        && !finding::blocking_for(tx.sql(), &task)?.is_empty()
+    {
+        stage::transition(tx, &task, Event::Advance, &hub, now)?
+    } else {
+        cur
+    };
     Ok((id, after))
 }
 
@@ -353,7 +355,8 @@ pub fn review_done(
 ) -> Result<Stage, Refused> {
     task_ent(tx.sql(), task)?;
     let cur = stage::ensure(tx, task, caller)?;
-    let open = finding::open_for(tx.sql(), task)?;
+    // a minor finding stays open as a note: the review ends with it
+    let open = finding::blocking_for(tx.sql(), task)?;
     if !open.is_empty() {
         return Err(Refused::Process(ProcessWhy::OpenFindings {
             count: open.len(),
@@ -377,7 +380,9 @@ pub fn review_done(
         &hub,
         now,
     )?;
-    stage::transition(tx, task, Event::Advance, &hub, now)
+    stage::transition(tx, task, Event::Advance, &hub, now)?;
+    // a final review whose branch is already green finishes now
+    stage::settle(tx, task, &hub)
 }
 
 /// A ruling recorded; its id and, when it let a waiting round go on, the stage after it.
@@ -455,8 +460,8 @@ pub fn ruling(
     Ok((id, after))
 }
 
-/// The brief of TASK (what an implementer is given): the task, the tasks it depends on, the rulings that touch it, and
-/// the report contract.
+/// The brief of TASK (what an implementer is given): the task, the tasks it depends on, the rulings that touch it, its
+/// open review findings, and the report contract.
 pub fn brief(conn: &urdr::Connection, task: &str) -> Result<Value, Refused> {
     let e = task_ent(conn, task)?;
     let mut st = conn.prepare(
@@ -489,6 +494,7 @@ pub fn brief(conn: &urdr::Connection, task: &str) -> Result<Value, Refused> {
         "owned": strings(&e.data["owned"]),
         "depends": depends,
         "rulings": rulings,
+        "findings": finding::open_rows(conn, task)?,
         "report": "end with impl_report: status (done, done_with_concerns, needs_context or blocked), your commits, your concerns, the runs you made",
     }))
 }

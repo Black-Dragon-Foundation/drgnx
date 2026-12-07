@@ -68,6 +68,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr message send TO TEXT | reply ID TEXT   (write to an agent as the user)\n\
     \x20      ratatoskr task list|ready|show ...   (read the tracker's tasks)\n\
     \x20      ratatoskr task status ID STATUS | plan status PLAN TASK STATUS   (set a task's status: the user closes tasks)\n\
+    \x20      ratatoskr task approve ID spec|plan   (approve a task's spec or plan: the task moves on)\n\
     \x20      ratatoskr embed-worker --model ID --dir D --device auto|cpu --device-cache FILE [--threads N] [--idle-ms N]\n\
     \x20          (Hrafn's embed worker; run by the hub only)\n\
     \x20      ratatoskr recording lint DIR...   (the secret lint over recorded runs: bin/drgnx record lint)\n\

@@ -23,6 +23,8 @@ struct Facts {
     /// The linked runs, oldest first: their entity number and view.
     runs: Vec<(i64, RunView)>,
     mutations: Vec<MutationRow>,
+    /// The task's stage, when it has one: a final review's branch gate is its newest run.
+    stage: Option<stage::Stage>,
 }
 
 fn facts(c: &urdr::Connection, task: &str) -> Result<Option<Facts>, CoordError> {
@@ -77,6 +79,7 @@ fn facts(c: &urdr::Connection, task: &str) -> Result<Option<Facts>, CoordError> 
         floor: e.data["green_floor"].as_i64().unwrap_or(0),
         runs,
         mutations,
+        stage: stage::read(c, task).ok(),
     }))
 }
 
@@ -148,11 +151,20 @@ fn newly(f: &Facts) -> Vec<(GateName, String)> {
             out.push((GateName::Mutations, (*first).to_owned()));
         }
     }
+    // a final review's branch is green when the newest run of the branch passed every stage
+    if has(GateName::BranchGreen).is_none()
+        && f.stage == Some(stage::Stage::FinalReview)
+        && let Some((_, newest)) = f.runs.last()
+        && newest.pass
+    {
+        out.push((GateName::BranchGreen, newest.id.clone()));
+    }
     out
 }
 
 /// The gates newly met for TASK by the runs linked to it, each recorded as met in its stage's owner; those already
-/// met are not sent again.
+/// met are not sent again. In the same tx the stage moves on from each stage that only gates decide
+/// ([`stage::settle`]).
 pub async fn refresh(db: &CoordDb, task: &str) -> Result<Vec<GateName>, CoordError> {
     let id = task.to_owned();
     let Some(met) = db
@@ -174,11 +186,80 @@ pub async fn refresh(db: &CoordDb, task: &str) -> Result<Vec<GateName>, CoordErr
             for (g, ev) in met {
                 stage::transition(tx, &id, Event::GateMet(g, ev), &hub, 0.0)?;
             }
+            stage::settle(tx, &id, &hub)?;
             Ok(())
         },
     )
     .await?;
     Ok(names)
+}
+
+/// Build the review package of TASK ([`norn::write::package::build`]): the head is the newest linked run's commit, the
+/// test edits are the test files changed from the red run's tree to that head, read with git in that run's worktree.
+/// None when the runs do not name all three (no red gate yet, a run with no commit or worktree).
+pub async fn review_package(db: &CoordDb, task: &str) -> villa::Result<Option<String>> {
+    let id = task.to_owned();
+    let found = db
+        .read(move |c| {
+            let Some(red) = stage::gates_met(c, &id)?
+                .into_iter()
+                .find(|(g, _)| *g == GateName::Red)
+                .map(|(_, run)| run)
+            else {
+                return Ok(None);
+            };
+            let red_tree = urdr::graph::entity::by_id(c, &red)?
+                .and_then(|r| r.data["tree"].as_str().map(str::to_owned))
+                .map(|t| t.split(':').next().unwrap_or_default().to_owned());
+            // the newest run of the task's branch: its commit is the head, its worktree the repository git reads
+            let newest: Option<String> = c
+                .query_row(
+                    "select r.data from link l join entity r on r.n = l.src join entity t on t.n = l.dst \
+                     where t.id = ?1 and l.kind = 'ran_for' and l.tx_to = ?2 and r.kind = 'run' \
+                     and r.retired_tx is null order by r.n desc limit 1",
+                    (&id, SENTINEL),
+                    |r| r.get(0),
+                )
+                .ok();
+            let newest: Option<Value> = newest.and_then(|d| serde_json::from_str(&d).ok());
+            let text = |k: &str| {
+                newest
+                    .as_ref()
+                    .and_then(|d| d[k].as_str())
+                    .map(str::to_owned)
+            };
+            Ok(match (red_tree, text("commit"), text("worktree")) {
+                (Some(tree), Some(head), Some(wt)) if !tree.is_empty() => Some((tree, head, wt)),
+                _ => None,
+            })
+        })
+        .await
+        .map_err(|e| villa::Error::internal(e.to_string()))?;
+    let Some((tree, head, wt)) = found else {
+        return Ok(None);
+    };
+    let at = head.clone();
+    let edits = crate::clock::blocking(move || {
+        crate::orch::red_first::test_edits_since(
+            std::path::Path::new(&wt),
+            &tree,
+            &at,
+            &crate::orch::policy::default_pack(),
+        )
+    })
+    .await??;
+    let task = task.to_owned();
+    let id = db
+        .write(
+            TxMeta::new("hub", Class::System, "records:review-package"),
+            move |tx| {
+                let hub = norn::lifecycle::caller_of(tx);
+                Ok(norn::write::package::build(tx, &task, &head, &edits, &hub)?)
+            },
+        )
+        .await
+        .map_err(|e| villa::Error::internal(e.to_string()))?;
+    Ok(Some(id))
 }
 
 /// Refresh every task the run RUN is linked to (`ran_for`).

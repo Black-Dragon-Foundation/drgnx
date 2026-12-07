@@ -270,6 +270,7 @@ pub async fn serve(
         Params::TasksReady(p) => tasks_ready(w, p).await,
         Params::TasksFind(p) => tasks_find(w, p).await,
         Params::TasksWrite(p) => tasks_write(w, caller, p).await,
+        Params::TasksApprove(p) => tasks_approve(w, caller, p).await,
         other => return Err(Box::new(other)),
     })
 }
@@ -2346,6 +2347,37 @@ fn task_op(p: tasks_api::WriteParams) -> TaskOp {
             tracker: p.tracker,
         },
     }
+}
+
+/// `tasks/approve`: the user's approval of a task's spec or plan, through the task's stage (its one writer), and the
+/// stage the task rests in after it moved on ([`norn::lifecycle::stage::settle`]).
+async fn tasks_approve(
+    w: &Writer,
+    caller: &Caller,
+    p: tasks_api::ApproveParams,
+) -> Result<Value, Error> {
+    use norn::lifecycle::stage::{self, Event, GateName};
+    let gate = match p.gate {
+        tasks_api::ApproveGate::Spec => GateName::SpecApproved,
+        tasks_api::ApproveGate::Plan => GateName::PlanApproved,
+    };
+    let task = p.task.to_string();
+    let after = w
+        .write(caller, "tasks/approve", move |tx| {
+            let who = StoreCaller::user();
+            stage::ensure(tx, &task, &who)?;
+            let by_user = Event::Approved {
+                by_user: "user".into(),
+                gate,
+            };
+            stage::transition(tx, &task, by_user, &who, 0.0)?;
+            // the moves that follow a gate are the hub's
+            Ok(stage::settle(tx, &task, &norn::lifecycle::hub())?)
+        })
+        .await
+        .map_err(coord::fail)?;
+    w.signals.notify_soon();
+    Ok(json!({"stage": after.word()}))
 }
 
 /// `tasks/write`: one tracker op as the user, in the project named or the folder's (registered when new).

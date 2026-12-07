@@ -103,6 +103,8 @@ pub enum Event {
     Answered,
     /// The user waives GATE.
     Override { by_user: String, gate: GateName },
+    /// The user approves the task's spec or plan: GATE is `SpecApproved` or `PlanApproved`, never a run's gate.
+    Approved { by_user: String, gate: GateName },
     /// A fix commit was followed by a red run.
     FixFailed,
     /// The controller ruled on a waiting round (the ruling's id).
@@ -119,6 +121,7 @@ impl Event {
             Event::Asked(_) => "asked",
             Event::Answered => "answered",
             Event::Override { .. } => "override",
+            Event::Approved { .. } => "approved",
             Event::FixFailed => "fix_failed",
             Event::Ruling(_) => "ruling",
             Event::Stop => "stop",
@@ -586,7 +589,8 @@ fn advance(
             }
         },
         Stage::Review { round } => {
-            if super::finding::open_for(tx.sql(), &e.id)?.is_empty() {
+            // a minor finding stays a note: only the critical and important ones start a fix round
+            if super::finding::blocking_for(tx.sql(), &e.id)?.is_empty() {
                 need(e, ReviewClean)?;
                 Stage::FinalReview
             } else if *round > MAX_ROUNDS {
@@ -603,7 +607,8 @@ fn advance(
             Stage::Review { round: round + 1 }
         }
         Stage::FinalReview => {
-            if !has(e, FindingsClosed) && !super::finding::open_for(tx.sql(), &e.id)?.is_empty() {
+            if !has(e, FindingsClosed) && !super::finding::blocking_for(tx.sql(), &e.id)?.is_empty()
+            {
                 return Err(Refused::Gate(FindingsClosed));
             }
             need(e, BranchGreen)?;
@@ -680,6 +685,19 @@ pub fn transition(
             write_gate(tx, &e, *gate, &format!("waived by {by_user}"))?;
             Ok(cur)
         }
+        Event::Approved { by_user, gate } => {
+            if caller.class != urdr::graph::Class::User {
+                return Err(Refused::UserOnly { event: "approved" });
+            }
+            if !matches!(gate, GateName::SpecApproved | GateName::PlanApproved) {
+                return Err(Refused::BadTarget {
+                    what: "approval (a spec or a plan)",
+                    id: gate.word().to_owned(),
+                });
+            }
+            write_gate(tx, &e, *gate, &format!("approved by {by_user}"))?;
+            Ok(cur)
+        }
         Event::Stop => {
             if cur != Stage::Finish {
                 set(tx, &e, &Stage::Finish, json!({}))?;
@@ -739,6 +757,38 @@ pub fn transition(
             _ => Err(noexit(&cur)),
         },
         Event::Advance => advance(tx, &e, &cur, kind, caller),
+    }
+}
+
+/// Move task ID on from each stage that only gates decide (brainstorm, spec, plan, debug, final review) while its gates
+/// are met, and answer the stage it rests in. Build, review and fix move by their own records (a report, a finding, a
+/// review's end), never here. A brainstorm moves on only once the spec is approved. Called by the writers that record a
+/// gate (the hub's run gates, the user's approval) and by the process tools after their own move.
+pub fn settle(tx: &mut Tx<'_>, id: &str, caller: &Caller) -> Result<Stage, Refused> {
+    let mut cur = read(tx.sql(), id)?;
+    loop {
+        let e = ent(tx.sql(), id)?;
+        let moves = match cur {
+            Stage::Brainstorm => has(&e, GateName::SpecApproved),
+            Stage::Spec | Stage::Plan | Stage::Debug | Stage::FinalReview => true,
+            _ => false,
+        };
+        if !moves {
+            return Ok(cur);
+        }
+        let kind = e.data["kind"]
+            .as_str()
+            .and_then(WorkKind::parse)
+            .ok_or_else(|| Refused::Missing {
+                kind: "stage",
+                id: id.to_owned(),
+            })?;
+        match advance(tx, &e, &cur, kind, caller) {
+            Ok(to) => cur = to,
+            // a gate not met yet: the stage rests here
+            Err(Refused::Gate(_)) => return Ok(cur),
+            Err(other) => return Err(other),
+        }
     }
 }
 

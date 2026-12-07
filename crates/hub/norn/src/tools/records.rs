@@ -153,15 +153,18 @@ pub fn outside_tools() -> Vec<Box<dyn Tool<Ctx>>> {
     pick(super::outside_tool_names())
 }
 
-/// The area slices a hub session gets too (work, memory, process and streams; the plan and record tools it has already).
+/// The process rows a hub session gets too (work, memory, process and streams; the plan and record tools it has
+/// already).
 pub fn session_area_tools() -> Vec<Box<dyn Tool<Ctx>>> {
+    let has: Vec<String> = super::plan::tools()
+        .iter()
+        .chain(rw_tools().iter())
+        .map(|t| t.name().to_owned())
+        .collect();
     pick(
-        super::OUTSIDE_WORK_TOOLS
-            .iter()
-            .chain(super::OUTSIDE_MEMORY_TOOLS)
-            .chain(super::OUTSIDE_PROCESS_TOOLS)
-            .chain(super::OUTSIDE_STREAM_TOOLS)
-            .copied(),
+        super::outside_tool_names()
+            .into_iter()
+            .filter(|n| !has.iter().any(|h| h == n)),
     )
 }
 
@@ -230,6 +233,23 @@ mod tests {
                 .unwrap();
             let read_args = serde_json::json!({"id": "record:1"});
             let resolve_args = serde_json::json!({"id": "record:1", "keep": "graph"});
+            // the user binds claude agents in the folder: the guard reads the role from that binding at each call
+            let root = dir.path().to_path_buf();
+            coord
+                .db()
+                .write(
+                    urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test"),
+                    move |tx| {
+                        Ok(crate::bindings::bind(
+                            tx,
+                            "claude",
+                            &root,
+                            crate::matrix::Role::Worker,
+                        )?)
+                    },
+                )
+                .await
+                .unwrap();
             for who in [session, outside(Some(crate::matrix::Role::Worker))] {
                 for (tool, args) in [(read, &read_args), (resolve, &resolve_args)] {
                     match tool.call(&(coord.clone(), who.clone()), args.clone()).await {
@@ -250,9 +270,16 @@ mod tests {
                     call(Some(false), "ext:claude:7-abcdef"),
                 ]
             );
-            match read.call(&(coord, outside(None)), read_args).await {
+            // a kind the user did not bind in the folder
+            let unbound = Identity::Outside {
+                id: "ext:codex:8-abcdef".into(),
+                kind: "codex".into(),
+                home: Some(dir.path().to_path_buf()),
+                role: None,
+            };
+            match read.call(&(coord, unbound), read_args).await {
                 ToolResult::Err(t) => assert!(
-                    t.contains("record_conflict_read needs the user's binding for claude agents"),
+                    t.contains("record_conflict_read needs the user's binding for codex agents"),
                     "{t}"
                 ),
                 _ => panic!("an unbound outside agent read a conflict"),

@@ -1481,6 +1481,7 @@ impl Hub for GateHub {
     fn gate(
         &self,
         actor: &str,
+        _role: norn::matrix::Role,
         action: norn::matrix::Action,
         own_record: bool,
         change: norn::grants::Change,
@@ -1505,8 +1506,23 @@ impl Hub for GateHub {
     }
 }
 
-fn bound(home: &Path, role: norn::matrix::Role) -> Identity {
-    Identity::outside("claude", 4242, Some(1_700_000_000.0), Some(home.into()))
+/// A claude agent working in W's folder, bound there as ROLE: the user's binding is written, and the identity carries the
+/// role as `mcp/attach` read it (the guard reads the binding again at each call).
+async fn bound(w: &World, role: norn::matrix::Role) -> Identity {
+    bound_as(w, "claude", role).await
+}
+
+/// A KIND agent working in W's folder, bound there as ROLE (see [`bound`]).
+async fn bound_as(w: &World, kind: &'static str, role: norn::matrix::Role) -> Identity {
+    let home = w.dir.path().to_path_buf();
+    let root = home.clone();
+    w.db.write(
+        urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test"),
+        move |tx| Ok(norn::bindings::bind(tx, kind, &root, role)?),
+    )
+    .await
+    .unwrap();
+    Identity::outside(kind, 4242, Some(1_700_000_000.0), Some(home))
         .unwrap()
         .with_role(Some(role))
 }
@@ -1543,7 +1559,7 @@ fn the_outside_tools_reach_the_hub_as_a_bound_agent() {
         let list = norn::tools::records::outside_tools();
         let names: Vec<&str> = list.iter().map(|t| t.name()).collect();
         assert_eq!(names, norn::tools::outside_tool_names());
-        let me = bound(w.dir.path(), norn::matrix::Role::Worker);
+        let me = bound(&w, norn::matrix::Role::Worker).await;
         let id = me.id().unwrap().to_owned();
         let calls = [
             ("plan_read", json!({"plan": "plan:p"}), "plans/get"),
@@ -1564,15 +1580,21 @@ fn the_outside_tools_reach_the_hub_as_a_bound_agent() {
             assert!(!error, "{tool}: {text}");
             assert_eq!(hub.calls().last().unwrap(), &format!("exec {id} {method}"));
         }
-        let unbound = me.clone().with_role(None);
+        // a kind the user did not bind in this folder (the role is read from the binding at each call)
+        let unbound = Identity::outside(
+            "codex",
+            4243,
+            Some(1_700_000_000.0),
+            Some(w.dir.path().into()),
+        )
+        .unwrap();
         let before = hub.calls().len();
         for (tool, args, _) in calls {
             let (error, text) = call_in(&list, &coord, &unbound, tool, args).await;
             assert!(
                 error
-                    && text.starts_with(&format!(
-                        "{tool} needs the user's binding for claude agents"
-                    )),
+                    && text
+                        .starts_with(&format!("{tool} needs the user's binding for codex agents")),
                 "{tool}: {text}"
             );
         }
@@ -1592,7 +1614,7 @@ fn record_decision_of_a_bound_outside_agent_is_proposed_with_sources() {
         let w = World::new(&[]);
         let hub = GateHub::new(Ok(()));
         let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let me = bound(w.dir.path(), norn::matrix::Role::Worker);
+        let me = bound(&w, norn::matrix::Role::Worker).await;
         let base = json!({"kind": "build", "subject": "s", "reason": "r", "seen_version": 0});
         let with = |extra: Value| {
             let mut v = base.clone();
@@ -1703,7 +1725,7 @@ fn the_manager_records_a_users_decision_as_proposed() {
         let w = World::new(&[]);
         let hub = GateHub::new(Ok(()));
         let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let me = bound(w.dir.path(), norn::matrix::Role::Manager);
+        let me = bound(&w, norn::matrix::Role::Manager).await;
         let (error, text) = call_on(
             &coord,
             &me,
@@ -1741,7 +1763,7 @@ fn a_worker_cannot_record_needs_user() {
         let w = World::new(&[]);
         let hub = GateHub::new(Ok(()));
         let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let me = bound(w.dir.path(), norn::matrix::Role::Worker);
+        let me = bound(&w, norn::matrix::Role::Worker).await;
         let (error, text) =
             call_on(&coord, &me, "record_decision", users_decision("needs-user")).await;
         assert!(error && text.contains("only the manager"), "{text}");
@@ -1766,7 +1788,7 @@ fn the_task_tools_of_a_bound_outside_agent_ask_the_matrix_first() {
         let asks = "the matrix asks the user first (card 7)";
         let hub = GateHub::new(Err(asks.into()));
         let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let me = bound(w.dir.path(), norn::matrix::Role::Manager);
+        let me = bound(&w, norn::matrix::Role::Manager).await;
         for (name, args) in [
             ("claim_task", json!({"task": "j1#1", "seen_version": 0})),
             (
@@ -1898,4 +1920,187 @@ fn a_hello_waits_for_git_and_answers_when_it_does() {
         let (a, ()) = tokio::join!(hello_in(&coord, "s-1", &home), release);
         assert!(!a.0 && a.1.contains("abc123"), "{a:?}");
     });
+}
+
+// ---- the guard's role rule (the tool table's `writes`) ----
+
+/// Call tool NAME of the tools the hub serves (today's list and the outside pool) with ARGS, without the schema check:
+/// the guard's role rule runs before the arguments are read, so an empty object reaches it.
+async fn call_raw(coord: &Arc<Coord>, who: &Identity, name: &str, args: Value) -> (bool, String) {
+    let mut all = tools();
+    all.extend(norn::tools::records::outside_pool());
+    let tool = all
+        .iter()
+        .find(|t| t.name() == name)
+        .unwrap_or_else(|| panic!("no tool {name}"));
+    match tool.call(&(coord.clone(), who.clone()), args).await {
+        ToolResult::Ok { text, .. } | ToolResult::Rich { text, .. } => (false, text),
+        ToolResult::Err(text) => (true, text),
+    }
+}
+
+/// [Doc A §3, F1] An outside agent bound as `chat` is refused every tool that changes a record of the project, with
+/// the role's text, before the tool's body runs (nothing is written, the matrix is not asked); no read, report,
+/// question or message is refused for its role.
+#[test]
+fn a_chat_binding_is_refused_every_write_and_keeps_every_read() {
+    use norn::tools::table::{TOOL_TABLE, Writes};
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let hub = GateHub::new(Ok(()));
+        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+        let chat = bound(&w, norn::matrix::Role::Chat).await;
+        for r in TOOL_TABLE.iter().filter(|r| r.tier.is_some()) {
+            let before = w.written();
+            let (error, text) = call_raw(&coord, &chat, r.name, json!({})).await;
+            let refused = text.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD)
+                || text.contains(norn::tools::guard::MANAGERS_ONLY);
+            match r.writes {
+                Writes::BoundNotChat | Writes::Manager => {
+                    assert!(error && refused, "{}: {text}", r.name);
+                    assert!(
+                        text.contains("chat"),
+                        "{}: the role is named: {text}",
+                        r.name
+                    );
+                    assert_eq!(
+                        w.written(),
+                        before,
+                        "{}: a refused write wrote nothing",
+                        r.name
+                    );
+                }
+                Writes::None | Writes::Any | Writes::Bound => {
+                    assert!(!refused, "{} is open to a chat: {text}", r.name);
+                }
+            }
+        }
+        assert!(
+            !hub.calls().iter().any(|c| c.starts_with("gate")),
+            "the matrix is never asked for a refused call: {:?}",
+            hub.calls()
+        );
+    })
+}
+
+/// [Doc A §3] A tool open to bound agents, called by an unbound one, is refused with the bind command to ask the user
+/// for; a report stays open to it.
+#[test]
+fn an_unbound_caller_is_told_the_bind_command() {
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let hub = GateHub::new(Ok(()));
+        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+        let unbound = Identity::outside(
+            "codex",
+            4243,
+            Some(1_700_000_000.0),
+            Some(w.dir.path().into()),
+        )
+        .unwrap();
+        for name in [
+            "settings_change",
+            "task_write",
+            "memory_write",
+            "dispatch",
+            "queue_write",
+        ] {
+            let (error, text) = call_raw(&coord, &unbound, name, json!({})).await;
+            assert!(
+                error && text.contains("ratatoskr outside bind --kind codex"),
+                "{name}: {text}"
+            );
+        }
+        let (_, text) = call_raw(&coord, &unbound, "report_test", json!({})).await;
+        assert!(!text.contains("ratatoskr outside bind"), "{text}");
+    })
+}
+
+/// [Doc A §3 step 4] The guard lets a bound worker's `complete_task` through, and the matrix still decides: its Ask is
+/// the answer, and nothing is written.
+#[test]
+fn the_guard_never_widens_the_matrix() {
+    saman::block_on_current(async {
+        let w = World::new(&[
+            "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
+            "insert into jtask (id, job, n, title, role, status) values ('j1#1', 'j1', 1, 'One', 'implement', 'ready')",
+        ]);
+        let asks = "the matrix asks the user first (card 9)";
+        let hub = GateHub::new(Err(asks.into()));
+        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+        let me = bound(&w, norn::matrix::Role::Worker).await;
+        let before = w.written();
+        let (error, text) = call_on(
+            &coord,
+            &me,
+            "complete_task",
+            json!({"task": "j1#1", "seen_version": 0}),
+        )
+        .await;
+        assert_eq!((error, text.as_str()), (true, asks));
+        assert_eq!(hub.calls().len(), 1, "{:?}", hub.calls());
+        assert!(hub.calls()[0].contains("task.done"), "{:?}", hub.calls());
+        assert_eq!(w.written(), before);
+    })
+}
+
+/// [Doc A §7] `record_decision` with `origin: needs-user` is the manager's only (the rule that stays in the body): an
+/// unbound, a chat and a worker caller are refused, a manager records it; another origin is recorded for a worker and
+/// a manager and refused for a chat. The role is the binding's as read at the call, not the one the bridge carries.
+#[test]
+fn only_a_manager_records_the_users_words() {
+    use norn::matrix::Role;
+    saman::block_on_current(async {
+        let w = World::new(&[]);
+        let hub = GateHub::new(Ok(()));
+        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+        let worker = bound_as(&w, "claude", Role::Worker).await;
+        let chat = bound_as(&w, "zed", Role::Chat).await;
+        let manager = bound_as(&w, "opencode", Role::Manager).await;
+        let unbound = Identity::outside(
+            "codex",
+            4243,
+            Some(1_700_000_000.0),
+            Some(w.dir.path().into()),
+        )
+        .unwrap();
+        // a bridge that says manager is a worker when the binding says worker
+        let claims = worker.clone().with_role(Some(Role::Manager));
+        for who in [&unbound, &chat, &worker, &claims] {
+            let (error, text) =
+                call_on(&coord, who, "record_decision", users_decision("needs-user")).await;
+            assert!(error, "{who:?}: {text}");
+        }
+        assert_eq!(w.count("select count(*) from decision"), 0);
+        let (error, text) = call_on(
+            &coord,
+            &manager,
+            "record_decision",
+            users_decision("needs-user"),
+        )
+        .await;
+        assert!(!error, "{text}");
+        // each write reads the version the one before it answered (a stale one is held, not written)
+        let version = |text: &str| serde_json::from_str::<Value>(text).unwrap()["version"].clone();
+        let mut seen = version(&text);
+        for who in [&worker, &manager] {
+            let mut args = users_decision("from-brief");
+            args["seen_version"] = seen.clone();
+            let (error, text) = call_on(&coord, who, "record_decision", args).await;
+            assert!(!error, "{who:?}: {text}");
+            seen = version(&text);
+        }
+        let (error, text) = call_on(
+            &coord,
+            &chat,
+            "record_decision",
+            users_decision("from-brief"),
+        )
+        .await;
+        assert!(
+            error && text.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD),
+            "{text}"
+        );
+        assert_eq!(w.count("select count(*) from decision"), 3);
+    })
 }

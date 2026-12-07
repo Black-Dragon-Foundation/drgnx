@@ -1,0 +1,124 @@
+//! The tool table is the one owner of tier and rule: every served tool has one row, the tiers and the hub-only list are
+//! its rows, and the guide's table is its rows.
+//!
+//! test-pattern: pure (A). The table and the built tool lists in, the names compared.
+
+use super::*;
+use crate::matrix::Role;
+use crate::tools::{
+    BRIDGE_TOOLS, Ctx, ToolSets, hub_only_tools, records, session_tools, tools, tools_for_tier,
+};
+use std::collections::BTreeSet;
+
+fn names(v: Vec<Box<dyn mimir::Tool<Ctx>>>) -> Vec<String> {
+    v.iter().map(|t| t.name().to_owned()).collect()
+}
+
+/// Every tool the hub serves: today's list, the outside pool and each role's session list.
+fn served() -> BTreeSet<String> {
+    let mut all: BTreeSet<String> = names(tools()).into_iter().collect();
+    all.extend(names(records::outside_pool()));
+    let sets = ToolSets {
+        tracker: true,
+        debug: true,
+    };
+    for role in [Role::Worker, Role::Manager, Role::Chat] {
+        all.extend(names(session_tools(sets, role)));
+    }
+    all
+}
+
+#[test]
+fn every_served_tool_has_one_row() {
+    let served = served();
+    for n in &served {
+        let rows = TOOL_TABLE.iter().filter(|r| r.name == n).count();
+        assert_eq!(rows, 1, "{n} has {rows} rows");
+        assert!(!BRIDGE_TOOLS.contains(&n.as_str()), "{n} is the bridge's");
+    }
+    for r in TOOL_TABLE {
+        assert!(
+            served.contains(r.name),
+            "{} has a row and is no tool",
+            r.name
+        );
+        assert!(!r.why.is_empty(), "{} says no why", r.name);
+    }
+    assert_eq!(TOOL_TABLE.len(), served.len());
+}
+
+#[test]
+fn the_tiers_are_the_tables_rows() {
+    for tier in [ToolTier::Core, ToolTier::Process, ToolTier::Full] {
+        let want: Vec<String> = TOOL_TABLE
+            .iter()
+            .filter(|r| {
+                r.tier.is_some_and(|t| match tier {
+                    ToolTier::Core => t == ToolTier::Core,
+                    ToolTier::Process => t != ToolTier::Full,
+                    ToolTier::Full => true,
+                })
+            })
+            .map(|r| r.name.to_owned())
+            .collect();
+        assert!(!want.is_empty(), "{tier:?} has no row");
+        assert_eq!(tools_for_tier(tier), want, "{tier:?}");
+    }
+    // the core tier is today's list, whatever its order
+    let mut core = tools_for_tier(ToolTier::Core);
+    let mut today = names(tools());
+    core.sort();
+    today.sort();
+    assert_eq!(core, today);
+}
+
+#[test]
+fn the_hub_only_list_is_the_rows_without_a_tier() {
+    let rows: Vec<&str> = TOOL_TABLE
+        .iter()
+        .filter(|r| r.tier.is_none())
+        .map(|r| r.name)
+        .collect();
+    assert!(rows.contains(&"job_start") && rows.contains(&"merge"));
+    assert_eq!(tierless(), rows);
+    // the session test's list: the rows without a tier that are no role's own
+    let own: BTreeSet<String> = names(crate::tools::manager_tools())
+        .into_iter()
+        .chain(names(crate::tools::pair_tools()))
+        .collect();
+    let want: Vec<&str> = rows.into_iter().filter(|n| !own.contains(*n)).collect();
+    assert_eq!(hub_only_tools(), want);
+}
+
+/// The guide's table (`docs/guide/outside-agents.md`, the rows between its two markers): one line per row with the
+/// name, the tier and the rule; no line names a tool that has no row.
+#[test]
+fn the_guide_table_is_the_tool_table() {
+    let guide = include_str!("../../../../../../docs/guide/outside-agents.md");
+    let start = guide
+        .find("<!-- tool table -->")
+        .expect("the guide has the tool table's start marker");
+    let end = guide
+        .find("<!-- end tool table -->")
+        .expect("the guide has the tool table's end marker");
+    let table = &guide[start..end];
+    let lines: Vec<&str> = table.lines().filter(|l| l.starts_with("| `")).collect();
+    for r in TOOL_TABLE {
+        let tier = match r.tier {
+            Some(ToolTier::Core) => "core",
+            Some(ToolTier::Process) => "process",
+            Some(ToolTier::Full) => "full",
+            None => "hub",
+        };
+        let want = format!("| `{}` | {tier} | {} |", r.name, r.writes.word());
+        assert!(
+            lines.iter().any(|l| l.starts_with(&want)),
+            "the guide has no line {want}"
+        );
+    }
+    assert_eq!(
+        lines.len(),
+        TOOL_TABLE.len(),
+        "the guide names a tool with no row"
+    );
+}

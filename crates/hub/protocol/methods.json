@@ -39613,6 +39613,34 @@
       "name": "plans/write",
       "params": {
         "$defs": {
+          "MutationWrite": {
+            "additionalProperties": false,
+            "properties": {
+              "m": {
+                "maxLength": 16,
+                "type": "string"
+              },
+              "mutation": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "row": {
+                "maxLength": 256,
+                "type": "string"
+              },
+              "task": {
+                "maxLength": 32,
+                "type": "string"
+              }
+            },
+            "required": [
+              "m",
+              "task",
+              "mutation",
+              "row"
+            ],
+            "type": "object"
+          },
           "Status": {
             "description": "a status: lowercase letters and -, a letter first, at most 32",
             "maxLength": 32,
@@ -39673,6 +39701,13 @@
               },
               "model": {
                 "maxLength": 128,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model_tier": {
+                "maxLength": 16,
                 "type": [
                   "string",
                   "null"
@@ -39750,6 +39785,17 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "mutations": {
+            "description": "The plan's mutations table (replaces it).",
+            "items": {
+              "$ref": "#/$defs/MutationWrite"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -47730,6 +47776,119 @@
       "classes": [
         "user"
       ],
+      "doc": "rank a folder's file names for a query and answer the best as paths (at most 200): git's list in a repository, a walk that follows no link elsewhere; the agents' files tool; a call that names a view is refused until the Living Document UI feeds views",
+      "name": "search/files",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          },
+          "GrepIgnore": {
+            "description": "Which files a text search and the ranked file query look in (the setting `search.ignore-rules`).",
+            "oneOf": [
+              {
+                "const": "index",
+                "description": "The index's filters: no dot paths, no secret-looking names.",
+                "type": "string"
+              },
+              {
+                "const": "real",
+                "description": "Only what `.gitignore` files and the globs name.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`search/files`: rank ROOT's file names for QUERY and answer the N best as paths relative to ROOT, best first\n([`FilesAnswer`]). A repository's names are what git lists (nothing is read), elsewhere a walk that follows no link\nand applies `.gitignore` files; binary, large and linked files are listed. Dot paths and secret-looking names are\nleft out, as in every agent's search. A call with VIEW (rows sent to a hub-fed view as `view-patch`) is refused\nuntil the Living Document UI feeds views again.",
+        "properties": {
+          "exclude": {
+            "description": "File and folder names left out, as the Explorer's `exclude` (exact, or globs with `*` and `?`), at most 256:\na path any part of which is one is not listed. Default none.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ignore": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GrepIgnore"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Default: the setting `search.ignore-rules`."
+          },
+          "n": {
+            "description": "How many paths, 1 to 200; default 100.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "True: only a file whose name (the basename) holds every word (the Explorer's Find). Default false.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "query": {
+            "description": "Words, each of which a path must hold (case-insensitive); empty: every file.",
+            "type": "string"
+          },
+          "root": {
+            "$ref": "#/$defs/AbsPath"
+          },
+          "view": {
+            "description": "The hub-fed view that shows the rows (`view/env`); absent: the answer has the paths.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "root",
+          "query"
+        ],
+        "title": "FilesParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`search/files`' answer: the paths, relative to the root, best first.",
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "FilesAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "forget a vectors provider's pinned certificate: the next answer pins the one it shows",
       "name": "search/forget-pin",
       "params": {
@@ -54569,6 +54728,59 @@
         "type": "boolean"
       },
       "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
+      "doc": "the user approves a task's spec or plan: the gate is recorded and the task moves on from each stage that only gates decide (brainstorm, spec, plan); the answer is the stage it rests in",
+      "name": "tasks/approve",
+      "params": {
+        "$defs": {
+          "ApproveGate": {
+            "description": "What the user approves of a task: its spec or its plan.",
+            "enum": [
+              "spec",
+              "plan"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`tasks/approve`: the user approves TASK's spec or plan. The hub records the gate (`spec_approved` or\n`plan_approved`), and the task moves on from each stage that only gates decide.",
+        "properties": {
+          "gate": {
+            "$ref": "#/$defs/ApproveGate"
+          },
+          "task": {
+            "maxLength": 4352,
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "gate"
+        ],
+        "title": "ApproveParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`tasks/approve`'s answer: the stage the task rests in after it.",
+        "properties": {
+          "stage": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage"
+        ],
+        "title": "ApproveAnswer",
+        "type": "object"
+      },
+      "writes": true
     },
     {
       "classes": [

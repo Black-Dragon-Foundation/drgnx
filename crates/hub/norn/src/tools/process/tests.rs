@@ -604,3 +604,217 @@ fn a_claim_is_refused_when_a_claimed_task_of_the_wave_owns_a_path() {
         assert_eq!(free("task:d").await, None);
     })
 }
+
+/// [gap 2] Each stage names one of the eight process skills that `skills/` holds (a waiting task names none), and
+/// `work_next` answers that name.
+#[test]
+fn work_next_names_only_skills_that_exist() {
+    use crate::lifecycle::stage::StageWait;
+    let skills = [
+        "drgnx-next",
+        "drgnx-brainstorm",
+        "drgnx-plan",
+        "drgnx-build",
+        "drgnx-debug",
+        "drgnx-review",
+        "drgnx-finish",
+        "drgnx-remember",
+    ];
+    let cases = [
+        (Stage::Brainstorm, Some("drgnx-brainstorm")),
+        (Stage::Spec, Some("drgnx-brainstorm")),
+        (Stage::Plan, Some("drgnx-plan")),
+        (Stage::Debug, Some("drgnx-debug")),
+        (Stage::Build, Some("drgnx-build")),
+        (
+            Stage::Fix {
+                round: 1,
+                tier: Tier::Standard,
+                fresh: false,
+            },
+            Some("drgnx-build"),
+        ),
+        (Stage::Review { round: 1 }, Some("drgnx-review")),
+        (Stage::FinalReview, Some("drgnx-review")),
+        (Stage::Finish, Some("drgnx-finish")),
+        (
+            Stage::Waiting {
+                on: StageWait::Ruling(6),
+                back_to: Box::new(Stage::Review { round: 6 }),
+            },
+            None,
+        ),
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../skills");
+    for s in skills {
+        assert!(root.join(s).join("SKILL.md").is_file(), "skills/{s}");
+    }
+    for (stage, want) in cases {
+        assert_eq!(skill_of(&stage), want, "{stage:?}");
+    }
+    saman::block_on_current(async {
+        let (_d, coord) = world();
+        feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
+        gates(&coord, "task:t1", &BUILD_GATES).await;
+        let imp = (coord.clone(), session("impl1"));
+        call(&imp, "impl_report", report("task:t1", "done"))
+            .await
+            .unwrap();
+        let next = call(&imp, "work_next", json!({"task": "task:t1"}))
+            .await
+            .unwrap();
+        assert_eq!(next["skill"], "drgnx-review", "{next}");
+    })
+}
+
+/// A hub that builds a review package when asked, and keeps whom it was asked for.
+#[derive(Default)]
+struct PackHub(std::sync::Mutex<Vec<String>>);
+
+impl Hub for PackHub {
+    fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
+        Box::pin(async { None::<Vec<SessionRow>> })
+    }
+    fn notify(&self) {}
+    fn review_package(&self, task: String) -> BoxFuture<'_, Result<Option<String>, String>> {
+        saman::lock(&self.0).push(task);
+        Box::pin(async { Ok(Some("review_package:built".to_owned())) })
+    }
+}
+
+/// [gap 3] A done report that takes the task into its review asks the hub for the review package, and the reviewer's
+/// `work_next` carries the package: the hub's runs and the test edits made after the red run.
+#[test]
+fn a_done_report_into_review_asks_for_the_review_package() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(PackHub::default());
+        let coord = Arc::new(Coord::new(
+            CoordDb::spawn(dir.path().join("work.db")),
+            hub.clone(),
+        ));
+        feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
+        let imp = (coord.clone(), session("impl1"));
+        // a report that does not reach review asks for nothing
+        call(&imp, "impl_report", report("task:t1", "blocked"))
+            .await
+            .unwrap();
+        assert!(saman::lock(&hub.0).is_empty());
+        gates(&coord, "task:t1", &BUILD_GATES).await;
+        call(&imp, "impl_report", report("task:t1", "done"))
+            .await
+            .unwrap();
+        assert_eq!(*saman::lock(&hub.0), ["task:t1"]);
+        // the package the hub builds, as the reviewer reads it
+        coord
+            .db()
+            .write(hub_meta(), |tx| {
+                let hub = crate::lifecycle::caller_of(tx);
+                let edit = vordr::package::TestEdit {
+                    path: "test/a.rs".into(),
+                    deleted: false,
+                    removed: vec!["    assert_eq!(f(), 3);".into()],
+                    added: Vec::new(),
+                };
+                crate::write::package::build(tx, "task:t1", "abc1234", &[edit], &hub)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let ctl = (coord.clone(), session("ctl"));
+        let next = call(&ctl, "work_next", json!({"task": "task:t1"}))
+            .await
+            .unwrap();
+        assert_eq!(next["package"]["head"], "abc1234", "{next}");
+        assert_eq!(
+            next["package"]["test_edits"][0]["path"], "test/a.rs",
+            "{next}"
+        );
+    })
+}
+
+/// [gap 4] The brief lists the task's open findings (severity, place, verdict, evidence, text); a fixed one is gone.
+#[test]
+fn the_brief_lists_the_open_findings() {
+    saman::block_on_current(async {
+        let (_d, coord) = world();
+        feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
+        let ctl = (coord.clone(), session("ctl"));
+        let imp = (coord.clone(), session("impl1"));
+        gates(&coord, "task:t1", &BUILD_GATES).await;
+        call(&imp, "impl_report", report("task:t1", "done"))
+            .await
+            .unwrap();
+        call(&ctl, "review_finding_add", finding("task:t1", "src/a.rs:7"))
+            .await
+            .unwrap();
+        let next = call(&imp, "work_next", json!({"task": "task:t1"}))
+            .await
+            .unwrap();
+        let open = &next["brief"]["findings"];
+        assert_eq!(open.as_array().map(Vec::len), Some(1), "{next}");
+        assert_eq!(open[0]["severity"], "important", "{next}");
+        assert_eq!(open[0]["at"], "src/a.rs:7", "{next}");
+        assert_eq!(open[0]["verdict"], "confirmed", "{next}");
+        assert_eq!(open[0]["evidence"], "run:rec-1", "{next}");
+        assert_eq!(open[0]["text"], "wrong at src/a.rs:7", "{next}");
+        // the fix round closes it: the brief lists none
+        call(
+            &ctl,
+            "dispatch",
+            dispatch_args("task:t1", "impl1", Some("standard"), 1),
+        )
+        .await
+        .unwrap();
+        gates(&coord, "task:t1", &[GateName::Green]).await;
+        call(&imp, "impl_report", report("task:t1", "done"))
+            .await
+            .unwrap();
+        let next = call(&imp, "work_next", json!({"task": "task:t1"}))
+            .await
+            .unwrap();
+        assert_eq!(next["brief"]["findings"], json!([]), "{next}");
+    })
+}
+
+/// [gap 6] A minor finding stays a note: it starts no fix round, the review can end with it open, the final review and
+/// the brief still show it; an important one starts the fix round.
+#[test]
+fn a_minor_finding_stays_a_note_and_starts_no_fix_round() {
+    saman::block_on_current(async {
+        let (_d, coord) = world();
+        feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
+        let ctl = (coord.clone(), session("ctl"));
+        let imp = (coord.clone(), session("impl1"));
+        gates(&coord, "task:t1", &BUILD_GATES).await;
+        call(&imp, "impl_report", report("task:t1", "done"))
+            .await
+            .unwrap();
+        let mut minor = finding("task:t1", "src/a.rs:3");
+        minor["severity"] = json!("minor");
+        let got = call(&ctl, "review_finding_add", minor).await.unwrap();
+        assert_eq!(got["stage"], "review", "{got}");
+        assert_eq!(
+            stage_of(&coord, "task:t1").await,
+            Stage::Review { round: 1 }
+        );
+        let done = call(&ctl, "review_done", json!({"task": "task:t1"}))
+            .await
+            .unwrap();
+        assert_eq!(done["stage"], "final_review", "{done}");
+        let next = call(&ctl, "work_next", json!({"task": "task:t1"}))
+            .await
+            .unwrap();
+        assert_eq!(next["brief"]["findings"][0]["severity"], "minor", "{next}");
+        // an important finding in another task's review starts its fix round
+        feature_in_build(&coord, "task:t2", 2, &["src/b.rs"]).await;
+        gates(&coord, "task:t2", &BUILD_GATES).await;
+        call(&imp, "impl_report", report("task:t2", "done"))
+            .await
+            .unwrap();
+        let got = call(&ctl, "review_finding_add", finding("task:t2", "src/b.rs:1"))
+            .await
+            .unwrap();
+        assert_eq!(got["stage"], "fix", "{got}");
+    })
+}

@@ -1,0 +1,19 @@
+{"scenario": "work/task-approve", "requires": ["v1"], "doc": "Skill gaps 1 and 5: plans/write carries a task's model tier and the plan's mutations table into the records; tasks/approve is the user's approval of a task's spec or plan: it records the gate and the task moves on by itself (a feature's plan approved: build). An approval of a run's gate, and of a task that is not there, is refused."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/alpha && cd $ROOT/work/alpha && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m alpha"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "tasks/write", "params": {"op": "create", "title": "alpha work", "cwd": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$any"}}}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'project' order by n", "rows": [["$capture:pa"]]}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "plans/write", "params": {"project": "$pa", "title": "A plan", "tasks": [{"number": "1", "title": "t1", "model_tier": "capable"}], "mutations": [{"m": "m1", "task": "Task 1", "mutation": "skip the check", "row": "a::catches_it"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {}}}
+{"do": "sql_expect", "sql": "select id, json_extract(data, '$.model_tier') from entity where kind = 'task' and json_extract(data, '$.number') = '1'", "rows": [["$capture:t1", "capable"]]}
+{"do": "sql_expect", "sql": "select json_extract(data, '$.mutations[0].row') from entity where kind = 'plan'", "rows": [["a::catches_it"]]}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "tasks/approve", "params": {"task": "$t1", "gate": "plan"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"stage": "build"}}}
+{"do": "sql_expect", "sql": "select json_extract(data, '$.stage_gates.plan_approved') from entity where kind = 'task' and json_extract(data, '$.number') = '1'","rows": [["approved by user"]]}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "tasks/approve", "params": {"task": "$t1", "gate": "red"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params", "path": "gate"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "tasks/approve", "params": {"task": "task:none", "gate": "spec"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "$string"}}}

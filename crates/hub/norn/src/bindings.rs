@@ -234,6 +234,21 @@ pub fn role_for(
     Ok(binding_for(conn, kind, root)?.map(|b| b.role))
 }
 
+/// The role outside agents of KIND working in HOME act as: the binding of HOME or of the nearest folder above it that
+/// has one ([`role_for`] of each, nearest first); `None` when none has one.
+pub fn role_at(
+    conn: &Connection,
+    kind: &str,
+    home: &Path,
+) -> Result<Option<Role>, urdr::SqliteError> {
+    for dir in home.ancestors() {
+        if let Some(r) = role_for(conn, kind, dir)? {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
+}
+
 /// Put the class rule of `binding` into GUARD: only the user writes it.
 pub fn register(guard: &mut Guard) {
     guard::register(guard, "binding", Class::User, BINDINGS_ARE_THE_USERS);

@@ -717,9 +717,10 @@ fn a_names_list_and_a_name_are_refused_together() {
 /// The tools a search socket lists, by name.
 /// A session's search tools; `index_list` and `index_status` read the index's state (§11A: agents see it, the user
 /// changes it); `commits` and `commit` ask the history (§11B).
-const TOOLS: [&str; 13] = [
+const TOOLS: [&str; 14] = [
     "commit",
     "commits",
+    "files",
     "find_usages",
     "index_list",
     "index_status",

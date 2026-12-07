@@ -190,6 +190,40 @@ pub fn open_for(conn: &urdr::Connection, task: &str) -> Result<Vec<String>, Refu
         .collect::<Result<_, _>>()?)
 }
 
+/// The open findings of TASK that start a fix round: its critical and important ones, oldest first. A minor finding
+/// stays open as a note (the user, 2026-12-07: "Minors stay notes") for the final review or the user.
+pub fn blocking_for(conn: &urdr::Connection, task: &str) -> Result<Vec<String>, Refused> {
+    let mut st = conn.prepare(
+        "select id from entity where kind = 'review_finding' and retired_tx is null and status = 'open' \
+         and json_extract(data, '$.task') = ?1 and json_extract(data, '$.severity') != 'minor' order by n",
+    )?;
+    Ok(st
+        .query_map([task], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+/// The open findings of TASK as an implementer's brief lists them, oldest first: id, severity, place, verdict,
+/// evidence and text.
+pub fn open_rows(conn: &urdr::Connection, task: &str) -> Result<Vec<Value>, Refused> {
+    let mut st = conn.prepare(
+        "select id, data, body from entity where kind = 'review_finding' and retired_tx is null \
+         and status = 'open' and json_extract(data, '$.task') = ?1 order by n",
+    )?;
+    let rows: Vec<(String, String, Option<String>)> = st
+        .query_map([task], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, data, body)| {
+            let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            json!({
+                "id": id, "severity": d["severity"], "at": d["at"], "verdict": d["verdict"],
+                "evidence": d["evidence"], "text": body,
+            })
+        })
+        .collect())
+}
+
 /// A finding made open, of TASK: its id. The same finding (task, place and text) twice is one record.
 pub fn add(tx: &mut Tx<'_>, new: New, _caller: &Caller) -> Result<String, Refused> {
     use sha1::{Digest, Sha1};
