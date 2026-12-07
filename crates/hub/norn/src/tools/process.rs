@@ -374,7 +374,7 @@ impl CoordTool for WorkNext {
                         .into_iter()
                         .map(|(g, _)| g)
                         .collect();
-                    let open = !finding::open_for(c, &id)?.is_empty();
+                    let open = !finding::blocking_for(c, &id)?.is_empty();
                     let last_run: Option<String> = c
                         .query_row(
                             "select r.id from link l join entity r on r.n = l.src join entity t on t.n = l.dst \

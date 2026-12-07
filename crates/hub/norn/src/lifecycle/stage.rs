@@ -589,7 +589,8 @@ fn advance(
             }
         },
         Stage::Review { round } => {
-            if super::finding::open_for(tx.sql(), &e.id)?.is_empty() {
+            // a minor finding stays a note: only the critical and important ones start a fix round
+            if super::finding::blocking_for(tx.sql(), &e.id)?.is_empty() {
                 need(e, ReviewClean)?;
                 Stage::FinalReview
             } else if *round > MAX_ROUNDS {
@@ -606,7 +607,8 @@ fn advance(
             Stage::Review { round: round + 1 }
         }
         Stage::FinalReview => {
-            if !has(e, FindingsClosed) && !super::finding::open_for(tx.sql(), &e.id)?.is_empty() {
+            if !has(e, FindingsClosed) && !super::finding::blocking_for(tx.sql(), &e.id)?.is_empty()
+            {
                 return Err(Refused::Gate(FindingsClosed));
             }
             need(e, BranchGreen)?;
