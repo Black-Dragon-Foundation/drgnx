@@ -12,6 +12,8 @@ impl Queue {
 
     /// Every commit to the job store is published on BUS ([`jb::Store::publish_to`]).
     pub fn on_job_change(&self, bus: straumr::Bus) {
+        // kept: a store that is opened again after a rebuild publishes there too
+        *saman::lock(&self.bus) = Some(bus.clone());
         self.lock().store.publish_to(bus);
     }
 

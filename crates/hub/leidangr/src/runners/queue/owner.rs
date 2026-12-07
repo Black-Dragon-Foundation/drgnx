@@ -21,6 +21,10 @@ pub struct Out {
     pub fx: Ticked,
     pub ends: Vec<runstav::methods::runners::CheckEnded>,
     pub holds: Vec<Hold>,
+    /// A panic made the owner build its state again from the job store ([`Queue::rebuild`]): the job layer runs the
+    /// restart story now (`Queue::restore_owned`, with the jobs whose units live), and until it has run the owner holds
+    /// every other message.
+    pub rebuilt: bool,
 }
 
 /// Whether event EV changes a state a tick must look at: a log position and a clock reading never do.
@@ -75,6 +79,10 @@ pub(super) fn serve(weak: Weak<Queue>, mut inbox: Inbox<Msg>, out: mpsc::Unbound
     {
         let Some(q) = weak.upgrade() else { return };
         if !restored {
+            // a stop needs no restore: what is held is dropped, and each ask in it gets `Cancelled`
+            if msgs.iter().any(|m| matches!(m, Msg::Stop)) {
+                return;
+            }
             let Some(at) = msgs.iter().position(|m| matches!(m, Msg::Restore { .. })) else {
                 held.append(&mut msgs);
                 held_holds.append(&mut holds);
@@ -90,7 +98,9 @@ pub(super) fn serve(weak: Weak<Queue>, mut inbox: Inbox<Msg>, out: mpsc::Unbound
             restored = true;
             q.held.store(0, Ordering::SeqCst);
         }
-        // a panic in one batch is logged and the thread goes on, as the poisoned lock did before it
+        // a panic in one batch: the asker of its message gets an error (its reply is dropped), the state is built again
+        // from the job store, and the owner holds every message until the restart story has run again. No running job
+        // ends: the job layer says which units live.
         let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run(&q, msgs, holds, &out, &mut sent)
         }));
@@ -98,8 +108,27 @@ pub(super) fn serve(weak: Weak<Queue>, mut inbox: Inbox<Msg>, out: mpsc::Unbound
             Ok(true) => {}
             Ok(false) => return,
             Err(_) => {
-                tracing::error!("runners: the queue's owner thread panicked in a batch");
+                tracing::error!(
+                    "runners: the queue's owner thread panicked in a batch: rebuilding from the job store"
+                );
                 q.tick_pending.store(false, Ordering::SeqCst);
+                if q.rebuild() {
+                    restored = false;
+                    held.clear();
+                    held_holds.clear();
+                    q.held.store(0, Ordering::SeqCst);
+                    // every end of a check is told again: the job layer's acknowledgements of the old state are void
+                    sent.clear();
+                    saman::delivered(
+                        out.send(Out {
+                            fx: Ticked::default(),
+                            ends: vec![],
+                            holds: vec![],
+                            rebuilt: true,
+                        }),
+                        "the queue's rebuild",
+                    );
+                }
             }
         }
     }
@@ -115,7 +144,7 @@ fn run(
     sent: &mut BTreeSet<String>,
 ) -> bool {
     let report = q.mail.report();
-    let began = crate::clock::real_now();
+    let began = crate::clock::now();
     // one `now` for the whole batch
     let now = crate::clock::wall_secs() as u64;
     let mut fx = Ticked::default();
@@ -174,6 +203,11 @@ fn run(
         }
     }
     let mut ends = vec![];
+    // the owner ends: no tick, and a submit that waits for one gets `Cancelled` (its reply is dropped), never "it waits"
+    if stop {
+        tick = false;
+        waiting.clear();
+    }
     if tick {
         report.set_phase(Phase::Tick);
         // the checks that ended since the last batch are told before this one's own work
@@ -204,7 +238,15 @@ fn run(
     if !(fx.starts.is_empty() && fx.outcomes.is_empty() && fx.evict.is_empty() && ends.is_empty())
         || !holds.is_empty()
     {
-        saman::delivered(out.send(Out { fx, ends, holds }), "the queue's output");
+        saman::delivered(
+            out.send(Out {
+                fx,
+                ends,
+                holds,
+                rebuilt: false,
+            }),
+            "the queue's output",
+        );
     }
     for r in restores {
         saman::delivered(r.send(()), "restore reply");
@@ -283,6 +325,91 @@ impl Queue {
     /// The job layer carried out the ends of CHECKS: the store acknowledges them.
     pub fn told(&self, checks: Vec<String>) {
         self.mail.tell(Msg::Told(checks));
+    }
+
+    /// What the owner thread does now and since when, how many messages wait and how long the first of the last batch
+    /// waited, how long that batch took, and how many batches it took: read from atomics, so it answers while the owner is
+    /// busy (`ratatoskr debug stacks`). Its times are on the hub's clock.
+    pub fn owner_report(&self) -> saman::owner::ReportNow {
+        self.mail.report().now()
+    }
+
+    /// The state built again from the job store, after a panic left it half changed (the owner thread's own call): its
+    /// jobs are the store's, so none ends. What is not job state carries over: the readers of settings, the store's bus
+    /// and the runners' links (each says `hello` again and is ready at its `hello-ok`, as at a new link). The slots made
+    /// before it are of an older generation: their release is ignored. The keyed logs' redactors go, as at a hub
+    /// restart. False when the store does not open: the old state stays.
+    pub(super) fn rebuild(&self) -> bool {
+        let mut store = match jb::Store::open(&self.store_file) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!(
+                    "runners: the job store does not open again; the queue keeps its state: {}",
+                    e.message()
+                );
+                return false;
+            }
+        };
+        if let Some(bus) = saman::lock(&self.bus).clone() {
+            store.publish_to(bus);
+        }
+        let mut fresh = Self::core_over(store, &self.db);
+        let old = {
+            let mut st = self.lock();
+            self.generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fresh.sizing = st.sizing.take();
+            fresh.wait_limit = st.wait_limit.take();
+            for (name, mut r) in std::mem::take(&mut st.runners) {
+                r.session.send(Frame::Hello {
+                    version: PROTO_VERSION,
+                    hub_id: self.hub_id.clone(),
+                });
+                r.state = RunnerState::Unreachable { since: 0 };
+                r.next_check = 0;
+                r.check = None;
+                r.skew = None;
+                r.ready = None;
+                r.upgrade = None;
+                r.gap_until = 0;
+                r.probe_held.clear();
+                fresh.runners.insert(name, r);
+            }
+            std::mem::replace(&mut *st, fresh)
+        };
+        saman::lock(&self.redact).clear();
+        self.tick_pending.store(false, Ordering::SeqCst);
+        // the old state goes after its lock: its store's open transaction, if the panic left one, ends here
+        drop(old);
+        true
+    }
+
+    /// The owner thread is asked to end, and this does not wait for it: what waits in the mailbox after the stop gets
+    /// `Cancelled`.
+    pub fn stop_soon(&self) {
+        self.mail.tell(Msg::Stop);
+    }
+
+    /// The owner thread ended and joined: no thread stays. It ends after the message it takes now, so a caller that
+    /// holds the queue's last handle in a worker finds it idle (the thread holds a handle for each batch). Called on the
+    /// owner thread itself (its batch held the last handle) it only asks.
+    pub fn shutdown(&self) {
+        self.stop_soon();
+        let Some(thread) = saman::lock(&self.owner).take() else {
+            return;
+        };
+        if saman::owner::on_owner_thread() {
+            return;
+        }
+        if thread.join().is_err() {
+            tracing::error!("runners: the queue's owner thread ended in a panic");
+        }
+    }
+
+    /// Which state the slots belong to now: it grows with each rebuild.
+    #[cfg(test)]
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     /// How many messages wait in the mailbox.

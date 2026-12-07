@@ -1064,6 +1064,12 @@ pub struct Queue {
     held: std::sync::atomic::AtomicUsize,
     /// Which `Core` the slots belong to: a release from an older one is ignored ([`Slot`]).
     generation: std::sync::atomic::AtomicU64,
+    /// The job store's file: the rebuild after a panic opens it again ([`Queue::rebuild`]).
+    store_file: PathBuf,
+    /// Where the job store publishes its commits, kept for a store that is opened again ([`Queue::on_job_change`]).
+    bus: Mutex<Option<straumr::Bus>>,
+    /// The owner thread, until it is joined ([`Queue::shutdown`]).
+    owner: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
@@ -1398,13 +1404,7 @@ impl Queue {
         };
         let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
         let (out_tx, out_rx) = mpsc::unbounded_channel();
-        let mut st = Core::new(store);
-        // the disk register writes its rows through the queue's store thread
-        if let Some(tx) = db.clone() {
-            st.disk = super::disk::DiskRegister::new().with_persist(move |op| {
-                annall::done(tx.send(Db::Op(op)), "db send");
-            });
-        }
+        let st = Self::core_over(store, &db);
         let q = Queue {
             st: Mutex::new(st),
             local: cfg.local,
@@ -1425,16 +1425,34 @@ impl Queue {
             tick_pending: Default::default(),
             held: Default::default(),
             generation: std::sync::atomic::AtomicU64::new(1),
+            store_file: cfg.store,
+            bus: Mutex::default(),
+            owner: Mutex::default(),
         };
         let q = Arc::new(q);
         let weak = Arc::downgrade(&q);
-        // the owner holds a weak handle: it upgrades one for each batch, so the queue ends when its last user lets go
-        if let Err(e) =
-            saman::spawn_thread("runners-queue", move || owner::serve(weak, inbox, out_tx))
-        {
-            panic!("runners: the queue's owner thread: {}", e.message());
+        // the owner holds a weak handle: it upgrades one for each batch, so the queue ends when its last user lets go;
+        // it reads the clock its maker reads (a test's virtual one)
+        let clock = saman::owner::inherit_clock();
+        match saman::spawn_thread("runners-queue", move || {
+            clock();
+            owner::serve(weak, inbox, out_tx)
+        }) {
+            Ok(thread) => *saman::lock(&q.owner) = Some(thread),
+            Err(e) => panic!("runners: the queue's owner thread: {}", e.message()),
         }
         (q, rx)
+    }
+
+    /// The queue's state over STORE: its disk register writes its rows through the queue's store thread (DB).
+    fn core_over(store: jb::Store, db: &Option<mpsc::UnboundedSender<Db>>) -> Core {
+        let mut st = Core::new(store);
+        if let Some(tx) = db.clone() {
+            st.disk = super::disk::DiskRegister::new().with_persist(move |op| {
+                annall::done(tx.send(Db::Op(op)), "db send");
+            });
+        }
+        st
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Core> {
@@ -2590,7 +2608,7 @@ impl Drop for Slot {
 
 impl Drop for Queue {
     fn drop(&mut self) {
-        self.mail.tell(Msg::Stop);
+        self.shutdown();
     }
 }
 
