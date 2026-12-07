@@ -905,6 +905,12 @@ impl Store {
             let was = std::mem::replace(&mut j.phase, phase);
             let due = due_of(&j.phase, ctx.stop_wait_s);
             put(&tx, &j, Some(&was), ctx.now, Due::Set(due))?;
+            // a job past its end needs its frozen inputs no more (megabytes of manifests): they go in the transaction
+            // that ends it, and a job entering again writes them anew
+            if j.phase.ended().is_some() && was.ended().is_none() {
+                tx.execute("delete from job_input where job = ?1", [&j.id])
+                    .map_err(db)?;
+            }
             // a build that passed leaves the artifact on the machine it ran on
             if let (
                 Some(key),

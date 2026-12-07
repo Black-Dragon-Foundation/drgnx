@@ -120,6 +120,23 @@ alter table rq_history add column warm_figure_mib integer not null default 0; \
 alter table rq_history add column censored_cpu integer not null default 0; \
 alter table rq_history add column units text not null default '[]';";
 
+/// 8 to 9 (the runners store; data only, the tables are the same): what an eviction loop and the job store's inputs left
+/// behind. An order for an item the runner refused was sent again at each disk report, and each answer wrote a
+/// `disk_evictions` row and an `evicts` add and del pair to `graph_event` (9 M and 4.5 M rows on one install; the hub read
+/// every `graph_event` row into memory at its start); the frozen inputs of an ended job are dead weight (megabytes a row).
+///   - the `evicts` events of `graph_event` go (the edge is an open order's, never a state to replay from);
+///   - of the refusals in `disk_evictions`, the first of each `(machine, id, refused)` stays and its repeats go (a row of
+///     an eviction that happened has no `refused` and stays);
+///   - the `job_input` rows of ended jobs go.
+///
+/// The file keeps its size in the step itself: `VACUUM` can't run in the schema manager's transaction. `ratatoskr update`
+/// (the store step, the hub stopped) compacts every file it migrated, through `urdr::schema::compact`.
+const STEP_9: &str = "\
+delete from graph_event where edge = 'evicts'; \
+delete from disk_evictions where refused is not null and rowid not in \
+ (select min(rowid) from disk_evictions where refused is not null group by machine, id, refused); \
+delete from job_input where job in (select id from job where phase = 'ended');";
+
 /// The whole of runtime.db: its tables, then the general outbox (data-flow design §8.1: the effects the job store's
 /// changes cause), the version counters (one row per store of the file, §8.5) and the kept outcomes of `(actor, req)`
 /// commands (§8.2). One chain for the file; each step names its store in a comment.
@@ -140,11 +157,18 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
     number: urdr::schema::NumberIn::Meta,
     base: BASE,
     create,
-    steps: &[urdr::schema::Step {
-        to: 8,
-        up: urdr::schema::Up::Sql(STEP_8),
-        foreign_keys_off: false,
-    }],
+    steps: &[
+        urdr::schema::Step {
+            to: 8,
+            up: urdr::schema::Up::Sql(STEP_8),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 9,
+            up: urdr::schema::Up::Sql(STEP_9),
+            foreign_keys_off: false,
+        },
+    ],
     refill: urdr::schema::Refill::None,
 };
 
@@ -406,5 +430,146 @@ mod tests {
 
     fn rusqlite_like(path: &Path) -> urdr::Connection {
         urdr::Connection::open(path).unwrap()
+    }
+
+    /// Every row of the three tables step 9 touches, as text, in table order.
+    fn rows_of(c: &urdr::Connection) -> Vec<String> {
+        let mut out = vec![];
+        for (table, cols, order) in [
+            ("graph_event", "id, at, kind, src, dst, edge, note", "id"),
+            (
+                "disk_evictions",
+                "machine, id, kind, owner, bytes, why, at, refused, freed",
+                "rowid",
+            ),
+            ("job_input", "job, body", "job"),
+        ] {
+            let mut st = c
+                .prepare(&format!(
+                    "select '{table}' || '|' || ({}) from {table} order by {order}",
+                    cols.split(", ")
+                        .map(|c| format!("ifnull({c}, 'NULL')"))
+                        .collect::<Vec<_>>()
+                        .join(" || '|' || ")
+                ))
+                .unwrap();
+            out.extend(
+                st.query_map([], |r| r.get::<_, String>(0))
+                    .unwrap()
+                    .map(Result::unwrap),
+            );
+        }
+        out
+    }
+
+    /// [D] pure (a file): a runtime.db at 8 holding an eviction loop's rows and the inputs of jobs is migrated to 9 behind a
+    /// backup: the `evicts` events, the repeats of a refusal and the inputs of ended jobs are gone, every other row is
+    /// as it was, and the step run again changes nothing.
+    #[test]
+    fn step_9_drops_the_flood_and_keeps_every_other_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("runtime.db");
+        {
+            let c = rusqlite_like(&file);
+            c.execute_batch(
+                "create table if not exists meta(key text primary key, value text not null)",
+            )
+            .unwrap();
+            c.execute_batch(include_str!("../schema/runtime.db/8.sql"))
+                .unwrap();
+            c.execute("insert into meta(key, value) values ('schema', '8')", [])
+                .unwrap();
+            for n in 0..500 {
+                for kind in ["add", "del"] {
+                    c.execute(
+                        "insert into graph_event(at, kind, src, dst, edge) values (?1, ?2, ?3, 'disk:a', 'evicts')",
+                        (n, kind, format!("waiter:order:{n}")),
+                    )
+                    .unwrap();
+                }
+            }
+            for (at, edge) in [(1, "holds"), (2, "uses"), (3, "waits_for")] {
+                c.execute(
+                    "insert into graph_event(at, kind, src, dst, edge, note) values (?1, 'add', 'job:x', 'cache:c', ?2, 'n')",
+                    (at, edge),
+                )
+                .unwrap();
+            }
+            let evict = |id: &str, refused: Option<&str>, n: u32| {
+                for at in 0..n {
+                    c.execute(
+                        "insert into disk_evictions(machine, id, kind, owner, bytes, why, at, refused, freed) \
+                         values ('desktop', ?1, 'job-folder', 'p', 9, 'ordered: quota', ?2, ?3, ?4)",
+                        (id, 100 + at, refused, refused.is_none().then_some(7)),
+                    )
+                    .unwrap();
+                }
+            };
+            evict("jobs/a.1", Some("Permission denied (os error 13)"), 300);
+            evict("jobs/a.1", Some("in use"), 2);
+            evict("jobs/b.1", Some("in use"), 5);
+            evict("jobs/c.1", None, 3);
+            for (id, phase) in [("xe", "ended"), ("xl", "offered")] {
+                c.execute(
+                    "insert into job(id, phase, body) values (?1, ?2, '{}')",
+                    (id, phase),
+                )
+                .unwrap();
+            }
+            for job in ["xe", "xl", "xo"] {
+                c.execute(
+                    "insert into job_input(job, body) values (?1, 'frozen')",
+                    [job],
+                )
+                .unwrap();
+            }
+        }
+        let before = rows_of(&rusqlite_like(&file));
+        assert_eq!(before.len(), 1_003 + 310 + 3);
+        let (store, _h) = open(dir.path()).unwrap();
+        store.shutdown();
+        assert!(dir.path().join("backup").is_dir(), "a backup came first");
+        let c = rusqlite_like(&file);
+        let after = rows_of(&c);
+        let kept: Vec<String> = before
+            .iter()
+            .filter(|r| !r.contains("|evicts|") && !r.starts_with("job_input|xe|"))
+            .cloned()
+            .collect();
+        // of the refusals one row of each (machine, id, refused) stays, the first
+        let mut want: Vec<String> = vec![];
+        let mut seen = std::collections::BTreeSet::new();
+        for r in &kept {
+            if r.starts_with("disk_evictions|") {
+                let f: Vec<&str> = r.split('|').collect();
+                // fields: table, machine, id, kind, owner, bytes, why, at, refused, freed
+                if f[8] != "NULL" && !seen.insert((f[1], f[2], f[8])) {
+                    continue;
+                }
+            }
+            want.push(r.clone());
+        }
+        assert_eq!(after, want);
+        assert_eq!(
+            after
+                .iter()
+                .filter(|r| r.starts_with("graph_event|"))
+                .count(),
+            3
+        );
+        assert_eq!(
+            after
+                .iter()
+                .filter(|r| r.starts_with("disk_evictions|"))
+                .count(),
+            6
+        );
+        assert_eq!(
+            after.iter().filter(|r| r.starts_with("job_input|")).count(),
+            2
+        );
+        // the step again: nothing more goes
+        c.execute_batch(STEP_9).unwrap();
+        assert_eq!(rows_of(&c), after);
     }
 }

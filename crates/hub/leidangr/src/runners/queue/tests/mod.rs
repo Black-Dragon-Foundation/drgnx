@@ -1,5 +1,6 @@
 use super::*;
 
+mod canary_hold;
 mod cross_path;
 mod local_runner;
 mod old_protocol;
@@ -2932,7 +2933,7 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
     });
     assert!(ordered, "the machine is below its floor");
     q.graph_tick_on_owner(now);
-    let g = q.graph_at_on_owner(None);
+    let g = q.graph_on_owner();
     let edge = |from: &str, rel: super::super::graph::Rel, to: &str| {
         g.edges
             .iter()

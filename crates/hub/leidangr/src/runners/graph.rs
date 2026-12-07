@@ -338,23 +338,41 @@ pub fn diff(old: &Graph, new: &Graph, now: u64) -> Vec<Event> {
     out
 }
 
+impl Graph {
+    /// EV applied to the edge set: an `add` puts its edge in, a `del` takes it out. Nodes follow in [`Graph::settle`], so
+    /// a replay holds the live edges only, never a name that went.
+    fn apply(&mut self, ev: &Event) {
+        if ev.add {
+            self.edges.insert(ev.edge.clone());
+        } else {
+            self.edges.remove(&ev.edge);
+        }
+    }
+
+    /// The end of a replay: a node stays only while an edge names it.
+    fn settle(&mut self) {
+        self.nodes = self
+            .edges
+            .iter()
+            .flat_map(|e| [&e.from, &e.to])
+            .map(|n| (n.clone(), kind_of(n)))
+            .collect();
+    }
+}
+
 /// The graph after replaying EVENTS (oldest first) up to and including AT.
 pub fn at(events: &[Event], at: u64) -> Graph {
     let mut g = Graph::default();
     for ev in events.iter().filter(|e| e.at <= at) {
-        if ev.add {
-            g.nodes.insert(ev.edge.from.clone(), kind_of(&ev.edge.from));
-            g.nodes.insert(ev.edge.to.clone(), kind_of(&ev.edge.to));
-            g.edges.insert(ev.edge.clone());
-        } else {
-            g.edges.remove(&ev.edge);
-        }
+        g.apply(ev);
     }
-    // a node stays only while an edge names it
-    let named: BTreeSet<&String> = g.edges.iter().flat_map(|e| [&e.from, &e.to]).collect();
-    g.nodes.retain(|n, _| named.contains(n));
+    g.settle();
     g
 }
+
+/// How many events a replay for a user's question reads at most ([`at_db`]): it runs on the store thread, which every
+/// write waits for, so a replay that long is refused instead of held.
+pub const REPLAY_MAX_ROWS: u64 = 1_000_000;
 
 fn kind_of(node: &str) -> Kind {
     let head = node.split(':').next().unwrap_or("");
@@ -471,37 +489,41 @@ pub fn save(c: &urdr::Connection, events: &[Event]) -> Result<(), urdr::Error> {
     Ok(())
 }
 
-/// Every event kept, oldest first.
-pub fn load(c: &urdr::Connection) -> Result<Vec<Event>, urdr::Error> {
-    let mut st =
-        c.prepare("select at, kind, src, dst, edge, note from graph_event order by at, id")?;
-    let rows = st
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(at, kind, from, to, rel, note)| {
-            Some(Event {
-                at: at.max(0) as u64,
-                add: kind == "add",
-                edge: Edge {
-                    from,
-                    to,
-                    rel: Rel::parse(&rel)?,
-                    note,
-                },
-            })
-        })
-        .collect())
+/// The graph after the events kept up to and including AT, replayed row by row from `graph_event`: what is held is the
+/// live edge set, never the events, so the memory is the graph's, whatever the table's size. MAX_ROWS stops a replay that
+/// reads more rows than that (an error naming it); none: no limit (the hub's start, before it serves anyone).
+pub fn at_db(c: &urdr::Connection, at: u64, max_rows: Option<u64>) -> Result<Graph, urdr::Error> {
+    let mut st = c.prepare(
+        "select kind, src, dst, edge, note from graph_event where at <= ?1 order by at, id",
+    )?;
+    let mut rows = st.query([at.min(i64::MAX as u64) as i64])?;
+    let mut g = Graph::default();
+    let mut n = 0u64;
+    while let Some(r) = rows.next()? {
+        n += 1;
+        if max_rows.is_some_and(|m| n > m) {
+            return Err(urdr::Error::Refused(format!(
+                "the graph's events up to then are more than {} rows: ask for a later time",
+                max_rows.unwrap_or(0)
+            )));
+        }
+        let rel: String = r.get(3)?;
+        let Some(rel) = Rel::parse(&rel) else {
+            continue;
+        };
+        g.apply(&Event {
+            at: 0,
+            add: r.get::<_, String>(0)? == "add",
+            edge: Edge {
+                from: r.get(1)?,
+                to: r.get(2)?,
+                rel,
+                note: r.get(4)?,
+            },
+        });
+    }
+    g.settle();
+    Ok(g)
 }
 
 /// Drops the events older than [`KEEP_S`] before NOW, and returns how many went. What was true just before the cut is
@@ -512,8 +534,7 @@ pub fn prune(c: &urdr::Connection, now: u64) -> Result<usize, urdr::Error> {
     if cut == 0 {
         return Ok(0);
     }
-    let before = load(c)?;
-    let alive = at(&before, cut - 1);
+    let alive = at_db(c, cut - 1, None)?;
     let n = c.execute("delete from graph_event where at < ?1", [cut as i64])?;
     let carried: Vec<Event> = alive
         .edges
@@ -712,31 +733,86 @@ mod tests {
         let mut events = diff(&t0, &t1, day);
         events.extend(diff(&t1, &t2, 20 * day));
         save(&c, &events).unwrap();
-        assert_eq!(load(&c).unwrap().len(), events.len());
+        assert_eq!(rows(&c), events.len() as i64);
         let now = 16 * day;
         let dropped = prune(&c, now).unwrap();
         assert_eq!(dropped, events.iter().filter(|e| e.at == day).count());
-        let kept = load(&c).unwrap();
-        assert!(kept.iter().all(|e| e.at >= now - KEEP_S - 1), "{kept:?}");
+        let oldest: i64 = c
+            .query_row("select min(at) from graph_event", [], |r| r.get(0))
+            .unwrap();
+        assert!(oldest as u64 >= now - KEEP_S - 1, "{oldest}");
         // the running job's edges were true at the cut and stay true: the replay still has them
-        let later = at(&kept, 18 * day);
+        let later = at_db(&c, 18 * day, None).unwrap();
         assert!(
             later.edges.iter().any(|e| e.rel == Rel::RunsIn),
             "{later:?}"
         );
         // the waiting job's edges ended at day 20, after the cut: gone only after it
         assert!(
-            at(&kept, 19 * day)
+            at_db(&c, 19 * day, None)
+                .unwrap()
                 .edges
                 .iter()
                 .any(|e| e.rel == Rel::WaitsFor)
         );
         assert!(
-            !at(&kept, 21 * day)
+            !at_db(&c, 21 * day, None)
+                .unwrap()
                 .edges
                 .iter()
                 .any(|e| e.rel == Rel::WaitsFor)
         );
+    }
+
+    fn rows(c: &urdr::Connection) -> i64 {
+        c.query_row("select count(*) from graph_event", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// [D] a table of 200,000 events whose edges came and went holds two live edges: the replay holds those two (its
+    /// memory is the graph's, not the table's), and the same replay with a row limit below the table's size is refused,
+    /// naming the limit.
+    #[test]
+    fn a_replay_holds_the_live_edges_never_the_events() {
+        let d = tempfile::tempdir().unwrap();
+        let c = db(d.path());
+        let edge = |from: &str, to: &str| Edge {
+            from: from.into(),
+            to: to.into(),
+            rel: Rel::Evicts,
+            note: String::new(),
+        };
+        let mut events = vec![];
+        for n in 0..100_000u64 {
+            let e = edge(&format!("waiter:order:{n}"), "disk:build:old");
+            events.push(Event {
+                at: 10 + n,
+                add: true,
+                edge: e.clone(),
+            });
+            events.push(Event {
+                at: 10 + n,
+                add: false,
+                edge: e,
+            });
+        }
+        for to in ["disk:a", "disk:b"] {
+            events.push(Event {
+                at: 200_000,
+                add: true,
+                edge: edge("waiter:order:last", to),
+            });
+        }
+        save(&c, &events).unwrap();
+        assert_eq!(rows(&c), 200_002);
+        let g = at_db(&c, u64::MAX, None).unwrap();
+        assert_eq!(g.edges.len(), 2, "only the live edges are held");
+        assert_eq!(g.nodes.len(), 3, "and the nodes they name: {:?}", g.nodes);
+        // a time in the middle: the replay stops at it
+        assert!(at_db(&c, 5, None).unwrap().edges.is_empty());
+        let refused = at_db(&c, u64::MAX, Some(1_000)).unwrap_err();
+        assert!(refused.to_string().contains("1000 rows"), "{refused}");
+        assert!(at_db(&c, u64::MAX, Some(200_002)).is_ok());
     }
 
     /// [D] pure: a subgraph around a node reaches only as far as the depth.

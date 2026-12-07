@@ -8,6 +8,7 @@
 
 mod backup;
 mod check;
+mod compact;
 mod policy;
 mod registry;
 mod run;
@@ -16,6 +17,7 @@ mod tests_macro;
 
 pub use backup::{Backup, backup, backup_at, restore, snapshot_path, sweep};
 pub use check::{dump_of, normalized};
+pub use compact::{Compacted, compact};
 pub use policy::{By, Install, Log, Outcome, install, outcomes, set_install};
 pub use registry::{Action, PlanRow, Registered, all, plan};
 

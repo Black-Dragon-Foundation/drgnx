@@ -218,8 +218,13 @@ impl DiskRegister {
         for i in &f.changed {
             let mut i = i.clone();
             i.machine = machine.to_string();
-            // the runner says it changed: it may be removable now
-            m.refused.remove(&i.id);
+            // the runner says it changed: it may be removable now. The same item sent again (its size apart: a tree
+            // that can't be removed shrinks as far as it can) is no change, so it is not ordered again
+            if m.items.get(&i.id).is_none_or(|old| {
+                old.kind != i.kind || old.last_used != i.last_used || old.owner != i.owner
+            }) {
+                m.refused.remove(&i.id);
+            }
             m.items.insert(i.id.clone(), i);
         }
         for id in &f.gone {
@@ -465,8 +470,11 @@ impl DiskRegister {
                     m.items.remove(&e.id);
                     m.refused.remove(&e.id);
                 }
+                // the same refusal again is no new fact: the log holds the first
                 Some(why) => {
-                    m.refused.insert(e.id.clone(), why.clone());
+                    if m.refused.insert(e.id.clone(), why.clone()).as_ref() == Some(why) {
+                        continue;
+                    }
                 }
             }
             rows.push((
@@ -801,11 +809,60 @@ mod tests {
             view[0].refused.get("jobs/a.1").map(String::as_str),
             Some("Permission denied (os error 13)")
         );
-        // the runner reports the item changed: it is ordered again
+        // the runner reports the item used again: it is ordered again
         let mut changed = old;
-        changed.bytes += 1;
+        changed.last_used += 1;
         reg.report("desk", &report(50, vec![changed], vec![]), NOW);
         assert!(reg.order("desk", &r, NOW).is_some());
+    }
+
+    // [D] a fresh runtime.db: a runner that reports the same refused job folder again and again (its size alone moving, as a
+    // tree it cannot remove shrinks as far as it can) and refuses the order each time costs no new order and no new row:
+    // after 1,000 rounds, one order and one `disk_evictions` row, where it was one of each per round
+    #[test]
+    fn a_refused_item_sent_again_unchanged_costs_one_order_and_one_row() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut reg, c) = on_db(d.path());
+        let r = DiskRules::standard();
+        let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
+        reg.report("desk", &report(500, vec![old.clone()], vec![]), NOW);
+        let mut orders = 0;
+        for round in 0..1_000u64 {
+            let mut again = old.clone();
+            again.bytes += round;
+            reg.report("desk", &report(50, vec![again], vec![]), NOW);
+            let Some((n, plan)) = reg.order("desk", &r, NOW) else {
+                continue;
+            };
+            orders += 1;
+            let done: Vec<Evicted> = plan
+                .iter()
+                .map(|e| Evicted {
+                    id: e.id.clone(),
+                    kind: ItemKind::JobFolder,
+                    bytes: GB,
+                    why: e.why.clone(),
+                    at: NOW,
+                    refused: Some("Permission denied (os error 13)".into()),
+                    freed: None,
+                })
+                .collect();
+            reg.evicted("desk", Some(n), &done);
+        }
+        assert_eq!(orders, 1, "ordered once, then held");
+        assert_eq!(count(&c, "select count(*) from disk_evictions"), 1);
+        // the same refusal again (an old order's late answer) is no new row either
+        let again = Evicted {
+            id: "jobs/a.1".into(),
+            kind: ItemKind::JobFolder,
+            bytes: GB,
+            why: Why::Floor,
+            at: NOW,
+            refused: Some("Permission denied (os error 13)".into()),
+            freed: None,
+        };
+        reg.evicted("desk", None, &[again]);
+        assert_eq!(count(&c, "select count(*) from disk_evictions"), 1);
     }
 
     // [D] a fresh runtime.db

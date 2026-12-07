@@ -1375,3 +1375,40 @@ fn plan_stops_when_the_backups_do_not_fit() {
     let big = plan::plan_with(&env, &[&MIGRATES], &roomy, 100).unwrap();
     assert_eq!(plan::exit_code(&big), 5);
 }
+
+/// [D] pure (a file): the update's store step compacts a file it migrated (the hub is down), keeps its rows, and does
+/// not compact a file it only keeps.
+#[test]
+fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
+    let d = tempfile::tempdir().unwrap();
+    let env = env_in(d.path());
+    let path = old_file(&env);
+    let c = urdr::Connection::open(&path).unwrap();
+    {
+        let tx = c.unchecked_transaction().unwrap();
+        for i in 0..3000 {
+            tx.execute("insert into t values (?1)", [i]).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    // the bulk lives in a second table, then goes: free pages for the compaction to return
+    c.execute_batch("create table junk(x text)").unwrap();
+    let tx = c.unchecked_transaction().unwrap();
+    for _ in 0..3000 {
+        tx.execute("insert into junk values (?1)", ["y".repeat(2000)])
+            .unwrap();
+    }
+    tx.commit().unwrap();
+    c.execute_batch("drop table junk; pragma wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    drop(c);
+    let big = std::fs::metadata(&path).unwrap().len();
+    // only keeping (the file is at the target): the size stays
+    plan::apply_with(&env, &[&AT_1], "c1", false).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), big);
+    // migrating: smaller afterwards, the rows are there
+    let done = plan::apply_with(&env, &[&AT_2], "c1", false).unwrap();
+    assert_eq!(done[0].outcome, "migrated");
+    assert!(std::fs::metadata(&path).unwrap().len() < big / 2);
+    assert_eq!(look(&path), (Some(2), 3001));
+}

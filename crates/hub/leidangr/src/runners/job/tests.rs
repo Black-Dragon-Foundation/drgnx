@@ -291,6 +291,54 @@ fn an_ended_runner_job_keeps_its_machine() {
     );
 }
 
+// [D] pure: a job's frozen inputs (a manifest of thousands of files, megabytes a job) are kept while it lives and go
+// in the transaction that ends it: after a run of 20 ended jobs the `job_input` table holds none, where it held 3 MB each
+#[test]
+fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    let frozen = |key: &str| crate::runners::sync::Frozen {
+        worktree: "/w".into(),
+        repo: "r".into(),
+        commit: "c".into(),
+        tree: "t".into(),
+        manifest: (0..5_000u32)
+            .map(|n| sleipnir::proto::ManifestEntry::Deleted {
+                path: format!("src/file{n}.rs").into_bytes(),
+            })
+            .collect(),
+        extras: vec![],
+        input_key: key.into(),
+        blobs: "/b".into(),
+        origin_url: None,
+        not_on_origin: 0,
+        visibility: Default::default(),
+        shared_overlay: false,
+        tree_bytes: 0,
+        pack_overlay: vec![],
+        fetched: vec![],
+    };
+    let rows = |s: &Store| -> i64 {
+        s.c.query_row("select count(*) from job_input", [], |r| r.get(0))
+            .unwrap()
+    };
+    for n in 0..20u64 {
+        let id = format!("xi{n}");
+        s.enter(job(&id, &[]), Some(&frozen(&id)), &ctx(100))
+            .unwrap();
+        assert!(s.input(&id).is_some(), "a live job's inputs are kept");
+        running_on(&mut s, &id, "r1", 101);
+    }
+    assert_eq!(rows(&s), 20);
+    for n in 0..20u64 {
+        let id = format!("xi{n}");
+        s.apply(&id, Event::Verdict(Verdict::Pass), &ctx(150))
+            .unwrap();
+        assert!(s.input(&id).is_none(), "{id}: its inputs went with its end");
+    }
+    assert_eq!(rows(&s), 0, "the table holds nothing of ended jobs");
+}
+
 // [D] pure (the switch's proof run, 2026-12-06): a job id is content-keyed, so a job the user submits again is the same
 // id. Its attempt number never goes back: a runner keeps the folder of every attempt it ran, and an offer of attempt 1
 // again was refused there ("already holds that job's attempt from another placement") twice a second.

@@ -327,8 +327,8 @@ impl Queue {
         f
     }
 
-    /// Looks at the graph now: every edge that appeared or went since the last look is one event, kept in memory and
-    /// written to `graph_event` (migration 19); the events older than 14 days are dropped daily.
+    /// Looks at the graph now: every edge that appeared or went since the last look is one event, written to
+    /// `graph_event` (migration 19), not kept in memory; the events older than 14 days are dropped daily.
     pub(super) fn graph_tick_in(&self, st: &mut Core, now: u64) {
         st.store.begin_view();
         self.graph_in(st, now);
@@ -358,12 +358,9 @@ impl Queue {
         if events.is_empty() {
             return;
         }
-        st.graph_events.extend(events.iter().cloned());
         let prune = now.saturating_sub(st.graph_pruned) >= 24 * 3600;
         if prune {
             st.graph_pruned = now;
-            let cut = now.saturating_sub(super::graph::KEEP_S);
-            st.graph_events.retain(|e| e.at >= cut);
         }
         self.persist(Box::new(move |c| {
             super::graph::save(c, &events)?;
@@ -414,12 +411,9 @@ impl Queue {
         }
     }
 
-    /// The graph now, or as it was at AT (replayed from the kept events).
-    pub(super) fn graph_at_in(&self, st: &mut Core, at: Option<u64>) -> super::graph::Graph {
-        match at {
-            None => st.graph.clone(),
-            Some(t) => super::graph::at(&st.graph_events, t),
-        }
+    /// The graph now. A past time is the store's ([`Queue::graph_at`]).
+    pub(super) fn graph_now_in(&self, st: &mut Core) -> super::graph::Graph {
+        st.graph.clone()
     }
 
     /// The progress guard stopped job ID (WHY: `stuck (stall)`) and kept its report at REPORT: one hub notice says so

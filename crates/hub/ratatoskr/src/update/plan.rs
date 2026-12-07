@@ -349,6 +349,21 @@ pub fn apply_with(
             let (conn, opened) = urdr::schema::open(s, &path, &install)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
             drop(conn);
+            // the hub is down and this is the one connection: a migrated file is compacted (a step's deletes free its
+            // pages, and `VACUUM` cannot run in the step's transaction). A failure leaves the file as it is.
+            if matches!(opened, urdr::schema::Opened::Migrated { .. }) {
+                match urdr::schema::compact(&path) {
+                    Ok(c) => tracing::info!(
+                        file = s.file,
+                        before = c.before,
+                        after = c.after,
+                        "a migrated store file was compacted"
+                    ),
+                    Err(e) => {
+                        tracing::warn!(file = s.file, error = %e, "a migrated store file was not compacted")
+                    }
+                }
+            }
             let why = match &opened {
                 urdr::schema::Opened::Refused { why, .. } => Some(format!("{why:?}")),
                 urdr::schema::Opened::Rebuilt { why, .. } => Some(format!("{why:?}")),

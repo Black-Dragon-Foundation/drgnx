@@ -111,9 +111,9 @@ pub(crate) struct Core {
     pub(super) checks: super::checks::Checks,
     /// What the announcements said last of each waiting job ([`super::waits::Said`]); its waits are the store's.
     pub(super) said: super::waits::Said,
-    /// The resource graph at the last look, its events, and when they were last pruned ([`super::graph`]).
+    /// The resource graph at the last look, and when its events were last pruned ([`super::graph`]). The events are the
+    /// store's: a past time is replayed from `graph_event` when asked, never held here.
     pub(super) graph: super::graph::Graph,
-    pub(super) graph_events: Vec<super::graph::Event>,
     pub(super) graph_pruned: u64,
     /// The disk items each machine holds as last read, and when.
     pub(super) graph_stored: Vec<(String, String)>,
@@ -208,7 +208,6 @@ impl Core {
             checks: Default::default(),
             said: Default::default(),
             graph: Default::default(),
-            graph_events: vec![],
             graph_pruned: 0,
             graph_stored: vec![],
             graph_disk_at: 0,
