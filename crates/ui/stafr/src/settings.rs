@@ -78,6 +78,7 @@ impl RoleFont {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
     roles: [RoleFont; 8],
+    quality: TextQuality,
 }
 
 impl Default for FontSettings {
@@ -100,6 +101,7 @@ impl Default for FontSettings {
                 ui(11.0, 400, 15.0),
                 ui(13.0, 600, 18.0),
             ],
+            quality: TextQuality::default(),
         }
     }
 }
@@ -115,10 +117,10 @@ impl FontSettings {
 
     /// The text quality (`text.*`): part of the fonts, so a change is a new generation and no old mask is found again.
     pub fn quality(&self) -> TextQuality {
-        TextQuality::default()
+        self.quality
     }
 
     pub fn set_quality(&mut self, q: TextQuality) {
-        let _stub = q;
+        self.quality = q;
     }
 }

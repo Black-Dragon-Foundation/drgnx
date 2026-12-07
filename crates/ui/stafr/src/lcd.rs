@@ -80,6 +80,21 @@ pub enum Mode {
 
 /// The mode of a run drawn at P with settings Q.
 pub fn mode(q: &TextQuality, p: &Place) -> Mode {
-    let _stub = (q, p);
-    Mode::Lcd(Order::Rgb)
+    let asked = match q.antialias {
+        Antialias::Grey => false,
+        Antialias::Lcd => true,
+        Antialias::Auto => !p.macos,
+    };
+    // the coverage per channel needs the colour beneath and subpixels that run along the text
+    if !asked || !p.opaque || p.rotated || p.gpu_transformed {
+        return Mode::Grey;
+    }
+    let order = q.lcd_order.or(match p.subpixel {
+        Subpixel::HorizontalRgb => Some(Order::Rgb),
+        Subpixel::HorizontalBgr => Some(Order::Bgr),
+        Subpixel::VerticalRgb => Some(Order::VRgb),
+        Subpixel::VerticalBgr => Some(Order::VBgr),
+        Subpixel::None | Subpixel::Unknown => None,
+    });
+    order.map_or(Mode::Grey, Mode::Lcd)
 }

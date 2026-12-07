@@ -187,6 +187,22 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 - **`ui.theme`** (default `"dark"`): the editor's theme, `dark`, `light` or `high-contrast`. A change shows at once in
   every window. A name that is no theme keeps the theme you have (at the start: `dark`), and the editor's log says so.
 
+- **`render.gpu`** (default `"auto"`): whether the editor may use the graphics card. `auto` lets it decide per change
+  (an animation or a wide blur goes to the card; typing stays on the processor), `never` never wakes the card (a wide
+  blur is then not drawn when it cannot keep the frame rate), `always` sends every drawn change to the card once it is
+  ready. The card is made only when a change needs it and is let go 2 seconds after its last use.
+
+- **`render.flash-damage`** (default `false`): tints each changed rectangle by what drew it: blue for the processor,
+  green for the compositor (a move, a crop or a fade), the attention colour for the graphics card. For finding out why
+  a frame was slow.
+
+- **`text.antialias`** (default `"auto"`): `auto` draws text with subpixel (LCD) masks where they cannot be wrong and
+  grey elsewhere; `lcd` asks for them on macOS too; `grey` never uses them. Subpixel masks need an opaque background, an
+  output that is not rotated and that reports its subpixel order (or **`text.lcd-order`**, default `"auto"`: `rgb`,
+  `bgr`, `vrgb` or `vbgr` for an output that says nothing), and a layer that the graphics card does not move or fade.
+  **`text.gamma`** (default `1.0`, 0.5 to 3.0) and **`text.stem-darkening`** (default `false`) tune how heavy text
+  looks. Each change applies at once: the glyphs are drawn again in every window.
+
 ## Moving from `settings.el`
 
 An earlier install kept its settings in `settings.el`. At its first start the hub converts that file to `settings.toml`
