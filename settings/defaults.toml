@@ -670,3 +670,10 @@ default = 18.0
 min = 4.0
 max = 400.0
 doc = "The height of a line of a window title, in logical pixels."
+
+[[setting]]
+name = "view.highlight-above"
+kind = "int"
+default = 52428800
+min = 0
+doc = "The size in bytes above which a file shows no syntax colour (50 MiB). The editor tells why, once per session."
