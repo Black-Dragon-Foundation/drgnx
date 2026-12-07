@@ -31,7 +31,7 @@ pub const OUTSIDE_RECORD_METHODS: &[&str] =
 
 /// The streams' slice: an agent reads a stream's text and edits a file of its task's stream (`stream_read`, `stream_edit`
 /// and `stream_write`; docs/develop/coordination.md, "Edit tools").
-pub const OUTSIDE_STREAM_METHODS: &[&str] = &[];
+pub const OUTSIDE_STREAM_METHODS: &[&str] = &["streams/text", "streams/edit"];
 
 /// The methods an outside actor reaches: the concatenation of each area's slice ([`OUTSIDE_RECORD_METHODS`],
 /// [`OUTSIDE_STREAM_METHODS`]; an area adds its own slice and one line here).

@@ -487,7 +487,7 @@ pub const OUTSIDE_PROCESS_TOOLS: &[&str] = &[
 
 /// The streams' slice (editing model §5): read a file of a stream, edit it, write it whole. Each is the hub's
 /// `streams/text` or `streams/edit` as the agent's own writer, on its task's declared paths.
-pub const OUTSIDE_STREAM_TOOLS: &[&str] = &[];
+pub const OUTSIDE_STREAM_TOOLS: &[&str] = &["stream_read", "stream_edit", "stream_write"];
 
 /// Every tool name a bound outside agent gets on top of [`tools`]: the concatenation of each area's slice
 /// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`], [`OUTSIDE_MEMORY_TOOLS`], [`OUTSIDE_PROCESS_TOOLS`],
