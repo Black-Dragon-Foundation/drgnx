@@ -1640,6 +1640,19 @@ name = "drgnx"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "eitri",
+ "glitnir",
+ "kvardi",
+ "mot",
+ "raun",
+ "saman",
+ "serde_json",
+ "skel",
+ "stig",
+ "stund",
+ "tempfile",
+ "tracing",
+ "vag",
  "villa",
 ]
 
@@ -3335,7 +3348,6 @@ dependencies = [
  "png 0.18.1",
  "saman",
  "sja",
- "smidja",
  "stund",
  "villa",
 ]
@@ -6898,6 +6910,7 @@ name = "saman"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "rustix",
  "stund",
  "tokio",
  "tokio-util",
