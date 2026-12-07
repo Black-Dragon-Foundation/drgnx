@@ -7,17 +7,24 @@ use super::*;
 use crate::runners::job::{Failure, Phase, end_reason};
 use runstav::methods::runners::EndReason;
 
-/// Job `x1` (a fetch artifact's download, its network reaching `github.com:443`) offered to `r1`, admitted and started.
+/// The id of the fetch artifact's download job below.
+fn fetch_id() -> String {
+    let k = forseti::ArtifactKey("f".repeat(64));
+    crate::runners::artifacts::job_id(&forseti::ProjectId::from("p"), &k, forseti::Role::Author).0
+}
+
+/// The download job of a fetch artifact (its network reaching `github.com:443`), made for a consumer `use`, offered to
+/// `r1`, admitted and started.
 fn fetch_on_r1(q: &Arc<Queue>) -> JobRef {
     add(q, "r1", 600);
     hello(q, "r1", true, 100);
     ready(q, "r1", 8000, &[], &[], 100);
-    let mut s = job("x1", Priority::P3, 64);
-    s.spec.restartable = false;
-    s.spec.derived.hosts = vec!["github.com:443".into()];
-    s.spec.derived.build = Some(forseti::ArtifactBuild {
+    let k = forseti::ArtifactKey("f".repeat(64));
+    let mut b = blank_spec("build");
+    b.derived.hosts = vec!["github.com:443".into()];
+    b.derived.build = Some(forseti::ArtifactBuild {
         kind: "fetch".into(),
-        key: forseti::ArtifactKey("f".repeat(64)),
+        key: k.clone(),
         name: "deny-data".into(),
         steps: vec![vec![
             "curl".into(),
@@ -27,9 +34,22 @@ fn fetch_on_r1(q: &Arc<Queue>) -> JobRef {
         keep: None,
         image: None,
     });
+    let mut s = job("use", Priority::P3, 64);
+    s.spec.project = forseti::ProjectId::from("p");
+    s.spec.tree = std::path::PathBuf::from("/w/tree");
+    s.spec.artifacts = vec![forseti::ArtifactUse {
+        name: "deny-data".into(),
+        kind: "fetch".into(),
+        use_: "data".into(),
+        at: None,
+        key: k,
+        route: None,
+        build: Some(Box::new(b)),
+    }];
     q.submit_on_owner(s, 100);
     q.tick(100);
-    let r = current(q, "x1");
+    let art = fetch_id();
+    let r = current(q, &art);
     admitted(q, "r1", &r, 256, 101);
     started(q, "r1", &r, 101);
     r
@@ -57,7 +77,7 @@ fn a_failed_fetch_artifact_job_answers_why_with_its_reason_and_log_tail() {
             },
         });
         frame(&q, "r1", Frame::Finished { r, result }, 102);
-        let job = stored(&q, "x1");
+        let job = stored(&q, &fetch_id());
         let end = job.phase.ended().cloned().expect("it ended");
         assert_eq!(
             end.failure,
@@ -98,7 +118,11 @@ fn a_finished_frame_always_gives_a_ran_job_that_did_not_pass_its_failure() {
             },
             102,
         );
-        let end = stored(&q, "x1").phase.ended().cloned().expect("ended");
+        let end = stored(&q, &fetch_id())
+            .phase
+            .ended()
+            .cloned()
+            .expect("ended");
         assert_eq!(
             end.failure,
             Some(Failure::Infra {
@@ -119,7 +143,7 @@ fn a_detached_runner_job_lists_as_runner_unreachable() {
         let (q, _rx) = test_queue(dir.path(), None, true);
         fetch_on_r1(&q);
         lost(&q, "r1", 110);
-        let j = stored(&q, "x1");
+        let j = stored(&q, &fetch_id());
         assert!(
             matches!(&j.phase, Phase::Detached { runner, since: 110, .. } if runner == "r1"),
             "{:?}",
@@ -127,7 +151,11 @@ fn a_detached_runner_job_lists_as_runner_unreachable() {
         );
         // case B: nothing within the grace
         q.tick(110 + 601);
-        let end = stored(&q, "x1").phase.ended().cloned().expect("ended");
+        let end = stored(&q, &fetch_id())
+            .phase
+            .ended()
+            .cloned()
+            .expect("ended");
         assert_eq!(
             end_reason(&end),
             EndReason::RunnerLost {
