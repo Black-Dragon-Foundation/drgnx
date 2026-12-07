@@ -25,7 +25,10 @@ use crate::seal::Signer;
 use crate::stream_state::{
     Effect, STORE, StreamEvent, TakeWrite, id_str, query_ids, read_base, read_stream, transition,
 };
-use crate::types::{Cause, CloseWhy, Stream, StreamState, TakeFrom, Taken, WriterKind, WriterSpec};
+use crate::types::{
+    Cause, CloseWhy, Stream, StreamState, TakeFrom, Taken, WorktreeState, WriterKind, WriterSpec,
+    WtEvent,
+};
 use crate::{db, writers};
 
 /// Events in a segment before the log rolls to the next.
@@ -110,6 +113,8 @@ pub struct Store {
     pub(crate) pathidx: HashMap<StreamId, PathIndex>,
     pub(crate) settings: Option<Arc<skipan::SettingsSnapshot>>,
     pub(crate) budget: MergeBudget,
+    /// The `(actor, req)` of the command that [`Store::request`] found new: the next change is done under it.
+    pub(crate) armed: Option<(String, String)>,
 }
 
 /// The document an op is about, for the ops that name one.
@@ -246,6 +251,7 @@ impl Store {
             pathidx: HashMap::new(),
             settings: None,
             budget: MergeBudget::default(),
+            armed: None,
         };
         st.restart()?;
         Ok(st)
@@ -256,7 +262,8 @@ impl Store {
         let tx = self.conn.transaction().map_err(db)?;
         let start = urdr::outbox::on_start(&tx, STORE).map_err(db)?;
         if start.lost.is_empty() {
-            return tx.commit().map_err(db);
+            tx.commit().map_err(db)?;
+            return self.detach_writers();
         }
         let mut lost = Vec::new();
         let mut first: Option<StreamId> = None;
@@ -275,12 +282,24 @@ impl Store {
             }
         }
         let Some(s) = first else {
-            return tx.commit().map_err(db);
+            tx.commit().map_err(db)?;
+            return self.detach_writers();
         };
         transition(&tx, s, &StreamEvent::Restart { lost }, "hub", "")?;
         let version = urdr::version::current(&tx, STORE).map_err(db)?;
         tx.commit().map_err(db)?;
         self.publish(version, &[s], BTreeSet::new());
+        self.detach_writers()
+    }
+
+    /// Every writer attached to a worktree was a session of the hub that ended: each worktree is detached in one commit,
+    /// and the sessions attach again. A store with nothing attached commits nothing, so a second start changes nothing.
+    fn detach_writers(&mut self) -> villa::Result<()> {
+        for (s, w) in self.worktrees()? {
+            if matches!(&w, WorktreeState::Materialised { writers, .. } if !writers.is_empty()) {
+                self.worktree_event(s, &WtEvent::Restart)?;
+            }
+        }
         Ok(())
     }
 
@@ -297,8 +316,13 @@ impl Store {
         streams: &[StreamId],
         docs: BTreeSet<DocId>,
     ) -> villa::Result<(StreamState, Vec<Effect>, u64)> {
+        // a command that came with a request key is done under it (`Store::request` armed it); any other is the hub's
+        let (actor, req) = self
+            .armed
+            .take()
+            .unwrap_or_else(|| ("hub".to_owned(), String::new()));
         let tx = self.conn.transaction().map_err(db)?;
-        let (state, effects) = transition(&tx, s, ev, "hub", "")?;
+        let (state, effects) = transition(&tx, s, ev, &actor, &req)?;
         let version = urdr::version::current(&tx, STORE).map_err(db)?;
         tx.commit().map_err(db)?;
         self.publish(version, streams, docs);
@@ -344,6 +368,12 @@ impl Store {
 
     /// `merge.coarse-above` for stream `s`: the stream's setting, else the default.
     pub(crate) fn coarse_above(&self, s: StreamId) -> u64 {
+        if let Some(own) = self
+            .own_setting(s, "merge.coarse-above")
+            .and_then(|v| v.as_u64())
+        {
+            return own;
+        }
         let Some(snap) = &self.settings else {
             return COARSE_ABOVE_DEFAULT;
         };
@@ -398,6 +428,14 @@ impl Store {
             .into_iter()
             .map(StreamId)
             .collect())
+    }
+
+    /// Every stream, by id.
+    pub fn streams(&self) -> villa::Result<Vec<Stream>> {
+        self.all_streams()?
+            .into_iter()
+            .map(|s| self.stream(s))
+            .collect()
     }
 
     /// The trunk of a git branch: made once.
@@ -833,6 +871,15 @@ impl Store {
     /// The bytes of a stream's log files.
     pub fn disk_bytes(&self, s: StreamId) -> villa::Result<u64> {
         dir_bytes(&self.stream_dir(s))
+    }
+
+    /// The bytes of every stream's log files: what the disk register reports as the log store.
+    pub fn log_bytes(&self) -> villa::Result<u64> {
+        let mut n = 0;
+        for s in self.all_streams()? {
+            n += self.disk_bytes(s)?;
+        }
+        Ok(n)
     }
 
     /// Checks every seal of stream `s` against the segment files as they are on disk now: a flipped byte, a record that does
