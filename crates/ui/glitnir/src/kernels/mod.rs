@@ -15,7 +15,7 @@ mod scale;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use blur::{MAX_RADIUS, Px, bilerp_px};
+pub(crate) use blur::{MAX_RADIUS, Px, bilerp_px, inverse};
 pub use corner::{corner_coverage, outside_coverage};
 pub use ring::{RingCoverage, clamp_radius, decor_tile, ring_coverage};
 

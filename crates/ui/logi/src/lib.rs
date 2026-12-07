@@ -8,8 +8,13 @@
 //! What it draws: quads with a radius (SDF coverage), and the backdrop blur with the CPU kernel's passes
 //! (`glitnir::blur`), so a layer looks the same whichever unit drew it. Other primitives stay on the CPU.
 
+mod blur;
+mod device;
+mod raster;
+
+use device::Dev;
 use glitnir::prim::{Prim, Target};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 /// How long the device stays after the last GPU work.
@@ -29,12 +34,29 @@ pub enum State {
     },
 }
 
-/// The transient device.
+/// The notice's key: the GPU is off at most once a session, and a second posting would update it in place.
+const NOTICE_KEY: &str = "logi.gpu-off";
+
+type Made = Result<Dev, String>;
+
+/// F, with a panic out of wgpu (it treats some device losses as fatal) taken as the device's failure.
+fn guarded(f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err("the driver lost the device".into()))
+}
+
+/// The transient device. Its one state is [`State`]; the device itself exists exactly while the state is `Ready`.
 pub struct Gpu {
     pool: Arc<saman::Executor>,
     clock: Arc<dyn stund::Provider>,
     notices: Arc<tidindi::Notices>,
     state: State,
+    /// The device, while `Ready`.
+    dev: Option<Dev>,
+    /// The device being made, while `Waking`: its task (dropping it cancels) and the answer's channel.
+    making: Option<(saman::Task<()>, mpsc::Receiver<Made>)>,
+    /// When the last GPU work ended (the clock's time): the drop is due [`IDLE_DROP`] after it.
+    last_work: Duration,
 }
 
 impl Gpu {
@@ -49,36 +71,126 @@ impl Gpu {
             clock,
             notices,
             state: State::Asleep,
+            dev: None,
+            making: None,
+            last_work: Duration::ZERO,
         }
     }
 
     /// Start making the device on the work pool (`PowerPreference::LowPower`); it never blocks. Nothing when one
     /// exists, is being made, or the GPU is off.
     pub fn wake(&mut self) {
-        let _stub = (&self.pool, &self.clock, &self.notices);
+        if self.state != State::Asleep {
+            return;
+        }
+        let (sent, answer) = mpsc::channel();
+        let task = self.pool.spawn("logi:wake", async move {
+            let made = saman::spawn_blocking("logi:device", Dev::make)
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            saman::delivered(sent.send(made), "the GPU's owner");
+        });
+        self.making = Some((task, answer));
+        self.state = State::Waking;
     }
 
     /// The state now (a device that finished waking is `Ready`).
     pub fn state(&mut self) -> &State {
+        self.settle(None);
         &self.state
     }
 
     /// Whether the device is ready to draw.
     pub fn ready(&mut self) -> bool {
-        false
+        *self.state() == State::Ready
     }
 
     /// Wait until the device being made is ready or failed, up to WITHIN (tests and the measured gates only).
     pub fn wait_ready(&mut self, within: Duration) -> bool {
-        let _stub = within;
-        false
+        self.settle(Some(within));
+        self.state == State::Ready
     }
 
-    /// Draw PRIMS into OUT (premultiplied ARGB, read back). The primitives the GPU does not draw are refused with
-    /// `unsupported`: the caller draws the change on the CPU.
+    /// Take the answer of a device being made: at once, or waiting up to WITHIN.
+    fn settle(&mut self, within: Option<Duration>) {
+        let Some((_, answer)) = &self.making else {
+            return;
+        };
+        let made = match within {
+            None => answer.try_recv().ok(),
+            Some(d) => answer.recv_timeout(d).ok(),
+        };
+        match made {
+            None => {}
+            Some(Ok(dev)) => {
+                self.making = None;
+                self.dev = Some(dev);
+                self.state = State::Ready;
+                self.last_work = self.clock.now();
+            }
+            Some(Err(why)) => {
+                self.making = None;
+                self.off(why);
+            }
+        }
+    }
+
+    /// A device or driver failure: no GPU for the session, said once.
+    fn off(&mut self, why: String) {
+        self.dev = None;
+        if matches!(self.state, State::Off { .. }) {
+            return;
+        }
+        self.notices.post(tidindi::Notice {
+            source: "logi".into(),
+            level: tidindi::Level::Warning,
+            life: tidindi::Life::Session,
+            title: "The GPU is off".into(),
+            text: format!(
+                "The graphics card failed ({why}). The editor draws on the processor until it restarts; wide blurs \
+                 that cannot keep the frame rate are not drawn."
+            ),
+            key: Some(tidindi::DedupTag(NOTICE_KEY.into())),
+            ..Default::default()
+        });
+        self.state = State::Off { why };
+    }
+
+    /// The ready device, or why there is none (`unavailable`: the caller draws on the CPU).
+    fn dev(&mut self) -> villa::Result<&Dev> {
+        self.settle(None);
+        match (&self.state, &self.dev) {
+            (State::Ready, Some(d)) => Ok(d),
+            (s, _) => {
+                Err(villa::Error::unavailable("The GPU is not ready.")
+                    .with_detail(format!("{s:?}")))
+            }
+        }
+    }
+
+    /// The end of a run on the device: its time is the last work; a failure turns the GPU off.
+    fn ran(&mut self, r: Result<(), String>) -> villa::Result<()> {
+        match r {
+            Ok(()) => {
+                self.last_work = self.clock.now();
+                Ok(())
+            }
+            Err(why) => {
+                self.off(why.clone());
+                Err(villa::Error::unavailable("The GPU failed.").with_detail(why))
+            }
+        }
+    }
+
+    /// Draw PRIMS into OUT (premultiplied ARGB, read back). A list with primitives the GPU does not draw is
+    /// `refused`: the caller draws the change on the CPU.
     pub fn raster(&mut self, prims: &[Prim], out: &mut Target) -> villa::Result<()> {
-        let _stub = (prims, out);
-        Ok(())
+        let Some(q) = raster::quads(prims) else {
+            return Err(villa::Error::refused("The GPU draws quads only."));
+        };
+        let dev = self.dev()?;
+        let r = guarded(|| raster::draw(dev, &q, out));
+        self.ran(r)
     }
 
     /// Blur REGION of SRC (premultiplied ARGB, `size`, `stride` words) with σ SIGMA device px, as
@@ -92,14 +204,27 @@ impl Gpu {
         sigma: f32,
         out: &mut [u32],
     ) -> villa::Result<()> {
-        let _stub = (src, stride, size, region, sigma, out);
-        Ok(())
+        let dev = self.dev()?;
+        let r = guarded(|| blur::blur(dev, src, stride, size, region, sigma, out));
+        self.ran(r)
     }
 
     /// Time passes: the device goes [`IDLE_DROP`] after its last work.
-    pub fn tick(&mut self) {}
+    pub fn tick(&mut self) {
+        self.settle(None);
+        if self.state == State::Ready
+            && self.clock.now().saturating_sub(self.last_work) >= IDLE_DROP
+        {
+            self.dev = None;
+            self.state = State::Asleep;
+        }
+    }
 
     /// Test hook: destroy the device as a driver reset would.
     #[doc(hidden)]
-    pub fn lose_device(&mut self) {}
+    pub fn lose_device(&mut self) {
+        if let Some(d) = &self.dev {
+            d.destroy();
+        }
+    }
 }

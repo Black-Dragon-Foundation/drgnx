@@ -15,7 +15,7 @@ pub(crate) type Px = [u8; 4];
 pub(crate) const MAX_RADIUS: usize = 63;
 
 /// 2¹⁶ / `span`, rounded up.
-pub(super) fn inverse(span: usize) -> u16 {
+pub(crate) fn inverse(span: usize) -> u16 {
     65536_u32.div_ceil(span as u32) as u16
 }
 

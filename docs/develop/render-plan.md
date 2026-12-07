@@ -42,6 +42,24 @@ only the damage (`Plan::redraw_px` is 0).
 - `Plan::observe` moves the terms of the unit that ran toward what it measured (an EWMA, weight 0.1, each sample
   clamped to 0.25 to 4 times the estimate).
 
+## The GPU
+
+The `logi` crate is the GPU unit. Its one state is `logi::State`: `Asleep`, `Waking`, `Ready` or `Off { why }`; the
+device exists only while `Ready`.
+
+- No device is made until the plan asks for one (`Gpu::wake`). It is made on the work pool (a blocking task), the
+  integrated GPU first (low power), then a discrete one, then any other (lavapipe in the check image). `wake` never
+  blocks, and until the device is ready `raster` and `blur` answer `unavailable`: the CPU draws.
+- The device goes `IDLE_DROP` (2 s) after its last work (`Gpu::tick`); the next need wakes it again.
+- A device or driver failure (a lost device, an uncaptured error, a timeout, a panic out of wgpu) turns the GPU off for
+  the session with one `tidindi` notice (key `logi.gpu-off`, life `session`).
+- What it draws: quads with a radius (the same signed-distance coverage as `glitnir::prim`), and the backdrop blur,
+  pass for pass as `glitnir::blur::Backdrop` runs it on the CPU (the 4×4 average, three boxes each way at ¼
+  resolution with the same integer arithmetic, the bilinear lookup), so a layer looks the same whichever unit drew it.
+  A list with any other primitive is `refused`, and the CPU draws it. `glitnir::blur::geometry` gives both units the
+  same area and radii. Every result is read back into the layer's buffer.
+- The kernels are WGSL compute shaders in `crates/ui/logi/src/kernels.wgsl`; each draw is one submit, waited for.
+
 ## Seeing the decisions
 
 `render.flash-damage` tints each damaged rectangle by its unit: CPU `mot::Token::Info`, compositor `Token::Ok`, GPU

@@ -22,7 +22,7 @@ pub fn cost_model(state: &Path, pool: &saman::Executor) -> CostModel {
         return m;
     }
     let m = glitnir::plan::calibrate(pool, BUDGET);
-    if let Err(e) = eitri::write_atomic(&path, &m.to_text()) {
+    if let Err(e) = eitri::replace_file(&path, m.to_text().as_bytes()) {
         tracing::warn!(path = %path.display(), error = %e, "the render cost model is not kept");
     }
     m
