@@ -674,7 +674,7 @@ impl Gate {
         for s in steps {
             let why = match providers.get(&s.provider) {
                 None => "not configured",
-                Some(p) if !p.messages => "the gateway cannot carry it",
+                Some(p) if !p.wires.messages => "the gateway cannot carry it",
                 Some(p) if p.needs_key() && keys.get(&s.provider).is_none() => "no key",
                 Some(_) => return Ok(()),
             };
@@ -1203,7 +1203,10 @@ fn provider(c: &ProviderConfig) -> Result<Provider, String> {
             ProviderAuth::XApiKey => Auth::XApiKey,
             ProviderAuth::None => Auth::None,
         },
-        messages: c.messages,
+        wires: bifrost::Wires {
+            messages: c.messages,
+            responses: false,
+        },
         caps,
         price: c.price.map(|p| Price {
             input_per_m: p.input.get(),

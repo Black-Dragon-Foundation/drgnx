@@ -555,6 +555,20 @@ impl Conn {
             .map(drop)
     }
 
+    /// [`Conn::authenticate`] with `_meta` META: codex-acp's `gateway` method takes the provider's base URL and
+    /// headers there (`{"gateway": {"baseUrl", "headers", "providerName"}}`).  META may hold a secret: the line tap's
+    /// recorder redacts `headers`, and nothing here logs it.
+    pub async fn authenticate_with(&self, method_id: &str, meta: Value) -> Result<(), Error> {
+        let method = if self.proto() == Proto::V2 {
+            "auth/login"
+        } else {
+            "authenticate"
+        };
+        self.typed::<Value>(method, json!({"methodId": method_id, "_meta": meta}))
+            .await
+            .map(drop)
+    }
+
     pub async fn new_session(
         &self,
         cwd: &Path,

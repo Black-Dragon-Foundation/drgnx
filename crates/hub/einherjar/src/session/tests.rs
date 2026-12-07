@@ -69,6 +69,7 @@ fn a_subscription_sessions_steps_name_its_cli() {
         provider,
         job_safe: false,
         acp_v2: None,
+        login: None,
     };
     let gemini = p(None, Some(Provider::Gemini), "/bin/mock");
     assert_eq!(step_provider(&gemini).as_deref(), Some("gemini"));

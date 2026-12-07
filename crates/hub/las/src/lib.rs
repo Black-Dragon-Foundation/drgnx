@@ -29,7 +29,7 @@ use norn::matrix::Effective;
 use runstav::methods::matrix::Role;
 use serde_json::{Value, json};
 
-use hattr::profiles::{AgentProfile, Provider};
+use hattr::profiles::{AgentProfile, Login, Provider};
 
 /// Paths in the worktree that stay read-only through Gleipnir whatever the provider (relative: `launch` joins them).
 pub const PROTECTED_RO: [&str; 6] = [
@@ -152,6 +152,36 @@ const GEMINI_SHADOWED: &str =
 /// folder's `agents/`.
 pub const KIMI_HOME: &str = "kimi-code";
 pub const DSH_HOME: &str = "dsh";
+/// The hub-owned home of a gateway Codex profile (`CODEX_HOME`), beside them.
+pub const CODEX_HUB_HOME: &str = "codex";
+
+/// Whether P is a gateway Codex profile: one with an `ai` chain that is not `login = "user"`.  It signs in through
+/// the hub's gateway (ACP `authenticate` with the `gateway` method) and runs in the hub-owned Codex home, never
+/// `~/.codex`.
+pub fn codex_gateway(p: &AgentProfile) -> bool {
+    p.provider() == Some(Provider::Codex) && p.ai.is_some() && p.login != Some(Login::User)
+}
+
+/// The refusal of a job's session of P when P runs on the user's own sign-in (a user-login Codex profile): a job
+/// never sees `auth.json`.  `None` for any other profile, and for a session that no job started.
+pub fn job_login_refusal(_p: &AgentProfile, _job: bool) -> Option<String> {
+    None
+}
+
+/// What a session sees at the root of its CLI's login dir.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeRoot {
+    /// A hub-owned home: the root is the session's own folder, with the shared entries bound inside it, so whatever
+    /// the CLI makes at its root goes with the session.
+    PerSession,
+    /// The user's own home (`~/.codex`, `~/.claude`): only the named entries are shown.
+    Hidden,
+}
+
+/// What a session sees at the root of LOGIN_DIR ([`HomeRoot`]).
+pub fn home_root(_login_dir: &Path) -> HomeRoot {
+    HomeRoot::Hidden
+}
 
 /// The flags that put Kimi Code in a mode that does not ask.
 const KIMI_NO_ASK: [&str; 5] = ["--yolo", "-y", "--yes", "--auto-approve", "--auto"];

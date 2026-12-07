@@ -68,6 +68,18 @@ pub struct AgentProfile {
     /// `claude` and `codex`, `off` for every other ([`AgentProfile::acp_v2`]).
     #[serde(default)]
     pub acp_v2: Option<AcpV2>,
+    /// `:login user`: a Codex profile that runs on the user's own ChatGPT sign-in (`~/.codex`), for the user's own
+    /// chats only; a job refuses it.  None: a Codex profile with an `ai` chain signs in through the hub's gateway.
+    #[serde(default)]
+    pub login: Option<Login>,
+}
+
+/// Whose sign-in a Codex profile runs on (`:login`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Login {
+    /// The user's own (`~/.codex/auth.json`).
+    User,
 }
 
 /// Whether the hub asks an agent for ACP v2 (`:acp-v2`).  `auto` asks, and an agent that answers 1 gets v1.
