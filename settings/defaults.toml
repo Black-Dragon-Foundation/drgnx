@@ -9,6 +9,7 @@
 
 # Providers drgnx knows without configuration, in order. Fields: id, name, kind, url, key_env (the variable that holds
 # the key, never the key), caps, messages (it serves Anthropic's Messages API, so the agent gateway can carry it),
+# responses (it serves OpenAI's Responses API, Codex's wire, so the gateway can carry a Codex agent's requests),
 # auth ("x-api-key": the key goes in that header; else `Authorization: Bearer`). A provider in the user's
 # `ai.providers` may add `price = [IN, OUT]`, US dollars per million tokens, for the gateway's spend.
 
@@ -20,6 +21,7 @@ url = "https://openrouter.ai/api/v1"
 key_env = "OPENROUTER_API_KEY"
 caps = ["chat", "fim", "embed"]
 messages = true
+responses = true
 
 [[ai.presets]]
 id = "ollama"

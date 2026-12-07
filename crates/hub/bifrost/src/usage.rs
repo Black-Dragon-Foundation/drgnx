@@ -44,15 +44,29 @@ fn num(o: &serde_json::Map<String, Value>, key: &str, into: &mut Option<u64>) {
 }
 
 impl Raw {
-    /// Take usage from one JSON value: `usage`, else `message.usage`, plus Ollama's top-level counts.
+    /// Take usage from one JSON value: `usage`, else `message.usage`, else `response.usage` (a Responses stream's
+    /// `response.completed`), plus Ollama's top-level counts.  A Responses `input_tokens` holds its
+    /// `input_tokens_details.cached_tokens`: those are taken out of it and counted as cache reads, so they count once.
     fn take(&mut self, v: &Value) {
         let Some(o) = v.as_object() else { return };
         let usage = o
             .get("usage")
             .and_then(Value::as_object)
-            .or_else(|| o.get("message")?.get("usage")?.as_object());
+            .or_else(|| o.get("message")?.get("usage")?.as_object())
+            .or_else(|| o.get("response")?.get("usage")?.as_object());
         if let Some(u) = usage {
-            num(u, "input_tokens", &mut self.input_tokens);
+            let mut cached = None;
+            if let Some(d) = u.get("input_tokens_details").and_then(Value::as_object) {
+                num(d, "cached_tokens", &mut cached);
+            }
+            let mut input = None;
+            num(u, "input_tokens", &mut input);
+            if let Some(i) = input {
+                self.input_tokens = Some(i.saturating_sub(cached.unwrap_or(0)));
+            }
+            if cached.is_some() {
+                self.cache_read = cached;
+            }
             num(u, "prompt_tokens", &mut self.prompt_tokens);
             num(u, "output_tokens", &mut self.output_tokens);
             num(u, "completion_tokens", &mut self.completion_tokens);

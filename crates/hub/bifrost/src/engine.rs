@@ -515,7 +515,8 @@ impl Gateway {
         }
     }
 
-    /// An agent's request of WIRE along its chain.
+    /// An agent's request of WIRE along its chain.  A Responses request goes only to the steps whose provider speaks
+    /// it (a Messages-only step is passed over, not tried); none: 400 with the reason, before any provider is asked.
     async fn chain(
         &self,
         parts: &Parts,
@@ -524,9 +525,33 @@ impl Gateway {
         wire: Wire,
     ) -> Response<ReplyBody> {
         let target = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
+        let steps: Vec<&Step> = match wire {
+            Wire::Messages => reg.chain.iter().collect(),
+            Wire::Responses => {
+                let providers = read(&self.providers);
+                reg.chain
+                    .iter()
+                    .filter(|s| {
+                        providers
+                            .get(&s.provider)
+                            .is_some_and(|p| p.wires.responses)
+                    })
+                    .collect()
+            }
+        };
+        if steps.is_empty() {
+            return answer(
+                &Refusal::new(
+                    400,
+                    "invalid_request_error",
+                    "no provider of this agent's chain speaks the Responses API",
+                ),
+                false,
+            );
+        }
         let mut reasons = Vec::new();
-        for (i, step) in reg.chain.iter().enumerate() {
-            let next = reg.chain.get(i + 1);
+        for (i, step) in steps.iter().copied().enumerate() {
+            let next = steps.get(i + 1);
             match self
                 .attempt(
                     parts,
@@ -534,7 +559,7 @@ impl Gateway {
                     reg,
                     step,
                     (target, wire),
-                    (i + 1, reg.chain.len()),
+                    (i + 1, steps.len()),
                 )
                 .await
             {
@@ -577,7 +602,7 @@ impl Gateway {
         let Some(provider) = read(&self.providers).get(id).cloned() else {
             return Attempt::Next("not configured".into());
         };
-        if !provider.wires.messages {
+        if !provider.wires.has(wire) {
             return Attempt::Next("the gateway cannot carry it".into());
         }
         let request = {

@@ -112,12 +112,19 @@ pub fn head(
 
     let target = request_target(&parts.uri);
     let route = match (registration.class, agent_wire(target)) {
+        (Class::Agent, Some(Wire::Responses)) if parts.method != http::Method::POST => {
+            return Err(Refusal::new(
+                405,
+                "invalid_request_error",
+                "the gateway takes POST only on /v1/responses",
+            ));
+        }
         (Class::Agent, Some(wire)) => Route::Chain(wire),
         (Class::Agent, None) => {
             return Err(Refusal::new(
                 404,
                 "not_found_error",
-                "the gateway forwards Anthropic's Messages API only",
+                "the gateway forwards Anthropic's Messages API and OpenAI's Responses API only",
             ));
         }
         (Class::Editor, _) => editor_route(target, providers)?,
@@ -191,13 +198,17 @@ fn clean_target(target: &str) -> bool {
 }
 
 /// The wire of an agent's request target, with [`clean_target`]: [`Wire::Messages`] for
-/// `^/v1/(messages(/count_tokens)?|models(/[A-Za-z0-9._:-]+)?)(\?[^#]*)?$` (the model list is wire-neutral); none for
-/// any other path.
+/// `^/v1/(messages(/count_tokens)?|models(/[A-Za-z0-9._:-]+)?)(\?[^#]*)?$` (the model list is in that family),
+/// [`Wire::Responses`] for `^/v1/responses(\?[^#]*)?$` only (no stateful sub-path: the gateway, like OpenRouter's
+/// API, keeps no response); none for any other path.
 pub fn agent_wire(target: &str) -> Option<Wire> {
     if !clean_target(target) {
         return None;
     }
     let path = target.split_once('?').map_or(target, |(p, _)| p);
+    if path == "/v1/responses" {
+        return Some(Wire::Responses);
+    }
     let ok = match path.strip_prefix("/v1/") {
         Some("messages" | "messages/count_tokens" | "models") => true,
         Some(rest) => rest.strip_prefix("models/").is_some_and(|m| {
