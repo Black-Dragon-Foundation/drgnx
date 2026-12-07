@@ -1225,7 +1225,7 @@ mod tests {
         keep: Option<forseti::FetchKeep>,
         inner: Vec<forseti::ArtifactUse>,
     ) -> forseti::ArtifactUse {
-        let mut spec = super::queue::blank_spec("deps");
+        let mut spec = crate::runners::queue::blank_spec("deps");
         spec.derived.fetch = keep;
         spec.artifacts = inner;
         forseti::ArtifactUse {
