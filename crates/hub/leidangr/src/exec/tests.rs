@@ -5,6 +5,7 @@ use runstav::methods::exec::{ExecKind, StartParams};
 
 mod freeze;
 mod guard_job;
+mod rebuild;
 mod start_params;
 
 fn hooks() -> Hooks {
@@ -1878,73 +1879,6 @@ fn a_refused_check_names_the_fix() {
             let end = end_text(&r, &id).await;
             assert!(end.contains(want), "{end}");
         }
-    })
-}
-
-/// A panic in the queue's owner builds its state again, and the job layer runs the restart story (`Inner::rebuilt`): the
-/// job that runs here keeps running, the queue answers again, and the job stops as before.
-#[test]
-fn a_rebuild_of_the_queue_keeps_a_running_job_running() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let id = r
-            .start(spec(
-                Starter::User,
-                d.path(),
-                "sleep 60",
-                Duration::from_secs(60),
-            ))
-            .await
-            .unwrap();
-        let q = r.queue().unwrap();
-        assert!(q.owner_panics().await.is_err(), "the owner panics");
-        // the owner answers only once the restart story has run
-        let row = stund::real::timeout(Duration::from_secs(30), r.get(&id))
-            .await
-            .expect("the queue answers after its rebuild")
-            .expect("the job");
-        assert_eq!(row.status, ExecStatus::Running, "{row:?}");
-        assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
-    })
-}
-
-/// A job the store ended whose end no folder records (its end was in the batch that panicked) is found by the sweep the
-/// rebuild runs: the job layer records it.
-#[test]
-fn the_rebuild_finds_an_end_the_store_settled_and_no_folder_records() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let id = r
-            .start(spec(
-                Starter::User,
-                d.path(),
-                "sleep 60",
-                Duration::from_secs(60),
-            ))
-            .await
-            .unwrap();
-        let inner = r.inner.get().unwrap().clone();
-        // nothing records the end while the id is marked
-        saman::lock(&inner.finishing).insert(id.clone());
-        let q = r.queue().unwrap();
-        q.ended(
-            &id,
-            crate::runners::queue::Exited::new(forseti::Verdict::Pass, 1.0),
-            now() as u64,
-        )
-        .await
-        .unwrap();
-        q.release(&id).await.unwrap();
-        let ids = {
-            let inner = inner.clone();
-            crate::clock::blocking(move || inner.unrecorded_ends())
-                .await
-                .unwrap()
-        };
-        assert_eq!(ids, vec![id.clone()], "the end the store settled is found");
-        saman::lock(&inner.finishing).remove(&id);
     })
 }
 

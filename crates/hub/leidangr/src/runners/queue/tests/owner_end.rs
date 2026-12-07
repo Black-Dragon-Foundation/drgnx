@@ -415,6 +415,31 @@ fn a_job_not_yet_launched_when_the_panic_hits_ends_with_the_restart() {
     );
 }
 
+// a slot of an older state frees the reservation the machine's runner holds for the job (a file the new state knows
+// nothing of), and nothing else: the job's phase is the restart story's
+#[test]
+fn an_old_slots_drop_frees_the_machines_reservation() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, mut out) = busy_queue(&rt, dir.path());
+    let old = q.slot("xbusy");
+    assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+    rebuilt_and_restored(&rt, &q, &mut out, &["xbusy"]);
+    let before = q.local.released();
+    drop(old);
+    assert!(
+        rt.block_on(q.ask_owner(|_, _| ())).is_ok(),
+        "the owner is up"
+    );
+    let after = q.local.released();
+    assert_eq!(
+        (after.len(), after.last().map(String::as_str)),
+        (before.len() + 1, Some("xbusy")),
+        "the old slot's drop released the reservation: {before:?} then {after:?}"
+    );
+    assert!(runs_here(&q, "xbusy"), "the job's phase is not touched");
+}
+
 // what the hub's start gave the queue and no store holds (the disk register's sources, the telemetry watchers) and the
 // runners' upgrade drains carry over a rebuild
 #[test]

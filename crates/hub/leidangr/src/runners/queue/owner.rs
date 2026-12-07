@@ -236,6 +236,10 @@ fn run(
                 Ok(()) => {
                     let id = s.id.clone();
                     q.enter_in(core, *s, now);
+                    #[cfg(test)]
+                    if q.panic_after_submit.swap(false, Ordering::SeqCst) {
+                        panic!("a test panic after a submit entered the store");
+                    }
                     waiting.push((id, reply));
                     tick = true;
                     woken = true;
@@ -536,6 +540,13 @@ impl Queue {
     #[cfg(test)]
     pub(super) fn rebuilds_up_to(&self, n: usize) {
         self.rebuild_cap.store(n, Ordering::SeqCst);
+    }
+
+    /// The owner panics right after the next submit entered the store, before it answered: the asker gets `Cancelled`
+    /// for a job the store holds.
+    #[cfg(test)]
+    pub(crate) fn panics_after_next_submit(&self) {
+        self.panic_after_submit.store(true, Ordering::SeqCst);
     }
 
     /// The next rebuild panics (the tests of the rebuild's own failure).

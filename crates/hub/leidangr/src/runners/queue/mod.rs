@@ -1087,6 +1087,9 @@ pub struct Queue {
     /// A test makes the next rebuild panic ([`Queue::rebuild`]).
     #[cfg(test)]
     fail_rebuild: std::sync::atomic::AtomicBool,
+    /// A test makes the owner panic after the next submit entered the store ([`Queue::panics_after_next_submit`]).
+    #[cfg(test)]
+    panic_after_submit: std::sync::atomic::AtomicBool,
     /// How many rebuilds a minute the owner makes in a test ([`owner::REBUILDS_PER_MINUTE`] in the hub).
     #[cfg(test)]
     rebuild_cap: std::sync::atomic::AtomicUsize,
@@ -1394,6 +1397,8 @@ impl Queue {
             launch_ended: tokio::sync::Notify::new(),
             #[cfg(test)]
             fail_rebuild: Default::default(),
+            #[cfg(test)]
+            panic_after_submit: Default::default(),
             #[cfg(test)]
             rebuild_cap: std::sync::atomic::AtomicUsize::new(owner::REBUILDS_PER_MINUTE),
         };
