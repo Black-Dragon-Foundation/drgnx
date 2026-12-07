@@ -23,7 +23,7 @@ esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/mise.XXXXXX")
 trap 'rm -r "$work"' EXIT
 
-curl -fsSL -o "$work/$name" "$MISE_URL/$MISE_VERSION/$name"
+curl -fsSL --connect-timeout 30 --max-time 600 --retry 3 -o "$work/$name" "$MISE_URL/$MISE_VERSION/$name"
 got=$(sha256sum "$work/$name" | cut -d' ' -f1)
 [ "$got" = "$sha" ] || { echo "mise.sh: $name is not the pinned file (sha256 $got, expected $sha)" >&2; exit 1; }
 

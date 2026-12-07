@@ -643,7 +643,7 @@ other inputs. Only this repository's runs publish. The calls of `ci.yml` and `gu
   files, and its `# base: NAME FILE` line names the base; `image-tag.sh` puts the base's tag into the image's, so a
   base change re-tags every image on it and a Nidhogg bump re-tags none of the bases. `image.sh` resolves a base as it
   does an image (local, GHCR, build), so a local run after a Nidhogg bump builds only the thin top.
-- `drgnx-test-rust` (`Containerfile.rust`: Fedora 45 with `test/container/rust-packages.sh`, the mise tools and Nidhogg): the container
+- `drgnx-test-rust` (`Containerfile.rust`: Fedora 45 with `test/container/rust-packages.sh`, and the mise tools; no Nidhogg: it is retired, and a download in an image recipe has time limits): the container
   of `runtime.yml`'s `linux` job, by digest, from that workflow's own `images` lookup job before it; without one the job runs plain
   `fedora:45`, and its steps run `rust-packages.sh`, `mise.sh`, `mise-tools.sh` and `nidhogg.sh` themselves. The job's `container` is one
   expression with both cases: GitHub refuses a job whose `credentials` come out empty before any step runs, so only

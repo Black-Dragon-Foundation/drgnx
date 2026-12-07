@@ -37,7 +37,6 @@ inputs = [
   "test/container/mise-tools.sh",
   "test/container/mise.toml",
   "test/container/mise.lock",
-  "test/container/nidhogg.sh",
 ]
 
 # What the jobs fetch, each by a job with a network and no secret (docs/guide/job-packs.md, "Fetching what a job needs"):
@@ -73,7 +72,7 @@ pins = ["deny.toml"]
 hosts = ["github.com:443"]
 refresh = "24h"
 pinned = "none"
-steps = [["sh", "-c", 'CARGO_HOME="$0/cargo" cargo deny --config deny.toml fetch db && mv "$0/cargo/advisory-dbs" "$0/advisory-dbs" && rm -r "$0/cargo"', "{out}"]]
+steps = [["sh", "-c", 'set -eu; mkdir -p "$0/stub/src"; printf "[package]\nname = \"stub\"\nversion = \"0.0.0\"\nedition = \"2021\"\n" > "$0/stub/Cargo.toml"; : > "$0/stub/src/lib.rs"; CARGO_HOME="$0/cargo" cargo deny --manifest-path "$0/stub/Cargo.toml" --config deny.toml fetch db; mv "$0/cargo/advisory-dbs" "$0/advisory-dbs"; rm -r "$0/cargo" "$0/stub"', "{out}"]]
 
 # The pack-built grammars and the pinned models the tests read: made once per set of pins, then used read-only. The grammars
 # are built from the fetched sources with the crates `deps-cargo` holds: the step has no network.
@@ -259,6 +258,7 @@ units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basenam
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 key-paths = { records = ["test/conformance/records"] }
+parser = "exit"
 needs = ["build"]
 run = [
   "bash", "-c", 'cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',

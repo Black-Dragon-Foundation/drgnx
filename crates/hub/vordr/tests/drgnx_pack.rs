@@ -132,14 +132,14 @@ fn every_drgnx_check_stage_has_a_stage() {
         "mise-tools.sh",
         "mise.toml",
         "mise.lock",
-        "nidhogg.sh",
     ] {
         assert!(
             inputs.iter().any(|i| i.ends_with(want)),
             "ci-rust-image does not name {want}"
         );
     }
-    for gone in ["rust-version", "zig.sh"] {
+    // nidhogg is retired: the image neither copies nor downloads it (its download stalled the switch proof of 2026-12-07)
+    for gone in ["rust-version", "zig.sh", "nidhogg.sh"] {
         assert!(
             !inputs.iter().any(|i| i.ends_with(gone)),
             "ci-rust-image still names {gone}"
@@ -203,6 +203,105 @@ fn drgnx_fetches_its_crates_advisory_data_models_and_grammar_sources() {
     for a in ["grammar-sources", "deps-cargo"] {
         assert!(g.uses.iter().any(|u| u.artifact == a), "hub-grammars: {a}");
     }
+}
+
+/// The script of an entry's one `sh -c` step (the words after `-c`).
+fn step_script(p: &JobPack, entry: &str) -> String {
+    let steps = p.resolve(entry).unwrap().get("steps").cloned();
+    let Some(forseti::Canon::List(all)) = steps else {
+        panic!("{entry}: no steps");
+    };
+    let Some(forseti::Canon::List(words)) = all.first() else {
+        panic!("{entry}: a step is a list of words");
+    };
+    match words.get(2) {
+        Some(forseti::Canon::Str(s)) => s.clone(),
+        other => panic!("{entry}: no script in {other:?}"),
+    }
+}
+
+/// [D] pure: the `deny-data` step runs in a fetch job's tree, which holds only `deny.toml`, so `cargo deny` finds no
+/// `Cargo.toml` there ("the directory /work doesn't contain a Cargo.toml file": the switch proof of 2026-12-07, where the
+/// `deny` stage ended "infra: needed job failed"). The step must write a manifest of its own, name it with `--manifest-path`,
+/// and take it away again, so `advisory-dbs` is all that `{out}` keeps.
+#[test]
+fn the_deny_data_step_names_its_own_manifest_and_removes_it() {
+    let script = step_script(&pack(), "deny-data");
+    let at = |needle: &str| {
+        script
+            .find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {script}"))
+    };
+    let (made, used, gone) = (
+        at("/Cargo.toml"),
+        at("cargo deny --manifest-path"),
+        script.rfind("rm -r").expect("the stub is removed"),
+    );
+    assert!(
+        made < used,
+        "the manifest is written before cargo deny reads it: {script}"
+    );
+    assert!(used < gone, "and removed after: {script}");
+    assert!(
+        script.contains("--manifest-path \"$0/stub/Cargo.toml\""),
+        "{script}"
+    );
+}
+
+const RUST_IMAGE: &str = include_str!("../../../../test/container/Containerfile.rust");
+
+/// [D] pure: the Rust image recipe names no Nidhogg (retired): no `nidhogg.sh` COPY or RUN, no `DRGNX_EMACS`.
+#[test]
+fn the_rust_image_recipe_downloads_no_nidhogg() {
+    assert!(
+        !RUST_IMAGE
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .any(|l| l.to_lowercase().contains("nidhogg") || l.contains("DRGNX_EMACS")),
+        "{RUST_IMAGE}"
+    );
+}
+
+/// [D] pure: every `curl` of the scripts the pack runs (the image's `mise.sh`, the `ghostty-vt-tarballs` fetch) has a connect
+/// timeout and a total time limit, so a stalled link fails with a reason instead of hanging a job (the image build of the
+/// switch proof of 2026-12-07 sat 14 minutes in one download).
+#[test]
+fn every_curl_of_the_packs_scripts_has_time_limits() {
+    let scripts = [
+        (
+            "mise.sh",
+            include_str!("../../../../test/container/mise.sh"),
+        ),
+        (
+            "fetch.sh",
+            include_str!("../../../../crates/hub/ghostty-vt-sys/fetch.sh"),
+        ),
+    ];
+    for (name, text) in scripts {
+        let curls: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#') && l.contains("curl -"))
+            .collect();
+        assert!(!curls.is_empty(), "{name} has no curl: the test is stale");
+        for l in curls {
+            assert!(
+                l.contains("--max-time") && l.contains("--connect-timeout"),
+                "{name}: no time limits in `{l}`"
+            );
+        }
+    }
+}
+
+/// [D] pure: `domr` writes no JUnit report: the `conformance` stage takes the `cargo` preset for its build, whose report is
+/// nextest's file, so it names the `exit` parser as `deny` does (the switch proof of 2026-12-07 ended with the missing
+/// `target/nextest/ci/junit.xml` as the only line the stage said).
+#[test]
+fn the_conformance_stage_reads_the_exit_code_not_a_nextest_report() {
+    let p = pack();
+    assert_eq!(
+        p.entry("conformance").unwrap().parser.as_deref(),
+        Some("exit")
+    );
 }
 
 /// [D] pure (pack fetch Task 11): `.gitlinks` is the `:name`, `:repo` and `:commit` of every grammar of the built-in packs,
