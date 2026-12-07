@@ -477,8 +477,6 @@ pub struct Inner {
     /// The running jobs that write a progress file (`--progress FILE`): the file and what the editors were sent of it.
     progress: Mutex<std::collections::HashMap<String, (PathBuf, progress::Watch)>>,
     unsettled: Arc<Unsettled>,
-    /// Who launches a job a `start` enters: see [`Admit`].
-    admit: Mutex<Admit>,
     /// The project registry: norn's project table through its door, made at its first use ([`Inner::projects`]).
     projects: tokio::sync::OnceCell<Projects>,
     /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
@@ -494,16 +492,6 @@ pub struct Inner {
 
 /// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
 pub type Who = (forseti::ProjectId, Option<String>);
-
-/// The jobs whose `start` is between entering the queue and its own tick (`owned`: that `start` launches them), and
-/// those another tick (the queue's own, every 2 s) admitted in that window (`claimed`: the `start` takes them back).
-/// A queue tick and this bookkeeping are one step under the lock, so a job admitted at once is launched before its
-/// `start` answers, whichever tick took it.
-#[derive(Default)]
-struct Admit {
-    owned: HashSet<String>,
-    claimed: HashSet<String>,
-}
 
 /// The ended jobs whose end the reader of the ends (the gates' evidence, [`Runner::settling`]) has not taken yet, by
 /// id and folder: such a job is still busy in its tree ([`Runner::busy_in`]), so a gate never judges between a run's
@@ -1011,7 +999,6 @@ impl Runner {
                 progress: Mutex::default(),
                 events: self.events.clone(),
                 unsettled: self.unsettled.clone(),
-                admit: Mutex::default(),
                 projects: tokio::sync::OnceCell::new(),
                 frozen: Mutex::default(),
                 freezing: tokio::sync::Mutex::new(()),

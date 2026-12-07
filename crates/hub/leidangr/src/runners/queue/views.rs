@@ -19,21 +19,8 @@ impl Queue {
     /// acknowledged: one that dies between is told again at the next start. A stage's log is the job's own.
     pub fn take_check_ends(&self) -> Vec<runstav::methods::runners::CheckEnded> {
         let mut ends = self.lock().store.untold();
-        for e in &mut ends {
-            for s in &mut e.stages {
-                if s.log.is_none() {
-                    s.log = self.job_log(&s.job);
-                }
-            }
-        }
-        if !ends.is_empty() {
-            let cbs = saman::lock(&self.check_cb);
-            for e in &ends {
-                for cb in cbs.iter() {
-                    cb(e);
-                }
-            }
-        }
+        self.name_logs(&mut ends);
+        self.fire_check_ends(&ends);
         let mut st = self.lock();
         for e in &ends {
             if let Err(err) = st.store.told(&e.check) {
@@ -46,6 +33,42 @@ impl Queue {
         }
         drop(st);
         ends
+    }
+
+    /// Each stage of ENDS that names no log gets its job's own.
+    fn name_logs(&self, ends: &mut [runstav::methods::runners::CheckEnded]) {
+        for e in ends {
+            for s in &mut e.stages {
+                if s.log.is_none() {
+                    s.log = self.job_log(&s.job);
+                }
+            }
+        }
+    }
+
+    /// The checks that ended and were not told yet and are not in SENT: the owner thread's look, which adds them to SENT
+    /// (the job layer tells their callbacks off the owner, [`Queue::fire_check_ends`], then [`Queue::told`]).
+    pub(super) fn untold_ends(
+        &self,
+        sent: &mut BTreeSet<String>,
+    ) -> Vec<runstav::methods::runners::CheckEnded> {
+        let mut ends = self.lock().store.untold();
+        ends.retain(|e| sent.insert(e.check.clone()));
+        self.name_logs(&mut ends);
+        ends
+    }
+
+    /// ENDS told to every callback of [`Queue::on_check_ended`].
+    pub fn fire_check_ends(&self, ends: &[runstav::methods::runners::CheckEnded]) {
+        if ends.is_empty() {
+            return;
+        }
+        let cbs = saman::lock(&self.check_cb);
+        for e in ends {
+            for cb in cbs.iter() {
+                cb(e);
+            }
+        }
     }
 
     /// Job JOB's log file as the hub holds it, when there is one: what a stage's end names, read from the folder, never

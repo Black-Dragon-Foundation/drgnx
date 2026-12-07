@@ -4816,8 +4816,23 @@ honoured on the user's connections only (a session's is `invalid-params`); `job_
 
 The queue's state is one `Core` (`runners/queue/core.rs`) behind the one mutex of `Queue`. It holds the job store and
 everything the queue keeps beside it. A tick and a runner's link event reach it as messages (`Msg::Tick`,
-`Msg::Link`) through `Core::handle`, which returns the effects for the job layer (starts, evictions, outcomes). `Core`
-and `Msg` are the seam where the queue gets its owner thread; the mutex stays until then.
+`Msg::Link`) through `Core::handle`, which returns the effects for the job layer (starts, evictions, outcomes).
+
+The queue has one owner thread, `runners-queue` (`runners/queue/owner.rs`, over `saman::owner`: a mailbox bounded by
+permits, a reply for each ask, batches). Every change reaches it as a `Msg`: `Tick`, `Link`, `Submit`, `Ask` (a closure
+that sends its own reply), `Told`, `Restore` and `Stop`. The owner holds every message until `Restore` has run. It takes
+a batch (one blocking take, then only what is already queued, at most 256: no timed wait), stamps one `now`, applies the
+messages in order, runs one tick when the batch needs one (a submit, a restore, a `Tick`, a link event that changes a
+state: never a `Logged` or a `Clock` frame, which also coalesce per attempt), answers each `Submit` with its own start
+(the slot to launch it with, or none when it waits), and sends the batch's effects as one `Out` to the task
+`exec:queue-out`. That task carries them out in order (the callbacks of ended checks, the starts, the evictions, the
+outcomes) and never asks the owner. A reply that nobody awaits leaves the start to `exec:queue-out`, which launches the
+job once. The owner never spawns a task and never asks its own mailbox (an `ask` on the owner thread is an error). The
+2 s timer and every `pump` send `Tick` through `Queue::tick_soon`, which keeps at most one in the mailbox. The link read
+loop answers `Ping` and writes logs first; `exec:queue-links` sends `Logged` and `Clock` with a permit and every other
+event with none. A `Slot` carries the queue's generation, so a release after a rebuild is ignored. Until every public
+method of `Queue` is a message, the state stays behind its mutex: the owner takes it for each message, and readers still
+take it briefly.
 
 A tick reads the live jobs once. `Msg::Tick` opens a view of them (`Store::begin_view`: one `live_all`) and drops it
 at its end, after the look at the resource graph (`Queue::graph_in`). While it is open, `Store::live` and

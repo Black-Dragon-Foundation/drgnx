@@ -51,6 +51,11 @@ use self::core::{Core, Msg};
 pub use owner::Out;
 pub use watch::{LockReport, RECENT_FRAMES};
 
+/// How many messages the owner thread's mailbox holds that took a permit (`Submit`s, `Logged` and `Clock` frames).
+const MAILBOX: usize = 1024;
+/// How many messages the owner takes in one batch.
+const BATCH: usize = 256;
+
 /// How often the queue ticks when nothing happens.
 pub const TICK: Duration = Duration::from_secs(2);
 /// This machine's name in rows and placement.
@@ -1049,6 +1054,16 @@ pub struct Queue {
     check_cb: Mutex<Vec<CheckEndedCb>>,
     /// Who holds `st` and the last frames, for `debug stacks` ([`Queue::lock_report`], [`Queue::recent_frames`]).
     watch: watch::Watch,
+    /// The owner thread `runners-queue`'s mailbox (`owner.rs`).
+    mail: saman::owner::Mailbox<Msg>,
+    /// What each batch gives the job layer, until its task takes the receiver ([`Queue::take_out`]).
+    out_rx: Mutex<Option<mpsc::UnboundedReceiver<Out>>>,
+    /// A `Tick` is in the mailbox: another is not sent ([`Queue::tick_soon`]).
+    tick_pending: std::sync::atomic::AtomicBool,
+    /// How many messages the owner holds until its restore has run.
+    held: std::sync::atomic::AtomicUsize,
+    /// Which `Core` the slots belong to: a release from an older one is ignored ([`Slot`]).
+    generation: std::sync::atomic::AtomicU64,
 }
 
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
@@ -1381,6 +1396,8 @@ impl Queue {
                 e.message()
             ),
         };
+        let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
         let mut st = Core::new(store);
         // the disk register writes its rows through the queue's store thread
         if let Some(tx) = db.clone() {
@@ -1403,8 +1420,21 @@ impl Queue {
             keep_machine: Mutex::default(),
             check_cb: Mutex::default(),
             watch: watch::Watch::default(),
+            mail,
+            out_rx: Mutex::new(Some(out_rx)),
+            tick_pending: Default::default(),
+            held: Default::default(),
+            generation: std::sync::atomic::AtomicU64::new(1),
         };
-        (Arc::new(q), rx)
+        let q = Arc::new(q);
+        let weak = Arc::downgrade(&q);
+        // the owner holds a weak handle: it upgrades one for each batch, so the queue ends when its last user lets go
+        if let Err(e) =
+            saman::spawn_thread("runners-queue", move || owner::serve(weak, inbox, out_tx))
+        {
+            panic!("runners: the queue's owner thread: {}", e.message());
+        }
+        (q, rx)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Core> {
@@ -1777,6 +1807,7 @@ impl Queue {
             q: self.clone(),
             id: id.into(),
             armed: true,
+            generation: self.generation.load(std::sync::atomic::Ordering::SeqCst),
         }
     }
 
@@ -2527,9 +2558,16 @@ pub struct Slot {
     q: Arc<Queue>,
     id: String,
     armed: bool,
+    /// The queue's generation when the slot was made: a release after the state was rebuilt is ignored.
+    generation: u64,
 }
 
 impl Slot {
+    /// The slot gives nothing back when dropped: its start goes to the job layer, which makes its own slot.
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+
     /// The job's process runs: its room is the store's until that process exits, which the job layer tells
     /// ([`Queue::release`] then). A hub that stops meanwhile (its tasks dropped) leaves the job running in the store,
     /// for the next hub's restart to adopt or end.
@@ -2542,9 +2580,17 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if self.armed {
+        if self.armed
+            && self.generation == self.q.generation.load(std::sync::atomic::Ordering::SeqCst)
+        {
             self.q.release(&self.id);
         }
+    }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        self.mail.tell(Msg::Stop);
     }
 }
 

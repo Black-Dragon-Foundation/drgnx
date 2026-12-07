@@ -232,8 +232,8 @@ impl Inner {
         self.start_gap(spec, facts, |_| {}).await
     }
 
-    /// [`Inner::start_with`], calling GAP once the job is in the queue and before this start's own tick: where the
-    /// queue's own tick may run, which a test makes it do.
+    /// [`Inner::start_with`], calling GAP once the job is made and before it is sent to the queue's owner: where the
+    /// queue's own tick may run, which a test makes it do (the job's start is its own reply's either way).
     pub(super) async fn start_gap(
         self: Arc<Self>,
         spec: ExecSpec,
@@ -310,8 +310,6 @@ impl Inner {
             }
             return r.map(|()| id);
         }
-        // this start owns the job until its own tick: a tick of the queue's in between (its first, before this start
-        // runs) leaves it claimed for this start rather than launching it on another task
         let who = match self.who_for_start(&spec).await {
             Ok(w) => w,
             Err(e) => {
@@ -327,32 +325,29 @@ impl Inner {
                 return Err(e);
             }
         };
-        saman::lock(&self.admit).owned.insert(id.clone());
-        if let Err(e) = self.enqueue(&id, &spec, &who, place, inputs) {
-            saman::lock(&self.admit).owned.remove(&id);
-            annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
-            return Err(e);
-        }
-        gap(&self);
-        // admitted at once: started here, so a refused launch is the start's answer (one that waits is the queue's)
-        let (t, claimed) = {
-            let mut a = saman::lock(&self.admit);
-            let t = self.queue.tick(now() as u64);
-            a.owned.remove(&id);
-            (t, a.claimed.remove(&id))
-        };
-        self.queue.wake_tick();
-        self.evict(t.evict);
-        let mut mine = claimed.then(|| self.queue.slot(&id));
-        for s in t.starts {
-            if s == id {
-                mine = Some(self.queue.slot(&s));
-            } else {
-                self.spawn_queued(s);
+        let submit = match self.submit_of(&id, &spec, &who, place, inputs) {
+            Ok(s) => s,
+            Err(e) => {
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Err(e);
             }
-        }
-        self.outcomes(t.outcomes);
-        let Some(slot) = mine else {
+        };
+        gap(&self);
+        // the queue's owner takes the job (its needs checked there) and ticks with its batch: the reply carries this
+        // job's own start when it was admitted at once, so a refused launch is the start's answer (one that waits is the
+        // queue's). A reply nobody awaits leaves the start to the queue's output task, which launches it once.
+        let entered = match self.queue.submit_owned(submit).await {
+            Ok(Ok(slot)) => slot,
+            Ok(Err(why)) => {
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Err(refusal(why));
+            }
+            Err(e) => {
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Err(refusal(e.message()));
+            }
+        };
+        let Some(slot) = entered else {
             return Ok(id);
         };
         let r = self.clone().launch(&id, &dir, spec, Some(slot)).await;
@@ -369,27 +364,6 @@ impl Inner {
             self.pump();
         }
         r.map(|()| id)
-    }
-
-    /// Enter job ID in the queue: what it is, and what to start it from, are the job store's row (whether it waits is the
-    /// store's too). WHO is its project and, when its tree is in none, why
-    /// ([`crate::runners::projects::Resolved::for_job`]).
-    fn enqueue(
-        &self,
-        id: &str,
-        spec: &ExecSpec,
-        who: &Who,
-        place: Placement,
-        inputs: Option<sync::Frozen>,
-    ) -> Result<(), Refusal> {
-        // a job may need only jobs the queue knows, never one that waits on it
-        self.queue
-            .check_needs(&spec.forseti_spec(id, &self.hooks.memory, &who.0))
-            .map_err(|e| refusal(e.message()))?;
-        // the tick wakes after start's own: a job admitted at once is start's to launch
-        self.queue
-            .enter(self.submit_of(id, spec, who, place, inputs)?, now() as u64);
-        Ok(())
     }
 
     /// Job ID with SPEC, of project WHO, as the queue takes it: its placement ([`Inner::placed`]) and its frozen inputs
@@ -504,35 +478,38 @@ impl Inner {
     /// again, those on runners keep their attempts, detached until their runner's `hello`, and those that ran here
     /// end unless their unit was adopted (RUNNING).
     pub(super) async fn restore(self: Arc<Self>, running: HashSet<String>) {
-        if let Some(db) = &self.hooks.runtime {
-            self.queue.restore_kept(queue::kept(db).await);
+        let kept = match &self.hooks.runtime {
+            Some(db) => queue::kept(db).await,
+            None => queue::Kept::default(),
+        };
+        // the owner holds every other message until this has run; its effects come back through the queue's output
+        if let Err(e) = self.queue.restore_owned(kept, running).await {
+            tracing::warn!("runners: the queue was not restored: {}", e.message());
         }
-        let outs = self.queue.restart(&|id| running.contains(id), now() as u64);
-        self.outcomes(outs);
-        self.pump();
     }
 
-    /// A tick of the queue: start what this machine admits, carry out what ended on runners.
+    /// A tick of the queue soon: the owner starts what this machine admits and takes in what ended on runners, and the
+    /// queue's output task carries it out. Ticks asked for while one waits are one.
     pub(super) fn pump(self: &Arc<Self>) {
-        let t = {
-            let mut a = saman::lock(&self.admit);
-            let mut t = self.queue.tick(now() as u64);
-            // a job whose start is on its way is that start's to launch
-            t.starts.retain(|id| {
-                if a.owned.contains(id) {
-                    a.claimed.insert(id.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            t
-        };
-        for id in t.starts {
+        self.queue.tick_soon();
+    }
+
+    /// What one batch of the queue's owner gave ([`Queue::take_out`]), carried out in order: the ends of checks, the
+    /// starts, the evictions, the outcomes.
+    fn carry_out(self: &Arc<Self>, out: queue::Out) {
+        let queue::Out { fx, ends, holds } = out;
+        if !ends.is_empty() {
+            self.queue.fire_check_ends(&ends);
+            self.queue
+                .told(ends.iter().map(|e| e.check.clone()).collect());
+        }
+        for id in fx.starts {
             self.spawn_queued(id);
         }
-        self.evict(t.evict);
-        self.outcomes(t.outcomes);
+        self.evict(fx.evict);
+        self.outcomes(fx.outcomes);
+        // the batch's follow-on work is done: a test clock's barrier may go on
+        drop(holds);
     }
 
     /// The jobs here a whole-machine run's drain evicted (design §5.6): each is stopped and its request started
@@ -593,16 +570,28 @@ impl Inner {
                     q.woken().await;
                     continue;
                 }
-                let Some(i) = ticks.upgrade() else { return };
-                i.pump();
+                q.tick_soon();
             }
         });
+        // the runners' events go to the queue's owner in the order they came; a frame that changes a state causes a tick
+        // there (a log position or a clock reading never does)
+        let fed = inner.clone();
         crate::clock::spawn("exec:queue-links", async move {
             while let Some(ev) = links.recv().await {
+                let Some(q) = fed.upgrade().map(|i| i.queue.clone()) else {
+                    return;
+                };
+                q.send_link(ev).await;
+            }
+        });
+        // what each batch of the owner gave, carried out in the batch's order
+        crate::clock::spawn("exec:queue-out", async move {
+            let Some(mut out) = inner.upgrade().and_then(|i| i.queue.take_out()) else {
+                return;
+            };
+            while let Some(o) = out.recv().await {
                 let Some(i) = inner.upgrade() else { return };
-                let out = i.queue.on_link(ev, now() as u64);
-                i.outcomes(out);
-                i.pump();
+                i.carry_out(o);
             }
         });
     }

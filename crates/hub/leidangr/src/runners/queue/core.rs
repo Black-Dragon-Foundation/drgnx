@@ -3,12 +3,31 @@
 
 use super::*;
 
-/// What the state takes, one message at a time ([`Core::handle`]).
+/// A submit's reply: its own start, or why the job may not enter.
+pub(super) type SubmitReply = tokio::sync::oneshot::Sender<Result<Option<Slot>, String>>;
+
+/// What the owner thread takes, one batch at a time (`super::owner`). [`Core::handle`] takes the two that change the
+/// state alone; the others need the queue's own methods, which take its lock themselves, so the owner runs them.
 pub(super) enum Msg {
     /// One tick: graces that ended, every queued job placed or told why it waits ([`Queue::tick_in`]).
     Tick,
     /// A runner's link event ([`Queue::link_in`]).
     Link(Box<LinkEvent>),
+    /// A job enters the queue; the reply is its own start (its slot) when the batch's tick placed it here, none when it
+    /// waits, or why it may not enter.
+    Submit { s: Box<Submit>, reply: SubmitReply },
+    /// A closure that sends its own reply ([`Queue::ask_owner`]).
+    Ask(Box<dyn FnOnce(&Queue) + Send>),
+    /// The job layer carried out these checks' ends: the store acknowledges them.
+    Told(Vec<String>),
+    /// The queue's restart story, read from the job store: the owner holds every other message until it has run.
+    Restore {
+        kept: Box<Kept>,
+        alive: std::collections::HashSet<String>,
+        reply: tokio::sync::oneshot::Sender<()>,
+    },
+    /// The queue is gone: the owner thread ends.
+    Stop,
 }
 
 /// What a message did that the job layer carries out: the starts, the evictions and the outcomes. A link event
@@ -117,6 +136,10 @@ impl Core {
                 outcomes: q.link_in(self, *ev, now),
                 ..Effects::default()
             },
+            // the owner thread takes these itself
+            Msg::Submit { .. } | Msg::Ask(_) | Msg::Told(_) | Msg::Restore { .. } | Msg::Stop => {
+                Effects::default()
+            }
         }
     }
 
