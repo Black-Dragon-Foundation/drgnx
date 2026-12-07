@@ -962,22 +962,39 @@ fn gateway_signin(profile: &AgentProfile, prep: &Prepared) -> Option<Value> {
 
 /// [`gateway_signin`]'s `_meta` for TOKEN: on a RELAYED (sandboxed) launch the relay's port inside the sandbox, else
 /// the gateway's own URL, the last `ANTHROPIC_BASE_URL` of ENV (none: None).
-pub(super) fn signin_meta(
-    _relayed: bool,
-    _env: &[(String, String)],
-    _token: &str,
-) -> Option<Value> {
-    None
+pub(super) fn signin_meta(relayed: bool, env: &[(String, String)], token: &str) -> Option<Value> {
+    let base = if relayed {
+        format!("http://127.0.0.1:{}", dromi::GATEWAY_PORT)
+    } else {
+        env.iter()
+            .rev()
+            .find(|(k, _)| k == "ANTHROPIC_BASE_URL")
+            .map(|(_, v)| v.trim_end_matches('/').to_string())?
+    };
+    Some(json!({"gateway": {
+        "baseUrl": format!("{base}/v1"),
+        "headers": {"Authorization": format!("Bearer {token}")},
+        "providerName": "drgnx",
+    }}))
 }
 
 /// Why a gateway Codex session's agent cannot sign in: AUTH (its `authMethods`, as JSON) offers no `gateway` method.
 /// The reason names the agent and its version (NAME, VERSION).
 pub(super) fn gateway_offer_refusal(
-    _name: Option<&str>,
-    _version: Option<&str>,
-    _auth: &Value,
+    name: Option<&str>,
+    version: Option<&str>,
+    auth: &Value,
 ) -> Option<String> {
-    None
+    let offered = auth
+        .as_array()
+        .is_some_and(|a| a.iter().any(|m| m["id"] == "gateway"));
+    (!offered).then(|| {
+        format!(
+            "{} {} offers no gateway sign-in: the hub's codex-acp pin is wrong",
+            name.unwrap_or("the agent"),
+            version.unwrap_or("(no version)")
+        )
+    })
 }
 
 /// The marker of the error of a launch whose agent exited at the ACP v2 `initialize` (an `Error::path`).
