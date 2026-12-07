@@ -13,7 +13,8 @@ const GIB: usize = 1 << 30;
 const EDITS: usize = 10_000;
 
 fn pss_bytes() -> f64 {
-    let s = eitri::read_under_string(Path::new("/proc"), Path::new("self/smaps_rollup"), 1 << 20)
+    let rollup = format!("/proc/{}/smaps_rollup", std::process::id());
+    let s = eitri::read_under_string(Path::new("/proc"), Path::new(&rollup), 1 << 20)
         .unwrap_or_default();
     s.lines()
         .find_map(|l| l.strip_prefix("Pss:"))

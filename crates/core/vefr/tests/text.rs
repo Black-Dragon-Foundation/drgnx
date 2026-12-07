@@ -19,15 +19,15 @@ fn stamp(seq: u64) -> Stamp {
 }
 
 fn edit(b: &mut Buffer, at: usize, del: usize, ins: &str, seq: u64) {
-    b.apply(
+    let r = b.apply(
         Edit {
             at,
             del,
             ins: ins.to_string(),
         },
         stamp(seq),
-    )
-    .expect("the edit is inside the text");
+    );
+    assert!(r.is_ok(), "the edit at {at} is inside the text: {r:?}");
 }
 
 fn text(b: &Buffer) -> String {
@@ -137,8 +137,8 @@ fn big_file(home: &Path, name: &str, mib: usize) -> PathBuf {
 /// The process's anonymous resident bytes (Linux).
 #[cfg(target_os = "linux")]
 fn rss_anon() -> u64 {
-    let s = eitri::read_under_string(Path::new("/proc"), Path::new("self/status"), 1 << 20)
-        .expect("status");
+    let status = PathBuf::from(format!("/proc/{}/status", std::process::id()));
+    let s = eitri::read_under_string(Path::new("/proc"), &status, 1 << 20).expect("status");
     let kb = s
         .lines()
         .find_map(|l| l.strip_prefix("RssAnon:"))
@@ -187,23 +187,24 @@ fn a_file_cut_or_rewritten_under_the_map_is_a_conflict() {
     assert!(b.base_changed(), "an in-place write makes the base stale");
     let mut b2 = Buffer::open_mapped(&path).expect("mapped again");
     f.set_len(1 << 10).expect("cut");
-    let err = b2
-        .apply(
-            Edit {
-                at: 5,
-                del: 0,
-                ins: "q".into(),
-            },
-            stamp(0),
-        )
-        .expect_err("the base changed");
-    assert_eq!(err.kind(), villa::Kind::Conflict);
+    let r = b2.apply(
+        Edit {
+            at: 5,
+            del: 0,
+            ins: "q".into(),
+        },
+        stamp(0),
+    );
+    assert_eq!(
+        r.map(|_| ()).map_err(|e| e.kind()),
+        Err(villa::Kind::Conflict)
+    );
 }
 
 #[test]
 fn compaction_resumes_and_keeps_the_text() {
     let sb = raun::Sandbox::new();
-    let start: String = (0..4000).map(|i| format!("row {i}\n")).collect();
+    let start: String = (0..30_000).map(|i| format!("row {i}\n")).collect();
     let mut b = Buffer::from_bytes(start.as_bytes());
     let mut model: Vec<char> = start.chars().collect();
     // many small edits: many small chunks
