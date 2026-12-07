@@ -174,7 +174,21 @@ impl Root {
     /// The hub's own machine facts (`test-machine.json` in the hub's exec folder, which a test-hooks hub reads): no
     /// pressure, room on the disk and in memory.  Without it admission reads the host's `/proc/pressure`, so a loaded
     /// build machine delays a row's job start (the sharded runs and the rel gate of 2026-12-07 lost rows to it).
-    fn quiet_machine(&self) {}
+    fn quiet_machine(&self) {
+        let exec = self.path().join("state/drgnx/hub/exec");
+        annall::done(
+            std::fs::create_dir_all(&exec),
+            "make the hub's exec folder for its machine facts",
+        );
+        annall::done(
+            eitri::fs::write(
+                exec.join("test-machine.json"),
+                r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+"disk_free_gb": 1000, "disk_total_gb": 2000, "mem_available_mib": 65536}"#,
+            ),
+            "write the hub's quiet machine facts",
+        );
+    }
 }
 
 /// The variables of ROOT's paths (`$ROOT $SOCKET $CAP $LOCK …`): what a hub started there would use, whether or not
