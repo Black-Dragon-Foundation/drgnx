@@ -41,7 +41,7 @@ fn open(rec: &Recorder, w: i32, h: i32) -> (Native, WindowId, LayerId) {
     (shell, id, root)
 }
 
-/// A window of W x H, its first configure acked.
+/// A window of W x H, its first configure acked (another window's configure is not its own).
 fn window(shell: &mut Native, w: i32, h: i32) -> WindowId {
     let id = shell
         .window(&WindowDesc {
@@ -54,8 +54,8 @@ fn window(shell: &mut Native, w: i32, h: i32) -> WindowId {
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let serial = loop {
-        match shell.next_event().map(|r| r.event) {
-            Some(ShellEvent::Configure(c)) => break c.serial,
+        match shell.next_event().map(|r| (r.window, r.event)) {
+            Some((on, ShellEvent::Configure(c))) if on == id => break c.serial,
             Some(_) => {}
             None => {
                 assert!(Instant::now() < deadline, "no configure");
@@ -367,7 +367,7 @@ fn two_windows_pace_independently() {
         rec.present(1_000_000);
         sync(shell.backend());
         while let Some(r) = shell.next_event() {
-            if pace.on_record(&r)
+            if pace.on_record(&r, |w| shell.backend().window_ready(w).unwrap_or(0))
                 && let Some(&(id, root)) = wins.iter().find(|(w, _)| *w == r.window)
             {
                 fill_root(&mut shell, id, root, 200, 100);
