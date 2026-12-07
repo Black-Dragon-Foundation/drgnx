@@ -6,7 +6,7 @@
 //! returns its action; `apply` runs it, on any document, a read-only one too: folding changes no text and calls no hub
 //! method.
 
-use hlidskjalf::Model;
+use hlidskjalf::{Fold, Model};
 use serde_json::{Value, json};
 use skjal::View;
 use vefr::Buffer;
@@ -58,18 +58,77 @@ pub fn model(buf: &Buffer, tab_width: u32) -> villa::Result<Model> {
 
 /// Runs ACT with the cursor at char AT: changes VIEW's folds, then tells MODEL the hidden ranges.
 pub fn apply(
-    _act: FoldAction,
-    _buf: &Buffer,
-    _view: &mut View,
-    _model: &mut Model,
-    _at: usize,
+    act: FoldAction,
+    buf: &Buffer,
+    view: &mut View,
+    model: &mut Model,
+    at: usize,
 ) -> villa::Result<()> {
-    Ok(())
+    match act {
+        FoldAction::None => view.folds.clear(),
+        FoldAction::All => {
+            view.folds.clear();
+            let mut blocks: Vec<Fold> = model.folds(0, u64::MAX).copied().collect();
+            blocks.sort_by_key(|g| (g.beg, std::cmp::Reverse(g.end)));
+            for f in blocks {
+                fold_block(buf, view, &f);
+            }
+        }
+        FoldAction::Toggle => {
+            if let Some(f) = model.fold_at(at as u64) {
+                let head = head_end(buf, &f);
+                let folded = view.folds.ranges(buf)?.contains(&(head, f.end as usize));
+                if folded {
+                    // the block and every block inside it
+                    view.folds.remove_within(buf, head, f.end as usize)?;
+                } else {
+                    let mut inside: Vec<Fold> = model
+                        .folds(f.beg, f.end)
+                        .filter(|g| g.beg >= f.beg && g.end <= f.end)
+                        .copied()
+                        .collect();
+                    // the outer block first, then the blocks inside it, in text order
+                    inside.sort_by_key(|g| (g.beg, std::cmp::Reverse(g.end)));
+                    for g in inside {
+                        fold_block(buf, view, &g);
+                    }
+                }
+            }
+        }
+    }
+    tell(buf, view, model)
 }
 
 /// After the buffer changed: drops the folds whose first line changed, moves the others with their anchors, and tells
 /// MODEL the hidden ranges.
-pub fn reload(_buf: &Buffer, _view: &mut View, _model: &mut Model) -> villa::Result<()> {
+pub fn reload(buf: &Buffer, view: &mut View, model: &mut Model) -> villa::Result<()> {
+    view.folds.drop_edited(buf)?;
+    view.folds.rebase(buf)?;
+    tell(buf, view, model)
+}
+
+/// The end of the first line of block F: the view's fold starts there, so the head line stays visible.
+fn head_end(buf: &Buffer, f: &Fold) -> usize {
+    let beg = f.beg as usize;
+    buf.line_chars(buf.line_of_char(beg)).map_or(beg, |l| l.end)
+}
+
+fn fold_block(buf: &Buffer, view: &mut View, f: &Fold) {
+    let (from, to) = (head_end(buf, f), f.end as usize);
+    if from < to {
+        view.folds.fold(buf, from, to);
+    }
+}
+
+/// The model hides what the view folds: it holds no fold of its own.
+fn tell(buf: &Buffer, view: &View, model: &mut Model) -> villa::Result<()> {
+    let hidden: Vec<(u64, u64)> = view
+        .folds
+        .ranges(buf)?
+        .into_iter()
+        .map(|(a, b)| (a as u64, b as u64))
+        .collect();
+    model.set_hidden(&hidden);
     Ok(())
 }
 
