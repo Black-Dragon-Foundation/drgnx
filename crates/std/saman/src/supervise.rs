@@ -102,8 +102,10 @@ impl Restarts {
     }
 
     /// The restarts inside the window that ends at NOW; older ones are forgotten.
-    pub fn within(&mut self, _now: Instant) -> u32 {
-        0
+    pub fn within(&mut self, now: Instant) -> u32 {
+        self.times
+            .retain(|t| now.saturating_duration_since(*t) < WINDOW);
+        self.times.len() as u32
     }
 
     /// A restart at NOW.
@@ -124,12 +126,83 @@ impl Restarts {
 /// Plain: nothing here waits, reads or writes.
 pub fn transition(
     s: &ChildState,
-    _e: Event,
-    _policy: Policy,
-    _history: &mut Restarts,
-    _now: Instant,
+    e: Event,
+    policy: Policy,
+    history: &mut Restarts,
+    now: Instant,
 ) -> (ChildState, Vec<Effect>) {
-    (*s, Vec::new())
+    use ChildState::{Backoff, Down, Running, Starting};
+    let same = (*s, Vec::new());
+    // a child that is down for its crashes stays down: nothing restarts it before the hub does
+    if matches!(
+        s,
+        Down {
+            reason: DownReason::Intensity { .. }
+        }
+    ) {
+        return same;
+    }
+    match e {
+        Event::Started => (Running, Vec::new()),
+        Event::Stop => match s {
+            Down { .. } => same,
+            _ => (
+                Down {
+                    reason: DownReason::Stopped,
+                },
+                Vec::new(),
+            ),
+        },
+        Event::BackoffOver => match s {
+            Backoff { until, .. } if now >= *until => (Starting, vec![Effect::Start]),
+            _ => same,
+        },
+        // an end of a process that does not run: nothing to count
+        Event::Ended { .. } if matches!(s, Backoff { .. } | Down { .. }) => same,
+        Event::Ended { normal } => match policy {
+            Policy::Temporary => (
+                Down {
+                    reason: DownReason::Temporary,
+                },
+                Vec::new(),
+            ),
+            Policy::Transient if normal => (
+                Down {
+                    reason: DownReason::Stopped,
+                },
+                Vec::new(),
+            ),
+            Policy::Permanent | Policy::Transient => {
+                let restarts = history.within(now) + 1;
+                if restarts > INTENSITY {
+                    let why = format!(
+                        "crashed again after {INTENSITY} restarts within {} s: it stays down until the hub restarts",
+                        WINDOW.as_secs()
+                    );
+                    return (
+                        Down {
+                            reason: DownReason::Intensity {
+                                restarts: INTENSITY,
+                                within: WINDOW,
+                            },
+                        },
+                        vec![Effect::Warn(why.clone()), Effect::Notice(why)],
+                    );
+                }
+                history.push(now);
+                let wait = BACKOFF_STEP
+                    .saturating_mul(1 << (restarts - 1))
+                    .min(BACKOFF_MAX);
+                (
+                    Backoff {
+                        until: now + wait,
+                        restarts,
+                    },
+                    Vec::new(),
+                )
+            }
+        },
+    }
 }
 
 /// What the owner of a supervised child's start loop gets from one run of the child.
@@ -167,7 +240,7 @@ pub struct Supervised {
 }
 
 impl Supervised {
-    /// The child NAME, `Starting`, with a non-critical beat named `child:NAME`.
+    /// The child NAME, `Starting`, with a non-critical beat named NAME.
     pub fn new(name: &'static str, policy: Policy) -> Supervised {
         Supervised {
             name,
@@ -190,36 +263,100 @@ impl Supervised {
 
     /// EVENT now: the state moves, the beat follows, a WARN is logged and a notice is sent when the child went down for
     /// its crashes. Every effect comes back (the caller starts the process on [`Effect::Start`]).
-    pub fn handle(&mut self, _e: Event) -> Vec<Effect> {
-        Vec::new()
+    pub fn handle(&mut self, e: Event) -> Vec<Effect> {
+        let (next, effects) = transition(
+            &self.state,
+            e,
+            self.policy,
+            &mut self.history,
+            Instant::now(),
+        );
+        self.state = next;
+        let label = match next {
+            ChildState::Starting => 0,
+            ChildState::Running => 1,
+            ChildState::Backoff { .. } => 2,
+            ChildState::Down { .. } => 3,
+        };
+        self.beat.busy(label);
+        for effect in &effects {
+            match effect {
+                Effect::Warn(text) => tracing::warn!(child = self.name, "{text}"),
+                Effect::Notice(text) => {
+                    if let Some(sink) = crate::lock(sink()).clone() {
+                        sink(self.name, text);
+                    }
+                }
+                Effect::Start => {}
+            }
+        }
+        effects
     }
 
     /// The process started.
     pub fn started(&mut self) -> ChildState {
+        self.handle(Event::Started);
         self.state
     }
 
     /// The process ended: NORMAL when on purpose. The state after.
-    pub fn ended(&mut self, _normal: bool) -> ChildState {
+    pub fn ended(&mut self, normal: bool) -> ChildState {
+        self.handle(Event::Ended { normal });
         self.state
     }
 
     /// The hub ends the child for good.
-    pub fn stop(&mut self) {}
+    pub fn stop(&mut self) {
+        self.handle(Event::Stop);
+    }
 
     /// Why the child may not start now, when it is down for its crashes.
     pub fn refusal(&self) -> Option<String> {
-        (self.name.is_empty() && self.policy == Policy::Temporary && self.history.times.is_empty())
-            .then(String::new)
+        match self.state {
+            ChildState::Down {
+                reason: DownReason::Intensity { restarts, within },
+            } => Some(format!(
+                "{} is down: it crashed again after {restarts} restarts within {} s, and stays down until the hub restarts",
+                self.name,
+                within.as_secs()
+            )),
+            _ => None,
+        }
     }
 
     /// Runs the child until it is down or [`Ended::stop`]: START runs one process to its end. After a crash the loop
     /// waits the backoff on `stund`'s clock and calls START again.
-    pub async fn run<S, F>(self, _start: S)
+    pub async fn run<S, F>(mut self, mut start: S)
     where
         S: FnMut() -> F,
         F: Future<Output = villa::Result<Ended>>,
     {
+        loop {
+            self.started();
+            let ended = match start().await {
+                Ok(ended) => ended,
+                Err(e) => {
+                    tracing::warn!(child = self.name, "its start failed: {}", e.message());
+                    Ended {
+                        normal: false,
+                        stop: false,
+                    }
+                }
+            };
+            if ended.stop {
+                self.stop();
+                return;
+            }
+            self.ended(ended.normal);
+            // the wait of a crash; the clock may stop a hair short of `until`, so the state decides each turn
+            while let ChildState::Backoff { until, .. } = self.state {
+                stund::sleep(until.saturating_duration_since(Instant::now())).await;
+                self.handle(Event::BackoffOver);
+            }
+            if matches!(self.state, ChildState::Down { .. }) {
+                return;
+            }
+        }
     }
 }
 

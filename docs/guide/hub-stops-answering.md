@@ -52,6 +52,14 @@ this command, or one that is stopped by the system). Then stop it with `ratatosk
   see. This part is only in Linux builds. A part that does not answer in 2
   seconds is named "no answer within N ms", and the other parts are still written.
 
+## A part of the hub that is down
+
+The hub keeps some programs as children: the runner of your own machine, the search engine, the embedding worker and
+the parse workers. If one of them stops by itself, the hub starts it again after a short wait. If it stops 4 times
+inside 60 seconds, the hub gives up on it until the hub restarts. You see one notice, `child-down:NAME`, and one line
+in the hub's log. Search then answers with the reason, and the runner `local` takes no jobs. Run `ratatoskr restart` to
+give the child its restarts again. A search engine that stops after its idle time is not a crash and does not count.
+
 ## Notes
 
 - The file is in the hub's log folder. Old files stay until you remove them.

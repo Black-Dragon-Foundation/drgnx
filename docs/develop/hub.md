@@ -249,6 +249,35 @@ not count) and none with a closed step still to be written (`Session::steps_pend
 row not yet in the `step` table), so a busy hub is never restarted and a restart never loses a turn's last anchors. A
 shutdown the user starts is unchanged: it does not wait.
 
+### Supervised children (`saman::supervise`)
+
+The processes the hub keeps run under one supervisor, with OTP's rules (the page `standards/concurrency.md`,
+"Supervision"): a child has a policy, and 3 restarts inside 60 s is the most. The next crash puts it down until the hub
+restarts, with one WARN in the log and one `notice` event
+`{source: "hub", level: "warn", key: "child-down:NAME", life: "condition"}`.
+
+| Child | Policy | Started | Ends on purpose |
+|---|---|---|---|
+| the local runner (`sleipnir serve`, beat `local-runner`) | permanent | at the hub's start, again after each end (1 s, 2 s, 4 s) | never |
+| the embedding engine (`llama-server`, beat `search-engine`) | transient | by the next request | the idle stop (`keep-warm = on-demand`), `close`, a failed self-check |
+| the embed worker (beat `embed-worker`) | transient | by the next request | its idle exit, `close`, a change of its mode |
+| a pack's parse worker (beat `hrafn-parse`) | transient | by the next file | `stop` |
+
+- **The local runner is a process.** `runners::here` starts the installed `sleipnir serve` with the flags of
+  `Config::to_args` (`--root`, `--prefix local`, `--hub-id`, `--profile workstation`, `--name local`, `--scheduler
+  drgnx-hub-runner`, `--light`) in a process group of its own, with an environment of the allow-list only. Its stdin and
+  stdout are the control channel of the runner's session; the hub holds no runner thread, no `serve-link` or
+  `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new session of the
+  runner `local` (`Queue::set_session`); attempts run on in their units and come back through its `hello-ok`. A hub that
+  ends closes the child's stdin, and `serve` ends with the link. Tests that give a double of the OS (`Hooks.platform`)
+  still run `serve` on a thread.
+- **The engine, the embed worker and the parse worker start on demand.** Their owners tell their `Supervised` with
+  `started` and `ended(normal)`, and keep their own retry (a request sent again once, a refusal's wait): each restart
+  counts once. A crash is a start that fails, a process that dies in a request or a worker that closes its pipe. An end
+  on purpose counts nothing, so an engine that stops after its idle time any number of times is never down. A child that
+  is down answers its requests with the supervisor's reason (it names the 60 s window), and starts nothing.
+- **Nothing is persisted.** Every child is `Starting` at the hub's start; a hub restart gives each its restarts again.
+
 ### Debug: the hub's own state (`ratatoskr debug stacks`)
 
 A hub that has stopped answering cannot say why through its socket, so it can write its state on request.
