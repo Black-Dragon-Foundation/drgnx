@@ -4,7 +4,7 @@
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "search/status", "params": {"root": "$ROOT/p"}}}
-{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"state": "paused", "why": {"name": "engine"}}}, "within_ms": 20000}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"state": {"kind": "paused", "why": "engine"}}}, "within_ms": 20000}
 {"do": "send", "conn": "a", "json": {"id": 1, "method": "search/pause", "params": {"root": "$ROOT/p"}}}
 {"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}}
 {"do": "send", "conn": "a", "json": {"id": 2, "method": "search/pause", "params": {"all": true}}}
@@ -28,7 +28,7 @@
 {"do": "send", "conn": "a", "json": {"id": 10, "method": "search/list"}}
 {"do": "expect", "conn": "a", "json": {"id": 10, "error": {"code": "not-allowed"}}}
 {"do": "send", "conn": "e", "json": {"id": 2, "method": "search/list"}}
-{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"roots": [{"root": "$string", "state": "paused", "why": {"name": "engine"}, "open": true}]}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"roots": [{"root": "$string", "state": {"kind": "paused", "why": "engine"}, "open": true}]}}}
 {"do": "file", "path": "$STATE/embed-serve/token.sha256", "exists": false}
 {"do": "send", "conn": "e", "json": {"id": 3, "method": "search/pause", "params": {"root": "$ROOT/p"}}}
-{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"roots": [{"state": "paused", "why": {"name": "user"}}]}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"roots": [{"state": {"kind": "paused", "why": "user"}}]}}}

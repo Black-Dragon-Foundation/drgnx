@@ -2489,6 +2489,27 @@
                 "type": "object"
               },
               {
+                "description": "A code index's root state (Hrafn: idle, running, paused, stopped): the roots whose state changed, by store id. The\nstate is read from `search/status`; the change names only the root.",
+                "properties": {
+                  "kind": {
+                    "const": "state",
+                    "type": "string"
+                  },
+                  "roots": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "kind",
+                  "roots"
+                ],
+                "type": "object"
+              },
+              {
                 "description": "A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.",
                 "properties": {
                   "kind": {
@@ -44484,23 +44505,110 @@
       },
       "result": {
         "$defs": {
-          "PauseReason": {
-            "additionalProperties": false,
+          "IndexState": {
+            "description": "A root's index as the user sees it (Hrafn redesign §11A): one typed state, never a word to match.",
+            "oneOf": [
+              {
+                "description": "Nothing to do.",
+                "properties": {
+                  "kind": {
+                    "const": "idle",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Filling vectors.",
+                "properties": {
+                  "kind": {
+                    "const": "running",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Waiting, and why. `text` is the words for a person; no client reads meaning from it.",
+                "properties": {
+                  "kind": {
+                    "const": "paused",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "$ref": "#/$defs/PauseWhy"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "why",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Stopped by the user: the next change or `search/index` continues.",
+                "properties": {
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "PauseWhy": {
             "description": "Why a root's index waits.",
-            "properties": {
-              "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "`search/pause`.",
                 "type": "string"
               },
-              "text": {
+              {
+                "const": "battery",
+                "description": "On battery, with only local sources to fill.",
+                "type": "string"
+              },
+              {
+                "const": "load",
+                "description": "The machine is busy.",
+                "type": "string"
+              },
+              {
+                "const": "disk-floor",
+                "description": "The disk is near its floor.",
+                "type": "string"
+              },
+              {
+                "const": "no-embedder",
+                "description": "No source answers.",
+                "type": "string"
+              },
+              {
+                "const": "engine",
+                "description": "The local engine's own wait.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The last pass failed; tried again when due.",
                 "type": "string"
               }
-            },
-            "required": [
-              "name",
-              "text"
-            ],
-            "type": "object"
+            ]
           },
           "RootInfo": {
             "additionalProperties": false,
@@ -44535,18 +44643,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "`idle`, `running`, `paused` or `stopped`.",
-                "type": "string"
-              },
-              "why": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/PauseReason"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "$ref": "#/$defs/IndexState"
               }
             },
             "required": [
@@ -45188,23 +45285,110 @@
       },
       "result": {
         "$defs": {
-          "PauseReason": {
-            "additionalProperties": false,
+          "IndexState": {
+            "description": "A root's index as the user sees it (Hrafn redesign §11A): one typed state, never a word to match.",
+            "oneOf": [
+              {
+                "description": "Nothing to do.",
+                "properties": {
+                  "kind": {
+                    "const": "idle",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Filling vectors.",
+                "properties": {
+                  "kind": {
+                    "const": "running",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Waiting, and why. `text` is the words for a person; no client reads meaning from it.",
+                "properties": {
+                  "kind": {
+                    "const": "paused",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "$ref": "#/$defs/PauseWhy"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "why",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Stopped by the user: the next change or `search/index` continues.",
+                "properties": {
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "PauseWhy": {
             "description": "Why a root's index waits.",
-            "properties": {
-              "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "`search/pause`.",
                 "type": "string"
               },
-              "text": {
+              {
+                "const": "battery",
+                "description": "On battery, with only local sources to fill.",
+                "type": "string"
+              },
+              {
+                "const": "load",
+                "description": "The machine is busy.",
+                "type": "string"
+              },
+              {
+                "const": "disk-floor",
+                "description": "The disk is near its floor.",
+                "type": "string"
+              },
+              {
+                "const": "no-embedder",
+                "description": "No source answers.",
+                "type": "string"
+              },
+              {
+                "const": "engine",
+                "description": "The local engine's own wait.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The last pass failed; tried again when due.",
                 "type": "string"
               }
-            },
-            "required": [
-              "name",
-              "text"
-            ],
-            "type": "object"
+            ]
           },
           "RootInfo": {
             "additionalProperties": false,
@@ -45239,18 +45423,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "`idle`, `running`, `paused` or `stopped`.",
-                "type": "string"
-              },
-              "why": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/PauseReason"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "$ref": "#/$defs/IndexState"
               }
             },
             "required": [
@@ -46097,23 +46270,110 @@
       },
       "result": {
         "$defs": {
-          "PauseReason": {
-            "additionalProperties": false,
+          "IndexState": {
+            "description": "A root's index as the user sees it (Hrafn redesign §11A): one typed state, never a word to match.",
+            "oneOf": [
+              {
+                "description": "Nothing to do.",
+                "properties": {
+                  "kind": {
+                    "const": "idle",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Filling vectors.",
+                "properties": {
+                  "kind": {
+                    "const": "running",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Waiting, and why. `text` is the words for a person; no client reads meaning from it.",
+                "properties": {
+                  "kind": {
+                    "const": "paused",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "$ref": "#/$defs/PauseWhy"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "why",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Stopped by the user: the next change or `search/index` continues.",
+                "properties": {
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "PauseWhy": {
             "description": "Why a root's index waits.",
-            "properties": {
-              "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "`search/pause`.",
                 "type": "string"
               },
-              "text": {
+              {
+                "const": "battery",
+                "description": "On battery, with only local sources to fill.",
+                "type": "string"
+              },
+              {
+                "const": "load",
+                "description": "The machine is busy.",
+                "type": "string"
+              },
+              {
+                "const": "disk-floor",
+                "description": "The disk is near its floor.",
+                "type": "string"
+              },
+              {
+                "const": "no-embedder",
+                "description": "No source answers.",
+                "type": "string"
+              },
+              {
+                "const": "engine",
+                "description": "The local engine's own wait.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The last pass failed; tried again when due.",
                 "type": "string"
               }
-            },
-            "required": [
-              "name",
-              "text"
-            ],
-            "type": "object"
+            ]
           },
           "RootInfo": {
             "additionalProperties": false,
@@ -46148,18 +46408,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "`idle`, `running`, `paused` or `stopped`.",
-                "type": "string"
-              },
-              "why": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/PauseReason"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "$ref": "#/$defs/IndexState"
               }
             },
             "required": [
@@ -47065,6 +47314,71 @@
             ],
             "type": "object"
           },
+          "IndexState": {
+            "description": "A root's index as the user sees it (Hrafn redesign §11A): one typed state, never a word to match.",
+            "oneOf": [
+              {
+                "description": "Nothing to do.",
+                "properties": {
+                  "kind": {
+                    "const": "idle",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Filling vectors.",
+                "properties": {
+                  "kind": {
+                    "const": "running",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Waiting, and why. `text` is the words for a person; no client reads meaning from it.",
+                "properties": {
+                  "kind": {
+                    "const": "paused",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "$ref": "#/$defs/PauseWhy"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "why",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Stopped by the user: the next change or `search/index` continues.",
+                "properties": {
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "Lag": {
             "additionalProperties": false,
             "description": "How far behind the vectors are.",
@@ -47135,23 +47449,45 @@
             ],
             "type": "object"
           },
-          "PauseReason": {
-            "additionalProperties": false,
+          "PauseWhy": {
             "description": "Why a root's index waits.",
-            "properties": {
-              "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "`search/pause`.",
                 "type": "string"
               },
-              "text": {
+              {
+                "const": "battery",
+                "description": "On battery, with only local sources to fill.",
+                "type": "string"
+              },
+              {
+                "const": "load",
+                "description": "The machine is busy.",
+                "type": "string"
+              },
+              {
+                "const": "disk-floor",
+                "description": "The disk is near its floor.",
+                "type": "string"
+              },
+              {
+                "const": "no-embedder",
+                "description": "No source answers.",
+                "type": "string"
+              },
+              {
+                "const": "engine",
+                "description": "The local engine's own wait.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The last pass failed; tried again when due.",
                 "type": "string"
               }
-            },
-            "required": [
-              "name",
-              "text"
-            ],
-            "type": "object"
+            ]
           },
           "SearchWatch": {
             "additionalProperties": false,
@@ -47352,8 +47688,8 @@
             "type": "array"
           },
           "state": {
-            "description": "The root's state as the user sees it: `idle`, `running`, `paused` or `stopped` (Hrafn redesign §11A).",
-            "type": "string"
+            "$ref": "#/$defs/IndexState",
+            "description": "The root's state as the user sees it (Hrafn redesign §11A): idle, running, paused with its typed reason, or\nstopped."
           },
           "tier2": {
             "description": "Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,\n`disk-floor`, `no-source` or `failed` (tried again when due).",
@@ -47368,17 +47704,6 @@
           },
           "watch": {
             "$ref": "#/$defs/SearchWatch"
-          },
-          "why": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/PauseReason"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` or `failed`, and\nits words."
           },
           "worker": {
             "$ref": "#/$defs/WorkerStatus"
@@ -47445,23 +47770,110 @@
       },
       "result": {
         "$defs": {
-          "PauseReason": {
-            "additionalProperties": false,
+          "IndexState": {
+            "description": "A root's index as the user sees it (Hrafn redesign §11A): one typed state, never a word to match.",
+            "oneOf": [
+              {
+                "description": "Nothing to do.",
+                "properties": {
+                  "kind": {
+                    "const": "idle",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Filling vectors.",
+                "properties": {
+                  "kind": {
+                    "const": "running",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Waiting, and why. `text` is the words for a person; no client reads meaning from it.",
+                "properties": {
+                  "kind": {
+                    "const": "paused",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "$ref": "#/$defs/PauseWhy"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "why",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Stopped by the user: the next change or `search/index` continues.",
+                "properties": {
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "PauseWhy": {
             "description": "Why a root's index waits.",
-            "properties": {
-              "name": {
-                "description": "`user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the\nlast pass's failure, tried again when due).",
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "`search/pause`.",
                 "type": "string"
               },
-              "text": {
+              {
+                "const": "battery",
+                "description": "On battery, with only local sources to fill.",
+                "type": "string"
+              },
+              {
+                "const": "load",
+                "description": "The machine is busy.",
+                "type": "string"
+              },
+              {
+                "const": "disk-floor",
+                "description": "The disk is near its floor.",
+                "type": "string"
+              },
+              {
+                "const": "no-embedder",
+                "description": "No source answers.",
+                "type": "string"
+              },
+              {
+                "const": "engine",
+                "description": "The local engine's own wait.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The last pass failed; tried again when due.",
                 "type": "string"
               }
-            },
-            "required": [
-              "name",
-              "text"
-            ],
-            "type": "object"
+            ]
           },
           "RootInfo": {
             "additionalProperties": false,
@@ -47496,18 +47908,7 @@
                 "type": "string"
               },
               "state": {
-                "description": "`idle`, `running`, `paused` or `stopped`.",
-                "type": "string"
-              },
-              "why": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/PauseReason"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "$ref": "#/$defs/IndexState"
               }
             },
             "required": [

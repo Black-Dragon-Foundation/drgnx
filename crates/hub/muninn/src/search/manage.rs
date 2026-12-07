@@ -97,6 +97,38 @@ impl RootState {
     }
 }
 
+/// The wire's reason for a pause: the one mapping (an exhaustive `match`).
+impl From<&PauseWhy> for runstav::methods::search::PauseWhy {
+    fn from(why: &PauseWhy) -> Self {
+        use runstav::methods::search::PauseWhy as Wire;
+        match why {
+            PauseWhy::User => Wire::User,
+            PauseWhy::Battery => Wire::Battery,
+            PauseWhy::Load => Wire::Load,
+            PauseWhy::DiskFloor => Wire::DiskFloor,
+            PauseWhy::NoEmbedder => Wire::NoEmbedder,
+            PauseWhy::Engine(_) => Wire::Engine,
+            PauseWhy::Failed(_) => Wire::Failed,
+        }
+    }
+}
+
+/// The wire's state of a root: the one mapping (an exhaustive `match`), with the words of the reason.
+impl From<&RootState> for runstav::methods::search::IndexState {
+    fn from(state: &RootState) -> Self {
+        use runstav::methods::search::IndexState as Wire;
+        match state {
+            RootState::Idle => Wire::Idle,
+            RootState::Running => Wire::Running,
+            RootState::Paused(why) => Wire::Paused {
+                why: why.into(),
+                text: why.text(),
+            },
+            RootState::Stopped => Wire::Stopped,
+        }
+    }
+}
+
 /// What the user set, as the store's metadata holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserState {
@@ -232,4 +264,45 @@ pub fn store_files(state: &Path, id: &str) -> Vec<PathBuf> {
         out.push(db.with_extension(ext));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (no store, no clock, no process): the mapping of the hub's root state to the wire's.
+    use super::*;
+    use runstav::methods::search::{IndexState, PauseWhy as Wire};
+
+    /// Every root state and every reason has one wire state, and it survives the wire.
+    #[test]
+    fn every_root_state_maps_to_one_wire_state() {
+        let reasons = [
+            (PauseWhy::User, Wire::User),
+            (PauseWhy::Battery, Wire::Battery),
+            (PauseWhy::Load, Wire::Load),
+            (PauseWhy::DiskFloor, Wire::DiskFloor),
+            (PauseWhy::NoEmbedder, Wire::NoEmbedder),
+            (PauseWhy::Engine("not installed".into()), Wire::Engine),
+            (PauseWhy::Failed("no disk".into()), Wire::Failed),
+        ];
+        let mut states: Vec<(RootState, IndexState)> = vec![
+            (RootState::Idle, IndexState::Idle),
+            (RootState::Running, IndexState::Running),
+            (RootState::Stopped, IndexState::Stopped),
+        ];
+        for (why, wire) in reasons {
+            let text = why.text();
+            states.push((
+                RootState::Paused(why),
+                IndexState::Paused { why: wire, text },
+            ));
+        }
+        for (state, expected) in states {
+            let wire = IndexState::from(&state);
+            assert_eq!(wire, expected, "{state:?}");
+            let back: IndexState =
+                serde_json::from_value(serde_json::to_value(&wire).unwrap()).unwrap();
+            assert_eq!(back, wire, "{state:?} over the wire");
+            assert_eq!(wire.name(), state.name(), "{state:?}: the name is the same");
+        }
+    }
 }

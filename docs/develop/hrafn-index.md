@@ -4,6 +4,28 @@ How an exact search (`text`, `regex`, `name`, `pattern`) finds its files, and ho
 user-facing side is in [Search](../guide/search.md). The code is `crates/hub/hrafn` (`ngram/`, `snapshot.rs`,
 `snapshot/ngram.rs`, `published.rs`, `reads.rs`, `exact.rs`, `save.rs`).
 
+## The root's state
+
+A root's index has one state the user sees, typed on the wire (`runstav::methods::search::IndexState`, in
+`search/status` and `search/list`, never a word to match):
+
+| `kind` | Meaning | Extra fields |
+|---|---|---|
+| `idle` | nothing to do | none |
+| `running` | tier 2 is filling vectors | none |
+| `paused` | it waits | `why`: `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` or `failed`; `text`, the words for a person (no client reads meaning from it) |
+| `stopped` | the user stopped it; the next change or `search/index` continues | none |
+
+The hub's own type is `muninn::search::manage::RootState`; `From<&RootState>` for the wire's enum is the one mapping (an
+exhaustive `match`). The user's pause or stop comes first, then what tier 2's one state says.
+
+The state is a store on the bus, `hrafn-state/<project id>` (`docs/develop/bus.md`). Its truth is the hub's memory and
+the user's bit in the store's `index_state` meta, so its owner is a `straumr::Volatile`, not the store's file: its
+version counts the changes since the hub started. `Inner::announce` is the one place that publishes: `restate` calls it
+after each input of the state is written (the user's bit, the sources, tier 2's pass), and it publishes one change, with
+the delta kind `state` naming the root, only when the root's state differs from the one last published. A subscriber
+reads `search/status` for the rest.
+
 ## The index
 
 A sparse n-gram index over blobs: each blob (a git blob id) is indexed once, whatever paths hold it. Three tables, all

@@ -249,12 +249,9 @@ pub struct StatusAnswer {
     /// Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,
     /// `disk-floor`, `no-source` or `failed` (tried again when due).
     pub tier2: String,
-    /// The root's state as the user sees it: `idle`, `running`, `paused` or `stopped` (Hrafn redesign §11A).
-    pub state: String,
-    /// Why it waits, while `paused`: `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` or `failed`, and
-    /// its words.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub why: Option<PauseReason>,
+    /// The root's state as the user sees it (Hrafn redesign §11A): idle, running, paused with its typed reason, or
+    /// stopped.
+    pub state: IndexState,
     /// Vectors tier 2 wrote since the hub opened the project.
     pub embedded: u64,
     /// The project's worktree overlays.
@@ -330,14 +327,58 @@ pub struct ModelCount {
     pub vectors: u64,
 }
 
+/// A root's index as the user sees it (Hrafn redesign §11A): one typed state, never a word to match.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum IndexState {
+    /// Nothing to do.
+    Idle,
+    /// Filling vectors.
+    Running,
+    /// Waiting, and why. `text` is the words for a person; no client reads meaning from it.
+    Paused { why: PauseWhy, text: String },
+    /// Stopped by the user: the next change or `search/index` continues.
+    Stopped,
+}
+
+impl IndexState {
+    /// The state's name as the command line and the status line print it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            IndexState::Idle => "idle",
+            IndexState::Running => "running",
+            IndexState::Paused { .. } => "paused",
+            IndexState::Stopped => "stopped",
+        }
+    }
+
+    /// The words that say why it waits, when it does.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            IndexState::Paused { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+}
+
 /// Why a root's index waits.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PauseReason {
-    /// `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` (the local engine's own wait) or `failed` (the
-    /// last pass's failure, tried again when due).
-    pub name: String,
-    pub text: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PauseWhy {
+    /// `search/pause`.
+    User,
+    /// On battery, with only local sources to fill.
+    Battery,
+    /// The machine is busy.
+    Load,
+    /// The disk is near its floor.
+    DiskFloor,
+    /// No source answers.
+    NoEmbedder,
+    /// The local engine's own wait.
+    Engine,
+    /// The last pass failed; tried again when due.
+    Failed,
 }
 
 /// One root the hub keeps an index of.
@@ -348,10 +389,7 @@ pub struct RootInfo {
     pub root: String,
     /// The store's id.
     pub id: String,
-    /// `idle`, `running`, `paused` or `stopped`.
-    pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub why: Option<PauseReason>,
+    pub state: IndexState,
     /// Whether this hub has it open (a closed root's state is what the user set).
     pub open: bool,
     pub files: u64,
@@ -2234,6 +2272,54 @@ mod tests {
         assert_eq!(wire["token"], "tok-0123456789");
         let back: ServeToken = serde_json::from_value(wire).unwrap();
         assert_eq!(back.token.expose(), "tok-0123456789");
+    }
+
+    /// The kinds of the state in a schema of `search/status`'s or `search/list`'s answer: the values of the `kind`
+    /// property of the `IndexState` alternatives (a typed state lists each; a free string would list none).
+    fn state_kinds(method: &str) -> Vec<String> {
+        let m = crate::registry::find(method).unwrap();
+        let schema = serde_json::to_value((m.result)()).unwrap();
+        let alternatives = schema["$defs"]["IndexState"]["oneOf"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{method}: the state has no alternatives: {schema}"));
+        alternatives
+            .iter()
+            .map(|a| {
+                let kind = &a["properties"]["kind"];
+                kind["const"]
+                    .as_str()
+                    .or_else(|| kind["enum"][0].as_str())
+                    .unwrap_or_else(|| panic!("{method}: an alternative has no kind: {a}"))
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_status_state_is_an_enum_in_the_schema() {
+        for method in ["search/status", "search/list"] {
+            assert_eq!(
+                state_kinds(method),
+                ["idle", "running", "paused", "stopped"],
+                "{method}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_state_the_enum_does_not_name_is_a_typed_error() {
+        let bad = serde_json::json!({"kind": "napping"});
+        assert!(serde_json::from_value::<IndexState>(bad).is_err());
+        let no_reason = serde_json::json!({"kind": "paused", "text": "x"});
+        assert!(serde_json::from_value::<IndexState>(no_reason).is_err());
+        let ok = serde_json::json!({"kind": "paused", "why": "disk-floor", "text": "x"});
+        assert_eq!(
+            serde_json::from_value::<IndexState>(ok).unwrap(),
+            IndexState::Paused {
+                why: PauseWhy::DiskFloor,
+                text: "x".into()
+            }
+        );
     }
 
     /// `search/export` as the wire sends it: the history goes into a pack only when the call says `history: true`.
