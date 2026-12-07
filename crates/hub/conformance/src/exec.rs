@@ -2055,7 +2055,8 @@ impl Runner<'_> {
     /// `journal`: the user types into `path` of the project `root` as the editor does. The step asks the hub (`streams/journal`
     /// on `conn`, request id `id`) for the user's writer, the document of the file and its text events now, then appends
     /// to the editor's journal the events of the change: `at` (a char position), `deleted` (the text removed there, default
-    /// none) and `inserted` (default none). A file the hub has no document of starts with a create. The hub takes the
+    /// none) and `inserted` (default none). A file the hub has no document of starts with a create and the file's text,
+    /// `base` (the text on disk the editor opened; default none). The hub takes the
     /// journal by itself; a later row polls for what it made of it.
     fn journal(&mut self, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
@@ -2067,6 +2068,7 @@ impl Runner<'_> {
             .and_then(Value::as_i64)
             .ok_or("journal needs a numeric \"id\"")?;
         let at = step.obj.get("at").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let base = str_of(&step.obj, "base").unwrap_or_default().to_string();
         let deleted = str_of(&step.obj, "deleted").unwrap_or_default().to_string();
         let inserted = str_of(&step.obj, "inserted")
             .unwrap_or_default()
@@ -2170,7 +2172,20 @@ impl Runner<'_> {
                         bytes: false,
                     },
                 )?;
-                Vec::new()
+                // opening a file that is on disk: its text is the document's first insert
+                if base.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![push(
+                        &mut self.editor,
+                        Vec::new(),
+                        skra::Op::Insert {
+                            doc,
+                            pos: 0,
+                            text: base,
+                        },
+                    )?]
+                }
             }
         };
         if !deleted.is_empty() {

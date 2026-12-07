@@ -5,6 +5,7 @@
 //! A record of the port is a place in a stream's list: the number of events the list has after a take. `newest_caused`
 //! gives the place after the newest take of a session; `boundary` the length of the branch's trunk now.
 
+use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,6 +16,10 @@ use spor::{Cause, TakeFrom};
 use super::Service;
 use super::edit::{Agent, agent_writer, whole_text_events};
 use crate::git_actions::run::{As, LOCAL, git};
+
+/// The outside writer of the text the disk held before a session's first write to a file: the base, which blame leaves out
+/// (no record wrote it).
+pub(super) const DISK_BASE: &str = "disk";
 
 /// Whether session `sid` has ended (its `Life` is `Ended`): read from the session's row, never written here.
 pub type Ended = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -247,8 +252,23 @@ impl TreeHistory for InTree {
             sid: sid.to_owned(),
         };
         let task = task_of(&cause);
+        let root = self.root.clone();
         let done = self.svc.call_sync(move |st| -> villa::Result<()> {
             let s = st.stream_for(task, &branch)?;
+            // a file the stream does not have yet but the disk has: its text is the base the agent's write changes, so
+            // the unchanged lines are no one's and the change is a change
+            if !st.paths(s)?.contains_key(&rel) {
+                let base = std::fs::File::open(&root).ok().and_then(|dir| {
+                    eitri::read_regular(dir.as_fd(), &rel, 64 << 20)
+                        .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
+                });
+                if let Some(base) = base.filter(|b| !b.is_empty() && *b != text) {
+                    let disk = bru::outside_writer(st, DISK_BASE)?;
+                    let evs = whole_text_events(st, s, disk, None, &rel, Some(&base))?;
+                    st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                }
+            }
             let w = agent_writer(st, &who)?;
             let evs = whole_text_events(st, s, w, task, &rel, Some(&text))?;
             if !evs.is_empty() {

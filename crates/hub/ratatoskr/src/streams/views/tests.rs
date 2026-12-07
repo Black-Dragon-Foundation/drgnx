@@ -124,7 +124,16 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
         // the disk does not hold what the history holds: stale, nothing written
         eitri::fs::write(root.join("b.txt"), "other\n").unwrap();
         let stale = on(&f.svc, move |st| {
-            revert_in(st, &r2, "main", op, Path::new("b.txt"), index).map(|_| ())
+            revert_in(
+                st,
+                &r2,
+                &r2.join("journals"),
+                "main",
+                op,
+                Path::new("b.txt"),
+                index,
+            )
+            .map(|_| ())
         })
         .await;
         assert!(
@@ -134,7 +143,15 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
         eitri::fs::write(root.join("b.txt"), "one\ntwo\n").unwrap();
         let r3 = root.clone();
         let done = on(&f.svc, move |st| {
-            revert_in(st, &r3, "main", op, Path::new("b.txt"), index)
+            revert_in(
+                st,
+                &r3,
+                &r3.join("journals"),
+                "main",
+                op,
+                Path::new("b.txt"),
+                index,
+            )
         })
         .await
         .unwrap();
@@ -145,10 +162,63 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
         );
         let r4 = root.clone();
         let again = on(&f.svc, move |st| {
-            revert_in(st, &r4, "main", op, Path::new("b.txt"), index)
+            revert_in(
+                st,
+                &r4,
+                &r4.join("journals"),
+                "main",
+                op,
+                Path::new("b.txt"),
+                index,
+            )
         })
         .await
         .unwrap();
         assert!(matches!(again, Outcome::Undone(_)), "undone already");
+    })
+}
+
+/// A file an editor holds with unsaved text (the disk is not the stream's text, and the document has a journal): the undo
+/// is made in the stream, the disk is left as it is and the answer says in-buffer.
+#[test]
+fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
+    run(async {
+        let f = fx().await;
+        let hunks = on(&f.svc, |st| hunks_of(st, "main", None, Some("a1")))
+            .await
+            .unwrap();
+        let (op, index) = (
+            usize::try_from(hunks[1].op).unwrap(),
+            usize::try_from(hunks[1].index).unwrap(),
+        );
+        let journals = f.root.join("journals");
+        let doc = on(&f.svc, |st| {
+            let s = st.trunk("main")?;
+            Ok(st.paths(s)?.get(Path::new("b.txt")).copied())
+        })
+        .await
+        .unwrap()
+        .expect("the document of b.txt");
+        std::fs::create_dir_all(journals.join(format!("{:016x}", doc.0))).unwrap();
+        eitri::fs::write(f.root.join("b.txt"), "other\n").unwrap();
+        let (r, j) = (f.root.clone(), journals.clone());
+        let out = on(&f.svc, move |st| {
+            revert_in(st, &r, &j, "main", op, Path::new("b.txt"), index)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(out, Outcome::InBuffer(_)), "in the stream only");
+        assert_eq!(
+            eitri::fs::read_to_string(f.root.join("b.txt")).unwrap(),
+            "other\n",
+            "the disk is the editor's to save"
+        );
+        let text = on(&f.svc, |st| {
+            let s = st.trunk("main")?;
+            Ok(st.text(s, Path::new("b.txt"))?.unwrap_or_default())
+        })
+        .await
+        .unwrap();
+        assert_eq!(text, b"one\n", "the stream has the old text back");
     })
 }

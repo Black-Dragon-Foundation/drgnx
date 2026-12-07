@@ -154,6 +154,12 @@ fn spans_of(
     let mut ids: Vec<EventId> = authors[a..b].iter().flatten().copied().collect();
     ids.sort();
     ids.dedup();
+    // the text the disk held before a session's first write is no record's: it has no span
+    ids.retain(|id| {
+        st.writer_of(id.writer).is_none_or(|spec| {
+            !(matches!(spec.kind, WriterKind::Outside) && spec.name == super::sessions::DISK_BASE)
+        })
+    });
     let found = st.takes_of(s, &ids)?;
     let take_of: HashMap<EventId, usize> = ids
         .iter()
@@ -545,6 +551,8 @@ pub async fn provenance(
 enum Outcome {
     /// Applied by the hub, the file written: the `revert` record (a take of the stream).
     Applied(i64),
+    /// Applied in the stream; an editor holds the file with unsaved text, shows the change and saves it: no file written.
+    InBuffer(i64),
     Conflict(w::HunkConflict),
     /// Undone already, by these records.
     Undone(Vec<w::UndoneBy>),
@@ -554,6 +562,7 @@ enum Outcome {
 fn revert_in(
     st: &mut Store,
     root: &Path,
+    journals: &Path,
     branch: &str,
     op: usize,
     rel: &Path,
@@ -593,14 +602,27 @@ fn revert_in(
     let dir = std::fs::File::open(root)?;
     let now = st.text(s, rel)?.unwrap_or_default();
     let disk = eitri::read_regular(dir.as_fd(), rel, 64 << 20).ok();
-    if disk.as_deref() != Some(now.as_slice()) {
-        return Err(villa::Error::refused(format!(
-            "stale: {} on disk differs from its history: save it, then try again",
-            rel.display()
-        )));
+    // the disk is not the stream's text: an editor that has the file open holds unsaved text (it has a journal of the
+    // document), which the undo changes in the stream and the editor shows; any other difference is a change the stream
+    // has not taken yet
+    let in_buffer = disk.as_deref() != Some(now.as_slice());
+    if in_buffer {
+        let open = st
+            .paths(s)?
+            .get(rel)
+            .is_some_and(|doc| journals.join(format!("{:016x}", doc.0)).is_dir());
+        if !open {
+            return Err(villa::Error::refused(format!(
+                "stale: {} on disk differs from its history: save it, then try again",
+                rel.display()
+            )));
+        }
     }
     let at = st.list_len(s)?;
     st.undo_group(s, user, &h.events, &Cause::default())?;
+    if in_buffer {
+        return Ok(Outcome::InBuffer(n(at)));
+    }
     let after = st.text(s, rel)?.unwrap_or_default();
     let mode = eitri::open_beneath(dir.as_fd(), rel, eitri::Kind::File)
         .ok()
@@ -638,8 +660,11 @@ pub async fn revert_hunk(
             "a revert, a redo or a take of this tree runs",
         ));
     };
-    let (r2, rel) = (root.clone(), PathBuf::from(&p.path));
-    let out = on(&svc, move |st| revert_in(st, &r2, &branch, op, &rel, index)).await?;
+    let (r2, rel, journals) = (root.clone(), PathBuf::from(&p.path), svc.journal_dir(&root));
+    let out = on(&svc, move |st| {
+        revert_in(st, &r2, &journals, &branch, op, &rel, index)
+    })
+    .await?;
     let mut r = w::HunkReverted {
         state: w::HunkRevertState::Applied,
         op: None,
@@ -656,6 +681,10 @@ pub async fn revert_hunk(
                 "history/applied",
                 json!({"op": rev, "paths": [p.path], "worktree": root}),
             );
+        }
+        Outcome::InBuffer(rev) => {
+            r.state = w::HunkRevertState::InBuffer;
+            r.op = Some(rev);
         }
         Outcome::Conflict(conflict) => {
             r.state = w::HunkRevertState::Conflict;

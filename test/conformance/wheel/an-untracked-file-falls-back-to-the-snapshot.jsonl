@@ -10,13 +10,15 @@
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
-{"do": "send", "conn": "e", "json": {"id": 2, "method": "history/register", "params": {"path": "a.txt", "worktree_root": "$ROOT/work", "buffer_id": "b1"}}}
-{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"tracked": true}}, "within_ms": 30000}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "streams/open", "params": {"root": "$ROOT/work", "branch": "main"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"trunk": "$capture:trunk"}}, "within_ms": 30000}
+{"do": "journal", "conn": "e", "id": 20, "root": "$ROOT/work", "path": "a.txt", "base": "one\n"}
+{"do": "poll", "conn": "c", "json": {"id": 21, "method": "streams/text", "params": {"stream": "$trunk", "path": "a.txt"}}, "expect": {"id": 21, "result": {"text": "one\n"}}, "within_ms": 30000, "every_ms": 200}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/wheel/take", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-wheel", "data": {"id": "$sid", "state": "held"}}, "within_ms": 10000}
-{"do": "send", "conn": "e", "json": {"id": 4, "method": "history/batch", "params": {"buffer_id": "b1", "changes": [{"start": 4, "old_len": 0, "inserted": "USER-LINE\n"}], "region_hash": "a81a2468d3f9687b11c3933ea758f42dff91e8c751314fa4941022413e91f9a9", "version": 1}}}
-{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"ok": true}}, "within_ms": 30000}
+{"do": "journal", "conn": "e", "id": 4, "root": "$ROOT/work", "path": "a.txt", "at": 4, "inserted": "USER-LINE\n"}
+{"do": "poll", "conn": "c", "json": {"id": 22, "method": "streams/text", "params": {"stream": "$trunk", "path": "a.txt"}}, "expect": {"id": 22, "result": {"text": "one\nUSER-LINE\n"}}, "within_ms": 30000, "every_ms": 200}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo by-shell > $ROOT/work/b.txt"], "expect_code": 0}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/wheel/give", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "e", "json": {"event": "wheel-save", "data": {"req": "$capture:req", "id": "$sid"}}, "within_ms": 10000}
