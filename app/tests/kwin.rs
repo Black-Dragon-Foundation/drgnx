@@ -47,7 +47,7 @@ fn the_real_window_opens_on_kwin_and_idles() {
         ("WAYLAND_DISPLAY", OsStr::new(socket)),
         (stig::HOME_VAR, home.path().as_os_str()),
     ];
-    let args: Vec<&OsStr> = [
+    let words = [
         "--",
         "kwin_wayland",
         "--virtual",
@@ -61,10 +61,8 @@ fn the_real_window_opens_on_kwin_and_idles() {
         "800",
         "--scale",
         "1",
-    ]
-    .iter()
-    .map(OsStr::new)
-    .collect();
+    ];
+    let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
     let _kwin = TestChild::start(Path::new("dbus-run-session"), &args, &env).expect("start KWin");
     wait_for("KWin's socket", || run.path().join(socket).exists());
 
