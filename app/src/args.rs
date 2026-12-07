@@ -1,5 +1,6 @@
-//! The command line: `drgnx [PATH] [--profile NAME]`.
+//! The command line: `drgnx [PATH] [--profile NAME]`, and `drgnx scene NAME --out DIR`.
 
+use crate::scene::SceneArgs;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -10,13 +11,19 @@ pub struct Args {
     pub path: Option<PathBuf>,
     /// The profile (`dev`, `test`): its folders instead of the installed editor's (`stig`).
     pub profile: Option<String>,
+    /// `drgnx scene NAME --out DIR`: draw a look scene and end, with no window.
+    pub scene: Option<SceneArgs>,
 }
 
 impl Args {
     /// The arguments after the program's name.
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Args> {
         let mut out = Args::default();
-        let mut it = args.into_iter();
+        let mut it = args.into_iter().peekable();
+        if it.next_if(|a| a == "scene").is_some() {
+            out.scene = Some(SceneArgs::parse(it)?);
+            return Ok(out);
+        }
         while let Some(a) = it.next() {
             if a == "--profile" {
                 let name = it

@@ -46,6 +46,42 @@ stays the fallback where the compositor cannot move a layer itself.
 The UI thread's step and commit stay under 2 ms at p99 with a raster that never finishes
 (`the_ui_thread_never_waits_on_the_raster`).
 
+## Displays, scale and zoom
+
+`displays::Displays` is what `App` asks for every window's scale. It feeds the shell's output, enter, leave and scale
+records into `kvardi::Screens` (the one store of the displays and the zoom memory) and writes the result into one
+durable `tafl` cell per window, `State<kvardi::Scale>`. It is that cell's only writer; the documents read it. A window's
+display is the output it entered whose scale is the compositor's preferred scale for it (Wayland gives no position);
+with none preferred, the lowest id. A `ScaleChange { window, gen, scale }` comes out only when the cell's value changed,
+so a crossing is one layout, and `App::commit` stamps each frame with the window's `gen`: the raster drops a frame laid
+out at an older one.
+
+Zoom commands (`zoom.pane-in|out|reset`, the same for `window` and `app`; `app/src/zoom.rs`) return their action and
+`App::command` applies it. The app level is the setting `ui.zoom` (1.0 to 2.0): the command writes an override of it and
+`App::poll_settings` applies the change from `Settings::watch`, one layout for the change. The hub's writer replaces the
+override later (the settings route).
+
+`skel::wheel::Wheel` turns scroll records into whole notches (120 to a notch, the fraction carried, reset on a new window,
+source or direction) or pixel deltas.
+
+## Window frames
+
+`glitnir::frames` draws the base layer: the panes' cards on the gap. A card has the `r-card` radius (10 lp), sits 6 lp from
+the next and from the window's edge (`tile_row` lays a row out so), has a hairline edge (`border-subtle`, the focused card's
+is the `focus` colour) and a soft shadow. Every length goes through `Lp::to_px`, every colour is a `mot` token. The primitive
+ids are stable (`card << 8 | part`). `app::frames` holds the look's window (explorer 248 lp, editor, agent panel 392 lp).
+
+`skel::csd::Csd` is the decoration's geometry: an 8 lp shadow margin, a resize band of that margin and 4 lp inside the
+content's edge, corners 16 lp long, and the cursor each grab shows (`cursor`). It draws nothing; the window's buttons are
+commands of the title-row document.
+
+## Scenes
+
+`drgnx scene NAME --out DIR [--scale 1|2] [--theme dark|light|hc]` draws a scene off screen at 1440 by 900 lp and writes
+`NAME.png` and `NAME-facts.json` (the scene's size, the gap and the radius in pixels, and each card's rectangle). The scenes
+are `window-dark`, `window-light` and `window-hc`: the frames only. The title row, the status bar and their scenes come with
+the documents that draw them.
+
 ## Trace points
 
 `trace::trace` logs `process-start`, `first-commit`, `first-presented` and `idle` (target `drgnx::trace`, field
@@ -60,4 +96,6 @@ The UI thread's step and commit stay under 2 ms at p99 with a raster that never 
 
 `app/tests/frame.rs`: the `App` rows drive it with records; the `window::` rows run the binary against `ritari`
 (`nh-recorder`) with a temporary HOME and read the compositor's commit log. `app/tests/raster.rs`: the raster thread
-with a gated compose. The backing's rows are in `crates/ui/glitnir/src/backing.rs`.
+with a gated compose. The backing's rows are in `crates/ui/glitnir/src/backing.rs`. `app/tests/displays.rs`: the scale and
+zoom rows, driven with records on two outputs at 1.0 and 1.5. `app/tests/scene.rs`: every scene at scale 1 and 2.
+`crates/ui/glitnir/tests/frames.rs` and `crates/ui/skel/tests/csd.rs`: the cards' pixels and the resize bands.

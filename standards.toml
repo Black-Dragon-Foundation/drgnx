@@ -746,6 +746,12 @@ may_not_depend = ["huginn", "glitnir"]
 crate = "skel"
 may_not_depend = ["huginn"]
 
+# The text stack takes its fonts as a plain value (`FontSettings`); the editor maps its settings in (`app/src/fonts.rs`).
+# It knows no settings store, no hub wire and no view crate.
+[[layer]]
+crate = "stafr"
+may_not_depend = ["skipan", "runstav", "smidja", "huginn"]
+
 [[layer]]
 crate = "ritari"
 may_not_depend = ["huginn"]
@@ -778,6 +784,10 @@ may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vi
 
 [[layer]]
 crate = "tafl"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "stafr"
 may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
