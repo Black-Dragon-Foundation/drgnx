@@ -20,23 +20,99 @@ pub struct LogBytes {
 }
 
 /// The first byte of the log at PATH that the hub still holds.
-pub fn first_of(_path: &Path) -> u64 {
-    0
+pub fn first_of(path: &Path) -> u64 {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".first");
+    eitri::fs::read_to_string(path.with_file_name(name))
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The notes of the log at PATH, `(to, at_ms)` each, oldest first: the chunk that ended at `to` was read at `at_ms`.
+fn notes_of(path: &Path) -> Vec<(u64, u64)> {
+    let bytes = eitri::fs::read(crate::runners::link::times_file(path)).unwrap_or_default();
+    let (records, _) = bytes.as_chunks::<16>();
+    records
+        .iter()
+        .map(|c| {
+            let word = |b: &[u8]| b.try_into().map_or(0, u64::from_le_bytes);
+            (word(&c[..8]), word(&c[8..]))
+        })
+        .collect()
+}
+
+/// When the chunk holding byte OFFSET was read, by the NOTES of its log: the first note that ends after it; 0 when none.
+fn time_in(notes: &[(u64, u64)], offset: u64) -> u64 {
+    notes
+        .iter()
+        .find(|(to, _)| *to > offset)
+        .map_or(0, |(_, at_ms)| *at_ms)
 }
 
 /// The time of the chunk that held byte OFFSET of the log at PATH (the runner's clock; the hub's for a job that ran
 /// here); 0 when none is noted.
-pub fn time_of(_path: &Path, _offset: u64) -> u64 {
-    0
+pub fn time_of(path: &Path, offset: u64) -> u64 {
+    time_in(&notes_of(path), offset)
+}
+
+/// The bytes from FROM to TO of the file at PATH (fewer when it is shorter; none when it cannot be read).
+pub fn read_range(path: &Path, from: u64, to: u64) -> Vec<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return vec![];
+    };
+    let mut buf = Vec::new();
+    if f.seek(SeekFrom::Start(from)).is_ok()
+        && let Err(e) = f.take(to.saturating_sub(from)).read_to_end(&mut buf)
+    {
+        tracing::warn!("log: {}: {e}", path.display());
+    }
+    buf
 }
 
 /// At most MAX bytes of the log at PATH from byte AT, cut before a character that would be split; a read below the
 /// first byte starts there.
-pub fn read(_path: &Path, at: u64, _max: u64) -> LogBytes {
+pub fn read(path: &Path, at: u64, max: u64) -> LogBytes {
+    let first = first_of(path);
+    let len = std::fs::metadata(path).map_or(0, |m| m.len());
+    let at = at.max(first).min(len);
+    let bytes = read_range(path, at, at.saturating_add(max).min(len));
+    // a cut that ends inside a character leaves it for the next read (unless nothing else is there)
+    let keep = match std::str::from_utf8(&bytes) {
+        Err(e) if e.error_len().is_none() && e.valid_up_to() > 0 => e.valid_up_to(),
+        _ => bytes.len(),
+    };
+    let text = String::from_utf8_lossy(&bytes[..keep]).into_owned();
+    let notes = notes_of(path);
+    let mut times = Vec::new();
+    if !notes.is_empty() {
+        let at_line_start = at == 0 || read_range(path, at - 1, at).first() == Some(&b'\n');
+        let starts = at_line_start
+            .then_some(0)
+            .into_iter()
+            .chain(
+                bytes[..keep]
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, b)| **b == b'\n' && i + 1 < keep)
+                    .map(|(i, _)| i + 1),
+            )
+            .filter(|_| keep > 0);
+        for i in starts {
+            let offset = at + i as u64;
+            times.push(LineTime {
+                offset,
+                at_ms: time_in(&notes, offset),
+            });
+        }
+    }
     LogBytes {
         at,
-        next_at: at,
-        ..LogBytes::default()
+        next_at: at + keep as u64,
+        first,
+        text,
+        times,
     }
 }
 

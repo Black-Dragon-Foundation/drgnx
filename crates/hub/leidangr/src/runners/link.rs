@@ -41,11 +41,14 @@ pub trait Route: Send + Sync {
     }
 }
 
-/// What an append gave the hub's copy of a log: its new bytes are FROM to TO of the copy (equal: nothing new).
+/// What an append gave the hub's copy of a log: its new bytes are FROM to TO of the copy (equal: nothing new), and the
+/// copy now holds the runner's log up to byte UPTO of the runner's offsets (a keyed job's copy is redacted, so its
+/// length may differ from the runner's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Appended {
     pub from: u64,
     pub to: u64,
+    pub upto: u64,
 }
 
 /// What a session tells the hub.
@@ -165,7 +168,7 @@ impl Session {
 }
 
 /// The hub's time of day in milliseconds since the epoch.
-fn wall_ms() -> u64 {
+pub(crate) fn wall_ms() -> u64 {
     crate::clock::wall()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -279,7 +282,7 @@ async fn read_loop(
                         r.attempt,
                         r.nonce
                     ),
-                    Some(Ok(Appended { to: upto, .. })) => {
+                    Some(Ok(Appended { upto, .. })) => {
                         annall::done(
                             events.send(LinkEvent::Logged {
                                 runner: runner.clone(),
@@ -367,7 +370,7 @@ pub(crate) async fn read_frame(rx: &mut BufReader<Reader>) -> std::io::Result<Op
 pub fn append_timed(
     path: &Path,
     offset: u64,
-    _at_ms: u64,
+    at_ms: u64,
     bytes: &[u8],
 ) -> std::io::Result<Appended> {
     use std::io::Write;
@@ -380,24 +383,34 @@ pub fn append_timed(
         ));
     }
     let skip = (len - offset) as usize;
+    let to = len.max(offset + bytes.len() as u64);
     if skip < bytes.len() {
         f.write_all(&bytes[skip..])?;
+        note_time(path, to, at_ms)?;
     }
     Ok(Appended {
         from: len,
-        to: len.max(offset + bytes.len() as u64),
+        to,
+        upto: to,
     })
 }
 
-/// The file that holds the time of each chunk of the log at PATH: `log.at` beside `log`.
+/// The file that holds the time of each chunk of the log at PATH: `log.at` beside `log` (`log.3.at` beside `log.3`).
 pub fn times_file(path: &Path) -> PathBuf {
-    path.with_extension("at")
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".at");
+    path.with_file_name(name)
 }
 
 /// Notes that the copy of the log at PATH grew to TO at AT_MS: one 16-byte record, `(to, at_ms)` little endian, in
-/// `log.at` ([`times_file`]). AT_MS 0 stands for the hub's clock now.
-pub fn note_time(_path: &Path, _to: u64, _at_ms: u64) -> std::io::Result<()> {
-    Ok(())
+/// `log.at` ([`times_file`]). AT_MS 0 stands for the hub's clock now. This is the one writer of that file.
+pub fn note_time(path: &Path, to: u64, at_ms: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    let at_ms = if at_ms == 0 { wall_ms() } else { at_ms };
+    let mut record = [0u8; 16];
+    record[..8].copy_from_slice(&to.to_le_bytes());
+    record[8..].copy_from_slice(&at_ms.to_le_bytes());
+    eitri::fs::append(times_file(path), true)?.write_all(&record)
 }
 
 #[cfg(test)]
@@ -628,15 +641,27 @@ pub(super) mod tests {
         let before = wall_ms();
         assert_eq!(
             append_timed(&log, 0, 1_000, b"one\n").unwrap(),
-            Appended { from: 0, to: 4 }
+            Appended {
+                from: 0,
+                to: 4,
+                upto: 4
+            }
         );
         assert_eq!(
             append_timed(&log, 4, 2_000, b"two\n").unwrap(),
-            Appended { from: 4, to: 8 }
+            Appended {
+                from: 4,
+                to: 8,
+                upto: 8
+            }
         );
         assert_eq!(
             append_timed(&log, 4, 2_500, b"two\n").unwrap(),
-            Appended { from: 8, to: 8 }
+            Appended {
+                from: 8,
+                to: 8,
+                upto: 8
+            }
         );
         append_timed(&log, 8, 0, b"three\n").unwrap();
         let t = times_of(&log);
