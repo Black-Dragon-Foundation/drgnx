@@ -1,21 +1,37 @@
 //! The stream records (editing model §5; docs/develop/streams.md): `stream:<id>`, one entity for each stream of the hub's
 //! stream store, whose data names the store's id, the branch of a trunk and the task of a fork, and a `stream_of` link from
-//! the stream to its task. Only the system class writes them (the guard's rule is by class, as `always` and `huddle`), and
-//! the hub is the only code that calls [`put`] as that class; an agent, a user or an outside connection never does. The entity is a pointer into the stream store, never a second copy of the stream's state.
+//! the stream to its task. Only the streams' own methods write them (`streams/open` and `streams/fork`, as the hub in the
+//! system class: the guard's rule checks the tx's tool, so the scan and the hub's housekeeping are refused too); an agent,
+//! a user or an outside connection never does. The entity is a pointer into the stream store, never a second copy of the stream's state.
 
 use crate::store::{CoordError, WTx};
 use serde_json::{Value, json};
 use urdr::graph::entity::{self, EntityNew, Origin};
-use urdr::graph::guard::{self, Guard};
+use urdr::graph::guard::{self, Guard, Target};
 use urdr::graph::link;
-use urdr::graph::tx::Class;
+use urdr::graph::{Class, TxMeta, WriteError};
 
 /// The refusal text for a write of a stream record by anyone else.
 pub const HUB_ONLY: &str = "stream records are the hub's";
 
-/// Put the class rule of `stream` into GUARD: only a system-class author writes it.
+/// The tools that write a `stream:` record: the hub's own `streams/*` methods (`tx_meta` names a front method's tool
+/// `proto:<method>`). The streams' service is the one writer of these records; no other system-class writer (the scan, the
+/// hooks, the housekeeping) passes.
+const WRITER_TOOLS: [&str; 2] = ["proto:streams/open", "proto:streams/fork"];
+
+/// The guard's rule for kind `stream`: written through the streams' own methods only.
+fn rule(_: &urdr::Connection, meta: &TxMeta, _: f64, _: Target<'_>) -> Result<(), WriteError> {
+    if WRITER_TOOLS.contains(&meta.tool.as_str()) {
+        Ok(())
+    } else {
+        Err(WriteError::Refused(HUB_ONLY.into()))
+    }
+}
+
+/// Put the rules of `stream` into GUARD: the system class, and then only the streams' own methods.
 pub fn register(guard: &mut Guard) {
     guard::register(guard, "stream", Class::System, HUB_ONLY);
+    guard::register_rule(guard, "stream", rule);
 }
 
 /// Make the record `stream:ID` (the stream store's id), with the BRANCH of a trunk and the TASK entity (`n`) of a fork, and
@@ -85,10 +101,20 @@ pub fn get(tx: &mut WTx<'_>, id: u64) -> Result<Option<Value>, CoordError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::{db7, tx_of};
+    use crate::store::tests::db7;
     use serde_json::json;
     use urdr::graph::entity::{self, EntityNew, Origin};
-    use urdr::graph::tx::TxMeta;
+
+    /// A transaction as the streams' own method `tool` writes it (the hub, system class).
+    fn tx_for<'a>(c: &'a mut urdr::Connection, tool: &str) -> WTx<'a> {
+        let mut g = Guard::default();
+        crate::grants::register(&mut g);
+        WTx::for_test(
+            c,
+            TxMeta::new("hub", Class::System, tool),
+            std::sync::Arc::new(g),
+        )
+    }
 
     fn task(tx: &mut WTx<'_>) -> i64 {
         entity::create(
@@ -114,7 +140,7 @@ mod tests {
     #[test]
     fn a_fork_writes_the_stream_entity_and_its_link_once() {
         let mut c = db7();
-        let mut tx = tx_of(&mut c);
+        let mut tx = tx_for(&mut c, "proto:streams/fork");
         let t = task(&mut tx);
         let id = put(&mut tx, 5, None, Some(t)).unwrap();
         assert_eq!(id, "stream:5");
@@ -148,26 +174,36 @@ mod tests {
         assert!(e.data.get("task").is_none());
     }
 
+    /// The streams' service is the one writer of `stream:` records: no class but the system's, and in it no writer but the
+    /// streams' own methods (the scan and the hub's housekeeping are system class too).
     #[test]
-    fn an_agent_never_writes_a_stream_record() {
+    fn only_the_streams_own_methods_write_a_stream_record() {
         let mut c = db7();
-        for (class, actor) in [
-            (Class::Agent, "agent:s1"),
-            (Class::User, "user"),
-            (Class::Ext, "ext:s2"),
+        for (class, actor, tool) in [
+            (Class::Agent, "agent:s1", "proto:streams/fork"),
+            (Class::User, "user", "proto:streams/fork"),
+            (Class::Ext, "ext:s2", "proto:streams/fork"),
+            (Class::System, "scan:/w", "scan"),
+            (Class::System, "hub", "proto:coord/anything"),
+            (Class::System, "hub", "test"),
         ] {
             let mut g = Guard::default();
             crate::grants::register(&mut g);
             let mut tx = WTx::for_test(
                 &mut c,
-                TxMeta::new(actor, class, "test"),
+                TxMeta::new(actor, class, tool),
                 std::sync::Arc::new(g),
             );
             assert_eq!(
                 put(&mut tx, 9, Some("main"), None),
                 Err(CoordError::Refused(HUB_ONLY.into())),
-                "{actor}"
+                "{actor} through {tool}"
             );
         }
+        let mut tx = tx_for(&mut c, "proto:streams/open");
+        assert_eq!(
+            put(&mut tx, 9, Some("main"), None),
+            Ok("stream:9".to_owned())
+        );
     }
 }
