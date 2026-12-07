@@ -32,6 +32,7 @@ tafl = { path = "../crates/ui/tafl", version = "0.1.0" }
 mot = { path = "../crates/std/mot", version = "0.1.0" }
 glitnir = { path = "../crates/ui/glitnir", version = "0.1.0" }
 skel = { path = "../crates/ui/skel", version = "0.1.0" }
+stafr = { path = "../crates/ui/stafr", version = "0.1.0" }
 
 [dev-dependencies]
 raun.workspace = true

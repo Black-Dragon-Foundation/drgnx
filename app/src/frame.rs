@@ -3,6 +3,7 @@
 //! (`run.rs`) feeds the events and presents the frames.
 
 use crate::displays::{Displays, ScaleChange};
+use crate::fonts;
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
 use glitnir::geom::Rect;
@@ -71,12 +72,16 @@ pub struct App {
     changes: Receiver<skipan::Changed>,
     /// The commands the app runs for a key or the palette.
     registry: bod::Registry,
+    /// The fonts of the `font.*` settings: a change of one is a new generation.
+    fonts: stafr::Fonts,
 }
 
 impl App {
     pub fn new() -> villa::Result<App> {
         let settings = Settings::new();
         zoom::define(&settings)?;
+        fonts::define(&settings)?;
+        let fonts = stafr::Fonts::open(&fonts::read(&settings)?)?;
         let changes = settings.watch();
         Ok(App {
             windows: BTreeMap::new(),
@@ -86,7 +91,13 @@ impl App {
             settings,
             changes,
             registry: bod::Registry::linked()?,
+            fonts,
         })
+    }
+
+    /// The fonts (read only: `poll_settings` is their one writer).
+    pub fn fonts(&self) -> &stafr::Fonts {
+        &self.fonts
     }
 
     /// The displays and the windows' scales (read only: the app's `step` is their one writer).
@@ -134,16 +145,28 @@ impl App {
 
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
     pub fn poll_settings(&mut self) -> villa::Result<Changed> {
-        let mut changed = false;
+        let (mut zoomed, mut font_changed) = (false, false);
         for c in self.changes.try_iter() {
-            changed |= c.key == SETTING;
+            zoomed |= c.key == SETTING;
+            font_changed |= c.key.starts_with(fonts::PREFIX);
         }
-        if !changed {
-            return Ok(Changed::Nothing);
+        let mut out = Changed::Nothing;
+        if zoomed {
+            let z: f64 = self.settings.get(SETTING)?;
+            let changes = self.displays.set_app_zoom(z as f32);
+            out = self.scaled(&changes);
         }
-        let z: f64 = self.settings.get(SETTING)?;
-        let changes = self.displays.set_app_zoom(z as f32);
-        Ok(self.scaled(&changes))
+        if font_changed {
+            // other fonts are a new generation: every window lays out and draws again
+            let before = self.fonts.generation();
+            if self.fonts.apply(&fonts::read(&self.settings)?) != before {
+                for w in self.windows.values_mut() {
+                    w.dirty = true;
+                }
+                out = Changed::Redraw;
+            }
+        }
+        Ok(out)
     }
 
     /// Window `id` was made, `size` logical pixels (until the compositor says otherwise) at scale `scale120`; it draws

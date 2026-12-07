@@ -11,11 +11,17 @@ publish = false
 villa.workspace = true
 kvardi.workspace = true
 glitnir = { path = "../glitnir", version = "0.1.0" }
+harfrust.workspace = true
+yeslogic-fontconfig-sys.workspace = true
+freetype-rs.workspace = true
+skrifa.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 vag = { path = "../../std/vag", version = "0.1.0" }
 toml.workspace = true
 eitri.workspace = true
+stund.workspace = true
 
 [lints]
 workspace = true
