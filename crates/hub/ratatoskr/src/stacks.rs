@@ -3,7 +3,7 @@
 //!
 //! **The trigger is a signal, never the socket.** `SIGUSR2` runs a handler that writes one byte to a pipe (all it may do
 //! in a handler); a thread of its own, `hub-stacks`, reads the pipe and writes the dump. Nothing here uses the runtime,
-//! the accept path or the queue's lock to be asked, so a hub whose workers or lock are stuck still answers.
+//! the accept path or the queue's owner thread to be asked, so a hub whose workers or queue are stuck still answers.
 //!
 //! **The dump** is one file, `<state>/hub/log/stacks-<unix ms>.txt` (written whole by `eitri`: a reader never sees half
 //! of it), in parts. Each part runs on a thread of its own and has [`PART_WAIT`] to answer; one that does not is named as
@@ -12,12 +12,12 @@
 //! 1. the hub's threads: each OS thread's id, name and kernel state (`/proc/self/task`: what a process may read about
 //!    itself; Linux);
 //! 2. the accept loop: when it last accepted, and how many connections are being served;
-//! 3. the runners queue's lock: free, or held, by which thread and for how long;
+//! 3. the queue's owner thread: its phase and for how long, the mailbox's depth, the last batch (from atomics);
 //! 4. the last frames the queue was given;
 //! 5. the runtime's tasks (tokio's task dump through `saman::Handle::task_dump`, Linux x86-64 and arm64 builds with
 //!    `tokio_unstable`; else it says "not built in").
 //!
-//! No secret is in any part: threads, counters and a lock's holder are not secret, and a frame is its text without bytes,
+//! No secret is in any part: threads and counters are not secret, and a frame is its text without bytes,
 //! a `key` frame only named (`leidangr`'s ring). A part that is added keeps to that, and prints a secret never (`hulda`).
 
 use leidangr::runners::queue::Queue;
@@ -129,26 +129,9 @@ pub fn parts() -> Vec<Part> {
     vec![
         Part::new("threads", threads_text),
         Part::new("accept loop", accept_text),
-        Part::new("runners queue lock", || match queue() {
+        Part::new("runners queue: owner thread", || match queue() {
             None => "no runners queue yet".to_string(),
-            Some(q) => {
-                let r = q.lock_report(Duration::from_millis(500));
-                if r.free {
-                    format!(
-                        "free (taken within {} ms); the last thread to take it: {}, {} ms ago",
-                        r.waited_ms,
-                        thread_name(r.holder_tid),
-                        r.held_ms
-                    )
-                } else {
-                    format!(
-                        "HELD for at least {} ms: the thread that took it last (its holder): {}, {} ms ago",
-                        r.waited_ms,
-                        thread_name(r.holder_tid),
-                        r.held_ms
-                    )
-                }
-            }
+            Some(q) => owner_text(&q.owner_report()),
         }),
         Part::new("runners queue: last frames", || match queue() {
             None => "no runners queue yet".to_string(),
@@ -159,6 +142,21 @@ pub fn parts() -> Vec<Part> {
         }),
         Part::new("runtime tasks", tasks_text),
     ]
+}
+
+/// What the runners queue's owner thread does, from its report (atomics, so it reads while the thread is busy): its
+/// phase and for how long, the mailbox's depth and the first waiting message's wait, the last batch, and the batches taken.
+pub fn owner_text(r: &saman::owner::ReportNow) -> String {
+    use saman::owner::Phase;
+    let phase = match r.phase {
+        Phase::Idle => "idle (waiting for a message)",
+        Phase::Message => "handling the messages of a batch",
+        Phase::Tick => "running a tick",
+    };
+    format!(
+        "{phase}, for {} ms\nmessages waiting: {}; the first of the last batch waited {} ms\nthe last batch took {} ms; batches taken: {}",
+        r.age_ms, r.depth, r.oldest_wait_ms, r.last_batch_ms, r.batches
+    )
 }
 
 /// Each thread that is inside a task's poll now (`saman::stall::holders`: thread, id, task, ms), the longest first: a
@@ -175,17 +173,6 @@ pub fn workers_lines(rows: &[(String, i64, String, u128)]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// A thread's `id (name)`, from `/proc/self/task`.
-fn thread_name(tid: u32) -> String {
-    if tid == 0 {
-        return "unknown".into();
-    }
-    let name = eitri::fs::read_to_string(format!("/proc/self/task/{tid}/comm"))
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default();
-    format!("{tid} ({name})")
 }
 
 fn threads_text() -> String {

@@ -181,7 +181,7 @@ mod registry {
                 while let Ok(ev) = events.try_recv() {
                     q.on_link(ev, now());
                 }
-                std::future::ready(q.runner("rone").filter(|r| r.state == "ready"))
+                std::future::ready(q.runner_on_owner("rone").filter(|r| r.state == "ready"))
             })
             .await;
             h.reg.remove("rone").await.expect("remove");
@@ -219,7 +219,7 @@ mod registry {
             assert!(text.contains("cgroup"), "the missing item: {text}");
             assert!(text.contains("fix:"), "its fix: {text}");
             assert!(h.store.list().await.unwrap().is_empty());
-            assert!(!h.queue.has_runner("rone"));
+            assert!(!h.queue.has_runner_on_owner("rone"));
         })
     }
 
@@ -240,7 +240,7 @@ mod registry {
                 "this is the hub's own machine; it already runs jobs as `local`"
             );
             assert!(h.store.list().await.unwrap().is_empty());
-            assert!(!h.queue.has_runner("rone"));
+            assert!(!h.queue.has_runner_on_owner("rone"));
         })
     }
 
@@ -292,7 +292,7 @@ mod registry {
                 "what isn't ours stays"
             );
             assert!(h.store.list().await.unwrap().is_empty());
-            assert!(!h.queue.has_runner("rone"));
+            assert!(!h.queue.has_runner_on_owner("rone"));
             sh("r1", "podman rm -f keep-other >/dev/null");
         })
     }

@@ -80,6 +80,7 @@ pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Err
     let values = match p.value {
         Some(v) => queue
             .set_allow(&project, &class, v.as_str(), p.on)
+            .await
             .map_err(|e| invalid_at(e, "class"))?,
         None => {
             if !crate::runners::allow::CLASSES.contains(&class.as_str()) {
@@ -90,7 +91,10 @@ pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Err
                     "class",
                 ));
             }
-            queue.allow_list(&project, &class)
+            queue
+                .allow_list(&project, &class)
+                .await
+                .map_err(super::jobs::owner_error)?
         }
     };
     Ok(Allowed {
@@ -530,6 +534,8 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
     let now = crate::clock::wall_secs() as u64;
     let machines = q
         .disk_view(p.name.as_ref().map(|n| n.as_str()), now)
+        .await
+        .map_err(super::jobs::owner_error)?
         .into_iter()
         .map(|v| MachineDisk {
             name: v.machine,
@@ -577,6 +583,7 @@ pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaime
     let now = crate::clock::wall_secs() as u64;
     let plan = q
         .disk_reclaim(p.name.as_str(), p.dry_run, now)
+        .await
         .map_err(disk_error)?;
     Ok(Reclaimed {
         ids: plan.into_iter().map(|e| e.id).collect(),
@@ -588,6 +595,7 @@ pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaime
 pub async fn pin(f: &Front, _: &Caller, p: PinParams) -> Result<bool, Error> {
     let q = crate::exec::queue(f)?;
     q.disk_pin(p.name.as_str(), p.id.as_str(), p.on)
+        .await
         .map_err(disk_error)?;
     Ok(true)
 }
@@ -613,6 +621,7 @@ pub async fn telemetry_subscribe(
         Box::new(move |data| editors.send_to(conn, "runners-telemetry", data));
     let watch = q
         .telemetry_watch(p.runner.as_str(), level, p.ids.clone(), p.every_ms, sink)
+        .await
         .map_err(disk_error)?;
     Ok(TelemetryWatching {
         watch,
@@ -644,6 +653,7 @@ pub async fn telemetry_range(
                 step_ms: p.step_ms,
             },
         )
+        .await
         .map_err(disk_error)?;
     match stund::timeout(RANGE_WITHIN, rx).await {
         Ok(Ok(h)) => Ok(h),
@@ -663,7 +673,9 @@ pub async fn telemetry_range(
 pub async fn keys(f: &Front, _: &Caller, p: KeysParams) -> Result<bool, Error> {
     f.gate.protects_keys()?;
     let q = crate::exec::queue(f)?;
-    q.take_keys(p.keys.into_pairs(), crate::clock::wall_secs() as u64);
+    q.take_keys(p.keys.into_pairs(), crate::clock::wall_secs() as u64)
+        .await
+        .map_err(super::jobs::owner_error)?;
     Ok(true)
 }
 

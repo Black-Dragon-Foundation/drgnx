@@ -184,7 +184,14 @@ fn has_no_task_or_job() {
         let before = work_rows(&l.fx).await;
         let f = fork_at(&l.fx, &l.sid, l.target, "go on").await;
         assert_eq!(work_rows(&l.fx).await, before);
-        assert!(l.fx.front.core.exec.list(Some(&f.id), false).is_empty());
+        assert!(
+            l.fx.front
+                .core
+                .exec
+                .list(Some(&f.id), false)
+                .await
+                .is_empty()
+        );
         let key = format!("session:{}", f.id);
         let works_on: i64 =
             l.fx.front

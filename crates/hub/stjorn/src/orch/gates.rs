@@ -86,6 +86,11 @@ impl Runs {
         saman::lock(&self.jobs).remove(id)
     }
 
+    /// The ids of the runs in flight (claims too), for [`ended_ids`].
+    pub fn ids(&self) -> Vec<String> {
+        saman::lock(&self.jobs).keys().cloned().collect()
+    }
+
     /// The runs whose jobs ENDED (never a claim), taken out: what a watcher that lagged behind the job events missed.
     pub fn take_ended(&self, ended: impl Fn(&str) -> bool) -> Vec<(String, Run)> {
         let mut jobs = saman::lock(&self.jobs);
@@ -98,6 +103,18 @@ impl Runs {
             .filter_map(|id| jobs.remove(&id).map(|r| (id, r)))
             .collect()
     }
+}
+
+/// Which of the gates' runs in flight have ended, as the runner says (read before the claim: the claim's check is
+/// sync, under the runs' lock; a run added after the read counts as in flight).
+pub async fn ended_ids(front: &dyn Host) -> std::collections::HashSet<String> {
+    let mut ended = std::collections::HashSet::new();
+    for id in front.orch().ids() {
+        if front.exec().done(&id).await.is_some() {
+            ended.insert(id);
+        }
+    }
+    ended
 }
 
 /// A command to run again: from the task's job JOB, in REL (relative to the tree's top).
@@ -206,7 +223,8 @@ pub async fn start(
     key: &str,
     rerun: &Rerun,
 ) -> villa::Result<Option<String>> {
-    let ended = |id: &str| front.exec().done(id).is_some();
+    let done = ended_ids(front).await;
+    let ended = |id: &str| done.contains(id);
     let Some(claim) = front.orch().claim(task, key, &rerun.selector, ended) else {
         return Ok(None);
     };
@@ -319,7 +337,7 @@ async fn start_claimed(
         },
     );
     // a job that ended before it was added here was missed by the watcher: settled here
-    if front.exec().done(&id).is_some()
+    if front.exec().done(&id).await.is_some()
         && let Some(run) = front.orch().take(&id)
     {
         crate::orch::evidence::settle(front, &id, run).await;
@@ -477,7 +495,14 @@ pub async fn before_merge(
             "a run in the task's tree has no result yet".into(),
         ));
     }
-    let meta = |id: &str| front.exec().meta(id);
+    // what each job of the evidence ran, read before the (sync) search for the command to repeat
+    let mut metas = HashMap::new();
+    for e in &evidence {
+        if let Some(m) = front.exec().meta(&e.job).await {
+            metas.insert(e.job.clone(), m);
+        }
+    }
+    let meta = |id: &str| metas.get(id).cloned();
     match redfirst::decide(&pack, &inputs, &evidence) {
         Decision::Pass(_) => {}
         Decision::Hold(why) => return Ok(Decision::Hold(why)),

@@ -431,7 +431,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     crate::records::disk::add_sources(&front, &paths::data_dir(&env));
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
-    crate::work::machines::seed(&front);
+    crate::work::machines::seed(&front).await;
     // the runners recorded before this start are linked (in the background: an unreachable one delays nothing)
     crate::runners::methods::start(&front);
     // the plugins installed in <data>/plugins: read now, their approval cards raised (nothing runs yet)

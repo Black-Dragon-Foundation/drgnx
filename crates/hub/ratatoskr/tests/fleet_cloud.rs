@@ -472,7 +472,7 @@ mod cloud {
             db: None,
             store: dir.join("runtime.db"),
         });
-        q.adopt("xbusy", Priority::P1, now());
+        q.adopt_on_owner("xbusy", Priority::P1, now());
         (q, events)
     }
 
@@ -487,7 +487,7 @@ mod cloud {
     ) -> ratatoskr::proc::Piped {
         let (channels, child) = m.serve(root, hub, wd);
         let session = Session::start(m.name(), channels, q.route(), q.link_events());
-        q.add_runner(
+        q.add_runner_on_owner(
             RemoteRunner {
                 os: Default::default(),
                 name: m.name().into(),
@@ -597,7 +597,7 @@ mod cloud {
             outcomes,
             "the job running on the cloud machine",
             |q, _| {
-                let on = q.row(job)?.machine.as_deref() == Some(m.name());
+                let on = q.row_on_owner(job)?.machine.as_deref() == Some(m.name());
                 let started = std::fs::read(&log).is_ok_and(|l| l.ends_with(b"started\n"));
                 (on && started).then_some(())
             },
@@ -628,7 +628,7 @@ mod cloud {
             let dir = tempfile::tempdir().unwrap();
             let (q, mut events) = queue(dir.path(), hub);
             let _ssh = attach(&q, &m, &root, hub, &w.dir, &img);
-            q.submit(parked("xcspot", &img), now());
+            q.submit_on_owner(parked("xcspot", &img), now());
             let mut outcomes = vec![];
             running(&q, &mut events, &mut outcomes, dir.path(), &m, "xcspot").await;
 
@@ -647,7 +647,7 @@ mod cloud {
                         panic!("the link was lost before the notice was sent up: {why}");
                     }
                     outcomes.extend(q.on_link(ev, now()));
-                    got = q.row("xcspot").filter(|r| {
+                    got = q.row_on_owner("xcspot").filter(|r| {
                         r.waiting
                             .as_deref()
                             .is_some_and(|w| w.contains("back in the queue"))
@@ -665,7 +665,7 @@ mod cloud {
                 "{row:?}"
             );
             assert_eq!(row.machine, None, "{row:?}");
-            let r = q.runner(m.name()).expect("the cloud runner");
+            let r = q.runner_on_owner(m.name()).expect("the cloud runner");
             assert_eq!(
                 (r.state.as_str(), r.strikes, r.last.as_deref()),
                 ("preempting", 0, None),
@@ -696,9 +696,9 @@ mod cloud {
             })
             .await;
             // the hub's step for a cloud machine that is gone (the sweeper's, or the cap's)
-            outcomes.extend(q.cloud_gone(m.name(), now()));
+            outcomes.extend(q.cloud_gone_on_owner(m.name(), now()));
             outcomes.extend(q.tick(now()).outcomes);
-            let r = q.runner(m.name()).expect("the cloud runner");
+            let r = q.runner_on_owner(m.name()).expect("the cloud runner");
             assert_eq!(
                 r.strikes, 0,
                 "a machine the provider took back is no strike: {r:?}"
@@ -707,7 +707,9 @@ mod cloud {
                 !verdict_for(&outcomes, "xcspot"),
                 "no red, no verdict: {outcomes:?}"
             );
-            let row = q.row("xcspot").expect("the job is still the queue's");
+            let row = q
+                .row_on_owner("xcspot")
+                .expect("the job is still the queue's");
             assert_eq!(row.machine, None, "{row:?}");
             assert!(row.waiting.is_some(), "it waits for a machine: {row:?}");
         })
@@ -735,7 +737,7 @@ mod cloud {
             let dir = tempfile::tempdir().unwrap();
             let (q, mut events) = queue(dir.path(), hub);
             let mut ssh = attach(&q, &busy, &busy_root, hub, &bw.dir, &img);
-            q.submit(parked("xcbusy", &img), now());
+            q.submit_on_owner(parked("xcbusy", &img), now());
             let mut outcomes = vec![];
             running(&q, &mut events, &mut outcomes, dir.path(), &busy, "xcbusy").await;
             // the hub dies: its ssh killed, its queue gone

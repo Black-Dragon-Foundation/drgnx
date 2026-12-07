@@ -22,13 +22,13 @@ fn run_with(version: u32) -> (Option<String>, String) {
         100,
     );
     ready(&q, "r1", 8000, &[], &[IMG], 100);
-    q.submit(job("x1", Priority::P3, 100), 100);
+    q.submit_on_owner(job("x1", Priority::P3, 100), 100);
     // past the health check's period too: an old runner is checked no more
     for now in [100, 101, 1_000, 100_000] {
         q.tick(now);
     }
-    let machine = q.row("x1").and_then(|r| r.machine);
-    let state = q.runner("r1").map(|r| r.state).unwrap_or_default();
+    let machine = q.row_on_owner("x1").and_then(|r| r.machine);
+    let state = q.runner_on_owner("r1").map(|r| r.state).unwrap_or_default();
     (machine, state)
 }
 

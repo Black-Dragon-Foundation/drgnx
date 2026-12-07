@@ -74,6 +74,7 @@ norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `Do
 sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["fake-platform"] }  # the in-process runner on a double of the OS, no systemd
 tokio = { workspace = true, features = ["test-util"] }
 saman = { workspace = true, features = ["test-util"] }
+stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: the owner report's test moves a virtual clock
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests; ratatoskr-mock, built once
 tempfile.workspace = true
 proptest.workspace = true  # runners::job's invariants over random sequences

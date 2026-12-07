@@ -64,7 +64,7 @@ impl Run {
             };
             let link = here::link(&cfg, &platform()).unwrap();
             let session = Session::start(name, link.channels, q.route(), q.link_events());
-            q.add_runner(remote(name, 600), session);
+            q.add_runner_on_owner(remote(name, 600), session);
             // the serve thread ends with the test: its end is no event this test waits for
             drop(link.ended);
         }
@@ -96,25 +96,31 @@ impl Run {
     /// The gate job `x1` (stage `nextest`, units `u1` and `u2`) run to its end on this queue's runner.
     async fn gate_job(&mut self, name: &str) {
         self.until("the runner to be ready", |q| {
-            q.lock()
-                .runners
-                .get(name)
-                .is_some_and(|r| r.ready.is_some() && matches!(r.state, RunnerState::Ready))
+            let name = name.to_string();
+            q.core(move |st| {
+                st.runners
+                    .get(&name)
+                    .is_some_and(|r| r.ready.is_some() && matches!(r.state, RunnerState::Ready))
+            })
         })
         .await;
-        self.q.submit(
+        self.q.submit_on_owner(
             unit_job_as("x1", forseti::Role::Gate),
             crate::clock::wall_secs() as u64,
         );
         self.until("the job to end", |q| {
-            q.job("x1").is_some_and(|j| j.phase.ended().is_some())
+            q.job_on_owner("x1")
+                .is_some_and(|j| j.phase.ended().is_some())
         })
         .await;
     }
 
     /// The job's end without the site it ran on: its verdict, and that it ran to it.
     fn end(&self) -> (forseti::Verdict, bool) {
-        let end = self.q.job("x1").and_then(|j| j.phase.ended().cloned());
+        let end = self
+            .q
+            .job_on_owner("x1")
+            .and_then(|j| j.phase.ended().cloned());
         let end = end.expect("the job ended");
         (end.verdict, matches!(end.how, jb::How::Ran(_)))
     }
@@ -128,36 +134,39 @@ impl Run {
             deps: vec![],
         });
         let keys = id.unit_keys(&units, &unit_files());
-        let st = self.q.lock();
-        ["u1", "u2"]
-            .iter()
-            .map(|u| {
-                (
-                    u.to_string(),
-                    st.store.pass(&id.digest(), u, &keys[*u]).is_some(),
-                )
-            })
-            .collect()
+        self.q.core(move |st| {
+            ["u1", "u2"]
+                .iter()
+                .map(|u| {
+                    (
+                        u.to_string(),
+                        st.store.pass(&id.digest(), u, &keys[*u]).is_some(),
+                    )
+                })
+                .collect()
+        })
     }
 
     /// The runs placement learned from, without the machine each ran on: verdict and how many.
     fn history(&self) -> Vec<String> {
-        let st = self.q.lock();
-        let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
-        st.history_of(&key)
-            .iter()
-            .map(|r| format!("{:?}", r.verdict))
-            .collect()
+        self.q.core(|st| {
+            let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
+            st.history_of(&key)
+                .iter()
+                .map(|r| format!("{:?}", r.verdict))
+                .collect()
+        })
     }
 
     /// The runs' machines.
     fn machines(&self) -> Vec<String> {
-        let st = self.q.lock();
-        let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
-        st.history_of(&key)
-            .iter()
-            .map(|r| r.machine.clone())
-            .collect()
+        self.q.core(|st| {
+            let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
+            st.history_of(&key)
+                .iter()
+                .map(|r| r.machine.clone())
+                .collect()
+        })
     }
 
     /// What the job layer was told of its end: the attempt, the verdict and each row, without the machine.
@@ -186,6 +195,27 @@ impl Run {
             })
             .collect()
     }
+}
+
+// [D] the hub's start registers this machine's own runner as a setup message: the owner takes it before the restore
+// (a queue nobody restored, as every hand-fed one, holds every other message), so the runner is there for the next call
+// and gets ready (the cross-path row below then does not wait for ever)
+#[test]
+fn the_local_runner_is_registered_when_start_returns() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(d.path(), None, true);
+        here::start(
+            &q,
+            here::Spec {
+                root: d.path().join("runner"),
+                bundles: None,
+                platform: Some(platform()),
+            },
+        )
+        .unwrap();
+        assert!(q.runner_on_owner(LOCAL).is_some());
+    })
 }
 
 // [D] real serve on a fake platform (runners rebuild, item 3: one path): the same gate job run on this machine's own

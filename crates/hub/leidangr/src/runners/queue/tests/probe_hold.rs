@@ -5,7 +5,7 @@ use super::*;
 
 /// Job x1 offered to r1, which refuses it for its full probe slots; the offer is not made again at the ticks after.
 fn probe_refused(q: &Queue) {
-    q.submit(job("x1", Priority::P3, 64), 100);
+    q.submit_on_owner(job("x1", Priority::P3, 64), 100);
     assert_eq!(placed(q, 100).as_deref(), Some("r1"));
     let r = current(q, "x1");
     frame(
@@ -59,7 +59,7 @@ fn a_probe_refusal_holds_the_job_off_the_runner_until_an_attempt_there_finishes(
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit(job("x2", Priority::P3, 64), 99);
+        q.submit_on_owner(job("x2", Priority::P3, 64), 99);
         q.tick(99);
         probe_refused(&q);
         finished_on(&q, "r1", "x2", "Pass", 106);
@@ -82,7 +82,7 @@ fn a_held_probe_job_says_why_it_waits() {
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
         probe_refused(&q);
-        let why = q.row("x1").unwrap().waiting.unwrap_or_default();
+        let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
         assert!(why.contains("no measured cold run"), "{why}");
     })
 }
