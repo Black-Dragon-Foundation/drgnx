@@ -32,11 +32,13 @@ fn fork_costs_no_copy() {
         bytes < 1024,
         "a fork holds no copy of the parent: {bytes} bytes"
     );
+    let text = text_of(&mut st, fork, "big.txt");
     assert_eq!(
-        text_of(&mut st, fork, "big.txt"),
-        text_of(&mut st, trunk, "big.txt"),
-        "yet it reads the parent's text"
+        text.len(),
+        13 * 20_000 + 200,
+        "it reads the parent's whole text"
     );
+    assert_eq!(text, text_of(&mut st, trunk, "big.txt"));
 }
 
 #[test]

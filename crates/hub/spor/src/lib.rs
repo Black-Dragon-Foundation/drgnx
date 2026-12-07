@@ -5,24 +5,42 @@
 //!   in the `skra` log), and a merge that moves the ops of one version to the positions they have in another. Docs:
 //!   `docs/develop/streams.md`.
 //! - The store of streams (`Store`): one log of events for each stream, one SQLite file (`streams.db`) for the rest, and
-//!   the one `transition` that changes a stream's state.
+//!   the one `transition` that changes a stream's state. Reads, merges with conflicts as events, undo by one writer,
+//!   compaction and redaction are the store's methods and functions.
 
 pub mod egwalker;
 
 mod coarse;
+mod engine;
+mod log;
+mod merge;
+mod publish;
+mod read;
+mod redact;
+mod retain;
 mod schema;
+mod seal;
+mod store;
 mod stream_state;
-mod stub;
 mod types;
+mod undo;
+mod writers;
 
 pub use coarse::{
     COARSE_ABOVE_DEFAULT, CoarseWhy, HUB_MERGE_BUDGET, MERGE_MEM_FACTOR, MergeBudget, MergeMode,
     line_conflicts, merge_mode,
 };
+pub use redact::{Redacted, redact};
+pub use retain::{Keep, Step, compact_step};
 pub use schema::SCHEMA_CHAIN;
+pub use store::{EffectRow, Staged, Store, doc_of};
 pub use stream_state::{Effect, RewriteWrite, StreamEvent, TakeWrite, transition};
-pub use stub::{EffectRow, Keep, Redacted, Staged, Step, Store, compact_step, doc_of, redact};
 pub use types::{
     Cause, CloseWhy, ConflictView, MergeReport, Stream, StreamState, TakeFrom, Taken, UndoScope,
     WriterKind, WriterSpec,
 };
+
+/// A SQLite or other error as the store's `villa::Error`.
+pub(crate) fn db<E: std::error::Error + Send + Sync + 'static>(e: E) -> villa::Error {
+    villa::Error::io("the streams store failed").with_source(e)
+}
