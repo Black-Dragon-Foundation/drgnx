@@ -67,7 +67,8 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   ```
 
   Over the quota drgnx removes whatever isn't in use or pinned, oldest first, until it is under. What a queued job
-  needs and what you pinned stay, even over the quota.
+  needs and what you pinned stay, even over the quota. An image that a job built as an artifact stays as long as
+  that artifact stays. Each runner decides what to remove from its own disk; the hub only tells it what to keep.
 - **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are a
   small pool of reused folders per project, so a second worktree rebuilds only what differs. A job borrows one folder at
   a time and waits when all are in use. `[outputs] outputs_max = N` (6 without) is how many folders one output may

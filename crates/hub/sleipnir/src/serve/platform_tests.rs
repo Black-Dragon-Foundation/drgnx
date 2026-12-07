@@ -1090,6 +1090,81 @@ fn without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor() {
     assert!(root.join("artifacts/keep").exists(), "pinned");
 }
 
+/// [D] placement spec §7.2, §7.3: the hub pins an image artifact; its podman image (10 GB, the only other item) is
+/// over the owner's 1 GB quota, yet the timer's pass plans nothing and removes nothing: the pass reads the pins with
+/// the artifact's image. When the hub says the artifact is in use, the image is in use too (`live_ids`).
+#[test]
+fn a_pass_keeps_the_image_of_a_pinned_image_artifact() {
+    use crate::artifact::image::{RECORD, Recorded};
+    use crate::artifact::store::Store;
+    use forseti::{ArtifactKey, Role};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    let (mut s, out, calls, _) = serve(d.path());
+    calls.borrow_mut().quota_gb = Some(1);
+    hello(&mut s);
+    out.take();
+    let k = ArtifactKey("d".repeat(64));
+    let image_id = format!("36ed{}", "1".repeat(60));
+    let mut reg = Register::open(&root).unwrap();
+    let part = Store::at(&root)
+        .begin("p", Role::Gate, "image", &k)
+        .unwrap()
+        .part()
+        .unwrap();
+    let rec = Recorded {
+        id: image_id.clone(),
+        source: "built".into(),
+        reference: None,
+    };
+    eitri::replace_file(
+        Path::new(&part.path().join(RECORD)),
+        AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
+    )
+    .unwrap();
+    part.commit(&mut reg, 0).unwrap();
+    reg.add(
+        DiskItem {
+            bytes: 10 * GB,
+            ..crate::sync::guard::image_item(&image_id, "localhost/p-image", "p", 0)
+        },
+        Path::new(""),
+    )
+    .unwrap();
+    drop(reg);
+    let art = forseti::artifact::item_id(Role::Gate, "p", &k);
+    s.handle(Frame::Pins {
+        pins: forseti::disk::Pins {
+            pinned: [art.clone()].into(),
+            ..Default::default()
+        },
+    });
+    assert!(s.guard_pass(None) == Next::Go);
+    let image = format!("image:{image_id}");
+    let named: Vec<String> = out
+        .take()
+        .into_iter()
+        .filter_map(|f| match f {
+            Frame::Evicted { done, .. } => Some(done),
+            _ => None,
+        })
+        .flatten()
+        .map(|e| e.id)
+        .collect();
+    assert!(
+        !named.contains(&image),
+        "the pass took the image: {named:?}"
+    );
+    assert!(Register::open(&root).unwrap().get(&image).is_some());
+    s.handle(Frame::Pins {
+        pins: forseti::disk::Pins {
+            active: [art].into(),
+            ..Default::default()
+        },
+    });
+    assert!(s.live_ids().contains(&image));
+}
+
 /// [D] The `disk` frame at hello carries the disk (free, total, the quota, btrfs's unallocated), the use per kind and
 /// every item; the next carries only what changed or went.
 #[test]

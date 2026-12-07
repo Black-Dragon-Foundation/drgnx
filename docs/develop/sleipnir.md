@@ -966,8 +966,8 @@ does not parse.
 | `cancel`, `fetch`, `attach`, `done` | hub → runner | stop the attempt; send a file of it; after a reconnect, stream its log from the hub's offset and its end; the hub has the result, so the attempt's folder may go |
 | `preempting`, `draining`, `idle` | runner → hub | when, since when |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |
-| `pins` | hub → runner | `forseti::disk::Pins`: what is in use (active) and what queued jobs and the user keep (pinned); the runner keeps the last in `pins.json` and plans with it while no hub speaks to it |
-| `evict` / `evicted` | hub → runner / back | an eviction order: its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |
+| `pins` | hub → runner | `forseti::disk::Pins`: what is in use (active) and what queued jobs and the user keep (pinned); sent at every change (hello, a report, a commit, a job that enters the queue or ends); the runner keeps the last in `pins.json` and plans with it while no hub speaks to it |
+| `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |
 | `telemetry-watch` / `telemetry-unwatch` | hub → runner | a viewer's stream: its id, the level (`runner`, `slot`, `reservation`, `job`), the ids (none: all) and the rate asked, ms; the viewer under an id is gone |
 | `telemetry` | runner → hub | a batch for stream ID: the rate the runner settled on, the samples (`{at_ms, level, id, values}`) and the markers (`{at_ms, id, kind, detail}`) since the last batch, batched per 16 ms |
 | `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`) and the markers |
@@ -1051,10 +1051,15 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   disk guard is freeing space"); the hub offers again.
 - **Every ten minutes.** `reconcile` (an unknown folder is reported, kept), `measure` for at most 5 s, a pass, then a
   `disk` report of what changed.
-- **On an order.** `evict` from the hub is planned again on the runner: each item goes through `apply`, which
-  re-checks it (in use, not in the register, unknown) and answers in `evicted` with the order's number.
+- **On an order.** `evict` from the hub (only the user's `runner reclaim`) is planned again on the runner: each item
+  goes through `apply`, which re-checks it (in use, not in the register, unknown) and answers in `evicted` with the
+  order's number.
 - **Alone.** A pass reads the pins the hub sent last (`pins.json`, with when they were learned); a runner the hub
   hasn't spoken to still meets the floor with them.
+- **An image artifact's image.** A pass reads the pins through `pass_pins`: each pinned or active `artifact:` id whose
+  store folder holds an image record (`image.json`) adds its podman image, `image:<id>`, to the same set
+  (`image_pins`), so the quota and the floor keep the image as long as its artifact (artifact placement spec §7.2,
+  §7.3). `live_ids` reads the active set the same way.
 
 A pass runs on a thread of its own (`sleipnir-disk-guard`), so pings go on; orders that arrive meanwhile wait for it.
 An admitted attempt joins the register as a job folder; a checkout as its slot and build dir. `finish` adds

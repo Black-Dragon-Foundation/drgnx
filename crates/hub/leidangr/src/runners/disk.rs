@@ -1,7 +1,8 @@
 //! The hub's disk register (editing-model design §4.8; docs/develop/hub.md, "Runners: the disk"): what drgnx keeps on
 //! each machine's disk, as the runners report it (`Frame::Disk`), the pins the hub sends them (`Frame::Pins`), the
-//! eviction orders it sends (`Frame::Evict`) and every eviction recorded with its reason (`Frame::Evicted`), in
-//! `runtime.db`'s `disk_items` and `disk_evictions` (migration 12).
+//! user's `runner reclaim` orders (`Frame::Evict`) and every eviction recorded with its reason (`Frame::Evicted`), in
+//! `runtime.db`'s `disk_items` and `disk_evictions` (migration 12). A runner plans its own disk; the hub plans no
+//! eviction after a report (artifact placement spec §7.1).
 //!
 //! The hub's own producers (B1's streams, urdr's backups and recordings) report the bytes they own through
 //! [`DiskSource`] (2026-11-23-parallel-lines.md §2.1): their items are planned with the rest, the register asks `live`
@@ -12,7 +13,7 @@ use std::sync::Arc;
 
 use forseti::disk::{
     ClassUse, DiskItem, DiskRules, Evict, Evicted, FsReading, ItemKind, ItemState, NoticeMemory,
-    NoticeStep, Pins, Why, classes, owners_quota, state_of,
+    NoticeStep, Pins, Why, classes, state_of,
 };
 use sleipnir::sync::guard::{self, Df};
 
@@ -59,9 +60,8 @@ pub struct MachineDisk {
     pub notices: NoticeMemory,
     /// How long the btrfs reclaim count has stood still at its last report, seconds.
     pub reclaim_still_s: Option<u64>,
-    /// The items the runner refused to remove, with its reason: no order names them again until the runner reports the
-    /// item changed or gone ([`DiskRegister::report`]). An order that is answered the same way again changes nothing, so
-    /// the hub would send it at every tick.
+    /// The items the runner refused to remove, with its reason, until the runner reports the item changed or gone
+    /// ([`DiskRegister::report`]); the same refusal again adds no `disk_evictions` row.
     pub refused: BTreeMap<String, String>,
 }
 
@@ -356,7 +356,7 @@ impl DiskRegister {
     }
 
     /// The pins for MACHINE: active what RUNNING jobs there use, pinned what NEEDED (queued jobs) name and the
-    /// user's pins. They are kept as the machine's last pins (what an order is planned with).
+    /// user's pins. They are kept as the machine's last pins (what `reclaim` is planned with).
     pub fn pins_for(
         &mut self,
         machine: &str,
@@ -378,42 +378,6 @@ impl DiskRegister {
         };
         m.pins = pins.clone();
         pins
-    }
-
-    /// The eviction order for MACHINE at NOW under R (the hub's rules; the quota is the smaller of the machine's own
-    /// and R's): none while its last report needs none. The hub's own machine's plan takes the sources' items too.
-    pub fn order(&mut self, machine: &str, r: &DiskRules, now: u64) -> Option<(u64, Vec<Evict>)> {
-        let m = self.machines.get(machine)?;
-        let rep = m.report.as_ref()?;
-        let rules = DiskRules {
-            quota_gb: owners_quota(rep.quota.map(|b| b / guard::GB), r.quota_gb),
-            ..*r
-        };
-        // what the runner refused is not ordered again until it changes
-        let items: Vec<DiskItem> = m
-            .items
-            .values()
-            .filter(|i| !m.refused.contains_key(&i.id))
-            .cloned()
-            .collect();
-        let df = Df {
-            total: rep.total,
-            avail: rep.free,
-        };
-        let plan = guard::plan(df, rep.ours, &items, &m.pins, &rules, now);
-        if plan.is_empty() {
-            return None;
-        }
-        let n = self.next_order;
-        self.next_order += 1;
-        self.open.insert(
-            n,
-            (
-                machine.to_string(),
-                plan.iter().map(|e| e.id.clone()).collect(),
-            ),
-        );
-        Some((n, plan))
     }
 
     /// The user's `runner reclaim`: everything on MACHINE past its age and not pinned or in use, as an order (none:

@@ -120,14 +120,32 @@ fn in_use(root: &Path, live: &BTreeSet<String>, id: &str) -> bool {
 
 /// The `image:<id>` ids of the image artifacts named in IDS: each `artifact:` id whose folder in ROOT's store holds an
 /// image's record adds its podman image, so the image is kept as long as its artifact (placement spec §7.2, §7.3).
-pub fn image_pins(_root: &Path, _ids: &BTreeSet<String>) -> BTreeSet<String> {
-    BTreeSet::new()
+pub fn image_pins(root: &Path, ids: &BTreeSet<String>) -> BTreeSet<String> {
+    let store = crate::artifact::store::Store::at(root);
+    ids.iter()
+        .filter_map(|id| forseti::artifact::parse_item_id(id))
+        .filter_map(|(role, project, key)| store.path(&project, role, "image", &key))
+        .filter_map(|dir| {
+            let text = eitri::read_string(
+                Path::new(&dir.join(crate::artifact::image::RECORD)),
+                eitri::SMALL_FILE,
+            )
+            .ok()?;
+            let rec: crate::artifact::image::Recorded = serde_json::from_str(&text).ok()?;
+            let id = rec.id.trim();
+            let id = id.strip_prefix("sha256:").unwrap_or(id);
+            (!id.is_empty()).then(|| format!("image:{id}"))
+        })
+        .collect()
 }
 
 /// PINS as a pass reads them in ROOT: each pinned or active image artifact pins its podman image the same way
 /// ([`image_pins`]).
-fn pass_pins(_root: &Path, pins: &Pins) -> Pins {
-    pins.clone()
+fn pass_pins(root: &Path, pins: &Pins) -> Pins {
+    let mut out = pins.clone();
+    out.active.extend(image_pins(root, &pins.active));
+    out.pinned.extend(image_pins(root, &pins.pinned));
+    out
 }
 
 /// The bytes are GiB, rounded up.

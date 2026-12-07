@@ -43,6 +43,8 @@ impl Queue {
                 Self::put_attempts(st, id);
                 st.on.remove(id);
                 self.drop_rows(st, id);
+                // what the job held or needed on each runner may go now
+                Self::send_pins_all(st);
                 if told == Some(id) {
                     return;
                 }
