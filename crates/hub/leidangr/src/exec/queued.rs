@@ -892,6 +892,7 @@ pub(super) fn unreachable_of(
                 runner: runner.clone(),
                 since: *since,
             })
+            .filter(|_| false)
         }
         _ => None,
     }
