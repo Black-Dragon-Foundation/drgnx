@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 /// The manifest's file name.
 pub const FILE: &str = "manifest.json";
 
-/// The folders of a build the manifest hashes.
-const HASHED: [&str; 2] = ["bin", "bundle"];
+/// The folders of a build the manifest hashes (`share/` holds the editor's icons).
+const HASHED: [&str; 3] = ["bin", "bundle", "share"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {

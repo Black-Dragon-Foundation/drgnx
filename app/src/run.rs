@@ -24,6 +24,9 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     if let Some(scene) = &args.scene {
         return crate::scene::run(scene);
     }
+    if args.self_check {
+        return Ok(crate::self_check::run());
+    }
     if let Some(p) = &args.profile {
         stig::use_profile(p)?;
     }
@@ -43,6 +46,9 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     let hub = erindi::Hub::open(&env, hub_opts(args.no_ensure), &pool.handle());
     let files = Files::in_dir(stig::config()).recent_in(stig::state());
     let mut app = App::open(&files, hub, pool.handle())?;
+    // what `ratatoskr update` did to the install: a rolled-back update now, a new hub version whenever the link says
+    crate::install::say_last_update(&runstav::paths::data_dir(&env), app.notices());
+    app.watch_hub_version(crate::install::OWN_COMMIT);
     // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
     app.set_ask(spurn::Ask::headless(pool.clone()));
     if let Some(path) = &args.path {

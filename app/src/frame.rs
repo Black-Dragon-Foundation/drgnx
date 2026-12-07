@@ -260,6 +260,14 @@ impl App {
         }
     }
 
+    /// Offer one restart notice when the hub's version differs from OWN (the editor's commit), whenever the link is ready.
+    /// An app with no hub link has nothing to watch.
+    pub fn watch_hub_version(&self, own: Option<&str>) {
+        if let Some(link) = &self.link {
+            crate::install::watch_version(link, self.notices.clone(), own.map(str::to_owned));
+        }
+    }
+
     /// The notices the editor has said.
     pub fn notices(&self) -> &Notices {
         &self.notices

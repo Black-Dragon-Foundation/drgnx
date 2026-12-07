@@ -15,6 +15,8 @@ pub struct Args {
     pub no_ensure: bool,
     /// `drgnx scene NAME --out DIR`: draw a look scene and end, with no window.
     pub scene: Option<SceneArgs>,
+    /// `--self-check`: test the parts a new editor needs (fonts, themes) with no window, and end.
+    pub self_check: bool,
 }
 
 impl Args {
@@ -35,6 +37,8 @@ impl Args {
                 out.profile = Some(name);
             } else if a == "--no-ensure" {
                 out.no_ensure = true;
+            } else if a == "--self-check" {
+                out.self_check = true;
             } else if a.to_str().is_some_and(|s| s.starts_with("--")) {
                 return Err(villa::Error::invalid(format!(
                     "{} is not an option drgnx knows.",
@@ -63,6 +67,12 @@ mod tests {
         assert_eq!(a.profile.as_deref(), Some("dev"));
         assert!(a.no_ensure);
         assert_eq!(parse(&[]).unwrap(), Args::default());
+    }
+
+    #[test]
+    fn the_self_check_flag() {
+        assert!(parse(&["--self-check"]).unwrap().self_check);
+        assert!(!parse(&[]).unwrap().self_check);
     }
 
     #[test]
