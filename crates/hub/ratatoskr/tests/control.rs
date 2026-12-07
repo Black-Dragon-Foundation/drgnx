@@ -21,6 +21,8 @@ fn started(root: &Root) -> (Hub, PathBuf, PathBuf) {
     let socket = root.socket();
     let mut hub = Hub::start(root, 1);
     hub.wait_ready(&socket);
+    // these rows block the hub's workers on purpose (`__test_block_workers`): its stall line is what they expect
+    hub.stall_expected();
     let ctl = ctl_of(&socket);
     (hub, socket, ctl)
 }

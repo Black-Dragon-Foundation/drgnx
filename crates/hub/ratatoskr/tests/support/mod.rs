@@ -112,6 +112,7 @@ pub struct Hub {
     status: Option<ExitStatus>,
     /// The root's stall file: the hub's end fails the test when it holds a stall.
     stalls: PathBuf,
+    stalls_expected: bool,
 }
 
 impl Hub {
@@ -155,7 +156,13 @@ impl Hub {
             stderr,
             status: None,
             stalls: root.stall_file(),
+            stalls_expected: false,
         }
+    }
+
+    /// This hub's test blocks its workers on purpose: its end does not fail the test for the stall line.
+    pub fn stall_expected(&mut self) {
+        self.stalls_expected = true;
     }
 
     pub fn pid(&self) -> u32 {
@@ -220,6 +227,7 @@ impl Drop for Hub {
         }
         // a task held a thread of the hub's runtime: the test fails (a test that failed already keeps its own message)
         if let Some(said) = stalled_in(&self.stalls)
+            && !self.stalls_expected
             && !std::thread::panicking()
         {
             panic!("the hub stalled: {said}");
