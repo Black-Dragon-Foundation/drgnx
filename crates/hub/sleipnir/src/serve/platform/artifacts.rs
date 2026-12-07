@@ -19,8 +19,8 @@ use crate::artifact::image::{self, RECORD, Recorded};
 use crate::artifact::store::{Begun, Store};
 use crate::artifact::{command, name_ok};
 use crate::linux::podman::{
-    ART_INSIDE, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE, OutputMount, RunnerArgs,
-    UseMount, WORK,
+    ART_INSIDE, BUILD_CACHE_INSIDE, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE,
+    OutputMount, RunnerArgs, UseMount, WORK,
 };
 
 use super::OUTPUTS_DIR;
@@ -249,7 +249,7 @@ pub(super) fn prepare(
     if let Some(b) = &spec.derived.build
         && b.kind == "image"
     {
-        return image_job(dir, src, spec, ra).map(|argv| Plan::Host {
+        return image_job(root, dir, src, spec, at, ra).map(|argv| Plan::Host {
             argv,
             env: vec![],
             cwd: None,
@@ -582,17 +582,47 @@ fn inside_of(u: &ArtifactUse) -> String {
 
 /// The command line of an image artifact's job: a pull by digest, or a build from the tree (the builder shared with
 /// the hub's own machine, [`image::job_argv`]).
+///
+/// A build gets the runner's package cache of its project, trust and role (a `shared` cache of the runner's cache tree,
+/// registered with the disk register like every cache, so its age and size follow the disk rules): what dnf and mise
+/// download stays between builds. A package is named by its checksum, which dnf and mise check, and the image's key
+/// does not read the cache. A gate's build never reads an author's cache.
 fn image_job(
+    root: &Path,
     dir: &Path,
     src: &Path,
     spec: &JobSpec,
+    at: &Attempt,
     ra: &RunnerArgs,
 ) -> villa::Result<Vec<String>> {
     let b = spec.derived.build.as_ref().ok_or_else(|| bad("no build"))?;
+    let outputs_dir = dir.join(OUTPUTS_DIR);
+    let job = CacheJob {
+        root,
+        project: spec.project.as_str(),
+        trust: spec.trust,
+        role: spec.role,
+        id: at.id,
+        outputs_dir: &outputs_dir,
+    };
+    let specs = [SuiteCache {
+        name: IMAGE_BUILD_CACHE.into(),
+        inside: BUILD_CACHE_INSIDE.into(),
+        sharing: forseti::Sharing::Shared,
+        budget_bytes: None,
+    }];
+    let mounts = cache::mounts_for(&job, &[], &specs);
+    let host = &mounts[0].host;
+    std::fs::create_dir_all(host)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
+    cache::register(&mut Register::open(root)?, &job, &specs, &mounts, epoch_s())?;
     let mut argv = vec!["podman".to_string()];
-    argv.extend(image::job_argv(b, src, &dir.join("dnf"), dir, ra)?);
+    argv.extend(image::job_argv(b, src, host, dir, ra)?);
     Ok(argv)
 }
+
+/// The name of an image build's package cache (a folder of the runner's cache tree).
+const IMAGE_BUILD_CACHE: &str = "image-build";
 
 /// An artifact build ended: PASSED (the job's verdict) commits what it made into the store, else drops it. A key the
 /// store holds already answers [`super::ArtifactEnd::AlreadyPresent`] and leaves the store as it is.

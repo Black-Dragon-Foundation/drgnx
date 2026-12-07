@@ -14,9 +14,18 @@
 # JetBrains Mono, Adwaita Sans and Mono).
 # Containerfile.rust runs it into the prebuilt image; a job without that image (a change to its inputs not yet on
 # main) runs it itself, then mise.sh and mise-tools.sh.  docs/develop/ci.md, "Prebuilt images"
+#
+# Where the runner mounts its package cache for an image build (/var/cache/drgnx-build; the build holds its lock, see
+# Containerfile.rust), dnf keeps its downloads there, so a package is downloaded once per runner, and downloads 20 at a
+# time: each request waits 1 to 2 s for its first byte on the desktop's link.  Without that folder (CI's own build, a job
+# that runs this script itself) dnf uses its default cache and cleans it, as before.
 set -eu
-dnf -y install git gcc tar zstd gzip procps-ng util-linux bubblewrap gcc-c++ jq diffutils curl xz vulkan-loader \
+set --
+if [ -d /var/cache/drgnx-build ]; then
+  set -- --setopt=cachedir=/var/cache/drgnx-build/dnf --setopt=keepcache=1
+fi
+dnf "$@" --setopt=max_parallel_downloads=20 --setopt=fastestmirror=1 -y install git gcc tar zstd gzip procps-ng util-linux bubblewrap gcc-c++ jq diffutils curl xz vulkan-loader \
   mesa-vulkan-drivers vttest wayland-devel libxkbcommon-devel pixman-devel pkgconf-pkg-config \
   freetype-devel fontconfig-devel dejavu-sans-fonts dejavu-sans-mono-fonts dejavu-serif-fonts \
   google-noto-sans-cjk-fonts google-noto-color-emoji-fonts jetbrains-mono-fonts-all adwaita-sans-fonts adwaita-mono-fonts
-dnf clean all
+if [ ! -d /var/cache/drgnx-build ]; then dnf clean all; fi

@@ -1044,7 +1044,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
 }
 
 /// Where an image build sees the runner's package cache (the recipe's scripts read this path).
-pub const BUILD_CACHE_INSIDE: &str = "/var/cache/dnf";
+pub const BUILD_CACHE_INSIDE: &str = "/var/cache/drgnx-build";
 
 /// An `image` artifact's build: `podman build` of CONTAINERFILE in CONTEXT, labelled with the artifact's key.
 #[derive(Clone, Debug, PartialEq, Eq)]
