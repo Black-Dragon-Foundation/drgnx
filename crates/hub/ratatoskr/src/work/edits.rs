@@ -144,7 +144,7 @@ pub struct Changed {
 }
 
 /// The history of SESSION's project and its worktree's tree.
-fn history_of(f: &Front, session: &str) -> Result<(std::sync::Arc<Hub>, Tree), Error> {
+async fn history_of(f: &Front, session: &str) -> Result<(std::sync::Arc<Hub>, Tree), Error> {
     let worktree = f
         .core
         .agents
@@ -156,13 +156,13 @@ fn history_of(f: &Front, session: &str) -> Result<(std::sync::Arc<Hub>, Tree), E
         .ok_or_else(|| fail("the hub keeps no history here"))?
         .hub
         .clone();
-    f.core.history.of_tree(&state, &worktree)
+    f.core.history.of_tree_async(&state, &worktree).await
 }
 
 /// The session's changed files now, for the map's `Changed` fact: what its tree holds against the base (the clash and
 /// merge rules read the tree, whoever wrote it).
 pub async fn changed(f: &Front, session: &str) -> Result<Option<Changed>, Error> {
-    let (hub, tree) = history_of(f, session)?;
+    let (hub, tree) = history_of(f, session).await?;
     let found = crate::clock::blocking(move || from_history(&hub, &tree))
         .await
         .map_err(|e| fail(e.to_string()))?
@@ -174,7 +174,7 @@ pub async fn changed(f: &Front, session: &str) -> Result<Option<Changed>, Error>
 /// tree it shares with you (your checkout: your uncommitted and untracked files, your typing) only its own records
 /// count; in a tree of its own, the branch against its base.
 pub async fn edited(f: &Front, session: &str) -> Result<Option<Changed>, Error> {
-    let (hub, tree) = history_of(f, session)?;
+    let (hub, tree) = history_of(f, session).await?;
     let (sid, now) = (session.to_owned(), crate::clock::wall_secs());
     let found = crate::clock::blocking(move || {
         if hub
@@ -207,7 +207,7 @@ pub async fn edited(f: &Front, session: &str) -> Result<Option<Changed>, Error> 
 
 /// Whether SESSION works in a tree it shares with you ([`crate::history::Hub::shared_with`]).
 pub async fn shared(f: &Front, session: &str) -> Result<bool, Error> {
-    let (hub, tree) = history_of(f, session)?;
+    let (hub, tree) = history_of(f, session).await?;
     let sid = session.to_owned();
     crate::clock::blocking(move || hub.shared_with(&tree, &sid))
         .await
@@ -248,7 +248,7 @@ pub struct RecordHunk {
 
 /// SESSION's edit records' hunks on its branch, each with its record's cause.
 pub async fn record_hunks(f: &Front, session: &str) -> Result<Vec<RecordHunk>, Error> {
-    let (hub, tree) = history_of(f, session)?;
+    let (hub, tree) = history_of(f, session).await?;
     let (sid, now) = (session.to_owned(), crate::clock::wall_secs());
     crate::clock::blocking(move || {
         let listed = hub.op_hunks(&tree, None, Some(&sid), now)?;
@@ -289,7 +289,7 @@ pub async fn hunks(f: &Front, _: &Caller, p: HunksParams) -> Result<Hunks, Error
 pub async fn diff_of(f: &Front, session: &str, path: &str) -> Result<String, Error> {
     let path = path.to_owned();
     check_path(&path).map_err(fail)?;
-    let (hub, tree) = history_of(f, session)?;
+    let (hub, tree) = history_of(f, session).await?;
     let (sid, now) = (session.to_owned(), crate::clock::wall_secs());
     crate::clock::blocking(move || {
         if hub.shared_with(&tree, &sid)? {
@@ -348,7 +348,7 @@ pub async fn changed_lines(
 pub async fn file_at(f: &Front, _: &Caller, p: FileAtParams) -> Result<FileAt, Error> {
     let path = p.path.into_inner();
     check_path(&path).map_err(fail)?;
-    let (hub, tree) = history_of(f, p.session.as_str())?;
+    let (hub, tree) = history_of(f, p.session.as_str()).await?;
     let (session, seq) = (p.session.as_str().to_owned(), p.seq);
     let found = crate::clock::blocking(move || hub.file_at_step(&tree, &path, &session, seq))
         .await

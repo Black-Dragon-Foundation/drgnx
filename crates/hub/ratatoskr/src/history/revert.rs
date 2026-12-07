@@ -137,7 +137,7 @@ async fn keep(f: &Front, plan: &Plan) -> Result<i64, Error> {
         .dirs
         .get()
         .ok_or_else(|| internal("the hub has no state folder"))?;
-    let (hub, tree) = f.core.history.of_tree(&dirs.hub, &plan.cwd)?;
+    let (hub, tree) = f.core.history.of_tree_async(&dirs.hub, &plan.cwd).await?;
     let json = serde_json::to_string(plan).map_err(|e| internal(e.to_string()))?;
     let (id, now) = (preview_id()?, crate::clock::wall_secs());
     crate::clock::blocking(move || {
@@ -317,17 +317,17 @@ async fn plan_for(f: &Front, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>)
         .rev()
         .find(|s| s.seq <= t.seq && s.snapshot.is_some())
         .unwrap_or(&step);
-    let history = f
-        .dirs
-        .get()
-        .and_then(|d| f.core.history.of_tree(&d.hub, &cwd).ok())
-        .map(|(hub, tree)| FromHistory {
-            hub,
-            tree,
-            since: anchor.end.unwrap_or(anchor.start),
-            // read here: a blocking thread does not carry the virtual clock
-            now: crate::clock::wall_secs(),
-        });
+    let opened = match f.dirs.get() {
+        Some(d) => f.core.history.of_tree_async(&d.hub, &cwd).await.ok(),
+        None => None,
+    };
+    let history = opened.map(|(hub, tree)| FromHistory {
+        hub,
+        tree,
+        since: anchor.end.unwrap_or(anchor.start),
+        // read here: a blocking thread does not carry the virtual clock
+        now: crate::clock::wall_secs(),
+    });
     let root = f
         .dirs
         .get()
@@ -809,7 +809,8 @@ async fn record(f: &Front, s: &Saved) -> villa::Result<i64> {
     let (hub, tree) = f
         .core
         .history
-        .of_tree(&dirs.hub, &s.plan.cwd)
+        .of_tree_async(&dirs.hub, &s.plan.cwd)
+        .await
         .map_err(|e| e.message)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let json = serde_json::to_string(s).map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -915,7 +916,7 @@ fn goes(s: &Saved, path: &Path) -> Goes {
 /// finished after a restart, whose core is new.
 async fn expect(f: &Front, s: &Saved, path: &Path) {
     let Some(dirs) = f.dirs.get() else { return };
-    let Ok((hub, tree)) = f.core.history.of_tree(&dirs.hub, &s.plan.cwd) else {
+    let Ok((hub, tree)) = f.core.history.of_tree_async(&dirs.hub, &s.plan.cwd).await else {
         return;
     };
     let what = goes(s, path);
@@ -1270,7 +1271,8 @@ async fn clear(f: &Front, p: &Plan, op: i64) -> villa::Result<()> {
     let (hub, _) = f
         .core
         .history
-        .of_tree(&dirs.hub, &p.cwd)
+        .of_tree_async(&dirs.hub, &p.cwd)
+        .await
         .map_err(|e| villa::Error::internal(e.message))?;
     crate::clock::blocking(move || hub.lock().h.clear_pending(verdandi::OpId(op)).map(drop))
         .await

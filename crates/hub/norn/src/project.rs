@@ -763,14 +763,17 @@ impl Door {
     pub async fn place(&self, dir: &Path) -> villa::Result<Placed> {
         let at = dir.to_path_buf();
         let door = self.clone();
-        let observed = saman::spawn_blocking("project-observe", move || {
-            door.observe_here(&at).map_err(|e| {
-                // the folder as git could not read it: its real path, so a known place still matches
-                (e, std::fs::canonicalize(&at).unwrap_or(at))
+        let observed = saman::blocking::GIT
+            .run("project-observe", move || {
+                door.observe_here(&at).map_err(|e| {
+                    // the folder as git could not read it: its real path, so a known place still matches
+                    (e, std::fs::canonicalize(&at).unwrap_or(at))
+                })
             })
-        })
-        .await
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?;
+            .await
+            .map_err(|e| {
+                villa::Error::internal(format!("the project of {}: {e}", dir.display()))
+            })?;
         // a git that could not answer is `Unavailable` (known places keep their project), not a plain folder
         let (observed, seen, git_error) = match observed {
             Ok(o) => {
@@ -895,7 +898,8 @@ impl Door {
     /// reader of settings never makes a project). None while DIR is in no known project, or matches two.
     pub async fn known(&self, dir: &Path) -> villa::Result<Option<Identity>> {
         let at = dir.to_path_buf();
-        let observed = saman::spawn_blocking("project-observe", move || observe(&at))
+        let observed = saman::blocking::GIT
+            .run("project-observe", move || observe(&at))
             .await
             .map_err(|e| {
                 villa::Error::internal(format!("the project of {}: {e}", dir.display()))

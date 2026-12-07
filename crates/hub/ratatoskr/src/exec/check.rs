@@ -11,7 +11,6 @@ use crate::runners::jobpack::{self, Source};
 use crate::runners::sync;
 use runstav::methods::runners::{CheckParams, CheckRole, CheckStarted, StageStarted};
 use serde_json::json;
-use sleipnir::artifact::image::TreeFiles;
 use std::collections::BTreeMap;
 
 /// The registry route of an `image` artifact is not built: a tag is never found there.
@@ -198,7 +197,14 @@ pub(crate) async fn green(
     }
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
-    let files = FrozenFiles::new(&frozen).map_err(villa_err)?;
+    let files = FrozenFiles::open(&frozen).await.map_err(villa_err)?;
+    let project_file = files
+        .texts(vec![vordr::jobs::FILE.to_string()])
+        .await
+        .map_err(villa_err)?
+        .into_iter()
+        .next()
+        .flatten();
     // every read of the base commit is git: blocking work, on a blocking thread
     let role = match p.role {
         Some(CheckRole::Author) => forseti::Role::Author,
@@ -229,12 +235,7 @@ pub(crate) async fn green(
     }
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
-    let texts = gate_texts(
-        files.text(vordr::jobs::FILE),
-        base,
-        overlay_text,
-        presets_base,
-    );
+    let texts = gate_texts(project_file, base, overlay_text, presets_base);
     let found = jobpack::discover(role, &texts)
         .map_err(villa_err)?
         .ok_or_else(|| no_answer("no project file at the base: there is no gate".into()))?;
@@ -271,7 +272,7 @@ pub(crate) async fn green(
             arch: &|declared, host| {
                 leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
             },
-            tree: &files,
+            tree: &*files,
         },
         &NoRegistry,
         &mut TagDigests::default(),
@@ -416,18 +417,27 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     let (frozen, overlay_text) = freeze
         .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
         .map_err(villa_err)?;
-    let files = FrozenFiles::new(&frozen).map_err(villa_err)?;
+    let files = FrozenFiles::open(&frozen).await.map_err(villa_err)?;
     // the base's pack is read for an author too: his networked entries are compared with the base's (`jobpack::discover`)
     // the project's own presets: an author's from the tree, a gate's from the base (a branch cannot loosen its gate
     // through a preset; a preset the base lacks is not read)
     let names = preset_names(files.listing());
+    let project_file = files
+        .texts(vec![vordr::jobs::FILE.to_string()])
+        .await
+        .map_err(villa_err)?
+        .into_iter()
+        .next()
+        .flatten();
+    let preset_files: Vec<String> = names
+        .iter()
+        .map(|n| format!(".drgnx/presets/{n}.toml"))
+        .collect();
+    let preset_texts = files.texts(preset_files).await.map_err(villa_err)?;
     let presets_tree: Vec<(String, String)> = names
         .iter()
-        .filter_map(|n| {
-            files
-                .text(&format!(".drgnx/presets/{n}.toml"))
-                .map(|t| (n.clone(), t))
-        })
+        .zip(preset_texts)
+        .filter_map(|(n, t)| t.map(|t| (n.clone(), t)))
         .collect();
     // every read of the base commit is git: blocking work, on a blocking thread (a gate's fetch reads its `config`
     // from the base commit, so a gate lists its tree too)
@@ -453,7 +463,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
     let texts = Texts {
-        tree: files.text(vordr::jobs::FILE),
+        tree: project_file,
         base,
         overlay: overlay_text,
         presets_tree,
@@ -495,7 +505,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             arch: &|declared, host| {
                 leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
             },
-            tree: &files,
+            tree: &*files,
         };
         graph::graph(
             &found,
@@ -508,20 +518,37 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         .map_err(villa_err)?
     };
     // a fetch's build is given the files it names, never the whole tree (`Frozen::for_fetch`)
-    let mut frozen = frozen;
-    {
+    // (it reads the base commit's `config` files from git: on a git thread)
+    let frozen = {
         let blobs = frozen.blobs.clone();
-        let config = |p: &str| sync::base_file_entry(&top, &at, &blobs, p);
-        let base = base_listing.as_deref().map(|listing| sync::Base {
-            listing,
-            config: &config,
-        });
-        for pl in &planned {
-            frozen
-                .keep_fetches(&pl.job.artifacts, files.listing(), base)
-                .map_err(villa_err)?;
-        }
-    }
+        let (top, at, files) = (top.clone(), at.clone(), files.clone());
+        let (base_listing, uses) = (
+            base_listing.clone(),
+            planned
+                .iter()
+                .map(|pl| pl.job.artifacts.clone())
+                .collect::<Vec<_>>(),
+        );
+        let mut kept = frozen;
+        saman::blocking::GIT
+            .run(
+                "check-keep-fetches",
+                move || -> villa::Result<sync::Frozen> {
+                    let config = |p: &str| sync::base_file_entry(&top, &at, &blobs, p);
+                    let base = base_listing.as_deref().map(|listing| sync::Base {
+                        listing,
+                        config: &config,
+                    });
+                    for artifacts in &uses {
+                        kept.keep_fetches(artifacts, files.listing(), base)?;
+                    }
+                    Ok(kept)
+                },
+            )
+            .await
+            .map_err(villa_err)?
+            .map_err(villa_err)?
+    };
     saman::lock(&inner.frozen).insert(check.clone(), Arc::new(frozen.clone()));
     let mut jobs: BTreeMap<String, String> = BTreeMap::new();
     let mut stages = vec![];

@@ -576,9 +576,9 @@ impl Live {
     /// when git cannot answer, or for a folder that matches two projects.
     pub async fn repo_of(&self, top: &Path) -> Option<String> {
         let door = self.door.get()?;
-        match door.holding_blocking(top) {
+        match door.holding(top).await {
             Ok(Some(id)) => Some(id),
-            _ => door.identify_blocking(top).ok().map(|who| who.id),
+            _ => door.identify(top).await.ok().map(|who| who.id),
         }
     }
 
@@ -692,7 +692,12 @@ impl Live {
         let found = match known {
             Some(f) => f,
             None => {
-                let f = checkout_top(path);
+                // the `.git` entries are read on a file thread, never on the caller's worker
+                let at = path.to_path_buf();
+                let f = saman::blocking::FS
+                    .run("presence:checkout", move || checkout_top(&at))
+                    .await
+                    .ok()?;
                 let mut all = lock(&self.checkouts);
                 if all.len() >= CHECKOUTS_MAX {
                     all.clear();

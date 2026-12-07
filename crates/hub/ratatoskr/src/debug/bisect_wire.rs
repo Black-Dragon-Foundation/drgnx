@@ -541,7 +541,7 @@ async fn gather(
     let rootp = PathBuf::from(root);
     let (git_dir, common) = crate::history::wire::git_dirs(&rootp)
         .ok_or_else(|| invalid(format!("{root} is not a git worktree")))?;
-    let (hub, tree) = front.core.history.of_tree(&dirs.hub, &rootp)?;
+    let (hub, tree) = front.core.history.of_tree_async(&dirs.hub, &rootp).await?;
     let rec = front.debug.debug(front).records();
     if let Some(r) = &rec {
         r.written().await;

@@ -214,13 +214,16 @@ fn store(e: Error) -> WireError {
     }
 }
 
-fn tree_of(f: &Front, worktree: &str) -> std::result::Result<(Arc<Hub>, Tree), WireError> {
+async fn tree_of(f: &Front, worktree: &str) -> std::result::Result<(Arc<Hub>, Tree), WireError> {
     let dir = f
         .dirs
         .get()
         .map(|d| d.hub.clone())
         .ok_or_else(|| internal("the hub has no state folder"))?;
-    f.core.history.of_tree(&dir, Path::new(worktree))
+    f.core
+        .history
+        .of_tree_async(&dir, Path::new(worktree))
+        .await
 }
 
 fn n(v: usize) -> i64 {
@@ -243,7 +246,7 @@ pub async fn op_hunks(
     if p.op.is_some() == p.session.is_some() {
         return Err(invalid("op", "name one record (op) or one session"));
     }
-    let (hub, tree) = tree_of(f, &p.worktree)?;
+    let (hub, tree) = tree_of(f, &p.worktree).await?;
     let session = p
         .session
         .map(|s| s.trim_start_matches("session:").to_owned());
@@ -319,7 +322,7 @@ pub async fn provenance(
     p: w::ProvenanceParams,
 ) -> std::result::Result<w::Provenance, WireError> {
     user_only(c)?;
-    let (hub, tree) = tree_of(f, &p.worktree)?;
+    let (hub, tree) = tree_of(f, &p.worktree).await?;
     let (op, path, index) = match (p.path, p.line, p.op, p.index) {
         (Some(path), Some(line), None, None) => {
             let line = usize::try_from(line)
@@ -447,7 +450,7 @@ pub async fn revert_hunk(
             format!("protected: the hub never writes {}", p.path),
         ));
     }
-    let (hub, tree) = tree_of(f, &p.worktree)?;
+    let (hub, tree) = tree_of(f, &p.worktree).await?;
     let Some(_held) = f.core.history.reverts.hold(&tree.root) else {
         return Err(refused(
             "busy",

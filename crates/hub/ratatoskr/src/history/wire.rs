@@ -149,7 +149,52 @@ impl Hubs {
 
     /// The history KEY under DIR for a caller on a runtime worker: one not open yet is opened in the SQLite class.
     pub(crate) async fn hub_for_async(&self, dir: &Path, key: &str) -> Result<Arc<Hub>, Error> {
-        self.hub_for(dir, key)
+        if let Some(h) = lock(&self.open).get(key) {
+            return Ok(h.clone());
+        }
+        // the file is opened on a SQLite thread, with no lock held; two callers that opened it at once keep the first
+        let at = dir.join(key);
+        let opened = saman::blocking::SQLITE
+            .run("history-open", move || Hub::open(&at))
+            .await
+            .map_err(|e| internal(e.to_string()))?
+            .map_err(|e| internal(e.to_string()))?;
+        let mut open = lock(&self.open);
+        if let Some(h) = open.get(key) {
+            return Ok(h.clone());
+        }
+        let hub = Arc::new(opened);
+        if let Some(bus) = &self.bus {
+            hub.with(|h| h.publish_to(bus.clone(), &format!("history/{key}")))
+                .map_err(|e| internal(e.to_string()))?;
+        }
+        hub.start_timers();
+        open.insert(key.to_owned(), hub.clone());
+        Ok(hub)
+    }
+
+    /// [`Hubs::of_tree`] for a caller on a runtime worker: the folder's git entries are read on a file thread and a history
+    /// not open yet is opened on a SQLite thread ([`Hubs::hub_for_async`]).
+    pub(crate) async fn of_tree_async(
+        &self,
+        state: &Path,
+        root: &Path,
+    ) -> Result<(Arc<Hub>, Tree), Error> {
+        let at = root.to_path_buf();
+        let (dirs, head) = saman::blocking::FS
+            .run("history-tree", move || {
+                let dirs = git_dirs(&at);
+                let head = crate::timeline::snapshot::head_of(&at);
+                (dirs, head)
+            })
+            .await
+            .map_err(|e| internal(e.to_string()))?;
+        let (git_dir, common) =
+            dirs.ok_or_else(|| invalid(format!("{} is not a git worktree", root.display())))?;
+        let hub = self
+            .hub_for_async(&state.join("history"), &key_of(&common))
+            .await?;
+        Ok((hub, Tree::new(root, &git_dir, head.as_deref())))
     }
 
     /// Every project history under STATE (`<state>/history/<project>/`), opened.

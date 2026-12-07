@@ -307,7 +307,7 @@ async fn heat_layer(f: &Front, file: &str, ask: &Ask, lines: u32) -> Option<Laye
         "blame" => {
             let (root, rel) = (root?, rel?);
             let dir = f.dirs.get()?.hub.clone();
-            let (hub, tree) = f.core.history.of_tree(&dir, &root).ok()?;
+            let (hub, tree) = f.core.history.of_tree_async(&dir, &root).await.ok()?;
             let b = crate::clock::blocking(move || hub.git_blame(&tree, &rel))
                 .await
                 .ok()?

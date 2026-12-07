@@ -76,12 +76,24 @@ impl FrozenFiles {
     /// [`FrozenFiles::new`] for a caller on a runtime worker: git runs in the git class, and the caller's task waits
     /// for it without holding its worker.
     pub async fn open(frozen: &Frozen) -> villa::Result<std::sync::Arc<FrozenFiles>> {
-        FrozenFiles::new(frozen).map(std::sync::Arc::new)
+        let frozen = frozen.clone();
+        saman::blocking::GIT
+            .run("frozen-open", move || FrozenFiles::new(&frozen))
+            .await?
+            .map(std::sync::Arc::new)
     }
 
     /// The texts of PATHS (`None` for a path the tree lacks), read in the git class.
-    pub async fn texts(self: &std::sync::Arc<Self>, paths: Vec<String>) -> Vec<Option<String>> {
-        paths.iter().map(|p| self.text(p)).collect()
+    pub async fn texts(
+        self: &std::sync::Arc<Self>,
+        paths: Vec<String>,
+    ) -> villa::Result<Vec<Option<String>>> {
+        let files = self.clone();
+        saman::blocking::GIT
+            .run("frozen-texts", move || {
+                paths.iter().map(|p| files.text(p)).collect()
+            })
+            .await
     }
 
     /// `(path, git blob id)` of the tree's files: what an artifact's `inputs` globs are matched on.
@@ -295,7 +307,7 @@ mod tests {
             GIT.now()
         );
         held.release();
-        let got = rt.block_on(reading).unwrap();
+        let got = rt.block_on(reading).unwrap().unwrap();
         assert_eq!(got, vec![Some("two\n".to_string()), None]);
     }
 

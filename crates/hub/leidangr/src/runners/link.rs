@@ -249,25 +249,35 @@ async fn read_loop(
                 annall::done(events.send(LinkEvent::Bye { runner }), "events send");
                 return;
             }
-            Frame::Log { r, offset, bytes } => match route.write_log(&runner, &r, offset, &bytes) {
-                None => tracing::info!(
-                    "runners: {runner}: a log frame about {} attempt {} ({:?}), which the hub never gave it: ignored",
-                    r.job,
-                    r.attempt,
-                    r.nonce
-                ),
-                Some(Ok(upto)) => {
-                    annall::done(
-                        events.send(LinkEvent::Logged {
-                            runner: runner.clone(),
-                            r,
-                            upto,
-                        }),
-                        "events send",
-                    );
+            Frame::Log { r, offset, bytes } => {
+                // the append is a file thread's work: the reader gives its worker back while it waits (frames stay in order)
+                let (route, who, at) = (route.clone(), runner.clone(), r.clone());
+                let written = saman::blocking::FS
+                    .run("link-log", move || {
+                        route.write_log(&who, &at, offset, &bytes)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Some(Err(std::io::Error::other(e.to_string()))));
+                match written {
+                    None => tracing::info!(
+                        "runners: {runner}: a log frame about {} attempt {} ({:?}), which the hub never gave it: ignored",
+                        r.job,
+                        r.attempt,
+                        r.nonce
+                    ),
+                    Some(Ok(upto)) => {
+                        annall::done(
+                            events.send(LinkEvent::Logged {
+                                runner: runner.clone(),
+                                r,
+                                upto,
+                            }),
+                            "events send",
+                        );
+                    }
+                    Some(Err(e)) => tracing::warn!("runners: {runner}: {} log: {e}", r.job),
                 }
-                Some(Err(e)) => tracing::warn!("runners: {runner}: {} log: {e}", r.job),
-            },
+            }
             frame => {
                 annall::done(
                     events.send(LinkEvent::Frame {
