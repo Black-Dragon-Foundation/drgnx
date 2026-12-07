@@ -123,6 +123,7 @@ impl CoordTool for ImplReport {
                 runs: a.runs.unwrap_or_default(),
             };
             let now = coord.now();
+            let task = r.task.clone();
             let (id, after) = coord
                 .db()
                 .write(hub_meta("mcp:impl_report"), move |tx| {
@@ -131,8 +132,16 @@ impl CoordTool for ImplReport {
                 })
                 .await
                 .map_err(fail)?;
+            // a task that goes into its review gets its package from the hub's runs (git reads it, so the hub builds it)
+            let mut answer = json!({"id": id, "stage": after.word()});
+            if matches!(after, Stage::Review { .. }) {
+                match coord.hub().review_package(task).await {
+                    Ok(p) => answer["package"] = json!(p),
+                    Err(e) => answer["package_error"] = json!(e),
+                }
+            }
             coord.hub().notify();
-            Ok(text(&json!({"id": id, "stage": after.word()})))
+            Ok(text(&answer))
         })
     }
 }
@@ -383,6 +392,20 @@ impl CoordTool for WorkNext {
                         Stage::Review { round } | Stage::Fix { round, .. } => Some(*round),
                         _ => None,
                     };
+                    // the reviewer's package: the newest one built for the task
+                    let package: Option<Value> = match &cur {
+                        Stage::Review { .. } | Stage::FinalReview => c
+                            .query_row(
+                                "select p.data from link l join entity p on p.n = l.src join entity t on t.n = l.dst \
+                                 where t.id = ?1 and l.kind = 'package_of' and l.tx_to = ?2 \
+                                 and p.kind = 'review_package' and p.retired_tx is null order by p.n desc limit 1",
+                                (&id, urdr::graph::schema::SENTINEL),
+                                |r| r.get::<_, String>(0),
+                            )
+                            .ok()
+                            .and_then(|d| serde_json::from_str(&d).ok()),
+                        _ => None,
+                    };
                     let word = cur.word();
                     let recap = format!(
                         "{}: {word}{}, kind {}",
@@ -396,6 +419,7 @@ impl CoordTool for WorkNext {
                         "gate_waiting": waiting_on(&cur, kind, &met, open).map(GateName::word),
                         "last_run": last_run,
                         "skill": skill_of(&cur),
+                        "package": package,
                         "recap": recap,
                         "brief": proc_::brief(c, &id)?,
                     }))

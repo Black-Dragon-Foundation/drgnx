@@ -576,6 +576,17 @@ impl Hub for ToolHub {
         })
     }
 
+    /// TASK's review package, built from the hub's runs (git reads the test edits, so the hub builds it, not the tool).
+    fn review_package(&self, task: String) -> BoxFuture<'_, Result<Option<String>, String>> {
+        let front = self.front();
+        Box::pin(async move {
+            let f = front.ok_or("the hub is starting")?;
+            stjorn::records::process_gates::review_package(&f.writer.db, &task)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
     /// A session's role, as the hub's session table has it now (its matrix column).
     fn session_role(&self, sid: &str) -> Option<norn::matrix::Role> {
         use stjorn::host::Host as _;

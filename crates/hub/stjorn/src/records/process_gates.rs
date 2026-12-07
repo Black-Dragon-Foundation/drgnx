@@ -197,8 +197,69 @@ pub async fn refresh(db: &CoordDb, task: &str) -> Result<Vec<GateName>, CoordErr
 /// Build the review package of TASK ([`norn::write::package::build`]): the head is the newest linked run's commit, the
 /// test edits are the test files changed from the red run's tree to that head, read with git in that run's worktree.
 /// None when the runs do not name all three (no red gate yet, a run with no commit or worktree).
-pub async fn review_package(_db: &CoordDb, _task: &str) -> villa::Result<Option<String>> {
-    Ok(None)
+pub async fn review_package(db: &CoordDb, task: &str) -> villa::Result<Option<String>> {
+    let id = task.to_owned();
+    let found = db
+        .read(move |c| {
+            let Some(red) = stage::gates_met(c, &id)?
+                .into_iter()
+                .find(|(g, _)| *g == GateName::Red)
+                .map(|(_, run)| run)
+            else {
+                return Ok(None);
+            };
+            let red_tree = urdr::graph::entity::by_id(c, &red)?
+                .and_then(|r| r.data["tree"].as_str().map(str::to_owned))
+                .map(|t| t.split(':').next().unwrap_or_default().to_owned());
+            // the newest run of the task's branch: its commit is the head, its worktree the repository git reads
+            let newest: Option<String> = c
+                .query_row(
+                    "select r.data from link l join entity r on r.n = l.src join entity t on t.n = l.dst \
+                     where t.id = ?1 and l.kind = 'ran_for' and l.tx_to = ?2 and r.kind = 'run' \
+                     and r.retired_tx is null order by r.n desc limit 1",
+                    (&id, SENTINEL),
+                    |r| r.get(0),
+                )
+                .ok();
+            let newest: Option<Value> = newest.and_then(|d| serde_json::from_str(&d).ok());
+            let text = |k: &str| {
+                newest
+                    .as_ref()
+                    .and_then(|d| d[k].as_str())
+                    .map(str::to_owned)
+            };
+            Ok(match (red_tree, text("commit"), text("worktree")) {
+                (Some(tree), Some(head), Some(wt)) if !tree.is_empty() => Some((tree, head, wt)),
+                _ => None,
+            })
+        })
+        .await
+        .map_err(|e| villa::Error::internal(e.to_string()))?;
+    let Some((tree, head, wt)) = found else {
+        return Ok(None);
+    };
+    let at = head.clone();
+    let edits = saman::spawn_blocking("review-package", move || {
+        crate::orch::red_first::test_edits_since(
+            std::path::Path::new(&wt),
+            &tree,
+            &at,
+            &crate::orch::policy::default_pack(),
+        )
+    })
+    .await??;
+    let task = task.to_owned();
+    let id = db
+        .write(
+            TxMeta::new("hub", Class::System, "records:review-package"),
+            move |tx| {
+                let hub = norn::lifecycle::caller_of(tx);
+                Ok(norn::write::package::build(tx, &task, &head, &edits, &hub)?)
+            },
+        )
+        .await
+        .map_err(|e| villa::Error::internal(e.to_string()))?;
+    Ok(Some(id))
 }
 
 /// Refresh every task the run RUN is linked to (`ran_for`).
