@@ -181,7 +181,7 @@ impl Watch {
                     && before < HANG_LIMIT
                     && self.episode_for >= HANG_LIMIT
                 {
-                    acts.push(Act::ForcedEnd(crate::Exit::Stopped));
+                    acts.push(Act::ForcedEnd(crate::Exit::Restart));
                 }
             }
         } else if self.episode {

@@ -63,10 +63,15 @@ impl Store {
         let ended = Arc::new(AtomicBool::new(false));
         let done = ended.clone();
         let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file));
+        let mine = beat.clone();
         let thread = saman::spawn_thread("urdr", move || {
+            // a panic of a request reads as `Dead`, a quiet end as `Idle`
+            let _alive = mine.guard();
             while let Some(Job::Run(at, job)) = rx.blocking_recv() {
                 *saman::lock(&seen) = Some((at, Instant::now()));
+                mine.busy(0);
                 job(&conn);
+                mine.idle();
                 *saman::lock(&seen) = None;
             }
             // the connection closes with this thread; the stop is seen only after that

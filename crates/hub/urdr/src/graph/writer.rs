@@ -298,9 +298,12 @@ fn spawn(
     let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done = ended.clone();
     let beat = crate::thread::beat_of("urdr-writer");
+    let mine = beat.clone();
     let thread = saman::spawn_thread("urdr-writer", move || {
+        // a panic reads as `Dead`
+        let _alive = mine.guard();
         state.open();
-        state.serve(rx);
+        state.serve(rx, &mine);
         // the connection closes with the state; the stop is seen only after that
         drop(state);
         done.store(true, std::sync::atomic::Ordering::Release);
@@ -807,17 +810,22 @@ impl State {
 
     /// The thread's loop: a batch per first write (drained up to `max_batch`, or until `max_wait` after it), and
     /// ticks and maintenance between batches. A non-write message that arrives mid-batch closes the batch first.
-    fn serve(&mut self, rx: mpsc::Receiver<Msg>) {
+    fn serve(&mut self, rx: mpsc::Receiver<Msg>, beat: &saman::beat::Beat) {
         let max_batch = self.opts.max_batch.max(1);
         let mut pending: Option<Msg> = None;
         loop {
             let first = match pending.take() {
                 Some(m) => m,
-                None => match rx.recv() {
-                    Ok(m) => m,
-                    Err(_) => return,
-                },
+                None => {
+                    beat.idle();
+                    match rx.recv() {
+                        Ok(m) => m,
+                        Err(_) => return,
+                    }
+                }
             };
+            // a batch runs: the beat says so until the thread waits for the next one
+            beat.busy(0);
             match first {
                 Msg::Stop => return,
                 Msg::Tick(reply) => {
