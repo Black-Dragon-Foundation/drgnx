@@ -81,7 +81,7 @@ impl Replay {
                     let f = lv.0 as usize;
                     t.splice(pos..pos, self.chars[f..f + len].iter().copied());
                 }
-                XfOp::Del { pos, len } => {
+                XfOp::Del { pos, len, .. } => {
                     t.drain(pos..pos + len);
                 }
             }

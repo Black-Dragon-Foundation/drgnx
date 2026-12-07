@@ -657,6 +657,18 @@ migrations = ["crates/hub/verdandi/src/schema.rs"]
 version = "the op's id"
 restart = "read from the file; previews are dropped"
 
+# streams.db: the event streams' index, seals, causes and the writers' registry; the events themselves are in the segments
+[[store]]
+name = "streams"
+owner = "spor"
+class = "source"
+db = "streams/streams.db"
+tables = ["streams", "writers", "doc_index", "seals", "causes", "journal_pos", "stream_setting", "seq_floor"]
+writers = ["crates/hub/spor/src/stream_state.rs"]
+migrations = ["crates/hub/spor/src/schema.rs"]
+version = "urdr::version counter `streams`"
+restart = "read from the file; segment bytes past the last committed offset are cut; an unacknowledged push ends lost"
+
 # hub history (past sessions): fylgja
 [[store]]
 name = "past"

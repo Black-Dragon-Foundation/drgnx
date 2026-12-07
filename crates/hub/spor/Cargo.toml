@@ -1,6 +1,6 @@
 [package]
 name = "spor"
-description = "Spor, the trail: the hub's streams of events. For now the text list's merge engine (our own Eg-walker)"
+description = "Spor, the trail: the hub's streams of events (the text list's merge engine, the stores of streams, conflicts, undo, compaction)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,14 +10,26 @@ publish = false
 [dependencies]
 villa.workspace = true
 vefr = { path = "../../core/vefr", version = "0.1.0" }
+skra = { path = "../../core/skra", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }
+skipan = { path = "../../std/skipan", version = "0.1.0" }
+saman.workspace = true
+stund.workspace = true
+eitri.workspace = true
+hulda.workspace = true
+ring.workspace = true
+sha2.workspace = true
+rusqlite.workspace = true
+inventory.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar = "2.7"
 
 [dev-dependencies]
 proptest.workspace = true
-stund.workspace = true
 flate2.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
-skra = { path = "../../core/skra", version = "0.1.0" }
+tempfile.workspace = true
 
 [lints]
 workspace = true

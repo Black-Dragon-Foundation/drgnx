@@ -7725,12 +7725,24 @@ dependencies = [
 name = "spor"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "flate2",
+ "hulda",
+ "inventory",
  "proptest",
+ "ring",
+ "rusqlite",
+ "saman",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
+ "similar",
+ "skipan",
  "skra",
+ "straumr",
  "stund",
+ "tempfile",
+ "urdr",
  "vefr",
  "villa",
 ]

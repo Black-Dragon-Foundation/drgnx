@@ -83,7 +83,7 @@ fn replay(trace: &Value) -> String {
                 let first = lv.0 as usize;
                 text.splice(pos..pos, chars[first..first + len].iter().copied());
             }
-            XfOp::Del { pos, len } => {
+            XfOp::Del { pos, len, .. } => {
                 text.drain(pos..pos + len);
             }
         }

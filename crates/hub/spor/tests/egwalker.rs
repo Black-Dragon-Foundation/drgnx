@@ -205,7 +205,7 @@ fn apply(text: &mut Vec<char>, chars: &BTreeMap<u32, char>, ops: &[XfOp]) {
                 let new: Vec<char> = (0..len as u32).map(|k| chars[&(lv.0 + k)]).collect();
                 text.splice(pos..pos, new);
             }
-            XfOp::Del { pos, len } => {
+            XfOp::Del { pos, len, .. } => {
                 text.drain(pos..pos + len);
             }
         }

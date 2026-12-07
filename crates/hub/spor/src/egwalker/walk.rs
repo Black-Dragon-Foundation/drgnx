@@ -18,8 +18,9 @@ use super::state::{BASE_SPAN, Cid, Prep, STEP, State};
 pub enum XfOp {
     /// The chars of the event that has local version `lv`, `len` of them, inserted at `pos`.
     Ins { pos: usize, lv: Lv, len: usize },
-    /// `len` chars deleted at `pos`. A delete of a char that is gone already gives no op.
-    Del { pos: usize, len: usize },
+    /// `len` chars deleted at `pos`, by the event that has local version `lv` (its first one). A delete of a char that
+    /// is gone already gives no op.
+    Del { pos: usize, len: usize, lv: Lv },
 }
 
 /// Where a char is at a version.
@@ -127,6 +128,7 @@ impl<'g> Merge<'g> {
                     self.out.push(XfOp::Del {
                         pos: pos as usize,
                         len: len as usize,
+                        lv: node.first,
                     });
                 }
             }
@@ -278,6 +280,7 @@ impl Graph {
                     ops.push(XfOp::Del {
                         pos: node.pos,
                         len: count,
+                        lv: node.first,
                     });
                 }
             }
