@@ -25,10 +25,22 @@ pub(crate) struct Emit<'a> {
     pub atlases: &'a mut Atlases,
     pub theme: &'a Theme,
     pub scale: &'a Scale,
+    /// The content layer's items.
     pub out: Vec<Prim>,
+    /// Each overlay card's items, in drawing order: a floating layer each (`crate::layers`).
+    pub floats: Vec<(BlockId, Vec<Prim>)>,
+    /// The float the walk is inside, else `None` (the content layer).
+    pub into: Option<usize>,
 }
 
 impl Emit<'_> {
+    /// Item P into the layer the walk is in.
+    fn push(&mut self, p: Prim) {
+        match self.into.and_then(|i| self.floats.get_mut(i)) {
+            Some((_, f)) => f.push(p),
+            None => self.out.push(p),
+        }
+    }
     /// Place B at (X, Y) (logical px) and its children under it; CLIP is what an item of it may show in (device px).
     pub fn place(&mut self, b: BlockId, x: f32, y: f32, clip: Rect) -> villa::Result<()> {
         let Some(en) = self.lay.cache.get(&b) else {
@@ -45,10 +57,18 @@ impl Emit<'_> {
             },
         );
         let px = rect.to_px(self.scale);
+        let tree = self.tree;
+        let kind = tree.get(b).map(|n| &n.kind);
+        // an overlay card and what is inside it are a floating layer of their own (one inside it stays in it)
+        let outer = self.into;
+        if outer.is_none() && matches!(kind, Some(Kind::Card(Level::Overlay))) {
+            self.floats.push((b, Vec::new()));
+            self.into = Some(self.floats.len() - 1);
+        }
         if !px.intersect(&clip).is_empty() {
             self.items(b, px, clip, content.as_deref().unwrap_or(""))?;
         }
-        let inner = match self.tree.get(b).map(|n| &n.kind) {
+        let inner = match kind {
             Some(Kind::Card(_) | Kind::Each { windowed: true, .. }) => px.intersect(&clip),
             _ => clip,
         };
@@ -57,6 +77,7 @@ impl Emit<'_> {
                 self.place(k, x + dx, y + dy, inner)?;
             }
         }
+        self.into = outer;
         Ok(())
     }
 
@@ -89,7 +110,7 @@ impl Emit<'_> {
                 let radius = t.metric(radius).to_px_f32(s);
                 let raised = *level != Level::InBuffer;
                 if raised {
-                    self.out.push(Prim::Shadow {
+                    self.push(Prim::Shadow {
                         id: name.item(0),
                         rect: r,
                         radius,
@@ -99,14 +120,14 @@ impl Emit<'_> {
                         argb: premultiplied(t.colour(shadow)),
                     });
                 }
-                self.out.push(Prim::Quad {
+                self.push(Prim::Quad {
                     id: name.item(1),
                     rect: r,
                     radius,
                     fill: t.colour(level.surface()).to_argb(),
                 });
                 if raised {
-                    self.out.push(Prim::Ring {
+                    self.push(Prim::Ring {
                         id: name.item(2),
                         rect: r,
                         radius,
@@ -121,7 +142,7 @@ impl Emit<'_> {
             }
             Kind::Icon(_) => self.icon(name.item(0), text, r, Token::Subtle),
             Kind::Button { icon, .. } => {
-                self.out.push(Prim::Quad {
+                self.push(Prim::Quad {
                     id: name.item(0),
                     rect: r,
                     radius: t.metric(Token::RBtn).to_px_f32(s),
@@ -136,7 +157,7 @@ impl Emit<'_> {
                 }
             }
             Kind::Input { .. } => {
-                self.out.push(Prim::Ring {
+                self.push(Prim::Ring {
                     id: name.item(0),
                     rect: r,
                     radius: t.metric(Token::RBtn).to_px_f32(s),
@@ -184,7 +205,7 @@ impl Emit<'_> {
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
         run.color = premultiplied(self.theme.colour(colour));
         run.clip = r.intersect(&clip);
-        self.out.push(Prim::Text { id, run });
+        self.push(Prim::Text { id, run });
         Ok(())
     }
 
@@ -199,7 +220,7 @@ impl Emit<'_> {
         if !glitnir::icon::ensure(self.atlases, &key) {
             return;
         }
-        self.out.push(Prim::Sprite {
+        self.push(Prim::Sprite {
             id,
             at: (r.x + (r.w - size) / 2, r.y + (r.h - size) / 2),
             key,

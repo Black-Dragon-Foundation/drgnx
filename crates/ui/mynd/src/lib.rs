@@ -18,6 +18,7 @@ mod host;
 mod input;
 mod items;
 mod keys;
+mod layers;
 pub mod layout;
 mod meaning;
 mod menu;

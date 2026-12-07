@@ -1,12 +1,13 @@
 //! The frame: what a window's documents draw. It syncs the structure (`when`, `switch`, `each`, `list`), lays the
 //! blocks out (again, within the frame, while a list moves its window), places them and emits their display items, and
-//! gives one `Content` layer commit per window: its scene when an item changed, and the exact damage. The host runs the
-//! engine's own frame (`tafl::Engine::frame`) before it.
+//! gives the window's layer commits (`crate::layers`): the `Content` layer and one `Floating` layer per overlay card,
+//! each with its scene when an item of it changed, and the exact damage. The host runs the engine's own frame
+//! (`tafl::Engine::frame`) before it.
 
 use std::collections::HashSet;
 
 use glitnir::geom::Rect;
-use glitnir::layer::{LayerCommit, LayerId, LayerKind, LayerProps};
+use glitnir::layer::LayerCommit;
 use kvardi::{Lp, Scale};
 use tafl::{Engine, Key};
 
@@ -39,12 +40,10 @@ pub struct Counters {
     pub frames: u64,
 }
 
-/// The content layer's id in a window's frame.
-const CONTENT: LayerId = LayerId(1);
-
 impl Documents {
-    /// The frame of window W.window for the instances ROOTS: one `Content` layer, its scene when an item changed (else
-    /// `None`: the last one stands) and its damage (empty when nothing changed).
+    /// The frame of window W.window for the instances ROOTS: the `Content` layer and one `Floating` layer per overlay
+    /// card, each with its scene when an item of it changed (else `None`: the last one stands) and its damage (empty
+    /// when nothing changed).
     pub fn frame(
         &mut self,
         w: WindowFrame,
@@ -103,6 +102,8 @@ impl Documents {
             theme,
             scale: &scale,
             out: Vec::new(),
+            floats: Vec::new(),
+            into: None,
         };
         let mut full = Rect::default();
         for r in &mine {
@@ -114,25 +115,14 @@ impl Documents {
             };
             emit.place(r.block, r.rect.x.0, r.rect.y.0, px)?;
         }
-        let prims = emit.out;
-        let damage =
-            crate::damage::diff(self.lay.drawn.get(&window).map(Vec::as_slice), &prims, full);
-        let scene = if damage.is_empty() {
-            None
-        } else {
+        let (base, floats) = (emit.out, emit.floats);
+        let commits = self.lay.layers.commits(window, base, floats, full);
+        if commits.iter().any(|c| !c.damage.is_empty()) {
             self.lay.counters.frames += 1;
-            Some(scene_of(&prims, full))
-        };
-        self.lay.drawn.insert(window, prims);
+        }
         self.lay.counters.measures += cache.misses() - misses;
         self.prune();
-        Ok(vec![LayerCommit {
-            id: CONTENT,
-            kind: LayerKind::Content,
-            scene,
-            damage,
-            props: LayerProps::default(),
-        }])
+        Ok(commits)
     }
 
     /// Forget what the layout kept of blocks that are gone.
@@ -211,12 +201,4 @@ impl Documents {
     pub fn counters(&self) -> Counters {
         self.lay.counters
     }
-}
-
-/// The content layer's picture: PRIMS over FULL (device px).
-fn scene_of(
-    prims: &[glitnir::prim::Prim],
-    full: Rect,
-) -> std::sync::Arc<glitnir::committed::Committed> {
-    glitnir::committed::Committed::one(full, prims.to_vec())
 }

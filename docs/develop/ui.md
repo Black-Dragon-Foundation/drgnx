@@ -70,7 +70,11 @@ instances. The host runs the engine's own frame (`tafl::Engine::frame`) first. T
 2. lays the blocks out (`layout::pass`). Lengths are logical px (`Lp`). A device pixel comes from `LpRect::to_px`,
    which rounds each edge on its own through `kvardi` (half away from zero), so the parts of a track sum to the track;
 3. places them, emits their display items (`items.rs`) and diffs them with the window's last items (`damage.rs`);
-4. gives one `Content` layer commit. Its scene is `Some` only when an item changed, and its damage is exact.
+4. gives the window's layer commits (`layers.rs`, the one store of what each layer drew last): the `Content` layer
+   (id 1) and one `Floating` layer per overlay card (`Level::Overlay`), which holds the card and everything inside it.
+   A card keeps its layer id while it shows, so a change under it never damages it. A layer's scene is `Some` only
+   when an item of it changed, and its damage is exact; a new floating layer's damage is only its own items' reach,
+   and a card that goes commits an empty scene over its old reach once.
 
 **Sizes.** A block's `width` and `height` are `Size::Fixed(lp)`, `Fit` (the content's), `Fill(share)` (a share of
 what its track has left) or `Percent(p)` (of its parent). Widths flow down and heights flow up:
