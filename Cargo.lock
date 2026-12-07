@@ -704,6 +704,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bru"
+version = "0.1.0"
+dependencies = [
+ "draugr",
+ "eitri",
+ "gix",
+ "hulda",
+ "similar",
+ "skra",
+ "spor",
+ "stig",
+ "straumr",
+ "stund",
+ "tempfile",
+ "villa",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

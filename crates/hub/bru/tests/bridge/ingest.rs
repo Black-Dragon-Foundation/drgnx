@@ -1,0 +1,223 @@
+//! Task 12: files and commits in as events, and the stream's files written back.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+use spor::WriterKind;
+
+use crate::common::{files, insert, person, put, remove, repo, store, text, tip, tree_files};
+
+fn p(s: &str) -> PathBuf {
+    PathBuf::from(s)
+}
+
+#[test]
+fn ingest_formatter_then_snapshot_roundtrips() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = store(&dir.path().join("store"));
+    let ada = person(&mut st, "ada");
+    let s = st.trunk("main").unwrap();
+    put(&mut st, s, ada, "a.rs", b"fn main(){\n  x()\n}\n", false);
+    put(
+        &mut st,
+        s,
+        ada,
+        "src/b.rs",
+        b"let y = 1\nlet z = 2\n",
+        false,
+    );
+    let root = dir.path().join("work");
+    let w = bru::materialise(&mut st, s, &root).expect("a materialise");
+    // the formatter rewrites both files
+    eitri::fs::write(root.join("a.rs"), b"fn main() {\n    x();\n}\n").unwrap();
+    eitri::fs::write(root.join("src/b.rs"), b"let y = 1;\nlet z = 2;\n").unwrap();
+    let fmt = bru::outside_writer(&mut st, "fmt").expect("a writer");
+    let got = bru::ingest_dir(&mut st, s, &root, &[p("a.rs"), p("src/b.rs")], fmt, &w.at)
+        .expect("an ingest");
+    assert_eq!(got.files, 2);
+    assert!(got.events > 0);
+    assert!(got.became_bytes.is_empty());
+    let new = st.events(s, None, &w.at).unwrap();
+    assert_eq!(new.len() as u32, got.events);
+    assert!(new.iter().all(|e| e.id.writer == fmt), "all `outside:fmt`");
+    let spec = st.writer_of(fmt).expect("a registered writer");
+    assert_eq!(spec.kind, WriterKind::Outside);
+    assert_eq!(spec.name, "outside:fmt");
+    // the stream, a commit and the disk agree
+    let r = repo(&dir.path().join("repo"));
+    let c = bru::snapshot(&r, &mut st, s, None, "after fmt").unwrap();
+    let on_disk = [
+        ("a.rs", b"fn main() {\n    x();\n}\n".to_vec()),
+        ("src/b.rs", b"let y = 1;\nlet z = 2;\n".to_vec()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    assert_eq!(tree_files(&r, c), on_disk);
+    assert_eq!(files(&mut st, s), on_disk);
+}
+
+#[test]
+fn ingest_pull_adds_each_change_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st1 = store(&dir.path().join("store1"));
+    let ada = person(&mut st1, "ada");
+    let s1 = st1.trunk("main").unwrap();
+    let f1 = put(&mut st1, s1, ada, "f1.txt", b"alpha\nbeta\ngamma\n", false);
+    put(&mut st1, s1, ada, "f2.txt", b"x", false);
+    let r = repo(&dir.path().join("repo"));
+    let c1 = bru::snapshot(&r, &mut st1, s1, None, "c1").unwrap();
+    let parents = tip(&mut st1, s1, f1);
+    insert(&mut st1, s1, ada, f1, 6, "BETA-", parents);
+    let c2 = bru::snapshot(&r, &mut st1, s1, Some(c1), "c2").unwrap();
+
+    let mut st2 = store(&dir.path().join("store2"));
+    let s2 = st2.trunk("main").unwrap();
+    let first = bru::ingest_commit(&mut st2, s2, &r, c1).unwrap();
+    assert_eq!(first.files, 2);
+    assert_eq!(first.events, 4, "two creates and two inserts");
+    let again = bru::ingest_commit(&mut st2, s2, &r, c1).unwrap();
+    assert_eq!(
+        (again.files, again.events),
+        (0, 0),
+        "the same commit adds nothing"
+    );
+    let pull = bru::ingest_commit(&mut st2, s2, &r, c2).unwrap();
+    assert_eq!((pull.files, pull.events), (1, 1), "one file, one insert");
+    let pull_again = bru::ingest_commit(&mut st2, s2, &r, c2).unwrap();
+    assert_eq!((pull_again.files, pull_again.events), (0, 0));
+    assert_eq!(files(&mut st2, s2), tree_files(&r, c2));
+    // the writer is the commit
+    let last = st2.events(s2, None, &skra::Version::default()).unwrap();
+    let w = last.last().expect("events").id.writer;
+    let spec = st2.writer_of(w).unwrap();
+    assert_eq!(spec.kind, WriterKind::Git);
+    assert_eq!(spec.name, format!("git:{c2}"));
+}
+
+#[test]
+fn a_utf8_file_rewritten_as_latin1_becomes_bytes_without_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = store(&dir.path().join("store"));
+    let ada = person(&mut st, "ada");
+    let s = st.trunk("main").unwrap();
+    let doc = put(&mut st, s, ada, "c.txt", "caf\u{e9}\n".as_bytes(), false);
+    put(&mut st, s, ada, "keep.txt", b"keep", false);
+    let root = dir.path().join("work");
+    let w = bru::materialise(&mut st, s, &root).unwrap();
+    assert_eq!(
+        std::fs::read(root.join("c.txt")).unwrap(),
+        "caf\u{e9}\n".as_bytes()
+    );
+    let latin1: &[u8] = b"caf\xe9\n\xff\x00";
+    eitri::fs::write(root.join("c.txt"), latin1).unwrap();
+    let tool = bru::outside_writer(&mut st, "iconv").unwrap();
+    let got = bru::ingest_dir(&mut st, s, &root, &[p("c.txt")], tool, &w.at).unwrap();
+    assert_eq!(got.became_bytes, vec![p("c.txt")]);
+    assert_eq!(text(&mut st, s, "c.txt"), latin1);
+    let now = st.paths(s).unwrap()[&p("c.txt")];
+    assert_ne!(now, doc, "a new document holds the bytes");
+    assert!(st.doc_is_bytes(s, now).unwrap());
+    assert_eq!(text(&mut st, s, "keep.txt"), b"keep");
+    // the bytes come back to disk as they are
+    bru::materialise(&mut st, s, &root).unwrap();
+    assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), latin1);
+}
+
+#[test]
+fn materialise_writes_only_changed_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = store(&dir.path().join("store"));
+    let ada = person(&mut st, "ada");
+    let s = st.trunk("main").unwrap();
+    let a = put(&mut st, s, ada, "a.txt", b"aaa", false);
+    put(&mut st, s, ada, "d/b.txt", b"bbb", false);
+    let c = put(&mut st, s, ada, "c.txt", b"ccc", false);
+    let root = dir.path().join("work");
+    let first = bru::materialise(&mut st, s, &root).unwrap();
+    assert_eq!((first.files, first.removed), (3, 0));
+    let ino = |n: &str| std::fs::metadata(root.join(n)).unwrap().ino();
+    let (ia, ib, ic) = (ino("a.txt"), ino("d/b.txt"), ino("c.txt"));
+    let parents = tip(&mut st, s, a);
+    insert(&mut st, s, ada, a, 3, "!", parents);
+    let second = bru::materialise(&mut st, s, &root).unwrap();
+    assert_eq!((second.files, second.removed), (1, 0));
+    assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"aaa!");
+    assert_ne!(ino("a.txt"), ia, "the changed file was replaced");
+    assert_eq!(
+        (ino("d/b.txt"), ino("c.txt")),
+        (ib, ic),
+        "the others were not touched"
+    );
+    // a removed document goes from disk
+    remove(&mut st, s, ada, c);
+    let third = bru::materialise(&mut st, s, &root).unwrap();
+    assert_eq!((third.files, third.removed), (0, 1));
+    assert!(!root.join("c.txt").exists());
+    assert!(root.join("d/b.txt").exists());
+}
+
+#[test]
+fn materialise_twice_is_materialise_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = store(&dir.path().join("store"));
+    let ada = person(&mut st, "ada");
+    let s = st.trunk("main").unwrap();
+    put(&mut st, s, ada, "a.txt", b"aaa", false);
+    put(&mut st, s, ada, "bin.dat", b"\x00\xe9\xff", true);
+    let root = dir.path().join("work");
+    let once = bru::materialise(&mut st, s, &root).unwrap();
+    assert_eq!(once.files, 2);
+    let twice = bru::materialise(&mut st, s, &root).unwrap();
+    assert_eq!((twice.files, twice.removed), (0, 0));
+    assert_eq!(twice.at, once.at);
+    assert_eq!(once.at, st.stream_version(s).unwrap());
+    assert_eq!(
+        std::fs::read(root.join("bin.dat")).unwrap(),
+        b"\x00\xe9\xff"
+    );
+}
+
+#[test]
+fn ingest_during_typing_loses_no_keystroke() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = store(&dir.path().join("store"));
+    let ada = person(&mut st, "ada");
+    let s = st.trunk("main").unwrap();
+    let base: String = (0..60).map(|k| format!("line {k:02}\n")).collect();
+    let doc = put(&mut st, s, ada, "code.rs", base.as_bytes(), false);
+    let root = dir.path().join("work");
+    // the stream is materialised at V
+    let v = bru::materialise(&mut st, s, &root).unwrap().at;
+    // the user types 50 events after V, each at the start of a line of V's text
+    let mut parents = st.doc_at(s, doc, &v).unwrap().parents;
+    for k in 0..50 {
+        let id = insert(&mut st, s, ada, doc, 13 * k, &format!("[u{k:02}]"), parents);
+        parents = vec![id];
+    }
+    // a formatter rewrites the file from V's text
+    let formatted: String = (0..60).map(|k| format!("line {k:02};\n")).collect();
+    eitri::fs::write(root.join("code.rs"), &formatted).unwrap();
+    let fmt = bru::outside_writer(&mut st, "fmt").unwrap();
+    let got = bru::ingest_dir(&mut st, s, &root, &[p("code.rs")], fmt, &v).unwrap();
+    assert_eq!(got.files, 1);
+    let want: String = (0..60)
+        .map(|k| {
+            if k < 50 {
+                format!("[u{k:02}]line {k:02};\n")
+            } else {
+                format!("line {k:02};\n")
+            }
+        })
+        .collect();
+    assert_eq!(
+        String::from_utf8(text(&mut st, s, "code.rs")).unwrap(),
+        want,
+        "every keystroke and every formatter change is there"
+    );
+    let after = st.events(s, None, &v).unwrap();
+    let by = |w| after.iter().filter(|e| e.id.writer == w).count();
+    assert_eq!(by(ada), 50);
+    assert_eq!(by(fmt), 60);
+    assert_eq!(st.writer_of(fmt).unwrap().name, "outside:fmt");
+}

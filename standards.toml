@@ -86,6 +86,7 @@ vefr = { clean = true, state = true }
 skra = { clean = true, state = true }
 skjal = { clean = true, ui = true, state = true }
 spor = { clean = true, state = true }
+bru = { clean = true, state = true }
 ritari = { clean = true, state = true }
 skel = { clean = true, state = true }
 glitnir = { clean = true, state = true }

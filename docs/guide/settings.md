@@ -99,6 +99,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `work.flake-proof-runs` | yes | how many green runs prove a flake fixed |
 | `merge.coarse-above` | yes | a team's choice of the size above which a merge is judged by lines |
 | `streams.retention-days` | no | how long the hub keeps the logs of merged and closed streams |
+| `streams.mirror-remote` | no | the one remote the stream mirror branches are pushed to |
 | `sandbox.proxy-pinned-addresses` | no | what the sandbox's proxies reach |
 | `search.model-mirror` | no | where models are downloaded from |
 | `search.builtin` | yes | whether the built-in model embeds the project |
@@ -166,6 +167,11 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 
 - **`streams.retention-days`** (default `90`): how many days the log of a merged or closed stream is kept before the
   hub compacts it.
+
+- **`streams.mirror-remote`** (default none): the name of a git remote of your repository. The hub keeps a branch
+  `stream/<task>` for each task's stream. With no remote named here, these branches stay on your machine and nothing is
+  pushed. With a name, only those branches go to that remote, and only after the repository's own `pre-commit` hook
+  has passed on them. A repository's own settings file cannot set it.
 
 - **`records.adopt`** (default `true`): whether a folder's record files (plans, specs, notes) are adopted. It is turned
   off for a folder by `records/forget-root`, which writes it to that folder's project-local file; it comes back on with
