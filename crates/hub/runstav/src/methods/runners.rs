@@ -1475,6 +1475,21 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "what a job waits for, followed through the jobs it needs to the end of the chain, with the expected time of each",
         ),
         method!(
+            "jobs/tests", JobsTests(TestsParams) -> TestsAnswer,
+            classes: [User, Agent], writes: false,
+            doc: "how far a running job's tests are, as its runner last told it: the counts, the total when the tool says it, and the running tests that the tool names (slow ones, retries); none for a job that does not run or whose stage names no test-output reader",
+        ),
+        method!(
+            "jobs/tests/subscribe", JobsTestsSubscribe(TestsSubscribe) -> TestsSubscribed,
+            classes: [User], writes: false,
+            doc: "the connection hears the test progress of the named jobs (none named: every running job) as `jobs/tests` events, each change once, at most one a second for a job; a slow connection gets the latest state of each job, never an old one",
+        ),
+        method!(
+            "jobs/tests/unsubscribe", JobsTestsUnsubscribe(TestsSubscribe) -> TestsUnsubscribed,
+            classes: [User], writes: false,
+            doc: "the connection no longer hears the test progress of the named jobs (none named: of any); the answer says whether it had a subscription",
+        ),
+        method!(
             "jobs/history", JobsHistory(HistoryParams) -> History,
             classes: [User, Agent], writes: false,
             doc: "a job name's expected minutes and p95 memory on each machine, from its recent runs",

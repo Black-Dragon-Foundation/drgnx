@@ -23,8 +23,24 @@ pub struct Activity {
 }
 
 /// Since when A has been quiet: the latest of its facts, when it is QUIET_MIN minutes or more before NOW; none otherwise.
-pub fn quiet_since(_a: &Activity, _now: u64, _quiet_min: u64) -> Option<u64> {
-    None
+pub fn quiet_since(a: &Activity, now: u64, quiet_min: u64) -> Option<u64> {
+    let latest = [Some(a.since), a.cpu_at, a.log_at, a.tests_at]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(a.since);
+    (now >= latest.saturating_add(quiet_min.saturating_mul(60))).then_some(latest)
+}
+
+/// A sign of life of a running job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fact {
+    /// CPU above the guard's floor.
+    Cpu,
+    /// The log grew.
+    Log,
+    /// A `tests` frame came.
+    Tests,
 }
 
 /// The live facts of the running jobs, by job id.
@@ -44,6 +60,31 @@ impl Live {
                 ..Activity::default()
             },
         );
+    }
+
+    /// Job ID showed life at NOW. A job with no clock yet (one here, whose first reading this is) begins it now.
+    pub(super) fn touch(&mut self, id: &str, now: u64, fact: Fact) {
+        let a = self.activity.entry(id.to_string()).or_insert(Activity {
+            since: now,
+            ..Activity::default()
+        });
+        match fact {
+            Fact::Cpu => a.cpu_at = Some(now),
+            Fact::Log => a.log_at = Some(now),
+            Fact::Tests => a.tests_at = Some(now),
+        }
+    }
+
+    /// Job ID's tests are P at NOW (a sign of life too).
+    pub(super) fn set_tests(&mut self, id: &str, p: TestProgress, now: u64) {
+        self.tests.insert(id.to_string(), p);
+        self.touch(id, now, Fact::Tests);
+    }
+
+    /// Keeps the live facts of the jobs IDS only: a job that ended here (a local one has no frame to end it) goes.
+    pub(super) fn retain(&mut self, ids: &std::collections::BTreeSet<String>) {
+        self.tests.retain(|id, _| ids.contains(id));
+        self.activity.retain(|id, _| ids.contains(id));
     }
 
     /// The tests of job ID as its runner last told them.

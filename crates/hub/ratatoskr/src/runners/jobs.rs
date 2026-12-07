@@ -9,7 +9,8 @@ use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
     Artifacts, ArtifactsParams, CheckParams, CheckRef, CheckRole, CheckStarted, CheckState,
     History, HistoryParams, JobsPinParams, JobsStatus, PeakLine, Peaks, PeaksParams, Pins,
-    RetireParams, Retired, Why,
+    RetireParams, Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed,
+    TestsUnsubscribed, Why,
 };
 use runstav::wire::{Error, ErrorCode};
 
@@ -110,10 +111,61 @@ pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error
 /// `jobs/why`.
 pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
     let q = crate::exec::queue(f)?;
+    let now = crate::clock::wall_secs() as u64;
     Ok(Why {
         steps: q.why(p.id.as_str()).await.map_err(owner_error)?,
         end: f.core.exec.job_end(p.id.as_str()).await,
-        quiet_since: None,
+        quiet_since: q
+            .live_row(p.id.as_str(), now)
+            .await
+            .map_err(owner_error)?
+            .quiet_since,
+    })
+}
+
+/// `jobs/tests`: how far job ID's tests are, as its runner last told.
+pub async fn tests(f: &Front, _: &Caller, p: TestsParams) -> Result<TestsAnswer, Error> {
+    let q = crate::exec::queue(f)?;
+    Ok(TestsAnswer {
+        progress: q.tests_of(p.id.as_str()).await.map_err(owner_error)?,
+    })
+}
+
+/// `jobs/tests/subscribe`: the caller's connection hears the named jobs' test progress (`jobs/tests` events).
+pub async fn tests_subscribe(
+    f: &Front,
+    c: &Caller,
+    p: TestsSubscribe,
+) -> Result<TestsSubscribed, Error> {
+    let q = crate::exec::queue(f)?;
+    let editors = f.editors.clone();
+    let conn = c.conn_id;
+    let sink: leidangr::runners::queue::TestsSink = Box::new(move |e| {
+        use leidangr::exec::feed::Delivery;
+        let Ok(data) = serde_json::to_value(e) else {
+            return Delivery::Sent;
+        };
+        match editors.send_to_lossy(conn, "jobs/tests", data) {
+            kall::Delivery::Sent => Delivery::Sent,
+            kall::Delivery::Dropped => Delivery::Backed,
+            kall::Delivery::Gone => Delivery::Gone,
+        }
+    });
+    let ids: Vec<String> = p.ids.iter().map(|i| i.as_str().to_string()).collect();
+    q.tests_feed().subscribe(conn, &ids, sink);
+    Ok(TestsSubscribed { subscribed: true })
+}
+
+/// `jobs/tests/unsubscribe`: the caller's connection no longer hears them.
+pub async fn tests_unsubscribe(
+    f: &Front,
+    c: &Caller,
+    p: TestsSubscribe,
+) -> Result<TestsUnsubscribed, Error> {
+    let q = crate::exec::queue(f)?;
+    let ids: Vec<String> = p.ids.iter().map(|i| i.as_str().to_string()).collect();
+    Ok(TestsUnsubscribed {
+        was: q.tests_feed().unsubscribe(c.conn_id, &ids),
     })
 }
 

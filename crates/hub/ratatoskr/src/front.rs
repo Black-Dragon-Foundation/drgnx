@@ -380,9 +380,10 @@ impl Front {
         self.core.terms.gone(conn);
         self.extensions.gone(conn);
         self.notebooks.gone(conn);
-        // the job logs it followed (no queue yet: none was followed)
+        // the job logs and test progress it followed (no queue yet: none was followed)
         if let Some(q) = self.core.exec.queue() {
             q.feed().closed(conn);
+            q.tests_feed().closed(conn);
         }
     }
 
@@ -1134,6 +1135,9 @@ impl Front {
             | Params::JobsCheckState(_)
             | Params::JobsStatus(_)
             | Params::JobsWhy(_)
+            | Params::JobsTests(_)
+            | Params::JobsTestsSubscribe(_)
+            | Params::JobsTestsUnsubscribe(_)
             | Params::JobsHistory(_)
             | Params::JobsPeaks(_)
             | Params::JobsPin(_)

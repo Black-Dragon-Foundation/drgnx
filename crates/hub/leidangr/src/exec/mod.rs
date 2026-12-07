@@ -342,6 +342,9 @@ pub struct Hooks {
     pub history: Option<Arc<dyn ReturnedHistory>>,
     /// `jobs.wait-limit` as the settings say now, read at each of the queue's transitions; none: the default (an hour).
     pub wait_limit: Option<queue::WaitLimit>,
+    /// `jobs.quiet-minutes` as the settings say now, read at each look at a running job's quiet mark; none: the default
+    /// (10).
+    pub quiet_minutes: Option<queue::QuietRead>,
     /// `jobs.sizing` as the settings say now, read at each sizing; none: the defaults.
     pub sizing: Option<queue::SizingRead>,
     /// The OS's word that a file grew ([`LogWatcher`]): a plain local job's log is written by its process, so the feed
@@ -430,6 +433,7 @@ impl Default for Hooks {
             guard_read: None,
             history: None,
             wait_limit: None,
+            quiet_minutes: None,
             sizing: None,
             log_watch: None,
             bundles: None,
@@ -987,6 +991,9 @@ impl Runner {
             }
             if let Some(read) = hooks.wait_limit.clone() {
                 queue.read_wait_limit(read);
+            }
+            if let Some(read) = hooks.quiet_minutes.clone() {
+                queue.read_quiet_minutes(read);
             }
             if let Some(read) = hooks.sizing.clone() {
                 queue.read_sizing(read);

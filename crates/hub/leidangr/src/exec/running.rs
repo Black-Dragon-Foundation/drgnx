@@ -49,6 +49,15 @@ impl Inner {
             if let Some(s) = t.see(last, &l) {
                 return s;
             }
+            // CPU above the floor is life: the quiet mark reads it (the hub's own supervision, no frame)
+            if t.busy(&l)
+                && let Err(e) = self.queue.cpu_seen(id, now() as u64).await
+            {
+                tracing::debug!(
+                    "exec: job {id}: its CPU reading was not kept: {}",
+                    e.message()
+                );
+            }
             let v = t.view(&l);
             self.queue.set_guard_line(
                 id,

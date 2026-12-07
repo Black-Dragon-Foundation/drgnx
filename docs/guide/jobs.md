@@ -91,6 +91,15 @@ its summary is written, and a hub that starts again writes the summary of every 
 one. A job whose runner cannot be heard shows `runner unreachable since 14:02Z`: its attempt runs on until the
 runner's grace ends, then the job ends as `runner lost`.
 
+A running job whose stage names a test reader (`progress = "nextest"`, see "Rows and parsers" in the job packs guide)
+shows how far its tests are: `120/400 tests, 2 failed`. `jobs why J` adds the tests that run slow, with `slow`, and the
+ones on a retry, with `retry N`. Only tests that nextest calls slow show as running: it prints no line when a test
+starts. A job that shows no life for `jobs.quiet-minutes` minutes (10 by default; a change applies at once) shows
+`quiet since 14:02Z` in the list and in `jobs why J`. Life is CPU use above the guard's floor, new log output and test
+progress; the hub reads each with its own clock. A job on this machine that no slice guards (a plain job with no
+systemd slice) has no CPU reading, so only its output counts. `jobs history NAME` also shows the usual time, `p50 N min`:
+the median of the last ten runs, from three runs on.
+
 ### This machine's switches
 
 ```

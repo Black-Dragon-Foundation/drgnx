@@ -78,8 +78,17 @@ impl Queue {
     }
 
     /// The hub's own supervision of a job here read CPU above the guard's floor at NOW: a fact of life for job ID.
-    pub async fn cpu_seen(&self, _id: &str, _now: u64) -> villa::Result<()> {
-        Ok(())
+    pub async fn cpu_seen(&self, id: &str, now: u64) -> villa::Result<()> {
+        let id = id.to_string();
+        self.ask_owner(move |_, st| {
+            // a job here has no frame that ends it: the facts of jobs that left the store go at each reading
+            let live: BTreeSet<String> = st.store.live().into_iter().map(|j| j.id).collect();
+            st.live.retain(&live);
+            if live.contains(&id) {
+                st.live.touch(&id, now, super::live::Fact::Cpu);
+            }
+        })
+        .await
     }
 
     /// Job ID's live facts at NOW for its row and `jobs/why`: its test counts and its quiet mark.
