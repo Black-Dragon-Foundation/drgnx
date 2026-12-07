@@ -237,10 +237,15 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
     let mut first = Some(first.child);
     let child =
         saman::supervise::Supervised::new("local-runner", saman::supervise::Policy::Permanent);
-    crate::clock::spawn(
-        "runners:local-runner",
-        child.run(move || run_child(weak.clone(), cfg.clone(), first.take())),
-    );
+    let beat = child.beat().clone();
+    crate::clock::spawn("runners:local-runner", async move {
+        child
+            .run(move || run_child(weak.clone(), cfg.clone(), first.take()))
+            .await;
+        // the runner is down for good (or the queue is gone): its beat stays, saying `down`, for the hub's end
+        let _beat = beat;
+        std::future::pending::<()>().await;
+    });
     Ok(())
 }
 
