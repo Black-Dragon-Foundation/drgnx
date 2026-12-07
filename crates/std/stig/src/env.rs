@@ -61,6 +61,14 @@ impl Env {
         }
     }
 
+    /// This environment with the profile P: the folders it names are the profile's, as `drgnx --profile NAME` chose them
+    /// for this process (that choice is in [`crate::profile`], not in the process's environment).
+    pub fn with_profile(mut self, p: crate::Profile) -> Env {
+        self.vars
+            .insert("DRGNX_PROFILE".to_string(), p.name().to_string());
+        self
+    }
+
     /// The variable NAME's value, set or not.
     pub fn get(&self, name: &str) -> Option<&str> {
         self.vars.get(name).map(String::as_str)

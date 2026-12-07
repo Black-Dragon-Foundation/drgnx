@@ -214,6 +214,10 @@ impl Host for RealHost<'_> {
         })
     }
 
+    fn editor_check(&self, layout: &Layout) -> villa::Result<()> {
+        super::editor::check(layout)
+    }
+
     fn runners(&self, layout: &Layout) -> villa::Result<Vec<String>> {
         let v = self.json_of(
             &self.me(Some(layout)),

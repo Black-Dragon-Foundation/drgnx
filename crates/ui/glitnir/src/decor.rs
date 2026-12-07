@@ -224,6 +224,28 @@ impl Sprites {
     }
 }
 
+/// The largest sprite side accepted.
+pub const SPRITE_MAX: i32 = 4096;
+
+/// Cache a sprite of W x H premultiplied ARGB pixels (rows packed) under KEY, in the scenes' shared cache.
+/// `GLITNIR_E_ARG` for a side out of 1..=[`SPRITE_MAX`] or pixels that are not W x H.
+pub fn sprite_put(key: u64, px: Vec<u32>, w: i32, h: i32) -> Result<(), i32> {
+    let ok = (1..=SPRITE_MAX).contains(&w)
+        && (1..=SPRITE_MAX).contains(&h)
+        && px.len() == w as usize * h as usize;
+    if !ok {
+        return Err(crate::status::GLITNIR_E_ARG);
+    }
+    // a snapshot still holding the cache keeps its own copy
+    Arc::make_mut(&mut crate::state().sprites).put(key, px, w, h);
+    Ok(())
+}
+
+/// Whether KEY is in the scenes' shared cache (counts as a use).
+pub fn sprite_has(key: u64) -> bool {
+    crate::state().sprites.has(key)
+}
+
 /// Place the labels of window layer LAYER, whose rectangle is LAYER_RECT (root px), from its ANCHORS; appended to
 /// OUT.  The result depends only on the set of anchors and the sprites (anchors are taken in reading order).
 /// An anchor whose sprite is not cached gets no label.

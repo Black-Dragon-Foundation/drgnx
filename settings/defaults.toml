@@ -370,3 +370,303 @@ off = false
 battery-engine = false
 rerank = false
 ignore-rules = "index"
+
+# The editor's settings. The hub reads none of them: it defines them from these tables (`skipan::define_shipped`) so that
+# it is their one writer (`settings/set`) and announces a change on the bus store `settings`; the editor defines the same
+# keys from the same tables. `app/tests/fonts.rs` holds the font rows equal to `stafr::FontSettings::default()`.
+
+[[setting]]
+name = "ui.zoom"
+kind = "float"
+default = 1.0
+min = 1.0
+max = 2.0
+doc = "The app's zoom: 1.0 is 100 %, up to 2.0."
+
+[[setting]]
+name = "font.ui.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the interface text: a name, or a generic one (sans, monospace)."
+
+[[setting]]
+name = "font.ui.size"
+kind = "float"
+default = 13.0
+min = 4.0
+max = 200.0
+doc = "The size of the interface text, in logical pixels."
+
+[[setting]]
+name = "font.ui.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of the interface text, 100 to 900."
+
+[[setting]]
+name = "font.ui.italic"
+kind = "bool"
+default = false
+doc = "Whether the interface text is italic."
+
+[[setting]]
+name = "font.ui.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of interface text, in logical pixels."
+
+[[setting]]
+name = "font.ui-strong.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the strong interface text."
+
+[[setting]]
+name = "font.ui-strong.size"
+kind = "float"
+default = 13.0
+min = 4.0
+max = 200.0
+doc = "The size of the strong interface text, in logical pixels."
+
+[[setting]]
+name = "font.ui-strong.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of the strong interface text, 100 to 900."
+
+[[setting]]
+name = "font.ui-strong.italic"
+kind = "bool"
+default = false
+doc = "Whether the strong interface text is italic."
+
+[[setting]]
+name = "font.ui-strong.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of strong interface text, in logical pixels."
+
+[[setting]]
+name = "font.ui-italic.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the italic interface text."
+
+[[setting]]
+name = "font.ui-italic.size"
+kind = "float"
+default = 13.0
+min = 4.0
+max = 200.0
+doc = "The size of the italic interface text, in logical pixels."
+
+[[setting]]
+name = "font.ui-italic.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of the italic interface text, 100 to 900."
+
+[[setting]]
+name = "font.ui-italic.italic"
+kind = "bool"
+default = true
+doc = "Whether the italic interface text is italic."
+
+[[setting]]
+name = "font.ui-italic.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of italic interface text, in logical pixels."
+
+[[setting]]
+name = "font.code.family"
+kind = "str"
+default = "JetBrains Mono"
+doc = "The family of code."
+
+[[setting]]
+name = "font.code.size"
+kind = "float"
+default = 13.5
+min = 4.0
+max = 200.0
+doc = "The size of code, in logical pixels."
+
+[[setting]]
+name = "font.code.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of code, 100 to 900."
+
+[[setting]]
+name = "font.code.italic"
+kind = "bool"
+default = false
+doc = "Whether code is italic."
+
+[[setting]]
+name = "font.code.line-height"
+kind = "float"
+default = 21.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of code, in logical pixels."
+
+[[setting]]
+name = "font.small-code.family"
+kind = "str"
+default = "JetBrains Mono"
+doc = "The family of small code."
+
+[[setting]]
+name = "font.small-code.size"
+kind = "float"
+default = 12.0
+min = 4.0
+max = 200.0
+doc = "The size of small code, in logical pixels."
+
+[[setting]]
+name = "font.small-code.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of small code, 100 to 900."
+
+[[setting]]
+name = "font.small-code.italic"
+kind = "bool"
+default = false
+doc = "Whether small code is italic."
+
+[[setting]]
+name = "font.small-code.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of small code, in logical pixels."
+
+[[setting]]
+name = "font.heading.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of headings."
+
+[[setting]]
+name = "font.heading.size"
+kind = "float"
+default = 15.0
+min = 4.0
+max = 200.0
+doc = "The size of headings, in logical pixels."
+
+[[setting]]
+name = "font.heading.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of headings, 100 to 900."
+
+[[setting]]
+name = "font.heading.italic"
+kind = "bool"
+default = false
+doc = "Whether headings are italic."
+
+[[setting]]
+name = "font.heading.line-height"
+kind = "float"
+default = 22.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a heading, in logical pixels."
+
+[[setting]]
+name = "font.caption.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of captions."
+
+[[setting]]
+name = "font.caption.size"
+kind = "float"
+default = 11.0
+min = 4.0
+max = 200.0
+doc = "The size of captions, in logical pixels."
+
+[[setting]]
+name = "font.caption.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of captions, 100 to 900."
+
+[[setting]]
+name = "font.caption.italic"
+kind = "bool"
+default = false
+doc = "Whether captions are italic."
+
+[[setting]]
+name = "font.caption.line-height"
+kind = "float"
+default = 15.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a caption, in logical pixels."
+
+[[setting]]
+name = "font.title.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of window titles."
+
+[[setting]]
+name = "font.title.size"
+kind = "float"
+default = 13.0
+min = 4.0
+max = 200.0
+doc = "The size of window titles, in logical pixels."
+
+[[setting]]
+name = "font.title.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of window titles, 100 to 900."
+
+[[setting]]
+name = "font.title.italic"
+kind = "bool"
+default = false
+doc = "Whether window titles are italic."
+
+[[setting]]
+name = "font.title.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a window title, in logical pixels."

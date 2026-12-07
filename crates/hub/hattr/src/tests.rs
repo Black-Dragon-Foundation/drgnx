@@ -244,7 +244,7 @@ layers = ["vscode"]
     assert_eq!(or.zdr, Some(true));
     assert_eq!(v.ai_roles[0].chain.len(), 2);
     // what is not a runtime setting has no place to go: RUNTIME is the whole list
-    assert_eq!(RUNTIME_NAMES.len(), 89);
+    assert_eq!(RUNTIME_NAMES.len(), 90);
     assert!(RUNTIME_NAMES.iter().all(|n| {
         [
             "agents.",
@@ -665,6 +665,46 @@ fn a_set_on_a_fresh_install_makes_the_config_folder() {
     assert!(r.is_ok(), "{r:?}");
     let text = eitri::read_string(&fresh.join(load::FILE), 1 << 20).unwrap_or_default();
     assert!(text.contains("only-user-closes = true"), "{text}");
+}
+
+/// The editor's keys (the shipped `[[setting]]` tables) are written by the hub, the one writer: `set` takes one, checks its
+/// range, and the change is one change of `settings` on the bus (the editor follows it and reads the file again).
+#[test]
+fn an_editor_setting_is_set_by_the_hub_and_is_one_change_of_settings() {
+    saman::block_on_current(async move {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config");
+        let db_dir = tempfile::tempdir().unwrap();
+        let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+        let s = Settings::new();
+        s.open(config.clone(), db);
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        s.publish_to(bus.clone());
+        s.refresh().await;
+        let store = straumr::StoreId::from(crate::BUS_STORE);
+        let version = || bus.head(&store).map_or(0, |c| c.version);
+        let before = version();
+        let file = s
+            .set_level("ui.zoom", serde_json::json!(1.5), "user", None)
+            .unwrap();
+        assert_eq!(file, config.join(load::FILE));
+        s.refresh().await;
+        let text = eitri::read_string(&file, 1 << 20).unwrap_or_default();
+        // the file keeps the key as a table (`[ui]`, `zoom = 1.5`)
+        assert!(text.contains("zoom = 1.5"), "{text}");
+        assert_eq!(version(), before + 1, "one change of `settings`");
+        // a value the key's range refuses, and a key that is nobody's, are refused and write nothing
+        let e = s
+            .set_level("ui.zoom", serde_json::json!(3.0), "user", None)
+            .unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::Invalid, "{e}");
+        let e = s
+            .set_level("ui.nothing", serde_json::json!(1), "user", None)
+            .unwrap_err();
+        assert!(e.to_string().contains("There is no setting"), "{e}");
+        s.refresh().await;
+        assert_eq!(version(), before + 1, "a refusal changes nothing");
+    });
 }
 
 #[test]

@@ -704,6 +704,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bru"
+version = "0.1.0"
+dependencies = [
+ "draugr",
+ "eitri",
+ "gix",
+ "hulda",
+ "similar",
+ "skra",
+ "spor",
+ "stig",
+ "straumr",
+ "stund",
+ "tempfile",
+ "villa",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1640,6 +1658,32 @@ name = "drgnx"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "bod",
+ "eitri",
+ "erindi",
+ "glitnir",
+ "kvardi",
+ "mot",
+ "png 0.18.1",
+ "raun",
+ "runstav",
+ "saman",
+ "serde_json",
+ "skel",
+ "skipan",
+ "skuld",
+ "spurn",
+ "stafr",
+ "stig",
+ "straumr",
+ "stund",
+ "tafl",
+ "tempfile",
+ "tidindi",
+ "tokio",
+ "toml_edit",
+ "tracing",
+ "vag",
  "villa",
 ]
 
@@ -1887,6 +1931,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "erindi"
+version = "0.1.0"
+dependencies = [
+ "draugr",
+ "eitri",
+ "erindi",
+ "proptest",
+ "runstav",
+ "saman",
+ "serde",
+ "serde_json",
+ "skuld",
+ "stig",
+ "straumr",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "villa",
+]
+
+[[package]]
 name = "errno"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2121,6 +2187,28 @@ dependencies = [
  "sha2 0.11.1",
  "skuld",
  "villa",
+]
+
+[[package]]
+name = "freetype-rs"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d228d6de56c90dd7585341f341849441b3490180c62d27133e525eb726809b4"
+dependencies = [
+ "bitflags 2.13.2",
+ "freetype-sys",
+ "libc",
+]
+
+[[package]]
+name = "freetype-sys"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eab537ce43cab850c64b4cdc390ce7e4f47f877485ddc323208e268280c308ae"
+dependencies = [
+ "cc",
+ "libz-sys",
+ "pkg-config",
 ]
 
 [[package]]
@@ -3335,7 +3423,6 @@ dependencies = [
  "png 0.18.1",
  "saman",
  "sja",
- "smidja",
  "stund",
  "villa",
 ]
@@ -3434,6 +3521,19 @@ dependencies = [
  "crunchy",
  "num-traits",
  "zerocopy",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "865dcc4105d51c323d8fedbb2d75b5e9c8ecddf5613f74c82f851d0afbc97114"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -4541,6 +4641,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "libz-sys"
+version = "1.1.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4741,10 +4853,10 @@ version = "0.1.0"
 dependencies = [
  "bod",
  "eitri",
- "huginn",
  "raun",
  "skel",
  "stund",
+ "toml_edit",
  "villa",
 ]
 
@@ -6237,6 +6349,7 @@ dependencies = [
  "dromi",
  "einherjar",
  "eitri",
+ "erindi",
  "eykt",
  "fastwebsockets",
  "flate2",
@@ -6898,6 +7011,7 @@ name = "saman"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "rustix",
  "stund",
  "tokio",
  "tokio-util",
@@ -7796,6 +7910,24 @@ dependencies = [
  "libc",
  "psm",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "stafr"
+version = "0.1.0"
+dependencies = [
+ "eitri",
+ "freetype-rs",
+ "glitnir",
+ "harfrust",
+ "kvardi",
+ "skrifa",
+ "stund",
+ "toml 0.9.12+spec-1.1.0",
+ "unicode-segmentation",
+ "vag",
+ "villa",
+ "yeslogic-fontconfig-sys",
 ]
 
 [[package]]
@@ -10158,6 +10290,17 @@ checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
  "bit-vec 0.9.1",
  "time",
+]
+
+[[package]]
+name = "yeslogic-fontconfig-sys"
+version = "6.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2232035104db97d8ded0e24a20d6ba61a0f904e5830d437f411d9a499336224"
+dependencies = [
+ "dlib",
+ "once_cell",
+ "pkg-config",
 ]
 
 [[package]]

@@ -1,11 +1,6 @@
 use super::*;
 use crate::damage::Frames;
 use crate::decor::Anchor;
-use crate::ffi::{
-    GLITNIR_OK, glitnir_commit, glitnir_compose, glitnir_damage_forget, glitnir_decor_drop_all,
-    glitnir_decor_put, glitnir_decor_sprite_put, glitnir_layer_set_chrome, glitnir_layer_upsert,
-    glitnir_root_drop, glitnir_root_new,
-};
 use crate::kernels::kernels;
 use crate::rng::XorShift;
 use crate::scene::{Chrome, LayerDesc, Scene};
@@ -13,6 +8,22 @@ use kvardi::Px;
 use std::time::Duration;
 
 const ROOT: u64 = 1;
+
+/// ROOT's scene through the crate's global state, as a host builds it.
+fn upsert(root: u64, d: &LayerDesc) {
+    crate::scene::with(root, |s| s.upsert(d)).unwrap();
+}
+
+fn set_chrome(root: u64, id: u64, c: &Chrome) {
+    crate::scene::with(root, |s| s.set_chrome(id, Some(*c))).unwrap();
+}
+
+/// Drop ROOT's scene and the damage of ROOT and IDS.
+fn drop_root(root: u64, ids: impl IntoIterator<Item = u64>) {
+    crate::scene::root_drop(root);
+    crate::damage::forget(root);
+    ids.into_iter().for_each(crate::damage::forget);
+}
 
 /// An owned premultiplied ARGB32 buffer, `w` pixels a row.
 #[derive(Clone, PartialEq)]
@@ -562,14 +573,10 @@ fn no_chrome_is_a_plain_copy() {
 fn scale_mismatch_is_refused() {
     let r = 8301;
     let (w, h) = (32, 24);
-    assert_eq!(glitnir_root_new(r), GLITNIR_OK);
+    crate::scene::root_new(r);
     let layer = desc(r, 0, 1, Rect::new(Px(0), Px(0), Px(w), Px(h)), 2.0, true);
-    assert_eq!(unsafe { glitnir_layer_upsert(r, &layer) }, GLITNIR_OK);
-    let mut committed = crate::ffi::CommitOut {
-        rects: std::ptr::null(),
-        n: 0,
-    };
-    assert_eq!(unsafe { glitnir_commit(r, &mut committed) }, GLITNIR_OK);
+    upsert(r, &layer);
+    crate::damage::commit(r);
     let root_px = vec![0xff10_2030u32; (w * h) as usize];
     let mut out = vec![0u32; (w * h) as usize];
     let target = Target {
@@ -590,13 +597,17 @@ fn scale_mismatch_is_refused() {
         scale,
     };
     let clip = [Rect::new(Px(0), Px(0), Px(w), Px(h))];
-    let call = |t: &Target, s: &Source| unsafe { glitnir_compose(r, t, clip.as_ptr(), 1, s, 1) };
+    let compose_into = |root, t: &Target, s: &Source| -> Result<(), i32> {
+        // SAFETY: the target's and the sources' pixels outlive the call, and no source overlaps the target.
+        let (mut tv, sv) = unsafe { (t.view()?, s.view()?) };
+        compose_root(root, &mut tv, &clip, &[sv])
+    };
 
     // a source at scale 1 into a scale-2 target: refused, nothing drawn
-    assert_eq!(call(&target, &source(1.0)), GLITNIR_E_STATE);
+    assert_eq!(compose_into(r, &target, &source(1.0)), Err(GLITNIR_E_STATE));
     assert!(out.iter().all(|&p| p == 0));
     // the same scale: composed
-    assert_eq!(call(&target, &source(2.0)), GLITNIR_OK);
+    assert_eq!(compose_into(r, &target, &source(2.0)), Ok(()));
     assert_eq!(out, root_px);
     // the time it took and the layers it drew reach the next record, once
     let mut e = StatsEntry {
@@ -610,45 +621,19 @@ fn scale_mismatch_is_refused() {
     fill_stats(r, &mut again);
     assert_eq!(again, StatsEntry::default());
 
-    // no scene; no target; a stride shorter than a row or not whole pixels; clips missing
+    // no scene; a stride shorter than a row or not whole pixels
     let ok = source(2.0);
-    let compose_into =
-        |root, t: *const Target| unsafe { glitnir_compose(root, t, clip.as_ptr(), 1, &ok, 1) };
-    assert_eq!(
-        compose_into(r + 1, std::ptr::from_ref(&target)),
-        GLITNIR_E_STATE
-    );
-    assert_eq!(compose_into(r, std::ptr::null()), GLITNIR_E_ARG);
+    assert_eq!(compose_into(r + 1, &target, &ok), Err(GLITNIR_E_STATE));
     for stride in [w * 4 - 4, w * 4 + 2] {
         let bad = Target { stride, ..target };
-        assert_eq!(compose_into(r, std::ptr::from_ref(&bad)), GLITNIR_E_ARG);
+        assert_eq!(compose_into(r, &bad, &ok), Err(GLITNIR_E_ARG));
     }
-    assert_eq!(
-        unsafe { glitnir_compose(r, &target, std::ptr::null(), 1, &ok, 1) },
-        GLITNIR_E_ARG
-    );
-    assert_eq!(glitnir_root_drop(r), GLITNIR_OK);
-    assert_eq!(glitnir_damage_forget(r), GLITNIR_OK);
+    drop_root(r, []);
     forget(r);
 }
 
 fn put_sprite(key: u64, b: &Buf) {
-    let rc = unsafe { glitnir_decor_sprite_put(key, b.px.as_ptr().cast(), b.w * 4, b.w, b.h) };
-    assert_eq!(rc, GLITNIR_OK);
-}
-
-fn ffi_sources(sources: &BTreeMap<u64, Buf>) -> Vec<Source> {
-    sources
-        .iter()
-        .map(|(&layer, b)| Source {
-            layer,
-            pixels: b.px.as_ptr().cast(),
-            stride: b.w * 4,
-            width: b.w,
-            height: b.h,
-            scale: 1.0,
-        })
-        .collect()
+    crate::decor::sprite_put(key, b.px.clone(), b.w, b.h).unwrap();
 }
 
 /// The native shell keeps its windows' anchors on the frame's one layer: the label is placed there, damages its
@@ -694,9 +679,9 @@ fn a_label_on_the_frame_layer_goes_over_its_pixels() {
 
 #[test]
 fn committed_compose_equals_locked_compose() {
-    // Random scenes with chrome and labels, built through the C ABI.  What `glitnir_compose` draws right after a
-    // commit (the host composing under its own thread, as pgtk does) equals what the commit's snapshot draws
-    // after the host has moved on: layers moved and re-chromed, anchors dropped, sprites replaced.
+    // Random scenes with chrome and labels, built through the global state.  What `compose_root` draws right
+    // after a commit (the host composing on its own thread) equals what the commit's snapshot draws after the
+    // host has moved on: layers moved and re-chromed, anchors dropped, sprites replaced.
     const W: i32 = 96;
     const H: i32 = 72;
     let all = Rect::new(Px(0), Px(0), Px(W), Px(H));
@@ -706,13 +691,10 @@ fn committed_compose_equals_locked_compose() {
         let win = root + 1;
         // two keys for every seed, so the shared sprite cache keeps the other tests' sprites
         let keys = [0x8700_0001, 0x8700_0002];
-        assert_eq!(glitnir_root_new(root), GLITNIR_OK);
-        let upsert = |id, parent, kind, rect| {
-            let d = desc(id, parent, kind, rect, 1.0, true);
-            assert_eq!(unsafe { glitnir_layer_upsert(root, &d) }, GLITNIR_OK);
-        };
-        upsert(root, 0, 1, all);
-        upsert(win, root, 2, Rect::new(Px(4), Px(4), Px(W - 8), Px(H - 16)));
+        crate::scene::root_new(root);
+        let put = |id, parent, kind, rect| upsert(root, &desc(id, parent, kind, rect, 1.0, true));
+        put(root, 0, 1, all);
+        put(win, root, 2, Rect::new(Px(4), Px(4), Px(W - 8), Px(H - 16)));
         let mut src: BTreeMap<u64, Buf> = BTreeMap::new();
         src.insert(root, Buf::random(&mut g, W, H));
         let mut kids: Vec<(u64, Rect)> = Vec::new();
@@ -724,7 +706,7 @@ fn committed_compose_equals_locked_compose() {
                 Px(8 + g.below(40) as i32),
                 Px(8 + g.below(30) as i32),
             );
-            upsert(id, root, 3, r);
+            put(id, root, 3, r);
             src.insert(id, Buf::random(&mut g, r.w, r.h));
             kids.push((id, r));
         }
@@ -733,12 +715,8 @@ fn committed_compose_equals_locked_compose() {
                 let (id, r) = kids[g.below(kids.len() as u32) as usize];
                 match g.below(5) {
                     // a move keeps the size, so the sources stay valid
-                    0 => upsert(id, root, 3, r.translate(Px(g.below(9) as i32 - 4), Px(3))),
-                    1 => {
-                        let c = rand_chrome(g);
-                        let rc = unsafe { glitnir_layer_set_chrome(root, id, &c) };
-                        assert_eq!(rc, GLITNIR_OK);
-                    }
+                    0 => put(id, root, 3, r.translate(Px(g.below(9) as i32 - 4), Px(3))),
+                    1 => set_chrome(root, id, &rand_chrome(g)),
                     2 => {
                         let key = keys[g.below(2) as usize];
                         let (sw, sh) = (4 + g.below(12) as i32, 3 + g.below(6) as i32);
@@ -754,37 +732,22 @@ fn committed_compose_equals_locked_compose() {
                             sprite: keys[g.below(2) as usize],
                             row_top: 0,
                         };
-                        assert_eq!(unsafe { glitnir_decor_put(root, win, &a) }, GLITNIR_OK);
+                        crate::scene::with(root, |s| s.decor_put(win, &a)).unwrap();
                     }
-                    _ => assert_eq!(glitnir_decor_drop_all(root, win), GLITNIR_OK),
+                    _ => crate::scene::with(root, |s| s.decor_drop_all(win)).unwrap(),
                 }
             }
         };
         for key in keys {
             put_sprite(key, &Buf::random(&mut g, 10, 5));
         }
-        let sources = ffi_sources(&src);
         let views: Vec<SourceView> = src.iter().map(|(&id, b)| b.source(id, 1.0)).collect();
         let mut k = Composer::new();
         for round in 0..4 {
             change(&mut g, &kids);
-            let mut out = crate::ffi::CommitOut {
-                rects: std::ptr::null(),
-                n: 0,
-            };
-            assert_eq!(unsafe { glitnir_commit(root, &mut out) }, GLITNIR_OK);
+            crate::damage::commit(root);
             let mut locked = Buf::new(W, H, 0);
-            let t = Target {
-                pixels: locked.px.as_mut_ptr().cast(),
-                stride: W * 4,
-                width: W,
-                height: H,
-                origin_x: 0,
-                origin_y: 0,
-                scale: 1.0,
-            };
-            let rc = unsafe { glitnir_compose(root, &t, &all, 1, sources.as_ptr(), sources.len()) };
-            assert_eq!(rc, GLITNIR_OK);
+            compose_root(root, &mut locked.target(1.0), &[all], &views).unwrap();
             let snap = crate::scene::committed(root).unwrap();
             change(&mut g, &kids);
             let mut later = Buf::new(W, H, 0);
@@ -795,10 +758,7 @@ fn committed_compose_equals_locked_compose() {
                 );
             }
         }
-        assert_eq!(glitnir_root_drop(root), GLITNIR_OK);
-        for id in std::iter::once(root).chain(kids.iter().map(|k| k.0)) {
-            assert_eq!(glitnir_damage_forget(id), GLITNIR_OK);
-        }
+        drop_root(root, kids.iter().map(|k| k.0));
         forget(root);
     }
 }
@@ -810,20 +770,16 @@ fn no_global_lock_during_compose() {
     let (w, h) = (3840, 2160);
     let root = 8801;
     let pop = Rect::new(Px(800), Px(500), Px(1280), Px(800));
-    assert_eq!(glitnir_root_new(root), GLITNIR_OK);
+    crate::scene::root_new(root);
     for (id, kind, r) in [
         (root, 1, Rect::new(Px(0), Px(0), Px(w), Px(h))),
         (root + 1, 3, pop),
     ] {
         let d = desc(id, if id == root { 0 } else { root }, kind, r, 1.0, true);
-        assert_eq!(unsafe { glitnir_layer_upsert(root, &d) }, GLITNIR_OK);
+        upsert(root, &d);
     }
     let mut g = XorShift::new(11);
-    let c = rand_chrome(&mut g);
-    assert_eq!(
-        unsafe { glitnir_layer_set_chrome(root, root + 1, &c) },
-        GLITNIR_OK
-    );
+    set_chrome(root, root + 1, &rand_chrome(&mut g));
     let (_, snap) = crate::damage::commit_snapshot(root).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let (release, gate) = std::sync::mpsc::channel();
@@ -857,10 +813,7 @@ fn no_global_lock_during_compose() {
     let took = t0.elapsed();
     release.send(()).unwrap();
     assert_eq!(a.join().unwrap(), Ok(2));
-    assert_eq!(glitnir_root_drop(root), GLITNIR_OK);
-    for id in [root, root + 1] {
-        assert_eq!(glitnir_damage_forget(id), GLITNIR_OK);
-    }
+    drop_root(root, [root + 1]);
     assert!(
         took < Duration::from_secs(1),
         "1000 damage calls took {took:?}"

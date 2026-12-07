@@ -463,20 +463,26 @@ impl MacShell {
     fn service_perform(&mut self, arg: &str) -> String {
         let inner = arg.strip_prefix('(').unwrap_or(arg);
         let inner = inner.strip_suffix(')').unwrap_or(inner);
-        let Some((name, text)) = inner.split_once(crate::pasteboard::US) else {
+        let Some((name, text)) = inner.split_once(crate::macos::lisp::US) else {
             return "nil".into();
         };
         let (name, text) = (name.to_string(), text.to_string());
         self.lent(|_| crate::catch_objc(|| super::services::perform(&name, &text)))
-            .map_or_else(|| "nil".to_string(), |t| crate::pasteboard::lisp_string(&t))
+            .map_or_else(
+                || "nil".to_string(),
+                |t| crate::macos::lisp::lisp_string(&t),
+            )
     }
 
     /// `x-file-dialog`: the panel modally, with the backend lent; the chosen path as a Lisp string, or `nil`.
     fn file_dialog(&mut self, arg: &str) -> ShellResult<String> {
-        let req = crate::pasteboard::dialog_req(arg).ok_or(ShellError::Arg)?;
+        let req = crate::macos::lisp::dialog_req(arg).ok_or(ShellError::Arg)?;
         let mtm = self.mtm;
         let path = self.lent(|_| crate::catch_objc(|| dialogs::run(mtm, &req)));
-        Ok(path.map_or_else(|| "nil".to_string(), |p| crate::pasteboard::lisp_string(&p)))
+        Ok(path.map_or_else(
+            || "nil".to_string(),
+            |p| crate::macos::lisp::lisp_string(&p),
+        ))
     }
 
     /// `x-popup-menu`: the menu at (X, Y) device pixels of the frame's window, shown by AppKit's tracking loop with
@@ -674,7 +680,10 @@ impl MacShell {
     /// `ns-use-srgb-colorspace` starts every ring over, tagged the new way; the text smoothing ones reach the drawing.
     /// The rest are accepted.
     fn variable(&mut self, arg: &str) {
-        if crate::vars::set_variable(&mut self.settings, arg) {
+        let set = crate::macos::lisp::word_and_text(arg).is_some_and(|(name, value)| {
+            crate::vars::set_variable(&mut self.settings, name, value)
+        });
+        if set {
             windowing::presentation(&self.app, &self.settings);
             return;
         }
@@ -1293,29 +1302,13 @@ impl ShellBackend for MacShell {
     fn text_input_surrounding(
         &mut self,
         window: WindowId,
-        text: &str,
-        _cursor: usize,
-        _anchor: usize,
+        s: &crate::ime::Surrounding,
     ) -> ShellResult {
         self.win(window)?;
         super::ime::with(window, |p| {
-            if p.text.text != text {
-                p.text.text = text.to_string();
+            if p.text != *s {
+                p.text = s.clone();
             }
-        });
-        Ok(())
-    }
-
-    fn text_input_offsets(
-        &mut self,
-        window: WindowId,
-        line_start: usize,
-        point: usize,
-        mark: usize,
-    ) -> ShellResult {
-        self.win(window)?;
-        super::ime::with(window, |p| {
-            (p.text.line_start, p.text.point, p.text.mark) = (line_start, point, mark);
         });
         Ok(())
     }
@@ -1648,7 +1641,7 @@ fn take_open_files_text() -> String {
         "({})",
         files
             .iter()
-            .map(|f| crate::pasteboard::lisp_string(f))
+            .map(|f| crate::macos::lisp::lisp_string(f))
             .collect::<Vec<_>>()
             .join(" ")
     )

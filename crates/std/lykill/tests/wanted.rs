@@ -47,7 +47,7 @@ fn a_profile_layered_in_another_context_drops_nothing() {
         .expect("bound");
     let (go, _) = lykill::Profile::parse(
         "go",
-        b"(drgnx-keys :version 1\n (paste ((\"C-y C-z\" \"language == go\"))))\n",
+        b"schema = 1\n[[bind]]\ncommand = \"paste\"\nkeys = \"C-y C-z\"\nwhen = \"language == go\"\n",
     )
     .expect("parses");
     assert!(k.layer(&go).is_empty(), "another context");
@@ -57,7 +57,7 @@ fn a_profile_layered_in_another_context_drops_nothing() {
     );
     let (rs, _) = lykill::Profile::parse(
         "rs",
-        b"(drgnx-keys :version 1\n (paste ((\"C-y C-z\" \"language == rust\"))))\n",
+        b"schema = 1\n[[bind]]\ncommand = \"paste\"\nkeys = \"C-y C-z\"\nwhen = \"language == rust\"\n",
     )
     .expect("parses");
     assert_eq!(k.layer(&rs).len(), 1, "the same context");
@@ -90,8 +90,11 @@ fn every_extension_binding_is_kept_with_what_became_of_it() {
         .expect_err("reserved");
     k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
         .expect_err("clash");
-    let (p, _) = lykill::Profile::parse("mine", b"(drgnx-keys :version 1\n (x \"C-w C-q\"))\n")
-        .expect("parses");
+    let (p, _) = lykill::Profile::parse(
+        "mine",
+        b"schema = 1\n[[bind]]\ncommand = \"x\"\nkeys = \"C-w C-q\"\n",
+    )
+    .expect("parses");
     k.bind_by(&ext("a"), "C-w", "ext/a/win", "").expect("bound");
     k.layer(&p);
     let state = |ext: &str, c: &str| {
@@ -215,7 +218,7 @@ fn rebinding_what_no_extension_asked_for_is_not_found() {
 #[test]
 fn a_decision_is_still_there_after_a_restart() {
     let sb = raun::Sandbox::new();
-    let file = sb.home().join("config").join("keys.eld");
+    let file = sb.home().join("config").join("keys.toml");
     {
         let mut k = Keymap::new();
         k.attach_user_file(&file).expect("no decisions yet");
@@ -270,18 +273,83 @@ fn a_decision_is_still_there_after_a_restart() {
 #[test]
 fn a_keys_file_that_cannot_be_read_is_refused_not_ignored() {
     let sb = raun::Sandbox::new();
-    let file = sb.home().join("keys.eld");
+    let file = sb.home().join("keys.toml");
     eitri::replace_file(
         &file,
-        b"(drgnx-keys-user :version 1\n (ext/a/yank (\"C-y\" \"nonsense key\" \"\")))\n",
+        b"schema = 1\n[[override]]\ncommand = \"ext/a/yank\"\nfrom = \"C-y\"\nto = \"nonsense key\"\nwhen = \"\"\n",
     )
     .expect("written");
     let e = Keymap::new()
         .attach_user_file(&file)
         .expect_err("a bad chord");
     assert_eq!(e.kind(), villa::Kind::Invalid);
-    eitri::replace_file(&file, b"(not-keys)").expect("written");
+    eitri::replace_file(&file, b"not = [keys").expect("written");
     assert!(Keymap::new().attach_user_file(&file).is_err());
+}
+
+#[test]
+fn the_user_keys_file_round_trips_in_toml() {
+    let sb = raun::Sandbox::new();
+    let file = sb.home().join("keys.toml");
+    {
+        let mut k = Keymap::new();
+        k.attach_user_file(&file).expect("no decisions yet");
+        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
+        k.bind_by(&ext("c"), "C-t", "ext/c/tab", "language == rust")
+            .expect("C's");
+        k.rebind_by_user("ext/c/tab", &chord("C-t"), "C-c z")
+            .expect("rebound");
+        k.unbind_by_user("ext/a/yank", &chord("C-y"))
+            .expect("unbound");
+    }
+    let text = eitri::read_string(&file, 1 << 16).expect("written");
+    let doc: toml_edit::DocumentMut = text.parse().expect("the file is TOML");
+    assert_eq!(doc["schema"].as_integer(), Some(1));
+    assert_eq!(
+        doc["override"].as_array_of_tables().map(|t| t.len()),
+        Some(2)
+    );
+    let mut again = Keymap::new();
+    again.attach_user_file(&file).expect("reads");
+    assert_eq!(again.overrides().len(), 2);
+    assert_eq!(
+        run(&again, "C-c z"),
+        Resolution::None,
+        "in its context only"
+    );
+    assert_eq!(
+        again.resolve(&chord("C-c z"), &rust()),
+        Resolution::Command("ext/c/tab".into())
+    );
+}
+
+#[test]
+fn an_override_named_twice_is_refused_with_both_lines() {
+    let sb = raun::Sandbox::new();
+    let file = sb.home().join("keys.toml");
+    eitri::replace_file(
+        &file,
+        b"schema = 1\n\n[[override]]\ncommand = \"x\"\nfrom = \"C-y\"\nto = \"C-c y\"\nwhen = \"\"\n\n[[override]]\ncommand = \"x\"\nfrom = \"C-t\"\nto = \"C-c t\"\nwhen = \"\"\n",
+    )
+    .expect("written");
+    let e = Keymap::new()
+        .attach_user_file(&file)
+        .expect_err("a command twice");
+    let detail = e.detail().unwrap_or_default().to_string();
+    assert!(detail.contains("keys.toml:9:"), "{detail}");
+    assert!(detail.contains("first at keys.toml:3"), "{detail}");
+}
+
+#[test]
+fn another_schema_is_refused_with_its_line() {
+    let sb = raun::Sandbox::new();
+    let file = sb.home().join("keys.toml");
+    eitri::replace_file(&file, b"# mine\nschema = 2\n").expect("written");
+    let e = Keymap::new().attach_user_file(&file).expect_err("schema 2");
+    assert!(
+        e.detail().unwrap_or_default().contains("keys.toml:2:"),
+        "{e:?}"
+    );
 }
 
 #[test]

@@ -26,11 +26,11 @@ use crate::committed::{Committed, OutputFrame};
 use crate::damage::{Damage, Frames};
 use crate::decor::{Anchor, Anchors, Label, Sprites};
 pub use crate::edge::Edge;
-use crate::ffi::{GLITNIR_E_ARG, GLITNIR_E_STATE};
 use crate::geom::Rect;
 use crate::minimap::Minimap;
 use crate::prim::Prim;
 use crate::stack::Stack;
+use crate::status::{GLITNIR_E_ARG, GLITNIR_E_STATE};
 use kvardi::Px;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1590,7 +1590,7 @@ mod tests {
             .unwrap()
     }
 
-    /// WIN's run, as `glitnir_scroll` reports it.
+    /// WIN's run, as `damage::scroll` reports it.
     fn run(s: &Scene, f: &mut Frames, area: Rect, dy: i32, exposed: Rect) {
         s.scroll(ROOT, f.entry(ROOT).or_default(), WIN, area, dy, exposed);
     }

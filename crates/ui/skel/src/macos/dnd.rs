@@ -355,7 +355,7 @@ pub fn cancel() {
 /// `dnd-offer`: the dropped offer as NS's `drag-n-drop` event carries it, for `ns-drag-n-drop`: `(url
 /// (ns-drag-operation-copy) URL...)` for files, `(string nil TEXT)` for text, `nil` without an offer.
 pub fn offer_lisp() -> String {
-    use crate::pasteboard::lisp_string;
+    use crate::macos::lisp::lisp_string;
     if let Ok(list) = read("text/uri-list") {
         let urls: Vec<String> = String::from_utf8_lossy(&list)
             .split("\r\n")

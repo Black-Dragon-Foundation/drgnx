@@ -412,6 +412,9 @@ struct Inner {
     pass: Mutex<Tier2>,
     /// [`Inner::tier2_state`] as of its inputs' last change, sent to every reader.
     status: watch::Sender<Status>,
+    /// The root state on the bus: its owner (a `Volatile`, since the state is the hub's memory plus the user's bit) and
+    /// the state last published. Only [`Inner::announce`] writes the second, and it publishes under its lock.
+    state_bus: std::sync::OnceLock<(straumr::Volatile, Mutex<Option<RootState>>)>,
     tier1: tokio::sync::Mutex<()>,
     /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
     /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
@@ -551,6 +554,7 @@ impl Project {
                 wake: Notify::new(),
                 pass: Mutex::new(Tier2::Waiting(Wait::User)),
                 status,
+                state_bus: std::sync::OnceLock::new(),
                 tier1: tokio::sync::Mutex::new(()),
                 events: Mutex::new(None),
                 arrived: watch::channel(0).0,
@@ -946,9 +950,24 @@ impl Project {
 
     /// The project's index is the owner of `hrafn/<project id>` on BUS: each snapshot it publishes from now on is one
     /// change there (data-flow design §3).
+    ///
+    /// The root's state (idle, running, paused, stopped) is the owner of `hrafn-state/<project id>` there: its truth is
+    /// the hub's memory and the user's bit, not the store's file, so it is a `Volatile` (an instance made for this run
+    /// of the hub; a subscriber of an earlier hub resyncs once). A pause, a resume, a stop and every change of the
+    /// reason is one change there, from [`Inner::announce`], the one place that publishes it.
     pub async fn publish_to(&self, bus: straumr::Bus) -> Result<(), ProjectError> {
         let name = format!("hrafn/{}", self.inner.id);
-        self.inner.store.publish_to(bus, &name).await?;
+        self.inner.store.publish_to(bus.clone(), &name).await?;
+        let state_name = format!("hrafn-state/{}", self.inner.id);
+        let owner = straumr::Volatile::new(&bus, &state_name, urdr::new_instance());
+        if self
+            .inner
+            .state_bus
+            .set((owner, Mutex::new(Some(self.inner.root_state()))))
+            .is_err()
+        {
+            tracing::warn!("{state_name}: the root state publishes on a bus already");
+        }
         Ok(())
     }
 
@@ -1017,26 +1036,7 @@ impl Project {
 
     /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.
     pub fn state(&self) -> RootState {
-        match self.inner.user() {
-            UserState::Stopped => return RootState::Stopped,
-            UserState::Paused => return RootState::Paused(PauseWhy::User),
-            UserState::On => {}
-        }
-        let tier2 = self.inner.status.borrow().tier2.clone();
-        match tier2 {
-            Tier2::Waiting(Wait::Battery) => RootState::Paused(PauseWhy::Battery),
-            Tier2::Waiting(Wait::Load) => RootState::Paused(PauseWhy::Load),
-            Tier2::Waiting(Wait::DiskFloor) => RootState::Paused(PauseWhy::DiskFloor),
-            // no source at all, or none answered its probe (a built-in model not downloaded, a server not there)
-            Tier2::Waiting(Wait::NoSource(Some(why))) => RootState::Paused(PauseWhy::Engine(why)),
-            Tier2::Waiting(Wait::NoSource(None)) => RootState::Paused(PauseWhy::NoEmbedder),
-            Tier2::Failed { reason, .. } => {
-                RootState::Paused(PauseWhy::Failed(reason.detail().to_owned()))
-            }
-            Tier2::Running | Tier2::Waiting(Wait::Typing) => RootState::Running,
-            // the user's wait while the user's state is on: tier 2 has not looked yet
-            Tier2::Idle | Tier2::Waiting(Wait::User) => RootState::Idle,
-        }
+        self.inner.root_state()
     }
 
     /// Starts tier 2 (once; again when it ended), unless the user stopped it.
@@ -2189,6 +2189,49 @@ impl Inner {
             let changed = s.tier2 != tier2;
             s.tier2 = tier2;
             changed
+        });
+        self.announce();
+    }
+
+    /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.
+    fn root_state(&self) -> RootState {
+        match self.user() {
+            UserState::Stopped => return RootState::Stopped,
+            UserState::Paused => return RootState::Paused(PauseWhy::User),
+            UserState::On => {}
+        }
+        let tier2 = self.status.borrow().tier2.clone();
+        match tier2 {
+            Tier2::Waiting(Wait::Battery) => RootState::Paused(PauseWhy::Battery),
+            Tier2::Waiting(Wait::Load) => RootState::Paused(PauseWhy::Load),
+            Tier2::Waiting(Wait::DiskFloor) => RootState::Paused(PauseWhy::DiskFloor),
+            // no source at all, or none answered its probe (a built-in model not downloaded, a server not there)
+            Tier2::Waiting(Wait::NoSource(Some(why))) => RootState::Paused(PauseWhy::Engine(why)),
+            Tier2::Waiting(Wait::NoSource(None)) => RootState::Paused(PauseWhy::NoEmbedder),
+            Tier2::Failed { reason, .. } => {
+                RootState::Paused(PauseWhy::Failed(reason.detail().to_owned()))
+            }
+            Tier2::Running | Tier2::Waiting(Wait::Typing) => RootState::Running,
+            // the user's wait while the user's state is on: tier 2 has not looked yet
+            Tier2::Idle | Tier2::Waiting(Wait::User) => RootState::Idle,
+        }
+    }
+
+    /// The root state on the bus: one change when [`Inner::root_state`] is not the one last published (the transition's
+    /// one publish point: `restate` calls it after each input of the state is written). It publishes under the lock
+    /// that holds the last state, so two callers never publish out of order, and it never waits for a subscriber.
+    fn announce(&self) {
+        let Some((owner, last)) = self.state_bus.get() else {
+            return;
+        };
+        let mut last = saman::lock(last);
+        let now = self.root_state();
+        if last.as_ref() == Some(&now) {
+            return;
+        }
+        *last = Some(now);
+        owner.transition(straumr::Delta::State {
+            roots: std::iter::once(self.id.clone()).collect(),
         });
     }
 

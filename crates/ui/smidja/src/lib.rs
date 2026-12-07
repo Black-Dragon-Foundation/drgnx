@@ -7,7 +7,6 @@
 //!
 //! The rules W1–W10 (§4.5) are checked by `rules`, after every intent of random sequences (`sim`).
 
-pub mod abi;
 pub mod chrome;
 pub mod decl;
 pub mod drag;
@@ -25,6 +24,7 @@ pub mod realise;
 pub mod rules;
 pub mod sim;
 pub mod temp;
+pub mod val;
 
 pub use chrome::{ChromeDesc, ChromeRole, Element, State, TextRole, element_at, element_id};
 pub use decl::{Decl, Defaults, KindTable, PageKind, Place};

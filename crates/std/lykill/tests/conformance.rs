@@ -1,29 +1,58 @@
-//! The keys standard's conformance test: one engine, profiles read from `.eld` files, contexts as expressions, a
+//! The keys standard's conformance test: one engine, profiles read from `.toml` files, contexts as expressions, a
 //! prefix that times out on the virtual clock (docs/develop/standards/keys.md).
 
 use std::time::Duration;
 
 use lykill::{KeyContext, KeyEvent, Keymap, Profiles, Resolution, Session, When, parse_chord};
 
-const EMACS: &str = "(drgnx-keys :version 1
- (find-file \"C-x C-f\")
- (save-buffer \"C-x C-s\")
- (forward-char \"C-f\")
- (execute-command \"M-x\"))
-";
+const EMACS: &str = r#"schema = 1
 
-const VSCODE: &str = "(drgnx-keys :version 1
- (quick-open \"ctrl+p\")
- (command-palette (\"ctrl+shift+p\" \"f1\"))
- (keybindings \"ctrl+k ctrl+s\")
- (rust-only ((\"ctrl+alt+r\" \"language == rust && !readonly\"))))
-";
+[[bind]]
+command = "find-file"
+keys = "C-x C-f"
+
+[[bind]]
+command = "save-buffer"
+keys = "C-x C-s"
+
+[[bind]]
+command = "forward-char"
+keys = "C-f"
+
+[[bind]]
+command = "execute-command"
+keys = "M-x"
+"#;
+
+const VSCODE: &str = r#"schema = 1
+
+[[bind]]
+command = "quick-open"
+keys = "ctrl+p"
+
+[[bind]]
+command = "command-palette"
+keys = "ctrl+shift+p"
+
+[[bind]]
+command = "command-palette"
+keys = "f1"
+
+[[bind]]
+command = "keybindings"
+keys = "ctrl+k ctrl+s"
+
+[[bind]]
+command = "rust-only"
+keys = "ctrl+alt+r"
+when = "language == rust && !readonly"
+"#;
 
 fn profiles(sb: &raun::Sandbox) -> Profiles {
     let dir = sb.home().join("keys");
     std::fs::create_dir_all(&dir).expect("a dir");
-    eitri::replace_file(&dir.join("emacs.eld"), EMACS.as_bytes()).expect("written");
-    eitri::replace_file(&dir.join("vscode.eld"), VSCODE.as_bytes()).expect("written");
+    eitri::replace_file(&dir.join("emacs.toml"), EMACS.as_bytes()).expect("written");
+    eitri::replace_file(&dir.join("vscode.toml"), VSCODE.as_bytes()).expect("written");
     let p = Profiles::load(&dir).expect("loads");
     assert!(p.problems.is_empty(), "{:?}", p.problems);
     p
@@ -100,7 +129,7 @@ fn vscode_profile_resolves_ctrl_p() {
     );
     // the binding knows its file and line
     let b = k.bindings_of("quick-open");
-    assert_eq!(b[0].source, Some(("vscode.eld".to_string(), 2)));
+    assert_eq!(b[0].source, Some(("vscode.toml".to_string(), 3)));
 }
 
 #[test]
@@ -216,32 +245,26 @@ fn a_bad_chord_or_binding_is_reported_and_the_rest_stands() {
     let dir = sb.home().join("keys");
     std::fs::create_dir_all(&dir).expect("a dir");
     eitri::replace_file(
-        &dir.join("mixed.eld"),
-        b"(drgnx-keys :version 1\n (good \"C-a\")\n (bad-key \"C-nope-nope\")\n (bad-when ((\"C-b\" \"a ==\")))\n (not-text 5))\n",
+        &dir.join("mixed.toml"),
+        b"schema = 1\n\n[[bind]]\ncommand = \"good\"\nkeys = \"C-a\"\n\n[[bind]]\ncommand = \"bad-key\"\nkeys = \"C-nope-nope\"\n\n[[bind]]\ncommand = \"bad-when\"\nkeys = \"C-b\"\nwhen = \"a ==\"\n\n[[bind]]\ncommand = \"not-text\"\nkeys = 5\n",
     )
     .expect("written");
     eitri::replace_file(
-        &dir.join("broken.eld"),
-        b"(drgnx-keys :version 1 (a \"C-a\"",
+        &dir.join("broken.toml"),
+        b"schema = 1\n[[bind]\ncommand = \"a\"\n",
     )
     .expect("written");
     let p = Profiles::load(&dir).expect("loads");
     assert_eq!(p.problems.len(), 4, "{:?}", p.problems);
-    assert!(
-        p.problems.iter().any(|m| m.contains("mixed.eld:3")),
-        "{:?}",
-        p.problems
-    );
-    assert!(
-        p.problems.iter().any(|m| m.contains("mixed.eld:4")),
-        "{:?}",
-        p.problems
-    );
-    assert!(
-        p.problems.iter().any(|m| m.contains("mixed.eld:5")),
-        "{:?}",
-        p.problems
-    );
+    for line in [7, 11, 16] {
+        assert!(
+            p.problems
+                .iter()
+                .any(|m| m.contains(&format!("mixed.toml:{line}:"))),
+            "{line}: {:?}",
+            p.problems
+        );
+    }
     assert!(
         p.problems.iter().any(|m| m.contains("broken")),
         "{:?}",
@@ -253,6 +276,34 @@ fn a_bad_chord_or_binding_is_reported_and_the_rest_stands() {
         Resolution::Command("good".into())
     );
     assert!(p.get("broken").is_none());
+}
+
+#[test]
+fn a_binding_names_its_toml_line() {
+    let (p, problems) = lykill::Profile::parse(
+        "emacs",
+        b"schema = 1\n# a comment\n\n[[bind]]\ncommand = \"a\"\nkeys = \"C-a\"\n\n[[bind]]\ncommand = \"b\"\nkeys = \"C-b\"\n",
+    )
+    .expect("parses");
+    assert!(problems.is_empty(), "{problems:?}");
+    let source = |c: &str| {
+        p.bindings
+            .iter()
+            .find(|b| b.command == c)
+            .and_then(|b| b.source.clone())
+    };
+    assert_eq!(source("a"), Some(("emacs.toml".to_string(), 4)));
+    assert_eq!(source("b"), Some(("emacs.toml".to_string(), 8)));
+}
+
+#[test]
+fn a_profile_of_another_schema_is_refused_with_its_line() {
+    let e = lykill::Profile::parse("emacs", b"# keys\nschema = 2\n").expect_err("schema 2");
+    assert_eq!(e.kind(), villa::Kind::Invalid);
+    assert!(
+        e.detail().unwrap_or_default().contains("emacs.toml:2:"),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -313,9 +364,11 @@ fn a_profile_layered_after_an_extension_binding_drops_the_one_that_would_shadow_
         Resolution::Command("vim-yank".into())
     );
     // the user's profile now has `C-y C-z`: `C-y` alone would shadow it
-    let (profile, problems) =
-        lykill::Profile::parse("mine", b"(drgnx-keys :version 1\n (paste \"C-y C-z\"))\n")
-            .expect("parses");
+    let (profile, problems) = lykill::Profile::parse(
+        "mine",
+        b"schema = 1\n[[bind]]\ncommand = \"paste\"\nkeys = \"C-y C-z\"\n",
+    )
+    .expect("parses");
     assert!(problems.is_empty());
     let dropped = k.layer(&profile);
     assert_eq!(dropped.len(), 1, "{dropped:?}");

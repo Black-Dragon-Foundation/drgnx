@@ -2033,6 +2033,7 @@ impl Hub {
             unwatched: trees.iter().filter(|t| !t.watched).count() as u64,
         };
         Ok(w::StatusAnswer {
+            id: p.id().to_owned(),
             files: per_class.iter().map(|c| c.files).sum(),
             chunks: per_class.iter().map(|c| c.chunks).sum(),
             per_class,
@@ -2057,8 +2058,7 @@ impl Hub {
                 .collect(),
             worker: worker_status(builtin.as_deref()),
             tier2: tier2_name(&st.tier2).to_string(),
-            state: p.state().name().to_owned(),
-            why: wire_why(p.state()),
+            state: (&p.state()).into(),
             embedded: st.embedded,
             trees,
             watch,
@@ -2162,8 +2162,7 @@ impl Hub {
         Some(w::RootInfo {
             root,
             id: id.to_owned(),
-            state: st.name().to_owned(),
-            why: wire_why(st),
+            state: (&st).into(),
             open: open.is_some(),
             files,
             chunks,
@@ -2336,14 +2335,6 @@ pub fn no_vectors_reason(
         why = format!("{why}; servers that did not answer: {}", down.join("; "));
     }
     why
-}
-
-/// Why a root waits, as the wire has it.
-fn wire_why(st: RootState) -> Option<w::PauseReason> {
-    st.why().map(|why| w::PauseReason {
-        name: why.name().to_owned(),
-        text: why.text(),
-    })
 }
 
 fn tier2_name(t: &Tier2) -> &'static str {

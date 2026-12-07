@@ -266,6 +266,7 @@ pub mod deny {
         "search.no-gpu",
         "search.rerank",
         "search.vram-limit",
+        "streams.mirror-remote",
         "streams.retention-days",
         "work.only-user-closes",
     ];

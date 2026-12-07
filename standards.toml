@@ -86,6 +86,7 @@ vefr = { clean = true, state = true }
 skra = { clean = true, state = true }
 skjal = { clean = true, ui = true, state = true }
 spor = { clean = true, state = true }
+bru = { clean = true, state = true }
 ritari = { clean = true, state = true }
 skel = { clean = true, state = true }
 glitnir = { clean = true, state = true }
@@ -93,7 +94,9 @@ sja = { clean = true, state = true }
 smidja = { clean = true, state = true }
 runstav = { clean = true, state = true }
 tafl = { clean = true, ui = true, state = true }
-drgnx = { clean = true, state = true }
+stafr = { clean = true, ui = true, state = true }
+erindi = { clean = true, ui = true, state = true }
+drgnx ={ clean = true, ui = true, state = true }
 skald = { clean = true, state = true }
 verdandi = { clean = true, state = true }
 vag = { clean = true, state = true }
@@ -254,6 +257,13 @@ id = "ui-reactivity"
 owner = "tafl"
 scan = ["no-ui-observer", "no-dependency-list-api"]
 conformance = "crates/ui/tafl/tests/conformance.rs"
+
+# Lists and views: a drawing primitive is built only by the list and view layer (glitnir now; mynd takes the row over).
+[[standard]]
+id = "lists-views"
+owner = "glitnir"
+scan = ["prim-outside-owner"]
+conformance = "crates/ui/glitnir/tests/conformance.rs"
 
 # The state rules (data-flow design §5): one owner, one writer. Their findings are enforced on a crate marked `state` in
 # [crates]; the others list them with a count until their plan's batch fixes them. The store map is [[store]] below.
@@ -731,10 +741,6 @@ restart = "rebuilt from git when the tip moved"
 writers = ["crates/hub/urdr/", "crates/hub/norn/"]
 
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
-[[layer]]
-crate = "drgnx"
-may_not_depend = ["glitnir"]
-
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not read huginn themselves.
 # The token table has no settings: it sits under glitnir, skel, sja and smidja, which may use it (the switch is skipan's).
 [[layer]]
@@ -757,6 +763,12 @@ may_not_depend = ["huginn", "glitnir"]
 [[layer]]
 crate = "skel"
 may_not_depend = ["huginn"]
+
+# The text stack takes its fonts as a plain value (`FontSettings`); the editor maps its settings in (`app/src/fonts.rs`).
+# It knows no settings store, no hub wire and no view crate.
+[[layer]]
+crate = "stafr"
+may_not_depend = ["skipan", "runstav", "smidja", "huginn"]
 
 [[layer]]
 crate = "ritari"
@@ -791,6 +803,21 @@ may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vi
 [[layer]]
 crate = "tafl"
 may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "stafr"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "erindi"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+# The editor's hub client is async and its own (docs/develop/hub-client.md): it never takes the hub's blocking client,
+# which is the CLI's.
+[[layer]]
+crate = "erindi"
+may_not_depend = ["ratatoskr"]
+dev = true
 
 [[layer]]
 crate = "hlidskjalf"

@@ -333,6 +333,12 @@ impl Host for Fake {
         })
     }
 
+    fn editor_check(&self, layout: &Layout) -> villa::Result<()> {
+        self.note("editor-check");
+        // the real check: runs the new version's `bin/drgnx` when it has one
+        ratatoskr::update::editor::check(layout)
+    }
+
     fn runners(&self, _: &Layout) -> villa::Result<Vec<String>> {
         self.note("runners");
         Ok(self.runners.clone())
@@ -646,6 +652,183 @@ fn a_check_that_names_another_commit_rolls_back_with_exit_6() {
     assert_eq!(look(&file), (Some(1), 1));
     assert!(fake.said().contains("put back"), "{}", fake.said());
     assert!(fake.said().contains("rolling back"), "{}", fake.said());
+}
+
+// ---- the editor in the install (viewer Task 27)
+
+/// The shipped icons, as a build folder holds them: `share/icons/hicolor/NxN/apps/drgnx.png`.
+fn shipped_icons() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../etc/images/icon/hicolor")
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let dest = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_tree(&e.path(), &dest);
+        } else {
+            eitri::fs::write(&dest, eitri::fs::read(e.path()).unwrap()).unwrap();
+        }
+    }
+}
+
+/// A build of COMMIT that also holds the editor: `bin/drgnx` is a script that says SAYS on stderr and exits CODE for
+/// `--self-check`, and the shipped icons. Its manifest lists them.
+fn build_with_editor(dir: &Path, commit: &str, code: i32, says: &str) -> PathBuf {
+    let b = build(dir, commit);
+    let bin = b.join("bin/drgnx");
+    eitri::fs::write(
+        &bin,
+        format!("#!/bin/sh\n[ \"$1\" = --self-check ] || exit 2\necho '{says}' >&2\nexit {code}\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    copy_tree(&shipped_icons(), &b.join("share/icons/hicolor"));
+    let mut m = Manifest::compute(&b).unwrap();
+    m.commit = commit.into();
+    m.build_id = format!("b-{commit}");
+    m.write(&b).unwrap();
+    b
+}
+
+/// The user's XDG data folder of the test's environment.
+fn data_home(fake: &Fake) -> PathBuf {
+    fake.env
+        .home()
+        .map(|h| Path::new(h).join(".local/share"))
+        .unwrap()
+}
+
+#[test]
+fn an_update_whose_editor_fails_its_self_check_rolls_back_and_keeps_the_session() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    let b1 = build_with_editor(d.path(), "c1", 0, "fine");
+    assert!(matches!(
+        fake.update(&fake.from(&b1)),
+        UpdateEnd::Done { .. }
+    ));
+    // a session file of the user: the update must not touch it
+    let session = paths::data_dir(&fake.env).join("sessions/s1.json");
+    std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+    eitri::fs::write(&session, r#"{"open":"notes.md"}"#).unwrap();
+    let before = eitri::fs::read(&session).unwrap();
+    let b2 = build_with_editor(d.path(), "c2", 1, "no font was found for the code role");
+    let end = fake.update(&fake.from(&b2));
+    assert_eq!(end.code(), 6, "{end:?}");
+    let UpdateEnd::RolledBack { why } = &end else {
+        panic!("{end:?}");
+    };
+    assert!(why.contains("no font was found for the code role"), "{why}");
+    assert_eq!(
+        fake.current_commit(),
+        "c1",
+        "the old version is current again"
+    );
+    assert_eq!(eitri::fs::read(&session).unwrap(), before);
+    // the editor reads how it ended: the version and the step
+    let last =
+        eitri::fs::read_to_string(ratatoskr::update::last::path(&paths::data_dir(&fake.env)))
+            .unwrap();
+    assert!(
+        last.contains(r#"result = "rolled-back""#) && last.contains(r#"version = "c2""#),
+        "{last}"
+    );
+    assert!(last.contains("step = "), "{last}");
+}
+
+#[test]
+fn the_desktop_entry_points_at_current_and_is_rewritten_only_when_changed() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    let b1 = build_with_editor(d.path(), "c1", 0, "fine");
+    assert!(matches!(
+        fake.update(&fake.from(&b1)),
+        UpdateEnd::Done { .. }
+    ));
+    let entry = data_home(&fake).join("applications/drgnx.desktop");
+    let text = eitri::fs::read_to_string(&entry).unwrap();
+    let current_bin = fake.layout.current().join("bin/drgnx");
+    assert!(
+        text.contains(&format!("Exec={} ", current_bin.display())),
+        "{text}"
+    );
+    assert!(text.contains("Icon=drgnx"), "{text}");
+    // the same content again: nothing is written
+    let again = ratatoskr::update::editor::install_entries(&fake.env, &fake.layout).unwrap();
+    assert!(again.is_empty(), "{again:?}");
+    // a changed entry is written back, and only it
+    eitri::fs::write(&entry, "changed").unwrap();
+    let fixed = ratatoskr::update::editor::install_entries(&fake.env, &fake.layout).unwrap();
+    assert_eq!(fixed, vec![entry.clone()]);
+    assert_eq!(eitri::fs::read_to_string(&entry).unwrap(), text);
+}
+
+#[test]
+fn every_icon_size_is_installed() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    let b1 = build_with_editor(d.path(), "c1", 0, "fine");
+    assert!(matches!(
+        fake.update(&fake.from(&b1)),
+        UpdateEnd::Done { .. }
+    ));
+    let sizes = [16, 24, 32, 48, 64, 128, 256, 512, 1024];
+    for n in sizes {
+        let rel = format!("{n}x{n}/apps/drgnx.png");
+        let shipped = eitri::fs::read(shipped_icons().join(&rel)).unwrap();
+        let put = eitri::fs::read(data_home(&fake).join("icons/hicolor").join(&rel))
+            .unwrap_or_else(|e| panic!("{rel}: {e}"));
+        assert_eq!(put, shipped, "{rel}");
+    }
+}
+
+#[test]
+fn ratatoskr_update_installs_and_rolls_back_the_editor() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    let (b1, b2) = (
+        build_with_editor(d.path(), "c1", 0, "fine"),
+        build_with_editor(d.path(), "c2", 1, "no font was found for the ui role"),
+    );
+    // the first build: the editor is checked, the entry and icons are made, the file says done
+    assert!(matches!(
+        fake.update(&fake.from(&b1)),
+        UpdateEnd::Done { .. }
+    ));
+    assert!(fake.called().iter().any(|c| c == "editor-check"));
+    let entry = data_home(&fake).join("applications/drgnx.desktop");
+    assert!(entry.is_file());
+    let last = |f: &Fake| {
+        eitri::fs::read_to_string(ratatoskr::update::last::path(&paths::data_dir(&f.env))).unwrap()
+    };
+    assert!(
+        last(&fake).contains(r#"result = "done""#),
+        "{}",
+        last(&fake)
+    );
+    // the second fails its self-check: back to the first, and the entry still names `current`
+    let end = fake.update(&fake.from(&b2));
+    assert!(matches!(end, UpdateEnd::RolledBack { .. }), "{end:?}");
+    assert_eq!(fake.current_commit(), "c1");
+    assert!(fake.running.get(), "the old hub runs");
+    assert!(
+        eitri::fs::read_to_string(&entry)
+            .unwrap()
+            .contains("current/bin/drgnx")
+    );
+    assert!(
+        last(&fake).contains(r#"result = "rolled-back""#),
+        "{}",
+        last(&fake)
+    );
+    // a build with no editor is a hub-only build: nothing is checked, nothing is written
+    let b3 = build(d.path(), "c3");
+    assert!(matches!(
+        fake.update(&fake.from(&b3)),
+        UpdateEnd::Done { .. }
+    ));
 }
 
 #[test]

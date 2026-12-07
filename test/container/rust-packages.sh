@@ -9,10 +9,14 @@
 # the Vulkan loader and Mesa's drivers for llvmpipe, the software adapter Hrafn's GPU tests run the real shaders on;
 # vttest for the terminal worker's vttest goldens (drgnx-term tests/vttest.rs); the Wayland client, xkbcommon and pixman
 # headers that skel and ritari link (crates/ui; pixman: Smithay's pixman renderer); gcc-c++ for sattr: mlua builds the
-# Luau VM (luau0-src) from C++.
+# Luau VM (luau0-src) from C++; the FreeType and fontconfig headers that stafr's freetype-rs and
+# yeslogic-fontconfig-sys link, and the fonts its tests shape and draw (DejaVu, Noto Sans CJK, Noto Color Emoji,
+# JetBrains Mono, Adwaita Sans and Mono).
 # Containerfile.rust runs it into the prebuilt image; a job without that image (a change to its inputs not yet on
 # main) runs it itself, then mise.sh and mise-tools.sh.  docs/develop/ci.md, "Prebuilt images"
 set -eu
 dnf -y install git gcc tar zstd gzip procps-ng util-linux bubblewrap gcc-c++ jq diffutils curl xz vulkan-loader \
-  mesa-vulkan-drivers vttest wayland-devel libxkbcommon-devel pixman-devel pkgconf-pkg-config
+  mesa-vulkan-drivers vttest wayland-devel libxkbcommon-devel pixman-devel pkgconf-pkg-config \
+  freetype-devel fontconfig-devel dejavu-sans-fonts dejavu-sans-mono-fonts dejavu-serif-fonts \
+  google-noto-sans-cjk-fonts google-noto-color-emoji-fonts jetbrains-mono-fonts-all adwaita-sans-fonts adwaita-mono-fonts
 dnf clean all

@@ -1,7 +1,7 @@
-//! The main wait, backend-neutral (Naglfar's first): Emacs's fds through one kqueue, the fds kqueue refuses through a
+//! The main wait, backend-neutral (Naglfar's first): the host's fds through one kqueue, the fds kqueue refuses through a
 //! helper thread, and the wake flag that ends a parked wait from any thread.
 //!
-//! [`run`] is `nhg_wait`: it diffs the registrations ([`Regs`]), returns at once when an fd is ready, and otherwise
+//! [`run`] is the backend's wait (`ShellBackend::wait`): it diffs the registrations ([`Regs`]), returns at once when an fd is ready, and otherwise
 //! parks in the backend's [`WaitOps::sleep`] (the run loop) until an event, an fd, a wake or the timeout.  The backend
 //! supplies the primitives (`macos/kq.rs`); the order that keeps a wake from being lost is [`Park`]'s, written once
 //! here and tested with a fake sleeper.

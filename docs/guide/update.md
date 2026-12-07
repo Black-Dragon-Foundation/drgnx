@@ -58,10 +58,26 @@ The steps, in order:
 
 ## runtime.db step 9
 
-The first update to this step deletes the old eviction events, the repeats of refused evictions and the inputs of ended
-jobs from `runtime.db`. The hub no longer reads them at its start, so its memory use falls at once. The file keeps its
-size: the schema manager has no after-commit action for `VACUUM`. To get the disk space back, stop the hub and run
-`sqlite3 runtime.db vacuum` in the hub folder (the file went from about 2.2 GB to about 0.5 GB in the test case).
+The first update after step 9 deletes the old eviction events, the repeats of refused evictions and the inputs of ended
+jobs from `runtime.db`, and then compacts the file while the hub is stopped. The file shrinks (about 2.2 GB to about
+0.5 GB on the laptop of the one who found the problem), and the hub no longer reads those rows at its start.
+
+## The editor
+
+A build may hold the editor too: `bin/drgnx`, and its icons in `share/icons/hicolor/NxN/apps/drgnx.png` (16 to 1024
+px). The manifest lists them like every other file, so `ratatoskr version --manifest` hashes them. A build with no
+`bin/drgnx` is a hub-only build, and the steps below do nothing for it.
+
+- After the hub's own check, the update runs `drgnx --self-check` of the new version (15 s at most). It needs no window
+  and no hub. It finds a face for each text role and reads a built-in theme. It exits 0, or exits 1 and says in one line
+  which part failed. A failure rolls the update back as a hub failure does (exit 6), and the line is in the message.
+- After a good check, the update writes the desktop entry (`<XDG data>/applications/drgnx.desktop`, which starts
+  `current/bin/drgnx`) and the icons (`<XDG data>/icons/hicolor/`). It writes a file only when its content changed, so
+  a second update of the same editor writes nothing.
+- The update writes how it ended to `<data>/last-update.toml` (`schema = 1`; the update is the one writer). At start,
+  the editor reads it and says one notice for an update that was rolled back: the version and the step.
+- When the hub says another version than the editor's own, the editor says one notice with "Restart now". It never
+  restarts by itself, and it looks at the version only when the hub link becomes ready.
 
 ## Going back: `ratatoskr update --back`
 

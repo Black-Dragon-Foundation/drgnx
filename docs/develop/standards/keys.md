@@ -1,12 +1,12 @@
 # Keys
 
-**The rule.** Keys go through `lykill`: one engine, profiles read from `.eld` files, contexts as expressions. Nothing
+**The rule.** Keys go through `lykill`: one engine, profiles read from TOML files, contexts as expressions. Nothing
 else reads the shell's raw key events.
 
 **Doing it right.**
 
 ```rust
-let profiles = lykill::Profiles::load(&keys_dir)?;            // emacs.eld, vscode.eld, …
+let profiles = lykill::Profiles::load(&keys_dir)?;            // emacs.toml, vscode.toml, …
 let keymap = lykill::Keymap::from_profile(profiles.get("emacs").unwrap());
 match keymap.resolve(&chord, &cx) {                           // Command(id) | Prefix | None
     lykill::Resolution::Command(id) => registry.run(&id, args, &mut cx)?,
@@ -15,8 +15,16 @@ match keymap.resolve(&chord, &cx) {                           // Command(id) | P
 }
 ```
 
-A profile is `(drgnx-keys :version 1 (COMMAND KEYS)…)`. KEYS is `"C-x C-f"`, or a list of them, each either that text or
-`("keys" "context")`. Both spellings are the same keys: `C-x C-f` and `ctrl+x ctrl+f`.
+A profile is a TOML file: `schema = 1` and one `[[bind]]` row per chord, with `command`, `keys` and, where the chord
+applies, `when` (a context). A command with several chords has one row for each. Both spellings are the same keys:
+`C-x C-f` and `ctrl+x ctrl+f`. A row that cannot be read is reported as `NAME.toml:LINE: why` and the rest stands; a
+file that is not TOML, or of another `schema`, is refused with its line. Each binding keeps `NAME.toml` and its row's
+line (`Keymap::bindings_of`: find-the-source for keys). `Profile::builtin` gives the rows the editor ships (the zoom
+keys, `crates/std/lykill/keys/`).
+
+The user's own level is `keys.toml`: `schema = 1` and one `[[override]]` row per command (`command`, `from`, `to`,
+`when`; an empty `to` unbinds). A command named in two rows is refused with both lines. `Keymap::attach_user_file`
+reads it and writes it again after each decision.
 
 A context is the design's expression over the terms of the document, view, pane and features:
 `language == rust && view == excerpts && !readonly`. The language has `==`, `!=`, `&&`, `||`, `!`, parentheses,

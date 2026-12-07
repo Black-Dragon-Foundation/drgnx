@@ -25,12 +25,12 @@ use skipan::{Kind, Level, Merge, Options, Scope, SettingsSnapshot};
 use super::{OnError, RUNTIME, RuntimeValues, defaults, overrides, providers};
 
 /// The user's file, in the config folder.
-pub const FILE: &str = "settings.toml";
+pub const FILE: &str = skipan::USER_FILE;
 
 /// The machine's file, in the config folder.
-pub const MACHINE_FILE: &str = "machine.toml";
+pub const MACHINE_FILE: &str = skipan::MACHINE_FILE;
 /// A repository's shared settings file, under the worktree.
-pub const PROJECT_FILE: &str = ".drgnx/settings.toml";
+pub const PROJECT_FILE: &str = skipan::PROJECT_FILE;
 /// The folder of the project-local files in the config folder: `projects/<id>/settings.toml`.
 pub const PROJECTS_DIR: &str = "projects";
 
@@ -207,6 +207,9 @@ pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
             )
             .expect("a runtime setting defines");
     }
+    // the editor's settings (`ui.zoom`, `font.*`): the shipped file's `[[setting]]` tables, the one data the editor
+    // defines its own copy from. The hub is their one writer (`settings/set`); it reads none of them itself.
+    skipan::define_shipped(&stack, super::DEFAULTS).expect("the shipped editor settings define");
     stack
         .restrict(Level::Project, crate::trust::rules())
         .expect("the project level takes rules");

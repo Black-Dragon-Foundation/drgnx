@@ -6,13 +6,61 @@ use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
-use skra::{DocId, StreamId, Version};
+use skra::{DocId, Event, EventId, Op, StreamId, Version};
 
 use crate::egwalker::XfOp;
 use crate::engine::DocEngine;
-use crate::store::{PathIndex, Store, doc_of, is_text};
+use crate::store::{PathIndex, Store, doc_of, is_text, maximal, past_of};
+
+/// A document as a version of its stream had it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocAt {
+    /// The document's events that the version has, the maximal ones: the parents of an event written against this text.
+    pub parents: Vec<EventId>,
+    /// The text then, one char for each byte in a document held as bytes.
+    pub text: Vec<char>,
+    /// Whether the document existed then (its `Create` is in the version's past, or was folded into a snapshot).
+    pub exists: bool,
+}
 
 impl Store {
+    /// The events that a new `Create`, `Rename` or `Remove` of stream `s` names as its parents now: the maximal path
+    /// events.
+    pub fn path_parents(&mut self, s: StreamId) -> villa::Result<Vec<EventId>> {
+        let list = self.list(s)?;
+        let path = list.iter().filter(|e| {
+            matches!(
+                e.op,
+                Op::Create { .. } | Op::Rename { .. } | Op::Remove { .. }
+            )
+        });
+        Ok(maximal(path.map(|e| &**e)).0)
+    }
+
+    /// The document `doc` of stream `s` as version `v` had it: its text and the events that an edit against that text
+    /// names as its parents. A document that `v` does not have yet is empty with no parents.
+    pub fn doc_at(&mut self, s: StreamId, doc: DocId, v: &Version) -> villa::Result<DocAt> {
+        let list = self.list(s)?;
+        let past = past_of(&list, v);
+        let creates = |e: &Event| matches!(&e.op, Op::Create { doc: d, .. } if *d == doc);
+        let exists = list.iter().zip(&past).any(|(e, p)| *p && creates(e))
+            || !list.iter().any(|e| creates(e));
+        let own = list
+            .iter()
+            .zip(&past)
+            .filter(|(e, p)| **p && is_text(&e.op) && doc_of(&e.op) == Some(doc))
+            .map(|(e, _)| &**e);
+        let parents = maximal(own).0;
+        let eng = self.engine(s, doc)?;
+        let f = eng.frontier_of(&parents)?;
+        let text = eng.text_at(&f)?;
+        Ok(DocAt {
+            parents,
+            text,
+            exists,
+        })
+    }
+
     /// Brings the path index of `s` up to the end of the list.
     fn paths_update(&mut self, s: StreamId) -> villa::Result<()> {
         self.ensure_view(s)?;
@@ -49,7 +97,7 @@ impl Store {
     }
 
     /// Whether the document is held as bytes (one char per byte).
-    pub(crate) fn doc_is_bytes(&mut self, s: StreamId, doc: DocId) -> villa::Result<bool> {
+    pub fn doc_is_bytes(&mut self, s: StreamId, doc: DocId) -> villa::Result<bool> {
         self.paths_update(s)?;
         Ok(self
             .pathidx

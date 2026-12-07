@@ -17,6 +17,8 @@ stund.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+# the UI thread's wait on a descriptor (`ui::wait_readable`)
+rustix = { workspace = true, features = ["event"] }
 
 # `Handle::task_dump` (`ratatoskr debug stacks`). Linux only: tokio refuses the feature elsewhere, and the cfg
 # `tokio_unstable` that makes `runtime::Handle::dump` exist is set for Linux builds by `.cargo/config.toml`. The feature

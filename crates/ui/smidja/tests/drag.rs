@@ -1,9 +1,9 @@
 //! Task 22: drags (§6.4): a tab dropped on a zone, a divider dragged, and tab strips that do not fit.
 mod fixture;
 use fixture::*;
-use smidja::abi::Val;
 use smidja::drag::DropCommand;
 use smidja::hit::element_key;
+use smidja::val::Val;
 use smidja::*;
 
 fn measure(s: &str, _r: TextRole) -> u32 {

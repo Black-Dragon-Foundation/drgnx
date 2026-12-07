@@ -7,6 +7,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::BorrowedFd;
 use skel::api::*;
 use skel::event::*;
+use skel::ime::Surrounding;
 use skel::wayland::WaylandShell;
 use skel::wayland::text_input::{SURROUNDING_MAX, truncate_surrounding};
 use std::ffi::CString;
@@ -239,7 +240,10 @@ mod text_input {
     fn surrounding_text_never_holds_a_nul() {
         let (rec, mut shell, surface) = focused();
         shell
-            .text_input_surrounding(surface, ";ELC\x1f\0\0\0abc\0def", 9, 9)
+            .text_input_surrounding(
+                surface,
+                &Surrounding::from_bytes(";ELC\x1f\0\0\0abc\0def", 9, 9),
+            )
             .unwrap();
         let log = rec.wait_log("text_input.set_surrounding_text", 1);
         assert!(log.contains(r#""text":"abc""#), "{log}");
@@ -256,7 +260,7 @@ mod text_input {
         let text = "é".repeat(2500);
         assert_eq!(text.len(), 5000);
         shell
-            .text_input_surrounding(surface, &text, 2500, 2500)
+            .text_input_surrounding(surface, &Surrounding::from_bytes(&text, 2500, 2500))
             .unwrap();
         let log = rec.wait_log("text_input.set_surrounding_text", 1);
         let from = log.find(r#""text":""#).expect("text") + 8;

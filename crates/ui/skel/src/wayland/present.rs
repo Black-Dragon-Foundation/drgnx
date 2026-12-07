@@ -1753,6 +1753,19 @@ impl WaylandShell {
         self.link.wire().ok_or(ShellError::State)
     }
 
+    /// The slot of window `id`'s begun buffer (`present_begin`), if one is begun.
+    pub fn begun_slot(&self, id: WindowId) -> Option<usize> {
+        let present = self.main.present_of(id)?;
+        lock(&present).begun.map(|s| s.id)
+    }
+
+    /// Whether window `id`'s buffer `slot` is free: neither begun nor held by the compositor.
+    pub fn buffer_free(&self, id: WindowId, slot: usize) -> bool {
+        self.main
+            .present_of(id)
+            .is_some_and(|p| lock(&p).pool.is_free(slot))
+    }
+
     /// The next frame's buffer for window `id`, `dev_w` x `dev_h` device pixels.  `State` in thread mode: the
     /// presenter thread is then the only one that commits.
     pub(super) fn present_begin_impl(

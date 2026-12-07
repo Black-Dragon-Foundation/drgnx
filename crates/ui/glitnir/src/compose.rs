@@ -34,7 +34,6 @@
 use crate::blur::Backdrop;
 use crate::committed::Committed;
 use crate::decor::{Label, Sprites};
-use crate::ffi::{GLITNIR_E_ARG, GLITNIR_E_STATE};
 use crate::geom::Rect;
 use crate::kernels::{
     Kernels, Mask, Pixels, PixelsMut, RingCoverage, clamp_radius, corner_coverage,
@@ -43,6 +42,7 @@ use crate::kernels::{
 use crate::scene::{Kind, Placed};
 use crate::shadow::{ShadowCache, ShadowSpec, ShadowTiles};
 use crate::stats::StatsEntry;
+use crate::status::{GLITNIR_E_ARG, GLITNIR_E_STATE};
 use kvardi::Px;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -1546,7 +1546,7 @@ struct Tally {
 }
 
 /// What composing keeps between calls: the shadow tiles, and each root's composes since its last frame-time record.
-/// The thread that composes owns it; the C ABI has one for the process.
+/// The thread that composes owns it; [`compose_root`] uses one for the process.
 #[derive(Default)]
 pub struct Composer {
     shadows: Option<ShadowCache>,
@@ -1654,15 +1654,14 @@ pub fn compose_committed_with(
     Ok(layers)
 }
 
-/// The C ABI's composer: the host composes on its main thread.
+/// The process's composer, for a host that composes on its main thread.
 static PROCESS: Mutex<Composer> = Mutex::new(Composer::new());
 
 fn process() -> MutexGuard<'static, Composer> {
     saman::lock(&PROCESS)
 }
 
-/// Compose ROOT's committed scene (`glitnir_compose`) with the C ABI's composer.  `GLITNIR_E_STATE` when ROOT has no
-/// scene.
+/// Compose ROOT's committed scene with the process's composer.  `GLITNIR_E_STATE` when ROOT has no scene.
 pub fn compose_root(
     root: u64,
     t: &mut TargetView,
@@ -1684,12 +1683,12 @@ pub fn compose_root_with(
     compose_committed_with(&c, &mut process(), t, clips, sources, x).map(|_| ())
 }
 
-/// [`Composer::fill_stats`] from the C ABI's composer (`glitnir_stats_record`).
+/// [`Composer::fill_stats`] from the process's composer.
 pub fn fill_stats(root: u64, e: &mut StatsEntry) {
     process().fill_stats(root, e);
 }
 
-/// Forget ROOT's composes in the C ABI's composer (the root is gone).
+/// Forget ROOT's composes in the process's composer (the root is gone).
 pub fn forget(root: u64) {
     process().forget(root);
 }

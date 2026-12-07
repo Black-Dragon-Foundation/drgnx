@@ -52,6 +52,9 @@ pub enum Delta {
     Presence { keys: BTreeSet<String> },
     /// The machines the Work space lists (reports, expiries, the local slots): machines added, removed or changed.
     Machines { names: BTreeSet<String> },
+    /// A code index's root state (Hrafn: idle, running, paused, stopped): the roots whose state changed, by store id. The
+    /// state is read from `search/status`; the change names only the root.
+    State { roots: BTreeSet<String> },
     /// streams.db (spor): streams whose state or events changed, and the documents (by id) that got events.
     Streams {
         streams: BTreeSet<String>,
@@ -78,6 +81,7 @@ impl Delta {
             Delta::Plugins { names } | Delta::Runners { names } | Delta::Machines { names } => {
                 Some(names)
             }
+            Delta::State { roots } => Some(roots),
             Delta::Snapshot => None,
         };
         set.into_iter().chain(extra).flatten().map(String::as_str)
@@ -102,7 +106,8 @@ impl Delta {
             | (Delta::Privacy { projects: a }, Delta::Privacy { projects: b })
             | (Delta::Plugins { names: a }, Delta::Plugins { names: b })
             | (Delta::Runners { names: a }, Delta::Runners { names: b })
-            | (Delta::Machines { names: a }, Delta::Machines { names: b }) => {
+            | (Delta::Machines { names: a }, Delta::Machines { names: b })
+            | (Delta::State { roots: a }, Delta::State { roots: b }) => {
                 a.extend(b.iter().cloned());
                 true
             }

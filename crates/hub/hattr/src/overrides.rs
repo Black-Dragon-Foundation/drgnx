@@ -222,6 +222,7 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "work.flake-proof-runs" => values.work_flake_proof_runs = de(v)?,
         "merge.coarse-above" => values.merge_coarse_above = de(v)?,
         "streams.retention-days" => values.streams_retention_days = de(v)?,
+        "streams.mirror-remote" => values.streams_mirror_remote = de(v)?,
         "sandbox.proxy-pinned-addresses" => {
             let Alist(pairs) = de::<Alist<std::net::IpAddr>>(v)?;
             values.sandbox_proxy_pins = pairs;
@@ -436,6 +437,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "work.flake-proof-runs" => json!(values.work_flake_proof_runs),
         "merge.coarse-above" => json!(values.merge_coarse_above),
         "streams.retention-days" => json!(values.streams_retention_days),
+        "streams.mirror-remote" => json!(values.streams_mirror_remote),
         "sandbox.proxy-pinned-addresses" => object(
             values
                 .sandbox_proxy_pins

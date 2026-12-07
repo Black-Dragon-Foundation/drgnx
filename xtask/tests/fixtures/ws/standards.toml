@@ -91,6 +91,12 @@ scan = ["no-ui-observer", "no-dependency-list-api"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]
+id = "lists-views"
+owner = "glitnir"
+scan = ["prim-outside-owner"]
+conformance = "crates/owner/tests/conformance.rs"
+
+[[standard]]
 id = "state"
 owner = "villa"
 scan = [
@@ -148,7 +154,6 @@ restart = "read from the graph"
 
 [raw_graph]
 writers = ["crates/hub/stately/src/graph.rs", "crates/hub/stately/src/graph_other.rs"]
-
 [[layer]]
 crate = "app"
 may_not_depend = ["glitnir"]

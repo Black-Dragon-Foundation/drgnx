@@ -49,10 +49,6 @@ const _: fn() = || {
 #[cfg(test)]
 mod tests {
     use crate::decor::Anchor;
-    use crate::ffi::{
-        GLITNIR_OK, glitnir_damage_forget, glitnir_decor_put, glitnir_decor_sprite_put,
-        glitnir_layer_upsert, glitnir_root_drop, glitnir_root_new,
-    };
     use crate::geom::Rect;
     use crate::scene::LayerDesc;
     use kvardi::Px;
@@ -66,22 +62,18 @@ mod tests {
             scale: 1.0,
             visible: 1,
         };
-        assert_eq!(unsafe { glitnir_layer_upsert(root, &d) }, GLITNIR_OK);
+        crate::scene::with(root, |s| s.upsert(&d)).unwrap();
     }
 
     fn sprite(key: u64, colour: u32) {
-        let px = [colour; 6 * 4];
-        assert_eq!(
-            unsafe { glitnir_decor_sprite_put(key, px.as_ptr().cast(), 6 * 4, 6, 4) },
-            GLITNIR_OK
-        );
+        crate::decor::sprite_put(key, vec![colour; 6 * 4], 6, 4).unwrap();
     }
 
     #[test]
     fn snapshot_is_immutable_after_commit() {
         let (root, win, kid) = (8501, 8502, 8503);
         let key = 0x8501_0001;
-        assert_eq!(glitnir_root_new(root), GLITNIR_OK);
+        crate::scene::root_new(root);
         upsert(root, root, 0, 1, Rect::new(Px(0), Px(0), Px(200), Px(100)));
         upsert(
             root,
@@ -104,7 +96,7 @@ mod tests {
             sprite: key,
             row_top: 0,
         };
-        assert_eq!(unsafe { glitnir_decor_put(root, win, &a) }, GLITNIR_OK);
+        crate::scene::with(root, |s| s.decor_put(win, &a)).unwrap();
         let (damage, snap) = crate::damage::commit_snapshot(root).unwrap();
         assert!(!damage.is_empty());
         assert_eq!(snap.root, root);
@@ -133,7 +125,7 @@ mod tests {
             3,
             Rect::new(Px(0), Px(0), Px(10), Px(10)),
         );
-        assert_eq!(crate::ffi::glitnir_decor_drop_all(root, win), GLITNIR_OK);
+        crate::scene::with(root, |s| s.decor_drop_all(win)).unwrap();
         sprite(key, 0xff40_5060);
         assert_eq!(snap.layers, layers);
         assert_eq!(*snap.labels, labels);
@@ -153,9 +145,9 @@ mod tests {
 
         // a root without a scene has no snapshot
         assert!(crate::damage::commit_snapshot(root + 100).is_none());
-        assert_eq!(glitnir_root_drop(root), GLITNIR_OK);
+        crate::scene::root_drop(root);
         for f in [root, win, kid, kid + 1] {
-            assert_eq!(glitnir_damage_forget(f), GLITNIR_OK);
+            crate::damage::forget(f);
         }
     }
 }

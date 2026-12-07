@@ -28,6 +28,7 @@ pub const SCAN_RULES: &[&str] = &[
     "command-has-doc",
     "no-ui-observer",
     "no-dependency-list-api",
+    "prim-outside-owner",
     // the state rules (`state.rs`, data-flow design §5): enforced on a crate marked `state`
     "no-global-state",
     "no-poll",

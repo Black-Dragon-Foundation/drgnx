@@ -1,0 +1,339 @@
+//! The open project's index (`drgnx::index`): its typed state read from the hub and followed on the bus, and its controls
+//! as commands. test-pattern: real socket (the stub hub of `erindi::stub`); the UI's modal is a presenter that answers at once.
+
+use drgnx::frame::{App, Changed};
+use drgnx::index::{Held, Missing, View};
+use drgnx::settings::Files;
+use erindi::stub::Stub;
+use runstav::methods::search::{IndexState, PauseWhy};
+use serde_json::{Value, json};
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use straumr::{Cursor, StoreId};
+
+const W: u64 = 1;
+const STORE: &str = "hrafn-state/abc";
+
+/// Each test is an async body run to its end on a current-thread runtime (`saman::block_on_current`). The body ends with
+/// the apps it made: an app owns a pool (a runtime), which must not be dropped inside another one, so they are dropped
+/// here, after the runtime.
+macro_rules! tests {
+    ($(async fn $name:ident() $body:block)*) => {
+        $(
+            #[test]
+            fn $name() {
+                let apps = saman::block_on_current(async $body);
+                drop(apps);
+            }
+        )*
+    };
+}
+
+fn app_at(dir: &Path, socket: PathBuf) -> App {
+    let pool = saman::Handle::current().unwrap();
+    let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
+    let mut app = App::open(&Files::in_dir(dir), hub, pool).unwrap();
+    app.add_window(W, (1024, 768), 120);
+    app
+}
+
+/// Waits until the hub link has told the UI thread something.
+async fn woken(app: &App) {
+    let fd = app.inbox_fd().as_fd().try_clone_to_owned().unwrap();
+    tokio::net::UnixStream::from_std(std::os::unix::net::UnixStream::from(fd))
+        .unwrap()
+        .readable()
+        .await
+        .unwrap();
+}
+
+/// The next request of METHOD (the ones before it are dropped).
+async fn until(stub: &mut Stub, method: &str) -> Value {
+    loop {
+        let r = stub.next().await;
+        if r["method"] == method {
+            return r;
+        }
+    }
+}
+
+/// `search/status`'s answer with STATE.
+fn status(state: Value, files: u64) -> Value {
+    json!({
+        "id": "abc", "files": files, "chunks": files * 3, "per_class": [], "coverage_errors": [],
+        "lag": {"model": null, "chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+        "models": [], "sources": [],
+        "worker": {"device": null, "fallback": null, "spawns": 0, "crashes": 0},
+        "tier2": "idle", "state": state, "embedded": 0, "trees": [],
+        "watch": {"used": 0, "budget": null, "limit": null, "unwatched": 0}
+    })
+}
+
+fn folder(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::canonicalize(p).unwrap()
+}
+
+fn change(version: u64) -> Value {
+    json!({"event": "bus/change", "data": {
+        "store": STORE, "instance_id": "i1", "version": version,
+        "delta": {"kind": "state", "roots": ["abc"]}}})
+}
+
+fn resync(version: u64) -> Value {
+    json!({"event": "bus/resync", "data": {
+        "store": STORE, "reason": "behind",
+        "head": {"store": STORE, "instance_id": "i1", "version": version}}})
+}
+
+fn at(instance: &str, version: u64) -> Cursor {
+    Cursor {
+        store: StoreId::from(STORE),
+        instance_id: instance.into(),
+        version,
+    }
+}
+
+fn read(version: Option<Cursor>, files: u64) -> View {
+    View {
+        root: "/r".into(),
+        state: IndexState::Idle,
+        files,
+        chunks: 0,
+        version,
+    }
+}
+
+/// An app on STUB with the project ROOT open and the stub's answer fixed: the first read, which names the store.
+async fn opened(stub: &mut Stub, dir: &Path, state: Value) -> (App, PathBuf) {
+    let root = folder(dir, "proj");
+    stub.answer("search/status", status(state, 3));
+    let mut app = app_at(dir, stub.socket());
+    assert_eq!(app.open_path(&root).unwrap(), Changed::Redraw);
+    // the first read answered: the state shows, and the store is followed after the list
+    woken(&app).await;
+    assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
+    assert_eq!(
+        until(stub, "search/status").await["params"]["root"],
+        root.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        until(stub, "bus/subscribe").await["params"]["cursors"][0]["store"],
+        STORE
+    );
+    (app, root)
+}
+
+tests! {
+async fn the_state_carries_the_typed_pause_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Stub::start(false);
+    let paused = json!({"kind": "paused", "why": "battery", "text": "On battery"});
+    let (app, root) = opened(&mut stub, dir.path(), paused).await;
+    let v = app.index_state().unwrap();
+    assert_eq!(v.root, root.to_string_lossy());
+    assert_eq!(
+        v.state,
+        IndexState::Paused { why: PauseWhy::Battery, text: "On battery".into() }
+    );
+    assert_eq!((v.files, v.chunks), (3, 9));
+    app
+}
+
+async fn the_project_id_comes_from_the_hub() {
+    // a root the hub names by an id of its own (a worktree's index is its main checkout's): the editor follows the
+    // store of that id, and asks for no list to find it by the root
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Stub::start(false);
+    let root = folder(dir.path(), "wt");
+    let mut answer = status(json!({"kind": "idle"}), 2);
+    answer["id"] = json!("main7");
+    stub.answer("search/status", answer);
+    let mut app = app_at(dir.path(), stub.socket());
+    assert_eq!(app.open_path(&root).unwrap(), Changed::Redraw);
+    let mut methods = Vec::new();
+    loop {
+        let r = stub.next().await;
+        methods.push(r["method"].as_str().unwrap_or_default().to_owned());
+        // the settings follow subscribes first; the index's store is the one named `hrafn-state/<id>`
+        if r["method"] == "bus/subscribe"
+            && r["params"]["cursors"][0]["store"] != "settings"
+        {
+            assert_eq!(r["params"]["cursors"][0]["store"], "hrafn-state/main7");
+            break;
+        }
+    }
+    assert!(!methods.iter().any(|m| m == "search/list"), "{methods:?}");
+    app
+}
+
+async fn pause_calls_search_pause_for_the_project_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Stub::start(false);
+    let (mut app, root) = opened(&mut stub, dir.path(), json!({"kind": "idle"})).await;
+    for (cmd, method) in [
+        ("index.pause", "search/pause"),
+        ("index.resume", "search/resume"),
+        ("index.stop", "search/stop"),
+    ] {
+        assert_eq!(app.index_command(cmd).unwrap(), Changed::Nothing);
+        let sent = until(&mut stub, method).await;
+        assert_eq!(sent["params"]["root"], root.to_string_lossy().as_ref(), "{cmd}");
+    }
+    app
+}
+
+async fn a_bus_change_of_the_root_rereads_the_status_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Stub::start(false);
+    let (mut app, _root) = opened(&mut stub, dir.path(), json!({"kind": "idle"})).await;
+    // the hub says the root is running now: one change, one read
+    stub.answer("search/status", status(json!({"kind": "running"}), 4));
+    stub.push(&change(1));
+    woken(&app).await;
+    assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
+    assert_eq!(stub.next().await["method"], "search/status");
+    assert!(stub.try_next().is_none(), "one change is one read");
+    let v = app.index_state().unwrap();
+    assert_eq!(v.state, IndexState::Running);
+    assert_eq!(v.files, 4);
+    assert!(v.version.is_some(), "the read says which change it answers");
+    app
+}
+
+async fn a_resync_rereads_the_status_and_an_older_answer_is_dropped() {
+    // the model: an older read never replaces a newer one, and another instance of the store replaces
+    let held = Held::default();
+    assert!(held.accept(read(None, 1)), "the first read");
+    assert!(held.accept(read(Some(at("i1", 5)), 2)));
+    assert!(!held.accept(read(Some(at("i1", 4)), 3)), "older");
+    assert!(!held.accept(read(None, 4)), "the read made at open is older than any change");
+    assert_eq!(held.get().unwrap().files, 2);
+    assert!(held.accept(read(Some(at("i1", 5)), 5)), "the same version is read again");
+    assert!(held.accept(read(Some(at("i2", 1)), 6)), "another instance starts again");
+    assert_eq!(held.get().unwrap().files, 6);
+    // on the wire: a resync is one read, and the view says the head it answers
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Stub::start(false);
+    let (mut app, _root) = opened(&mut stub, dir.path(), json!({"kind": "idle"})).await;
+    stub.answer("search/status", status(json!({"kind": "stopped"}), 7));
+    stub.push(&resync(9));
+    woken(&app).await;
+    assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
+    assert_eq!(stub.next().await["method"], "search/status");
+    assert!(stub.try_next().is_none());
+    let v = app.index_state().unwrap();
+    assert_eq!(v.state, IndexState::Stopped);
+    assert_eq!(v.version, Some(at("i1", 9)));
+    app
+}
+
+async fn no_hub_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_at(dir.path(), dir.path().join("none.sock"));
+    assert_eq!(app.index_state().unwrap_err(), Missing::NoProject);
+    let root = folder(dir.path(), "proj");
+    app.open_path(&root).unwrap();
+    match app.index_state() {
+        Err(Missing::Hub(s)) => assert!(!s.is_ready(), "{s:?}"),
+        other => panic!("the hub's own state says why: {other:?}"),
+    }
+    // an app with no hub link at all cannot change an index, and says so
+    let mut alone = App::new().unwrap();
+    alone.open_path(&root).unwrap();
+    assert!(alone.index_command("index.pause").is_err());
+    let mut none = App::new().unwrap();
+    assert!(none.index_command("index.pause").is_err(), "no project is open");
+    (app, alone, none)
+}
+}
+
+/// A presenter that answers every question with ANSWER at once, and says that it was asked.
+struct Answers {
+    answer: &'static str,
+    asked: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+impl spurn::Presenter for Answers {
+    fn present(&self, q: &spurn::Question, reply: tokio::sync::oneshot::Sender<String>) {
+        self.asked.send(q.title.clone()).unwrap();
+        reply.send(self.answer.to_owned()).unwrap();
+    }
+}
+
+/// The index commands with a user who answers ANSWER to the question; what the stub saw of `search/delete`.
+fn delete_with(answer: &'static str) -> (Vec<Value>, Vec<String>) {
+    // the pool is made outside the runtime that the test's body runs on
+    let pool = Arc::new(saman::Executor::new(1).unwrap());
+    let (asked_tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    let ask = spurn::Ask::interactive(
+        pool.clone(),
+        Arc::new(Answers {
+            answer,
+            asked: asked_tx,
+        }),
+    );
+    let out = saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let mut stub = Stub::start(false);
+        let (mut app, root) = opened(&mut stub, dir.path(), json!({"kind": "idle"})).await;
+        app.set_ask(ask);
+        assert_eq!(app.index_command("index.delete").unwrap(), Changed::Nothing);
+        // a later call is the barrier: what the stub saw before it is all that the delete sent
+        let mut seen = Vec::new();
+        let mut questions = Vec::new();
+        if answer == "delete" {
+            seen.push(until(&mut stub, "search/delete").await);
+            while let Ok(q) = asked.try_recv() {
+                questions.push(q);
+            }
+        } else {
+            // the question comes first (the pool asks it; the stub is not needed for that)
+            questions.push(asked.recv().await.unwrap());
+            app.index_command("index.pause").unwrap();
+            loop {
+                let r = stub.next().await;
+                if r["method"] == "search/pause" {
+                    break;
+                }
+                seen.push(r);
+            }
+        }
+        assert!(seen.iter().all(|r| r["method"] == "search/delete"
+            && r["params"]["root"] == root.to_string_lossy().as_ref()));
+        // the app leaves the runtime before it is dropped
+        (seen, questions, app)
+    });
+    let (seen, questions, app) = out;
+    drop(app);
+    drop(pool);
+    (seen, questions)
+}
+
+#[test]
+fn delete_asks_and_is_never_agent_exposed() {
+    // an agent runs none of the four, and each is in the palette
+    let r = bod::Registry::linked().unwrap();
+    for id in ["index.pause", "index.resume", "index.stop", "index.delete"] {
+        assert_eq!(r.get(id).unwrap().exposure, bod::Exposure::Palette, "{id}");
+        let e = r
+            .run(id, Value::Null, &mut bod::Cx::agent("a1"))
+            .unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::Refused, "{id}");
+    }
+    // the user says yes: the question was asked, and the delete carries `confirm: true`
+    let (seen, asked) = delete_with("delete");
+    assert_eq!(
+        asked,
+        ["Delete the index?"],
+        "asked before anything was sent"
+    );
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["params"]["confirm"], true);
+    // the user says no: nothing is sent
+    let (seen, asked) = delete_with("keep");
+    assert_eq!(asked, ["Delete the index?"]);
+    assert!(seen.is_empty(), "{seen:?}");
+}

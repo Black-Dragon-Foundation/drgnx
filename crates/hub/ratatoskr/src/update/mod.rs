@@ -6,7 +6,9 @@
 //! command; the hub, its timers and its start never ask (design §6.5).
 
 pub mod clean;
+pub mod editor;
 pub mod host;
+pub mod last;
 pub mod manifest;
 pub mod plan;
 pub mod stage;
@@ -211,6 +213,8 @@ pub trait Host {
     fn start(&self, layout: &Layout) -> villa::Result<()>;
     /// The new hub's `status` and `doctor`, against the PLAN.
     fn check(&self, layout: &Layout, plan: &StorePlan) -> villa::Result<Checked>;
+    /// `drgnx --self-check` of the new version's editor, when it has one ([`editor::check`]): the error names what failed.
+    fn editor_check(&self, layout: &Layout) -> villa::Result<()>;
     /// The names of the registered runners.
     fn runners(&self, layout: &Layout) -> villa::Result<Vec<String>>;
     /// `runner upgrade NAME`: the drain, the copy and the canary.
@@ -315,10 +319,27 @@ pub fn run(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
     if host.interrupted(Step::Lock) {
         return refused(Step::Lock, 130, "interrupted");
     }
-    if args.back {
+    let end = if args.back {
         back(host, env, layout, args)
     } else {
         forward(host, env, layout, args)
+    };
+    record(host, env, args, &end);
+    end
+}
+
+/// How this update ended, in `<data>/last-update.toml` for the editor to read. The one writer of that file; a file that
+/// cannot be written is said, and changes nothing about the update.
+fn record(host: &dyn Host, env: &Env, args: &Args, end: &UpdateEnd) {
+    let version = args
+        .from
+        .as_deref()
+        .and_then(|d| manifest::Manifest::read(d).ok())
+        .map(|m| m.commit)
+        .or_else(|| args.commit.clone());
+    let data = runstav::paths::data_dir(env);
+    if let Err(e) = last::write(&data, version.as_deref(), end) {
+        host.say(&format!("WARNING: {} was not written: {e}", last::FILE));
     }
 }
 
@@ -529,6 +550,10 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
         Ok(line) => host.say(&line),
         Err(why) => return after.roll_back(old_id.as_deref(), &why),
     }
+    // the editor of the new version runs its own check after the hub's: a failure rolls back as a hub's does
+    if let Err(e) = host.editor_check(layout) {
+        return after.roll_back(old_id.as_deref(), &e.to_string());
+    }
     finish(host, env, layout, args, warnings)
 }
 
@@ -697,6 +722,20 @@ fn finish(
     args: &Args,
     mut warnings: u32,
 ) -> UpdateEnd {
+    // the desktop entry and the icons point at `current`: written once the new version has passed its checks
+    match editor::install_entries(env, layout) {
+        Ok(written) if !written.is_empty() => host.say(&format!(
+            "  the editor's desktop entry and icons: {} file(s) written",
+            written.len()
+        )),
+        Ok(_) => {}
+        Err(e) => {
+            warnings += 1;
+            host.say(&format!(
+                "WARNING: the editor's desktop entry and icons were not written: {e}"
+            ));
+        }
+    }
     if args.runners == RunnersMode::Now {
         match host.runners(layout) {
             Ok(names) => {

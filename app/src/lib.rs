@@ -1,0 +1,22 @@
+//! The drgnx editor: the UI thread's loop and its frames (`docs/develop/viewer.md`).
+
+pub mod args;
+pub mod displays;
+pub mod fonts;
+pub mod frame;
+pub mod frames;
+pub mod inbox;
+pub mod index;
+pub mod install;
+pub mod link;
+pub mod project;
+pub mod raster;
+pub mod run;
+pub mod scene;
+pub mod self_check;
+pub mod settings;
+pub mod trace;
+pub mod zoom;
+
+pub use args::Args;
+pub use run::run;

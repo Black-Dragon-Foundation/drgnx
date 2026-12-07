@@ -1061,3 +1061,54 @@ fn no_embedder_waits_then_resumes_when_one_answers() {
         assert_eq!(p.state(), RootState::Idle);
     })
 }
+
+/// Pattern C (viewer Task 25). The root's state is a store on the bus, `hrafn-state/<id>`: a pause is one change of it
+/// (the delta names the root), and a resume is a later one. A new subscriber hears one resync first, and the pause
+/// makes no other change: the state moved once.
+#[test]
+fn a_pause_publishes_one_change_and_a_resume_another() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = repo(home.path(), "a", 3, false);
+        let permits = Arc::new(Semaphore::new(100));
+        let p = open(
+            home.path(),
+            state.path(),
+            &root,
+            Vec::new(),
+            &no_power(),
+            &permits,
+        )
+        .await;
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        p.publish_to(bus.clone()).await.unwrap();
+        let store = straumr::StoreId::from(format!("hrafn-state/{}", p.id()).as_str());
+        let mut sub = bus.subscribe([straumr::Cursor::start(store.clone())]);
+        assert!(
+            matches!(sub.next().await, straumr::Delivery::Resync(_)),
+            "a new subscriber is sent to the head first"
+        );
+        assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+        p.pause().await.unwrap();
+        let straumr::Delivery::Change(paused) = sub.next().await else {
+            panic!("the pause is a change");
+        };
+        assert_eq!(paused.store, store);
+        assert_eq!(
+            paused.delta,
+            straumr::Delta::State {
+                roots: std::iter::once(p.id().to_owned()).collect()
+            }
+        );
+        assert!(sub.try_next().is_none(), "the pause moved the state once");
+        p.resume().await.unwrap();
+        let straumr::Delivery::Change(resumed) = sub.next().await else {
+            panic!("the resume is a change");
+        };
+        assert!(
+            resumed.version > paused.version,
+            "{resumed:?} after {paused:?}"
+        );
+        assert_eq!(resumed.instance_id, paused.instance_id);
+    })
+}

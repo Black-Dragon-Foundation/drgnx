@@ -721,12 +721,12 @@ pub fn render_roots(roots: &[w::RootInfo]) -> String {
     let mut out = String::new();
     for r in roots {
         let why = r
-            .why
-            .as_ref()
-            .map_or_else(String::new, |w| format!(" ({})", w.text));
+            .state
+            .text()
+            .map_or_else(String::new, |t| format!(" ({t})"));
         out.push_str(&format!(
             "{:<8} {:>7} files {:>8} chunks {:>6} MiB  {}{why}\n",
-            r.state,
+            r.state.name(),
             r.files,
             r.chunks,
             r.bytes >> 20,
@@ -739,12 +739,16 @@ pub fn render_roots(roots: &[w::RootInfo]) -> String {
 /// `search/status`'s text answer: the state and why, the counts, tier 2, the lag, the sources.
 pub fn render_status(s: &w::StatusAnswer) -> String {
     let why = s
-        .why
-        .as_ref()
-        .map_or_else(String::new, |w| format!(": {}", w.text));
+        .state
+        .text()
+        .map_or_else(String::new, |t| format!(": {t}"));
     let mut out = format!(
         "{}{why}\n{} files, {} chunks; tier 2 {}, {} vectors written since the hub opened it\n",
-        s.state, s.files, s.chunks, s.tier2, s.embedded
+        s.state.name(),
+        s.files,
+        s.chunks,
+        s.tier2,
+        s.embedded
     );
     for m in &s.models {
         out.push_str(&format!(

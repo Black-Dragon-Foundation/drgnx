@@ -186,23 +186,18 @@ pub fn scroll(frame: u64, window: u64, area: Rect, dy: i32, exposed: Rect) {
     }
 }
 
-/// Take FRAME's pending damage: a pointer to its rectangles and their number, valid until FRAME's next take or
-/// forget.  An unknown frame has none (null, 0).
-pub fn take(frame: u64) -> (*const Rect, usize) {
+/// Take FRAME's pending damage.  An unknown frame has none.
+pub fn take(frame: u64) -> Vec<Rect> {
     let mut st = crate::state();
     match st.damage.get_mut(&frame) {
-        Some(d) => {
-            let t = d.take();
-            (t.as_ptr(), t.len())
-        }
-        None => (std::ptr::null(), 0),
+        Some(d) => d.take().to_vec(),
+        None => Vec::new(),
     }
 }
 
 /// Commit ROOT at a consistency point: with a scene, the scene damage ([`crate::scene::Scene::commit`]); without,
-/// its pending damage (the host has moved its children's damage into it).  Valid until ROOT's next commit or forget.
-/// An unknown root has none (null, 0).
-pub fn commit(root: u64) -> (*const Rect, usize) {
+/// its pending damage (the host has moved its children's damage into it).  An unknown root has none.
+pub fn commit(root: u64) -> Vec<Rect> {
     let mut st = crate::state();
     let crate::State {
         damage,
@@ -213,10 +208,10 @@ pub fn commit(root: u64) -> (*const Rect, usize) {
         Some(scene) => scene.commit_with(root, damage, sprites),
         None => match damage.get_mut(&root) {
             Some(d) => d.commit(),
-            None => return (std::ptr::null(), 0),
+            None => return Vec::new(),
         },
     };
-    (c.as_ptr(), c.len())
+    c.to_vec()
 }
 
 /// Commit ROOT, which has a scene, at a consistency point: its scene damage, and the committed scene as a snapshot
@@ -342,23 +337,17 @@ mod tests {
     fn commit_takes_the_damage_and_keeps_it_until_the_next_commit() {
         let f = 7101;
         with(f, |d| d.add(Rect::new(Px(0), Px(0), Px(8), Px(2))));
-        let (p, n) = commit(f);
-        assert_eq!(n, 1);
-        // a debug take between two commits leaves the committed rectangles alone
+        assert_eq!(commit(f), [Rect::new(Px(0), Px(0), Px(8), Px(2))]);
+        // a debug take between two commits leaves the next commit's damage alone
         with(f, |d| d.add(Rect::new(Px(40), Px(40), Px(1), Px(1))));
-        assert_eq!(take(f).1, 1);
-        // SAFETY: valid until F's next commit or forget.
-        assert_eq!(
-            unsafe { std::slice::from_raw_parts(p, n) },
-            &[Rect::new(Px(0), Px(0), Px(8), Px(2))]
-        );
-        assert_eq!(commit(f).1, 0);
+        assert_eq!(take(f).len(), 1);
+        assert!(commit(f).is_empty());
         forget(f);
     }
 
     #[test]
     fn commit_of_an_unknown_frame_is_empty() {
-        assert_eq!(commit(7102), (std::ptr::null(), 0));
+        assert!(commit(7102).is_empty());
     }
 
     #[test]
@@ -366,13 +355,10 @@ mod tests {
         let (a, b) = (7001, 7002);
         with(a, |d| d.add(Rect::new(Px(0), Px(0), Px(4), Px(4))));
         with(b, |d| d.add(Rect::new(Px(9), Px(9), Px(1), Px(1))));
-        let (p, n) = take(a);
-        assert_eq!(n, 1);
-        // SAFETY: valid until A's next take or forget; nothing else touches A here.
-        assert_eq!(unsafe { *p }, Rect::new(Px(0), Px(0), Px(4), Px(4)));
-        assert_eq!(take(a).1, 0);
+        assert_eq!(take(a), [Rect::new(Px(0), Px(0), Px(4), Px(4))]);
+        assert!(take(a).is_empty());
         forget(b);
-        assert_eq!(take(b), (std::ptr::null(), 0));
+        assert!(take(b).is_empty());
         forget(a);
     }
 }

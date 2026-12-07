@@ -1,9 +1,15 @@
-//! The drgnx editor's binary. A placeholder: the editor is built in stages, starting with the foundations
-//! (the standards every crate uses), so this binary only says what it is.
+//! The drgnx editor's binary: `drgnx [PATH] [--profile NAME]`.
 
-fn main() -> villa::Result<()> {
-    annall::cli_out(&format!(
-        "drgnx {} (foundations stage: not an editor yet)",
-        env!("CARGO_PKG_VERSION")
-    ))
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let ran = drgnx::Args::parse(std::env::args_os().skip(1)).and_then(drgnx::run);
+    match ran {
+        Ok(code) => code,
+        Err(e) => {
+            annall::log_error(&e);
+            annall::cli_err(&format!("drgnx: {e}")).unwrap_or_default();
+            ExitCode::FAILURE
+        }
+    }
 }

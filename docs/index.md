@@ -48,7 +48,8 @@ grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the down
 [installing and updating](guide/update.md) (`ratatoskr update`, `update --back`, `store plan`, what is kept);
 [when the hub stops answering](guide/hub-stops-answering.md) (`ratatoskr debug stacks`);
 [runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`ratatoskr jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
-(`.drgnx/jobs.toml`: a project's builds and tests as data).
+(`.drgnx/jobs.toml`: a project's builds and tests as data); [zoom](guide/zoom.md) (the four levels, the commands, several displays, `ui.zoom`);
+[projects](guide/projects.md) (`drgnx PATH`, `project.open`, `file.open`, the recent list).
 
 ## Licences
 

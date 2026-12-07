@@ -328,7 +328,7 @@ mod reader {
             s.text_input_cursor(w, 0, 0, 1, 1)
         }),
         ("text_input_surrounding", |s, w| {
-            s.text_input_surrounding(w, "abc", 1, 1)
+            s.text_input_surrounding(w, &skel::ime::Surrounding::from_bytes("abc", 1, 1))
         }),
         ("text_len", |s, _| s.text_len(1).map(drop)),
         ("take_text", |s, _| s.take_text(1).map(drop)),
@@ -361,7 +361,7 @@ mod reader {
 
     /// Calls that cannot fail: the wake descriptor (the host may still be waiting on it), the capabilities, and the
     /// error text itself.  `abandon` is the glue's teardown handle.  The macOS platform calls (`app_call`,
-    /// `app_query`), the main wait (`wait`), NS's input-method offsets (`text_input_offsets`), placing a top-level
+    /// `app_query`), the main wait (`wait`), placing a top-level
     /// (`move_to`: Wayland clients have no position) and moving a window between the trees (`reparent`: a surface keeps
     /// its role) and a child's chrome on its own layers (`chrome_on_layers`, `set_chrome`: the host composes it here)
     /// and a root's cards on their own layers (`cards_on_layers`, `set_cards`: Glitnir composes them) are not this
@@ -375,7 +375,6 @@ mod reader {
         "app_call",
         "app_query",
         "wait",
-        "text_input_offsets",
         "move_to",
         "reparent",
         "chrome_on_layers",
