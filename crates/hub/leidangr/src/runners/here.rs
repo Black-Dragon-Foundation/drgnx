@@ -28,7 +28,7 @@ use std::sync::{Arc, Weak};
 mod double;
 #[cfg(any(test, feature = "test-support"))]
 pub use double::Platforms;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) use double::link;
 
 /// The scheduler of the in-process runner's reservations.
