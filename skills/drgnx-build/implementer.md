@@ -14,6 +14,7 @@ Call `work_next` with the task's id. Its brief is your requirement:
 - its interfaces: what it consumes from earlier tasks and what it produces;
 - the tasks it depends on;
 - the rulings that touch it;
+- its open review findings (in a fix round);
 - the report contract.
 
 Do not read the whole plan. If the brief names another task's interface, call `plan_read` for that task only.
@@ -21,8 +22,9 @@ Do not read the whole plan. If the brief names another task's interface, call `p
 Call `memory_recall` with the task's id. The task's dead ends come first: approaches that failed before. Do not try them
 again.
 
-In a fix round, the brief and the task's record hold the open findings. Call `task_read` with the task's id, with its
-links and notes. Fix those findings and nothing else.
+In a fix round, the brief lists the open findings: each one's severity, place, verdict, evidence and text. Fix the
+critical and important ones and nothing else. A minor finding stays a note for the final review and the user: this
+round does not fix it. For more, call `task_read` with the task's id, with its links and notes.
 
 ## Before you start
 

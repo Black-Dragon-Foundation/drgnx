@@ -94,9 +94,10 @@ Research subagents that only read can run at any time.
 
 ## The fix stage
 
-In a fix round, the implementer gets the open findings of the review.
-1. Call `work_next` with the task's id. The brief and the findings are in the hub.
-2. Fix each finding. For a bug, first write a test that shows it, and see it fail.
+In a fix round, the implementer gets the open critical and important findings of the review.
+1. Call `work_next` with the task's id. Its brief lists the open findings.
+2. Fix each critical and important finding. A minor finding stays a note. For a bug, first write a test that shows it,
+   and see it fail.
 3. Run the check. A fix round needs a new green run at the round's head.
 4. Call `impl_report` again.
 

@@ -16,7 +16,9 @@ A review is a gate. Do not skip it because the change is small. A review of your
 ## What the hub does
 
 - It keeps each finding as a record, with its severity, its place, its verdict and its evidence.
-- A finding sends the task to its fix round. `review_done` is refused while a finding is open.
+- A critical or important finding sends the task to its fix round. `review_done` is refused while one is open. A minor
+  finding stays a note: it starts no fix round, and it stays open for the final review and the user.
+- When the task goes into its review, it makes the review package from its own runs: `work_next` gives it in `package`.
 - It counts the rounds. Rounds one to three go to the same implementer. Rounds four and five go to a fresh implementer,
   one tier up. It refuses a dispatch that breaks this.
 - It refuses a sixth round. The task waits for the controller's ruling.
@@ -36,13 +38,13 @@ A review is a gate. Do not skip it because the change is small. A review of your
 
 ## The controller: the fix loop
 
-When the review records findings, the task goes to its fix round.
+When the review records a critical or important finding, the task goes to its fix round.
 1. Call `dispatch` with the task, the implementer's session, the tier and the round that `work_next` gives. Rounds one to
    three: the same implementer. Rounds four and five: a fresh implementer, one tier up. Tell a fresh one: "An earlier
    implementer tried this task N times. You own it now. Read the task's notes and dead ends."
 2. When the implementer reports, start a re-reviewer with `re-reviewer.md`, the task's id and the round. A small fix
    diff takes a lower tier.
-3. Repeat until no finding is open.
+3. Repeat until no critical or important finding is open.
 
 Do not fix findings yourself. Your fix gets no review.
 
@@ -71,8 +73,8 @@ When each task of the plan is done:
    finding.
 3. Start exactly one re-review of that fix.
 4. Rule on what stays open, as after round five. There is no second fix wave.
-5. The task goes to finish when each finding is closed or ruled (`findings_closed`) and the hub has a green run at the
-   head of the branch (`branch_green`). Use `drgnx-finish`.
+5. The task goes to finish by itself when each critical or important finding is closed or ruled (`findings_closed`)
+   and the hub has a green run at the head of the branch (`branch_green`). Use `drgnx-finish`.
 
 Give the user the list of all your rulings, in order, each with its cost if wrong. A ruling that the user does not see
 is a decision made in secret.
@@ -90,7 +92,8 @@ Follow `reviewer.md` or `re-reviewer.md`. In short:
     not a problem);
   - the evidence: a run, a test, a line;
   - what is wrong.
-- When you find nothing more to record, call `review_done`. If no finding is open, the task goes on.
+- When you find nothing more to record, call `review_done`. If no critical or important finding is open, the task goes
+  on.
 
 ## The implementer: when you receive findings
 

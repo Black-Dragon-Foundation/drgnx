@@ -10,8 +10,9 @@ that the merge is queued, and that the next agent knows what you learned.
 
 ## What the hub does
 
-- A task goes to finish only when each finding is closed or ruled (`findings_closed`) and the hub has a green run at the
-  head of the branch (`branch_green`). A trivial task goes to finish after its green run.
+- A task goes to finish only when each critical or important finding is closed or ruled (`findings_closed`) and the
+  hub has a green run at the head of the branch (`branch_green`); it moves there by itself when the run is recorded.
+  A minor finding stays open as a note: name it to the user. A trivial task goes to finish after its green run.
 - When a task goes to finish, the hub queues the merge of its branch, if the task's record names the repository, the
   branch, the head and a target (a release line or main).
 - The merge queue lands the work in order and refuses an entry with no green run at its head.

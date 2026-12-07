@@ -16,14 +16,15 @@ touch it. Call `plan_read` for the plan's global constraints. Call `records_read
 
 ## What the hub gives you
 
-The review package is the hub's, made from its own records:
+The review package is the hub's, made from its own records when the task goes into its review:
 - the task's text;
+- the head: the commit of the newest run;
 - the run records of the task: the red run, the green run, the mutation runs (not the runs that a report names);
-- the test edits made after the red run, each with a flag: a deleted test file, a removed or weaker assertion;
-- the commits.
+- the test edits made after the red run, each with a flag: a deleted test file, a removed or weaker assertion.
 
-Read it with `task_read` (the task's id, with its links and notes) and `graph_read` (the task's neighbours). Read the
-diff from BASE to HEAD with git in the worktree.
+`work_next` gives it in `package`. Its brief lists the open findings. Read more with `task_read` (the task's id, with
+its links and notes) and `graph_read` (the task's neighbours). Read the diff from BASE to HEAD with git in the worktree.
+If `package` is empty, the hub has no red run or no run with a commit yet: record that as a gap.
 
 Your review only reads. Do not change the working tree, the index, the head or a branch.
 
@@ -99,10 +100,11 @@ Call `review_finding_add` for each one:
 - evidence: what shows it;
 - text: what is wrong, why it matters, and how to fix it if that is not clear.
 
-Record minor findings too. The implementer fixes them in the same round.
+Record minor findings too. A minor finding stays a note: it starts no fix round, and it stays open for the final review
+and the user. Only the critical and important findings go to the implementer's fix round.
 
-When you have no more findings, call `review_done`. The hub refuses it while a finding is open: that is correct. Your
-work ends when you recorded each finding.
+When you have no more findings, call `review_done`. The hub refuses it while a critical or important finding is open:
+that is correct. Your work ends when you recorded each finding.
 
 ## Your last message
 

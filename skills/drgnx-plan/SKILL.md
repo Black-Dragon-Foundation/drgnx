@@ -96,9 +96,10 @@ tests already set is a transcript. Remove both.
 
 ## Write it
 
-Call `plan_write` with the plan, its tasks and their dependencies. A new plan needs its spec, its project and its view
-path. If the hub refuses the write because the records changed, call `plan_read` again and write again on the new
-version.
+Call `plan_write` with the plan, its tasks and their dependencies. Give each task its tier in the field model_tier
+(mechanical, standard or capable), and the mutations table in the field mutations (each row: m, task, mutation, row). The gates read these
+fields, not the text. A new plan needs its spec, its project and its view path. If the hub refuses the write because
+the records changed, call `plan_read` again and write again on the new version.
 
 ## Review it yourself
 
@@ -114,8 +115,9 @@ Fix what you find. Do not start a second review.
 
 ## The gate
 
-Give the plan to the user. Ask the user to read it and to approve it. When the user approves, the hub records the gate
-`plan_approved`. Do not record the approval yourself. Call `work_next`: the next skill is `drgnx-build`.
+Give the plan to the user. Ask the user to read it and to approve it with `ratatoskr task approve TASK plan` (TASK is
+the task's id). Then the hub records the gate `plan_approved` and moves the task on to its build by itself. No agent can
+approve: do not record the approval yourself. Call `work_next`: the next skill is `drgnx-build`.
 
 ## When to stop
 

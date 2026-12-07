@@ -42,7 +42,7 @@ Read each test edit of the round that the hub flagged. A weaker assertion that y
 
 - A finding that is still there: record it again with `review_finding_add`, with the evidence that it is still there.
 - A new break that the fix made: record it with `review_finding_add`, with its severity.
-- When no finding is open, call `review_done`.
+- When no critical or important finding is open, call `review_done`. A minor finding stays open as a note.
 
 ## Your last message
 

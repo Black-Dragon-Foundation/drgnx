@@ -14,7 +14,7 @@ records over your recollection.
 1. Call `hello` once per session, if you did not call it. It tells the hub who you are and where you work.
 2. Call `work_next`. With no argument, it answers for the task of your session, else the first task under way.
 3. Read the answer (below).
-4. Load the skill for the stage (the table below) and do what it says.
+4. Load the skill that the answer names in `skill` and do what it says.
 5. Call `read_inbox` for messages and answers to your questions. Call `ack` for each message when you act on it.
 
 Do this again after each compaction and each long wait. Do not continue from memory.
@@ -27,11 +27,14 @@ Do this again after each compaction and each long wait. Do not continue from mem
 | stage | Where the task is: brainstorm, spec, plan, debug, build, review, fix, final review, finish or waiting. |
 | `gate_waiting` | The gate that the stage needs before it can end. Empty when no gate is missing. |
 | `last_run` | The id of the newest run record of the task: the hub's own record of a check. |
-| skill | A skill name made from the stage. Use the table below, not this field. |
+| skill | The skill for the stage (the table below). Empty while the task waits. |
+| package | In a review: the review package that the hub made from its runs (the head, the runs, the test edits). |
 | recap | One line: the task's title, its stage, its round and its kind of work. |
-| brief | The task's text, the tasks it depends on, the rulings that touch it, and the report contract. |
+| brief | The task's text, the tasks it depends on, the rulings that touch it, its open findings, and the report contract. |
 
 ## The skill for each stage
+
+The hub gives the skill in `skill`. This table shows what each one is for.
 
 | Stage | Skill | Your work |
 |---|---|---|
@@ -55,17 +58,18 @@ Your words never meet a gate.
 
 | Gate | What meets it |
 |---|---|
-| `spec_approved` | The user approves the spec. |
-| `plan_approved` | The user approves the plan. |
+| `spec_approved` | The user approves the spec (`ratatoskr task approve ID spec`). |
+| `plan_approved` | The user approves the plan (`ratatoskr task approve ID plan`). |
 | red | One run in which each red row (a test that the plan names) ran and failed on an assertion. |
 | green | A later run, at a later tree, in which the same rows pass and the rest of the check is green. |
 | mutations | For each mutation of the plan, a run in which its row failed. |
-| review_clean | The reviewer calls `review_done` with no finding open. |
-| `findings_closed` | Each finding of the task is closed or ruled. |
+| review_clean | The reviewer calls `review_done` with no critical or important finding open. |
+| `findings_closed` | Each critical or important finding of the task is closed or ruled. |
 | `branch_green` | A green run at the head of the branch. |
 
 When `gate_waiting` names a gate, do the work that meets it. Then run the check again. Do not say that the gate is met.
-Do not look for a different path round it.
+Do not look for a different path round it. When the gate is met, the hub moves the task on from brainstorm, spec, plan,
+debug and final review by itself. Call `work_next` again to see the new stage.
 
 ## When the stage is "waiting"
 
