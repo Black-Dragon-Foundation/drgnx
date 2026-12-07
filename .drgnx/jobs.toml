@@ -37,7 +37,6 @@ inputs = [
   "test/container/mise-tools.sh",
   "test/container/mise.toml",
   "test/container/mise.lock",
-  "test/container/nidhogg.sh",
 ]
 
 # What the jobs fetch, each by a job with a network and no secret (docs/guide/job-packs.md, "Fetching what a job needs"):

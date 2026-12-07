@@ -132,14 +132,14 @@ fn every_drgnx_check_stage_has_a_stage() {
         "mise-tools.sh",
         "mise.toml",
         "mise.lock",
-        "nidhogg.sh",
     ] {
         assert!(
             inputs.iter().any(|i| i.ends_with(want)),
             "ci-rust-image does not name {want}"
         );
     }
-    for gone in ["rust-version", "zig.sh"] {
+    // nidhogg is retired: the image neither copies nor downloads it (its download stalled the switch proof of 2026-12-07)
+    for gone in ["rust-version", "zig.sh", "nidhogg.sh"] {
         assert!(
             !inputs.iter().any(|i| i.ends_with(gone)),
             "ci-rust-image still names {gone}"
@@ -246,6 +246,50 @@ fn the_deny_data_step_names_its_own_manifest_and_removes_it() {
         script.contains("--manifest-path \"$0/stub/Cargo.toml\""),
         "{script}"
     );
+}
+
+const RUST_IMAGE: &str = include_str!("../../../../test/container/Containerfile.rust");
+
+/// [D] pure: the Rust image recipe names no Nidhogg (retired): no `nidhogg.sh` COPY or RUN, no `DRGNX_EMACS`.
+#[test]
+fn the_rust_image_recipe_downloads_no_nidhogg() {
+    assert!(
+        !RUST_IMAGE
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .any(|l| l.to_lowercase().contains("nidhogg") || l.contains("DRGNX_EMACS")),
+        "{RUST_IMAGE}"
+    );
+}
+
+/// [D] pure: every `curl` of the scripts the pack runs (the image's `mise.sh`, the `ghostty-vt-tarballs` fetch) has a connect
+/// timeout and a total time limit, so a stalled link fails with a reason instead of hanging a job (the image build of the
+/// switch proof of 2026-12-07 sat 14 minutes in one download).
+#[test]
+fn every_curl_of_the_packs_scripts_has_time_limits() {
+    let scripts = [
+        (
+            "mise.sh",
+            include_str!("../../../../test/container/mise.sh"),
+        ),
+        (
+            "fetch.sh",
+            include_str!("../../../../crates/hub/ghostty-vt-sys/fetch.sh"),
+        ),
+    ];
+    for (name, text) in scripts {
+        let curls: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#') && l.contains("curl -"))
+            .collect();
+        assert!(!curls.is_empty(), "{name} has no curl: the test is stale");
+        for l in curls {
+            assert!(
+                l.contains("--max-time") && l.contains("--connect-timeout"),
+                "{name}: no time limits in `{l}`"
+            );
+        }
+    }
 }
 
 /// [D] pure: `domr` writes no JUnit report: the `conformance` stage takes the `cargo` preset for its build, whose report is
