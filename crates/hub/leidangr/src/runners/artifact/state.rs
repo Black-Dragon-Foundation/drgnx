@@ -250,14 +250,490 @@ pub fn transition(
     machine: &str,
     now: u64,
 ) -> villa::Result<(CopyState, Vec<Effect>)> {
-    // stub (red run): nothing changes
-    let _stub = (e, a, machine, now);
-    Ok((s.clone(), vec![]))
+    use CopyState as S;
+    let refused = || {
+        Err(villa::Error::refused(format!(
+            "the copy on {machine} is {}: {e:?} does not apply",
+            s.name()
+        )))
+    };
+    let gone = |why: GoneWhy| S::Gone { why, at: now };
+    let present = |digest: &str| S::Present {
+        since: now,
+        verified: now,
+        digest: digest.to_string(),
+    };
+    // a copy that settles (present or gone) wakes the consumers that waited on it
+    let wake = |by: &BTreeSet<JobId>| -> Vec<Effect> {
+        if by.is_empty() {
+            vec![]
+        } else {
+            vec![Effect::Wake(by.clone())]
+        }
+    };
+    // the artifact's first passed build is its anchor
+    let anchor = |b: &Built| -> Vec<Effect> {
+        if a.digest.is_none() {
+            vec![Effect::Anchor(b.clone())]
+        } else {
+            vec![]
+        }
+    };
+    let with = |by: &BTreeSet<JobId>, c: &str, add: bool| -> BTreeSet<JobId> {
+        let mut by = by.clone();
+        if add {
+            by.insert(c.to_string());
+        } else {
+            by.remove(c);
+        }
+        by
+    };
+    if *e == Event::Restart {
+        return Ok((s.clone(), vec![]));
+    }
+    if *e == Event::RunnerRemoved {
+        if s.terminal() {
+            return refused();
+        }
+        let mut fx: Vec<Effect> = s
+            .job()
+            .map(|j| Effect::StopJob(j.into()))
+            .into_iter()
+            .collect();
+        fx.extend(wake(&s.consumers()));
+        return Ok((gone(GoneWhy::RunnerRemoved), fx));
+    }
+    Ok(match (s, e) {
+        // ---- wanted: no way yet
+        (S::Wanted { by }, Event::Want { consumer }) => (
+            S::Wanted {
+                by: with(by, consumer, true),
+            },
+            vec![],
+        ),
+        (S::Wanted { by }, Event::Unwant { consumer }) => {
+            let left = with(by, consumer, false);
+            if left.is_empty() {
+                (gone(GoneWhy::Unwanted), wake(by))
+            } else {
+                (S::Wanted { by: left }, vec![])
+            }
+        }
+        (S::Wanted { by }, Event::BuildStarted { job }) => (
+            S::Building {
+                job: job.clone(),
+                by: by.clone(),
+            },
+            vec![],
+        ),
+        (
+            S::Wanted { by },
+            Event::CopyStarted {
+                job,
+                from,
+                total,
+                digest,
+            },
+        ) => (
+            S::Copying {
+                job: job.clone(),
+                from: from.clone(),
+                offset: 0,
+                total: *total,
+                digest: digest.clone(),
+                by: by.clone(),
+            },
+            vec![],
+        ),
+        (S::Wanted { by }, Event::Held { digest }) => (present(digest), wake(by)),
+        (S::Wanted { by }, Event::Committed { built }) => {
+            let mut fx = wake(by);
+            fx.extend(anchor(built));
+            (present(&built.digest), fx)
+        }
+        (S::Wanted { .. }, Event::NotHeld) => (s.clone(), vec![]),
+        // ---- building: its job makes it here
+        (S::Building { job, by }, Event::Want { consumer }) => (
+            S::Building {
+                job: job.clone(),
+                by: with(by, consumer, true),
+            },
+            vec![],
+        ),
+        (S::Building { job, by }, Event::Unwant { consumer }) => {
+            let left = with(by, consumer, false);
+            if left.is_empty() {
+                (
+                    S::Stopping {
+                        job: job.clone(),
+                        wanted: BTreeSet::new(),
+                        expect: None,
+                        made: None,
+                    },
+                    vec![Effect::StopJob(job.clone())],
+                )
+            } else {
+                (
+                    S::Building {
+                        job: job.clone(),
+                        by: left,
+                    },
+                    vec![],
+                )
+            }
+        }
+        (S::Building { .. }, Event::NotHeld) => (s.clone(), vec![]),
+        (S::Building { job, by }, Event::BuildEnded { job: j, passed }) if j == job => {
+            // a commit comes before the end on the same link: a build that ends here made nothing
+            let verdict = if *passed {
+                "passed with no commit"
+            } else {
+                "failed"
+            };
+            (
+                gone(GoneWhy::BuildFailed {
+                    job: job.clone(),
+                    verdict: verdict.into(),
+                }),
+                wake(by),
+            )
+        }
+        (S::Building { by, .. }, Event::Held { digest }) => (present(digest), wake(by)),
+        (S::Building { by, .. }, Event::Committed { built }) => {
+            let mut fx = wake(by);
+            fx.extend(anchor(built));
+            (present(&built.digest), fx)
+        }
+        // ---- copying: its job brings it here from another machine
+        (
+            S::Copying {
+                job,
+                from,
+                offset,
+                total,
+                digest,
+                by,
+            },
+            Event::Want { consumer } | Event::Unwant { consumer },
+        ) => {
+            let add = matches!(e, Event::Want { .. });
+            let left = with(by, consumer, add);
+            if left.is_empty() {
+                (
+                    S::Stopping {
+                        job: job.clone(),
+                        wanted: BTreeSet::new(),
+                        expect: Some(digest.clone()),
+                        made: None,
+                    },
+                    vec![Effect::StopJob(job.clone())],
+                )
+            } else {
+                (
+                    S::Copying {
+                        job: job.clone(),
+                        from: from.clone(),
+                        offset: *offset,
+                        total: *total,
+                        digest: digest.clone(),
+                        by: left,
+                    },
+                    vec![],
+                )
+            }
+        }
+        (S::Copying { .. }, Event::NotHeld) => (s.clone(), vec![]),
+        (
+            S::Copying {
+                job,
+                from,
+                total,
+                digest,
+                by,
+                ..
+            },
+            Event::CopyProgress { job: j, offset },
+        ) if j == job => (
+            S::Copying {
+                job: job.clone(),
+                from: from.clone(),
+                offset: *offset,
+                total: *total,
+                digest: digest.clone(),
+                by: by.clone(),
+            },
+            vec![],
+        ),
+        (
+            S::Copying {
+                job, digest, by, ..
+            },
+            Event::CopyEnded { job: j, result },
+        ) if j == job => {
+            let next = match result {
+                Ok(got) if got == digest => present(got),
+                Ok(got) => gone(GoneWhy::DigestMismatch {
+                    want: digest.clone(),
+                    got: got.clone(),
+                }),
+                Err(why) => gone(GoneWhy::CopyFailed {
+                    job: job.clone(),
+                    why: why.clone(),
+                }),
+            };
+            (next, wake(by))
+        }
+        // the target committed the copy itself: its job ends on its own
+        (
+            S::Copying {
+                job, digest, by, ..
+            },
+            Event::Committed { built },
+        ) => {
+            if built.digest == *digest {
+                (present(digest), wake(by))
+            } else {
+                let mut fx = vec![Effect::StopJob(job.clone())];
+                fx.extend(wake(by));
+                (
+                    gone(GoneWhy::DigestMismatch {
+                        want: digest.clone(),
+                        got: built.digest.clone(),
+                    }),
+                    fx,
+                )
+            }
+        }
+        // the target had it already (its hello says so): the copy is not needed
+        (S::Copying { job, by, .. }, Event::Held { digest }) => {
+            let mut fx = vec![Effect::StopJob(job.clone())];
+            fx.extend(wake(by));
+            (present(digest), fx)
+        }
+        // ---- present: the runner's word is the truth; a listing or a commit with another digest is its new content
+        (S::Present { .. }, Event::Want { .. } | Event::Unwant { .. }) => {
+            (s.clone(), vec![Effect::SendPins(machine.into())])
+        }
+        (
+            S::Present {
+                since,
+                digest: have,
+                ..
+            },
+            Event::Held { digest },
+        ) => {
+            let since = if have == digest { *since } else { now };
+            (
+                S::Present {
+                    since,
+                    verified: now,
+                    digest: digest.clone(),
+                },
+                vec![],
+            )
+        }
+        (
+            S::Present {
+                since,
+                digest: have,
+                ..
+            },
+            Event::Committed { built },
+        ) => {
+            let since = if *have == built.digest { *since } else { now };
+            (
+                S::Present {
+                    since,
+                    verified: now,
+                    digest: built.digest.clone(),
+                },
+                anchor(built),
+            )
+        }
+        (S::Present { since, digest, .. }, Event::EvictPlanned { why }) => (
+            S::Evicting {
+                why: why.clone(),
+                since: *since,
+                digest: digest.clone(),
+                wanted: BTreeSet::new(),
+            },
+            vec![],
+        ),
+        (S::Present { .. }, Event::NotHeld) => (gone(GoneWhy::NotHeldAtHello), vec![]),
+        (S::Present { .. }, Event::Evicted { why }) => {
+            (gone(GoneWhy::Evicted(why.clone())), vec![])
+        }
+        // ---- evicting: the guard planned it; a want is kept and pinned
+        (
+            S::Evicting {
+                why,
+                since,
+                digest,
+                wanted,
+            },
+            Event::Want { consumer } | Event::Unwant { consumer },
+        ) => {
+            let add = matches!(e, Event::Want { .. });
+            let fx = if add {
+                vec![Effect::SendPins(machine.into())]
+            } else {
+                vec![]
+            };
+            (
+                S::Evicting {
+                    why: why.clone(),
+                    since: *since,
+                    digest: digest.clone(),
+                    wanted: with(wanted, consumer, add),
+                },
+                fx,
+            )
+        }
+        (S::Evicting { .. }, Event::EvictPlanned { .. }) => (s.clone(), vec![]),
+        (
+            S::Evicting {
+                since,
+                digest,
+                wanted,
+                ..
+            },
+            Event::EvictRefused { .. },
+        ) => (
+            S::Present {
+                since: *since,
+                verified: now,
+                digest: digest.clone(),
+            },
+            wake(wanted),
+        ),
+        (
+            S::Evicting {
+                since,
+                digest: have,
+                wanted,
+                ..
+            },
+            Event::Held { digest },
+        ) => (
+            S::Present {
+                since: if have == digest { *since } else { now },
+                verified: now,
+                digest: digest.clone(),
+            },
+            wake(wanted),
+        ),
+        (S::Evicting { wanted, .. }, Event::Evicted { why }) => {
+            (gone(GoneWhy::Evicted(why.clone())), wake(wanted))
+        }
+        (S::Evicting { why, wanted, .. }, Event::NotHeld) => {
+            (gone(GoneWhy::Evicted(why.clone())), wake(wanted))
+        }
+        // ---- stopping: its job was asked to stop; only its end ends the row
+        (
+            S::Stopping {
+                job,
+                wanted,
+                expect,
+                made,
+            },
+            Event::Want { consumer } | Event::Unwant { consumer },
+        ) => (
+            S::Stopping {
+                job: job.clone(),
+                wanted: with(wanted, consumer, matches!(e, Event::Want { .. })),
+                expect: expect.clone(),
+                made: made.clone(),
+            },
+            vec![],
+        ),
+        (S::Stopping { .. }, Event::NotHeld) => (s.clone(), vec![]),
+        (S::Stopping { job, .. }, Event::CopyProgress { job: j, .. }) if j == job => {
+            (s.clone(), vec![])
+        }
+        (
+            S::Stopping {
+                job,
+                wanted,
+                expect,
+                ..
+            },
+            Event::Committed { built },
+        ) => (
+            S::Stopping {
+                job: job.clone(),
+                wanted: wanted.clone(),
+                expect: expect.clone(),
+                made: Some(built.digest.clone()),
+            },
+            anchor(built),
+        ),
+        (
+            S::Stopping {
+                job,
+                wanted,
+                expect,
+                ..
+            },
+            Event::Held { digest },
+        ) => (
+            S::Stopping {
+                job: job.clone(),
+                wanted: wanted.clone(),
+                expect: expect.clone(),
+                made: Some(digest.clone()),
+            },
+            vec![],
+        ),
+        (
+            S::Stopping {
+                job, wanted, made, ..
+            },
+            Event::BuildEnded { job: j, passed },
+        ) if j == job => {
+            let next = match made {
+                Some(d) if *passed => present(d),
+                _ => gone(GoneWhy::Unwanted),
+            };
+            (next, wake(wanted))
+        }
+        (
+            S::Stopping {
+                job,
+                wanted,
+                expect,
+                ..
+            },
+            Event::CopyEnded { job: j, result },
+        ) if j == job => {
+            let next = match (result, expect) {
+                (Ok(got), Some(want)) if got == want => present(got),
+                (Ok(got), Some(want)) => gone(GoneWhy::DigestMismatch {
+                    want: want.clone(),
+                    got: got.clone(),
+                }),
+                _ => gone(GoneWhy::Unwanted),
+            };
+            (next, wake(wanted))
+        }
+        // ---- gone: a want, a listing or a commit starts a new life
+        (S::Gone { .. }, Event::Want { consumer }) => (
+            S::Wanted {
+                by: [consumer.clone()].into(),
+            },
+            vec![],
+        ),
+        (S::Gone { .. }, Event::Held { digest }) => (present(digest), vec![]),
+        (S::Gone { .. }, Event::Committed { built }) => (present(&built.digest), anchor(built)),
+        (S::Gone { .. }, Event::Unwant { .. } | Event::NotHeld) => (s.clone(), vec![]),
+        _ => return refused(),
+    })
 }
 
-/// What a hub restart does to copy S (spec §12).
+/// What a hub restart does to copy S (spec §12): a copy that waits on a job waits on the job store's restart story of
+/// that job (its end event ends the row); every other copy stays as it is.
 pub fn on_restart(s: &CopyState) -> RestartStep {
-    // stub (red run)
-    let _stub = s;
-    RestartStep::Keep
+    match s.job() {
+        Some(j) => RestartStep::CheckJob(j.to_string()),
+        None => RestartStep::Keep,
+    }
 }

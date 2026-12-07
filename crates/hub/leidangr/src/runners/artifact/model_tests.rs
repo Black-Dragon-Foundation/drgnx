@@ -281,6 +281,10 @@ impl Fleet {
             }
             Op::BuildEnd(m, passed) => {
                 let m = self.name(m);
+                // a build's end: never a copy job's
+                if matches!(self.rows[&m], CopyState::Copying { .. }) {
+                    return Ok(());
+                }
                 let Some(job) = self.rows[&m].job().map(str::to_string) else {
                     return Ok(());
                 };
@@ -681,12 +685,16 @@ fn table(state: &str, event: &str) -> Option<&'static str> {
         ("copying", "unwant-last") => "stopping",
         ("copying", "copy-ended-ok" | "committed" | "held" | "held-other") => "present",
         ("copying", "copy-ended-mismatch" | "copy-ended-failed" | "committed-other") => "gone",
-        ("present", "want" | "unwant-last" | "held" | "committed" | "committed-other") => "present",
+        // the runner's listing is the truth: another digest is the copy's content now (a hello twice gives one row)
+        (
+            "present",
+            "want" | "unwant-last" | "held" | "held-other" | "committed" | "committed-other",
+        ) => "present",
         ("present", "evict-planned") => "evicting",
-        ("present", "not-held" | "held-other" | "evicted") => "gone",
+        ("present", "not-held" | "evicted") => "gone",
         ("evicting", "want" | "unwant-last" | "evict-planned") => "evicting",
-        ("evicting", "evict-refused" | "held") => "present",
-        ("evicting", "evicted" | "not-held" | "held-other") => "gone",
+        ("evicting", "evict-refused" | "held" | "held-other") => "present",
+        ("evicting", "evicted" | "not-held") => "gone",
         ("stopping", "want" | "unwant-last" | "not-held" | "copy-progress") => "stopping",
         ("stopping", "committed" | "committed-other" | "held" | "held-other") => "stopping",
         // nothing was made: the row ends; a copy that ended with the digest it expected is present
