@@ -682,6 +682,15 @@ impl CoordTool for CompleteTask {
         args: ClaimArgs,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
+            outside_task_gate(
+                coord,
+                who,
+                "complete_task",
+                Action::TaskDone,
+                &args.task,
+                "done",
+            )
+            .await?;
             let status = if who.job().is_some() {
                 "in-review"
             } else {

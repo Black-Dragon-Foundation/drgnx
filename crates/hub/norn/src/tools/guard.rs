@@ -219,7 +219,7 @@ pub(crate) async fn role_checked(
         (Writes::Bound | Writes::BoundNotChat | Writes::Manager, None) if outside => {
             Err(super::identity::outside_refusal(tool, &who))
         }
-        (Writes::Manager, Some(Role::Chat)) => Err(format!(
+        (Writes::BoundNotChat, Some(Role::Chat)) => Err(format!(
             "{tool}: you act as chat here, and {CHAT_CHANGES_NO_RECORD}; read it, or tell the user (note_add, \
              ask_user, send_message)"
         )),

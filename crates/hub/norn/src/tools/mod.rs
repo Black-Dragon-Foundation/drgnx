@@ -485,7 +485,6 @@ pub use runstav::methods::mcp::ToolTier;
 pub fn tools_for_tier(tier: ToolTier) -> Vec<String> {
     table::names_at(tier)
         .into_iter()
-        .filter(|n| *n != "flake_read")
         .map(str::to_owned)
         .collect()
 }
@@ -534,7 +533,7 @@ pub fn hub_only_tools() -> Vec<&'static str> {
         .collect();
     table::tierless()
         .into_iter()
-        .filter(|n| !own.contains(n) && *n != "comment_reply")
+        .filter(|n| !own.contains(n))
         .collect()
 }
 
