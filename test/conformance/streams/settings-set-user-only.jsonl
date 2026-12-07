@@ -1,0 +1,18 @@
+{"scenario": "streams/settings-set-user-only", "requires": ["v1", "test-hooks"], "doc": "A stream's settings are set by the user only (streams/settings-set is not-allowed for the agent class) and read by both; a stream's setting is one change on the bus, and the same req sets it once. The user sets merge.coarse-above on the trunk of a project, and reads it back."}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "u", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p"], "expect_code": 0}
+{"do": "send", "conn": "u", "json": {"id": 1, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "main"}}}
+{"do": "expect", "conn": "u", "json": {"id": 1, "result": {"trunk": "$capture:trunk"}}}
+{"do": "send", "conn": "u", "json": {"id": 2, "method": "streams/settings-set", "params": {"stream": "$trunk", "key": "merge.coarse-above", "value": 4096, "req": "s1"}}}
+{"do": "expect", "conn": "u", "json": {"id": 2, "result": {"version": "$capture:v1"}}}
+{"do": "send", "conn": "u", "json": {"id": 3, "method": "streams/settings-set", "params": {"stream": "$trunk", "key": "merge.coarse-above", "value": 4096, "req": "s1"}}}
+{"do": "expect", "conn": "u", "json": {"id": 3, "result": {"version": "$v1"}}}
+{"do": "send", "conn": "u", "json": {"id": 4, "method": "streams/settings", "params": {"stream": "$trunk"}}}
+{"do": "expect", "conn": "u", "json": {"id": 4, "result": {"values": [{"key": "merge.coarse-above", "value": 4096}]}}}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "hello", "conn": "a", "proof": "valid", "expect_class": "agent"}
+{"do": "send", "conn": "a", "json": {"id": 5, "method": "streams/settings-set", "params": {"stream": "$trunk", "key": "merge.coarse-above", "value": 1, "req": "s2"}}}
+{"do": "expect", "conn": "a", "json": {"id": 5, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 6, "method": "streams/settings", "params": {"stream": "$trunk"}}}
+{"do": "expect", "conn": "a", "json": {"id": 6, "result": {"values": [{"key": "merge.coarse-above", "value": 4096}]}}}

@@ -35,6 +35,7 @@ pub mod runners;
 pub mod selfcontained;
 pub mod spend;
 pub mod steps;
+pub mod streams;
 pub mod tasks;
 pub mod touched;
 pub mod work;

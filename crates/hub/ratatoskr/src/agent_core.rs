@@ -362,6 +362,27 @@ pub async fn serve(
         Params::WorkFiles(p) => arm!(answer(work::edits::files(f, c, p).await)),
         Params::WorkHunks(p) => arm!(answer(work::edits::hunks(f, c, p).await)),
         Params::WorkFileAt(p) => arm!(answer(work::edits::file_at(f, c, p).await)),
+        Params::StreamsOpen(p) => arm!(answer(crate::streams::methods::open(f, c, p).await)),
+        Params::StreamsFork(p) => arm!(answer(crate::streams::methods::fork(f, c, p).await)),
+        Params::StreamsMerge(p) => arm!(answer(crate::streams::methods::merge(f, c, p).await)),
+        Params::StreamsList(p) => arm!(answer(crate::streams::methods::list(f, c, p).await)),
+        Params::StreamsStatus(p) => arm!(answer(crate::streams::methods::status(f, c, p).await)),
+        Params::StreamsEvents(p) => arm!(answer(crate::streams::methods::events(f, c, p).await)),
+        Params::StreamsText(p) => arm!(answer(crate::streams::methods::text(f, c, p).await)),
+        Params::StreamsUndo(p) => arm!(answer(crate::streams::methods::undo(f, c, p).await)),
+        Params::StreamsResolve(p) => {
+            arm!(answer(crate::streams::methods::resolve(f, c, p).await))
+        }
+        Params::StreamsJournal(p) => {
+            arm!(answer(crate::streams::methods::journal(f, c, p).await))
+        }
+        Params::StreamsSettingsSet(p) => {
+            arm!(answer(crate::streams::methods::setting_set(f, c, p).await))
+        }
+        Params::StreamsSettings(p) => {
+            arm!(answer(crate::streams::methods::settings(f, c, p).await))
+        }
+        Params::StreamsEdit(p) => arm!(answer(crate::streams::methods::edit(f, c, p).await)),
         other => return Err(Box::new(other)),
     })
 }

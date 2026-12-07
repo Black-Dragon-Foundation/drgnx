@@ -1,0 +1,551 @@
+//! The streams service against a real store in a temporary folder (Tasks 13, 14 and 15): the journal intake, the one stream of
+//! a task, the edit tools and the worktrees. Nothing here mocks a part of the hub: the store, the journals and the files
+//! are real; only the hub's own task graph is a stand-in (`Hooks::declared`).
+
+use super::*;
+use leidangr::runners::disk::DiskSource;
+use runstav::methods::streams::{EditParams, SettingSetParams, StreamRef};
+use skra::{DocId, Event, EventId, Journal, Op, Version, WriterId};
+use spor::{WriterKind, WriterSpec};
+use std::sync::Arc;
+
+fn run<F: std::future::Future>(f: F) -> F::Output {
+    saman::Executor::new(2).unwrap().block_on(f)
+}
+
+fn open_service(dir: &Path) -> Service {
+    Service::open(&dir.join("streams"), Bus::new(straumr::Limits::default())).unwrap()
+}
+
+/// The editor's journal folder of the project, which must be inside the service's folder (a pure function of the project).
+fn journal_root(svc: &Service, project: &Path) -> PathBuf {
+    let dir = svc.journal_dir(project);
+    assert!(
+        dir.starts_with(svc.dir()) && dir != svc.dir(),
+        "the journal folder {} is under the service folder {}",
+        dir.display(),
+        svc.dir().display()
+    );
+    dir
+}
+
+async fn person(svc: &Service, name: &str) -> WriterId {
+    let spec = WriterSpec {
+        kind: WriterKind::Person,
+        name: name.into(),
+        machine: "m1".into(),
+    };
+    svc.call(move |st| st.writer(spec)).await.unwrap().unwrap()
+}
+
+/// The editor: the one writer of a document's journal. Its first event creates the document at `path`.
+struct Editor {
+    journal: Journal,
+    w: WriterId,
+    doc: DocId,
+    seq: u64,
+    last: Option<EventId>,
+    chars: usize,
+    task: Option<TaskId>,
+}
+
+impl Editor {
+    fn new(root: &Path, w: WriterId, doc: u64, path: &str, task: Option<TaskId>) -> Editor {
+        let mut e = Editor {
+            journal: Journal::open(root, DocId(doc)).unwrap(),
+            w,
+            doc: DocId(doc),
+            seq: 0,
+            last: None,
+            chars: 0,
+            task,
+        };
+        e.push(Op::Create {
+            doc: DocId(doc),
+            path: PathBuf::from(path),
+            bytes: false,
+        });
+        e
+    }
+
+    fn push(&mut self, op: Op) {
+        let id = EventId {
+            writer: self.w,
+            seq: self.seq,
+        };
+        let ev = Event {
+            id,
+            parents: Version::of(self.last.into_iter().collect()),
+            task: self.task,
+            time_ms: self.seq * 10,
+            op,
+        };
+        self.journal.append(&ev).unwrap();
+        self.seq += 1;
+        self.last = Some(id);
+    }
+
+    /// Types `text` at the end.
+    fn type_text(&mut self, text: &str) {
+        self.push(Op::Insert {
+            doc: self.doc,
+            pos: self.chars,
+            text: text.into(),
+        });
+        self.chars += text.chars().count();
+        self.journal.sync().unwrap();
+    }
+}
+
+fn task7_hooks(notes: Arc<std::sync::Mutex<Vec<Violation>>>) -> Hooks {
+    Hooks {
+        declared: Arc::new(|t| (t.0 == 7).then(|| vec!["src/*.rs".to_string()])),
+        note: Arc::new(move |v| saman::lock(&notes).push(v.clone())),
+    }
+}
+
+fn ext() -> Agent {
+    Agent {
+        sid: "ext:claude:1-abcdef".into(),
+    }
+}
+
+async fn trunk_of(svc: &Service, project: &Path) -> StreamId {
+    svc.open_project(project, "main").await.unwrap().0
+}
+
+/// A task has one stream, forked from the trunk, and a second edit of the task goes to the same one.
+#[test]
+fn a_task_gets_one_stream_forked_from_trunk() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        let trunk = trunk_of(&svc, d.path()).await;
+        let a = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let b = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        assert_eq!(a, b, "one stream for one task");
+        assert_ne!(a, trunk, "a task's stream is not the trunk");
+        let other = svc.stream_for(Some(TaskId(8)), "main").await.unwrap();
+        assert_ne!(other, a, "another task has its own");
+        let parent = svc
+            .call(move |st| st.stream(a).map(|s| s.parent))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(parent, Some(trunk), "forked from the branch's trunk");
+    })
+}
+
+#[test]
+fn edits_without_a_task_go_to_trunk() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        let trunk = trunk_of(&svc, d.path()).await;
+        let s = svc.stream_for(None, "main").await.unwrap();
+        assert_eq!(s, trunk);
+        // the editor's journal events with no task are the trunk's
+        let root = journal_root(&svc, d.path());
+        let w = person(&svc, "me").await;
+        let mut e = Editor::new(&root, w, 1, "a.txt", None);
+        e.type_text("hello\n");
+        svc.intake_once().await.unwrap();
+        let text = svc
+            .call(move |st| st.text(trunk, Path::new("a.txt")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(text.as_deref(), Some(b"hello\n".as_slice()));
+    })
+}
+
+/// The hub is stopped while the editor types 5,000 events; when it starts again, it takes them all, and the editor lost none.
+#[test]
+fn typing_continues_with_the_hub_stopped() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let (root, w) = {
+            let svc = open_service(d.path());
+            trunk_of(&svc, d.path()).await;
+            (journal_root(&svc, d.path()), person(&svc, "me").await)
+        };
+        // the hub is gone: the editor, the journal's one writer, goes on
+        let mut e = Editor::new(&root, w, 1, "a.txt", None);
+        for _ in 0..4_999 {
+            e.type_text("x");
+        }
+        let svc = open_service(d.path());
+        let trunk = trunk_of(&svc, d.path()).await;
+        let taken = svc.intake_once().await.unwrap();
+        assert_eq!(taken.added, 5_000, "{taken:?}");
+        let n = svc
+            .call(move |st| st.text(trunk, Path::new("a.txt")))
+            .await
+            .unwrap()
+            .unwrap()
+            .map_or(0, |b| b.len());
+        assert_eq!(n, 4_999);
+    })
+}
+
+/// A hub that ended after some intake and before the next: each event is taken once, and the second intake starts where the
+/// store's own record of the journal says.
+#[test]
+fn journal_intake_after_hub_crash_adds_each_event_once() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        trunk_of(&svc, d.path()).await;
+        let root = journal_root(&svc, d.path());
+        let w = person(&svc, "me").await;
+        let mut e = Editor::new(&root, w, 1, "a.txt", None);
+        for _ in 0..99 {
+            e.type_text("a");
+        }
+        let first = svc.intake_once().await.unwrap();
+        assert_eq!(first.added, 100, "{first:?}");
+        drop(svc);
+        for _ in 0..50 {
+            e.type_text("b");
+        }
+        let svc = open_service(d.path());
+        trunk_of(&svc, d.path()).await;
+        let second = svc.intake_once().await.unwrap();
+        assert_eq!(
+            (second.added, second.duplicates),
+            (50, 0),
+            "the new events only, none twice: {second:?}"
+        );
+        let third = svc.intake_once().await.unwrap();
+        assert_eq!(third.added, 0, "nothing new: {third:?}");
+    })
+}
+
+/// The hub only reads the editor's journal: every file stays as the editor left it.
+#[test]
+fn the_hub_never_writes_an_editor_journal() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        trunk_of(&svc, d.path()).await;
+        let root = journal_root(&svc, d.path());
+        let w = person(&svc, "me").await;
+        let mut e = Editor::new(&root, w, 1, "a.txt", None);
+        e.type_text("one\n");
+        let snapshot = |dir: &Path| -> Vec<(PathBuf, Vec<u8>)> {
+            let mut out = Vec::new();
+            let mut stack = vec![dir.to_path_buf()];
+            while let Some(p) = stack.pop() {
+                for ent in std::fs::read_dir(&p).unwrap() {
+                    let path = ent.unwrap().path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else {
+                        let bytes = eitri::fs::read(&path).unwrap();
+                        out.push((path, bytes));
+                    }
+                }
+            }
+            out.sort();
+            out
+        };
+        let before = snapshot(&root);
+        let taken = svc.intake_once().await.unwrap();
+        assert_eq!(taken.added, 2, "{taken:?}");
+        assert_eq!(
+            snapshot(&root),
+            before,
+            "the journal is as the editor left it"
+        );
+    })
+}
+
+/// A document above the stream's own `merge.coarse-above` setting is named in the status, with why.
+#[test]
+fn status_names_a_coarse_budget_fallback() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        let trunk = trunk_of(&svc, d.path()).await;
+        let root = journal_root(&svc, d.path());
+        let w = person(&svc, "me").await;
+        let mut e = Editor::new(&root, w, 9, "big.txt", None);
+        e.type_text(&"0123456789abcde\n".repeat(1024));
+        svc.intake_once().await.unwrap();
+        svc.setting_set(
+            "user",
+            SettingSetParams {
+                stream: trunk.0,
+                key: "merge.coarse-above".into(),
+                value: serde_json::json!(1024),
+                req: runstav::types::Bounded("r1".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let st = svc.status(StreamRef { stream: trunk.0 }).await.unwrap();
+        assert_eq!(st.coarse.len(), 1, "{:?}", st.coarse);
+        assert_eq!(
+            (
+                st.coarse[0].doc,
+                st.coarse[0].why.as_str(),
+                st.coarse[0].limit
+            ),
+            (9, "above-setting", 1024)
+        );
+    })
+}
+
+fn edit_new(stream: StreamId, path: &str, text: &str) -> EditParams {
+    EditParams {
+        stream: stream.0,
+        path: path.into(),
+        edits: Vec::new(),
+        text: Some(text.into()),
+        seen: Vec::new(),
+    }
+}
+
+async fn events_of(svc: &Service, s: StreamId) -> Vec<Event> {
+    svc.call(move |st| st.events(s, None, &Version::of(Vec::new())))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// An edit tool's events are the agent's own writer's, with the task, in the task's stream.
+#[test]
+fn an_edit_tool_event_names_the_agent() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        let notes = Arc::default();
+        svc.set_hooks(task7_hooks(notes));
+        trunk_of(&svc, d.path()).await;
+        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let done = svc
+            .edit_as(&ext(), edit_new(s, "src/a.rs", "fn a() {}\n"))
+            .await
+            .unwrap();
+        assert_eq!(done.added, 2, "a create and an insert");
+        let agent = svc
+            .call(|st| {
+                st.writer(WriterSpec {
+                    kind: WriterKind::Outside,
+                    name: "ext:claude:1-abcdef".into(),
+                    machine: "hub".into(),
+                })
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let evs = events_of(&svc, s).await;
+        assert_eq!(evs.len(), 2);
+        for ev in &evs {
+            assert_eq!(ev.id.writer, agent, "{ev:?}");
+            assert_eq!(ev.task, Some(TaskId(7)));
+        }
+    })
+}
+
+/// A path the task's plan does not name is refused, and writes no event.
+#[test]
+fn an_edit_tool_outside_declared_paths_is_refused() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        svc.set_hooks(task7_hooks(Arc::default()));
+        trunk_of(&svc, d.path()).await;
+        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let r = svc.edit_as(&ext(), edit_new(s, "docs/x.md", "x\n")).await;
+        assert!(r.is_err(), "a path outside the plan's files is refused");
+        let e = r.unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
+        assert!(events_of(&svc, s).await.is_empty(), "no event");
+    })
+}
+
+/// The agent's own write in its worktree outside the declared paths is put back from the stream, and one note names the
+/// agent and the file.
+#[test]
+fn write_outside_declared_paths_is_reverted_and_reported() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        let notes = Arc::default();
+        svc.set_hooks(task7_hooks(Arc::clone(&notes)));
+        trunk_of(&svc, d.path()).await;
+        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let made = svc
+            .edit_as(&ext(), edit_new(s, "src/a.rs", "fn a() {}\n"))
+            .await
+            .unwrap();
+        assert_eq!(made.added, 2);
+        let before = events_of(&svc, s).await.len();
+        let wt = svc.worktree(s, Need::Agent).await.unwrap();
+        assert!(wt.starts_with(svc.dir()), "{}", wt.display());
+        assert_eq!(
+            eitri::fs::read_to_string(wt.join("src/a.rs")).unwrap(),
+            "fn a() {}\n",
+            "the worktree is the stream's text"
+        );
+        std::fs::create_dir_all(wt.join("docs")).unwrap();
+        eitri::fs::write(wt.join("docs/x.md"), "stray\n").unwrap();
+        let v = svc
+            .check_worktree(s, &ext(), &[PathBuf::from("docs/x.md")])
+            .await
+            .unwrap();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(!wt.join("docs/x.md").exists(), "restored from the stream");
+        let seen = saman::lock(&notes).clone();
+        assert_eq!(seen.len(), 1, "one note: {seen:?}");
+        assert_eq!(
+            (seen[0].agent.as_str(), seen[0].path.as_path()),
+            ("ext:claude:1-abcdef", Path::new("docs/x.md"))
+        );
+        assert_eq!(events_of(&svc, s).await.len(), before, "no event for it");
+    })
+}
+
+/// A direct write to a declared path is taken as the agent's edit.
+#[test]
+fn a_direct_write_inside_declared_paths_is_attributed_to_the_agent() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        svc.set_hooks(task7_hooks(Arc::default()));
+        trunk_of(&svc, d.path()).await;
+        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let wt = svc.worktree(s, Need::Agent).await.unwrap();
+        assert!(wt.starts_with(svc.dir()), "{}", wt.display());
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        eitri::fs::write(wt.join("src/b.rs"), "fn b() {}\n").unwrap();
+        let v = svc
+            .check_worktree(s, &ext(), &[PathBuf::from("src/b.rs")])
+            .await
+            .unwrap();
+        assert!(v.is_empty(), "{v:?}");
+        let text = svc
+            .call(move |st| st.text(s, Path::new("src/b.rs")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(text.as_deref(), Some(b"fn b() {}\n".as_slice()));
+        let agent = svc
+            .call(|st| {
+                st.writer(WriterSpec {
+                    kind: WriterKind::Outside,
+                    name: "ext:claude:1-abcdef".into(),
+                    machine: "hub".into(),
+                })
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let evs = events_of(&svc, s).await;
+        assert!(!evs.is_empty() && evs.iter().all(|e| e.id.writer == agent));
+    })
+}
+
+#[test]
+fn a_declared_path_is_a_file_a_glob_or_a_folder() {
+    use paths::allowed;
+    let declared = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let d = declared(&["src/a.rs", "tests/*.rs", "docs/"]);
+    assert!(allowed(&d, Path::new("src/a.rs")));
+    assert!(allowed(&d, Path::new("tests/x.rs")));
+    assert!(allowed(&d, Path::new("docs/deep/y.md")));
+    assert!(!allowed(&d, Path::new("src/b.rs")));
+    assert!(
+        !allowed(&d, Path::new("tests/sub/x.rs")),
+        "a `*` stays in one name"
+    );
+    assert!(!allowed(&d, Path::new("../src/a.rs")));
+    assert!(!allowed(
+        &declared(&["/etc/passwd"]),
+        Path::new("/etc/passwd")
+    ));
+    assert!(!allowed(&declared(&[]), Path::new("src/a.rs")));
+}
+
+/// The disk register's view of a stream's worktree and of the log store.
+async fn source(d: &Path) -> (Arc<Service>, StreamsSource, StreamId) {
+    let svc = Arc::new(open_service(d));
+    svc.set_hooks(task7_hooks(Arc::default()));
+    trunk_of(&svc, d).await;
+    let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+    svc.edit_as(&ext(), edit_new(s, "src/a.rs", "fn a() {}\n"))
+        .await
+        .unwrap();
+    let src = StreamsSource::new(svc.clone());
+    (svc, src, s)
+}
+
+fn items_of(src: &StreamsSource, kind: forseti::disk::ItemKind) -> Vec<forseti::disk::DiskItem> {
+    src.items(0)
+        .unwrap()
+        .into_iter()
+        .filter(|i| i.kind == kind)
+        .collect()
+}
+
+/// A worktree that holds a file the log has not taken is the only copy of that file: the source says keep.
+#[test]
+fn a_worktree_with_edits_not_in_the_log_is_never_evicted() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let (svc, src, s) = source(d.path()).await;
+        let wt = svc.worktree(s, Need::Build).await.unwrap();
+        assert!(wt.starts_with(svc.dir()), "{}", wt.display());
+        svc.release(s, WriterId([0; 16])).await.unwrap();
+        eitri::fs::write(wt.join("src/new.rs"), "fn new() {}\n").unwrap();
+        let items = items_of(&src, forseti::disk::ItemKind::StreamWorktree);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(src.live(&items[0].id), "an unlogged file keeps it");
+        assert!(wt.join("src/new.rs").exists());
+    })
+}
+
+/// The log store is the truth of every stream: reported, and always live.
+#[test]
+fn the_log_store_is_reported_pinned() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let (_svc, src, _s) = source(d.path()).await;
+        let items = items_of(&src, forseti::disk::ItemKind::StreamLog);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(items[0].bytes > 0);
+        assert!(src.live(&items[0].id));
+        assert!(src.remove(&items[0].id).is_err(), "never removed");
+    })
+}
+
+/// A merged stream's worktree is not live, is removed through the source, and is made again from the stream when wanted.
+#[test]
+fn a_merged_streams_worktree_is_evictable_at_once() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let (svc, src, s) = source(d.path()).await;
+        let trunk = trunk_of(&svc, d.path()).await;
+        let wt = svc.worktree(s, Need::Build).await.unwrap();
+        assert!(wt.starts_with(svc.dir()), "{}", wt.display());
+        svc.call(move |st| st.merge(trunk, s).map(drop))
+            .await
+            .unwrap()
+            .unwrap();
+        let items = items_of(&src, forseti::disk::ItemKind::StreamWorktree);
+        let mine = items
+            .iter()
+            .find(|i| i.id.contains(&format!("{:x}", s.0)))
+            .expect("the merged stream's worktree is listed");
+        assert!(!src.live(&mine.id), "merged: not kept");
+        let freed = src.remove(&mine.id).unwrap();
+        assert!(freed > 0);
+        assert!(!wt.exists(), "removed");
+        let again = svc.worktree(s, Need::Build).await.unwrap();
+        assert_eq!(
+            eitri::fs::read_to_string(again.join("src/a.rs")).unwrap(),
+            "fn a() {}\n"
+        );
+    })
+}

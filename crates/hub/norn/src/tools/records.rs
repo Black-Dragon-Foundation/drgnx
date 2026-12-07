@@ -130,6 +130,7 @@ pub fn outside_pool() -> Vec<Box<dyn Tool<Ctx>>> {
     pool.extend(super::research::tools());
     pool.extend(super::process::tools());
     pool.extend(conflict_tools());
+    pool.extend(super::streams::tools());
     pool.extend(super::debug::tools());
     pool
 }

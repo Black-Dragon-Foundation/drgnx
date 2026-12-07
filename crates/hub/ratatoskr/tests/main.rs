@@ -37,6 +37,7 @@ mod search_tools;
 mod server;
 mod session_life;
 mod skills;
+mod streams_real_path;
 mod support;
 mod update;
 mod wheel;

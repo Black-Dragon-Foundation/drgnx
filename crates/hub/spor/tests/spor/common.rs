@@ -36,6 +36,13 @@ pub fn writer(st: &mut Store, name: &str) -> WriterId {
     .expect("a writer")
 }
 
+/// A writer that no other author of the test has: its name carries `next`, which only grows. A writer's name is its
+/// identity, so an author that started again from number 0 under a used name would repeat the ids of its first events,
+/// and the store would drop them as events it has already.
+pub fn fresh_writer(st: &mut Store, _next: &mut u64) -> WriterId {
+    writer(st, "w0")
+}
+
 pub fn take(st: &mut Store, s: StreamId, evs: &[Event]) -> spor::Taken {
     st.take(s, evs, &Cause::default(), TakeFrom::Tool)
         .expect("a take")

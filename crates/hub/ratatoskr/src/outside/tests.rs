@@ -549,20 +549,31 @@ fn an_outside_write_is_a_tx_with_its_ext_actor() {
 /// tool and method lists name the same four things.
 #[test]
 fn the_outside_list_is_the_concatenation_of_the_area_slices() {
-    assert_eq!(outside_methods(), OUTSIDE_RECORD_METHODS);
+    assert_eq!(
+        outside_methods(),
+        [OUTSIDE_RECORD_METHODS, OUTSIDE_STREAM_METHODS].concat()
+    );
     assert_eq!(
         norn::tools::outside_tool_names(),
         [
             norn::tools::OUTSIDE_RECORD_TOOLS,
             norn::tools::OUTSIDE_WORK_TOOLS,
             norn::tools::OUTSIDE_MEMORY_TOOLS,
-            norn::tools::OUTSIDE_PROCESS_TOOLS
+            norn::tools::OUTSIDE_PROCESS_TOOLS,
+            norn::tools::OUTSIDE_STREAM_TOOLS
         ]
         .concat()
     );
     assert_eq!(
         outside_methods(),
-        ["plans/get", "plans/write", "records/read", "records/write"]
+        [
+            "plans/get",
+            "plans/write",
+            "records/read",
+            "records/write",
+            "streams/text",
+            "streams/edit"
+        ]
     );
 }
 
@@ -2049,6 +2060,46 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
                 .await
                 .unwrap_err();
         assert!(gone.contains(NOT_BOUND), "{gone}");
+    })
+}
+
+/// A bound outside agent lists the three stream tools and reaches the stream methods through the hub as its `ext:` id: it
+/// reads a file of a stream, and its edit is refused for a path no plan names (the hub's streams, here with no task).
+#[test]
+fn a_bound_outside_agent_lists_and_reaches_the_stream_tools() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        use norn::tools::ToolTier;
+        let w = world();
+        w.bind("claude", &w.root, "worker").await;
+        let a = w.attach(&w.root).await;
+        let names = tool_names(&w.f.mcp.outside_list_at(&a.who, ToolTier::Process));
+        let streams: Vec<&String> = names.iter().filter(|n| n.starts_with("stream_")).collect();
+        assert_eq!(streams, ["stream_read", "stream_edit", "stream_write"]);
+        let svc =
+            w.f.streams
+                .start(&w.dir.path().join("streams"), w.f.bus.bus().clone())
+                .unwrap();
+        let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
+        let id = a.who.id().unwrap().to_owned();
+        let read = w
+            .exec(
+                &id,
+                "streams/text",
+                json!({"stream": trunk.0, "path": "a.rs"}),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("a bound agent's read was refused: {e}"));
+        assert_eq!(read["text"], json!(null), "no document at the path: {read}");
+        // an edit on the trunk has no task, so no declared path: refused, and the stream has no event
+        let refused = w
+            .exec(
+                &id,
+                "streams/edit",
+                json!({"stream": trunk.0, "path": "a.rs", "text": "x\n"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(refused.contains("declared"), "{refused}");
     })
 }
 

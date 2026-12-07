@@ -515,6 +515,7 @@ pub fn register(guard: &mut Guard) {
     crate::write::work::register(guard);
     crate::write::runners::register(guard);
     crate::write::huddles::register(guard);
+    crate::write::streams::register(guard);
     crate::write::always::register(guard);
     crate::write::evidence::register(guard);
     crate::bindings::register(guard);

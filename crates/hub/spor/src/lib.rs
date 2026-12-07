@@ -17,13 +17,16 @@ mod merge;
 mod publish;
 mod read;
 mod redact;
+mod request;
 mod retain;
 mod schema;
 mod seal;
 mod store;
+mod stream_settings;
 mod stream_state;
 mod types;
 mod undo;
+mod worktree;
 mod writers;
 
 pub use coarse::{
@@ -37,8 +40,8 @@ pub use schema::SCHEMA_CHAIN;
 pub use store::{EffectRow, Staged, Store, doc_of};
 pub use stream_state::{Effect, RewriteWrite, StreamEvent, TakeWrite, transition};
 pub use types::{
-    Cause, CloseWhy, ConflictView, MergeReport, Stream, StreamState, TakeFrom, Taken, UndoScope,
-    WriterKind, WriterSpec,
+    Cause, CloseWhy, ConflictView, DropWhy, Kept, MergeReport, Stream, StreamState, TakeFrom,
+    Taken, UndoScope, WorktreeState, WriterKind, WriterSpec, WtEvent,
 };
 
 /// A SQLite or other error as the store's `villa::Error`.
