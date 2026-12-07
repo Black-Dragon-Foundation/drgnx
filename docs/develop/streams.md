@@ -168,6 +168,16 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
   that finds the row running writes the same takes once; the first take's list index is the revert's record (`op`). A
   runner's patch that returns while the row runs is held on the row (`Hold`), listed in `kept_patches`, never applied. A
   redo puts the files kept under `refs/drgnx/undone/<row id>` back as takes with the cause `redo:<row id>`.
+- `history/fork`, `history/fork/drop`, `history/compare`, `history/take` (`streams::branches`): a fork's checkout is opened on
+  its own branch, and that branch's trunk starts with the source's texts at the cut (the source's newest take of the session at
+  or before the step), written by the `disk` outside writer, so blame leaves them out. Compare is the text of each file in the
+  trunk of one branch against the other's, line by line, in characters; the author of a hunk is the writer of the other
+  branch's text. Take puts whole hunks across as one take of the user in the target trunk (cause step `take:<branch>`; its
+  first list index is the record) and the hub then writes the files; a part of a hunk is refused, and a file whose disk
+  differs from the stream is refused as stale. Dropping a fork removes its tree and keeps its stream.
+- `work/files`, `work/hunks`, `work/file-at` (`streams::work`): a session's own files are its live takes taken back
+  (`undo_preview`) against the text now, so the user's lines are context and never edits; a file at a step is the text after the
+  session's newest take at or before the step, else the base commit's file.
 - `git/blame`, `git/blame/line`, `git/stage-hunk`, `history/hunks/head`, `history/eol-fit`, `history/line-positions` take the
   trunk's text of the file; the git side is `git_actions::views::Checkout`.
 

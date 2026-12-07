@@ -9,8 +9,15 @@
 //!   commit's file.
 //! - All reads run on the store's thread, through [`super::Service::call`].
 
-use skra::StreamId;
-use spor::Store;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use skra::{EventId, StreamId};
+use spor::{Store, WriterKind};
+
+use super::revert::user_writer;
+use super::sessions::DISK_BASE;
+use super::views::candidates;
 
 /// One file changed, with the lines added and removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,58 +29,215 @@ pub(crate) struct Edit {
     pub untracked: bool,
 }
 
+/// Whether a take of session `sid` is the session's own write (an undo or a revert of it is the user's).
+fn is_write(c: &spor::Cause, sid: &str) -> bool {
+    c.session.as_deref() == Some(sid)
+        && c.step.as_deref() != Some("undo")
+        && !c.turn.as_deref().is_some_and(|t| t.starts_with("revert:"))
+}
+
+/// Lines added and removed from `old` to `new`.
+fn counts(old: &str, new: &str) -> (u32, u32) {
+    let (mut plus, mut minus) = (0u32, 0u32);
+    for c in similar::TextDiff::from_lines(old, new).iter_all_changes() {
+        match c.tag() {
+            similar::ChangeTag::Insert => plus += 1,
+            similar::ChangeTag::Delete => minus += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    (plus, minus)
+}
+
+/// The streams a read of `branch` looks at: its trunk and the open forks of its tasks, the trunk first.
+pub(crate) fn streams_of(st: &mut Store, branch: &str) -> villa::Result<Vec<StreamId>> {
+    candidates(st, branch)
+}
+
+/// The paths of every file the streams of `branch` hold.
+pub(crate) fn paths_of(st: &mut Store, branch: &str) -> villa::Result<Vec<String>> {
+    let mut out = std::collections::BTreeSet::new();
+    for s in streams_of(st, branch)? {
+        for p in st.paths(s)?.into_keys() {
+            out.insert(p.to_string_lossy().into_owned());
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// Session `sid`'s own changes in `branch`, per file: (path, the text with them taken back, the text now).
+fn own_texts(
+    st: &mut Store,
+    branch: &str,
+    sid: &str,
+) -> villa::Result<BTreeMap<String, (String, String)>> {
+    let user = user_writer(st)?;
+    let mut out = BTreeMap::new();
+    for s in streams_of(st, branch)? {
+        let mut evs: Vec<EventId> = Vec::new();
+        for t in st.takes(s)? {
+            if is_write(&t.cause, sid) {
+                for h in st.take_hunks(s, t.index)? {
+                    if h.live {
+                        evs.extend(h.events);
+                    }
+                }
+            }
+        }
+        evs.sort();
+        evs.dedup();
+        if evs.is_empty() {
+            continue;
+        }
+        for f in st.undo_preview(s, user, &evs)? {
+            if f.after != f.now {
+                out.insert(f.path.to_string_lossy().into_owned(), (f.after, f.now));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Session `sid`'s own files in `branch`, with their line counts; `in_base` says whether the base commit holds a path.
 pub(crate) fn own_edits(
-    _st: &mut Store,
-    _branch: &str,
-    _sid: &str,
-    _in_base: &dyn Fn(&str) -> bool,
+    st: &mut Store,
+    branch: &str,
+    sid: &str,
+    in_base: &dyn Fn(&str) -> bool,
 ) -> villa::Result<Vec<Edit>> {
-    Ok(Vec::new())
+    Ok(own_texts(st, branch, sid)?
+        .into_iter()
+        .map(|(path, (old, new))| {
+            let (plus, minus) = counts(&old, &new);
+            Edit {
+                untracked: !in_base(&path),
+                plus,
+                minus,
+                path,
+            }
+        })
+        .collect())
+}
+
+/// A unified diff of `rel` from `old` to `new`.
+fn unified(rel: &str, old: &str, new: &str) -> String {
+    let (a, b) = (format!("a/{rel}"), format!("b/{rel}"));
+    let body = similar::TextDiff::from_lines(old, new)
+        .unified_diff()
+        .header(&a, &b)
+        .to_string();
+    format!("diff --git {a} {b}\n{body}")
 }
 
 /// `rel`'s change by session `sid`'s own takes in `branch` as a unified diff (`diff --git a/REL b/REL`); empty when they
 /// changed nothing there.
 pub(crate) fn own_diff(
-    _st: &mut Store,
-    _branch: &str,
-    _sid: &str,
-    _rel: &str,
+    st: &mut Store,
+    branch: &str,
+    sid: &str,
+    rel: &str,
 ) -> villa::Result<String> {
-    Ok(String::new())
+    Ok(own_texts(st, branch, sid)?
+        .get(rel)
+        .map(|(old, new)| unified(rel, old, new))
+        .unwrap_or_default())
 }
 
 /// The files of `branch` against the base commit's text (`base_text`), whoever wrote them.
 pub(crate) fn branch_edits(
-    _st: &mut Store,
-    _branch: &str,
-    _base_text: &dyn Fn(&str) -> Option<String>,
+    st: &mut Store,
+    branch: &str,
+    base_text: &dyn Fn(&str) -> Option<String>,
 ) -> villa::Result<Vec<Edit>> {
-    Ok(Vec::new())
+    // a fork of a task that holds the file has the newer text: the later stream wins
+    let mut now: BTreeMap<String, String> = BTreeMap::new();
+    for s in streams_of(st, branch)? {
+        for path in st.paths(s)?.into_keys() {
+            if let Some(b) = st.text(s, &path)? {
+                now.insert(
+                    path.to_string_lossy().into_owned(),
+                    String::from_utf8_lossy(&b).into_owned(),
+                );
+            }
+        }
+    }
+    Ok(now
+        .into_iter()
+        .filter_map(|(path, new)| {
+            let base = base_text(&path);
+            let old = base.clone().unwrap_or_default();
+            if old == new {
+                return None;
+            }
+            let (plus, minus) = counts(&old, &new);
+            Some(Edit {
+                untracked: base.is_none(),
+                plus,
+                minus,
+                path,
+            })
+        })
+        .collect())
 }
 
 /// `rel` as session `sid` had it after its newest take at or before step `seq`, with that step (0: before its first take,
 /// the base commit's file `base`). None when neither the streams nor the base hold it.
 pub(crate) fn file_at(
-    _st: &mut Store,
-    _branch: &str,
-    _sid: &str,
-    _rel: &str,
-    _seq: u64,
-    _base: &dyn Fn() -> Option<Vec<u8>>,
+    st: &mut Store,
+    branch: &str,
+    sid: &str,
+    rel: &str,
+    seq: u64,
+    base: &dyn Fn() -> Option<Vec<u8>>,
 ) -> villa::Result<Option<(Vec<u8>, u64)>> {
-    Ok(None)
+    // the newest take of the session at or before the step: (step, stream, end of the take in the list)
+    let mut at: Option<(u64, StreamId, usize)> = None;
+    for s in streams_of(st, branch)? {
+        for t in st.takes(s)? {
+            if !is_write(&t.cause, sid) {
+                continue;
+            }
+            let Some(step) = t.cause.step.as_deref().and_then(|v| v.parse::<u64>().ok()) else {
+                continue;
+            };
+            if step <= seq && at.is_none_or(|(n, _, _)| step >= n) {
+                at = Some((step, s, t.index + t.count));
+            }
+        }
+    }
+    let Some((step, s, end)) = at else {
+        return Ok(base().map(|b| (b, 0)));
+    };
+    if let Some(doc) = st.paths(s)?.get(Path::new(rel)).copied() {
+        let version = st.version_at(s, end)?;
+        let text: String = st.doc_at(s, doc, &version)?.text.into_iter().collect();
+        // a path the base lacks and the agent had not yet made (or removed): nothing there
+        let there = !text.is_empty() || base().is_some();
+        return Ok(there.then(|| (text.into_bytes(), step)));
+    }
+    Ok(base().map(|b| (b, step)))
 }
 
-/// Whether `branch`'s streams hold text that is not session `sid`'s: the user's typing, another session's writes.
-pub(crate) fn shared(_st: &mut Store, _branch: &str, _sid: &str) -> villa::Result<bool> {
+/// Whether `branch`'s streams hold text that is not session `sid`'s: the user's typing, another session's writes, never the
+/// disk's text before the session's first write.
+pub(crate) fn shared(st: &mut Store, branch: &str, sid: &str) -> villa::Result<bool> {
+    for s in streams_of(st, branch)? {
+        for t in st.takes(s)? {
+            if t.cause.session.as_deref() == Some(sid) {
+                continue;
+            }
+            let disk = st
+                .writer_at(s, t.index)?
+                .and_then(|w| st.writer_of(w))
+                .is_some_and(|spec| {
+                    matches!(spec.kind, WriterKind::Outside) && spec.name == DISK_BASE
+                });
+            if !disk {
+                return Ok(true);
+            }
+        }
+    }
     Ok(false)
-}
-
-/// The streams a read of `branch` looks at: its trunk and the open forks of its tasks, the trunk first.
-#[allow(dead_code)]
-pub(crate) fn streams_of(_st: &mut Store, _branch: &str) -> villa::Result<Vec<StreamId>> {
-    Ok(Vec::new())
 }
 
 #[cfg(test)]

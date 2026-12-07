@@ -55,7 +55,7 @@ fn at(f: &Front, worktree: &str) -> Result<(Arc<Service>, PathBuf, String), Erro
 }
 
 /// The trunk of `branch` and the open forks of tasks made from it, the trunk first.
-fn candidates(st: &mut Store, branch: &str) -> villa::Result<Vec<StreamId>> {
+pub(super) fn candidates(st: &mut Store, branch: &str) -> villa::Result<Vec<StreamId>> {
     let trunk = st.trunk(branch)?;
     let mut out = vec![trunk];
     for s in st.streams()? {
@@ -67,7 +67,11 @@ fn candidates(st: &mut Store, branch: &str) -> villa::Result<Vec<StreamId>> {
 }
 
 /// The fork whose takes name session `sid`, else the trunk.
-fn view_stream(st: &mut Store, branch: &str, sid: Option<&str>) -> villa::Result<StreamId> {
+pub(super) fn view_stream(
+    st: &mut Store,
+    branch: &str,
+    sid: Option<&str>,
+) -> villa::Result<StreamId> {
     let all = candidates(st, branch)?;
     if let Some(sid) = sid {
         for s in all.iter().skip(1) {
@@ -137,7 +141,7 @@ fn text_of(st: &mut Store, s: StreamId, rel: &Path) -> villa::Result<Option<Stri
 
 /// Who wrote the chars `range` of `rel` in stream `s`: one span for each run of one take. Text of the base (no take wrote
 /// it) is left out; a range past the text is cut.
-fn spans_of(
+pub(super) fn spans_of(
     st: &mut Store,
     s: StreamId,
     rel: &Path,
@@ -307,7 +311,7 @@ fn undone_by(st: &mut Store, s: StreamId, takes: &[usize]) -> villa::Result<Vec<
 }
 
 /// The hunks of record `op`, or of every record of session `session`, in the stream that holds them.
-fn hunks_of(
+pub(crate) fn hunks_of(
     st: &mut Store,
     branch: &str,
     op: Option<i64>,
